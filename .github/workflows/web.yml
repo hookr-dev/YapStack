@@ -70,9 +70,20 @@ jobs:
         run: pnpm --filter @yapstack/web check
 
       - name: Build
+        # Built indexable (the production build) so the link and SEO checks see
+        # real robots meta and a sitemap that matches it.
         env:
-          # Everything except production carries <meta name="robots" content="noindex">.
-          PUBLIC_NOINDEX: ${{ (github.event_name == 'push' && github.ref_name == 'main') && '' || '1' }}
+          PUBLIC_NOINDEX: "0"
+        run: pnpm --filter @yapstack/web build
+
+      - name: Link and SEO checks
+        run: pnpm --filter @yapstack/web test
+
+      - name: Rebuild noindex for staging
+        # Everything except production carries <meta name="robots" content="noindex">.
+        if: github.event_name == 'push' && github.ref_name == 'staging'
+        env:
+          PUBLIC_NOINDEX: "1"
         run: pnpm --filter @yapstack/web build
 
       - name: Deploy skipped
