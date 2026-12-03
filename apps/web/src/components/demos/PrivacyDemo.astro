@@ -1,0 +1,296 @@
+---
+import { Mic, Volume2, AudioLines, Captions, NotebookPen, MemoryStick, RefreshCw, HardDriveDownload, Sparkles, Lock, Laptop } from "@lucide/astro";
+import DemoShell from "./DemoShell.astro";
+import LogoMark from "../LogoMark.astro";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+
+const outbound = [
+  { icon: RefreshCw, title: "Update check", detail: "Asks GitHub Releases whether a new version exists." },
+  { icon: HardDriveDownload, title: "Speech model download", detail: "First run only, from Hugging Face. Then fully offline." },
+  { icon: Sparkles, title: "AI provider", tag: "Optional", detail: "Only the text you send. Nothing with a local model." },
+  { icon: Lock, title: "Your sync relay", tag: "Optional", detail: "End-to-end encrypted. A server you run. Off by default." },
+];
+---
+
+<DemoShell
+  name="privacy"
+  class={className}
+  caption={caption}
+  defaultCaption="What stays on your machine, and what can leave it."
+  description="Diagram of YapStack's data flow. Inside your machine: microphone and system audio go to YapStack, which transcribes on-device and stores audio, transcripts and notes on your disk; the Rewind buffer stays in memory. Connections that leave the machine: an update check to GitHub Releases, a one-time speech model download from Hugging Face, an optional AI provider that receives only the text you send, and an optional end-to-end-encrypted sync relay that you host."
+>
+  <div class="pv-c">
+  <div class="pv">
+    <div class="pv-machine">
+      <p class="pv-mlabel"><Laptop size={15} /> Your machine</p>
+      <div class="pv-flow">
+        <div class="pv-col">
+          <div class="pv-node"><Mic size={15} /> Microphone</div>
+          <div class="pv-node"><Volume2 size={15} /> System audio</div>
+        </div>
+        <div class="pv-link"><i></i></div>
+        <div class="pv-node pv-core">
+          <LogoMark class="pv-logo" />
+          <span>
+            <b>YapStack</b>
+            <small>Transcribes on-device</small>
+          </span>
+        </div>
+        <div class="pv-link"><i style="animation-delay:-0.9s"></i></div>
+        <div class="pv-col">
+          <p class="pv-disk">On your disk</p>
+          <div class="pv-node"><AudioLines size={15} /> Audio</div>
+          <div class="pv-node"><Captions size={15} /> Transcripts</div>
+          <div class="pv-node"><NotebookPen size={15} /> Notes</div>
+        </div>
+      </div>
+      <p class="pv-ram"><MemoryStick size={14} /> Rewind buffer: held in memory, discarded unless you use it</p>
+    </div>
+
+    <ul class="pv-out">
+      {
+        outbound.map((o, i) => (
+          <li style={`--i:${i}`}>
+            <span class="pv-dash" />
+            <span class="pv-oicon">
+              <o.icon size={15} />
+            </span>
+            <span class="min-w-0">
+              <span class="pv-otitle">
+                {o.title}
+                {o.tag && <span class="pv-tag">{o.tag}</span>}
+              </span>
+              <span class="pv-odetail">{o.detail}</span>
+            </span>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+  </div>
+</DemoShell>
+
+<style>
+  /* Breakpoints follow the diagram's own width, not the viewport: it sits in
+     narrow hero columns as well as full-width sections. */
+  .pv-c {
+    container-type: inline-size;
+  }
+  .pv {
+    display: grid;
+    gap: 1.25rem;
+    align-items: center;
+  }
+  @container (width >= 50rem) {
+    .pv {
+      grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 0 3rem;
+    }
+  }
+  .pv-machine {
+    position: relative;
+    padding: 18px 18px 16px;
+    border-radius: 16px;
+    border: 1.5px solid color-mix(in oklch, var(--foreground) 22%, transparent);
+    background:
+      radial-gradient(90% 70% at 50% 45%, var(--live-soft), transparent 70%),
+      color-mix(in oklch, var(--card) 92%, transparent);
+    box-shadow: var(--shadow-window);
+  }
+  .pv-mlabel {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--foreground);
+  }
+  .pv-flow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 1.75rem minmax(0, 1.15fr) 1.75rem minmax(0, 1fr);
+    align-items: center;
+    margin-top: 14px;
+  }
+  @container (width < 30rem) {
+    .pv-flow {
+      grid-template-columns: 1fr;
+      gap: 0;
+    }
+    .pv-link {
+      height: 1.5rem;
+      width: 2px !important;
+      justify-self: center;
+    }
+    .pv-link i {
+      animation-name: pv-flow-y !important;
+    }
+  }
+  .pv-col {
+    display: grid;
+    gap: 6px;
+  }
+  .pv-node {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 9px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .pv-node :global(svg) {
+    flex: none;
+    color: var(--muted-foreground);
+  }
+  .pv-core {
+    flex-direction: column;
+    gap: 6px;
+    padding: 14px 10px;
+    text-align: center;
+    white-space: normal;
+    border-color: color-mix(in oklch, var(--live) 45%, transparent);
+  }
+  .pv-core b {
+    display: block;
+    font-size: 13px;
+  }
+  .pv-core small {
+    display: block;
+    margin-top: 2px;
+    font-size: 10.5px;
+    line-height: 1.35;
+    color: var(--muted-foreground);
+  }
+  .pv-core :global(.pv-logo) {
+    height: 24px;
+    width: auto;
+    color: var(--foreground) !important;
+  }
+  .pv-disk {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    padding-left: 2px;
+  }
+  .pv-link {
+    position: relative;
+    height: 2px;
+    width: 100%;
+    background: color-mix(in oklch, var(--live) 40%, transparent);
+    overflow: hidden;
+  }
+  .pv-link i {
+    position: absolute;
+    inset: 0;
+  }
+  [data-anim] .pv-link i {
+    background: linear-gradient(90deg, transparent, var(--live), transparent);
+    animation: pv-flow 1.8s linear infinite;
+  }
+  @keyframes pv-flow {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(100%);
+    }
+  }
+  @keyframes pv-flow-y {
+    from {
+      transform: translateY(-100%);
+    }
+    to {
+      transform: translateY(100%);
+    }
+  }
+  .pv-ram {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--border);
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+
+  .pv-out {
+    display: grid;
+    gap: 8px;
+  }
+  .pv-out li {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: 10px;
+    border: 1px dashed color-mix(in oklch, var(--foreground) 24%, transparent);
+    background: color-mix(in oklch, var(--background) 70%, transparent);
+  }
+  .pv-dash {
+    position: absolute;
+    top: 50%;
+    right: 100%;
+    width: 3rem;
+    height: 1px;
+    display: none;
+    background-image: repeating-linear-gradient(90deg, color-mix(in oklch, var(--foreground) 35%, transparent) 0 5px, transparent 5px 10px);
+  }
+  @container (width >= 50rem) {
+    .pv-dash {
+      display: block;
+    }
+  }
+  [data-anim] .pv-dash {
+    animation: pv-dash 1.2s linear infinite;
+    animation-delay: calc(var(--i) * -0.25s);
+  }
+  @keyframes pv-dash {
+    to {
+      background-position: 10px 0;
+    }
+  }
+  .pv-oicon {
+    display: inline-flex;
+    flex: none;
+    margin-top: 1px;
+    color: var(--muted-foreground);
+  }
+  .pv-otitle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .pv-tag {
+    padding: 0 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+  .pv-odetail {
+    display: block;
+    margin-top: 1px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--muted-foreground);
+  }
+</style>
+
+<script>
+  import { registerDemo } from "../../scripts/demo-runtime";
+  registerDemo("privacy");
+</script>

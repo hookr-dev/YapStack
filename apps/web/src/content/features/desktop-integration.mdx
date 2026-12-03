@@ -1,0 +1,103 @@
+---
+title: "Menu Bar Meeting Recorder with Global Shortcuts"
+description: "YapStack lives in your menu bar or tray. Global shortcuts start a session, rewind or stop from any app, with a floating recording indicator."
+h1: "A menu bar meeting recorder that is one shortcut away"
+lede: "Start, rewind and stop recording from any app. YapStack stays in the tray, so a closed window never means a stopped recording."
+primaryKeyword: "menu bar meeting recorder"
+keywords: ["menu bar meeting recorder", "global shortcut start recording", "floating recording indicator", "launch at login transcription", "system tray recorder", "keyboard shortcuts meeting recorder"]
+path: "/features/desktop-integration/"
+order: 14
+navLabel: "Menu bar and shortcuts"
+summary: "Tray menu, global shortcuts and a floating recording indicator."
+icon: "keyboard"
+group: "desktop"
+demo: "tray"
+faq:
+  - q: "What happens when I close the window?"
+    a: "It hides to the menu bar (macOS) or system tray (Windows). YapStack keeps running, and any recording or listening continues. Choose Quit YapStack from the tray menu to exit."
+  - q: "Can I change the shortcuts?"
+    a: "Yes. Shortcuts are customizable in Settings, and YapStack warns about conflicts."
+  - q: "Does YapStack start when I log in?"
+    a: "It can. Turn on Launch at Login in Settings → General. It is a setting you control."
+  - q: "What is the floating recording indicator?"
+    a: "A small window on your display that shows when YapStack is recording while the app is not focused. You can turn it off in Settings → General."
+  - q: "Is there a Linux version?"
+    a: "No. YapStack supports macOS and Windows."
+related: ["/guides/keyboard-shortcuts/", "/features/rewind/", "/features/voice-dictation/", "/mac/", "/windows/"]
+cta:
+  heading: "Keep it in your tray"
+  body: "Download YapStack for macOS or Windows and set it to launch at login."
+updated: 2026-11-06
+ogType: "website"
+---
+
+A meeting recorder is only useful if it is there when the conversation turns important. YapStack is built as a menu bar meeting recorder: it sits in your tray, listens for global shortcuts, and starts a session without you switching windows.
+
+<Demo name="tray" caption="The menu bar menu." />
+
+## The tray menu
+
+On macOS the menu lives in the menu bar. On Windows it is in the system tray. Right-click or click the icon and you get:
+
+- **Open YapStack**
+- A status line: Idle, Listening or Recording
+- **Start Listening** or **Stop Listening**
+- **New Session**
+- **New Session with Rewind**, where you choose how far back to go
+- **Stop Session**, shown only while recording
+- **Quit YapStack**
+
+Listening keeps the audio buffer running in memory so [Rewind](/features/rewind/) can start a session from the past. The buffer is discarded unless you use it.
+
+## Closing the window hides it
+
+Closing the YapStack window does not quit the app. It hides to the tray and keeps running. A recording in progress continues. To really exit, use **Quit YapStack** from the tray menu.
+
+This is intentional for a recorder. It also means you should check the tray if you want to be sure nothing is still listening.
+
+## Four global shortcuts
+
+These work from any app, even when YapStack is in the background.
+
+- **New Session:** <Kbd mac="⌘⌥N" win="Ctrl+Alt+N" />
+- **New Session (Rewind):** <Kbd mac="⌘⌥R" win="Ctrl+Alt+R" />
+- **Stop Recording:** <Kbd mac="⌘⌥S" win="Ctrl+Alt+S" />
+- **New Note:** <Kbd mac="⌘⌥." win="Ctrl+Alt+." />
+
+Dictation has its own hold-to-talk shortcuts, covered in [voice dictation](/features/voice-dictation/). The full list, including in-app shortcuts like Search, is in the [keyboard shortcuts guide](/guides/keyboard-shortcuts/).
+
+<Demo name="shortcuts" caption="Global shortcuts." />
+
+## Customizable, with conflict detection
+
+Open Settings and rebind any shortcut. If your new combination clashes with another YapStack shortcut, YapStack tells you. Global shortcuts can also collide with other apps, so pick combinations you do not already use.
+
+## A floating recording indicator
+
+When YapStack is recording and its window is not focused, a small floating indicator appears so you know it is still capturing. You can drag it where you want it. Turn it on or off in Settings → General under **Recording Indicator**.
+
+## General settings
+
+Settings → General covers the basics:
+
+- **Theme:** light, dark or system.
+- **Recording Indicator:** the floating indicator described above.
+- **Launch at Login:** start YapStack with your computer, ready in the tray.
+- **Updates:** shows your current version, with Check for Updates and Install Update buttons.
+- **Share anonymous usage analytics:** on by default; turn it off here. It never includes your content.
+
+## Logs
+
+If something misbehaves, the Logs panel in the status popover shows recent entries and lets you load older ones. The Reveal button shows the latest log file in your file manager, which is handy for a bug report.
+
+## Platform notes
+
+YapStack runs on macOS and Windows. See the [Mac](/mac/) and [Windows](/windows/) pages for requirements.
+
+<Callout kind="alpha" title="Alpha software">
+YapStack is in alpha. Shortcuts and settings may change between releases.
+</Callout>
+
+<FeatureLinks paths={["/guides/keyboard-shortcuts/", "/features/rewind/", "/features/voice-dictation/"]} />
+
+<Download />

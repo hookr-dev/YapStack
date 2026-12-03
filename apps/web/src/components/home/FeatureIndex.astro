@@ -1,0 +1,209 @@
+---
+/** Full feature index: every feature page, grouped, as a dense table of links. */
+import { ArrowRight } from "@lucide/astro";
+import LucideIcon from "../LucideIcon.astro";
+import { home } from "../../data/home";
+import { allEntries } from "../../lib/content";
+
+const f = home.featureIndex;
+const entries = await allEntries();
+const meta = (href: string) => entries.find((e) => e.data.path === href)?.data as { icon?: string; badge?: string } | undefined;
+---
+
+<section class="fi container-site" aria-labelledby="fi-h">
+  <div class="fi-head">
+    <h2 id="fi-h" class="fi-h">{f.heading}</h2>
+    <p class="fi-intro">{f.intro}</p>
+  </div>
+
+  <div class="fi-groups">
+    {
+      f.groups.map((g) => (
+        <div class="fi-group">
+          <h3 class="fi-gname">{g.name}</h3>
+          <ul class="fi-items">
+            {g.items.map((it) => {
+              const m = meta(it.href);
+              return (
+                <li>
+                  <a href={it.href} class="fi-item">
+                    <span class="fi-icon">
+                      <LucideIcon name={m?.icon ?? "circle-dot"} size={17} />
+                    </span>
+                    <span class="fi-text">
+                      <span class="fi-label">
+                        {it.label}
+                        {m?.badge && <span class="badge fi-badge">{m.badge}</span>}
+                      </span>
+                      <span class="fi-line">{it.line}</span>
+                    </span>
+                    <ArrowRight size={15} class="fi-arrow" aria-hidden="true" />
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))
+    }
+  </div>
+
+  <div class="fi-foot">
+    <p class="fi-platform">
+      {home.platform.line}
+    </p>
+    <p class="fi-links">
+      {home.platform.links.map((l) => <a href={l.href}>{l.label}</a>)}
+      <a href={f.allLink.href} class="is-main">{f.allLink.label} <ArrowRight size={14} aria-hidden="true" /></a>
+    </p>
+  </div>
+</section>
+
+<style>
+  .fi {
+    padding-top: clamp(5.5rem, 3rem + 7vw, 9rem);
+  }
+  .fi-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem 2rem;
+    padding-bottom: 1.25rem;
+    border-bottom: 1px solid color-mix(in oklch, var(--foreground) 30%, transparent);
+  }
+  .fi-h {
+    font-family: var(--font-display);
+    font-size: clamp(2rem, 1.4rem + 2.2vw, 3.4rem);
+    line-height: 1.02;
+    letter-spacing: -0.035em;
+    font-weight: 640;
+  }
+  .fi-intro {
+    color: var(--muted-foreground);
+  }
+  .fi-group {
+    display: grid;
+    gap: 0.5rem 2.5rem;
+    padding-block: 1.4rem;
+    border-bottom: 1px solid var(--hairline);
+  }
+  @media (width >= 56rem) {
+    .fi-group {
+      grid-template-columns: 11rem minmax(0, 1fr);
+    }
+  }
+  .fi-gname {
+    padding-top: 0.6rem;
+    font-family: var(--font-sans);
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--muted-foreground);
+  }
+  .fi-items {
+    display: grid;
+    gap: 0.25rem 1.5rem;
+  }
+  @media (width >= 40rem) {
+    .fi-items {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .fi-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.85rem;
+    padding: 0.65rem 0.7rem;
+    margin-inline: -0.7rem;
+    border-radius: 0.7rem;
+    text-decoration: none;
+    transition: background-color 160ms;
+  }
+  .fi-item:hover {
+    background: color-mix(in oklch, var(--foreground) 5%, transparent);
+  }
+  .fi-icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    margin-top: 0.05rem;
+    border-radius: 0.55rem;
+    border: 1px solid var(--hairline);
+    background: var(--card);
+    color: var(--muted-foreground);
+    transition:
+      color 160ms,
+      border-color 160ms;
+  }
+  .fi-item:hover .fi-icon {
+    color: var(--live-ink);
+    border-color: color-mix(in oklch, var(--live) 50%, transparent);
+  }
+  .fi-text {
+    display: grid;
+    min-width: 0;
+  }
+  .fi-label {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 580;
+  }
+  .fi-badge {
+    height: 1.25rem;
+    font-size: 0.68rem;
+  }
+  .fi-line {
+    font-size: 0.9rem;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+  }
+  .fi :global(.fi-arrow) {
+    flex: none;
+    margin-top: 0.3rem;
+    margin-left: auto;
+    color: var(--muted-foreground);
+    opacity: 0;
+    translate: -4px 0;
+    transition:
+      opacity 160ms,
+      translate 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .fi-item:hover :global(.fi-arrow),
+  .fi-item:focus-visible :global(.fi-arrow) {
+    opacity: 1;
+    translate: 0 0;
+    color: var(--live-ink);
+  }
+  .fi-foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.75rem 2rem;
+    margin-top: 1.5rem;
+    font-size: 0.88rem;
+    color: var(--muted-foreground);
+  }
+  .fi-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+  }
+  .fi-links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--foreground) 25%, transparent);
+    text-underline-offset: 0.25em;
+  }
+  .fi-links a.is-main {
+    font-weight: 580;
+    text-decoration-color: color-mix(in oklch, var(--live) 70%, transparent);
+  }
+</style>

@@ -1,0 +1,260 @@
+---
+import { Sparkles, ChevronDown, X, LoaderCircle, MicOff, Video, PhoneOff } from "@lucide/astro";
+import DemoShell from "./DemoShell.astro";
+import { bars } from "../../lib/demo-data";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+const people = [
+  { n: "Priya", i: "P", c: "var(--chart-2)" },
+  { n: "Devin", i: "D", c: "var(--chart-4)" },
+  { n: "Sam", i: "S", c: "var(--chart-3)" },
+  { n: "You", i: "Y", c: "var(--chart-1)" },
+];
+const summary = [
+  "Q3 scope is the mobile beta and shared workspaces.",
+  "Offline mode moves to Q4; it depends on the sync rewrite.",
+  "Priya needs the permissions model by Wednesday.",
+];
+const actions = ["Devin: permissions doc by Tuesday", "Priya: invite-and-roles flows by the 15th", "Sam: TestFlight build next week"];
+const speaking = bars(10, 3, 0.3);
+---
+
+<DemoShell
+  name="insights"
+  class={className}
+  caption={caption}
+  defaultCaption="Live Insights float a small, always-on-top card over your call and refresh as the conversation moves."
+  description="Recreation of YapStack's Live Insights overlay: a small card floating over a video call, titled Rolling Summary, listing the main points so far and updating as new ones are said. The card can switch to other insights such as Action Items."
+>
+  <div class="li">
+    <div class="li-call">
+      {
+        people.map((p, i) => (
+          <div class="li-tile">
+            <span class="li-av" style={`--c:${p.c}`}>
+              {p.i}
+            </span>
+            <span class="li-name">{p.n}</span>
+            {i === 0 && <span class="wave li-speak">{speaking.map((s) => <i style={s} />)}</span>}
+          </div>
+        ))
+      }
+      <div class="li-controls">
+        <span><MicOff size={14} /></span>
+        <span><Video size={14} /></span>
+        <span class="is-end"><PhoneOff size={14} /></span>
+      </div>
+    </div>
+
+    <div class="li-card">
+      <header class="li-head">
+        <span class="li-switch"><Sparkles size={12} /> <span data-title>Rolling Summary</span> <ChevronDown size={10} /></span>
+        <span class="li-status">
+          <span data-spin hidden><LoaderCircle size={12} class="li-spin" /></span>
+          <span class="li-dot" data-dot></span>
+          <X size={12} class="li-x" />
+        </span>
+      </header>
+      <div class="li-body">
+        <ul data-summary>{summary.map((s) => <li>{s}</li>)}</ul>
+        <ul data-actions hidden>{actions.map((s) => <li>{s}</li>)}</ul>
+      </div>
+    </div>
+  </div>
+</DemoShell>
+
+<style>
+  .li {
+    position: relative;
+    max-width: 48rem;
+    padding-bottom: 1rem;
+  }
+  .li-call {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 6px 6px 48px;
+    border-radius: 14px;
+    border: 1px solid var(--hairline);
+    background: oklch(0.13 0.004 260);
+    position: relative;
+  }
+  .li-tile {
+    position: relative;
+    display: grid;
+    place-items: center;
+    aspect-ratio: 16 / 9.5;
+    border-radius: 9px;
+    background: oklch(0.22 0.006 260);
+  }
+  .li-av {
+    display: grid;
+    place-items: center;
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    background: color-mix(in oklch, var(--c) 55%, oklch(0.3 0 0));
+    color: white;
+    font-weight: 600;
+    font-size: 17px;
+  }
+  .li-name {
+    position: absolute;
+    left: 8px;
+    bottom: 6px;
+    font-size: 10.5px;
+    color: oklch(0.92 0 0);
+  }
+  .li-speak {
+    position: absolute;
+    right: 8px;
+    bottom: 6px;
+    width: 30px;
+    height: 12px;
+  }
+  .li-speak i {
+    background: oklch(0.8 0.15 150);
+  }
+  .li-tile:first-child {
+    box-shadow: inset 0 0 0 2px oklch(0.75 0.15 150);
+  }
+  .li-controls {
+    position: absolute;
+    left: 50%;
+    bottom: 9px;
+    display: flex;
+    gap: 8px;
+    translate: -50% 0;
+  }
+  .li-controls span {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: oklch(0.3 0.005 260);
+    color: oklch(0.92 0 0);
+  }
+  .li-controls .is-end {
+    background: oklch(0.58 0.2 25);
+  }
+
+  /* InsightOverlay.tsx */
+  .li-card {
+    position: absolute;
+    top: 18px;
+    right: 18px;
+    width: min(19rem, calc(100% - 36px));
+    overflow: hidden;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: color-mix(in oklch, var(--background) 94%, transparent);
+    box-shadow: var(--shadow-pop);
+  }
+  .li-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 30px;
+    padding-inline: 8px;
+    border-bottom: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+    background: oklch(0 0 0 / 15%);
+  }
+  .li-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .li-switch :global(svg) {
+    color: var(--muted-foreground);
+  }
+  .li-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted-foreground);
+  }
+  .li-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: color-mix(in oklch, var(--muted-foreground) 40%, transparent);
+  }
+  [data-anim] .li-status :global(.li-spin) {
+    animation: li-spin 1s linear infinite;
+  }
+  @keyframes li-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .li-body {
+    padding: 6px 8px 8px;
+    font-size: 12px;
+    line-height: 1.625;
+  }
+  .li-body ul {
+    padding-left: 15px;
+    list-style: disc;
+  }
+  .li-body li::marker {
+    color: var(--muted-foreground);
+  }
+  @media (width < 34rem) {
+    .li-card {
+      position: relative;
+      top: 0;
+      right: 0;
+      width: auto;
+      margin: -36px 10px 0;
+    }
+  }
+</style>
+
+<script>
+  import { $, $$, develop, registerDemo } from "../../scripts/demo-runtime";
+
+  registerDemo("insights", (root) => {
+    const title = $(root, "[data-title]");
+    const spin = $<Element>(root, "[data-spin]");
+    const dot = $(root, "[data-dot]");
+    const summary = $(root, "[data-summary]");
+    const actions = $(root, "[data-actions]");
+    const lis = $$(summary, "li");
+    const texts = lis.map((l) => l.textContent ?? "");
+    const busy = (b: boolean) => {
+      spin.toggleAttribute("hidden", !b);
+      dot.toggleAttribute("hidden", b);
+    };
+    return {
+      reset() {
+        title.textContent = "Rolling Summary";
+        summary.hidden = false;
+        actions.hidden = true;
+        lis.forEach((l, i) => (l.hidden = i > 0));
+        busy(false);
+      },
+      async run(clock) {
+        for (let i = 1; i < lis.length; i++) {
+          await clock.sleep(1800);
+          busy(true);
+          await clock.sleep(900);
+          lis[i]!.hidden = false;
+          await develop(lis[i]!, texts[i]!, clock, 900);
+          busy(false);
+        }
+        await clock.sleep(2600);
+        title.textContent = "Action Items";
+        summary.hidden = true;
+        actions.hidden = false;
+        await clock.sleep(3200);
+      },
+    };
+  });
+</script>

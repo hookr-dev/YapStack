@@ -1,0 +1,107 @@
+---
+/**
+ * <CompareTable /> — renders the current alternatives entry's
+ * frontmatter.comparison. The page template puts the entry on Astro.locals.
+ */
+import { SITE } from "../../config/site";
+import { formatDay } from "../../lib/changelog";
+
+const data = Astro.locals.entry?.data as
+  | { competitor?: string; comparison?: { row: string; yapstack: string; competitor: string }[]; competitorCheckedOn?: string }
+  | undefined;
+const rows = data?.comparison ?? [];
+const competitor = data?.competitor ?? "Competitor";
+if (!rows.length) console.warn("[CompareTable] used on a page without frontmatter.comparison");
+---
+
+{
+  rows.length > 0 && (
+    <div class="ct not-prose">
+      <div class="ct-scroll" tabindex="0" role="region" aria-label={`${SITE.name} compared with ${competitor}`}>
+        <table>
+          <caption class="vh">
+            {SITE.name} compared with {competitor}
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col" class="ct-rowh">
+                <span class="vh">Aspect</span>
+              </th>
+              <th scope="col" class="ct-us">{SITE.name}</th>
+              <th scope="col">{competitor}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr>
+                <th scope="row">{r.row}</th>
+                <td class="ct-us">{r.yapstack}</td>
+                <td>{r.competitor}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {data?.competitorCheckedOn && (
+        <p class="ct-note">
+          {competitor} details checked on <time datetime={data.competitorCheckedOn}>{formatDay(data.competitorCheckedOn)}</time> from the public sources listed below.
+        </p>
+      )}
+    </div>
+  )
+}
+
+<style>
+  .ct {
+    margin-block: 2rem;
+  }
+  .ct-scroll {
+    overflow-x: auto;
+    border: 1px solid var(--hairline);
+    border-radius: 0.9rem;
+    background: color-mix(in oklch, var(--card) 85%, transparent);
+  }
+  table {
+    width: 100%;
+    min-width: 34rem;
+    border-collapse: collapse;
+    font-size: 0.94rem;
+    line-height: 1.5;
+  }
+  th,
+  td {
+    padding: 0.85rem 1rem;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--hairline);
+  }
+  tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+  thead th {
+    font-family: var(--font-display);
+    font-size: 1rem;
+    font-weight: 620;
+    color: var(--foreground);
+    background: color-mix(in oklch, var(--foreground) 3%, transparent);
+  }
+  tbody th {
+    width: 24%;
+    font-weight: 560;
+    color: var(--foreground);
+  }
+  td {
+    color: color-mix(in oklch, var(--foreground) 82%, var(--muted-foreground));
+  }
+  td.ct-us {
+    color: var(--foreground);
+  }
+  thead .ct-us {
+    color: var(--foreground);
+  }
+  .ct-note {
+    margin-top: 0.6rem;
+    font-size: 0.8rem;
+    color: var(--muted-foreground);
+  }
+</style>

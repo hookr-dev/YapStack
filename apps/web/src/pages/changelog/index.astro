@@ -1,0 +1,301 @@
+---
+/**
+ * /changelog/ — the curated, user-facing release notes in src/data/changelog.ts
+ * (the full engineering record is CHANGELOG.md on GitHub). Title, description
+ * and intro come from the pages entry with path "/changelog/" when it exists.
+ */
+import { render } from "astro:content";
+import { ArrowUpRight } from "@lucide/astro";
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import PageHero from "../../components/page/PageHero.astro";
+import Toc from "../../components/page/Toc.astro";
+import Download from "../../components/mdx/Download.astro";
+import { mdxComponents } from "../../components/mdx";
+import { entryByPath } from "../../lib/content";
+import { formatDay } from "../../lib/changelog";
+import { changelog, releaseId, releaseName, releaseUrl } from "../../data/changelog";
+import { breadcrumbs } from "../../lib/seo";
+import { SITE } from "../../config/site";
+
+const entry = await entryByPath("/changelog/");
+const d = entry?.data;
+const Content = entry ? (await render(entry)).Content : undefined;
+if (entry) Astro.locals.entry = { collection: entry.collection, data: d as unknown as Record<string, unknown> };
+const releases = changelog.map((r) => ({ ...r, id: releaseId(r), name: releaseName(r), githubUrl: releaseUrl(r) }));
+const trail = [
+  { name: "Home", path: "/" },
+  { name: d?.navLabel ?? "Changelog", path: "/changelog/" },
+];
+const toc = releases.map((r) => ({ slug: r.id, text: r.name, depth: 2 }));
+---
+
+<BaseLayout
+  title={d?.title ?? "YapStack Changelog and Release Notes"}
+  description={d?.description ?? "What changed in each YapStack release."}
+  path="/changelog/"
+  keywords={d?.keywords ?? []}
+  jsonLd={[breadcrumbs(trail)]}
+>
+  <PageHero
+    h1={d?.h1 ?? "Changelog"}
+    lede={d?.lede ?? "What changed in each YapStack release, newest first."}
+    path="/changelog/"
+    trail={trail}
+    secondary={{ href: SITE.changelogOnGithub, label: "Full technical changelog" }}
+  />
+
+  <div class="container-site cl-body">
+    <div class="min-w-0">
+      {
+        Content && (
+          <div class="prose cl-intro">
+            <Content components={mdxComponents} />
+          </div>
+        )
+      }
+      <ol class="cl-list">
+        {
+          releases.map((r) => (
+            <li class="cl-rel" id={r.id}>
+              <header class="cl-head">
+                <h2 class="cl-name">
+                  <a href={`#${r.id}`}>{r.name}</a>
+                </h2>
+                <p class="cl-meta">
+                  {!r.version ? (
+                    <span class="cl-next">In development on main</span>
+                  ) : (
+                    r.date && <time datetime={r.date}>{formatDay(r.date)}</time>
+                  )}
+                  {r.githubUrl && (
+                    <a href={r.githubUrl} class="cl-gh">
+                      Release on GitHub <ArrowUpRight size={13} aria-hidden="true" />
+                    </a>
+                  )}
+                </p>
+              </header>
+              <div class="cl-notes">
+                {r.summary && <p class="cl-summary">{r.summary}</p>}
+                {r.notices && r.notices.length > 0 && (
+                  <div class="cl-notice" role="note">
+                    <p class="cl-label">Before you upgrade</p>
+                    <ul>
+                      {r.notices.map((n) => (
+                        <li>
+                          <strong>{n.title}.</strong> {n.body}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {r.highlights && r.highlights.length > 0 && (
+                  <ul class="cl-highlights">
+                    {r.highlights.map((h) => (
+                      <li>
+                        <strong>{h.title}</strong>
+                        <span>{h.body}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {r.more && <p class="cl-more">{r.more}</p>}
+                {r.fixes && (
+                  <section class="cl-fixes">
+                    <h3 class="cl-label">Bug fixes and improvements</h3>
+                    {typeof r.fixes === "string" ? (
+                      <p>{r.fixes}</p>
+                    ) : (
+                      <ul>
+                        {r.fixes.map((f) => (
+                          <li>{f}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                )}
+              </div>
+            </li>
+          ))
+        }
+      </ol>
+      <p class="cl-full">
+        Want every change, including developer and build notes? Read the{" "}
+        <a href={`${SITE.repo}/blob/main/CHANGELOG.md`}>
+          full CHANGELOG.md on GitHub <ArrowUpRight size={13} aria-hidden="true" />
+        </a>
+      </p>
+    </div>
+    <aside class="cl-toc">
+      <Toc items={toc} title="Releases" />
+    </aside>
+  </div>
+
+  <div class="container-site mt-16">
+    <Download />
+  </div>
+</BaseLayout>
+
+<style>
+  .cl-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3rem;
+    margin-top: 4rem;
+  }
+  @media (width >= 64rem) {
+    .cl-body {
+      grid-template-columns: minmax(0, 1fr) 13.5rem;
+      gap: 4rem;
+    }
+  }
+  @media (width < 64rem) {
+    .cl-toc {
+      display: none;
+    }
+  }
+  .cl-intro {
+    margin-bottom: 3.5rem;
+  }
+  .cl-list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cl-rel {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.75rem 3rem;
+    padding-block: 2.5rem;
+    border-top: 1px solid var(--hairline);
+    scroll-margin-top: 5.5rem;
+  }
+  @media (width >= 48rem) {
+    .cl-rel {
+      grid-template-columns: 11rem minmax(0, 1fr);
+    }
+  }
+  .cl-head {
+    align-self: start;
+  }
+  @media (width >= 48rem) {
+    .cl-head {
+      position: sticky;
+      top: 5.5rem;
+    }
+  }
+  .cl-name {
+    font-family: var(--font-mono);
+    font-size: 1.05rem;
+    font-weight: 560;
+    letter-spacing: -0.01em;
+  }
+  .cl-name a {
+    text-decoration: none;
+  }
+  .cl-name a:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--live);
+  }
+  .cl-rel:first-child .cl-name {
+    font-family: var(--font-display);
+    font-size: 1.3rem;
+    font-weight: 620;
+    letter-spacing: -0.02em;
+  }
+  .cl-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    margin-top: 0.35rem;
+    font-size: 0.84rem;
+    color: var(--muted-foreground);
+  }
+  .cl-next {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    color: var(--live-ink);
+  }
+  .cl-next::before {
+    content: "";
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 50%;
+    background: var(--live);
+  }
+  .cl-gh {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    color: var(--muted-foreground);
+    text-decoration: none;
+  }
+  .cl-gh:hover {
+    color: var(--foreground);
+  }
+  .cl-full {
+    padding-top: 2rem;
+    border-top: 1px solid var(--hairline);
+    font-size: 0.9rem;
+    color: var(--muted-foreground);
+  }
+  .cl-full a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.2rem;
+    color: var(--foreground);
+  }
+  .cl-notes {
+    display: grid;
+    gap: 1.75rem;
+    max-width: 68ch;
+    font-size: 0.98rem;
+    line-height: 1.6;
+  }
+  .cl-summary {
+    font-weight: 560;
+  }
+  .cl-label {
+    margin-bottom: 0.6rem;
+    font-family: var(--font-sans);
+    font-size: 0.82rem;
+    font-weight: 620;
+    letter-spacing: 0.01em;
+    color: var(--muted-foreground);
+  }
+  .cl-notice {
+    padding: 1rem 1.15rem;
+    border: 1px solid color-mix(in oklch, var(--live) 35%, transparent);
+    border-radius: 0.5rem;
+    background: var(--live-soft);
+  }
+  .cl-notice .cl-label {
+    color: var(--live-ink);
+  }
+  .cl-notice li + li {
+    margin-top: 0.5em;
+  }
+  .cl-highlights {
+    display: grid;
+    gap: 1.1rem;
+  }
+  .cl-highlights li {
+    display: grid;
+    gap: 0.15rem;
+  }
+  .cl-highlights strong {
+    font-weight: 620;
+  }
+  .cl-highlights span,
+  .cl-more {
+    color: var(--muted-foreground);
+  }
+  .cl-fixes ul {
+    display: grid;
+    gap: 0.4rem;
+    padding-left: 1.1rem;
+    list-style: disc;
+  }
+  .cl-fixes li::marker {
+    color: var(--muted-foreground);
+  }
+</style>

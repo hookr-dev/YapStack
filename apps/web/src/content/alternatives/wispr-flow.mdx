@@ -1,0 +1,137 @@
+---
+title: "Wispr Flow Alternative: Offline Dictation | YapStack"
+description: "YapStack dictates into any app with on-device speech recognition and optional AI cleanup from a model you choose, plus meeting notes. Free and open source."
+h1: "An offline, open-source alternative to Wispr Flow"
+lede: "Hold a shortcut, talk, let go. YapStack types for you in any app, and the speech recognition runs on your own computer."
+primaryKeyword: "Wispr Flow alternative"
+keywords: ["Wispr Flow alternative", "free wispr flow alternative", "offline wispr flow alternative", "open source dictation app", "private voice typing", "on-device dictation", "voice typing without internet"]
+path: "/alternatives/wispr-flow/"
+order: 3
+navLabel: "vs Wispr Flow"
+summary: "On-device dictation that works offline vs Wispr Flow's cloud dictation."
+icon: "scale"
+screenshot: "dictation"
+demo: "dictation"
+competitor: "Wispr Flow"
+competitorCheckedOn: "2026-11-06"
+comparison:
+  - row: "Where dictation speech-to-text runs"
+    yapstack: "On your computer."
+    competitor: "In the cloud, on every platform."
+  - row: "Works offline"
+    yapstack: "Yes, once the speech model is downloaded. Dictation, recording and transcription need no connection."
+    competitor: "No. An internet connection is required for transcription."
+  - row: "AI cleanup"
+    yapstack: "Optional, per dictation slot, with a model you choose (cloud or local) or none."
+    competitor: "Cleans up filler words, punctuation and spoken self-corrections."
+  - row: "Platforms"
+    yapstack: "Mac and Windows."
+    competitor: "Mac, Windows, iPhone and Android."
+  - row: "Languages"
+    yapstack: "English and 24 other European languages, auto-detected."
+    competitor: "100+ languages."
+  - row: "Free use"
+    yapstack: "Free with no word limits."
+    competitor: "Free plan has limited words per week; Pro has unlimited dictations."
+  - row: "Meeting notes"
+    yapstack: "Meeting recording with mic and system audio, Rewind, cited AI chat."
+    competitor: "Notetaker records bot-free on Mac and Windows, in 21 languages."
+  - row: "Team features"
+    yapstack: "None. Built for one person."
+    competitor: "Shared team workspace on Pro; SSO and admin controls on higher plans."
+  - row: "Storage of dictations"
+    yapstack: "History stays on your disk."
+    competitor: "Optional cloud storage of transcripts, audio and history; can be turned off."
+sources:
+  - label: "Wispr Flow pricing"
+    url: "https://wisprflow.ai/pricing"
+  - label: "Wispr Flow docs: What is Wispr Flow?"
+    url: "https://docs.wisprflow.ai/articles/2772472373-what-is-flow"
+  - label: "Wispr Flow: Flow vs Apple Dictation"
+    url: "https://wisprflow.ai/flow-vs-apple-dictation"
+  - label: "Wispr Flow docs: Manage data sharing, cloud storage and local history"
+    url: "https://docs.wisprflow.ai/articles/4709791908-understanding-privacy-mode-and-cloud-sync"
+  - label: "Wispr Flow Notetaker"
+    url: "https://wisprflow.ai/notetaker"
+faq:
+  - q: "Is YapStack a free Wispr Flow alternative?"
+    a: "Yes. YapStack is free and open source under AGPL-3.0-only, with no word limits. AI cleanup is optional; if you connect a cloud AI provider, that provider bills you directly."
+  - q: "Does YapStack dictation work offline?"
+    a: "Yes. Speech recognition runs on your computer, so Raw Dictation works without a connection. AI cleanup works offline too if you point it at a local model through Ollama, LM Studio, llama.cpp or vLLM."
+  - q: "How does YapStack insert the text?"
+    a: "It pastes through the clipboard, so whatever you had copied is replaced. You can also set a slot to copy only, or to save the dictation as a note."
+  - q: "Is there a YapStack app for iPhone or Android?"
+    a: "No. YapStack is a desktop app for macOS and Windows. Wispr Flow has iPhone and Android apps."
+  - q: "Which languages can I dictate in?"
+    a: "English and 24 other European languages, detected automatically. Other languages are not supported yet."
+related: ["/features/voice-dictation/", "/features/ai-dictation-cleanup/", "/use-cases/writing-by-voice/", "/alternatives/superwhisper/", "/alternatives/"]
+cta:
+  heading: "Dictate without a connection"
+  body: "YapStack is free for macOS and Windows. It is in alpha, so read the changelog before upgrading."
+updated: 2026-11-06
+ogType: "article"
+---
+
+## The short answer
+
+YapStack is a **Wispr Flow alternative** for people who want voice typing that runs on their own computer. Hold a shortcut, speak, release, and the text appears in whatever app you are using. Speech recognition happens locally, so it works offline and your voice is not uploaded. It is free and open source, with no word limits.
+
+Wispr Flow is the better pick if you want cleanup that works without setup across many languages, or dictation on your phone. Wispr's own docs say transcription runs in the cloud and needs a connection on every platform.
+
+<Screenshot name="dictation" caption="Dictation history with each entry's slot, text and playback." />
+
+## How YapStack dictation works
+
+YapStack ships with three dictation slots. Each one has its own global shortcut:
+
+- **Raw Dictation** <Kbd mac="⌃⇧D" win="Ctrl+Shift+D" /> types exactly what you said.
+- **Clean & Focus** <Kbd mac="⌃⇧C" win="Ctrl+Shift+C" /> strips filler and false starts.
+- **Engineer** <Kbd mac="⌃⇧X" win="Ctrl+Shift+X" /> is tuned for technical prompts and notes.
+
+Hold the shortcut to talk, or switch to toggle mode in Settings if you prefer to tap once to start and once to stop. Each slot can paste the text, copy it, or save it as a note. Pasting goes through the clipboard, so it replaces what you had copied.
+
+<Demo name="dictation" caption="Hold the shortcut, speak, release. The text lands at your cursor." />
+
+### AI cleanup is yours to configure
+
+Clean & Focus and Engineer only run AI once you assign them a model. Until then they behave like Raw Dictation. You can connect OpenAI, OpenRouter or any OpenAI-compatible endpoint, including a local model through Ollama, LM Studio, llama.cpp or vLLM. With a local model, cleanup works offline and no text leaves your machine. You can also rewrite each slot's prompt. See [AI dictation cleanup](/features/ai-dictation-cleanup/).
+
+### A searchable history
+
+Every completed dictation is saved on your disk. Replay it, copy it again, or turn it into a note later.
+
+### Meetings in the same app
+
+YapStack is also a meeting recorder. It captures your mic and system audio with no bot, transcribes on-device, and keeps the audio. [Rewind](/features/rewind/) saves the last few minutes from before you pressed record, and the AI chat cites the transcript moment behind each answer. Wispr Flow also has a meeting product, Notetaker, which records bot-free on Mac and Windows.
+
+## What YapStack does send off your machine
+
+Your audio, transcripts and notes stay on your computer. If you connect a cloud AI provider, the text you send it goes to that provider. Optional sync sends only end-to-end encrypted data to a relay you host. The full list, including update checks and anonymous usage stats you can turn off, is on the [privacy page](/privacy/).
+
+## Where Wispr Flow is stronger
+
+- **Mobile.** Wispr Flow runs on iPhone and Android as well as Mac and Windows. YapStack is desktop only.
+- **Languages.** Wispr lists 100+ languages. YapStack covers English and 24 other European languages.
+- **Cleanup out of the box.** Wispr cleans up filler words, punctuation and self-corrections without setup. YapStack's cleanup needs a model you connect.
+- **Teams.** Wispr offers a shared team workspace, centralized billing, SSO and admin controls. YapStack has no team features.
+- **Maturity.** Wispr Flow is an established product. YapStack is in alpha.
+
+## Side by side
+
+Competitor facts were checked on Wispr Flow's own website and docs on 6 November 2026.
+
+<CompareTable />
+
+## Who should pick which
+
+**Pick YapStack if** you want dictation that works on a plane or in a locked-down office, you don't want your voice sent to a cloud service, you want to choose (or skip) the AI model, and you also want meeting notes with kept audio. It suits developers, writers and anyone handling confidential text.
+
+**Pick Wispr Flow if** you dictate on your phone, need languages outside Europe, want cleanup with no configuration, or need team billing and admin controls.
+
+Comparing local dictation apps? See the [superwhisper comparison](/alternatives/superwhisper/), or read about [writing emails by voice](/use-cases/writing-by-voice/).
+
+## Try it
+
+Download YapStack, finish setup, and hold <Kbd mac="⌃⇧D" win="Ctrl+Shift+D" /> in any text field. See the full [voice dictation](/features/voice-dictation/) guide for settings.
+
+<Download />

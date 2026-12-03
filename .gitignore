@@ -83,3 +83,12 @@ docs/plans/ENTITLEMENTS_SEAM.md
 docs/plans/research/
 scripts/spike-crsqlite/
 scripts/spike-dbswap/
+
+# Marketing site (apps/web) build output + local design-tool scratch
+apps/web/.astro/
+apps/web/dist/
+.wrangler/
+apps/web/.impeccable/mocks/
+apps/web/.impeccable/review/
+apps/web/.impeccable/questions/
+apps/web/.impeccable/hook.cache.json

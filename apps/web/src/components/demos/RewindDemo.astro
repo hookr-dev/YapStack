@@ -1,0 +1,312 @@
+---
+import { Rewind, Plus, PenLine, Inbox } from "@lucide/astro";
+import DemoShell from "./DemoShell.astro";
+import LogoMark from "../LogoMark.astro";
+import { rng } from "../../lib/demo-data";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+
+// 5 minutes of buffered audio, drawn as 120 bars (2.5 s each).
+const r = rng(23);
+const buffer = Array.from({ length: 120 }, (_, i) => {
+  const speech = Math.sin(i * 0.37) * 0.5 + 0.5;
+  return Math.max(0.12, Math.min(1, 0.2 + speech * 0.55 + r() * 0.35)).toFixed(2);
+});
+// Real labels: BackfillDropdown.tsx with 300 s available.
+const items = [
+  { label: "Full buffer (300s)", seconds: 300 },
+  { label: "Last 30s", seconds: 30 },
+  { label: "Last 60s", seconds: 60 },
+  { label: "Last 120s", seconds: 120 },
+];
+const ticks = ["-5:00", "-4:00", "-3:00", "-2:00", "-1:00", "Now"];
+---
+
+<DemoShell
+  name="rewind"
+  class={className}
+  caption={caption}
+  defaultCaption="Rewind starts a session from audio already held in memory: pick how far back."
+  description="Recreation of YapStack's Rewind menu: a rolling five-minute audio buffer in memory, with the options Full buffer (300s), Last 30s, Last 60s and Last 120s. Choosing one selects that much of the buffer, ending at now, as the start of a new session."
+>
+  <div class="app-win rw-win">
+    <div class="app-bar">
+      <span class="lights"><i></i><i></i><i></i></span>
+      <span class="app-pill ml-auto"><span class="status-dot"></span>Listening</span>
+    </div>
+    <div class="rw-body">
+      <div class="rw-side">
+        <div class="rw-tools">
+          <LogoMark class="rw-logo" />
+          <span class="rw-tool"><Plus size={14} /></span>
+          <span class="rw-tool is-open"><Rewind size={14} /></span>
+          <span class="rw-tool"><PenLine size={14} /></span>
+        </div>
+        <div class="menu rw-menu" data-menu>
+          {
+            items.map((it, i) => (
+              <>
+                <div class:list={["menu-item", { "is-hover": it.seconds === 120 }]} data-seconds={it.seconds}>
+                  {it.label}
+                </div>
+                {i === 0 && <div class="menu-sep" />}
+              </>
+            ))
+          }
+        </div>
+        <div class="rw-nav"><Inbox size={13} /> All Sessions</div>
+      </div>
+      <div class="rw-main">
+        <div class="rw-tip">Rewind (300s available)</div>
+        <div class="rw-track" data-track style="--sel:0.4">
+          <div class="rw-sel" data-sel></div>
+          <div class="rw-bars">{buffer.map((h) => <i style={`--h:${h}`} />)}</div>
+          <div class="rw-handle" data-handle><span data-handle-label>-2:00</span></div>
+          <div class="rw-now"></div>
+        </div>
+        <div class="rw-ticks">{ticks.map((t) => <span>{t}</span>)}</div>
+        <div class="rw-result" data-result>
+          <span class="rec-pill">REC 2:00</span>
+          <span>New session starts 2:00 in the past. The missed stretch transcribes in the background.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</DemoShell>
+
+<style>
+  .rw-win {
+    max-width: 46rem;
+  }
+  .rw-body {
+    display: grid;
+    grid-template-columns: 12.5rem 1fr;
+    min-height: 15.5rem;
+  }
+  @media (width < 36rem) {
+    .rw-body {
+      grid-template-columns: 1fr;
+    }
+    .rw-side {
+      border-right: 0 !important;
+      border-bottom: 1px solid var(--border);
+      min-height: 11.5rem;
+    }
+  }
+  .rw-side {
+    position: relative;
+    padding: 10px;
+    border-right: 1px solid var(--border);
+    background: var(--sidebar);
+  }
+  .rw-tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .rw-tools :global(.rw-logo) {
+    height: 18px;
+    width: auto;
+    margin: 0 auto 0 4px;
+    color: var(--foreground);
+  }
+  .rw-tool {
+    display: inline-flex;
+    width: 24px;
+    height: 24px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    color: var(--muted-foreground);
+  }
+  .rw-tool.is-open {
+    background: var(--accent);
+    color: var(--foreground);
+  }
+  .rw-menu {
+    position: absolute;
+    top: 40px;
+    left: 64px;
+    z-index: 2;
+  }
+  .rw-nav {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 14px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    background: var(--accent);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .rw-main {
+    padding: 18px 18px 16px;
+    min-width: 0;
+  }
+  .rw-tip {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--foreground);
+    color: var(--background);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .rw-track {
+    position: relative;
+    height: 64px;
+    margin-top: 16px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 60%, transparent);
+    overflow: hidden;
+  }
+  .rw-bars {
+    position: absolute;
+    inset: 8px 6px;
+    display: flex;
+    align-items: center;
+    gap: 1px;
+  }
+  .rw-bars i {
+    flex: 1;
+    height: calc(var(--h) * 100%);
+    border-radius: 1px;
+    background: color-mix(in oklch, var(--foreground) 26%, transparent);
+  }
+  .rw-sel {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: calc(var(--sel) * 100%);
+    background: var(--live-soft);
+    border-left: 1px solid var(--live);
+    transition: width 700ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .rw-track[data-flash] .rw-sel {
+    background: color-mix(in oklch, var(--live) 28%, transparent);
+  }
+  .rw-handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: calc(var(--sel) * 100%);
+    width: 0;
+    transition: right 700ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  /* The label sits right of the handle near the start of the buffer and
+     slides to its left as the handle nears "Now", so it never clips. */
+  .rw-handle span {
+    position: absolute;
+    top: 5px;
+    left: 0;
+    translate: calc((var(--sel) - 1) * 100% + (var(--sel) - 0.5) * 10px) 0;
+    white-space: nowrap;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--live);
+    color: var(--live-foreground);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .rw-now {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: 2px;
+    background: var(--live);
+  }
+  .rw-ticks {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .rw-result {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin-top: 18px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .rw-result .rec-pill {
+    flex: none;
+  }
+  [data-anim] .rw-result {
+    transition:
+      opacity 300ms,
+      transform 400ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .rw-result[data-hidden] {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  [data-anim] .rw-menu {
+    transition:
+      opacity 200ms,
+      transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .rw-menu[data-closed] {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+</style>
+
+<script>
+  import { $, $$, registerDemo } from "../../scripts/demo-runtime";
+
+  const fmt = (s: number) => `-${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+  registerDemo("rewind", (root) => {
+    const track = $(root, "[data-track]");
+    const label = $(root, "[data-handle-label]");
+    const menu = $(root, "[data-menu]");
+    const result = $(root, "[data-result]");
+    const items = $$(root, ".menu-item");
+    const pill = $(result, ".rec-pill");
+    const resultText = result.querySelector("span:last-child")!;
+    const select = (s: number) => {
+      for (const it of items) it.classList.toggle("is-hover", Number(it.dataset.seconds) === s);
+      track.style.setProperty("--sel", String(s / 300));
+      label.textContent = fmt(s);
+    };
+    return {
+      reset() {
+        menu.dataset.closed = "";
+        result.dataset.hidden = "";
+        delete track.dataset.flash;
+        select(0);
+        for (const it of items) it.classList.remove("is-hover");
+      },
+      async run(clock) {
+        await clock.sleep(700);
+        delete menu.dataset.closed;
+        for (const s of [30, 60, 120, 300]) {
+          await clock.sleep(950);
+          select(s);
+        }
+        await clock.sleep(900);
+        track.dataset.flash = "";
+        menu.dataset.closed = "";
+        pill.textContent = "REC 5:00";
+        resultText.textContent = "New session starts 5:00 in the past. The missed stretch transcribes in the background.";
+        await clock.sleep(250);
+        delete result.dataset.hidden;
+        await clock.sleep(3800);
+      },
+    };
+  });
+</script>

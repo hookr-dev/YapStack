@@ -1,0 +1,6 @@
+# Cloudflare redirects (Workers static assets). www.yapstack.app -> yapstack.app is a zone-level
+# Redirect Rule, not a rule here (see README.md).
+/github    https://github.com/hookr-dev/YapStack              302
+/releases  https://github.com/hookr-dev/YapStack/releases     302
+/latest    https://github.com/hookr-dev/YapStack/releases/latest 302
+/sitemap.xml  /sitemap-index.xml  301

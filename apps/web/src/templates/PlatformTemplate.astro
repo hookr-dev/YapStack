@@ -1,0 +1,33 @@
+---
+/** Platform page (/mac/, /windows/): a platform-specific download in the hero, requirements, then the body. */
+import { ArrowRight, Download as DownloadIcon } from "@lucide/astro";
+import EntryShell from "./EntryShell.astro";
+import type { TemplateProps } from "./types";
+import { SITE } from "../config/site";
+import { knownPaths } from "../lib/content";
+
+type Props = TemplateProps;
+const { entry, trail, headings, Content } = Astro.props;
+const isWin = /windows/.test(entry.data.path);
+const p = isWin ? SITE.platforms.win : SITE.platforms.mac;
+const other = isWin ? { href: "/mac/", label: "YapStack for Mac" } : { href: "/windows/", label: "YapStack for Windows" };
+const known = await knownPaths();
+---
+
+<EntryShell entry={entry} trail={trail} headings={headings} Content={Content} note={p.note}>
+  <Fragment slot="hero-actions">
+    <a href={SITE.releases} class="btn btn-primary">
+      <DownloadIcon size={17} aria-hidden="true" />
+      Download for {p.label}
+      <span class="font-mono text-xs font-medium opacity-70">{p.file}</span>
+    </a>
+    {
+      known.has(other.href) && (
+        <a href={other.href} class="btn btn-ghost">
+          {other.label}
+          <ArrowRight size={16} aria-hidden="true" />
+        </a>
+      )
+    }
+  </Fragment>
+</EntryShell>

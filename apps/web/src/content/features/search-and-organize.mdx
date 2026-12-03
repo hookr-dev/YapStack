@@ -1,0 +1,88 @@
+---
+title: "Search Meeting Transcripts and Notes Offline | YapStack"
+description: "Search every transcript, note and dictation from one palette. Organize with nested folders, tags, pins and folder suggestions. Local and offline."
+h1: "Search meeting transcripts and organize the archive"
+lede: "Press the search shortcut and find what was said in any meeting, note or dictation. Folders, tags and pins keep the archive in order as it grows."
+primaryKeyword: "search meeting transcripts"
+keywords: ["search meeting transcripts", "full-text transcript search", "organize meeting notes", "meeting notes folders tags", "command palette notes app", "find what was said in a meeting"]
+path: "/features/search-and-organize/"
+order: 7
+navLabel: "Search & organize"
+summary: "One palette for all transcripts, notes and dictations, plus folders, tags and pins."
+icon: "search"
+group: "notes"
+screenshot: "search"
+demo: "palette"
+faq:
+  - q: "Is search done locally?"
+    a: "Yes. YapStack indexes your data on your device. Searching does not need a network connection."
+  - q: "Is it semantic search?"
+    a: "No. It is full-text keyword search with highlighted hits."
+  - q: "Does search cover dictations?"
+    a: "Yes. Folders, sessions, notes, transcripts and dictations all appear in the palette."
+  - q: "Will AI file my notes without asking?"
+    a: "Not on its own. The folder suggestion during recording waits for you to accept it. AI actions such as Summarize can tag and file a session when you run them, and each change can be undone."
+related: ["/features/ai-meeting-notes/", "/features/notes-and-transcripts/", "/features/voice-dictation/", "/guides/keyboard-shortcuts/", "/use-cases/user-research/"]
+cta:
+  heading: "Build an archive you can actually search"
+  body: "Download YapStack for macOS or Windows. Everything is indexed on your device."
+updated: 2026-11-06
+ogType: "article"
+---
+
+To search meeting transcripts, you need them in one place and indexed. YapStack stores sessions, notes and dictations in a local database, and one palette searches all of it. Press <Kbd mac="⌘K" win="Ctrl+K" /> from inside the app.
+
+<Screenshot name="search" caption="The search palette with grouped results and highlighted matches." />
+
+## One palette for everything
+
+The palette searches these groups together:
+
+- Folders
+- Sessions
+- Notes
+- Transcripts
+- Dictations
+
+It also holds commands, grouped as Navigation, Actions and Recent, so you can jump to Settings or start something without leaving the keyboard.
+
+<Demo name="palette" caption="Typing a query and watching grouped results appear." />
+
+## Local and offline
+
+Search runs on an index on your device. Nothing is sent anywhere to answer a query, so it works on a plane. Results are grouped by type with the matching words highlighted. It is keyword search, so the word that was said works best.
+
+## Folders, tags and pins
+
+As sessions pile up, structure helps:
+
+- **Nested folders** you can drag and drop.
+- **Tags** on any session.
+- **Pins** for what you keep returning to. Press <Kbd mac="⌘D" win="Ctrl+D" /> to pin or unpin the current session.
+- Quick filters: <Kbd mac="⌘1" win="Ctrl+1" /> for All Sessions and <Kbd mac="⌘2" win="Ctrl+2" /> for Pinned.
+
+The full list is in the [keyboard shortcuts guide](/guides/keyboard-shortcuts/).
+
+## Help from keywords and AI
+
+While you record, YapStack matches keywords in the live transcript against your folders' names, descriptions and tags, and can suggest a folder as a pill. Accept it to file the session, or dismiss it. This runs on your device and needs no AI provider.
+
+With a provider connected, AI actions such as Summarize can also tag the session and file it in a folder. Each change shows up in the chat and can be undone. Search, folders, tags and pins work without a provider.
+
+## Context for AI
+
+Each folder has a **Context for AI** field. Write a line about what the folder is, such as "Weekly customer interviews for the onboarding redesign", and the chat uses it when you ask questions inside that folder. It is a way to steer answers without repeating yourself in every chat.
+
+You can also ask a question across a folder, across Pinned, or across everything. See [AI meeting notes](/features/ai-meeting-notes/).
+
+## What it does not do
+
+- It does not search audio that has no transcript.
+- It does not search across devices unless you have set up optional [encrypted sync](/features/encrypted-sync/), and then each device searches its own copy.
+- There are no shared folders or team workspaces.
+
+## Keep going
+
+Once you can find a moment, [play the audio](/features/audio-playback/) or [edit the transcript](/features/notes-and-transcripts/). Researchers running many interviews should start with [user research](/use-cases/user-research/). Dictations are searchable too: see [voice dictation](/features/voice-dictation/).
+
+<Download />

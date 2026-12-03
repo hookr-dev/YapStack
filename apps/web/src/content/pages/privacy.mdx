@@ -1,0 +1,102 @@
+---
+title: "What Leaves Your Machine: YapStack Privacy Model"
+description: "An exact list of what YapStack keeps on your device and what goes over the network: update checks, model downloads, anonymous analytics, your chosen AI."
+h1: "What stays on your device, and the few things that don't"
+lede: "Your audio, transcripts and notes never leave your machine on their own. Here is every network call YapStack makes, and how to turn off the ones that are optional."
+primaryKeyword: "YapStack privacy model"
+keywords: ["YapStack privacy model", "what data leaves my computer transcription", "on-device transcription privacy", "local-first meeting notes", "offline notetaker privacy", "anonymous usage analytics", "end-to-end encrypted notes"]
+path: "/privacy/"
+order: 20
+navLabel: "Privacy"
+summary: "What stays local, what goes over the network, and how to switch it off."
+icon: "shield-check"
+demo: "privacy"
+faq:
+  - q: "Does YapStack upload my recordings?"
+    a: "No. Audio, transcripts and notes are processed and stored on your machine. They only leave it if you connect a cloud AI provider (the text you send goes to that provider) or turn on sync (encrypted data goes to the relay you run)."
+  - q: "Does YapStack collect analytics?"
+    a: "Anonymous usage stats only, never audio, transcripts or notes. Turn them off in Settings → General."
+  - q: "Can I use AI features without sending anything to the cloud?"
+    a: "Yes. Point YapStack at a local model through Ollama, LM Studio, llama.cpp or vLLM, and the text stays on your machine. Transcription never needs an AI provider."
+  - q: "Does YapStack run a server that holds my data?"
+    a: "No. There is no YapStack cloud holding your content. Sync, if you want it, goes through a relay you host, and it only ever receives encrypted data."
+  - q: "Is YapStack HIPAA or GDPR certified?"
+    a: "YapStack makes no compliance certification claims. It keeps content on your device by design, but whether your use meets a given rule is up to you and your organization."
+related: ["/privacy-policy/", "/features/encrypted-sync/", "/features/bring-your-own-ai/", "/open-source/", "/use-cases/confidential-meetings/", "/faq/"]
+cta:
+  heading: "Check it yourself, then try it"
+  body: "Every claim on this page can be read in the source. Download YapStack and see what it does on your own network."
+updated: 2026-11-06
+ogType: "article"
+---
+
+The YapStack privacy model is simple: your content lives on your computer, and the app tells you exactly what it sends anywhere else. Recording, transcription, dictation, notes and search all run locally. A few things do go over the network, and this page lists every one of them, including analytics. None of them include your audio, transcripts or notes.
+
+<Demo name="privacy" caption="Where your data goes." />
+
+## What stays on your machine
+
+- **Audio.** Your mic and system audio are recorded to your own disk.
+- **Transcripts.** Speech-to-text runs on your device. Your audio is never sent anywhere to be transcribed.
+- **Notes and dictations.** Rich-text notes, version history and dictation history are stored in a local database.
+- **The Rewind buffer.** While YapStack is listening, it keeps the last few minutes of audio in memory (5 minutes by default, up to 10). Audio that never becomes part of a recording or dictation is discarded. It is never written to disk.
+
+## Everything that goes over the network
+
+| What | Where it goes | What it contains | Optional? |
+|---|---|---|---|
+| Update checks | GitHub | A request for the latest release manifest, shortly after launch and every four hours | Installing is your choice |
+| Speech model download | Hugging Face | The speech model files, downloaded once on first use and verified before use | Needed once to transcribe |
+| Usage analytics | Aptabase | Which features are used, counts and durations, short error messages, app version, OS and locale | Yes. Settings → General |
+| AI features | The provider you connect | The text the feature sends, such as transcript excerpts, notes or a dictation | Yes. Off unless you connect one |
+| Sync | The relay you host | Encrypted changes and encrypted audio | Yes. Off by default |
+
+That is the complete list.
+
+## Anonymous analytics, and the off switch
+
+Official builds send anonymous usage analytics through [Aptabase](https://aptabase.com). They tell the project which features get used and where errors happen. They never include audio, transcripts, note content, file names or text you write. Before anything is sent, values are scrubbed of record IDs and of home-directory account names, such as the one in a file path inside an error message.
+
+To turn analytics off, go to **Settings → General** and switch off **Share anonymous usage analytics**. New events stop right away. Events already queued in that session may still go out within about a minute. The choice is stored on that device and is never synced. Builds compiled from source without the analytics key send nothing at all.
+
+## Cloud AI is optional
+
+Transcription never needs an AI provider. AI chat, summaries, Live Insights and dictation cleanup only run when you connect one in Settings → AI.
+
+If you connect a cloud provider such as OpenAI or OpenRouter, the text a feature sends goes to that provider, under that provider's terms. If you connect a local model through Ollama, LM Studio, llama.cpp or vLLM, nothing leaves your machine. YapStack never switches you to a different provider behind your back. If a connection fails, it shows you the error.
+
+See [bring your own AI](/features/bring-your-own-ai/) for setup.
+
+## Sync: what your relay can and can't see
+
+Sync is off by default. When you turn it on, your devices sync through a small relay you host yourself. Your content is end-to-end encrypted on your device before upload. The design assumes the relay is hostile.
+
+- **The relay never sees** your transcripts, notes, titles, audio, AI prompts, your password or any unwrapped key.
+- **The relay does see** account and device metadata: your account email, device count and names, your IP address, and the number, size and timing of encrypted blobs.
+- **A hostile relay can** withhold, delay or delete your encrypted data. It cannot decrypt it, forge a device approval or silently alter content. Tampered data fails authentication and is quarantined.
+
+If you lose both your password and your recovery code, your synced data can't be recovered. There is no server-side reset. The full design, including known limitations, is in [CRYPTO_SPEC.md](https://github.com/hookr-dev/YapStack/blob/main/docs/CRYPTO_SPEC.md). See [encrypted sync](/features/encrypted-sync/) for more.
+
+## Where your data lives, and how to delete it
+
+- **App data.** Sessions, notes and transcripts live in YapStack's app data folder: `~/Library/Application Support/dev.yapstack.app` on macOS and `%APPDATA%\dev.yapstack.app` on Windows.
+- **Audio files.** By default, recordings go in the same app data folder. You can pick another folder in **Settings → Audio → Save Location**.
+- **Find one recording.** The session's ⋮ menu has **Show audio file**, which opens it in Finder or File Explorer.
+- **Delete everything.** **Settings → General → Clear All Sessions** permanently deletes all sessions and transcripts.
+- **Uninstalling** removes the app. To be sure your data is gone too, delete the app data folder and any custom audio folder yourself.
+
+## Why there's nothing to breach
+
+Cloud meeting tools keep your recordings on their servers, so your privacy depends on their policies and their security. YapStack has no servers holding your content. There is no YapStack account. Even with sync on, the only server involved is one you run, and it stores ciphertext.
+
+## Audit it yourself
+
+YapStack is open source under AGPL-3.0-only. Every network call above can be traced in the [source code on GitHub](https://github.com/hookr-dev/YapStack). You can also build it yourself without the analytics key. See [open source](/open-source/).
+
+## Your part
+
+YapStack records what your computer hears. Many places require consent from everyone in a conversation before you record it. Telling people and getting their consent is your responsibility, as is meeting any rules that apply to your work.
+
+YapStack does not claim HIPAA, GDPR, SOC 2 or any other certification. For how this website handles data, read the [privacy policy](/privacy-policy/).
+
+<Download />

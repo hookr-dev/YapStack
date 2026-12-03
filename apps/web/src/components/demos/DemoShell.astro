@@ -1,0 +1,28 @@
+---
+/**
+ * Wrapper for every animated recreation: decorative stage (aria-hidden),
+ * a visually hidden description for assistive tech, and an optional caption.
+ */
+import "./demos.css";
+
+interface Props {
+  name: string;
+  /** What the recreation shows, read by screen readers. */
+  description: string;
+  caption?: string;
+  class?: string;
+  /** Default caption when the page passes none. */
+  defaultCaption?: string;
+}
+
+const { name, description, caption, class: className, defaultCaption } = Astro.props;
+let text = caption ?? defaultCaption ?? "";
+---
+
+<figure class:list={["demo not-prose", className]} data-demo={name}>
+  <div class="demo-stage" aria-hidden="true">
+    <slot />
+  </div>
+  <p class="vh">{description}</p>
+  {text && <figcaption class="demo-cap">{text}</figcaption>}
+</figure>

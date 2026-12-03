@@ -1,0 +1,92 @@
+name: Website
+
+# Builds yapstack.app (apps/web) and deploys it to Cloudflare Workers static assets:
+# production on pushes to main, staging on pushes to the staging branch
+# (built noindex). Pull requests are built and type-checked only.
+# The deploy step is skipped (with a notice) when the Cloudflare secrets are
+# absent, e.g. on forks, so PRs still get the build + type check.
+
+on:
+  push:
+    branches: [main, staging]
+    paths:
+      - "apps/web/**"
+      - ".github/workflows/web.yml"
+      - "CHANGELOG.md"
+      - "docs/screenshots/**"
+      - "pnpm-lock.yaml"
+  pull_request:
+    paths:
+      - "apps/web/**"
+      - ".github/workflows/web.yml"
+      - "CHANGELOG.md"
+      - "docs/screenshots/**"
+      - "pnpm-lock.yaml"
+
+concurrency:
+  group: web-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-deploy:
+    name: Build and deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          # Full history: Astro reads git dates; the changelog page reads CHANGELOG.md.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install pnpm
+        run: corepack enable && corepack prepare pnpm@10.28.2 --activate
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: echo "STORE_PATH=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter "@yapstack/web..."
+
+      - name: Type check
+        run: pnpm --filter @yapstack/web check
+
+      - name: Build
+        env:
+          # Everything except production carries <meta name="robots" content="noindex">.
+          PUBLIC_NOINDEX: ${{ (github.event_name == 'push' && github.ref_name == 'main') && '' || '1' }}
+        run: pnpm --filter @yapstack/web build
+
+      - name: Deploy skipped
+        if: env.HAS_CLOUDFLARE != 'true'
+        run: echo "::notice title=Website deploy skipped::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not available to this run (fork or unconfigured repo). The site was built and checked only."
+
+      - name: Deploy to Cloudflare Workers
+        # main -> production worker "yapstack-web"; staging -> "yapstack-web-staging".
+        # Pull requests are built and checked only.
+        if: env.HAS_CLOUDFLARE == 'true' && github.event_name == 'push'
+        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: apps/web
+          wranglerVersion: "4.152.0"
+          command: deploy --env=${{ github.ref_name == 'staging' && 'staging' || '' }}

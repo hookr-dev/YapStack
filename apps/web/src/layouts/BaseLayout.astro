@@ -1,0 +1,120 @@
+---
+/**
+ * Page shell: complete SEO head, theme pre-paint, the reactive grid, header,
+ * footer. Every page renders through this.
+ */
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import "@fontsource-variable/bricolage-grotesque/opsz.css";
+import geistLatin from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
+import bricolageLatin from "@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-opsz-normal.woff2?url";
+import "../styles/global.css";
+import Header from "../components/Header.astro";
+import Footer from "../components/Footer.astro";
+import GridBackground from "../components/GridBackground.astro";
+import { SITE } from "../config/site";
+import { abs, ldJson, organization, type JsonLd } from "../lib/seo";
+import { ogSlug } from "../lib/og";
+
+export interface Props {
+  title: string;
+  description: string;
+  path: string;
+  keywords?: readonly string[];
+  ogType?: "website" | "article";
+  ogImageAlt?: string;
+  noindex?: boolean;
+  jsonLd?: JsonLd[];
+  /** Overrides the per-page generated OG image (absolute or site path). */
+  ogImage?: string;
+}
+
+const {
+  title,
+  description,
+  path,
+  keywords = [],
+  ogType = "website",
+  ogImageAlt,
+  noindex = false,
+  jsonLd = [],
+  ogImage,
+} = Astro.props;
+
+/* A noindex page (the 404) has no canonical URL of its own. */
+const canonical = abs(path);
+const image = abs(ogImage ?? `/og/${ogSlug(path)}.png`);
+const robots = noindex || import.meta.env.PUBLIC_NOINDEX === "1" ? "noindex, nofollow" : "index, follow, max-image-preview:large";
+const ld = [organization(), ...jsonLd];
+
+/*
+ * Pre-paint: theme from localStorage, else prefers-color-scheme; and the
+ * visitor's OS for <Kbd> (mac default). Runs before first paint, so neither
+ * flashes. Keep it tiny: its SHA-256 is added to the CSP at build time.
+ */
+const prepaint = `(function(){var d=document.documentElement,t;try{t=localStorage.getItem("yap-theme")}catch(e){}if(t!=="light"&&t!=="dark")t=matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";d.dataset.theme=t;var u=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||navigator.userAgent||"";d.dataset.os=/win/i.test(u)?"win":"mac"})()`;
+---
+
+<!doctype html>
+<html lang="en" data-os="mac">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <script is:inline set:html={prepaint} />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {keywords.length > 0 && <meta name="keywords" content={keywords.join(", ")} />}
+    {!noindex && <link rel="canonical" href={canonical} />}
+    <meta name="robots" content={robots} />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content={SITE.themeColor.dark} />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content={SITE.themeColor.light} />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="generator" content={Astro.generator} />
+
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
+    <link rel="preload" href={geistLatin} as="font" type="font/woff2" crossorigin />
+    {/* Headings (the H1 is the LCP element) are set in Bricolage. */}
+    <link rel="preload" href={bricolageLatin} as="font" type="font/woff2" crossorigin />
+
+    <meta property="og:site_name" content={SITE.name} />
+    <meta property="og:type" content={ogType} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    {!noindex && <meta property="og:url" content={canonical} />}
+    <meta property="og:image" content={image} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={ogImageAlt ?? `${title}: YapStack`} />
+    <meta property="og:locale" content="en_US" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={image} />
+    <meta name="twitter:image:alt" content={ogImageAlt ?? `${title}: YapStack`} />
+
+    {ld.map((d) => <script type="application/ld+json" set:html={ldJson(d)} />)}
+    <slot name="head" />
+  </head>
+  <body>
+    <a href="#main" class="sr-only-focusable left-4 top-3 rounded-lg bg-live px-4 py-2 font-medium text-live-foreground">Skip to content</a>
+    <GridBackground />
+    <Header currentPath={path} />
+    <main id="main" tabindex="-1" class="relative outline-none">
+      <slot />
+    </main>
+    <Footer />
+    <script>
+      import { initTheme } from "../scripts/theme";
+      import { initHeader } from "../scripts/header";
+      import { initParallax } from "../scripts/parallax";
+      initTheme();
+      initHeader();
+      initParallax();
+    </script>
+  </body>
+</html>

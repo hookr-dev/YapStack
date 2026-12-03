@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-06T12:00:00Z",
+  "title": "Design System: YapStack",
+  "extensions": {
+    "colorMeta": {
+      "charcoal-ground": { "role": "neutral", "displayName": "Charcoal Ground", "canonical": "oklch(0.16 0.003 60)", "light": "oklch(0.97 0.008 65)", "tonalRamp": ["oklch(0.14 0.003 60)", "oklch(0.16 0.003 60)", "oklch(0.185 0.003 60)", "oklch(0.2 0.003 60)", "oklch(0.24 0.003 60)", "oklch(0.26 0.004 60)", "oklch(0.3 0.004 60)", "oklch(0.34 0.005 60)"] },
+      "charcoal-raised": { "role": "neutral", "displayName": "Raised", "canonical": "oklch(0.185 0.003 60)", "light": "oklch(0.985 0.006 65)" },
+      "charcoal-card": { "role": "neutral", "displayName": "Card", "canonical": "oklch(0.2 0.003 60)", "light": "oklch(0.985 0.006 65)" },
+      "charcoal-sidebar": { "role": "neutral", "displayName": "Sidebar", "canonical": "oklch(0.18 0.003 60)", "light": "oklch(0.945 0.012 65)" },
+      "charcoal-muted": { "role": "neutral", "displayName": "Muted", "canonical": "oklch(0.24 0.003 60)", "light": "oklch(0.94 0.01 65)" },
+      "charcoal-accent": { "role": "neutral", "displayName": "Accent Step", "canonical": "oklch(0.26 0.004 60)", "light": "oklch(0.91 0.014 65)" },
+      "code-ground": { "role": "neutral", "displayName": "Code Ground", "canonical": "oklch(0.19 0.003 60)", "light": "oklch(0.955 0.009 65)" },
+      "bone-ink": { "role": "neutral", "displayName": "Bone Ink", "canonical": "oklch(0.96 0.003 60)", "light": "oklch(0.22 0.01 65)" },
+      "ash-ink": { "role": "neutral", "displayName": "Ash Ink", "canonical": "oklch(0.68 0.004 60)", "light": "oklch(0.47 0.012 65)" },
+      "faint-ink": { "role": "neutral", "displayName": "Faint Ink", "canonical": "oklch(0.56 0.005 60)", "light": "oklch(0.52 0.012 65)" },
+      "hairline": { "role": "neutral", "displayName": "Hairline", "canonical": "oklch(0.34 0.005 60 / 55%)", "light": "oklch(0.85 0.012 65)" },
+      "border": { "role": "neutral", "displayName": "Border", "canonical": "oklch(0.3 0.004 60 / 60%)", "light": "oklch(0.87 0.012 65)" },
+      "grid-line": { "role": "neutral", "displayName": "Grid Line", "canonical": "oklch(0.96 0.003 60 / 5.5%)", "light": "oklch(0.22 0.01 65 / 6.5%)" },
+      "live-amber": { "role": "primary", "displayName": "Live Amber", "canonical": "oklch(0.78 0.14 65)", "light": "oklch(0.74 0.15 66)", "tonalRamp": ["oklch(0.3 0.06 60)", "oklch(0.4 0.09 60)", "oklch(0.5 0.11 62)", "oklch(0.6 0.13 63)", "oklch(0.7 0.14 64)", "oklch(0.78 0.14 65)", "oklch(0.86 0.1 70)", "oklch(0.94 0.05 72)"] },
+      "live-amber-ink": { "role": "primary", "displayName": "Amber Ink", "canonical": "oklch(0.82 0.13 70)", "light": "oklch(0.47 0.12 58)" },
+      "live-amber-soft": { "role": "primary", "displayName": "Amber Wash", "canonical": "oklch(0.78 0.14 65 / 13%)", "light": "oklch(0.72 0.15 65 / 16%)" },
+      "on-amber": { "role": "primary", "displayName": "On Amber", "canonical": "oklch(0.18 0.003 60)", "light": "oklch(0.2 0.01 60)" },
+      "destructive": { "role": "neutral", "displayName": "Destructive", "canonical": "oklch(0.704 0.191 22.216)", "light": "oklch(0.577 0.245 27.325)" },
+      "grid-glow": { "role": "primary", "displayName": "Grid Glow", "canonical": "oklch(0.82 0.12 68 / 55%)", "light": "oklch(0.6 0.15 60 / 50%)" }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Homepage H1 only; Bricolage Grotesque with optical sizing." },
+      "headline": { "displayName": "Headline", "purpose": "Section heads (privacy ledger, feature index) and page heroes." },
+      "title": { "displayName": "Title", "purpose": "Live-session chapter heads; prose H2 sits just below." },
+      "lede": { "displayName": "Lede", "purpose": "The one supporting line under a headline, ash ink." },
+      "body": { "displayName": "Body", "purpose": "Geist with ss01; default reading text." },
+      "prose": { "displayName": "Prose", "purpose": "MDX bodies at a 68ch measure (64ch intros)." },
+      "label": { "displayName": "Label", "purpose": "Rail links, group names, captions; sentence case." },
+      "mono": { "displayName": "Mono", "purpose": "Timestamps, kbd, code, step numbers; tabular numerals." }
+    },
+    "shadows": [
+      { "name": "shadow-window", "value": "0 1px 0 oklch(1 0 0 / 4%) inset, 0 30px 80px -20px oklch(0 0 0 / 70%), 0 12px 24px -12px oklch(0 0 0 / 60%)", "light": "0 1px 0 oklch(1 0 0 / 70%) inset, 0 30px 70px -24px oklch(0.3 0.03 60 / 28%), 0 10px 20px -12px oklch(0.3 0.03 60 / 18%)", "purpose": "Recreated app windows and demo windows." },
+      { "name": "shadow-pop", "value": "0 18px 40px -12px oklch(0 0 0 / 65%), 0 4px 10px -4px oklch(0 0 0 / 50%)", "light": "0 18px 40px -14px oklch(0.3 0.03 60 / 28%), 0 4px 10px -4px oklch(0.3 0.03 60 / 14%)", "purpose": "Mega menu, dropdowns, in-window menus." },
+      { "name": "amber-glow", "value": "0 1px 0 oklch(1 0 0 / 28%) inset, 0 6px 18px -8px color-mix(in oklch, var(--live) 70%, transparent)", "purpose": "Primary button only; hover deepens to 0 10px 26px -10px at 80%." },
+      { "name": "citation-halo", "value": "outline: 2px solid var(--live); box-shadow: 0 0 0 6px var(--live-soft)", "purpose": "The transcript line an AI answer cites." },
+      { "name": "focus-ring", "value": "outline: 2px solid var(--ring); outline-offset: 3px", "purpose": "Every :focus-visible." }
+    ],
+    "motion": [
+      { "name": "ease-expo-out", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "All state transitions and entrance keyframes." },
+      { "name": "duration-state", "value": "140ms-240ms", "purpose": "Hover, menu open (180ms opacity, 240ms transform), button press." },
+      { "name": "entrance", "value": "opacity 0 + translateY(5-8px), 420-460ms ease-expo-out", "purpose": "Segments, answers and menus appearing inside the live session (only under [data-anim])." },
+      { "name": "develop-from-noise", "value": "eased reveal left to right; a 14-char noise band in faint ink ahead of the real text; final width held", "purpose": "Transcribed and generated text arriving. demo-runtime.ts develop()." },
+      { "name": "scroll-dock", "value": "animation-timeline: scroll(root block); animation-range: 0 48svh; fallback --dock-p 0..1 set by live-session.ts", "purpose": "Session window docks from full width into its column; docked from the start under reduced motion." },
+      { "name": "scroll-playhead", "value": "chapter crossing 50% of viewport (72% below 64rem) sets data-ch", "purpose": "Selects the chapter final frame; choreography plays in and aborts to final frame on leave." },
+      { "name": "demo-contract", "value": "static final-frame HTML; [data-anim] enables motion; no [data-playing] pauses all animation", "purpose": "Every demo and the live session window." },
+      { "name": "grid-field", "value": "48px straight pixel-snapped cells, 220px eased cursor light, no warp or drift, frames only while the light moves", "purpose": "Mouse-reactive background grid; fine pointers only; one static frame under reduced motion." },
+      { "name": "parallax", "value": "data-parallax fraction (default 0.06), clamp 80px; pointer parallax on the window lerp 0.08", "purpose": "Gentle depth; off under reduced motion and on compact layouts." },
+      { "name": "rec-pulse", "value": "1.6s ease-in-out infinite", "purpose": "REC dot, only under [data-anim]." },
+      { "name": "reduced-motion", "value": "animation and transition durations 0.01ms; smooth scroll off", "purpose": "Global prefers-reduced-motion: reduce override." }
+    ],
+    "breakpoints": [
+      { "name": "phone", "value": "40rem" },
+      { "name": "tablet", "value": "48rem" },
+      { "name": "wide-rows", "value": "56rem" },
+      { "name": "desktop", "value": "64rem" },
+      { "name": "wide", "value": "80rem" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one amber action per view: the download for the visitor's OS.",
+      "html": "<a class=\"ds-btn ds-btn-primary\" href=\"#\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 15V3\"/><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><path d=\"m7 10 5 5 5-5\"/></svg>Download for macOS</a>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 0.55rem; height: 3.25rem; padding-inline: 1.5rem; border-radius: 0.8rem; font-family: var(--font-sans, 'Geist Variable', system-ui, sans-serif); font-weight: 560; font-size: 1.02rem; letter-spacing: -0.005em; white-space: nowrap; text-decoration: none; transition: background-color 160ms cubic-bezier(0.16,1,0.3,1), transform 160ms cubic-bezier(0.16,1,0.3,1), box-shadow 200ms cubic-bezier(0.16,1,0.3,1); } .ds-btn:active { transform: translateY(1px); } .ds-btn:focus-visible { outline: 2px solid var(--ring, oklch(0.78 0.14 65)); outline-offset: 3px; } .ds-btn-primary { background: var(--live, oklch(0.78 0.14 65)); color: var(--live-foreground, oklch(0.18 0.003 60)); box-shadow: 0 1px 0 oklch(1 0 0 / 28%) inset, 0 6px 18px -8px color-mix(in oklch, var(--live, oklch(0.78 0.14 65)) 70%, transparent); } .ds-btn-primary:hover { background: color-mix(in oklch, var(--live, oklch(0.78 0.14 65)) 88%, white); box-shadow: 0 1px 0 oklch(1 0 0 / 30%) inset, 0 10px 26px -10px color-mix(in oklch, var(--live, oklch(0.78 0.14 65)) 80%, transparent); }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Card fill with a hairline; the other platform's download and secondary actions.",
+      "html": "<a class=\"ds-btn2\" href=\"#\">Download for Windows</a>",
+      "css": ".ds-btn2 { display: inline-flex; align-items: center; height: 2.75rem; padding-inline: 1.15rem; border-radius: 0.7rem; background: var(--card, oklch(0.2 0.003 60)); color: var(--foreground, oklch(0.96 0.003 60)); border: 1px solid var(--hairline, oklch(0.34 0.005 60 / 55%)); font-family: var(--font-sans, 'Geist Variable', system-ui, sans-serif); font-weight: 560; font-size: 0.95rem; text-decoration: none; transition: background-color 160ms cubic-bezier(0.16,1,0.3,1), border-color 160ms cubic-bezier(0.16,1,0.3,1), transform 160ms; } .ds-btn2:hover { background: var(--accent, oklch(0.26 0.004 60)); border-color: color-mix(in oklch, var(--foreground, oklch(0.96 0.003 60)) 22%, transparent); } .ds-btn2:active { transform: translateY(1px); } .ds-btn2:focus-visible { outline: 2px solid var(--ring, oklch(0.78 0.14 65)); outline-offset: 3px; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Ash-ink text action with a faint wash on hover.",
+      "html": "<button class=\"ds-ghost\" type=\"button\">View on GitHub</button>",
+      "css": ".ds-ghost { height: 2.75rem; padding-inline: 1.15rem; border: 0; border-radius: 0.7rem; background: transparent; color: var(--muted-foreground, oklch(0.68 0.004 60)); font-family: var(--font-sans, 'Geist Variable', system-ui, sans-serif); font-weight: 560; font-size: 0.95rem; cursor: pointer; transition: color 160ms, background-color 160ms; } .ds-ghost:hover { color: var(--foreground, oklch(0.96 0.003 60)); background: color-mix(in oklch, var(--foreground, oklch(0.96 0.003 60)) 6%, transparent); } .ds-ghost:focus-visible { outline: 2px solid var(--ring, oklch(0.78 0.14 65)); outline-offset: 3px; }"
+    },
+    {
+      "name": "Navigation",
+      "kind": "nav",
+      "refersTo": "nav-trigger",
+      "description": "Translucent blurred header; one non-wrapping line of ash-ink triggers.",
+      "html": "<nav class=\"ds-nav\"><a class=\"ds-nav-t\" href=\"#\">Features</a><a class=\"ds-nav-t\" href=\"#\">Compare</a><a class=\"ds-nav-t is-active\" href=\"#\" aria-current=\"page\">Guides</a><a class=\"ds-nav-t\" href=\"#\">Changelog</a></nav>",
+      "css": ".ds-nav { display: flex; gap: 2px; white-space: nowrap; padding: 0.5rem 1rem; background: color-mix(in oklch, var(--background, oklch(0.16 0.003 60)) 90%, transparent); backdrop-filter: blur(12px) saturate(1.2); border-bottom: 1px solid var(--hairline, oklch(0.34 0.005 60 / 55%)); font-family: var(--font-sans, 'Geist Variable', system-ui, sans-serif); font-size: 0.92rem; } .ds-nav-t { display: inline-flex; align-items: center; height: 2.25rem; padding-inline: 0.7rem; border-radius: 0.55rem; color: var(--muted-foreground, oklch(0.68 0.004 60)); font-weight: 500; text-decoration: none; transition: color 150ms, background-color 150ms; } .ds-nav-t:hover { color: var(--foreground, oklch(0.96 0.003 60)); background: color-mix(in oklch, var(--foreground, oklch(0.96 0.003 60)) 6%, transparent); } .ds-nav-t.is-active { color: var(--foreground, oklch(0.96 0.003 60)); } .ds-nav-t:focus-visible { outline: 2px solid var(--ring, oklch(0.78 0.14 65)); outline-offset: 3px; }"
+    },
+    {
+      "name": "Badge and Kbd",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "Hairline pill badge beside a keycap with a 2px bottom edge.",
+      "html": "<span class=\"ds-badge\">Alpha</span> <kbd class=\"ds-kbd\">⌘</kbd><kbd class=\"ds-kbd\">K</kbd>",
+      "css": ".ds-badge { display: inline-flex; align-items: center; height: 1.5rem; padding-inline: 0.55rem; border-radius: 999px; border: 1px solid var(--hairline, oklch(0.34 0.005 60 / 55%)); background: color-mix(in oklch, var(--card, oklch(0.2 0.003 60)) 80%, transparent); color: var(--muted-foreground, oklch(0.68 0.004 60)); font-family: var(--font-sans, 'Geist Variable', system-ui, sans-serif); font-size: 0.75rem; font-weight: 520; line-height: 1; } .ds-kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 1.7em; height: 1.7em; padding-inline: 0.45em; margin-left: 2px; border-radius: 0.4em; border: 1px solid var(--hairline, oklch(0.34 0.005 60 / 55%)); border-bottom-width: 2px; background: var(--card, oklch(0.2 0.003 60)); color: var(--foreground, oklch(0.96 0.003 60)); font-family: var(--font-mono, 'Geist Mono Variable', ui-monospace, monospace); font-size: 0.82em; font-weight: 500; line-height: 1; }"
+    },
+    {
+      "name": "Citation Chip and REC Pill",
+      "kind": "chip",
+      "refersTo": "citation-chip-active",
+      "description": "Where the product acts: an active timestamp citation and the live REC timer.",
+      "html": "<span class=\"ds-cite\">2:01</span> <span class=\"ds-cite is-active\">5:17</span> <span class=\"ds-rec\">2:14</span>",
+      "css": ".ds-cite { display: inline-flex; align-items: center; padding: 1px 4px; border-radius: 4px; background: var(--accent, oklch(0.26 0.004 60)); color: var(--accent-foreground, oklch(0.96 0.003 60)); font-family: var(--font-sans, 'Geist Variable', system-ui, sans-serif); font-size: 10px; font-weight: 500; font-variant-numeric: tabular-nums; transition: background-color 200ms, color 200ms, box-shadow 200ms; } .ds-cite.is-active, .ds-cite:hover { background: var(--live-soft, oklch(0.78 0.14 65 / 13%)); color: var(--live-ink, oklch(0.82 0.13 70)); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--live, oklch(0.78 0.14 65)) 55%, transparent); } .ds-rec { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding-inline: 9px; border-radius: 999px; border: 1px solid color-mix(in oklch, var(--live, oklch(0.78 0.14 65)) 55%, transparent); background: var(--live-soft, oklch(0.78 0.14 65 / 13%)); color: var(--live-ink, oklch(0.82 0.13 70)); font-family: var(--font-mono, 'Geist Mono Variable', ui-monospace, monospace); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; } .ds-rec::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--live, oklch(0.78 0.14 65)); box-shadow: 0 0 8px var(--live, oklch(0.78 0.14 65)); animation: ds-pulse 1.6s ease-in-out infinite; } @keyframes ds-pulse { 50% { opacity: 0.35; box-shadow: 0 0 0 transparent; } } @media (prefers-reduced-motion: reduce) { .ds-rec::before { animation: none; } }"
+    },
+    {
+      "name": "Hairline Index Row",
+      "kind": "card",
+      "refersTo": "index-row",
+      "description": "The collection pattern: hairline-divided rows with a bordered icon tile, title, one line, and a hover arrow. Replaces card grids.",
+      "html": "<ul class=\"ds-rows\"><li><a class=\"ds-row\" href=\"#\"><span class=\"ds-row-ic\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z\"/><path d=\"M19 10v2a7 7 0 0 1-14 0v-2\"/><path d=\"M12 19v3\"/></svg></span><span class=\"ds-row-t\"><b>Bot-free recording</b><small>Captures your mic and system audio on your machine.</small></span><span class=\"ds-row-a\">→</span></a></li><li><a class=\"ds-row\" href=\"#\"><span class=\"ds-row-ic\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 12a9 9 0 1 0 3-6.7L3 8\"/><path d=\"M3 3v5h5\"/></svg></span><span class=\"ds-row-t\"><b>Rewind</b><small>Start from audio captured before you pressed record.</small></span><span class=\"ds-row-a\">→</span></a></li></ul>",
+      "css": ".ds-rows { list-style: none; margin: 0; padding: 0; border-top: 1px solid color-mix(in oklch, var(--foreground, oklch(0.96 0.003 60)) 30%, transparent); font-family: var(--font-sans, 'Geist Variable', system-ui, sans-serif); } .ds-rows li { border-bottom: 1px solid var(--hairline, oklch(0.34 0.005 60 / 55%)); } .ds-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 1rem; align-items: start; padding: 1.15rem 0.75rem; border-radius: 0.8rem; color: var(--foreground, oklch(0.96 0.003 60)); text-decoration: none; transition: background-color 160ms; } .ds-row:hover { background: color-mix(in oklch, var(--foreground, oklch(0.96 0.003 60)) 4.5%, transparent); } .ds-row:focus-visible { outline: 2px solid var(--ring, oklch(0.78 0.14 65)); outline-offset: 3px; } .ds-row-ic { display: inline-flex; align-items: center; justify-content: center; width: 2rem; height: 2rem; border-radius: 0.55rem; border: 1px solid var(--hairline, oklch(0.34 0.005 60 / 55%)); background: var(--card, oklch(0.2 0.003 60)); color: var(--muted-foreground, oklch(0.68 0.004 60)); transition: color 160ms, border-color 160ms; } .ds-row:hover .ds-row-ic { color: var(--live-ink, oklch(0.82 0.13 70)); border-color: color-mix(in oklch, var(--live, oklch(0.78 0.14 65)) 50%, transparent); } .ds-row-t { display: grid; } .ds-row-t b { font-weight: 580; } .ds-row-t small { font-size: 0.9rem; line-height: 1.5; color: var(--muted-foreground, oklch(0.68 0.004 60)); } .ds-row-a { color: var(--muted-foreground, oklch(0.68 0.004 60)); opacity: 0; translate: -4px 0; transition: opacity 160ms, translate 160ms cubic-bezier(0.16,1,0.3,1); } .ds-row:hover .ds-row-a { opacity: 1; translate: 0 0; }"
+    },
+    {
+      "name": "App Window with Transcript",
+      "kind": "custom",
+      "refersTo": "app-window",
+      "description": "Signature recreation: macOS window in the app's tokens, mic bubbles right, system bubbles left, an amber cited line.",
+      "html": "<div class=\"ds-win\"><div class=\"ds-bar\"><span class=\"ds-lights\"><i></i><i></i><i></i></span><span class=\"ds-title\">Q3 Roadmap Planning Sync</span></div><div class=\"ds-tr\"><div class=\"ds-seg sys\"><div class=\"ds-bub\">Can we lock the workspaces scope this week?</div><div class=\"ds-time\">4:58</div></div><div class=\"ds-seg mic\"><div class=\"ds-bub\">Yes. Workspaces ship first, sharing follows.</div><div class=\"ds-time\">5:17</div></div><div class=\"ds-seg sys cited\"><div class=\"ds-bub\">Fictional demo content.</div><div class=\"ds-time\">5:30</div></div></div></div>",
+      "css": ".ds-win { max-width: 26rem; overflow: hidden; border-radius: 12px; border: 1px solid var(--hairline, oklch(0.34 0.005 60 / 55%)); background: var(--background, oklch(0.16 0.003 60)); box-shadow: var(--shadow-window, 0 1px 0 oklch(1 0 0 / 4%) inset, 0 30px 80px -20px oklch(0 0 0 / 70%), 0 12px 24px -12px oklch(0 0 0 / 60%)); font-family: var(--font-sans, 'Geist Variable', system-ui, sans-serif); color: var(--foreground, oklch(0.96 0.003 60)); } .ds-bar { display: flex; align-items: center; gap: 8px; height: 36px; padding-inline: 13px; border-bottom: 1px solid var(--border, oklch(0.3 0.004 60 / 60%)); background: var(--sidebar, oklch(0.18 0.003 60)); font-size: 12px; } .ds-lights { display: flex; gap: 7px; margin-right: 6px; } .ds-lights i { width: 11px; height: 11px; border-radius: 50%; background: #ff5f57; } .ds-lights i:nth-child(2) { background: #febc2e; } .ds-lights i:nth-child(3) { background: #28c840; } .ds-title { font-weight: 560; } .ds-tr { display: grid; gap: 10px; padding: 14px; } .ds-seg { display: flex; flex-direction: column; max-width: 80%; } .ds-seg.mic { align-self: end; align-items: end; } .ds-bub { border-radius: 16px; padding: 6px 10px; font-size: 12px; line-height: 1.6; outline: 2px solid transparent; outline-offset: 2px; transition: outline-color 300ms, box-shadow 300ms; } .ds-seg.mic .ds-bub { background: var(--primary, oklch(0.78 0.14 65)); color: var(--primary-foreground, oklch(0.18 0.003 60)); border-bottom-right-radius: 6px; } .ds-seg.sys .ds-bub { background: var(--muted, oklch(0.24 0.003 60)); border-bottom-left-radius: 6px; } .ds-seg.cited .ds-bub { outline-color: var(--live, oklch(0.78 0.14 65)); box-shadow: 0 0 0 6px var(--live-soft, oklch(0.78 0.14 65 / 13%)); } .ds-time { margin-top: 2px; font-size: 9px; color: var(--muted-foreground, oklch(0.68 0.004 60)); font-variant-numeric: tabular-nums; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Live Session",
+    "overview": "The site is not a brochure about the app; it is the app's own room. The ground, cards, hairlines and type tokens are copied from the desktop app's `index.css`, so a visitor who later opens YapStack recognizes the place. The page is dark-first: warm charcoal with near-white bone ink, a faint 48px technical grid behind everything, and app chrome redrawn faithfully (traffic lights, sidebar folders, mic bubbles on the right and system bubbles on the left, citation chips, the command palette). The light theme mirrors the app's warm-neutral light tokens rather than being a separate design.\n\nScroll is the playhead. On the homepage one fictional meeting records, rewinds, gets asked, searched and dictated into as the visitor reads, inside a pinned window that starts full width under the headline and docks into its column. Text arrives the way the product produces it: it develops out of noise, left to right, without reflow. Motion is a demonstration of the product, never decoration, and every animated surface has a meaningful static final frame for no-JS and reduced-motion readers.\n\nDensity is calm and editorial outside the window and app-dense inside it. Structure comes from hairline rules and row lists, not from boxes. One amber does all the signalling.",
+    "keyCharacteristics": [
+      "Dark warm charcoal (hue 60) ground with tonal, not chromatic, layering.",
+      "One amber, lit only where the product acts.",
+      "Bricolage Grotesque display over Geist body; Geist Mono for timestamps, keys and code.",
+      "Hairline row lists and ledgers instead of card grids.",
+      "App surfaces recreated in HTML/SVG with the app's own tokens; real captures only through `<Screenshot>`.",
+      "Motion that is the product demonstrating itself, with a static final frame underneath."
+    ],
+    "rules": [
+      { "name": "The Amber Acts Rule", "body": "Amber marks only where the product acts: the primary action, live audio, REC, citations, the active state (rail, current page). It never fills a decorative shape, a heading or a section background. Test: if removing the amber would hide what the product is doing or what to press, it belongs; otherwise it does not.", "section": "colors" },
+      { "name": "The One World Rule", "body": "Surface tokens come from the desktop app. A new surface token is added to the app's vocabulary first or not at all; the site does not invent a second palette.", "section": "colors" },
+      { "name": "The Tracking Floor Rule", "body": "Display tracking tightens with size but never below -0.04em, and display never exceeds 6rem.", "section": "typography" },
+      { "name": "The Numbers Align Rule", "body": "Times, timers, kbd, code and table cells use tabular numerals; timestamps are mono.", "section": "typography" },
+      { "name": "The Hairline List Rule", "body": "Collections are row lists divided by hairlines (feature index, privacy ledger, entry lists, related links), never grids of same-size cards. A row may carry a small bordered icon tile, a title, one line, and a hover-revealed arrow.", "section": "layout" },
+      { "name": "The Nav Fits Rule", "body": "The desktop navigation is a single non-wrapping line from 64rem up; triggers are `white-space: nowrap`.", "section": "layout" },
+      { "name": "The Objects Float Rule", "body": "Only windows, menus and the primary action cast shadows. Sections, rows and text panels stay flat on the ground.", "section": "elevation" }
+    ],
+    "dos": [
+      "**Do** take every surface color from the app's tokens and pair each with its light-theme twin.",
+      "**Do** keep amber to where the product acts: primary action, live audio, REC, citations, active state.",
+      "**Do** ship every animated surface as its static final frame, enabling motion only under `[data-anim]` and running it only while `[data-playing]`.",
+      "**Do** honor `prefers-reduced-motion`: the grid draws one static frame, parallax is off, the dock starts docked, demos stay on their final frame.",
+      "**Do** build text arrivals with the develop-from-noise effect, which keeps the final width so nothing reflows.",
+      "**Do** show real app UI through `<Screenshot>` with phone crops, and label demo content as fictional.",
+      "**Do** list collections as hairline rows with a label column.",
+      "**Do** use the expo-out curve (`cubic-bezier(0.16, 1, 0.3, 1)`) at 140 to 240ms for state changes."
+    ],
+    "donts": [
+      "**Don't** put an eyebrow or kicker above a marketing headline. Small uppercase group headings appear only inside app recreations, where the app itself renders them (command palette groups, sidebar section labels).",
+      "**Don't** lay out features as a grid of same-size cards with icons; use the hairline row list.",
+      "**Don't** use amber for decoration, headings, backgrounds or illustration fills.",
+      "**Don't** add shadows to sections, rows or text panels; only windows, menus and the primary action float.",
+      "**Don't** ship a raster without its provenance, and don't upscale a capture beyond its pixels.",
+      "**Don't** let the desktop nav wrap; it stays one line from 64rem up."
+    ]
+  }
+}

@@ -1,0 +1,63 @@
+---
+/** Visual breadcrumb trail (the BreadcrumbList JSON-LD is emitted by the page). */
+import { ChevronRight } from "@lucide/astro";
+import type { Crumb } from "../../lib/page";
+
+interface Props {
+  trail: Crumb[];
+}
+const { trail } = Astro.props;
+---
+
+{
+  trail.length > 1 && (
+    <nav aria-label="Breadcrumb" class="crumbs">
+      <ol>
+        {trail.map((c, i) => (
+          <li>
+            {i < trail.length - 1 ? (
+              <>
+                <a href={c.path}>{c.name}</a>
+                <ChevronRight size={13} aria-hidden="true" class="sep" />
+              </>
+            ) : (
+              <span aria-current="page">{c.name}</span>
+            )}
+          </li>
+        ))}
+      </ol>
+    </nav>
+  )
+}
+
+<style>
+  .crumbs ol {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.15rem 0.35rem;
+    font-size: 0.84rem;
+    color: var(--muted-foreground);
+  }
+  .crumbs li {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .crumbs a {
+    text-decoration: none;
+    border-radius: 4px;
+    transition: color 150ms;
+  }
+  .crumbs a:hover {
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: var(--live);
+  }
+  .crumbs :global(.sep) {
+    color: var(--faint);
+  }
+  .crumbs [aria-current] {
+    color: var(--foreground);
+  }
+</style>

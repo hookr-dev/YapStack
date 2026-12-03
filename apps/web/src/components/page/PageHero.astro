@@ -1,0 +1,211 @@
+---
+/**
+ * Hero shared by every template: breadcrumbs, H1, lede, meta row (shortcut
+ * chips, badge), actions, and an optional aside (demo) and visual (wide
+ * screenshot) below.
+ */
+import { ArrowRight, Download as DownloadIcon } from "@lucide/astro";
+import Breadcrumbs from "./Breadcrumbs.astro";
+import Kbd from "../mdx/Kbd.astro";
+import type { Crumb } from "../../lib/page";
+import { FEATURE_SHORTCUTS, SITE } from "../../config/site";
+import { knownPaths } from "../../lib/content";
+
+interface Props {
+  h1: string;
+  lede: string;
+  path: string;
+  trail: Crumb[];
+  badge?: string;
+  /** Show the default shortcut chips for this path (features). */
+  shortcuts?: boolean;
+  /** Primary + secondary actions. Default: Download + nothing. */
+  actions?: "download" | "none";
+  secondary?: { href: string; label: string };
+  /** Extra line under the lede (e.g. "Compared on ..."). */
+  note?: string;
+  size?: "lg" | "md";
+}
+
+const { h1, lede, path, trail, badge, shortcuts = false, actions = "download", secondary, note, size = "lg" } = Astro.props;
+const chips = shortcuts ? (FEATURE_SHORTCUTS[path] ?? []) : [];
+const downloadHref = (await knownPaths()).has("/download/") && path !== "/download/" ? "/download/" : SITE.releases;
+// Render slots up front: a slot forwarded through a conditional can be
+// "present" yet empty, so decide on the rendered markup.
+const slot = async (name: string) => (Astro.slots.has(name) ? (await Astro.slots.render(name)).trim() : "");
+const actionsHtml = await slot("actions");
+const asideHtml = await slot("aside");
+const visualHtml = await slot("visual");
+const hasAside = asideHtml.length > 0;
+---
+
+<section class="phero">
+  <div class="container-site">
+    <Breadcrumbs trail={trail} />
+    <div class:list={["phero-grid", { "has-aside": hasAside }]}>
+      <div class="phero-copy">
+        <h1 class:list={[size === "lg" ? "text-display-lg" : "text-display-md", "phero-h1"]}>{h1}</h1>
+        <p class="text-lede phero-lede">{lede}</p>
+        {note && <p class="phero-note">{note}</p>}
+        {
+          (chips.length > 0 || badge) && (
+            <ul class="phero-meta" aria-label="At a glance">
+              {chips.map((c) => (
+                <li class="chip">
+                  <Kbd mac={c.mac} win={c.win} />
+                  <span>{c.label}</span>
+                </li>
+              ))}
+              {badge && <li class="badge">{badge}</li>}
+            </ul>
+          )
+        }
+        {actionsHtml && <div class="phero-actions" set:html={actionsHtml} />}
+        {
+          !actionsHtml && actions === "download" && (
+            <div class="phero-actions">
+              <a href={downloadHref} class="btn btn-primary">
+                <DownloadIcon size={17} aria-hidden="true" />
+                Download free
+              </a>
+              {secondary && (
+                <a href={secondary.href} class="btn btn-ghost">
+                  {secondary.label}
+                  <ArrowRight size={16} aria-hidden="true" />
+                </a>
+              )}
+            </div>
+          )
+        }
+      </div>
+      {
+        hasAside && (
+          <div class="phero-aside" data-parallax="0.04" set:html={asideHtml} />
+        )
+      }
+    </div>
+    {
+      visualHtml && <div class="phero-visual" data-parallax="0.035" set:html={visualHtml} />
+    }
+  </div>
+</section>
+
+<style>
+  .phero {
+    padding-top: 1.75rem;
+  }
+  .phero-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2.5rem;
+    margin-top: 2.25rem;
+  }
+  @media (width >= 64rem) {
+    .phero-grid {
+      margin-top: 3rem;
+    }
+    .phero-grid.has-aside {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+      align-items: center;
+      gap: 3.5rem;
+    }
+  }
+  .phero-copy {
+    max-width: 46rem;
+  }
+  .phero-h1 {
+    max-width: 17ch;
+  }
+  @media (width >= 64rem) {
+    .has-aside .phero-h1 {
+      max-width: 16ch;
+      font-size: clamp(2.25rem, 1.4rem + 1.9vw, 3.35rem);
+      line-height: 1.04;
+    }
+  }
+  .phero-lede {
+    margin-top: 1.25rem;
+    max-width: 58ch;
+  }
+  .phero-note {
+    margin-top: 0.75rem;
+    font-size: 0.85rem;
+    color: var(--muted-foreground);
+  }
+  .phero-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 1.5rem;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.55rem;
+    height: 2.1rem;
+    padding: 0 0.75rem 0 0.4rem;
+    border: 1px solid var(--hairline);
+    border-radius: 0.65rem;
+    background: color-mix(in oklch, var(--card) 80%, transparent);
+    font-size: 0.84rem;
+    color: var(--muted-foreground);
+  }
+  .phero-meta .badge {
+    height: 2.1rem;
+    padding-inline: 0.8rem;
+    border-radius: 0.65rem;
+    font-size: 0.8rem;
+  }
+  .phero-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+    margin-top: 2rem;
+  }
+  .phero-visual {
+    margin-top: 3rem;
+  }
+  .phero-visual :global(.shot),
+  .phero-visual :global(.demo) {
+    margin-block: 0;
+  }
+  .phero-visual :global(.shot:not(.contained)) {
+    margin-inline: auto;
+  }
+  .phero-aside :global(.demo) {
+    margin-block: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .phero-copy > * {
+      animation: phero-in 900ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    }
+    .phero-copy > :nth-child(2) {
+      animation-delay: 70ms;
+    }
+    .phero-copy > :nth-child(n + 3) {
+      animation-delay: 140ms;
+    }
+    .phero-visual,
+    .phero-aside {
+      animation: phero-shot 1200ms 120ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+    }
+  }
+  @keyframes phero-in {
+    from {
+      opacity: 0.35;
+      transform: translateY(10px);
+      filter: blur(3px);
+    }
+  }
+  @keyframes phero-shot {
+    from {
+      opacity: 0.3;
+      clip-path: inset(6% 4% 0 4% round 18px);
+      translate: 0 22px;
+    }
+    to {
+      clip-path: inset(0 0 0 0 round 0);
+    }
+  }
+</style>

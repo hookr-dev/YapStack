@@ -1,0 +1,199 @@
+---
+import { Sparkles, Network, Server, RefreshCw, Pencil, Trash, Plus, LoaderCircle } from "@lucide/astro";
+import DemoShell from "./DemoShell.astro";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+// Kinds and local presets: ConnectionsSection.tsx, CustomProviderFields.tsx
+const rows = [
+  { name: "OpenAI", kind: "OpenAI", icon: Sparkles, url: "https://api.openai.com/v1", models: "24 models", },
+  { name: "OpenRouter", kind: "OpenRouter", icon: Network, url: "https://openrouter.ai/api/v1", models: "312 models", },
+  { name: "Ollama", kind: "Custom", icon: Server, url: "http://127.0.0.1:11434/v1", models: "3 models", },
+  { name: "LM Studio", kind: "Custom", icon: Server, url: "http://127.0.0.1:1234/v1", models: "2 models", },
+  { name: "llama.cpp", kind: "Custom", icon: Server, url: "http://127.0.0.1:8080/v1", models: "1 model", },
+  { name: "vLLM", kind: "Custom", icon: Server, url: "http://127.0.0.1:8000/v1", models: "1 model", },
+];
+---
+
+<DemoShell
+  name="providers"
+  class={className}
+  caption={caption}
+  defaultCaption="Connect a cloud provider, a model on your own machine, or nothing."
+  description="Recreation of YapStack's AI Connections settings: connections for OpenAI, OpenRouter, and local OpenAI-compatible servers (Ollama, LM Studio, llama.cpp and vLLM on 127.0.0.1) added as Custom connections, each showing its endpoint and how many models it offers."
+>
+  <div class="pv-set">
+    <div class="ps-head">
+      <div>
+        <p class="ps-h">Connections</p>
+        <p class="ps-sub">A provider’s API key and endpoint.</p>
+      </div>
+      <span class="ps-add"><Plus size={12} /> Add Connection</span>
+    </div>
+    <div class="ps-list">
+      {
+        rows.map((r) => (
+          <div class="ps-row">
+            <r.icon size={14} class="ps-icon" />
+            <div class="min-w-0 flex-1">
+              <div class="ps-name">
+                <span>{r.name}</span>
+                <span class="ps-kind">{r.kind}</span>
+              </div>
+              <div class="ps-line">
+                <span class="truncate">{r.url}</span>
+                <span class="ps-sep">·</span>
+                <span class="ps-models" data-models={r.models}>
+                  {r.models}
+                </span>
+              </div>
+            </div>
+            <span class="ps-btns">
+              <RefreshCw size={12} />
+              <Pencil size={12} />
+              <Trash size={12} />
+            </span>
+          </div>
+        ))
+      }
+    </div>
+    <template data-spinner><LoaderCircle size={10} class="ps-spin" /></template>
+  </div>
+</DemoShell>
+
+<style>
+  .pv-set {
+    max-width: 38rem;
+    padding: 16px;
+    border-radius: 14px;
+    border: 1px solid var(--hairline);
+    background: var(--background);
+    box-shadow: var(--shadow-window);
+  }
+  .ps-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 8px;
+  }
+  .ps-h {
+    font-size: 11px;
+    font-weight: 500;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  .ps-sub {
+    font-size: 11px;
+    color: color-mix(in oklch, var(--muted-foreground) 70%, transparent);
+  }
+  .ps-add {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 5px 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  .ps-list {
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--card);
+  }
+  .ps-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    transition: background-color 300ms;
+  }
+  .ps-row + .ps-row {
+    border-top: 1px solid var(--border);
+  }
+  .ps-row.is-hl {
+    background: color-mix(in oklch, var(--foreground) 4%, transparent);
+  }
+  .ps-row :global(.ps-icon) {
+    flex: none;
+    color: var(--muted-foreground);
+  }
+  .ps-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .ps-kind {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--secondary);
+    font-size: 10px;
+    font-weight: 500;
+  }
+  .ps-line {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .ps-sep {
+    opacity: 0.5;
+  }
+  .ps-models {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 4px;
+  }
+  [data-anim] .ps-models :global(.ps-spin) {
+    animation: ps-spin 0.9s linear infinite;
+  }
+  @keyframes ps-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .ps-btns {
+    display: inline-flex;
+    gap: 12px;
+    flex: none;
+    color: var(--muted-foreground);
+  }
+  @media (width < 32rem) {
+    .ps-btns {
+      display: none;
+    }
+  }
+</style>
+
+<script>
+  import { $, $$, registerDemo } from "../../scripts/demo-runtime";
+  registerDemo("providers", (root) => {
+    const rows = $$(root, ".ps-row");
+    const tpl = $<HTMLTemplateElement>(root, "template[data-spinner]");
+    return {
+      async run(clock) {
+        for (const row of rows) {
+          const m = $(row, "[data-models]");
+          row.classList.add("is-hl");
+          m.replaceChildren(tpl.content.cloneNode(true), document.createTextNode("Fetching…"));
+          await clock.sleep(900);
+          m.textContent = m.dataset.models ?? "";
+          await clock.sleep(500);
+          row.classList.remove("is-hl");
+        }
+        await clock.sleep(2500);
+      },
+    };
+  });
+</script>

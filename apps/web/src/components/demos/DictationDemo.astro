@@ -1,0 +1,274 @@
+---
+import DemoShell from "./DemoShell.astro";
+import LogoMark from "../LogoMark.astro";
+import { bars } from "../../lib/demo-data";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+const wave = bars(18, 5, 0.25);
+const pasted = "Offline mode follows two weeks later, once the sync rewrite lands.";
+---
+
+<DemoShell
+  name="dictation"
+  class={className}
+  caption={caption}
+  defaultCaption="Hold the shortcut, speak, let go: the text is pasted at your cursor through the clipboard."
+  description="Recreation of YapStack dictation: while the Raw Dictation shortcut (Control Shift D on Mac, Ctrl Shift D on Windows) is held, a small bubble shows Raw Dictation; on release it shows Transcribing, then Pasted, and the spoken sentence appears at the cursor in another app's editor."
+>
+  <div class="dc-stage">
+    <div class="app-win dc-editor">
+      <div class="app-bar">
+        <span class="lights"><i></i><i></i><i></i></span>
+        <span class="title">release-notes.md</span>
+      </div>
+      <div class="dc-doc">
+        <p class="dc-h"># Release notes</p>
+        <p>Workspaces ship October 14.</p>
+        <p class="dc-line"><span class="dc-paste" data-paste>{pasted}</span><span class="dc-caret"></span></p>
+      </div>
+    </div>
+
+    <div class="dc-hold" data-hold>
+      <span class="dc-keys">
+        <span class="kbd dc-key"><span class="os-mac">⌃</span><span class="os-win">Ctrl</span></span>
+        <span class="kbd dc-key"><span class="os-mac">⇧</span><span class="os-win">Shift</span></span>
+        <span class="kbd dc-key">D</span>
+      </span>
+      <span class="wave dc-wave">{wave.map((s) => <i style={s} />)}</span>
+    </div>
+
+    <div class="dc-bubble" data-bubble data-state="pasted">
+      <span class="dc-ring"><LogoMark class="dc-logo" /></span>
+      <span class="dc-label" data-label>Pasted</span>
+    </div>
+  </div>
+</DemoShell>
+
+<style>
+  .dc-stage {
+    position: relative;
+    max-width: 44rem;
+    padding-bottom: 4.25rem;
+  }
+  .dc-doc {
+    min-height: 11rem;
+    padding: 18px 22px 22px;
+    font-size: 14px;
+    line-height: 1.7;
+    background: var(--card);
+  }
+  .dc-doc p + p {
+    margin-top: 4px;
+  }
+  .dc-h {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--muted-foreground);
+  }
+  .dc-paste {
+    border-radius: 3px;
+    transition: background-color 1200ms ease-out;
+  }
+  .dc-paste.is-fresh {
+    background: color-mix(in oklch, var(--live) 30%, transparent);
+    transition: none;
+  }
+  .dc-caret {
+    display: inline-block;
+    width: 1.5px;
+    height: 1.15em;
+    margin-left: 1px;
+    vertical-align: -0.2em;
+    background: var(--live);
+  }
+  [data-anim] .dc-caret {
+    animation: caret 1.05s steps(1) infinite;
+  }
+  @keyframes caret {
+    50% {
+      opacity: 0;
+    }
+  }
+
+  .dc-hold {
+    position: absolute;
+    left: 0;
+    bottom: 0.4rem;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .dc-keys {
+    display: inline-flex;
+    gap: 5px;
+    font-size: 15px;
+  }
+  .dc-key {
+    min-width: 2.1em;
+    height: 2.1em;
+    justify-content: center;
+    transition:
+      transform 120ms,
+      border-bottom-width 120ms,
+      background-color 160ms,
+      border-color 160ms;
+  }
+  .dc-hold.is-down .dc-key {
+    transform: translateY(1px);
+    border-bottom-width: 1px;
+    border-color: color-mix(in oklch, var(--live) 60%, transparent);
+    background: var(--live-soft);
+  }
+  .dc-wave {
+    width: 7.5rem;
+    height: 22px;
+    opacity: 0.25;
+    transition: opacity 250ms;
+  }
+  .dc-wave i {
+    background: var(--muted-foreground);
+  }
+  .dc-hold.is-down .dc-wave {
+    opacity: 1;
+  }
+  .dc-hold.is-down .dc-wave i {
+    background: var(--live);
+  }
+  :global(html[data-os="win"]) .os-mac,
+  :global(html:not([data-os="win"])) .os-win {
+    display: none;
+  }
+
+  /* The real overlay: DictationBubble.tsx */
+  .dc-bubble {
+    position: absolute;
+    right: 0;
+    bottom: 0.25rem;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px;
+    border-radius: 999px;
+    background: var(--background);
+    border: 1px solid color-mix(in oklch, var(--foreground) 10%, transparent);
+    box-shadow: var(--shadow-pop);
+    transition:
+      opacity 260ms,
+      transform 320ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @media (width >= 40rem) {
+    .dc-bubble {
+      right: auto;
+      left: 50%;
+      translate: -50% 0;
+    }
+  }
+  .dc-bubble[data-hidden] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+  .dc-ring {
+    display: flex;
+    width: 20px;
+    height: 20px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 50%;
+    background: #1c1917;
+    box-shadow: 0 0 0 2px var(--ring-c), 0 0 12px var(--glow-c);
+    transition: box-shadow 300ms;
+  }
+  .dc-ring :global(.dc-logo) {
+    height: 12px;
+    width: auto;
+    color: #fff;
+  }
+  .dc-label {
+    padding-right: 4px;
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--text-c);
+    transition: color 300ms;
+  }
+  .dc-bubble[data-state="recording"] {
+    --ring-c: #ef4444;
+    --glow-c: rgb(239 68 68 / 50%);
+    --text-c: #f87171;
+  }
+  .dc-bubble[data-state="transcribing"] {
+    --ring-c: #3b82f6;
+    --glow-c: rgb(59 130 246 / 50%);
+    --text-c: #60a5fa;
+  }
+  .dc-bubble[data-state="pasted"] {
+    --ring-c: #22c55e;
+    --glow-c: transparent;
+    --text-c: #4ade80;
+  }
+  :global(:root[data-theme="light"]) .dc-bubble[data-state="recording"] {
+    --text-c: #dc2626;
+  }
+  :global(:root[data-theme="light"]) .dc-bubble[data-state="transcribing"] {
+    --text-c: #2563eb;
+  }
+  :global(:root[data-theme="light"]) .dc-bubble[data-state="pasted"] {
+    --text-c: #16a34a;
+  }
+  [data-anim] .dc-bubble[data-state="recording"] .dc-ring,
+  [data-anim] .dc-bubble[data-state="transcribing"] .dc-ring {
+    animation: ring-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+  @keyframes ring-pulse {
+    50% {
+      opacity: 0.5;
+    }
+  }
+</style>
+
+<script>
+  import { $, registerDemo } from "../../scripts/demo-runtime";
+
+  registerDemo("dictation", (root) => {
+    const paste = $(root, "[data-paste]");
+    const hold = $(root, "[data-hold]");
+    const bubble = $(root, "[data-bubble]");
+    const label = $(root, "[data-label]");
+    const text = paste.textContent ?? "";
+    const state = (s: string, l: string) => {
+      bubble.dataset.state = s;
+      label.textContent = l;
+    };
+    return {
+      reset() {
+        paste.textContent = "";
+        paste.classList.remove("is-fresh");
+        hold.classList.remove("is-down");
+        bubble.dataset.hidden = "";
+        state("recording", "Raw Dictation");
+      },
+      async run(clock) {
+        await clock.sleep(900);
+        hold.classList.add("is-down");
+        await clock.sleep(150);
+        delete bubble.dataset.hidden;
+        await clock.sleep(2800);
+        hold.classList.remove("is-down");
+        state("transcribing", "Transcribing");
+        await clock.sleep(800);
+        paste.textContent = text;
+        paste.classList.add("is-fresh");
+        state("pasted", "Pasted");
+        await clock.sleep(60);
+        paste.classList.remove("is-fresh");
+        await clock.sleep(1500);
+        bubble.dataset.hidden = "";
+        await clock.sleep(2600);
+      },
+    };
+  });
+</script>

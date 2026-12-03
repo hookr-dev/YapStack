@@ -1,0 +1,78 @@
+---
+/** <Callout kind="note|privacy|alpha|tip" title="...">markdown</Callout> */
+import { FlaskConical, Info, Lightbulb, ShieldCheck } from "@lucide/astro";
+
+interface Props {
+  kind?: "note" | "privacy" | "alpha" | "tip";
+  title?: string;
+}
+const { kind = "note", title } = Astro.props;
+const Icon = { note: Info, privacy: ShieldCheck, alpha: FlaskConical, tip: Lightbulb }[kind] ?? Info;
+const label = { note: "Note", privacy: "Privacy", alpha: "Alpha software", tip: "Tip" }[kind] ?? "Note";
+---
+
+<aside class="callout not-prose" data-kind={kind} aria-label={title ?? label}>
+  <span class="callout-icon" aria-hidden="true"><Icon size={17} stroke-width={1.8} /></span>
+  <div class="min-w-0">
+    {title && <p class="callout-title">{title}</p>}
+    <div class="callout-body"><slot /></div>
+  </div>
+</aside>
+
+<style>
+  .callout {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.85rem;
+    max-width: 68ch;
+    margin-block: 1.75rem;
+    padding: 1rem 1.15rem;
+    border: 1px solid var(--hairline);
+    border-radius: 0.9rem;
+    background: color-mix(in oklch, var(--card) 88%, transparent);
+    font-size: 0.97rem;
+    line-height: 1.6;
+  }
+  .callout-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    border-radius: 0.55rem;
+    background: color-mix(in oklch, var(--foreground) 6%, transparent);
+    color: var(--muted-foreground);
+  }
+  .callout[data-kind="privacy"] .callout-icon {
+    color: var(--chart-4);
+    background: color-mix(in oklch, var(--chart-4) 14%, transparent);
+  }
+  .callout[data-kind="alpha"] .callout-icon {
+    color: var(--live-ink);
+    background: var(--live-soft);
+  }
+  .callout-title {
+    margin: 0.2rem 0 0.2rem;
+    font-weight: 620;
+    color: var(--foreground);
+  }
+  .callout-body {
+    color: color-mix(in oklch, var(--foreground) 82%, var(--muted-foreground));
+  }
+  .callout-body :global(p + p) {
+    margin-top: 0.6em;
+  }
+  .callout-body :global(a) {
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--live) 60%, transparent);
+    text-underline-offset: 0.2em;
+  }
+  .callout-body :global(code) {
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+  }
+  .callout:not(:has(.callout-title)) .callout-body {
+    padding-top: 0.2rem;
+  }
+</style>

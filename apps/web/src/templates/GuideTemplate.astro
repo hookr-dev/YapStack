@@ -1,0 +1,22 @@
+---
+/** Guide: TechArticle JSON-LD, TOC with sub-sections, styled code blocks and numbered steps. */
+import EntryShell from "./EntryShell.astro";
+import type { TemplateProps } from "./types";
+import { formatDay } from "../lib/changelog";
+
+type Props = TemplateProps;
+const { entry, trail, headings, Content } = Astro.props;
+const hub = trail.length > 2 ? trail[1] : undefined;
+---
+
+<EntryShell
+  entry={entry}
+  trail={trail}
+  headings={headings}
+  Content={Content}
+  tocH3
+  note={`Updated ${formatDay(entry.data.updated)}`}
+  secondary={hub ? { href: hub.path, label: "All guides" } : undefined}
+  proseClass="prose-guide"
+  relatedHeading="Read next"
+/>

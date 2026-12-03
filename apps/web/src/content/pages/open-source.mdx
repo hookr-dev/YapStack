@@ -1,0 +1,99 @@
+---
+title: "Open-Source Meeting Notes App (AGPL) | YapStack"
+description: "YapStack is AGPL-3.0-only with no CLA, so contributions can't be relicensed. No feature paywalls; a self-hosted relay is the top tier."
+h1: "Open source, for good"
+lede: "YapStack is an AGPL meeting notes app with a written promise behind the license: no CLA, no feature paywalls, and self-hosting that is never a lesser tier."
+primaryKeyword: "AGPL meeting notes app"
+keywords: ["AGPL meeting notes app", "open source meeting transcription", "AGPL note taker", "self-hostable meeting notes", "open source dictation app", "no CLA open source", "open source AI notetaker"]
+path: "/open-source/"
+order: 30
+navLabel: "Open source"
+summary: "AGPL-3.0-only, no CLA, no feature paywalls, self-hosting unlimited."
+icon: "code"
+faq:
+  - q: "What license is YapStack under?"
+    a: "AGPL-3.0-only. Everything in the repository uses it. There is no dual-licensed code and no separate enterprise edition."
+  - q: "Can YapStack be relicensed under a proprietary license later?"
+    a: "Not unilaterally. Contributions come in under the Developer Certificate of Origin, with no Contributor License Agreement and no copyright assignment. Without relicensing rights, the project can't relicense contributors' work under a proprietary license."
+  - q: "Can I fork YapStack?"
+    a: "Yes. The AGPL guarantees it."
+  - q: "Do I have to share my changes?"
+    a: "If you distribute YapStack, or run a modified version as a network service, the AGPL requires you to make your modified source available under the same license. Private changes for your own use don't have to be published."
+  - q: "Where do I report a security issue?"
+    a: "Privately, through GitHub's Report a vulnerability button or by email, as described in SECURITY.md. Please don't open a public issue."
+related: ["/features/encrypted-sync/", "/guides/self-host-sync-relay/", "/privacy/", "/alternatives/"]
+cta:
+  heading: "Read the code, or just run it"
+  body: "The source is on GitHub. The installers are free on the download page."
+updated: 2026-11-06
+ogType: "article"
+---
+
+YapStack is an AGPL meeting notes app: free, open-source software for recording, transcribing and taking notes on meetings, plus voice dictation, on macOS and Windows. The license is AGPL-3.0-only, and it comes with a written covenant, [LICENSING.md](https://github.com/hookr-dev/YapStack/blob/main/LICENSING.md), about how any commercial side will and won't work. The short version: no feature is ever held back from the open-source build, and contributors' work can't be relicensed.
+
+The source is at [github.com/hookr-dev/YapStack](https://github.com/hookr-dev/YapStack).
+
+## The promise
+
+LICENSING.md makes these commitments.
+
+### Limits only, never features
+
+If there is ever a hosted service, it may differ from the open-source relay only in quantitative limits: storage bytes, upload bytes per period, share count, device count. The code has no way to switch features on or off, only limits. Gating a feature would take a public change to the repository, and the project pledges not to make one.
+
+### Self-hosting is the top tier, forever
+
+A self-hosted relay is the maximum tier. With no limits configured, which is the default, everything is unlimited. Self-hosters get the complete product, with no artificial caps, and the project will never ship a change that makes self-hosting a degraded tier.
+
+### Zero phone-home
+
+A self-hosted relay makes no outbound network calls except to the object storage and database you configure. It doesn't check in, fetch entitlements or report telemetry, and it can't be remotely disabled.
+
+### Billing stays separate
+
+Any payment, plans or pricing would live in a separate program that talks to the relay over a published admin contract. The relay doesn't depend on it at runtime. No commercial endpoint, plan name or price is in this repository.
+
+### The open surface only grows
+
+Once a capability ships in the open-source relay, sync runtime or apps, it won't be removed or moved behind a commercial service later.
+
+### No CLA, no rug-pull
+
+Contributions are accepted under the Developer Certificate of Origin 1.1. There is no Contributor License Agreement and no copyright assignment. Because the project never collects relicensing rights, it can't unilaterally relicense contributors' work under a proprietary license. It stays AGPL-3.0-only.
+
+There is no hosted YapStack service today. YapStack is free, and sync runs through a relay you host.
+
+## What the AGPL means for you
+
+- **Using it:** run YapStack for yourself or your organization, at any scale, for free.
+- **Changing it:** modify it however you like. Patched builds for your own use are fine.
+- **Sharing it:** if you distribute YapStack, or run a modified version as a network service, you must share your modifications under the same license. That network clause (section 13) is what separates the AGPL from the GPL.
+- **No warranty:** the software is provided as is, under the AGPL.
+
+## What it's built with
+
+YapStack is a Tauri v2 app with a Rust backend and a React 19 frontend. The code covers audio capture, on-device transcription, end-to-end encryption, the sync engine and the self-hostable relay server. Speech recognition uses NVIDIA Parakeet TDT v3.
+
+Start with [ARCHITECTURE.md](https://github.com/hookr-dev/YapStack/blob/main/docs/ARCHITECTURE.md). The cryptographic design for sync is in [CRYPTO_SPEC.md](https://github.com/hookr-dev/YapStack/blob/main/docs/CRYPTO_SPEC.md).
+
+## Build it from source
+
+```bash
+pnpm install && pnpm dev
+```
+
+Prerequisites are in [DEVELOPMENT.md](https://github.com/hookr-dev/YapStack/blob/main/docs/DEVELOPMENT.md), and `pnpm check` runs the full test gate. Builds you compile yourself don't include the analytics key, so they send no analytics.
+
+To run your own sync relay, follow [self-host the sync relay](/guides/self-host-sync-relay/).
+
+## Contribute
+
+Pull requests are welcome. Start with [CONTRIBUTING.md](https://github.com/hookr-dev/YapStack/blob/main/CONTRIBUTING.md) and [PRINCIPLES.md](https://github.com/hookr-dev/YapStack/blob/main/docs/PRINCIPLES.md). Contributions are accepted under the [DCO](https://github.com/hookr-dev/YapStack/blob/main/DCO), and the full gate is `pnpm check`. The project follows the Contributor Covenant.
+
+Found a security issue? Report it privately as described in [SECURITY.md](https://github.com/hookr-dev/YapStack/blob/main/SECURITY.md), not as a public issue.
+
+## Try it
+
+You don't need to build anything to use YapStack. The installers for macOS and Windows are free.
+
+<Download />

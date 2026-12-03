@@ -1,0 +1,133 @@
+---
+/** Open-source block: AGPL, and the four LICENSING.md commitments. */
+import { ArrowUpRight } from "@lucide/astro";
+import GithubMark from "../GithubMark.astro";
+import { home } from "../../data/home";
+
+const o = home.openSource;
+const external = (href: string) => href.startsWith("http");
+---
+
+<section class="os container-site" aria-labelledby="os-h">
+  <div class="os-grid">
+    <div class="os-lead">
+      <GithubMark size={30} class="os-mark" />
+      <h2 id="os-h" class="os-h">{o.heading}</h2>
+      <p class="os-body">{o.body}</p>
+      <ul class="os-links">
+        {
+          o.links.map((l, i) => (
+            <li>
+              <a href={l.href} class:list={["os-link", { "is-main": i === 0 }]}>
+                {l.label}
+                {external(l.href) && <ArrowUpRight size={14} aria-hidden="true" />}
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </div>
+    <ul class="os-promises">
+      {
+        o.promises.map((pr) => (
+          <li>
+            <h3>{pr.title}</h3>
+            <p>{pr.text}</p>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+</section>
+
+<style>
+  .os {
+    padding-top: clamp(5.5rem, 3rem + 7vw, 9rem);
+  }
+  .os-grid {
+    display: grid;
+    gap: 2.5rem 5rem;
+    padding: clamp(1.5rem, 1rem + 2.5vw, 3rem);
+    border-radius: 1.25rem;
+    border: 1px solid var(--hairline);
+    background: color-mix(in oklch, var(--card) 82%, transparent);
+  }
+  @media (width >= 60rem) {
+    .os-grid {
+      grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+    }
+  }
+  .os :global(.os-mark) {
+    color: var(--foreground);
+  }
+  .os-h {
+    margin-top: 1.25rem;
+    font-family: var(--font-display);
+    font-size: clamp(1.9rem, 1.4rem + 1.8vw, 3rem);
+    line-height: 1.04;
+    letter-spacing: -0.034em;
+    font-weight: 640;
+    max-width: 14ch;
+  }
+  .os-body {
+    margin-top: 1rem;
+    max-width: 50ch;
+    line-height: 1.65;
+    color: color-mix(in oklch, var(--foreground) 82%, var(--muted-foreground));
+  }
+  .os-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.25rem;
+    margin-top: 1.5rem;
+  }
+  .os-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    font-size: 0.92rem;
+    color: var(--muted-foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--foreground) 25%, transparent);
+    text-underline-offset: 0.25em;
+  }
+  .os-link:hover {
+    color: var(--foreground);
+  }
+  .os-link.is-main {
+    font-weight: 580;
+    color: var(--foreground);
+    text-decoration-color: color-mix(in oklch, var(--live) 70%, transparent);
+    text-decoration-thickness: 1.5px;
+  }
+  .os-promises {
+    display: grid;
+    align-content: start;
+  }
+  .os-promises li {
+    display: grid;
+    gap: 0.3rem 2rem;
+    padding-block: 1.1rem;
+    border-top: 1px solid var(--hairline);
+  }
+  .os-promises li:last-child {
+    border-bottom: 1px solid var(--hairline);
+  }
+  @media (width >= 40rem) {
+    .os-promises li {
+      grid-template-columns: 13rem minmax(0, 1fr);
+    }
+  }
+  .os-promises h3 {
+    font-family: var(--font-sans);
+    font-size: 0.98rem;
+    font-weight: 620;
+    line-height: 1.4;
+    letter-spacing: -0.005em;
+  }
+  .os-promises p {
+    font-size: 0.94rem;
+    line-height: 1.6;
+    color: var(--muted-foreground);
+  }
+</style>

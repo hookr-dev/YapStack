@@ -1,0 +1,94 @@
+---
+title: "Self-Hosted End-to-End Encrypted Notes Sync"
+description: "Optional sync across your devices through a relay you host. The relay stores only ciphertext. Off by default, with device approval and a recovery code."
+h1: "Self-hosted, end-to-end encrypted notes sync"
+lede: "Sync your sessions, notes and dictations between devices through a relay you run yourself. The relay holds ciphertext and cannot read it."
+primaryKeyword: "self-hosted end-to-end encrypted notes sync"
+keywords: ["self-hosted end-to-end encrypted notes sync", "end-to-end encrypted notes", "self-hosted note sync", "encrypted multi-device sync", "zero-knowledge sync", "blind relay sync", "private meeting notes sync"]
+path: "/features/encrypted-sync/"
+order: 15
+navLabel: "Encrypted sync"
+summary: "Optional multi-device sync through a blind relay you host. Off by default."
+icon: "shield-check"
+group: "notes"
+demo: "sync"
+badge: "Self-hosted"
+faq:
+  - q: "Is sync on by default?"
+    a: "No. Sync is off until you enter your own relay URL and set up an account. There is no hosted YapStack relay."
+  - q: "Can the relay read my notes?"
+    a: "No. Content is encrypted on your device before upload. The relay sees account and device metadata and the number, size and timing of encrypted blobs, but not transcripts, notes, titles, audio, prompts or your password."
+  - q: "What if I forget my password?"
+    a: "Use your recovery code. If you lose both the password and the recovery code, your synced data cannot be recovered. There is no server-side reset, by design."
+  - q: "Do I have to run a server?"
+    a: "Only if you want sync. On one computer YapStack is self-contained. The relay runs in Docker."
+  - q: "Can I share a note with someone through sync?"
+    a: "No. Sync connects your own devices. There are no share links or public pages."
+related: ["/guides/self-host-sync-relay/", "/privacy/", "/open-source/", "/mac/", "/windows/"]
+cta:
+  heading: "Run your own relay"
+  body: "Download YapStack, then follow the self-hosting guide when you want a second device."
+updated: 2026-11-06
+ogType: "website"
+---
+
+Most note apps sync by trusting a vendor with your plaintext. YapStack sync is optional and works differently. Your devices encrypt everything before it leaves, and a relay that you host stores only ciphertext. It is self-hosted end-to-end encrypted notes sync, and it is off until you set it up.
+
+<Demo name="sync" caption="Devices, relay and ciphertext." />
+
+## Off by default, and no hosted relay
+
+You do not need sync to use YapStack. On a single computer, everything is local and no server is involved.
+
+If you want a second device, you run a small relay and paste its URL into Settings → Sync. There is no YapStack-run cloud, no account with us, and no default server. The relay runs in Docker. The steps are in the [self-hosting guide](/guides/self-host-sync-relay/).
+
+## What syncs
+
+Notes, sessions, transcripts and dictations merge across devices, so editing on two machines combines rather than overwrites. Audio syncs as encrypted blobs that a device fetches when you need it, with a one-time backfill of your existing library. A session recorded on one device appears on another as a read-only live follow-along.
+
+## How it is protected
+
+Content is encrypted on your device before upload. Encryption keys are created and unwrapped only on your devices. The relay holds them only in wrapped form. The design assumes the relay is hostile. The full design is in the [crypto spec](https://github.com/hookr-dev/YapStack/blob/main/docs/CRYPTO_SPEC.md).
+
+## What the relay can and cannot see
+
+| Question | Answer |
+|---|---|
+| Never sees | Transcripts, notes, titles, audio, AI prompts, your password, or any unwrapped key |
+| Does see | Account email, device names, platforms and states, which device wrote each change, your IP address, and the number, size and timing of encrypted changes and audio blobs |
+| A hostile relay can | Withhold, delay or delete your encrypted data |
+| A hostile relay cannot | Decrypt it, forge a device approval, or silently alter content. Tampered data fails authentication and is quarantined |
+
+Known limitations are listed in the crypto spec, not hidden.
+
+## Proof, not just a promise
+
+The repository includes a test that syncs known plaintext, then scans the whole relay database for it. The test fails if any is found. You can read and run it, because YapStack is [open source](/open-source/).
+
+## Adding and managing devices
+
+- **Approve a new device** from one you already trust by comparing a security code on both screens.
+- **Recovery code:** shown when you create the account. Sign in with it if you forget your password, even if every other device is gone.
+- **Change password:** from Settings → Sync. Your other devices are signed out and ask for the new one. Your encryption key and local notes are untouched.
+- **Remove a device:** its sign-in is cancelled and it must be approved again to rejoin. It keeps what it already had, so change your password too if someone else may have it.
+- **Turn sync off without signing out:** the device stops syncing and resumes where it left off when you turn it back on.
+
+## Keep your recovery code
+
+There is no server-side reset. We cannot recover your data, and neither can the relay operator, because nobody but you has the keys. Store the recovery code somewhere safe.
+
+## If your devices run different versions
+
+When one device is on a newer build, changes it cannot apply yet wait on the other device rather than breaking sync. Settings → Sync tells you when a device needs updating and which one.
+
+## What it does not do
+
+Sync connects your own devices. Settings and AI keys do not sync. It has no share links, public pages, teams or server-side search. Your content stays unreadable to the server.
+
+<Callout kind="alpha" title="Alpha, optional, and for people who self-host">
+Sync is new and YapStack is in alpha. Keep your recovery code and back up your relay's database and storage.
+</Callout>
+
+<FeatureLinks paths={["/guides/self-host-sync-relay/", "/privacy/", "/open-source/"]} />
+
+<Download />

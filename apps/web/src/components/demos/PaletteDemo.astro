@@ -1,0 +1,274 @@
+---
+import { Search, Mic, PenLine, ArrowUp, ArrowDown, CornerDownLeft } from "@lucide/astro";
+import DemoShell from "./DemoShell.astro";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+
+const groups = [
+  {
+    heading: "Sessions",
+    items: [{ icon: "mic", title: "Q3 Roadmap Planning Sync", pre: "Jun 1 · 50 segments", hit: "", post: "", badge: "" }],
+  },
+  {
+    heading: "Notes",
+    items: [
+      { icon: "note", title: "Q3 Roadmap Planning Sync", pre: "...Q3 ships the mobile beta and shared ", hit: "workspaces", post: ". Offline mode moves to Q4...", badge: "Note" },
+      { icon: "note", title: "Customer Discovery: Acme Corp", pre: "...strong, specific signal for shared ", hit: "workspaces", post: ". 40 seats blocked on...", badge: "Note" },
+    ],
+  },
+  {
+    heading: "Transcripts",
+    items: [
+      { icon: "mic", title: "Q3 Roadmap Planning Sync", pre: "...makes the decision cleaner. Mobile and ", hit: "workspaces", post: " don't conflict...", badge: "Transcript" },
+      { icon: "mic", title: "Q3 Roadmap Planning Sync", pre: "...So Devin owns the ", hit: "workspaces", post: " backend, Sam owns mobile...", badge: "Transcript" },
+    ],
+  },
+];
+---
+
+<DemoShell
+  name="palette"
+  class={className}
+  caption={caption}
+  defaultCaption="One search box for every session, note and transcript line."
+  description="Recreation of YapStack's command palette: typing workspaces finds a session, two notes and two transcript passages, grouped under Sessions, Notes and Transcripts with the match highlighted."
+>
+  <div class="app-win pl-win">
+    <div class="app-bar">
+      <span class="lights"><i></i><i></i><i></i></span>
+    </div>
+    <div class="pl-back" aria-hidden="true">
+      <div class="pl-ghost w-40"></div>
+      <div class="pl-ghost w-64"></div>
+      <div class="pl-ghost w-52"></div>
+      <div class="pl-ghost w-72"></div>
+    </div>
+    <div class="pl-scrim"></div>
+    <div class="pl-cmd">
+      <div class="pl-input">
+        <Search size={16} />
+        <span class="pl-q"><span data-query>workspaces</span><span class="pl-caret"></span></span>
+      </div>
+      <div class="pl-results" data-results>
+        {
+          groups.map((g, gi) => (
+            <div class="pl-group">
+              <p class="pl-heading">{g.heading}</p>
+              {g.items.map((it, ii) => (
+                <div class:list={["pl-item", { "is-sel": gi === 0 && ii === 0 }]}>
+                  <span class="pl-icon">{it.icon === "note" ? <PenLine size={15} /> : <Mic size={15} />}</span>
+                  <span class="pl-text">
+                    <span class="pl-title">{it.title}</span>
+                    <span class="pl-snip">
+                      {it.pre}
+                      {it.hit && <mark>{it.hit}</mark>}
+                      {it.post}
+                    </span>
+                  </span>
+                  {it.badge && <span class:list={["pl-badge", it.badge === "Note" ? "is-note" : "is-tr"]}>{it.badge}</span>}
+                </div>
+              ))}
+            </div>
+          ))
+        }
+      </div>
+      <div class="pl-foot">
+        <span class="kbd"><ArrowUp size={11} /></span><span class="kbd"><ArrowDown size={11} /></span><span>Navigate</span>
+        <span class="kbd ml-3"><CornerDownLeft size={11} /></span><span>Open</span>
+        <span class="kbd ml-3">Esc</span><span>Close</span>
+      </div>
+    </div>
+  </div>
+</DemoShell>
+
+<style>
+  .pl-win {
+    max-width: 50rem;
+    min-height: 27rem;
+  }
+  .pl-back {
+    display: grid;
+    gap: 14px;
+    padding: 24px 28px;
+  }
+  .pl-ghost {
+    height: 12px;
+    border-radius: 6px;
+    background: var(--muted);
+  }
+  .pl-scrim {
+    position: absolute;
+    inset: 36px 0 0;
+    background: color-mix(in oklch, var(--background) 55%, oklch(0 0 0 / 35%));
+  }
+  .pl-cmd {
+    position: absolute;
+    top: 58px;
+    left: 50%;
+    width: min(92%, 36rem);
+    translate: -50% 0;
+    overflow: hidden;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--popover);
+    box-shadow: var(--shadow-pop);
+  }
+  .pl-input {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 44px;
+    padding-inline: 14px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted-foreground);
+  }
+  .pl-q {
+    font-size: 14px;
+    color: var(--foreground);
+  }
+  .pl-caret {
+    display: inline-block;
+    width: 1.5px;
+    height: 1.1em;
+    margin-left: 1px;
+    vertical-align: -0.2em;
+    background: var(--live);
+  }
+  [data-anim] .pl-caret {
+    animation: pl-blink 1s steps(1) infinite;
+  }
+  @keyframes pl-blink {
+    50% {
+      opacity: 0;
+    }
+  }
+  .pl-results {
+    max-height: 17.5rem;
+    overflow: hidden;
+    padding: 4px 6px;
+    transition: opacity 200ms;
+  }
+  .pl-results[data-empty] {
+    opacity: 0;
+  }
+  .pl-heading {
+    padding: 8px 8px 4px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  .pl-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    transition: background-color 160ms;
+  }
+  .pl-item.is-sel {
+    background: var(--accent);
+  }
+  .pl-icon {
+    flex: none;
+    color: var(--muted-foreground);
+  }
+  .pl-text {
+    display: grid;
+    min-width: 0;
+    flex: 1;
+  }
+  .pl-title {
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .pl-snip {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .pl-snip mark {
+    padding: 0 2px;
+    border-radius: 3px;
+    background: color-mix(in oklch, var(--live) 34%, transparent);
+    color: var(--foreground);
+  }
+  .pl-badge {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 500;
+  }
+  .pl-badge.is-note {
+    background: color-mix(in oklch, var(--chart-4) 18%, transparent);
+    color: color-mix(in oklch, var(--chart-4) 70%, var(--foreground));
+  }
+  .pl-badge.is-tr {
+    background: var(--live-soft);
+    color: var(--live-ink);
+  }
+  @media (width < 34rem) {
+    .pl-badge {
+      display: none;
+    }
+  }
+  .pl-foot {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .pl-foot .kbd {
+    font-size: 10px;
+  }
+  .pl-foot .kbd svg {
+    width: 10px;
+    height: 10px;
+  }
+</style>
+
+<script>
+  import { $, $$, registerDemo } from "../../scripts/demo-runtime";
+
+  registerDemo("palette", (root) => {
+    const q = $(root, "[data-query]");
+    const results = $(root, "[data-results]");
+    const items = $$(root, ".pl-item");
+    const query = q.textContent ?? "";
+    const select = (i: number) => items.forEach((it, j) => it.classList.toggle("is-sel", i === j));
+    return {
+      reset() {
+        q.textContent = "";
+        results.dataset.empty = "";
+        select(-1);
+      },
+      async run(clock) {
+        await clock.sleep(800);
+        for (let i = 1; i <= query.length; i++) {
+          q.textContent = query.slice(0, i);
+          if (i === 3) {
+            delete results.dataset.empty;
+            select(0);
+          }
+          await clock.sleep(85 + Math.random() * 90);
+        }
+        for (const i of [1, 2, 3]) {
+          await clock.sleep(800);
+          select(i);
+        }
+        await clock.sleep(2600);
+      },
+    };
+  });
+</script>

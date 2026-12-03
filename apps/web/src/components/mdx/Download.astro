@@ -1,0 +1,132 @@
+---
+/** <Download /> — download CTA block: macOS + Windows from GitHub Releases. */
+import { ArrowRight, Download as DownloadIcon } from "@lucide/astro";
+import { SITE } from "../../config/site";
+import { knownPaths } from "../../lib/content";
+
+interface Props {
+  heading?: string;
+  body?: string;
+  compact?: boolean;
+}
+// Inside an MDX body, an entry's frontmatter.cta supplies the default copy.
+const cta = (Astro.locals.entry?.data as { cta?: { heading: string; body: string } } | undefined)?.cta;
+const { heading = cta?.heading ?? "Download YapStack", body = cta?.body, compact = false } = Astro.props;
+const hasDownloadPage = (await knownPaths()).has("/download/");
+---
+
+<section class:list={["dl not-prose", { compact }]} aria-label={heading}>
+  <div class="dl-copy">
+    <h2 class="dl-heading">{heading}</h2>
+    {body && <p class="dl-body">{body}</p>}
+    <p class="dl-meta">
+      Alpha · free · open source · AGPL-3.0
+      {
+        hasDownloadPage && (
+          <a href="/download/" class="dl-more">
+            System requirements and install steps <ArrowRight size={14} aria-hidden="true" />
+          </a>
+        )
+      }
+    </p>
+  </div>
+  <div class="dl-actions">
+    <a href={SITE.releases} class="btn btn-primary btn-lg dl-btn" data-platform="mac">
+      <DownloadIcon size={18} aria-hidden="true" />
+      <span>Download for macOS</span>
+      <span class="dl-file">.dmg</span>
+    </a>
+    <a href={SITE.releases} class="btn btn-secondary btn-lg dl-btn" data-platform="win">
+      <DownloadIcon size={18} aria-hidden="true" />
+      <span>Download for Windows</span>
+      <span class="dl-file">.exe</span>
+    </a>
+  </div>
+</section>
+
+<style>
+  .dl {
+    display: grid;
+    gap: 1.5rem;
+    align-items: center;
+    margin-block: 2.5rem;
+    padding: 1.5rem;
+    border: 1px solid var(--hairline);
+    border-radius: 1.1rem;
+    background:
+      radial-gradient(120% 140% at 100% 0%, var(--live-soft), transparent 55%),
+      color-mix(in oklch, var(--card) 92%, transparent);
+  }
+  @media (width >= 48rem) {
+    .dl {
+      grid-template-columns: minmax(0, 1fr) auto;
+      padding: 1.75rem 2rem;
+    }
+  }
+  .dl-heading {
+    font-size: clamp(1.35rem, 1.15rem + 0.8vw, 1.8rem);
+    font-weight: 620;
+    letter-spacing: -0.025em;
+    line-height: 1.15;
+  }
+  .dl-body {
+    margin-top: 0.5rem;
+    max-width: 52ch;
+    color: var(--muted-foreground);
+  }
+  .dl-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 1rem;
+    margin-top: 0.9rem;
+    font-size: 0.82rem;
+    color: var(--muted-foreground);
+  }
+  .dl-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--foreground) 30%, transparent);
+  }
+  .dl-more:hover {
+    text-decoration-color: var(--live);
+  }
+  .dl-actions {
+    display: grid;
+    gap: 0.6rem;
+  }
+  .dl-btn {
+    justify-content: flex-start;
+    width: 100%;
+  }
+  @media (width >= 48rem) {
+    .dl-btn {
+      min-width: 17rem;
+    }
+  }
+  .dl-file {
+    margin-left: auto;
+    padding-left: 1rem;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 500;
+    opacity: 0.7;
+  }
+  /* Visitor's OS first. */
+  :global(html[data-os="win"]) .dl-actions [data-platform="win"] {
+    order: -1;
+  }
+  :global(html[data-os="win"]) .dl-actions [data-platform="win"].btn-secondary {
+    background: var(--live);
+    color: var(--live-foreground);
+    border-color: transparent;
+  }
+  :global(html[data-os="win"]) .dl-actions [data-platform="mac"].btn-primary {
+    background: var(--card);
+    color: var(--foreground);
+    border: 1px solid var(--hairline);
+    box-shadow: none;
+  }
+</style>

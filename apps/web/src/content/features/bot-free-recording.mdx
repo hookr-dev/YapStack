@@ -1,0 +1,83 @@
+---
+title: "Record Meetings Without a Bot | YapStack"
+description: "YapStack captures your mic and system audio directly, so nobody new joins the call. Works with Zoom, Meet, Teams, Slack and more. Free and open source."
+h1: "Record meetings without a bot joining the call"
+lede: "YapStack listens to your microphone and your computer's audio output. No guest appears in the participant list, and no calendar access is required."
+primaryKeyword: "record meetings without a bot"
+keywords: ["record meetings without a bot", "no bot meeting recorder", "bot-free AI notetaker", "record system audio mac", "record teams meeting without bot", "record zoom call audio"]
+path: "/features/bot-free-recording/"
+order: 2
+navLabel: "Bot-free recording"
+summary: "Capture mic and system audio directly. Nothing joins your call."
+icon: "bot-off"
+group: "capture"
+screenshot: "session"
+faq:
+  - q: "Does YapStack work with Zoom, Google Meet and Teams?"
+    a: "Yes. It records what your computer plays and what your microphone hears, so it works with any app that makes sound, including Zoom, Google Meet, Microsoft Teams and Slack huddles."
+  - q: "What permissions does it need on macOS?"
+    a: "Microphone access, plus Screen Recording permission for system audio. macOS asks the first time YapStack needs them."
+  - q: "Do I need to tell people I am recording?"
+    a: "Rules differ by place and by employer. YapStack does not give legal advice, but you should check the rules that apply to you and tell participants where required."
+  - q: "Does it work on Windows?"
+    a: "Yes. YapStack captures the microphone and system audio on Windows too."
+related: ["/features/meeting-transcription/", "/features/rewind/", "/features/on-device-speech-to-text/", "/alternatives/otter/", "/alternatives/granola/", "/alternatives/"]
+cta:
+  heading: "Record your next call without a guest"
+  body: "Download YapStack for macOS or Windows. Free, open source, alpha."
+updated: 2026-11-06
+ogType: "article"
+---
+
+If you want to record meetings without a bot, the trick is to stop joining the meeting at all. YapStack is a desktop app that captures audio on your computer, the same way a screen recorder would. The call platform never sees it.
+
+That matters when a client objects to a note-taking guest, when IT blocks third-party meeting apps, or when you simply do not want a stranger's name in the participant list.
+
+## Why no bot
+
+Meeting bots work by joining as a participant and recording server-side, which usually means linking your calendar and sending the audio to a vendor. YapStack does neither. There is no meeting integration, no calendar access and no account to create. Recording starts when you press the button (or a [shortcut](/guides/keyboard-shortcuts/)).
+
+## Mic and system audio, kept separate
+
+YapStack records two streams:
+
+- **Microphone**: your voice.
+- **System audio**: everything your computer plays, which is the other people on the call.
+
+They are kept as separate sources through transcription, which is how the transcript keeps your side and theirs apart. See [meeting transcription](/features/meeting-transcription/).
+
+## Capture modes
+
+Under Settings → Audio, **Capture Source** has three options:
+
+- **Microphone Only**
+- **System Only**
+- **Mixed** (default)
+
+Pick Microphone Only to record yourself, System Only to capture a video or webinar, or Mixed for a normal call.
+
+### Per-source gain
+
+If one side is too quiet, open **Advanced** on the same tab. **Mic Gain** and **System Gain** let you lift a quiet remote speaker without touching your system volume. Gain applies to the next recording.
+
+## Works with anything that plays sound
+
+Because YapStack captures output rather than integrating with an app, it is not tied to a vendor. Zoom, Google Meet, Teams, Slack huddles, Discord, a browser tab with a webinar, or a recorded video all work. The same capture feeds [on-device transcription](/features/on-device-speech-to-text/) and, if you connect a provider, [AI notes](/features/ai-meeting-notes/).
+
+## Requirements
+
+YapStack runs on macOS and Windows. The operating system asks for microphone access, and on macOS Screen Recording permission for system audio, the first time they are needed. Grant them to start capturing.
+
+<Callout kind="note" title="Recording consent">
+Laws and workplace policies about recording calls vary. YapStack has no covert mode and gives no legal advice. Check what applies to you, and tell participants when required.
+</Callout>
+
+## Looking for a Fireflies or Otter alternative without a bot?
+
+Bot-based notetakers are convenient but they send your meetings to their cloud and show up in the room. If that is the problem, read how YapStack compares on the [alternatives](/alternatives/) page, or go straight to [Otter](/alternatives/otter/). For another desktop notetaker, see [Granola](/alternatives/granola/).
+
+## Missed the start?
+
+[Rewind](/features/rewind/) keeps the last few minutes of audio in memory so you can start a recording from before you pressed the button.
+
+<Download />

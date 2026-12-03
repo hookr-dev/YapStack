@@ -1,0 +1,91 @@
+---
+title: "Offline Meeting Transcription on Your Computer | YapStack"
+description: "Transcribe Zoom, Meet and Teams calls live on your own computer. Your side and theirs are kept apart, and nothing is uploaded. Free and open source."
+h1: "Offline meeting transcription that runs on your computer"
+lede: "YapStack transcribes your calls as they happen, on your own hardware. Your voice and the other side are kept apart automatically, and the audio never leaves your machine."
+primaryKeyword: "offline meeting transcription"
+keywords: ["offline meeting transcription", "transcribe meetings locally", "live meeting transcription", "transcribe zoom meetings offline", "on-device meeting transcription", "meeting transcription software"]
+path: "/features/meeting-transcription/"
+order: 1
+navLabel: "Meeting transcription"
+summary: "Live, on-device transcripts of your calls, with your side and theirs kept apart."
+icon: "captions"
+group: "capture"
+screenshot: "session"
+faq:
+  - q: "Does YapStack identify who is speaking?"
+    a: "No. It separates two sides only: what came through your microphone and what came through system audio. Copied and exported transcripts mark them Me and Them. It does not tell individual remote participants apart or give them names."
+  - q: "Does transcription need an internet connection?"
+    a: "Only once. The speech model is downloaded the first time you use it. After that, transcription runs entirely on your computer."
+  - q: "What happens if my headset changes mid-call?"
+    a: "With Input Device set to System Default, YapStack follows the operating system's default device. It shows a toast when it switches and restarts capture on the new device, so the transcript keeps going."
+  - q: "Can I continue a meeting later?"
+    a: "Yes. You can resume a saved session and keep recording into it."
+related: ["/features/bot-free-recording/", "/features/on-device-speech-to-text/", "/features/rewind/", "/features/audio-playback/", "/features/notes-and-transcripts/", "/features/ai-meeting-notes/"]
+cta:
+  heading: "Transcribe your next call without uploading it"
+  body: "Download YapStack for macOS or Windows. It is free, open source and in alpha."
+updated: 2026-11-06
+ogType: "article"
+---
+
+Offline meeting transcription means the words are turned into text on your own computer, not on a vendor's server. YapStack does this live while a call is running. You see the transcript fill in beside your notes, and when you stop, the session is saved to your disk.
+
+It works with anything that plays sound: Zoom, Google Meet, Microsoft Teams, Slack huddles, a browser tab. No bot joins and no calendar access is needed. See [bot-free recording](/features/bot-free-recording/) for how capture works.
+
+<Screenshot name="session" caption="A live session: transcript on the left, notes on the right." />
+
+## Live transcription as you talk
+
+Press record and text appears within moments. Speech recognition runs on your computer, so there is no audio upload and no per-minute fee. See [on-device speech to text](/features/on-device-speech-to-text/).
+
+Because the transcript is live, you can write notes next to it, insert a line into your notes from its right-click menu, or ask the AI a question mid-call if you have connected a provider.
+
+<Demo name="transcript" caption="Segments arriving as people speak." />
+
+## Your side and their side
+
+Every line belongs to one of two sides, and the side comes from the audio source: your microphone is one, everything your computer plays is the other. The transcript shows them on opposite sides, and copied or exported transcripts mark them **Me** and **Them**. This is not speaker identification. If four people talk on the far side, they all appear as Them.
+
+That is a deliberate limit. YapStack does not guess names, and it does not claim to know who said what beyond which stream it arrived on.
+
+## Safeguards against bad transcripts
+
+Silence and room noise are what make speech engines invent words. YapStack detects speech on each source separately, so a quiet microphone does not get filled with sound from the other stream. A filter then removes the stock phrases engines tend to produce on near-silence.
+
+The edges of a recording are handled too:
+
+- Stopping a recording while nobody is talking no longer adds a stray "Yeah." or "Okay." at the end.
+- Clear speech that comes back empty is retried before giving up.
+- Long stretches of speech are split at a quiet moment rather than in the middle of a word.
+
+## Keeps going when devices change
+
+Plug in headphones or switch Bluetooth devices and the call does not have to end your transcript. With Input Device set to System Default, YapStack follows the OS default device, shows a toast, and restarts capture on the new device.
+
+## Resume a session later
+
+A meeting that picks up the next day can go back into the same session. Open it, resume, and new audio and text are added after what you already have.
+
+## Dictate during a meeting
+
+You can use [voice dictation](/features/voice-dictation/) while a session is recording. The dictated text goes where you aimed it, and it stays out of the meeting transcript.
+
+## What you get afterwards
+
+When you stop, the session holds the transcript, your notes and the audio.
+
+- Replay the recording and click a timestamp to jump to it: [audio playback](/features/audio-playback/).
+- Edit, hide or copy transcript lines, and export the transcript as Markdown or text: [notes and transcripts](/features/notes-and-transcripts/).
+- Summarize, pull action items, or chat with the meeting using your own AI provider, or none: [AI meeting notes](/features/ai-meeting-notes/).
+- Forgot to press record? [Rewind](/features/rewind/) can start from a few minutes ago.
+
+<Callout kind="privacy" title="What stays on your machine">
+Audio, transcripts and notes are stored locally. They only leave your computer if you connect an AI provider (transcript text is sent to it) or turn on optional self-hosted sync (end-to-end encrypted).
+</Callout>
+
+## Requirements
+
+YapStack runs on macOS and Windows. It is in alpha, so expect rough edges.
+
+<Download />

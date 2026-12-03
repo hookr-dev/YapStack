@@ -1,0 +1,221 @@
+---
+import { Quote, SendHorizontal, FileText, Sparkles } from "@lucide/astro";
+import DemoShell from "./DemoShell.astro";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+
+const segs = [
+  { id: "432", src: "sys", t: "4:32", text: "Offline and workspaces both need the sync layer, so they conflict. Mobile doesn't." },
+  { id: "517", src: "mic", t: "5:17", text: "Then Q3 is the mobile beta and shared workspaces. Offline moves to Q4." },
+  { id: "558", src: "sys", t: "5:58", text: "I'll get a TestFlight build out by the end of next week." },
+  { id: "620", src: "sys", t: "6:20", text: "I can have the invite-and-roles flows ready for review by the fifteenth." },
+  { id: "634", src: "mic", t: "6:34", text: "Great. Devin, send the permissions doc Tuesday night?" },
+];
+---
+
+<DemoShell
+  name="citations"
+  class={className}
+  caption={caption}
+  defaultCaption="Every claim in an AI answer links to the transcript moment it came from."
+  description="Recreation of YapStack's AI chat: an answer listing a decision and action items, each followed by a timestamp citation chip. Activating a chip highlights the matching transcript bubble on the left."
+>
+  <div class="app-win ci-win">
+    <div class="app-bar">
+      <span class="lights"><i></i><i></i><i></i></span>
+      <span class="title">Q3 Roadmap Planning Sync</span>
+      <span class="ci-meta ml-auto">8m 20s · 50 segments</span>
+    </div>
+    <div class="ci-body">
+      <div class="ci-tr" data-tr>
+        <div class="ci-tr-inner" data-tr-inner>
+          {
+            segs.map((s) => (
+              <div class:list={["seg", s.src, { "is-active": s.id === "517" }]} data-seg={s.id}>
+                <div class="seg-col">
+                  <div class="bubble">{s.text}</div>
+                  <div class="seg-time">{s.t}</div>
+                </div>
+              </div>
+            ))
+          }
+        </div>
+      </div>
+      <div class="ci-chat">
+        <div class="ci-q">What did we decide, and who owns what?</div>
+        <div class="ci-a">
+          <p>
+            <strong>Decision:</strong> Q3 ships the mobile beta and shared workspaces; offline mode moves to Q4.<span
+              class="cite is-active"
+              data-cite="517"><Quote />5:17</span
+            > Offline was cut because it and workspaces both need the sync layer.<span class="cite" data-cite="432"><Quote />4:32</span>
+          </p>
+          <p class="ci-h">Action items</p>
+          <ul>
+            <li>Devin: permissions doc by Tuesday<span class="cite" data-cite="634"><Quote />6:34</span></li>
+            <li>Priya: invite-and-roles flows by the 15th<span class="cite" data-cite="620"><Quote />6:20</span></li>
+            <li>Sam: TestFlight build by end of next week<span class="cite" data-cite="558"><Quote />5:58</span></li>
+          </ul>
+        </div>
+        <div class="ci-input">
+          <div class="ci-field"><Sparkles size={13} /> Ask about your notes...</div>
+          <div class="ci-ctx">
+            <span class="ci-chip"><FileText size={11} /> Transcript</span>
+            <SendHorizontal size={14} class="ml-auto text-muted-foreground" />
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</DemoShell>
+
+<style>
+  .ci-win {
+    max-width: 56rem;
+  }
+  .ci-meta {
+    font-size: 11px;
+  }
+  .ci-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  }
+  @media (width < 42rem) {
+    .ci-body {
+      grid-template-columns: 1fr;
+    }
+    .ci-tr {
+      order: 2;
+      height: 13rem !important;
+      border-right: 0 !important;
+      border-top: 1px solid var(--border);
+    }
+  }
+  .ci-tr {
+    position: relative;
+    height: 22rem;
+    overflow: hidden;
+    border-right: 1px solid var(--border);
+    mask-image: linear-gradient(to bottom, transparent, #000 2rem, #000 calc(100% - 2rem), transparent);
+  }
+  .ci-tr-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding: 2.25rem 14px;
+    transition: transform 700ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .ci-tr .seg .bubble {
+    transition:
+      box-shadow 260ms,
+      transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .ci-tr .seg.is-active .bubble {
+    transform: scale(1.02);
+    box-shadow:
+      0 0 0 2px var(--background),
+      0 0 0 4px var(--live),
+      0 8px 18px -8px oklch(0 0 0 / 45%);
+  }
+  .ci-chat {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 16px;
+    min-width: 0;
+  }
+  .ci-q {
+    align-self: flex-end;
+    max-width: 85%;
+    padding: 7px 11px;
+    border-radius: 12px;
+    background: var(--muted);
+    font-size: 12px;
+  }
+  .ci-a {
+    font-size: 12.5px;
+    line-height: 1.7;
+  }
+  .ci-a p + p,
+  .ci-a p + ul {
+    margin-top: 6px;
+  }
+  .ci-a strong,
+  .ci-h {
+    font-weight: 600;
+  }
+  .ci-a ul {
+    padding-left: 16px;
+    list-style: disc;
+  }
+  .ci-input {
+    margin-top: auto;
+    padding: 8px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--card);
+  }
+  .ci-field {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 4px 8px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .ci-ctx {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ci-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+</style>
+
+<script>
+  import { $, $$, registerDemo } from "../../scripts/demo-runtime";
+
+  registerDemo("citations", (root) => {
+    const tr = $(root, "[data-tr]");
+    const inner = $(root, "[data-tr-inner]");
+    const cites = $$(root, "[data-cite]");
+    const segs = $$(root, "[data-seg]");
+    const activate = (id: string) => {
+      for (const c of cites) c.classList.toggle("is-active", c.dataset.cite === id);
+      for (const s of segs) s.classList.toggle("is-active", s.dataset.seg === id);
+      const seg = segs.find((s) => s.dataset.seg === id);
+      if (seg) {
+        const offset = seg.offsetTop + seg.offsetHeight / 2 - tr.clientHeight / 2;
+        const max = Math.max(0, inner.scrollHeight - tr.clientHeight);
+        inner.style.transform = `translateY(${-Math.max(0, Math.min(max, offset))}px)`;
+      }
+    };
+    let hoverUntil = 0;
+    for (const c of cites)
+      c.addEventListener("pointerenter", () => {
+        hoverUntil = performance.now() + 4000;
+        activate(c.dataset.cite!);
+      });
+    const order = ["517", "432", "634", "620", "558"];
+    return {
+      async run(clock) {
+        for (const id of order) {
+          if (performance.now() > hoverUntil) activate(id);
+          await clock.sleep(2300);
+        }
+      },
+    };
+  });
+</script>
