@@ -1,0 +1,187 @@
+---
+import DemoShell from "./DemoShell.astro";
+import { bars } from "../../lib/demo-data";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+
+const segments = [
+  { src: "sys", t: "6:20", text: "I need the permissions model locked by Wednesday so I'm not designing against a moving target." },
+  { src: "sys", t: "6:34", text: "Wednesday works. I'll write up the roles, viewer, editor, admin, and send it Tuesday night." },
+  { src: "mic", t: "6:42", text: "Perfect. Then the fifteenth is realistic for the invite flows." },
+  { src: "mic", t: "6:47", text: "Priya, can you spike the mobile layout this week so it doesn't surprise us mid-build?" },
+  { src: "sys", t: "6:55", text: "Yeah, I'll mock two options and bring them Thursday." },
+];
+const wave = bars(34, 11);
+---
+
+<DemoShell
+  name="transcript"
+  class={className}
+  caption={caption}
+  defaultCaption="A live session: your microphone on the right, system audio from the call on the left."
+  description="Recreation of a YapStack recording in progress: a REC timer and live waveform above a transcript where the other side's words appear in left-hand bubbles and your words in right-hand bubbles, each with a timestamp."
+>
+  <div class="app-win tr-win">
+    <div class="app-bar">
+      <span class="lights"><i></i><i></i><i></i></span>
+      <span class="title">Q3 Roadmap Planning Sync</span>
+      <span class="app-pill ml-auto"><span class="status-dot"></span>Listening</span>
+    </div>
+    <div class="tr-head">
+      <span class="rec-pill" data-timer>REC 6:55</span>
+      <div class="wave tr-wave">{wave.map((s) => <i style={s} />)}</div>
+      <span class="tr-meta">On-device</span>
+    </div>
+    <div class="tr-list" data-list>
+      {
+        segments.map((s) => (
+          <div class:list={["seg", s.src]}>
+            <div class="seg-col">
+              <div class="bubble">{s.text}</div>
+              <div class="seg-time">{s.t}</div>
+            </div>
+          </div>
+        ))
+      }
+    </div>
+  </div>
+  <div class="tr-legend">
+    <span><i class="lg-sys"></i>System audio</span>
+    <span><i class="lg-mic"></i>Your microphone</span>
+  </div>
+</DemoShell>
+
+<style>
+  .tr-win {
+    max-width: 44rem;
+  }
+  .tr-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tr-wave {
+    flex: 1;
+    min-width: 0;
+  }
+  .tr-meta {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  @media (width < 30rem) {
+    .tr-meta {
+      display: none;
+    }
+  }
+  .tr-list {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    gap: 8px;
+    height: 23rem;
+    overflow: hidden;
+    padding: 14px 16px 16px;
+    mask-image: linear-gradient(to bottom, transparent 0, #000 2.5rem);
+  }
+  .tr-list :global(.seg.is-pending) {
+    display: none;
+  }
+  [data-anim] .tr-list :global(.seg.is-in .bubble) {
+    animation: seg-in 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  [data-anim] .tr-list :global(.seg.is-in .seg-time) {
+    animation: fade-in 400ms 500ms both;
+  }
+  [data-anim] .tr-list.is-clearing {
+    opacity: 0;
+    transition: opacity 450ms;
+  }
+  @keyframes seg-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.98);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  .tr-legend {
+    display: flex;
+    justify-content: space-between;
+    max-width: 44rem;
+    margin-top: 10px;
+    padding-inline: 4px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .tr-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tr-legend i {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+  }
+  .lg-sys {
+    background: var(--muted);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+  }
+  .lg-mic {
+    background: var(--primary);
+  }
+</style>
+
+<script>
+  import { $, $$, develop, registerDemo } from "../../scripts/demo-runtime";
+
+  const fmt = (s: number) => `REC ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+  registerDemo("transcript", (root) => {
+    const list = $(root, "[data-list]");
+    const timer = $(root, "[data-timer]");
+    const segs = $$(root, ".seg");
+    const texts = segs.map((s) => $(s, ".bubble").textContent ?? "");
+    let seconds = 6 * 60 + 12;
+    let timerStarted = false;
+    return {
+      reset() {
+        for (const s of segs) s.classList.remove("is-in"), s.classList.add("is-pending");
+        list.classList.remove("is-clearing");
+      },
+      async run(clock) {
+        if (!timerStarted) {
+          timerStarted = true;
+          void (async () => {
+            for (;;) {
+              timer.textContent = fmt(seconds);
+              await clock.sleep(1000);
+              seconds++;
+            }
+          })();
+        }
+        for (let i = 0; i < segs.length; i++) {
+          await clock.sleep(i === 0 ? 500 : 900);
+          const seg = segs[i]!;
+          seg.classList.remove("is-pending");
+          seg.classList.add("is-in");
+          await develop($(seg, ".bubble"), texts[i]!, clock, 500 + texts[i]!.length * 14);
+        }
+        await clock.sleep(3600);
+        list.classList.add("is-clearing");
+        await clock.sleep(500);
+        seconds = 6 * 60 + 12;
+      },
+    };
+  });
+</script>

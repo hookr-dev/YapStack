@@ -1,0 +1,143 @@
+---
+title: "Granola Alternative: Open Source, Local Audio | YapStack"
+description: "Like Granola, YapStack takes meeting notes without a bot. It also transcribes on-device, keeps a replayable audio archive on your disk, and is open source."
+h1: "An open-source, on-device alternative to Granola"
+lede: "Granola and YapStack both capture meetings from your own computer, with no bot. YapStack also transcribes locally and keeps the recording."
+primaryKeyword: "Granola alternative"
+keywords: ["Granola alternative", "open source granola alternative", "granola alternative local", "free granola alternative", "bot-free meeting notes", "on-device meeting transcription", "meeting recorder that keeps audio"]
+path: "/alternatives/granola/"
+order: 2
+navLabel: "vs Granola"
+summary: "Both are bot-free. YapStack adds on-device transcription and kept audio."
+icon: "scale"
+screenshot: "session"
+competitor: "Granola"
+competitorCheckedOn: "2026-11-06"
+comparison:
+  - row: "Meeting bot"
+    yapstack: "None. Records your mic and system audio."
+    competitor: "None. Uses your computer's audio."
+  - row: "Where meeting speech-to-text runs"
+    yapstack: "On your computer. Works offline."
+    competitor: "Audio is sent to Granola's transcription provider."
+  - row: "Meeting audio"
+    yapstack: "Saved on your disk as MP3 or WAV, replayable at 0.5× to 2×."
+    competitor: "Not recorded or saved, per Granola's help center."
+  - row: "Audio sources"
+    yapstack: "Mic and system audio recorded as separate streams, labeled \"You\" and \"Other\"."
+    competitor: "Combined system audio stream; cannot isolate individual apps."
+  - row: "Voice typing"
+    yapstack: "On-device dictation into any app; AI cleanup optional."
+    competitor: "Voice typing sends audio to Granola's transcription and AI providers."
+  - row: "Platforms"
+    yapstack: "Mac and Windows."
+    competitor: "Mac, Windows, iOS, Android and Apple Watch."
+  - row: "Templates"
+    yapstack: "No note templates. AI actions, custom prompts and a per-folder \"Context for AI\"."
+    competitor: "Customized note templates on every plan."
+  - row: "Team features"
+    yapstack: "None. Built for one person."
+    competitor: "Shared folders on the free plan; user management, SSO and admin controls on paid plans."
+  - row: "Integrations"
+    yapstack: "None built in."
+    competitor: "Slack and MCP (last 30 days of notes) on the free plan; Notion, HubSpot, Attio, Affinity, Zapier and API on Business."
+  - row: "History on the free plan"
+    yapstack: "Unlimited, on your disk."
+    competitor: "Basic plan history limited to 30 days."
+sources:
+  - label: "Granola pricing"
+    url: "https://www.granola.ai/pricing"
+  - label: "Granola homepage"
+    url: "https://www.granola.ai/"
+  - label: "Granola help center: Transcription"
+    url: "https://docs.granola.ai/help-center/taking-notes/transcription"
+  - label: "Granola help center: Dictation history and privacy"
+    url: "https://docs.granola.ai/help-center/voice-typing/dictation-history-and-privacy"
+  - label: "Granola blog: Granola for Apple Watch"
+    url: "https://granola.ai/blog/granola-for-apple-watch"
+faq:
+  - q: "Is YapStack a free Granola alternative?"
+    a: "Yes. YapStack is free and open source under AGPL-3.0-only, with no plan tiers and no history limit. If you connect a cloud AI provider, that provider bills you directly."
+  - q: "Does YapStack keep the meeting audio?"
+    a: "Yes. The recording is saved on your disk next to the transcript, as MP3 or WAV. You can replay it, click a timestamp to jump to a moment, or delete it."
+  - q: "Is YapStack a local Granola alternative?"
+    a: "Yes. Speech-to-text runs on your computer, and audio, transcripts and notes are stored there. AI features are optional, and with a local model no text leaves your machine."
+  - q: "Does YapStack have templates like Granola?"
+    a: "No. YapStack has rich-text notes beside the transcript and an AI chat that can summarize, list action items and write meeting minutes, with citations back to the transcript. It has no template gallery."
+  - q: "Can I use YapStack on my phone?"
+    a: "No. YapStack is a desktop app for macOS and Windows. Granola has iOS and Android apps."
+related: ["/features/audio-playback/", "/features/ai-meeting-notes/", "/features/bring-your-own-ai/", "/features/voice-dictation/", "/alternatives/otter/"]
+cta:
+  heading: "Keep the recording, not just the notes"
+  body: "YapStack is free for macOS and Windows. It is in alpha, so read the changelog before upgrading."
+updated: 2026-11-06
+ogType: "article"
+---
+
+## The short answer
+
+If you like that Granola takes notes without a bot, YapStack works the same way. It records the audio on your own computer, so nothing joins the call. As a **Granola alternative**, it changes three things: speech-to-text runs on your device, the audio recording is kept on your disk, and the whole app is open source.
+
+Granola is more mature, has mobile apps, templates and team features, and connects to tools like Notion and HubSpot. YapStack is a single-person desktop app, and it is in alpha.
+
+<Screenshot name="session" caption="Transcript and notes side by side for one meeting." />
+
+## What they share
+
+Both capture meetings from your device's audio instead of sending a bot. Both work with Zoom, Google Meet, Microsoft Teams and other call apps. Both let you take your own notes during the call and have AI help afterward. Both offer voice typing.
+
+## Where YapStack differs
+
+### On-device transcription
+
+Granola's help center says it sends audio to a transcription provider. YapStack transcribes on your machine. Recording, transcription and search work offline. See [on-device speech-to-text](/features/on-device-speech-to-text/).
+
+### A replayable audio archive
+
+Granola's help center says it does not record or save audio. YapStack keeps it. Each session saves its audio as MP3 or WAV next to the transcript. Click any timestamp to hear that moment, at 0.5× to 2×. When a transcript line looks wrong, you can check what was actually said. See [audio playback](/features/audio-playback/).
+
+### Two streams, not one
+
+YapStack records your microphone and system audio separately. That is where the "You" and "Other" labels come from. It is not speaker identification, and YapStack does not name individual voices.
+
+### Rewind
+
+YapStack keeps a rolling buffer of recent audio in memory while it listens. Press <Kbd mac="⌘⌥R" win="Ctrl+Alt+R" /> and the session starts from the past, so the first minutes of a call you forgot to record are saved and transcribed. The buffer length is adjustable, and unused audio is discarded without being written to disk. See [Rewind](/features/rewind/).
+
+### Your AI, or a local one
+
+AI is optional. Add an AI connection to OpenAI, OpenRouter or any OpenAI-compatible endpoint. Presets cover Ollama, LM Studio, llama.cpp and vLLM on your own machine. The session chat answers with citations you can click to jump to the source moment. See [bring your own AI](/features/bring-your-own-ai/) and [AI meeting notes](/features/ai-meeting-notes/).
+
+### Dictation on your device
+
+Hold <Kbd mac="⌃⇧D" win="Ctrl+Shift+D" /> to dictate into any app. Speech recognition runs locally, and YapStack pastes the text where your cursor is. Two other slots, Clean & Focus and Engineer, add AI cleanup once you assign them a model. See [voice dictation](/features/voice-dictation/).
+
+## What YapStack does send off your machine
+
+Your audio, transcripts and notes stay on your computer. If you connect a cloud AI provider, the text you send it goes to that provider. Optional sync sends only end-to-end encrypted data to a relay you host. The full list, including update checks and anonymous usage stats you can turn off, is on the [privacy page](/privacy/).
+
+## Where Granola is stronger
+
+- **Mobile and wearables.** Granola lists iOS, Android and Apple Watch apps. YapStack is desktop only.
+- **Templates.** Granola offers customized note templates on every plan.
+- **Teams.** Shared folders on the free plan, and user management, SSO and admin controls on paid plans.
+- **Integrations.** Slack, Notion, HubSpot, Attio, Affinity, Zapier, an API and MCP.
+- **Maturity.** Granola is an established product. YapStack is in alpha, and data formats may change between releases.
+
+## Side by side
+
+Competitor facts were checked on Granola's own website and help center on 6 November 2026.
+
+<CompareTable />
+
+## Who should pick which
+
+**Pick YapStack if** you want the recording itself, transcription that never leaves your machine, a local AI option, dictation and Rewind in the same app, and source code you can read. It fits confidential calls, interviews and research where you may need to re-listen.
+
+**Pick Granola if** you work across a team, want templates and integrations with your CRM or notes app, or take notes on your phone. YapStack does none of those today.
+
+## Try it
+
+Download YapStack and record your next call alongside your current setup. Compare the notes, then play back a moment you want to check.
+
+<Download />

@@ -1,0 +1,135 @@
+---
+title: "superwhisper Alternative: Free and Open Source | YapStack"
+description: "YapStack pairs on-device dictation with meeting recording, Rewind and cited AI notes, free and open source. See how it compares with superwhisper."
+h1: "A free, open-source alternative to superwhisper"
+lede: "YapStack does on-device dictation and records meetings with system audio, in one free app whose source you can read."
+primaryKeyword: "superwhisper alternative"
+keywords: ["superwhisper alternative", "free superwhisper alternative", "open source superwhisper", "local dictation app", "on-device voice typing", "meeting recorder with dictation"]
+path: "/alternatives/superwhisper/"
+order: 4
+navLabel: "vs superwhisper"
+summary: "Free dictation plus meetings and Rewind vs superwhisper's modes and model choice."
+icon: "scale"
+screenshot: "dictation"
+demo: "rewind"
+competitor: "superwhisper"
+competitorCheckedOn: "2026-11-06"
+comparison:
+  - row: "Platforms"
+    yapstack: "Mac and Windows."
+    competitor: "macOS, Windows, iOS and Android. Linux listed as coming soon."
+  - row: "Local speech models"
+    yapstack: "One built-in model."
+    competitor: "Whisper models (free), plus Parakeet, Parakeet Multilanguage and Cohere Transcribe (Pro)."
+  - row: "Cloud speech models"
+    yapstack: "None. Speech-to-text is always on-device."
+    competitor: "S1-Voice, Deepgram Nova and ElevenLabs Scribe (Pro)."
+  - row: "Dictation styles"
+    yapstack: "Three slots (Raw Dictation, Clean & Focus, Engineer), each with its own shortcut and editable prompt."
+    competitor: "Built-in modes such as Voice, Message and Email, plus custom modes with your own AI instructions."
+  - row: "AI for cleanup"
+    yapstack: "Optional. Any OpenAI-compatible endpoint, including local Ollama, LM Studio, llama.cpp or vLLM."
+    competitor: "Cloud language models, or a local S1-mini model for offline formatting in some modes."
+  - row: "Meeting recording"
+    yapstack: "macOS and Windows. Mic and system audio, no bot."
+    competitor: "macOS only, no bot. A Pro feature; the Free plan draws on trial words."
+  - row: "Speaker labels"
+    yapstack: "\"You\" and \"Other\" from mic vs system audio. No speaker identification."
+    competitor: "Live transcript labels each speaker."
+  - row: "Free use"
+    yapstack: "Everything is free, with no word limits."
+    competitor: "Free plan with Whisper models; new users get 3,000 words of Pro features."
+sources:
+  - label: "superwhisper homepage"
+    url: "https://superwhisper.com/"
+  - label: "superwhisper docs: Introduction"
+    url: "https://superwhisper.com/docs"
+  - label: "superwhisper docs: Voice models"
+    url: "https://superwhisper.com/docs/models/voice"
+  - label: "superwhisper docs: Meetings overview"
+    url: "https://superwhisper.com/docs/meetings/overview.md"
+faq:
+  - q: "Is YapStack a free superwhisper alternative?"
+    a: "Yes. YapStack is free and open source under AGPL-3.0-only. Dictation, meeting recording, Rewind and the AI chat have no paid tier. A cloud AI provider, if you connect one, bills you directly."
+  - q: "Is YapStack open source?"
+    a: "Yes. The full source is on GitHub under AGPL-3.0-only, and no feature is held back from the open-source build."
+  - q: "Can I choose a different speech model in YapStack?"
+    a: "No. YapStack uses one built-in model, on your device. superwhisper offers a wider choice of local and cloud speech models."
+  - q: "Does YapStack identify speakers in meetings?"
+    a: "No. It records your mic and system audio separately and labels them \"You\" and \"Other\". It does not identify individual voices."
+  - q: "What is Rewind?"
+    a: "While YapStack listens, it keeps recent audio in memory. Press ⌘⌥R (Ctrl+Alt+R on Windows) and a session starts from that point in the past, with the audio saved and transcribed. Unused buffer audio is discarded and never written to disk."
+related: ["/features/voice-dictation/", "/features/rewind/", "/features/meeting-transcription/", "/alternatives/wispr-flow/", "/alternatives/"]
+cta:
+  heading: "Dictation and meetings in one free app"
+  body: "Download YapStack for macOS or Windows. It is in alpha, so read the changelog before upgrading."
+updated: 2026-11-06
+ogType: "article"
+---
+
+## The short answer
+
+superwhisper and YapStack both turn speech into text on your own device. As a **superwhisper alternative**, YapStack is free and open source, and it is built as much for meetings as for dictation. It records your mic and system audio, keeps the recording, lets you Rewind to audio from before you pressed record, and answers questions about the meeting with citations.
+
+superwhisper is the better pick if you want many speech models to choose from, cloud speech options, rich dictation modes, or mobile apps.
+
+<Screenshot name="dictation" caption="Dictation history with slot names, text and playback." />
+
+## Where YapStack differs
+
+### Free, with the source open
+
+Every YapStack feature is free under AGPL-3.0-only. There is no Pro tier and no word count. You can read, build and audit the code on [GitHub](https://github.com/hookr-dev/YapStack). superwhisper has a free plan with Whisper models, and puts Parakeet, cloud models and Meetings in Pro. See [open source](/open-source/).
+
+### Meetings on Mac and Windows
+
+YapStack records meetings on both macOS and Windows. It captures your microphone and system audio as separate streams, which covers Zoom, Google Meet, Microsoft Teams, Slack huddles and anything else that plays sound. Transcription runs on-device, and the audio is saved next to the transcript for playback. superwhisper's Meetings feature is macOS only. See [meeting transcription](/features/meeting-transcription/).
+
+### Rewind
+
+YapStack keeps a rolling buffer of recent audio in memory while it listens. Press <Kbd mac="⌘⌥R" win="Ctrl+Alt+R" />, or pick the last 30 seconds, a couple of minutes, or the whole buffer, and the session starts from the past. The missed stretch is saved and transcribed in the background. The buffer length is adjustable, and unused audio is discarded without touching disk.
+
+<Demo name="rewind" caption="Rewind starts a session from audio that was already in the buffer." />
+
+See [Rewind](/features/rewind/).
+
+### Cited AI notes
+
+The session chat can summarize, pull out action items and write meeting minutes. Each answer cites the transcript moment it came from; click the citation to jump there and hear it. Use OpenAI, OpenRouter, any OpenAI-compatible endpoint, or a local model through Ollama, LM Studio, llama.cpp or vLLM. See [AI meeting notes](/features/ai-meeting-notes/).
+
+### Dictation that stays simple
+
+YapStack has three dictation slots, each with its own shortcut: Raw Dictation <Kbd mac="⌃⇧D" win="Ctrl+Shift+D" />, Clean & Focus <Kbd mac="⌃⇧C" win="Ctrl+Shift+C" /> and Engineer <Kbd mac="⌃⇧X" win="Ctrl+Shift+X" />. Hold to talk, or switch to toggle. Cleanup runs only once you assign a model to a slot, and you can edit each prompt. Text is pasted through the clipboard, which replaces what you had copied. See [voice dictation](/features/voice-dictation/).
+
+## What YapStack does send off your machine
+
+Your audio, transcripts and notes stay on your computer. If you connect a cloud AI provider, the text you send it goes to that provider. Optional sync sends only end-to-end encrypted data to a relay you host. The full list, including update checks and anonymous usage stats you can turn off, is on the [privacy page](/privacy/).
+
+## Where superwhisper is stronger
+
+- **Model choice.** superwhisper offers many local and cloud speech models. YapStack has one built-in model.
+- **Modes.** superwhisper has built-in modes for messages, email and tone presets, plus custom modes. YapStack has three editable slots.
+- **Platforms.** superwhisper lists iOS and Android apps. YapStack is desktop only.
+- **Speaker labels.** superwhisper's Meetings labels each speaker. YapStack only separates your mic from system audio.
+- **Languages.** Whisper and cloud models cover more languages than YapStack's English and 24 other European languages.
+- **Maturity.** superwhisper is an established app. YapStack is in alpha.
+
+## Side by side
+
+Competitor facts were checked on superwhisper's own website and docs on 6 November 2026. We leave prices out; see superwhisper's site for current plans.
+
+<CompareTable />
+
+## Who should pick which
+
+**Pick YapStack if** you want dictation and meeting notes in one free app on Mac or Windows, you want to keep meeting audio, you value Rewind and cited answers, and you want source code you can audit.
+
+**Pick superwhisper if** dictation is your main use, you want to pick between many speech models or use cloud transcription, you rely on custom modes, or you dictate on your phone.
+
+Weighing a cloud dictation app too? See the [Wispr Flow comparison](/alternatives/wispr-flow/).
+
+## Try it
+
+Download YapStack, hold <Kbd mac="⌃⇧D" win="Ctrl+Shift+D" /> to dictate, then record a call and try Rewind.
+
+<Download />

@@ -1,0 +1,18 @@
+---
+/** Use-case page: the same frame as a feature page, framed around a job rather than a capability. */
+import EntryShell from "./EntryShell.astro";
+import type { TemplateProps } from "./types";
+
+type Props = TemplateProps;
+const { entry, trail, headings, Content } = Astro.props;
+const hub = trail.length > 2 ? trail[1] : undefined;
+---
+
+<EntryShell
+  entry={entry}
+  trail={trail}
+  headings={headings}
+  Content={Content}
+  secondary={hub ? { href: hub.path, label: "More use cases" } : undefined}
+  relatedHeading="Features this uses"
+/>

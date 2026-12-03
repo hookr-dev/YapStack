@@ -1,0 +1,84 @@
+---
+title: "Retroactive Audio Recording with Rewind | YapStack"
+description: "Forgot to hit record? Rewind keeps the last few minutes in memory, then saves and transcribes them when you start. Buffer of 1 to 10 minutes."
+h1: "Retroactive audio recording: start recording from minutes ago"
+lede: "YapStack's Rewind keeps a short rolling buffer of audio in memory. When you realise the conversation matters, start a session and pull in what you just missed."
+primaryKeyword: "retroactive audio recording"
+keywords: ["retroactive audio recording", "forgot to record meeting", "record audio from the past", "start recording 5 minutes ago", "audio buffer recorder", "retroactive transcription"]
+path: "/features/rewind/"
+order: 3
+navLabel: "Rewind"
+summary: "Start a recording from up to 10 minutes ago. The buffer lives in memory only."
+icon: "history"
+group: "capture"
+screenshot: "rewind"
+demo: "rewind"
+faq:
+  - q: "Is YapStack always recording?"
+    a: "It keeps a rolling audio buffer in memory while the app is listening, which it does from launch until you choose Stop Listening in the tray. That buffer is never written to disk and is discarded unless you use it. Only when you start a session or rewind is audio saved."
+  - q: "How far back can Rewind go?"
+    a: "As far as your Buffer Size setting, which can be 1, 2, 5 or 10 minutes. The default is 5 minutes."
+  - q: "Can Rewind capture audio from before I opened the app?"
+    a: "No. The buffer only fills while YapStack is running."
+  - q: "Is the buffer encrypted?"
+    a: "It is never stored on disk, so there is nothing to encrypt at rest. It lives in RAM and disappears when it ages out or the app quits."
+related: ["/features/meeting-transcription/", "/features/bot-free-recording/", "/features/desktop-integration/", "/use-cases/journalists/", "/use-cases/students/", "/guides/keyboard-shortcuts/"]
+cta:
+  heading: "Never miss the first five minutes again"
+  body: "Download YapStack for macOS or Windows. Rewind needs no setup."
+updated: 2026-11-06
+ogType: "article"
+---
+
+Retroactive audio recording solves a very ordinary problem: the interesting part of the call started before you pressed record. With Rewind, YapStack has already been holding the last few minutes of audio, so you can include them.
+
+<Screenshot name="rewind" caption="Choosing how far back to rewind when starting a session." />
+
+## The problem
+
+You join a call, it drifts into something you need to keep, and by the time you reach for the record button the decision is already half over. Most recorders start from now. Rewind starts from then.
+
+## How Rewind works
+
+While YapStack is running, it keeps a rolling buffer of your recent mic and system audio in memory. When you start a new session with Rewind, that audio is added to the session. The missed stretch is transcribed in the background while live transcription carries on, so you do not wait for one before the other.
+
+<Demo name="rewind" caption="The rolling buffer, held in memory." />
+
+## How far back
+
+You choose the amount when you start.
+
+**In the app**, the Rewind button offers **Full buffer** or a shorter step, as far as the audio available.
+
+**From the tray**, **New Session with Rewind** offers steps from 30 seconds to 5 minutes, or All Available.
+
+**Buffer Size** is set under Settings → Audio: 1, 2, 5 or 10 minutes. The default is 5.
+
+## Privacy: RAM only
+
+The buffer is held in memory. It is not written to disk, not uploaded and not transcribed. If you never use it, it is discarded as new audio replaces it. Closing the app clears it.
+
+This is not an always-recording archive. It is a short window that you can choose to keep.
+
+<Callout kind="privacy" title="Nothing is saved until you ask">
+Audio from the buffer becomes part of a session only when you start one with Rewind.
+</Callout>
+
+## Shortcut
+
+Press <Kbd mac="⌘⌥R" win="Ctrl+Alt+R" /> from anywhere to start a new session and rewind the full buffer. YapStack keeps running in the tray when you close the window, so the shortcut and the buffer stay available.
+
+## Accuracy at the rewind point
+
+Rewinding in the middle of a sentence keeps the words on either side of the join, and a Full buffer rewind returns the whole window.
+
+## When people use it
+
+- Catching the start of a call you joined late or forgot to record.
+- A journalist saving an unplanned remark: [journalists](/use-cases/journalists/).
+- A student who realises the lecturer just said the exam hint: [students](/use-cases/students/).
+- Pulling a decision out of a discussion that only became a decision halfway through.
+
+After rewinding, you have the normal session: [live transcript](/features/meeting-transcription/), notes, and saved audio.
+
+<Download />

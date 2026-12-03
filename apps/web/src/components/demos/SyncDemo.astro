@@ -1,0 +1,300 @@
+---
+import { Laptop, Monitor, Server, Lock, ShieldCheck, Check } from "@lucide/astro";
+import DemoShell from "./DemoShell.astro";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+const code = "K7QM-3XWD-9FTR-H2PL";
+const blobs = ["9f3a·c1e0", "4b77·08da", "e21c·5f9b"];
+---
+
+<DemoShell
+  name="sync"
+  class={className}
+  caption={caption}
+  defaultCaption="Two devices sync through a relay you host. The relay only ever holds encrypted data."
+  description="Recreation of YapStack's optional self-hosted sync: two devices exchange end-to-end-encrypted blobs through a relay you run, which stores only ciphertext. A new device is approved from a trusted one by checking that the same security code shows on both screens."
+>
+  <div class="sy">
+    <div class="sy-row">
+      <div class="sy-dev">
+        <Laptop size={20} />
+        <b>Work laptop</b>
+        <small>Trusted device</small>
+      </div>
+      <div class="sy-track" style="--dir:1">
+        {blobs.map((b, i) => <span class="sy-blob" style={`--i:${i}`}><Lock size={9} />{b}</span>)}
+      </div>
+      <div class="sy-relay">
+        <Server size={20} />
+        <b>Your relay</b>
+        <small>Stores ciphertext only</small>
+      </div>
+      <div class="sy-track" style="--dir:1">
+        {blobs.map((b, i) => <span class="sy-blob" style={`--i:${i}`}><Lock size={9} />{b}</span>)}
+      </div>
+      <div class="sy-dev" data-newdev>
+        <Monitor size={20} />
+        <b>Studio desktop</b>
+        <small class="sy-code-small" data-devcode>{code}</small>
+      </div>
+    </div>
+
+    <div class="sy-dialog" data-dialog>
+      <p class="sy-title"><ShieldCheck size={15} /> Approve new device</p>
+      <p class="sy-desc">Only approve if you are signing in on a new device right now. The codes below must match exactly what that device shows.</p>
+      <div class="sy-codebox">
+        <small>Studio desktop</small>
+        <span class="sy-code">{code}</span>
+      </div>
+      <div class="sy-foot">
+        <span class="sy-check"><span class="sy-box is-on" data-box><Check size={11} /></span> I compared the codes on both devices and they match.</span>
+        <span class="sy-btn" data-btn>Approve device</span>
+      </div>
+    </div>
+  </div>
+</DemoShell>
+
+<style>
+  .sy {
+    max-width: 50rem;
+    display: grid;
+    gap: 14px;
+  }
+  .sy-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(2.5rem, 1.2fr) minmax(0, 1fr) minmax(2.5rem, 1.2fr) minmax(0, 1fr);
+    align-items: center;
+  }
+  .sy-dev,
+  .sy-relay {
+    display: grid;
+    justify-items: center;
+    gap: 3px;
+    padding: 12px 8px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    text-align: center;
+    box-shadow: var(--shadow-pop);
+  }
+  .sy-relay {
+    border-style: dashed;
+    background: color-mix(in oklch, var(--card) 70%, transparent);
+  }
+  .sy-dev :global(svg),
+  .sy-relay :global(svg) {
+    color: var(--muted-foreground);
+  }
+  .sy-dev b,
+  .sy-relay b {
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .sy-dev small,
+  .sy-relay small {
+    font-size: 10px;
+    line-height: 1.3;
+    color: var(--muted-foreground);
+  }
+  .sy-code-small {
+    font-family: var(--font-mono);
+    font-size: 9.5px !important;
+    letter-spacing: 0.02em;
+  }
+  .sy-track {
+    position: relative;
+    height: 2px;
+    margin-inline: 4px;
+    background-image: repeating-linear-gradient(90deg, color-mix(in oklch, var(--foreground) 28%, transparent) 0 4px, transparent 4px 8px);
+  }
+  .sy-blob {
+    position: absolute;
+    top: 50%;
+    left: calc(var(--i) * 30%);
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 5px;
+    border-radius: 5px;
+    border: 1px solid color-mix(in oklch, var(--live) 50%, transparent);
+    background: var(--background);
+    color: var(--live-ink);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    white-space: nowrap;
+    translate: 0 -50%;
+  }
+  .sy-blob:nth-child(n + 2) {
+    display: none;
+  }
+  [data-anim] .sy-blob {
+    display: inline-flex;
+    left: 0;
+    opacity: 0;
+    animation: sy-move 3.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+    animation-delay: calc(var(--i) * 1.2s);
+  }
+  [data-anim] .sy-track + .sy-relay + .sy-track .sy-blob {
+    animation-delay: calc(var(--i) * 1.2s + 1.8s);
+  }
+  [data-anim] .sy[data-pending] .sy-blob {
+    animation: none;
+    opacity: 0;
+  }
+  @keyframes sy-move {
+    0% {
+      left: 0;
+      opacity: 0;
+      transform: translateX(0);
+    }
+    12% {
+      opacity: 1;
+    }
+    50% {
+      left: 100%;
+      transform: translateX(-100%);
+      opacity: 1;
+    }
+    58%,
+    100% {
+      left: 100%;
+      transform: translateX(-100%);
+      opacity: 0;
+    }
+  }
+  @media (width < 36rem) {
+    .sy-blob {
+      font-size: 0 !important;
+      gap: 0;
+    }
+  }
+
+  /* DeviceApprovalDialog.tsx */
+  .sy-dialog {
+    padding: 14px 16px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--popover);
+    box-shadow: var(--shadow-pop);
+    transition: opacity 300ms;
+  }
+  .sy-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .sy-desc {
+    margin-top: 4px;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .sy-codebox {
+    margin-top: 10px;
+    padding: 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: color-mix(in oklch, var(--muted) 50%, transparent);
+    text-align: center;
+  }
+  .sy-codebox small {
+    display: block;
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+  }
+  .sy-code {
+    font-family: var(--font-mono);
+    font-size: 15px;
+    letter-spacing: 0.04em;
+  }
+  .sy-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
+  }
+  .sy-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+  }
+  .sy-box {
+    display: grid;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    color: transparent;
+    transition:
+      background-color 160ms,
+      color 160ms;
+  }
+  .sy-box.is-on {
+    background: var(--foreground);
+    border-color: var(--foreground);
+    color: var(--background);
+  }
+  .sy-btn {
+    padding: 6px 12px;
+    border-radius: 7px;
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: 12px;
+    font-weight: 500;
+    opacity: 1;
+    transition:
+      opacity 200ms,
+      transform 120ms;
+  }
+  .sy-btn.is-off {
+    opacity: 0.5;
+  }
+  .sy-btn.is-press {
+    transform: scale(0.96);
+  }
+  .sy-btn.is-done {
+    background: var(--accent);
+    color: var(--foreground);
+  }
+</style>
+
+<script>
+  import { $, registerDemo } from "../../scripts/demo-runtime";
+
+  registerDemo("sync", (root) => {
+    const sy = $(root, ".sy");
+    const box = $(root, "[data-box]");
+    const btn = $(root, "[data-btn]");
+    return {
+      reset() {
+        sy.dataset.pending = "";
+        box.classList.remove("is-on");
+        btn.classList.add("is-off");
+        btn.classList.remove("is-done", "is-press");
+        btn.textContent = "Approve device";
+      },
+      async run(clock) {
+        await clock.sleep(1600);
+        box.classList.add("is-on");
+        btn.classList.remove("is-off");
+        await clock.sleep(900);
+        btn.classList.add("is-press");
+        await clock.sleep(160);
+        btn.classList.remove("is-press");
+        btn.classList.add("is-done");
+        btn.textContent = "Approved";
+        delete sy.dataset.pending;
+        await clock.sleep(9000);
+      },
+    };
+  });
+</script>

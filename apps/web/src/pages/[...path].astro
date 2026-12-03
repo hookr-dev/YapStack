@@ -1,0 +1,46 @@
+---
+/**
+ * Renders every content entry at its frontmatter `path` with the template
+ * for its collection. "/", "/404/" and "/changelog/" have dedicated routes;
+ * their entries (if any) only supply copy to those routes.
+ */
+import { render } from "astro:content";
+import type { GetStaticPaths } from "astro";
+import FeatureTemplate from "../templates/FeatureTemplate.astro";
+import AlternativeTemplate from "../templates/AlternativeTemplate.astro";
+import UseCaseTemplate from "../templates/UseCaseTemplate.astro";
+import GuideTemplate from "../templates/GuideTemplate.astro";
+import PlatformTemplate from "../templates/PlatformTemplate.astro";
+import PageTemplate from "../templates/PageTemplate.astro";
+import { allEntries, RESERVED_PATHS, type AnyEntry } from "../lib/content";
+import { trailFor } from "../lib/page";
+
+export const getStaticPaths = (async () => {
+  const entries = await allEntries();
+  const seen = new Map<string, string>();
+  const out = [];
+  for (const entry of entries) {
+    const p = entry.data.path;
+    if (RESERVED_PATHS.has(p)) continue;
+    const id = `${entry.collection}/${entry.id}`;
+    if (seen.has(p)) throw new Error(`[content] ${id} and ${seen.get(p)} both use path ${p}`);
+    seen.set(p, id);
+    out.push({ params: { path: p.replace(/^\/|\/$/g, "") }, props: { entry } });
+  }
+  return out;
+}) satisfies GetStaticPaths;
+
+const { entry } = Astro.props as { entry: AnyEntry };
+const { Content, headings } = await render(entry);
+const trail = await trailFor(entry);
+const Template = {
+  features: FeatureTemplate,
+  alternatives: AlternativeTemplate,
+  useCases: UseCaseTemplate,
+  guides: GuideTemplate,
+  platforms: PlatformTemplate,
+  pages: PageTemplate,
+}[entry.collection];
+---
+
+<Template entry={entry} trail={trail} headings={headings} Content={Content} />

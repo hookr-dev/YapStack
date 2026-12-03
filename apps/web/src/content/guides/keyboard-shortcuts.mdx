@@ -1,0 +1,79 @@
+---
+title: "YapStack Keyboard Shortcuts for Mac and Windows"
+description: "Every YapStack shortcut: global session, rewind and dictation keys, plus in-app search, chat, notes and navigation, for macOS and Windows."
+h1: "YapStack keyboard shortcuts"
+lede: "The full list of default YapStack keyboard shortcuts for macOS and Windows, including the global keys that work from any app."
+primaryKeyword: "YapStack keyboard shortcuts"
+keywords: ["YapStack keyboard shortcuts", "dictation shortcut mac", "global shortcut record meeting", "rewind shortcut", "YapStack hotkeys", "dictation shortcut windows"]
+path: "/guides/keyboard-shortcuts/"
+order: 5
+navLabel: "Keyboard shortcuts"
+summary: "Every default shortcut for Mac and Windows."
+icon: "keyboard"
+demo: "shortcuts"
+related: ["/features/desktop-integration/", "/features/voice-dictation/", "/features/rewind/", "/features/search-and-organize/"]
+cta:
+  heading: "Learn three keys first"
+  body: "Start a session, rewind, and dictate. Download YapStack and try them."
+updated: 2026-11-06
+ogType: "article"
+---
+
+These are the default YapStack keyboard shortcuts. The keys below show your platform. On Mac, the main modifier is ⌘ Command; on Windows it is Ctrl. You can change any of them in Settings, Shortcuts, which checks for conflicts.
+
+## Global shortcuts
+
+Global shortcuts work even when YapStack is in the background. Closing the window hides YapStack to the tray, and these keys keep working.
+
+| Action | Shortcut |
+|---|---|
+| New Session | <Kbd mac="⌘⌥N" win="Ctrl+Alt+N" /> |
+| New Session (Rewind) | <Kbd mac="⌘⌥R" win="Ctrl+Alt+R" /> |
+| Stop Recording | <Kbd mac="⌘⌥S" win="Ctrl+Alt+S" /> |
+| New Note | <Kbd mac="⌘⌥." win="Ctrl+Alt+." /> |
+
+**New Session (Rewind)** starts a session from the in-memory [Rewind](/features/rewind/) buffer, 5 minutes by default.
+
+## Dictation shortcuts
+
+[Voice dictation](/features/voice-dictation/) uses the Control key on Mac, not Command. By default you hold the key while speaking and release to transcribe. Settings, Dictation also offers a toggle mode.
+
+| Slot | Shortcut | What it does |
+|---|---|---|
+| Raw Dictation | <Kbd mac="⌃⇧D" win="Ctrl+Shift+D" /> | Pastes the transcript as spoken |
+| Clean & Focus | <Kbd mac="⌃⇧C" win="Ctrl+Shift+C" /> | Tidies the text with the slot's AI profile |
+| Engineer | <Kbd mac="⌃⇧X" win="Ctrl+Shift+X" /> | Rewrites for an LLM reader with the slot's AI profile |
+
+Dictation inserts text by pasting through the clipboard, which replaces your clipboard contents. The two cleanup slots need an [AI connection](/guides/local-llm/) and a profile picked for the slot in Settings, Dictation.
+
+## In-app shortcuts
+
+These work when YapStack is focused.
+
+| Action | Shortcut |
+|---|---|
+| Search / command palette | <Kbd mac="⌘K" win="Ctrl+K" /> |
+| Toggle Sidebar | <Kbd mac={"⌘\\"} win={"Ctrl+\\"} /> |
+| Settings | <Kbd mac="⌘," win="Ctrl+," /> |
+| All Sessions | <Kbd mac="⌘1" win="Ctrl+1" /> |
+| Pinned | <Kbd mac="⌘2" win="Ctrl+2" /> |
+| New Note | <Kbd mac="⌘N" win="Ctrl+N" /> |
+| Stop Recording | <Kbd mac="⌘." win="Ctrl+." /> |
+| Toggle Chat | <Kbd mac="⌘J" win="Ctrl+J" /> |
+| Pin / Unpin | <Kbd mac="⌘D" win="Ctrl+D" /> |
+| Delete Session | <Kbd mac="⌘⌫" win="Ctrl+Backspace" /> |
+| Go Back (to the note list) | Esc |
+
+Esc and Delete Session do not fire while you are typing in the editor, so they cannot clobber text editing.
+
+## Change a shortcut
+
+1. Open Settings, then Shortcuts.
+2. Click the binding next to an action and press the new key combination.
+3. If it clashes with another YapStack shortcut, YapStack tells you.
+
+Dictation slot keybinds appear in Settings, Shortcuts too, and can also be changed in Settings, Dictation. Global shortcuts can also collide with other apps on your system, so choose combinations you do not already use.
+
+<FeatureLinks paths={["/features/rewind/", "/features/voice-dictation/", "/features/search-and-organize/"]} />
+
+<Download />

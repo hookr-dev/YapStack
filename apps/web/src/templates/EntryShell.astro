@@ -1,0 +1,175 @@
+---
+/**
+ * Common frame for every content template: SEO head + JSON-LD, hero (with
+ * frontmatter visuals), the MDX body beside a sticky TOC, then FAQ, related
+ * links and the download CTA. Templates fill the named slots:
+ *   hero-actions  replaces the hero's default Download button
+ *   before-body   full-width block between hero and body
+ *   after-body    inside the body column, after the MDX content
+ *   after         full-width block after the body (listings)
+ */
+import type { MarkdownHeading } from "astro";
+import BaseLayout from "../layouts/BaseLayout.astro";
+import PageHero from "../components/page/PageHero.astro";
+import Toc from "../components/page/Toc.astro";
+import Faq from "../components/page/Faq.astro";
+import StepHeadings from "../components/page/StepHeadings.astro";
+import Screenshot from "../components/mdx/Screenshot.astro";
+import Demo from "../components/mdx/Demo.astro";
+import FeatureLinks from "../components/mdx/FeatureLinks.astro";
+import Download from "../components/mdx/Download.astro";
+import { mdxComponents } from "../components/mdx";
+import type { AnyEntry } from "../lib/content";
+import { bodyFeatureLinkPaths, bodyUses, heroVisuals, jsonLdFor, tocItems, type Crumb } from "../lib/page";
+import { type JsonLd } from "../lib/seo";
+import { screenshotUrl } from "../lib/screenshots";
+import { SCREENSHOTS } from "../config/site";
+
+interface Props {
+  entry: AnyEntry;
+  trail: Crumb[];
+  headings: MarkdownHeading[];
+  Content: any;
+  /** Show hero shortcut chips (features). */
+  shortcuts?: boolean;
+  secondary?: { href: string; label: string };
+  note?: string;
+  heroSize?: "lg" | "md";
+  heroActions?: "download" | "none";
+  toc?: boolean;
+  tocH3?: boolean;
+  /** Hide the hero visuals (e.g. legal pages). */
+  visuals?: boolean;
+  relatedHeading?: string;
+  extraJsonLd?: JsonLd[];
+  proseClass?: string;
+}
+
+const {
+  entry,
+  trail,
+  headings,
+  Content,
+  shortcuts = false,
+  secondary,
+  note,
+  heroSize = "lg",
+  heroActions = "download",
+  toc = true,
+  tocH3 = false,
+  visuals = true,
+  relatedHeading = "Related",
+  extraJsonLd = [],
+  proseClass,
+} = Astro.props;
+const d = entry.data;
+
+const { shot, demo } = visuals ? heroVisuals(entry) : { shot: undefined, demo: undefined };
+Astro.locals.entry = { collection: entry.collection, data: d as unknown as Record<string, unknown> };
+Astro.locals.claimed = { screenshot: shot?.name, demo: demo?.name };
+
+// SoftwareApplication.screenshot (download/platform pages only).
+const screenshots = (await Promise.all(SCREENSHOTS.map((n) => screenshotUrl(n)))).filter((u): u is string => !!u);
+const jsonLd = [...jsonLdFor(entry, trail, screenshots), ...extraJsonLd];
+const items = toc ? tocItems(headings, tocH3) : [];
+const showToc = items.length > 2;
+const hasCta = !bodyUses(entry, "Download") && d.path !== "/download/";
+// Cards the body already shows via <FeatureLinks> are not repeated below it.
+const inBody = bodyFeatureLinkPaths(entry);
+const related = (d.related ?? []).filter((p) => p !== d.path && !inBody.has(p));
+---
+
+<BaseLayout
+  title={d.title}
+  description={d.description}
+  path={d.path}
+  keywords={d.keywords}
+  ogType={d.ogType ?? (entry.collection === "guides" ? "article" : "website")}
+  noindex={d.noindex}
+  jsonLd={jsonLd}
+>
+  <PageHero
+    h1={d.h1}
+    lede={d.lede}
+    path={d.path}
+    trail={trail}
+    badge={d.badge}
+    shortcuts={shortcuts}
+    secondary={secondary}
+    note={note}
+    size={heroSize}
+    actions={heroActions}
+  >
+    {Astro.slots.has("hero-actions") && <slot name="hero-actions" slot="actions" />}
+    {demo && <Demo slot="aside" name={demo.name} caption={demo.caption} hero />}
+    {shot && <Screenshot slot="visual" name={shot.name} caption={shot.caption} priority hero />}
+  </PageHero>
+
+  {
+    Astro.slots.has("before-body") && (
+      <div class="container-site mt-16">
+        <slot name="before-body" />
+      </div>
+    )
+  }
+
+  <div class:list={["container-site entry-body", { "has-toc": showToc }]}>
+    <article class:list={["prose", proseClass]}>
+      <StepHeadings><Content components={mdxComponents} /></StepHeadings>
+      <slot name="after-body" />
+    </article>
+    {
+      showToc && (
+        <aside class="toc-col">
+          <Toc items={items} />
+        </aside>
+      )
+    }
+  </div>
+
+  <slot name="after" />
+
+  {
+    (d.faq?.length || related.length > 0 || hasCta) && (
+      <div class="container-site entry-tail">
+        {d.faq && <Faq items={d.faq} />}
+        {related.length > 0 && (
+          <div class="mt-20">
+            <FeatureLinks paths={related.slice(0, 6)} heading={relatedHeading} />
+          </div>
+        )}
+        {hasCta && (
+          <div class="mt-16">
+            <Download />
+          </div>
+        )}
+      </div>
+    )
+  }
+</BaseLayout>
+
+<style>
+  .entry-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3rem;
+    margin-top: 4.5rem;
+  }
+  @media (width >= 64rem) {
+    .entry-body.has-toc {
+      grid-template-columns: minmax(0, 1fr) 13.5rem;
+      gap: 4rem;
+    }
+  }
+  @media (width < 64rem) {
+    .toc-col {
+      display: none;
+    }
+  }
+  .toc-col {
+    order: 2;
+  }
+  .entry-tail {
+    margin-top: 1rem;
+  }
+</style>

@@ -1,0 +1,98 @@
+---
+title: "Offline Voice Dictation App for Mac and Windows"
+description: "Hold a shortcut, speak, release, and your words land at the cursor in any app. Speech recognition runs on your device, with searchable history. Free."
+h1: "Offline voice dictation that types into any app"
+lede: "Hold a shortcut, speak, and let go. YapStack transcribes on your device and pastes the text where your cursor is."
+primaryKeyword: "offline voice dictation app"
+keywords: ["offline voice dictation app", "voice typing any app", "push to talk dictation", "speech to text dictation mac", "speech to text dictation windows", "dictation history", "free voice dictation"]
+path: "/features/voice-dictation/"
+order: 6
+navLabel: "Voice dictation"
+summary: "Hold a shortcut, speak, release. Text lands at the cursor in any app."
+icon: "mic"
+group: "dictation"
+screenshot: "dictation"
+demo: "dictation"
+badge: "On-device"
+faq:
+  - q: "Does dictation overwrite my clipboard?"
+    a: "Yes, in the default Paste mode. YapStack puts the text on the clipboard and sends a paste keystroke, and it does not restore what you had copied before. Clipboard Only also replaces it, because it puts the text on the clipboard without pasting. If that matters, set a slot to New Note, or copy again afterwards."
+  - q: "Does dictation need an internet connection?"
+    a: "No. Speech recognition runs on your device. You only need a connection once, to download the speech model. AI cleanup is optional and only uses the network if you point it at a cloud provider."
+  - q: "Can I dictate while a meeting is being recorded?"
+    a: "Yes. A dictation hotkey returns your text without disturbing the running session, and what you dictate stays out of the meeting transcript."
+  - q: "Which languages does it support?"
+    a: "English and 24 other European languages, detected automatically. Other languages are not supported yet."
+  - q: "Can I cancel a dictation?"
+    a: "Yes. Press Escape while you are dictating and nothing is pasted."
+related: ["/features/ai-dictation-cleanup/", "/features/on-device-speech-to-text/", "/guides/keyboard-shortcuts/", "/use-cases/writing-by-voice/", "/features/bring-your-own-ai/", "/features/desktop-integration/"]
+cta:
+  heading: "Try dictation on your own machine"
+  body: "YapStack is free and open source. Download it for macOS or Windows and hold the shortcut."
+updated: 2026-11-06
+ogType: "website"
+---
+
+YapStack is an offline voice dictation app for macOS and Windows. You hold a global shortcut, say what you want to write, and release. The speech is transcribed on your device and the text appears at the cursor in whatever app has focus: an email, a code editor, a chat box, a browser field.
+
+There is no account, no subscription, and no audio sent to a speech service. The same app also records and transcribes meetings, so one install covers both jobs.
+
+<Demo name="dictation" caption="Hold, speak, release." />
+
+## Hold, speak, release
+
+The default shortcut for plain dictation is <Kbd mac="⌃⇧D" win="Ctrl+Shift+D" />. On a Mac that is Control, not Command, which keeps it clear of the Command shortcuts most apps use.
+
+1. Hold the shortcut and talk. A small bubble shows that YapStack is listening.
+2. Release. The bubble shows it is processing.
+3. The text is inserted at your cursor.
+
+Dictation uses your microphone only. System audio is not part of it.
+
+<Screenshot name="dictation" caption="The Dictation settings and history." />
+
+## How the text gets into the app
+
+YapStack does not type key by key. It writes the text to the clipboard and then sends a paste keystroke to the focused app. That is why it works in almost anything that accepts paste.
+
+It also means **your clipboard contents are replaced** by the dictated text. The previous clipboard is not restored. Clipboard Only output replaces it too. If you rely on copy and paste while dictating, use New Note output instead.
+
+## Choose how you activate it
+
+Settings has three controls worth knowing.
+
+- **Activation:** Hold (the default) records while the keys are down. Toggle starts on one press and stops on the next. Both are global, so they work when YapStack is in the background.
+- **Output, per shortcut:** Paste (the default), Clipboard Only, or New Note. Clipboard Only puts the text on the clipboard without pasting. New Note saves it as a note in YapStack.
+- **Escape cancels.** If you start a dictation by mistake, press Escape and nothing is pasted.
+
+## Lower the volume while you talk
+
+Music or a video playing through your speakers makes dictation harder to think through. Turn on **Lower Volume** and YapStack quiets system audio while you dictate, then restores it. It is off by default. When on, you choose how much it lowers the volume. It works on both macOS and Windows.
+
+## Dictate during a meeting
+
+If a recording session is running, you can still use a dictation shortcut. The text goes to your cursor as usual, and the session carries on. What you dictate is kept out of the meeting transcript, so a quick reply to a chat message does not appear in your notes.
+
+## Presets and optional AI cleanup
+
+Each dictation shortcut is a slot with its own prompt. Three ship by default: Raw Dictation, Clean & Focus, and Engineer. Raw pastes exactly what the model heard. The other two can send the transcript through an AI model of your choice first, and stay raw until you assign one. See [AI dictation cleanup](/features/ai-dictation-cleanup/) for how slots work.
+
+## A searchable dictation history
+
+Every dictation is saved on your computer, grouped by day. You can search it, play the recording back, copy the text, turn an entry into a note, or reveal the audio file. If you connect an AI model, you can also chat with your dictations, for example to find something you said last week.
+
+## Languages
+
+Recognition runs on your device, uses hardware acceleration where available, and covers English and 24 other European languages. It detects the language itself. More detail is on the [on-device speech-to-text](/features/on-device-speech-to-text/) page.
+
+<Callout kind="alpha" title="Alpha software">
+YapStack is in alpha. Expect rough edges, and report them on GitHub.
+</Callout>
+
+## Compared with other dictation tools
+
+If you are weighing this against another dictation app, see how YapStack compares with [Wispr Flow](/alternatives/wispr-flow/) and [Superwhisper](/alternatives/superwhisper/). The short version: it is free, open source, and recognition stays on your device.
+
+<FeatureLinks paths={["/features/ai-dictation-cleanup/", "/guides/keyboard-shortcuts/", "/use-cases/writing-by-voice/"]} />
+
+<Download />

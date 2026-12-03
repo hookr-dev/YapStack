@@ -1,0 +1,56 @@
+---
+/**
+ * <Kbd mac="⌘⌥R" win="Ctrl+Alt+R" />
+ * Renders both variants; CSS keyed on <html data-os> (set before paint)
+ * shows the visitor's. Defaults to mac. Either prop may be omitted.
+ */
+interface Props {
+  mac?: string;
+  win?: string;
+  class?: string;
+}
+const { mac, win, class: className } = Astro.props;
+
+const MAC_NAMES: Record<string, string> = { "⌘": "Command", "⌥": "Option", "⇧": "Shift", "⌃": "Control", "↩": "Return", "⌫": "Delete", "⎋": "Escape" };
+const macKeys = (s: string) => (s.includes("+") ? s.split("+") : [...s]).map((k) => k.trim()).filter(Boolean);
+const winKeys = (s: string) => s.split("+").map((k) => k.trim()).filter(Boolean);
+const spoken = (keys: string[]) => keys.map((k) => MAC_NAMES[k] ?? k).join(" ");
+const variants = [
+  mac && { os: "mac", keys: macKeys(mac), only: !win },
+  win && { os: "win", keys: winKeys(win), only: !mac },
+].filter(Boolean) as { os: string; keys: string[]; only: boolean }[];
+---
+
+<span class:list={["kbd-set", className]}>
+  {
+    variants.map((v) => (
+      <kbd class:list={["kbd-variant", `kbd-${v.os}`, { "kbd-only": v.only }]}>
+        <span class="vh">{spoken(v.keys)}</span>
+        <span class="kbd-keys" aria-hidden="true">
+          {v.keys.map((k) => (
+            <span class="kbd">{k}</span>
+          ))}
+        </span>
+      </kbd>
+    ))
+  }
+</span>
+
+<style>
+  .kbd-set {
+    display: inline;
+    white-space: nowrap;
+  }
+  .kbd-variant {
+    font: inherit;
+  }
+  .kbd-keys {
+    display: inline-flex;
+    gap: 0.2em;
+    vertical-align: baseline;
+  }
+  :global(html[data-os="win"]) .kbd-mac:not(.kbd-only),
+  :global(html:not([data-os="win"])) .kbd-win:not(.kbd-only) {
+    display: none;
+  }
+</style>

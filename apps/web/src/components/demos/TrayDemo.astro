@@ -1,0 +1,206 @@
+---
+import { ChevronRight, Wifi, Search, BatteryMedium } from "@lucide/astro";
+import DemoShell from "./DemoShell.astro";
+import LogoMark from "../LogoMark.astro";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+// Real items and order: build_tray_menu in apps/desktop/src-tauri/src/lib.rs
+const rewind = ["30 Seconds", "1 Minute", "2 Minutes", "5 Minutes", "All Available"];
+---
+
+<DemoShell
+  name="tray"
+  class={className}
+  caption={caption}
+  defaultCaption="YapStack keeps running in the menu bar or system tray when you close its window."
+  description="Recreation of YapStack's menu bar and tray menu: Open YapStack, Status: Listening, Stop Listening, New Session, and New Session with Rewind with a submenu of 30 Seconds, 1 Minute, 2 Minutes, 5 Minutes and All Available, then Quit YapStack."
+>
+  <div class="ty">
+    <div class="ty-bar">
+      <span class="ty-right">
+        <span class="ty-tray is-open" data-tray><LogoMark class="ty-mark" /></span>
+        <BatteryMedium size={15} class="hidden sm:block" />
+        <Wifi size={14} />
+        <Search size={13} />
+        <span class="ty-clock">Thu 10:42</span>
+      </span>
+    </div>
+    <div class="ty-menus" data-menus>
+      <div class="menu ty-menu">
+        <div class="menu-item" data-k="open">Open YapStack</div>
+        <div class="menu-sep"></div>
+        <div class="menu-item is-disabled" data-status>Status: Listening</div>
+        <div class="menu-item" data-k="listen">Stop Listening</div>
+        <div class="menu-sep"></div>
+        <div class="menu-item" data-k="new">New Session</div>
+        <div class="menu-item is-hover" data-k="rewind">New Session with Rewind <ChevronRight size={13} class="ml-auto opacity-60" /></div>
+        <div class="menu-item ty-stop" data-k="stop" hidden>Stop Session</div>
+        <div class="menu-sep"></div>
+        <div class="menu-item" data-k="quit">Quit YapStack</div>
+      </div>
+      <div class="menu ty-sub" data-sub>
+        {rewind.map((r) => <div class:list={["menu-item", { "is-hover": r === "5 Minutes" }]} data-k={r}>{r}</div>)}
+      </div>
+    </div>
+  </div>
+</DemoShell>
+
+<style>
+  .ty {
+    position: relative;
+    max-width: 40rem;
+    height: 19.5rem;
+    overflow: hidden;
+    border-radius: 12px;
+    border: 1px solid var(--hairline);
+    background:
+      radial-gradient(80% 90% at 70% 10%, color-mix(in oklch, var(--chart-2) 22%, transparent), transparent 70%),
+      radial-gradient(70% 80% at 10% 100%, color-mix(in oklch, var(--live) 16%, transparent), transparent 70%),
+      var(--sidebar);
+  }
+  .ty-bar {
+    display: flex;
+    align-items: center;
+    height: 26px;
+    padding-inline: 12px;
+    background: color-mix(in oklch, var(--background) 72%, transparent);
+    font-size: 12px;
+    color: var(--foreground);
+  }
+  .ty-right {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    margin-left: auto;
+  }
+  .ty-tray {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 20px;
+    border-radius: 5px;
+    transition: background-color 160ms;
+  }
+  .ty-tray.is-open {
+    background: color-mix(in oklch, var(--foreground) 18%, transparent);
+  }
+  .ty-tray :global(.ty-mark) {
+    height: 13px;
+    width: auto;
+  }
+  .ty-clock {
+    font-variant-numeric: tabular-nums;
+  }
+  .ty-menus {
+    position: absolute;
+    top: 30px;
+    right: 112px;
+    display: flex;
+    align-items: flex-start;
+    flex-direction: row-reverse;
+    gap: 2px;
+    transition:
+      opacity 180ms,
+      transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @media (width < 40rem) {
+    .ty-menus {
+      right: 8px;
+      flex-direction: column;
+      align-items: flex-end;
+    }
+    .ty-sub {
+      margin-top: -64px;
+      margin-right: 24px;
+    }
+  }
+  .ty-menus[data-closed] {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  .ty-menu {
+    width: 14.5rem;
+  }
+  .ty-sub {
+    margin-top: 138px;
+    width: 9rem;
+    transition: opacity 160ms;
+  }
+  .ty-sub[data-closed] {
+    opacity: 0;
+  }
+  .menu-item.is-flash {
+    background: var(--live);
+    color: var(--live-foreground);
+  }
+</style>
+
+<script>
+  import { $, $$, registerDemo } from "../../scripts/demo-runtime";
+
+  registerDemo("tray", (root) => {
+    const menus = $(root, "[data-menus]");
+    const sub = $(root, "[data-sub]");
+    const tray = $(root, "[data-tray]");
+    const status = $(root, "[data-status]");
+    const stop = $(root, '[data-k="stop"]');
+    const listen = $(root, '[data-k="listen"]');
+    const items = $$(root, ".menu-item");
+    const hover = (k: string | null) => {
+      for (const it of items) it.classList.toggle("is-hover", it.dataset.k === k || (k === "5 Minutes" && it.dataset.k === "rewind"));
+    };
+    const close = () => {
+      menus.dataset.closed = "";
+      tray.classList.remove("is-open");
+    };
+    const open = () => {
+      delete menus.dataset.closed;
+      tray.classList.add("is-open");
+    };
+    return {
+      reset() {
+        close();
+        sub.dataset.closed = "";
+        hover(null);
+        status.textContent = "Status: Listening";
+        stop.hidden = true;
+        listen.classList.remove("is-disabled");
+        for (const it of items) it.classList.remove("is-flash");
+      },
+      async run(clock) {
+        await clock.sleep(700);
+        open();
+        for (const k of ["open", "new", "rewind"]) {
+          await clock.sleep(650);
+          hover(k);
+        }
+        delete sub.dataset.closed;
+        for (const k of ["30 Seconds", "1 Minute", "2 Minutes", "5 Minutes"]) {
+          await clock.sleep(420);
+          hover(k);
+        }
+        await clock.sleep(700);
+        const five = items.find((i) => i.dataset.k === "5 Minutes")!;
+        five.classList.add("is-flash");
+        await clock.sleep(220);
+        close();
+        sub.dataset.closed = "";
+        five.classList.remove("is-flash");
+        hover(null);
+        status.textContent = "Status: Recording";
+        stop.hidden = false;
+        listen.classList.add("is-disabled");
+        await clock.sleep(1300);
+        open();
+        await clock.sleep(700);
+        hover("stop");
+        await clock.sleep(2600);
+      },
+    };
+  });
+</script>

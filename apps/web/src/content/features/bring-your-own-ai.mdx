@@ -1,0 +1,90 @@
+---
+title: "Bring Your Own AI Key: OpenAI, OpenRouter, Local"
+description: "Connect OpenAI, OpenRouter or any OpenAI-compatible server, including Ollama, LM Studio, llama.cpp and vLLM. AI is optional and errors are never hidden."
+h1: "Bring your own AI key, or run it locally"
+lede: "YapStack ships with no built-in AI. You connect your own provider, or a model on your own machine, and decide which feature uses which model."
+primaryKeyword: "bring your own AI key meeting notes"
+keywords: ["bring your own AI key meeting notes", "OpenAI compatible meeting notes", "OpenRouter notetaker", "local LLM meeting notes", "Ollama meeting summarizer", "self-hosted AI notes", "BYO API key"]
+path: "/features/bring-your-own-ai/"
+order: 10
+navLabel: "Bring your own AI"
+summary: "OpenAI, OpenRouter or any OpenAI-compatible server. Assign a model per feature."
+icon: "plug-zap"
+group: "ai"
+demo: "providers"
+badge: "Optional"
+faq:
+  - q: "Do I need an API key to use YapStack?"
+    a: "No. Recording, on-device transcription, notes, search and Raw dictation need no AI. A model is only needed for chat, AI actions, dictation cleanup and Live Insights."
+  - q: "Does YapStack include a free AI model?"
+    a: "No. YapStack is free, but it does not bundle a model or pay for AI usage. You use your own key, or a local model."
+  - q: "Which providers work?"
+    a: "OpenAI, OpenRouter, and any server with an OpenAI-compatible API. Presets exist for llama.cpp, LM Studio, Ollama and vLLM."
+  - q: "What leaves my computer?"
+    a: "Only the text sent with each AI request goes to the provider you chose. Audio is never sent to an AI provider. With a local model, nothing leaves."
+  - q: "What if my provider is down?"
+    a: "Chat, actions and Insights show the error. A dictation cleanup that fails pastes your raw transcript instead. YapStack never falls back to a different model or provider."
+related: ["/guides/local-llm/", "/features/ai-meeting-notes/", "/features/ai-dictation-cleanup/", "/features/live-insights/", "/privacy/", "/use-cases/developers/"]
+cta:
+  heading: "Connect the model you trust"
+  body: "Download YapStack and add a connection in Settings → AI, or skip AI entirely."
+updated: 2026-11-06
+ogType: "website"
+---
+
+Many AI notetakers bundle a model and a monthly fee, and your transcripts go to their servers. YapStack works the other way around. It is bring your own AI key software: you supply the provider, you pay it directly, and you can swap it any time. Or you point it at a model running on your own computer and pay nothing.
+
+<Demo name="providers" caption="Connections, profiles and assignments." />
+
+## AI is optional
+
+Everything that makes YapStack useful offline works with no AI configured: capture, Rewind, transcription, notes, search, and Raw dictation. AI adds three things, and each one is off until you assign a model:
+
+- chat and actions in [AI meeting notes](/features/ai-meeting-notes/), including titles, tags and folders the assistant assigns,
+- cleanup in [AI dictation presets](/features/ai-dictation-cleanup/),
+- [Live Insights](/features/live-insights/).
+
+## Supported providers
+
+- **OpenAI**
+- **OpenRouter**, one key for many models
+- **Custom (OpenAI-compatible):** any server that speaks the OpenAI chat API
+
+For local servers, the Custom form has one-click presets for llama.cpp, LM Studio, Ollama and vLLM.
+
+YapStack can fetch the server's model list so you pick from what is actually installed. For a step-by-step setup, read the [local LLM guide](/guides/local-llm/).
+
+## Connections, Profiles and Assignments
+
+Settings → AI is organised in three layers.
+
+- **Connections:** a provider plus its API key and endpoint. Add one for OpenAI, one for OpenRouter, one for Ollama.
+- **Profiles:** a connection paired with a specific model, such as "OpenRouter with a fast, cheap model".
+- **Assignments:** which profile Chat and AI actions use. Each dictation slot and each Insight picks its own profile in its settings tab.
+
+This lets you spend where it matters. A cheap, fast model for dictation cleanup. A stronger one for meeting minutes. A local model for the sensitive client call.
+
+First-run onboarding suggests a starting model for OpenAI and OpenRouter. Any model your provider offers works.
+
+## What goes where
+
+| Data | Where it goes |
+|---|---|
+| Audio | Stays on your disk. Transcribed on-device. Never sent to an AI provider. |
+| Transcript text, only when you use an AI feature | The provider behind the profile you chose. |
+| API keys | Stored in YapStack's local settings on your computer, not in the OS keychain. Never synced. |
+| Any AI request with a local model | Your own machine. Nothing leaves. |
+
+YapStack sends only what a request needs: the segments you scoped, the transcript for the session you chat with, or the line you dictated. See the [privacy model](/privacy/) for the full picture.
+
+## No silent fallback
+
+If a call fails because of an expired key, a model that does not exist, or a server that is down, chat, actions and Insights show the error and stop. Dictation cleanup is the one exception in what you get back: it pastes your raw transcript so the dictation is not lost. Nothing ever retries against another provider. A broken connection is yours to fix, and you always know which model saw your text.
+
+## Why this matters
+
+You keep the choice of vendor, cost and data path. If a cheaper model appears, change a profile. If your company requires a private deployment, point a connection at it. Because YapStack is [open source](/open-source/), you can check what it sends.
+
+<FeatureLinks paths={["/guides/local-llm/", "/features/ai-meeting-notes/", "/privacy/"]} />
+
+<Download />

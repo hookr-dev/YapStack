@@ -1,0 +1,107 @@
+---
+title: "YapStack Privacy Policy"
+description: "How the YapStack website and app handle data: no cookies or site analytics, content kept on your device, anonymous app analytics you can turn off."
+h1: "Privacy policy"
+lede: "This policy covers yapstack.app and the YapStack desktop app. The short version: the website doesn't track you, and the app keeps your content on your device."
+primaryKeyword: "YapStack privacy policy"
+keywords: ["YapStack privacy policy", "YapStack data handling", "YapStack website privacy", "YapStack analytics", "YapStack cookies"]
+path: "/privacy-policy/"
+order: 90
+navLabel: "Privacy policy"
+summary: "How the website and the desktop app handle your data."
+icon: "file-text"
+related: ["/privacy/", "/open-source/", "/faq/"]
+cta:
+  heading: "Want the technical detail?"
+  body: "The privacy model page lists every network call the app makes and how to turn off the optional ones."
+updated: 2026-11-06
+ogType: "website"
+---
+
+This YapStack privacy policy explains what data the yapstack.app website and the YapStack desktop app collect, where it goes, and what you control. It is written to be read, not skimmed past. If something here is unclear, ask us (see [Contact](#contact)).
+
+**Effective date:** 6 November 2026.
+
+## Summary
+
+- The website sets no cookies, runs no analytics and has no forms.
+- The app keeps your audio, transcripts and notes on your device.
+- The app sends anonymous usage analytics, which you can turn off in Settings → General.
+- Optional features (cloud AI, sync) send data only where you choose to send it.
+
+## The website
+
+yapstack.app is a static website hosted on Cloudflare. It has no accounts, no sign-up and no forms.
+
+- **No cookies.** The website does not set cookies.
+- **No analytics or tracking.** The website does not run analytics, advertising or tracking scripts.
+- **Hosting logs.** As the hosting provider, Cloudflare processes standard request data, such as IP addresses, user agents and requested URLs, to deliver the site and protect it from abuse. That processing is governed by [Cloudflare's privacy policy](https://www.cloudflare.com/privacypolicy/).
+- **Links out.** Download buttons and many links go to GitHub, which has its own [privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). Downloading YapStack from GitHub Releases is subject to GitHub's terms.
+
+## The desktop app
+
+### Your content stays on your device
+
+YapStack records, transcribes and stores your audio, transcripts, notes and dictations on your own computer. Speech recognition runs locally. YapStack does not operate a server that receives or stores your content, and you don't need an account to use the app.
+
+The in-memory Rewind buffer holds the last few minutes of audio while the app is listening. Audio that isn't used in a recording or dictation is discarded and never written to disk.
+
+### Anonymous usage analytics
+
+Official builds send anonymous usage analytics through [Aptabase](https://aptabase.com), a privacy-focused analytics service. The events include which features are used, counts and durations, short error messages, app version, operating system and locale.
+
+They never include audio, transcripts, notes, file names or text you write. Before sending, the app removes record IDs and home-directory account names from event values.
+
+You can turn analytics off in **Settings → General → Share anonymous usage analytics**. The setting stays on that device and is not synced. Builds compiled from source without the analytics key send no analytics. Aptabase's handling of the data it receives is described in [its privacy policy](https://aptabase.com/legal/privacy).
+
+### Update checks
+
+The app checks GitHub for new releases shortly after launch and every four hours. This is a standard web request to GitHub, which can see your IP address. You decide when to install an update.
+
+### Speech model downloads
+
+The first time you use transcription, the app downloads the speech model from Hugging Face. Hugging Face can see your IP address for that download, under [its privacy policy](https://huggingface.co/privacy).
+
+### AI providers you connect
+
+AI features are optional and off until you connect a provider. If you connect a cloud provider, such as OpenAI or OpenRouter, the text a feature sends (for example, transcript excerpts, notes or a dictation) goes to that provider and is governed by your agreement with them. If you use a local model, that text stays on your machine. YapStack does not proxy or see these requests.
+
+### Sync
+
+Sync is optional and off by default. If you turn it on, your devices sync through a relay that you or your organization operate. Content is end-to-end encrypted on your device before upload, so the relay can't read it. The relay does see account and device metadata: your account email, device names and count, IP address, and the number, size and timing of encrypted uploads. The operator of the relay is responsible for that metadata. YapStack does not run a sync relay for you.
+
+## What we don't do
+
+- We don't sell data.
+- We don't run ads or advertising trackers on the website or in the app.
+- We don't receive your recordings, transcripts or notes.
+
+## Your choices
+
+- Turn off app analytics in Settings → General.
+- Don't connect a cloud AI provider, or use a local model.
+- Leave sync off, or run your own relay.
+- Delete your data: **Settings → General → Clear All Sessions** removes all sessions and transcripts. Deleting the app's data folder removes the sessions, notes and recordings stored there. The [privacy model page](/privacy/) lists the folder locations.
+
+Because we don't hold your content, we can't access, export or delete it for you. It's on your device, under your control.
+
+## Children
+
+YapStack is not directed at children, and we don't knowingly collect information from them.
+
+## Changes to this policy
+
+When this policy changes, we update this page and its effective date. The page's history is public in the project's source repository.
+
+## Contact
+
+For privacy questions, open an issue at [github.com/hookr-dev/YapStack/issues](https://github.com/hookr-dev/YapStack/issues). Please don't put personal details in a public issue.
+
+To report a security vulnerability, follow [SECURITY.md](https://github.com/hookr-dev/YapStack/blob/main/SECURITY.md): use GitHub's private **Report a vulnerability** button, or email the address listed there.
+
+## Related documents
+
+- [What leaves your machine](/privacy/): the technical privacy model, with every network call.
+- [README: What leaves your machine](https://github.com/hookr-dev/YapStack#what-leaves-your-machine), the source this policy follows.
+- [CRYPTO_SPEC.md](https://github.com/hookr-dev/YapStack/blob/main/docs/CRYPTO_SPEC.md): the sync encryption design.
+- [LICENSING.md](https://github.com/hookr-dev/YapStack/blob/main/LICENSING.md).

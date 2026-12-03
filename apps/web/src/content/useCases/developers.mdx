@@ -1,0 +1,73 @@
+---
+title: "Voice Dictation for Developers | YapStack"
+description: "Dictate specs, PR descriptions and prompts with an Engineer preset, capture standups, and use local LLMs. On-device and open source under AGPL-3.0."
+h1: "Voice dictation for developers: dictate specs, capture standups, keep it local"
+lede: "Talk through a design, a PR description or a prompt for a coding agent, and get clean text where your cursor is. Standups and design reviews become searchable transcripts on your own disk."
+primaryKeyword: "voice dictation for developers"
+keywords: ["voice dictation for developers", "dictation for programmers", "standup meeting notes", "local LLM developer tools", "dictate in IDE", "Engineer dictation preset", "open source dictation"]
+path: "/use-cases/developers/"
+order: 1
+navLabel: "Developers"
+summary: "Dictate specs and prompts, capture standups, run a local model."
+icon: "terminal"
+screenshot: "dictation"
+faq:
+  - q: "Does dictation work inside an IDE or terminal?"
+    a: "Dictation pastes into whichever app has focus, so it works anywhere that accepts a paste. There is no IDE plugin. YapStack sends the text through the clipboard, which replaces what you had copied."
+  - q: "Can I use a local model for the Engineer cleanup?"
+    a: "Yes. Add a connection to llama.cpp, LM Studio, Ollama or vLLM at its local address, then assign it to the slot. The text then never leaves your machine."
+  - q: "Does it format code or know my codebase?"
+    a: "No. The Engineer preset is a prompt that cleans up dictated speech for an LLM or a colleague. It does not read your repo and it does not guarantee code formatting."
+  - q: "Is the source available?"
+    a: "Yes. YapStack is licensed AGPL-3.0-only. You can read it or contribute on GitHub."
+related: ["/features/voice-dictation/", "/features/ai-dictation-cleanup/", "/features/rewind/", "/features/search-and-organize/", "/guides/local-llm/", "/open-source/"]
+cta:
+  heading: "Try it on your next standup"
+  body: "Download YapStack for macOS or Windows. It is free and in alpha."
+updated: 2026-11-06
+ogType: "article"
+---
+
+Typing is a poor way to think out loud. If you write specs, PR descriptions, design notes or prompts for a coding agent, **voice dictation for developers** means you can talk the first draft and edit it afterward. YapStack does this on your device, in any app, and adds meeting capture for the calls that fill the rest of your day.
+
+## Dictate into the editor, terminal or PR
+
+Hold a shortcut, speak, and release. The text is transcribed on-device and pasted at your cursor. YapStack ships with three dictation slots:
+
+- **Raw Dictation** (<Kbd mac="⌃⇧D" win="Ctrl+Shift+D" />) gives you exactly what you said.
+- **Clean & Focus** (<Kbd mac="⌃⇧C" win="Ctrl+Shift+C" />) removes filler and false starts.
+- **Engineer** (<Kbd mac="⌃⇧X" win="Ctrl+Shift+X" />) is tuned for technical speech: implementation requests, architecture notes and prompts for an LLM or a junior engineer.
+
+The cleanup slots need an AI connection assigned to them. Without one, a slot gives you raw transcription. The Engineer prompt only cleans and clarifies. It is written not to answer or act on what you said.
+
+<Screenshot name="dictation" caption="Dictation slots, each with its own shortcut and output." />
+
+One detail to know: dictation inserts text by pasting through the clipboard, so it replaces whatever you had copied. Each slot can also send output to the clipboard only, or save it as a new note. Every dictation lands in a searchable history where you can replay, copy or turn it into a note. Read more in [AI dictation cleanup](/features/ai-dictation-cleanup/) and [voice dictation](/features/voice-dictation/).
+
+## Capture standups and design reviews
+
+Start a session and YapStack records your microphone and the system audio from Zoom, Meet, Teams or a Slack huddle. No bot joins. The transcript labels your side "You" and everyone else "Other". Those labels come from the mic and system streams. YapStack does not identify individual speakers.
+
+Missed the start of the thing someone just said? Rewind keeps a short buffer of recent audio in memory and discards it unless you use it. Press <Kbd mac="⌘⌥R" win="Ctrl+Alt+R" /> and the session starts with that audio already transcribed. The buffer length is adjustable. See [Rewind](/features/rewind/).
+
+## Search everything
+
+Press <Kbd mac="⌘K" win="Ctrl+K" /> to search transcripts, notes and session titles at once. "What did we decide about the retry policy?" is a search, not a scroll through three weeks of calls. See [search and organize](/features/search-and-organize/).
+
+<Screenshot name="search" caption="Full-text search across sessions, notes and transcripts." />
+
+## Keep the AI local
+
+AI is optional. If you want summaries or cleanup, YapStack works with hosted providers or with a model on your own machine through llama.cpp, LM Studio, Ollama or vLLM. Point a connection at the local address and nothing leaves the laptop. The [local LLM guide](/guides/local-llm/) walks through it.
+
+## Audit it or contribute
+
+YapStack is open source under AGPL-3.0-only. If you want to know what runs on your machine, read it. The [open source page](/open-source/) explains the license and how to contribute.
+
+## Limits worth knowing
+
+- No IDE plugins, no code-aware formatting guarantees.
+- The Engineer preset is a prompt, so its output depends on the model you assign.
+- YapStack is alpha software.
+
+<Download />

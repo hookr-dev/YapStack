@@ -1,0 +1,135 @@
+---
+/** "What leaves your machine": the complete network ledger plus the data-flow diagram. */
+import { ArrowRight } from "@lucide/astro";
+import PrivacyDemo from "../demos/PrivacyDemo.astro";
+import { home } from "../../data/home";
+
+const p = home.privacyLedger;
+---
+
+<section class="pl container-site" aria-labelledby="pl-h" id="privacy">
+  <div class="pl-top">
+    <h2 id="pl-h" class="pl-h">{p.heading}</h2>
+    <p class="pl-intro">{p.intro}</p>
+  </div>
+
+  <dl class="pl-ledger">
+    {
+      p.rows.map((r) => (
+        <div class="pl-row">
+          <dt>{r.when}</dt>
+          <dd>{r.what}</dd>
+        </div>
+      ))
+    }
+  </dl>
+
+  <PrivacyDemo class="pl-demo" />
+
+  <div class="pl-foot">
+    <p class="pl-note">{p.footnote}</p>
+    <p class="pl-links">
+      <a href={p.link.href} class="pl-link">{p.link.label} <ArrowRight size={15} aria-hidden="true" /></a>
+      <a href={p.secondaryLink.href} class="pl-link2">{p.secondaryLink.label}</a>
+    </p>
+  </div>
+</section>
+
+<style>
+  .pl {
+    padding-top: clamp(5.5rem, 3rem + 7vw, 9.5rem);
+  }
+  .pl-top {
+    display: grid;
+    gap: 1rem 4rem;
+    align-items: end;
+  }
+  @media (width >= 56rem) {
+    .pl-top {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+  .pl-h {
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 1.4rem + 3vw, 4.25rem);
+    line-height: 0.98;
+    letter-spacing: -0.04em;
+    font-weight: 650;
+    max-width: 12ch;
+  }
+  .pl-intro {
+    max-width: 52ch;
+    font-size: 1.08rem;
+    line-height: 1.6;
+    color: var(--muted-foreground);
+  }
+  .pl-ledger {
+    margin-top: 2.75rem;
+    border-top: 1px solid color-mix(in oklch, var(--foreground) 30%, transparent);
+  }
+  .pl-row {
+    display: grid;
+    gap: 0.35rem 3rem;
+    padding-block: 1.25rem;
+    border-bottom: 1px solid var(--hairline);
+  }
+  @media (width >= 48rem) {
+    .pl-row {
+      grid-template-columns: 15rem minmax(0, 1fr);
+    }
+  }
+  .pl-row dt {
+    font-weight: 600;
+    font-size: 1rem;
+  }
+  .pl-row dd {
+    max-width: 72ch;
+    line-height: 1.65;
+    color: color-mix(in oklch, var(--foreground) 82%, var(--muted-foreground));
+  }
+  .pl :global(.pl-demo) {
+    margin-top: 3rem;
+    margin-bottom: 0;
+  }
+  .pl-foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem 2rem;
+    margin-top: 1.75rem;
+  }
+  .pl-note {
+    font-size: 0.86rem;
+    color: var(--muted-foreground);
+  }
+  .pl-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.25rem;
+  }
+  .pl-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-weight: 580;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--live) 70%, transparent);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 0.25em;
+  }
+  .pl-link :global(svg) {
+    color: var(--live-ink);
+  }
+  .pl-link2 {
+    font-size: 0.92rem;
+    color: var(--muted-foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--foreground) 25%, transparent);
+    text-underline-offset: 0.25em;
+  }
+  .pl-link2:hover {
+    color: var(--foreground);
+  }
+</style>

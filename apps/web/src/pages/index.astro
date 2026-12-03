@@ -1,0 +1,106 @@
+---
+/**
+ * Homepage: "The Live Session" (.impeccable/surfaces/src-pages-index-astro.md).
+ * Scroll is the playhead: one fictional meeting records, rewinds, gets asked,
+ * searched and dictated into as the visitor reads. Copy: src/data/home.ts.
+ */
+import { ArrowRight } from "@lucide/astro";
+import BaseLayout from "../layouts/BaseLayout.astro";
+import Hero from "../components/home/Hero.astro";
+import LiveSession from "../components/home/LiveSession.astro";
+import Showcase from "../components/home/Showcase.astro";
+import PrivacyLedger from "../components/home/PrivacyLedger.astro";
+import OpenSource from "../components/home/OpenSource.astro";
+import FeatureIndex from "../components/home/FeatureIndex.astro";
+import FinalCta from "../components/home/FinalCta.astro";
+import Faq from "../components/page/Faq.astro";
+import { SCREENSHOTS } from "../config/site";
+import { home } from "../data/home";
+import { faqPage, softwareApplication, website } from "../lib/seo";
+import { screenshotUrl } from "../lib/screenshots";
+
+const shots = (await Promise.all(SCREENSHOTS.map((n) => screenshotUrl(n)))).filter((u): u is string => !!u);
+const app = home.jsonLd.softwareApplication;
+const softwareLd = {
+  ...softwareApplication({ screenshots: shots, description: home.meta.description }),
+  applicationCategory: app.applicationCategory,
+  operatingSystem: app.operatingSystem,
+  featureList: app.featureList,
+};
+---
+
+<BaseLayout
+  title={home.meta.title}
+  description={home.meta.description}
+  path="/"
+  keywords={home.meta.keywords}
+  jsonLd={[website(), softwareLd, faqPage([...home.faq])]}
+>
+  <LiveSession>
+    <Hero />
+  </LiveSession>
+  <Showcase />
+  <PrivacyLedger />
+  <OpenSource />
+  <FeatureIndex />
+
+  <div class="container-site home-faq">
+    <Faq items={[...home.faq]} id="home-faq" />
+    <a href={home.faqLink.href} class="home-faq-more">
+      {home.faqLink.label} <ArrowRight size={14} aria-hidden="true" />
+    </a>
+  </div>
+
+  <FinalCta />
+</BaseLayout>
+
+<style>
+  .home-faq {
+    display: grid;
+    padding-top: 1rem;
+  }
+  .home-faq :global(.faq) {
+    margin-top: clamp(5rem, 3rem + 6vw, 8rem);
+  }
+  .home-faq :global(.faq-heading) {
+    font-size: clamp(2rem, 1.4rem + 2.2vw, 3.4rem);
+    line-height: 1.02;
+    letter-spacing: -0.035em;
+    font-weight: 640;
+  }
+  .home-faq :global(.faq-list) {
+    margin-top: 2rem;
+  }
+  @media (width >= 60rem) {
+    .home-faq :global(.faq) {
+      display: grid;
+      grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+      gap: 3rem;
+      align-items: start;
+    }
+    .home-faq :global(.faq-heading) {
+      position: sticky;
+      top: 6rem;
+      max-width: 10ch;
+    }
+    .home-faq :global(.faq-list) {
+      margin-top: 0;
+    }
+    .home-faq-more {
+      justify-self: end;
+      width: calc(60% - 1.2rem);
+    }
+  }
+  .home-faq-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-top: 1.25rem;
+    font-weight: 560;
+    font-size: 0.95rem;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--live) 65%, transparent);
+    text-underline-offset: 0.25em;
+  }
+</style>

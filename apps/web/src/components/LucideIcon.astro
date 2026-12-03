@@ -1,0 +1,28 @@
+---
+/**
+ * Renders a lucide icon by kebab-case name (frontmatter `icon`). Unknown
+ * names fall back to "circle-dot" with a build warning; the content schema
+ * already rejects them, so this is a safety net only.
+ */
+import * as Lucide from "@lucide/astro";
+
+interface Props {
+  name: string;
+  size?: number;
+  class?: string;
+  strokeWidth?: number;
+  label?: string;
+}
+
+const { name, size = 18, class: className, strokeWidth = 1.75, label } = Astro.props;
+const pascal = name.replace(/(^|-)([a-z0-9])/g, (_: string, __: string, c: string) => c.toUpperCase());
+const registry = Lucide as unknown as Record<string, unknown>;
+let Cmp = registry[pascal] as any;
+if (!Cmp) {
+  console.warn(`[icons] unknown lucide icon "${name}"`);
+  Cmp = Lucide.CircleDot;
+}
+const a11y = label ? { role: "img", "aria-label": label } : { "aria-hidden": "true" };
+---
+
+<Cmp size={size} stroke-width={strokeWidth} class={className} {...a11y} />

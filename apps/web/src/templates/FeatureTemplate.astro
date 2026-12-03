@@ -1,0 +1,19 @@
+---
+/** Feature page: hero with shortcut chips and the feature's visuals, body + TOC, FAQ, related, CTA. */
+import EntryShell from "./EntryShell.astro";
+import type { TemplateProps } from "./types";
+
+type Props = TemplateProps;
+const { entry, trail, headings, Content } = Astro.props;
+const hub = trail.length > 2 ? trail[1] : undefined;
+---
+
+<EntryShell
+  entry={entry}
+  trail={trail}
+  headings={headings}
+  Content={Content}
+  shortcuts
+  secondary={hub ? { href: hub.path, label: "All features" } : undefined}
+  relatedHeading="Related"
+/>

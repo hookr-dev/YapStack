@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-// Node 22+ builtin. The app tsconfig is DOM-only (no @types/node), so the import
-// is untyped and the two methods used below are declared locally as `SqliteDb`.
-// @ts-expect-error -- untyped Node builtin
-import { DatabaseSync } from "node:sqlite";
+// Node 22+ builtin. The app tsconfig is DOM-only, but whether @types/node is
+// visible depends on the workspace's peer resolution (apps/web brings it in), so
+// the import is typed `any` either way and the two methods used below are
+// declared locally as `SqliteDb`.
+const { DatabaseSync } = (await import("node:sqlite" as string)) as {
+  DatabaseSync: new (path: string) => SqliteDb;
+};
 
 interface SqliteDb {
   exec(sql: string): void;

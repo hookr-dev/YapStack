@@ -1,0 +1,4 @@
+{
+  "prompt": "ORIGIN (not generated): phone crop of the real app capture docs/screenshots/ai-chat-light.webp (fictional demo workspace seeded by scripts/demo/seed_demo.py), cut at native pixels by apps/web/scripts/make-mobile-crops.mjs (sharp extract, box 'ai-chat' in BOXES, webp q88). Served by <Screenshot> at (max-width: 40rem).",
+  "createdAt": "2026-11-06T09:55:56.463Z"
+}

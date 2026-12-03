@@ -1,0 +1,116 @@
+---
+title: "Self-Host the YapStack Relay with Docker Compose"
+description: "Run YapStack's end-to-end encrypted sync relay with Docker Compose: server, Postgres 16 and MinIO. It never sees your notes or audio."
+h1: "Self-host the YapStack relay"
+lede: "Sync is optional and off by default. To use it, you run a small Docker stack; it stores your content only as ciphertext and never sees your notes."
+primaryKeyword: "self-host YapStack relay"
+keywords: ["self-host YapStack relay", "self-hosted meeting notes sync docker", "E2EE sync server docker compose", "zero-knowledge relay", "YapStack sync", "Postgres MinIO relay"]
+path: "/guides/self-host-sync-relay/"
+order: 4
+navLabel: "Self-host sync relay"
+summary: "Docker Compose setup for the encrypted sync relay."
+icon: "server"
+badge: "Self-hosted"
+demo: "sync"
+related: ["/features/encrypted-sync/", "/open-source/", "/privacy/"]
+faq:
+  - q: "Is there a hosted relay?"
+    a: "No. YapStack does not run a sync service. You host the relay yourself."
+  - q: "What can the relay see?"
+    a: "Ciphertext and opaque metadata, plus your email, an auth verifier and wrapped keys that are useless without your password or recovery code. It cannot read notes, transcripts, chat or audio."
+  - q: "What if I lose my password and recovery code?"
+    a: "Your synced data cannot be recovered. There is no server-side reset, by design."
+  - q: "Can I copy my library to a second computer by hand?"
+    a: "Don't. Sign the second device in and let sync populate it. Two hand-copied copies of one library share record IDs, and conflicting edits silently drop the loser."
+cta:
+  heading: "Run it your way"
+  body: "The relay is AGPL-3.0 and open source. Download YapStack and point it at your own server."
+updated: 2026-11-06
+ogType: "article"
+---
+
+To self-host the YapStack relay you need Docker with Compose and a machine that stays on. The relay is a blind store: it holds encrypted data, decrypts nothing, and its only outbound calls go to the database and object storage you configure. There is no telemetry, no check-in and no kill switch. There is no admin key and no feature gating; a self-hosted relay is unlimited.
+
+For the design behind this, see [encrypted sync](/features/encrypted-sync/).
+
+## What you run
+
+| Service | Role |
+|---|---|
+| `server` | The relay: auth, change storage and fan-out, audio and snapshot presigning |
+| `postgres:16` | Metadata and encrypted blobs, with tenant isolation by row-level security |
+| `minio` | S3-compatible storage for encrypted audio |
+
+Two one-shot helper containers also run: one applies the database schema as the owner, and one creates the storage bucket. The server itself connects to Postgres as a non-owner role, `yapstack_app`, so row-level security stays in force.
+
+## Install
+
+From a clone of the [repository](https://github.com/hookr-dev/YapStack):
+
+```sh
+cd deploy
+cp .env.example .env
+# Edit .env and set strong secrets, for example:
+#   openssl rand -hex 32   # JWT_SECRET
+#   openssl rand -hex 32   # SERVER_PEPPER
+#   openssl rand -hex 24   # POSTGRES_PASSWORD / YAPSTACK_APP_PASSWORD / MINIO_ROOT_PASSWORD
+docker compose up -d --build
+```
+
+The relay listens on `http://localhost:8080` by default (`YAPSTACK_HTTP_PORT`). Check it:
+
+```sh
+curl -s http://localhost:8080/health      # {"status":"ok"}
+curl -s http://localhost:8080/sync/info   # protocol and version info
+```
+
+## Put TLS in front
+
+Never expose plaintext HTTP publicly. Terminate TLS at a reverse proxy. A Caddy example:
+
+```
+sync.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+storage.example.com {
+    reverse_proxy 127.0.0.1:9000
+}
+```
+
+Then set `MINIO_PUBLIC_ENDPOINT=https://storage.example.com` in `.env` and restart, so audio URLs point clients at the public storage host. Audio uploads go directly from the app to MinIO.
+
+Behind a proxy, set `YAPSTACK_TRUSTED_PROXIES` to the address your proxy connects from, so per-IP rate limits work. To stop strangers signing up on a private relay, set `YAPSTACK_SIGNUP_INVITE` to a shared secret. The app does not send an invite code yet, so create your account first, then set it and restart; sign-in, refresh and recovery are unaffected.
+
+## Connect the app
+
+In YapStack, open Settings, Sync, then Set up sync. Enter your relay's address on the server step. The app probes it and tells you if it is unreachable, not a YapStack relay, or newer than the app.
+
+Create the account on your first device and **write down the recovery code shown once**. Lose both the password and the recovery code and your data is gone.
+
+## Add more devices
+
+Sign in on the next device with the same email and password. It then waits for approval. On a device you already trust, choose "Approve new device", compare the fingerprint and security code on both screens, and approve. Only then can the new device turn sync on.
+
+From Settings, Sync you can also turn sync off without signing out, change the password, and remove a device. Each device merges its local library with what the relay holds, so two independent libraries combine without losing anything.
+
+## Upgrade and back up
+
+Upgrade in this order: back up, pull, migrate, restart, then update the apps.
+
+```sh
+cd deploy
+docker compose exec -T postgres pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" > yapstack-pre-upgrade-$(date +%F).dump
+docker compose pull && docker compose build server
+docker compose run --rm migrate
+docker compose up -d server
+```
+
+Back up Postgres and MinIO together; a snapshot of one without the other is inconsistent. Backups are already encrypted at the content layer, but still contain wrapped keys, so store them securely. Test a restore regularly.
+
+Some upgrades ask every device to sign in once. Check the [self-hosting document](https://github.com/hookr-dev/YapStack/blob/main/docs/self-hosting.md) for each migration's effect before you upgrade.
+
+<Callout kind="note" title="Read the spec">
+The cryptography is documented in `docs/CRYPTO_SPEC.md` and the sync flow in `docs/SYNC_SPEC.md` in the repository. YapStack is licensed AGPL-3.0-only, and a fork of the server must share back under the same license.
+</Callout>
+
+<Download />

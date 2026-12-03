@@ -1,0 +1,141 @@
+---
+/**
+ * <FeatureLinks paths={["/features/rewind/", ...]} /> — internal links as a
+ * hairline-divided row list (the homepage FeatureIndex's style): icon inline,
+ * title plus one line, no card boxes. Also renders each page's Related block.
+ */
+import { ArrowRight } from "@lucide/astro";
+import LucideIcon from "../LucideIcon.astro";
+import { resolveLinks } from "../../lib/content";
+
+interface Props {
+  paths: string[];
+  heading?: string;
+}
+const { paths = [], heading } = Astro.props;
+const links = await resolveLinks(paths, "FeatureLinks");
+---
+
+{
+  links.length > 0 && (
+    <nav class="flinks not-prose" aria-label={heading ?? "Related pages"}>
+      {heading && <h2 class="flinks-heading">{heading}</h2>}
+      <ul class:list={["flinks-list", { "is-single": links.length === 1 }]}>
+        {links.map((l) => (
+          <li>
+            <a href={l.path} class="flink">
+              <span class="flink-icon">
+                <LucideIcon name={l.icon} size={17} />
+              </span>
+              <span class="flink-text">
+                <span class="flink-label">
+                  {l.label}
+                  {l.badge && <span class="badge flink-badge">{l.badge}</span>}
+                </span>
+                <span class="flink-sum">{l.summary}</span>
+              </span>
+              <ArrowRight size={15} class="flink-arrow" aria-hidden="true" />
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )
+}
+
+<style>
+  .flinks {
+    margin-block: 2rem;
+  }
+  .flinks-heading {
+    padding-bottom: 0.9rem;
+    border-bottom: 1px solid color-mix(in oklch, var(--foreground) 30%, transparent);
+    font-size: 1.35rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  .flinks-list {
+    display: grid;
+    column-gap: 2.5rem;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  @media (width >= 40rem) {
+    .flinks-list:not(.is-single) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .flinks-list li {
+    border-bottom: 1px solid var(--hairline);
+  }
+  .flink {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.85rem;
+    padding: 0.85rem 0.7rem;
+    margin-inline: -0.7rem;
+    border-radius: 0.7rem;
+    text-decoration: none;
+    transition: background-color 160ms;
+  }
+  .flink:hover {
+    background: color-mix(in oklch, var(--foreground) 5%, transparent);
+  }
+  .flink-icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    margin-top: 0.05rem;
+    border-radius: 0.55rem;
+    border: 1px solid var(--hairline);
+    background: var(--card);
+    color: var(--muted-foreground);
+    transition:
+      color 160ms,
+      border-color 160ms;
+  }
+  .flink:hover .flink-icon {
+    color: var(--live-ink);
+    border-color: color-mix(in oklch, var(--live) 50%, transparent);
+  }
+  .flink-text {
+    display: grid;
+    min-width: 0;
+  }
+  .flink-label {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 580;
+    color: var(--foreground);
+  }
+  .flink-badge {
+    height: 1.25rem;
+    font-size: 0.68rem;
+  }
+  .flink-sum {
+    font-size: 0.9rem;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+  }
+  .flinks :global(.flink-arrow) {
+    flex: none;
+    margin-top: 0.3rem;
+    margin-left: auto;
+    color: var(--muted-foreground);
+    opacity: 0;
+    translate: -4px 0;
+    transition:
+      opacity 160ms,
+      translate 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .flink:hover :global(.flink-arrow),
+  .flink:focus-visible :global(.flink-arrow) {
+    opacity: 1;
+    translate: 0 0;
+    color: var(--live-ink);
+  }
+</style>

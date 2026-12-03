@@ -1,0 +1,583 @@
+---
+/**
+ * Site header. Menus are built from the content collections, so a new
+ * feature/use case/alternative/guide appears here without code changes.
+ */
+import { ArrowRight, ChevronDown, Download, Menu, X } from "@lucide/astro";
+import LogoMark from "./LogoMark.astro";
+import LucideIcon from "./LucideIcon.astro";
+import ThemeToggle from "./ThemeToggle.astro";
+import GithubMark from "./GithubMark.astro";
+import { FEATURE_GROUPS, SITE } from "../config/site";
+import { hubFor, knownPaths, loadAll, toLink, type LinkItem } from "../lib/content";
+
+interface Props {
+  currentPath: string;
+}
+const { currentPath } = Astro.props;
+
+const all = await loadAll();
+const known = await knownPaths();
+const features = all.features.map((e) => ({ ...toLink(e), group: (e.data as { group?: string }).group ?? "desktop" }));
+const groups = FEATURE_GROUPS.map((g) => ({ ...g, items: features.filter((f) => f.group === g.id) })).filter((g) => g.items.length);
+const platforms = all.platforms.map(toLink);
+
+type Menu = { id: string; label: string; items: LinkItem[]; hub?: { path: string; label: string } };
+const hubLink = async (c: "features" | "useCases" | "alternatives" | "guides", label: string) => {
+  const h = await hubFor(c);
+  return h ? { path: h.data.path, label } : undefined;
+};
+const featuresHub = await hubLink("features", "All features");
+const simpleMenus: Menu[] = [
+  { id: "use-cases", label: "Use cases", items: all.useCases.map(toLink), hub: await hubLink("useCases", "All use cases") },
+  { id: "compare", label: "Compare", items: all.alternatives.map(toLink), hub: await hubLink("alternatives", "All alternatives") },
+  {
+    id: "guides",
+    label: "Guides",
+    items: [
+      ...all.guides.map(toLink),
+      ...all.pages.filter((p) => ["/faq/", "/privacy/"].includes(p.data.path)).map(toLink),
+    ],
+    hub: await hubLink("guides", "All guides"),
+  },
+].filter((m) => m.items.length > 0);
+
+const plainLinks = [
+  { path: "/open-source/", label: "Open source" },
+  { path: "/changelog/", label: "Changelog" },
+].filter((l) => known.has(l.path));
+
+const downloadHref = known.has("/download/") ? "/download/" : SITE.releases;
+const isCurrent = (p: string) => currentPath === p || (p !== "/" && currentPath.startsWith(p));
+const sectionActive = (items: LinkItem[], hub?: { path: string }) =>
+  items.some((i) => i.path === currentPath) || (hub && currentPath === hub.path);
+---
+
+<header data-site-header data-scrolled="false" class="site-header sticky top-0 z-50">
+  <div class="container-site flex h-16 items-center gap-3 lg:gap-6">
+    <a href="/" class="group flex shrink-0 items-center gap-2.5 rounded-md text-foreground no-underline" aria-label="YapStack home">
+      <LogoMark class="h-[22px] w-auto transition-transform duration-300 ease-out group-hover:-translate-y-px" />
+      <span class="font-display text-[1.2rem] font-semibold tracking-[-0.03em]">YapStack</span>
+    </a>
+
+    <nav aria-label="Main" class="hidden lg:block">
+      <ul class="flex items-center gap-0.5 whitespace-nowrap text-[0.92rem]">
+        {
+          groups.length > 0 && (
+            <li data-menu class="static">
+              <button
+                type="button"
+                class:list={["nav-trigger", { "is-active": sectionActive(features, featuresHub) }]}
+                data-menu-trigger
+                aria-expanded="false"
+                aria-controls="menu-features"
+              >
+                Features
+                <ChevronDown size={14} class="chev" aria-hidden="true" />
+              </button>
+              <div id="menu-features" class="menu-panel mega" data-open="false">
+                <div class="container-site">
+                  <div class="mega-inner surface">
+                    <div class="mega-cols" style={`--cols:${groups.length}`}>
+                      {groups.map((g) => (
+                        <div class="mega-col">
+                          <p class="mega-col-label">{g.label}</p>
+                          <ul>
+                            {g.items.map((it) => (
+                              <li>
+                                <a href={it.path} class="mega-item" aria-current={currentPath === it.path ? "page" : undefined}>
+                                  <span class="mega-icon">
+                                    <LucideIcon name={it.icon} size={16} />
+                                  </span>
+                                  <span class="min-w-0">
+                                    <span class="mega-name">
+                                      <span>{it.label}</span>
+                                      {it.badge && <span class="badge h-[1.15rem] px-1.5 text-[0.65rem]">{it.badge}</span>}
+                                    </span>
+                                    <span class="mega-sum">{it.summary}</span>
+                                  </span>
+                                </a>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                    </div>
+                    <div class="mega-foot">
+                      {featuresHub && (
+                        <a href={featuresHub.path} class="mega-foot-link">
+                          {featuresHub.label}
+                          <ArrowRight size={15} aria-hidden="true" />
+                        </a>
+                      )}
+                      {platforms.length > 0 && (
+                        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+                          <span>Runs on</span>
+                          {platforms.map((p) => (
+                            <a href={p.path} class="mega-foot-link">
+                              <LucideIcon name={p.icon} size={15} />
+                              {p.label}
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </li>
+          )
+        }
+        {
+          simpleMenus.map((m) => (
+            <li data-menu class="relative">
+              <button
+                type="button"
+                class:list={["nav-trigger", { "is-active": sectionActive(m.items, m.hub) }]}
+                data-menu-trigger
+                aria-expanded="false"
+                aria-controls={`menu-${m.id}`}
+              >
+                {m.label}
+                <ChevronDown size={14} class="chev" aria-hidden="true" />
+              </button>
+              <div id={`menu-${m.id}`} class="menu-panel drop" data-open="false">
+                <div class="drop-inner surface">
+                  <ul>
+                    {m.items.map((it) => (
+                      <li>
+                        <a href={it.path} class="drop-item" aria-current={currentPath === it.path ? "page" : undefined}>
+                          <LucideIcon name={it.icon} size={16} class="mt-0.5 shrink-0 text-muted-foreground" />
+                          <span class="min-w-0">
+                            <span class="block font-medium text-foreground">{it.label}</span>
+                            <span class="block text-[0.8rem] leading-snug text-muted-foreground">{it.summary}</span>
+                          </span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                  {m.hub && (
+                    <a href={m.hub.path} class="mega-foot-link mx-2 mb-1 mt-1.5 px-2 py-1.5">
+                      {m.hub.label}
+                      <ArrowRight size={15} aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            </li>
+          ))
+        }
+        {
+          plainLinks.map((l) => (
+            <li>
+              <a href={l.path} class:list={["nav-trigger", { "is-active": isCurrent(l.path) }]} aria-current={currentPath === l.path ? "page" : undefined}>
+                {l.label}
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </nav>
+
+    <div class="ml-auto flex items-center gap-1 sm:gap-1.5">
+      <a
+        href={SITE.repo}
+        class="hidden size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground sm:inline-flex"
+        aria-label="YapStack on GitHub"
+        title="Source on GitHub"
+      >
+        <GithubMark size={18} />
+      </a>
+      <ThemeToggle />
+      <a href={downloadHref} class="btn btn-primary btn-sm ml-1.5 hidden sm:inline-flex">
+        <Download size={16} stroke-width={2} aria-hidden="true" />
+        Download
+      </a>
+      <button
+        type="button"
+        class="inline-flex size-9 items-center justify-center rounded-lg text-foreground hover:bg-foreground/[0.06] lg:hidden"
+        data-mobile-open
+        aria-expanded="false"
+        aria-controls="mobile-sheet"
+        aria-label="Open menu"
+      >
+        <Menu size={20} aria-hidden="true" />
+      </button>
+    </div>
+  </div>
+
+  <dialog id="mobile-sheet" data-mobile-sheet class="mobile-sheet" aria-label="Site menu">
+    <div class="flex h-16 items-center justify-between px-4">
+      <a href="/" class="flex items-center gap-2.5 text-foreground no-underline">
+        <LogoMark class="h-[22px] w-auto" />
+        <span class="font-display text-[1.2rem] font-semibold tracking-[-0.03em]">YapStack</span>
+      </a>
+      <button type="button" data-mobile-close class="inline-flex size-10 items-center justify-center rounded-lg hover:bg-foreground/[0.06]" aria-label="Close menu">
+        <X size={20} aria-hidden="true" />
+      </button>
+    </div>
+    <nav aria-label="Mobile" class="sheet-body">
+      {
+        groups.length > 0 && (
+          <details class="sheet-group" open={features.some((f) => f.path === currentPath)}>
+            <summary>
+              Features <ChevronDown size={16} class="chev" aria-hidden="true" />
+            </summary>
+            {groups.map((g) => (
+              <div class="mb-3">
+                <p class="sheet-sub">{g.label}</p>
+                <ul>
+                  {g.items.map((it) => (
+                    <li>
+                      <a href={it.path} class="sheet-link">
+                        <LucideIcon name={it.icon} size={16} class="text-muted-foreground" />
+                        {it.label}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+            {featuresHub && (
+              <a href={featuresHub.path} class="sheet-link font-medium">
+                {featuresHub.label} <ArrowRight size={15} aria-hidden="true" />
+              </a>
+            )}
+          </details>
+        )
+      }
+      {
+        simpleMenus.map((m) => (
+          <details class="sheet-group" open={m.items.some((i) => i.path === currentPath)}>
+            <summary>
+              {m.label} <ChevronDown size={16} class="chev" aria-hidden="true" />
+            </summary>
+            <ul>
+              {m.items.map((it) => (
+                <li>
+                  <a href={it.path} class="sheet-link">
+                    <LucideIcon name={it.icon} size={16} class="text-muted-foreground" />
+                    {it.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+            {m.hub && (
+              <a href={m.hub.path} class="sheet-link font-medium">
+                {m.hub.label} <ArrowRight size={15} aria-hidden="true" />
+              </a>
+            )}
+          </details>
+        ))
+      }
+      {
+        plainLinks.map((l) => (
+          <a href={l.path} class="sheet-top">
+            {l.label}
+          </a>
+        ))
+      }
+      <a href={SITE.repo} class="sheet-top">
+        <GithubMark size={17} /> GitHub
+      </a>
+    </nav>
+    <div class="sheet-foot">
+      <a href={downloadHref} class="btn btn-primary btn-lg w-full">
+        <Download size={18} aria-hidden="true" />
+        Download YapStack
+      </a>
+      <p class="mt-2.5 text-center text-xs text-muted-foreground">Free · open source · alpha · macOS and Windows</p>
+    </div>
+  </dialog>
+</header>
+
+<style>
+  .site-header {
+    background: color-mix(in oklch, var(--background) 82%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(1.2);
+    backdrop-filter: blur(12px) saturate(1.2);
+    border-bottom: 1px solid transparent;
+    transition:
+      border-color 200ms,
+      background-color 200ms;
+  }
+  .site-header[data-scrolled="true"] {
+    border-bottom-color: var(--hairline);
+    background: color-mix(in oklch, var(--background) 90%, transparent);
+  }
+
+  .nav-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    white-space: nowrap;
+    height: 2.25rem;
+    padding-inline: 0.7rem;
+    border-radius: 0.55rem;
+    color: var(--muted-foreground);
+    font-weight: 500;
+    text-decoration: none;
+    transition:
+      color 150ms,
+      background-color 150ms;
+  }
+  .nav-trigger:hover,
+  .nav-trigger[aria-expanded="true"] {
+    color: var(--foreground);
+    background: color-mix(in oklch, var(--foreground) 6%, transparent);
+  }
+  .nav-trigger.is-active {
+    color: var(--foreground);
+  }
+  .nav-trigger :global(.chev) {
+    opacity: 0.6;
+    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .nav-trigger[aria-expanded="true"] :global(.chev) {
+    transform: rotate(180deg);
+  }
+
+  .menu-panel {
+    position: absolute;
+    top: 100%;
+    visibility: hidden;
+    opacity: 0;
+    transform: translateY(-6px);
+    transition:
+      opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 240ms cubic-bezier(0.16, 1, 0.3, 1),
+      visibility 0s linear 240ms;
+  }
+  .menu-panel[data-open="true"] {
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+    transition:
+      opacity 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 240ms cubic-bezier(0.16, 1, 0.3, 1),
+      visibility 0s;
+  }
+  .mega {
+    left: 0;
+    right: 0;
+    padding-top: 0.25rem;
+  }
+  .mega-inner,
+  .drop-inner {
+    background: var(--popover);
+    box-shadow: var(--shadow-pop);
+  }
+  .mega-inner {
+    padding: 1.25rem 1.25rem 0;
+  }
+  .mega-cols {
+    display: grid;
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+    gap: 0.75rem 1rem;
+  }
+  .mega-col-label {
+    margin: 0 0 0.5rem 0.6rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--muted-foreground);
+  }
+  .mega-item {
+    display: flex;
+    gap: 0.7rem;
+    padding: 0.55rem 0.6rem;
+    border-radius: 0.6rem;
+    text-decoration: none;
+    transition: background-color 140ms;
+  }
+  .mega-item:hover,
+  .mega-item:focus-visible,
+  .drop-item:hover,
+  .drop-item:focus-visible {
+    background: color-mix(in oklch, var(--foreground) 6%, transparent);
+  }
+  .mega-item[aria-current="page"],
+  .drop-item[aria-current="page"] {
+    background: var(--live-soft);
+  }
+  .mega-icon {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    margin-top: 0.05rem;
+    border-radius: 0.5rem;
+    border: 1px solid var(--hairline);
+    background: var(--background);
+    color: var(--muted-foreground);
+    transition:
+      color 140ms,
+      border-color 140ms;
+  }
+  .mega-item:hover .mega-icon {
+    color: var(--foreground);
+    border-color: color-mix(in oklch, var(--foreground) 25%, transparent);
+  }
+  .mega-item[aria-current="page"] .mega-icon {
+    color: var(--live-ink);
+  }
+  .mega-name {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 0.4rem;
+    align-items: center;
+    font-size: 0.9rem;
+    font-weight: 560;
+    color: var(--foreground);
+    line-height: 1.3;
+  }
+  .mega-sum {
+    display: block;
+    margin-top: 0.15rem;
+    font-size: 0.78rem;
+    line-height: 1.4;
+    color: var(--muted-foreground);
+  }
+  .mega-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin: 1rem -1.25rem 0;
+    padding: 0.8rem 1.85rem;
+    border-top: 1px solid var(--hairline);
+    background: color-mix(in oklch, var(--foreground) 2.5%, transparent);
+    border-radius: 0 0 1rem 1rem;
+  }
+  .mega-foot-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    border-radius: 0.45rem;
+    font-size: 0.875rem;
+    font-weight: 560;
+    color: var(--foreground);
+    text-decoration: none;
+  }
+  .mega-foot-link:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--live);
+  }
+  .drop {
+    left: -0.5rem;
+    width: 22rem;
+    padding-top: 0.4rem;
+  }
+  .drop-inner {
+    padding: 0.4rem;
+  }
+  .drop-item {
+    display: flex;
+    gap: 0.7rem;
+    padding: 0.6rem 0.65rem;
+    border-radius: 0.6rem;
+    font-size: 0.9rem;
+    text-decoration: none;
+  }
+
+  .mobile-sheet {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: var(--background);
+    color: var(--foreground);
+    display: none;
+    flex-direction: column;
+  }
+  .mobile-sheet[open] {
+    display: flex;
+    animation: sheet-in 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .mobile-sheet::backdrop {
+    background: transparent;
+  }
+  @keyframes sheet-in {
+    from {
+      opacity: 0;
+      transform: translateY(-8px);
+    }
+  }
+  .sheet-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0.5rem 1rem 1.5rem;
+  }
+  .sheet-group {
+    border-bottom: 1px solid var(--hairline);
+  }
+  .sheet-group summary,
+  .sheet-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.95rem 0.25rem;
+    font-size: 1.15rem;
+    font-weight: 560;
+    font-family: var(--font-display);
+    letter-spacing: -0.01em;
+    list-style: none;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .sheet-top {
+    justify-content: flex-start;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .sheet-group summary::-webkit-details-marker {
+    display: none;
+  }
+  .sheet-group summary :global(.chev) {
+    transition: transform 220ms;
+    color: var(--muted-foreground);
+  }
+  .sheet-group[open] summary :global(.chev) {
+    transform: rotate(180deg);
+  }
+  .sheet-group > ul,
+  .sheet-group > div,
+  .sheet-group > a {
+    margin-inline: 0.25rem;
+  }
+  .sheet-group > :last-child {
+    margin-bottom: 0.9rem;
+  }
+  .sheet-sub {
+    margin: 0.35rem 0 0.15rem;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--muted-foreground);
+  }
+  .sheet-link {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.55rem 0;
+    font-size: 0.98rem;
+    color: var(--foreground);
+    text-decoration: none;
+  }
+  .sheet-foot {
+    padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--hairline);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .menu-panel {
+      transform: none !important;
+    }
+  }
+</style>
