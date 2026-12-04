@@ -1,0 +1,25 @@
+[package]
+name = "yapstack-mobile-ffi"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["staticlib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+# Each Apple binary links exactly one build of this library, so the keyboard
+# extension's `polish` build never carries sync, crypto or cr-sqlite.
+[features]
+polish = ["dep:yapstack-polish"]
+full = ["polish"]
+bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
+
+[dependencies]
+uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
+yapstack-polish = { path = "../yapstack-polish", optional = true }
