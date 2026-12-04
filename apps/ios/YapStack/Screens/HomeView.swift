@@ -4,10 +4,11 @@ import YapCore
 struct HomeView: View {
     @Environment(CaptureModel.self) private var model
     @State private var page: RecordingKind = .meeting
+    @State private var path: [Recording.ID] = []
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 Picker("Recordings", selection: $page) {
                     ForEach(RecordingKind.allCases, id: \.self) { kind in
@@ -43,6 +44,15 @@ struct HomeView: View {
                 RecordingDetailView(id: id)
             }
         }
+        #if DEBUG
+        .task {
+            if let file = UserDefaults.standard.string(forKey: "transcribeFile"),
+               let id = model.importForTranscription(from: URL(filePath: file)) {
+                page = .voiceNote
+                path = [id]
+            }
+        }
+        #endif
         .fullScreenCover(item: capture(of: .meeting)) { _ in
             RecorderView()
         }
@@ -82,8 +92,8 @@ private struct RecordingList: View {
                     .foregroundStyle(.inkMuted)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                if model.transcriber == nil {
-                    SpeechNotInstalledRow()
+                if model.speechModel != .ready, model.recordings.contains(where: { $0.state == .transcriptionFailed(.speechModelMissing) }) {
+                    SpeechDownloadCard()
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
@@ -111,23 +121,6 @@ private struct RecordingList: View {
     }
 }
 
-private struct SpeechNotInstalledRow: View {
-    var body: some View {
-        Label {
-            Text("Speech recognition isn't on this iPhone yet. Recordings keep their audio until it is.")
-                .font(.footnote)
-                .foregroundStyle(.ink)
-        } icon: {
-            Image(systemName: "waveform")
-                .foregroundStyle(.inkMuted)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.surface, in: .rect(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.hairline))
-    }
-}
-
 struct RecordingRow: View {
     let recording: Recording
 
@@ -142,16 +135,15 @@ struct RecordingRow: View {
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.inkMuted)
             }
-            if recording.state.needsTranscript {
-                Text(recording.state.statusLine)
-                    .font(.footnote)
-                    .foregroundStyle(.inkMuted)
-            } else if case .transcribed(let text) = recording.state {
-                Text(text)
-                    .font(.footnote)
-                    .foregroundStyle(.inkMuted)
-                    .lineLimit(2)
+            Group {
+                if case .transcribed(let text) = recording.state {
+                    Text(text).lineLimit(2)
+                } else {
+                    Text(recording.state.statusLine)
+                }
             }
+            .font(.footnote)
+            .foregroundStyle(.inkMuted)
         }
         .padding(.vertical, 4)
     }

@@ -6,11 +6,14 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            Section {
-                LabeledContent("Speech recognition", value: model.transcriber == nil ? "Not installed" : "On this iPhone")
-            } footer: {
-                if model.transcriber == nil {
-                    Text("Recordings keep their audio and can be transcribed once speech recognition is installed.")
+            Section("Speech recognition") {
+                if model.speechModel == .ready {
+                    LabeledContent("Transcribes", value: "On this iPhone")
+                    LabeledContent("Model", value: model.speechInstaller.manifest.name)
+                } else {
+                    SpeechDownloadCard()
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
                 }
             }
 

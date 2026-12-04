@@ -15,7 +15,7 @@ struct RecordingStoreTests {
 
         var finished = older
         finished.duration = 2_880
-        finished.state = .transcriptionFailed(.engineNotInstalled)
+        finished.state = .transcriptionFailed(.speechModelMissing)
         try store.upsert(finished)
 
         #expect(try store.load() == [newer, finished])
@@ -31,6 +31,23 @@ struct RecordingStoreTests {
         #expect(try store.recoverInterrupted().isEmpty)
     }
 
+    @Test func recordingLeftTranscribingFailsOnceAsAppClosed() throws {
+        let stopped = Recording(kind: .voiceNote, startedAt: Date(), duration: 9, state: .transcribing)
+        try store.upsert(stopped)
+
+        #expect(try store.recoverInterrupted().map(\.id) == [stopped.id])
+        #expect(try store.load().first?.state == .transcriptionFailed(.appClosed))
+        #expect(try store.load().first?.state.needsTranscript == true)
+        #expect(try store.recoverInterrupted().isEmpty)
+    }
+
+    @Test func everyFailureSaysTheAudioIsSaved() {
+        for failure in TranscriptionFailure.allCases {
+            #expect(RecordingState.transcriptionFailed(failure).statusLine.hasSuffix("Audio saved"))
+        }
+        #expect(!RecordingState.transcribing.needsTranscript)
+    }
+
     @Test func deleteRemovesTheEntryAndItsAudio() throws {
         let recording = Recording(kind: .voiceNote, startedAt: Date())
         try store.upsert(recording)
@@ -44,7 +61,7 @@ struct RecordingStoreTests {
 
     @Test func savedAudioWithoutTranscriptAsksForOne() {
         #expect(RecordingState.interrupted.needsTranscript)
-        #expect(RecordingState.transcriptionFailed(.engineNotInstalled).needsTranscript)
+        #expect(RecordingState.transcriptionFailed(.speechModelMissing).needsTranscript)
         #expect(!RecordingState.transcribed(text: "hi").needsTranscript)
         #expect(!RecordingState.capturing.needsTranscript)
     }

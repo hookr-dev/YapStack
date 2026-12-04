@@ -22,6 +22,8 @@ targets:
       - package: YapCore
       - package: YapCore
         product: YapKeyboardUI
+      - package: YapCore
+        product: YapSpeech
     info:
       path: YapStack/Info.plist
       properties:
@@ -80,3 +82,4 @@ schemes:
     test:
       targets:
         - package: YapCore/YapCoreTests
+        - package: YapCore/YapSpeechTests
