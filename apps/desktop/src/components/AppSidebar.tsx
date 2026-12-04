@@ -15,21 +15,26 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import {
+  Plus,
   Settings,
   Pin,
   FolderPlus,
   Inbox,
+  PenLine,
   ChevronDown,
   ChevronRight,
+  Loader2,
 } from "lucide-react";
+import { useCreateSession } from "@/hooks/useCreateSession";
 import { RecordingBeacon } from "@/components/RecordingBeacon";
-import { RecordSplitButton } from "@/components/RecordSplitButton";
 import { FolderItem } from "@/components/FolderItem";
 import { FolderDialog } from "@/components/FolderDialog";
 import type { FolderDialogData } from "@/components/FolderDialog";
 import { DictationTrayItem } from "@/components/DictationTrayItem";
-import { cn } from "@/lib/utils";
+import { cn, formatShortcutDisplay } from "@/lib/utils";
+import { getBinding } from "@/lib/shortcuts";
 import { YapStackIcon } from "@/components/YapStackIcon";
+import { BackfillDropdown } from "@/components/BackfillDropdown";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { SyncStatusGlyph } from "@/components/SyncStatusGlyph";
 
@@ -39,8 +44,17 @@ export function AppSidebar() {
   const listFilter = useAppStore((s) => s.listFilter);
   const setListFilter = useAppStore((s) => s.setListFilter);
   const createFolder = useAppStore((s) => s.createFolder);
+  const createManualNote = useAppStore((s) => s.createManualNote);
+  const availableSeconds = useAppStore((s) =>
+    Math.max(
+      s.bufferInfo?.mic?.available_seconds ?? 0,
+      s.bufferInfo?.system?.available_seconds ?? 0,
+    ),
+  );
+  const shortcutBindings = useAppStore((s) => s.settings.shortcutBindings);
   const dictationEnabled = useAppStore((s) => s.settings.dictation.enabled);
   const dictationHistory = useAppStore((s) => s.dictationHistory);
+  const { canCreate, creatingSession, handleNew } = useCreateSession();
 
   const [dictationOpen, setDictationOpen] = useState(true);
   const recentDictations = useMemo(() => dictationHistory.slice(0, 5), [dictationHistory]);
@@ -71,11 +85,48 @@ export function AppSidebar() {
         >
           <YapStackIcon className="h-6 w-6 text-sidebar-foreground" />
         </button>
+        <div className="flex items-center gap-0.5">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                disabled={!canCreate}
+                onClick={() => handleNew()}
+              >
+                {creatingSession ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Plus className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {creatingSession ? "Starting session…" : "New session"}
+            </TooltipContent>
+          </Tooltip>
+          <BackfillDropdown
+            availableSeconds={availableSeconds}
+            canCreate={canCreate}
+            onBackfill={handleNew}
+          />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => createManualNote()}
+              >
+                <PenLine className="h-3.5 w-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>New note ({formatShortcutDisplay(getBinding("new-note", shortcutBindings))})</TooltipContent>
+          </Tooltip>
+        </div>
       </div>
 
       {/* Navigation */}
       <div className="px-2 pt-2 space-y-1.5">
-        <RecordSplitButton />
         <RecordingBeacon />
         <div className="space-y-0.5">
         <button
