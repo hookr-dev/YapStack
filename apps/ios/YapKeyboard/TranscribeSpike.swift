@@ -2,9 +2,10 @@
 //
 // Asks whether Apple's on-device recognizer runs inside the keyboard extension, fed by the
 // WebKit capture G0.6 proved. The app's Parakeet model can't load in the keyboard's budget.
-// Engines, in order: SpeechAnalyzer + SpeechTranscriber, SpeechAnalyzer + DictationTranscriber,
-// then SFSpeechRecognizer with requiresOnDeviceRecognition. The analyzer engines run before
-// anything asks for speech authorization, so the results show whether they need it.
+// Engines: SpeechAnalyzer + SpeechTranscriber and SpeechAnalyzer + DictationTranscriber. Neither
+// asks for speech authorization, so the results show whether they need it. SFSpeechRecognizer is
+// gone: asking for speech authorization from the keyboard is a TCC privacy violation that kills
+// the extension (see `TranscribeSpike.sfSpeechNote`).
 
 import AVFoundation
 import Speech
@@ -135,10 +136,14 @@ enum SpikePCM {
     }
 }
 
-/// Streaming sample-rate / format conversion into the analyzer's format.
+/// Streaming sample-rate / format conversion into the analyzer's format. Counts frames in and out
+/// so the results show whether any audio was dropped on the way to the analyzer.
 final class BufferConverter {
     private let converter: AVAudioConverter
     let target: AVAudioFormat
+    private(set) var framesIn = 0
+    private(set) var framesOut = 0
+    private(set) var emptyOutputs = 0
 
     init?(from source: AVAudioFormat, to target: AVAudioFormat) {
         guard let converter = AVAudioConverter(from: source, to: target) else { return nil }
@@ -146,9 +151,20 @@ final class BufferConverter {
         self.target = target
     }
 
+    /// Converts one buffer. The converter may hold back a few frames for its filter; `flush()`
+    /// drains them at the end of input.
     func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
-        let ratio = target.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 64
+        framesIn += Int(buffer.frameLength)
+        return try run(buffer, frames: buffer.frameLength, endOfStream: false)
+    }
+
+    func flush() throws -> AVAudioPCMBuffer {
+        try run(nil, frames: 0, endOfStream: true)
+    }
+
+    private func run(_ buffer: AVAudioPCMBuffer?, frames: AVAudioFrameCount, endOfStream: Bool) throws -> AVAudioPCMBuffer {
+        let ratio = target.sampleRate / converter.inputFormat.sampleRate
+        let capacity = AVAudioFrameCount((Double(frames) * ratio).rounded(.up)) + 1024
         guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else {
             throw SpikeError("could not allocate converted buffer")
         }
@@ -156,36 +172,24 @@ final class BufferConverter {
         let fed = Fed()
         var error: NSError?
         let status = converter.convert(to: out, error: &error) { _, outStatus in
-            if fed.done {
-                outStatus.pointee = .noDataNow
-                return nil
+            if let buffer, !fed.done {
+                fed.done = true
+                outStatus.pointee = .haveData
+                return buffer
             }
-            fed.done = true
-            outStatus.pointee = .haveData
-            return buffer
+            outStatus.pointee = endOfStream ? .endOfStream : .noDataNow
+            return nil
         }
         if status == .error { throw error ?? SpikeError("AVAudioConverter error") }
+        framesOut += Int(out.frameLength)
+        if out.frameLength == 0 { emptyOutputs += 1 }
         return out
     }
 }
 
 // MARK: Engines
 
-@MainActor
-protocol SpikeEngine: AnyObject {
-    var name: String { get }
-    var result: [String: Any] { get set }
-    var transcript: String { get }
-    var firstTextAt: CFAbsoluteTime? { get }
-    var finalTextAt: CFAbsoluteTime? { get }
-    var onText: (String) -> Void { get set }
-    /// Probes, authorization, assets, model load. False means it can't run; `result` says why.
-    func prepare(progress: @escaping (String) -> Void) async -> Bool
-    func feed(_ buffer: AVAudioPCMBuffer)
-    /// Ends the input and waits for the final text.
-    func finish() async
-}
-
+/// Reads the status only; never asks (asking from the keyboard is a TCC crash).
 @MainActor
 func speechAuthorizationName(_ status: SFSpeechRecognizerAuthorizationStatus) -> String {
     switch status {
@@ -207,8 +211,14 @@ private func assetStatusName(_ status: AssetInventory.Status) -> String {
     }
 }
 
+/// What the panel shows: final text in white, the volatile tail in grey.
+struct SpikeText {
+    var final: String
+    var volatile: String
+}
+
 @MainActor
-final class AnalyzerEngine: SpikeEngine {
+final class AnalyzerEngine {
     enum Module: String {
         case speechTranscriber = "speechtranscriber"
         case dictationTranscriber = "dictationtranscriber"
@@ -218,9 +228,16 @@ final class AnalyzerEngine: SpikeEngine {
     let live: Bool
     var name: String { "analyzer-\(module.rawValue)" }
     var result: [String: Any] = [:]
-    var onText: (String) -> Void = { _ in }
+    var onText: (SpikeText) -> Void = { _ in }
     private(set) var firstTextAt: CFAbsoluteTime?
+    private(set) var firstVolatileAt: CFAbsoluteTime?
+    private(set) var firstFinalAt: CFAbsoluteTime?
+    /// When the last final result arrived: the end-of-speech -> final latency ends here.
     private(set) var finalTextAt: CFAbsoluteTime?
+    private(set) var firstFedAt: CFAbsoluteTime?
+    private(set) var inputEndedAt: CFAbsoluteTime?
+    private(set) var finalizeDoneAt: CFAbsoluteTime?
+    private(set) var resultsEndedAt: CFAbsoluteTime?
     private var finals: [String] = []
     private var volatile = ""
     private var analyzer: SpeechAnalyzer?
@@ -228,16 +245,24 @@ final class AnalyzerEngine: SpikeEngine {
     private var targetFormat: AVAudioFormat?
     private var converter: BufferConverter?
     private var resultsTask: Task<Void, Never>?
+    private var resultLog: [[String: Any]] = []
     private var feedErrors = 0
-    private var partials = 0
+    private var buffersFed = 0
+    private var framesFedSource = 0
+    private var framesFedAnalyzer = 0
+    private var volatileCount = 0
+    private var finalCount = 0
+    private var lastResultEnd: Double = 0
 
     var transcript: String { (finals + [volatile]).joined().trimmingCharacters(in: .whitespacesAndNewlines) }
+    var finalTranscript: String { finals.joined().trimmingCharacters(in: .whitespacesAndNewlines) }
 
     init(module: Module, live: Bool) {
         self.module = module
         self.live = live
     }
 
+    /// Asset check, model load and analyzer start. False means it can't run; `result` says why.
     func prepare(progress: @escaping (String) -> Void) async -> Bool {
         result["speechAuthorizationAtStart"] = speechAuthorizationName(SFSpeechRecognizer.authorizationStatus())
         result["deviceLocale"] = Locale.current.identifier
@@ -252,13 +277,21 @@ final class AnalyzerEngine: SpikeEngine {
             result["supportedLocaleCount"] = supported.count
             result["installedLocales"] = installed.map(\.identifier)
             locale = await SpeechTranscriber.supportedLocale(equivalentTo: Locale.current) ?? Locale(identifier: "en_US")
-            let transcriber = SpeechTranscriber(locale: locale, preset: live ? .progressiveTranscription : .transcription)
+            // Live: volatile results as words arrive, plus fastResults for lower latency.
+            let reporting: Set<SpeechTranscriber.ReportingOption> = live ? [.volatileResults, .fastResults] : []
+            result["options"] = "reporting \(reporting.map { "\($0)" }.sorted()), attributes [audioTimeRange]"
+            let transcriber = SpeechTranscriber(
+                locale: locale, transcriptionOptions: [], reportingOptions: reporting, attributeOptions: [.audioTimeRange]
+            )
             speechModule = transcriber
             readResults = { [weak self] in
                 Task { @MainActor in
                     do {
-                        for try await item in transcriber.results { self?.handle(String(item.text.characters), final: item.isFinal) }
+                        for try await item in transcriber.results {
+                            self?.handle(String(item.text.characters), final: item.isFinal, range: item.range)
+                        }
                     } catch { self?.result["resultsError"] = describe(error) }
+                    self?.resultsEndedAt = CFAbsoluteTimeGetCurrent()
                 }
             }
         case .dictationTranscriber:
@@ -267,13 +300,23 @@ final class AnalyzerEngine: SpikeEngine {
             result["supportedLocaleCount"] = supported.count
             result["installedLocales"] = installed.map(\.identifier)
             locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale.current) ?? Locale(identifier: "en_US")
-            let transcriber = DictationTranscriber(locale: locale, preset: live ? .progressiveShortDictation : .shortDictation)
+            // The dictation-tuned model: short-form hint, punctuation, and frequent finalization so
+            // finals land soon after each phrase.
+            let reporting: Set<DictationTranscriber.ReportingOption> = live ? [.volatileResults, .frequentFinalization] : []
+            result["options"] = "hints [shortForm], transcription [punctuation], reporting \(reporting.map { "\($0)" }.sorted()), attributes [audioTimeRange]"
+            let transcriber = DictationTranscriber(
+                locale: locale, contentHints: [.shortForm], transcriptionOptions: [.punctuation],
+                reportingOptions: reporting, attributeOptions: [.audioTimeRange]
+            )
             speechModule = transcriber
             readResults = { [weak self] in
                 Task { @MainActor in
                     do {
-                        for try await item in transcriber.results { self?.handle(String(item.text.characters), final: item.isFinal) }
+                        for try await item in transcriber.results {
+                            self?.handle(String(item.text.characters), final: item.isFinal, range: item.range)
+                        }
                     } catch { self?.result["resultsError"] = describe(error) }
+                    self?.resultsEndedAt = CFAbsoluteTimeGetCurrent()
                 }
             }
         }
@@ -331,14 +374,17 @@ final class AnalyzerEngine: SpikeEngine {
         }
 
         let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [speechModule])
-        result["analyzerFormat"] = format.map { "\($0.sampleRate) Hz, \($0.channelCount) ch, \($0.commonFormat.rawValue)" } ?? "nil"
-        let analyzer = SpeechAnalyzer(modules: [speechModule])
+        result["analyzerFormat"] = format.map { "\($0.sampleRate) Hz, \($0.channelCount) ch, \(formatName($0.commonFormat))" } ?? "nil"
+        // userInitiated: the keyboard is in the foreground and the user is waiting on the text.
+        let analyzer = SpeechAnalyzer(modules: [speechModule], options: .init(priority: .userInitiated, modelRetention: .whileInUse))
         let start = CFAbsoluteTimeGetCurrent()
         do {
             try await analyzer.prepareToAnalyze(in: format)
             result["prepareMs"] = msBetween(start, CFAbsoluteTimeGetCurrent())
             result["memoryAfterPrepare"] = SpikeMemory.snapshot()
             let (stream, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self)
+            // The consumer starts before the analyzer and lives until the results sequence ends,
+            // which is after finalizeAndFinishThroughEndOfInput() has flushed the last final.
             resultsTask = readResults()
             try await analyzer.start(inputSequence: stream)
             self.analyzer = analyzer
@@ -355,13 +401,16 @@ final class AnalyzerEngine: SpikeEngine {
 
     func feed(_ buffer: AVAudioPCMBuffer) {
         guard let input else { return }
+        if firstFedAt == nil { firstFedAt = CFAbsoluteTimeGetCurrent() }
+        buffersFed += 1
+        framesFedSource += Int(buffer.frameLength)
         do {
             if let targetFormat, targetFormat != buffer.format {
                 if converter == nil { converter = BufferConverter(from: buffer.format, to: targetFormat) }
                 guard let converter else { throw SpikeError("no converter \(buffer.format) -> \(targetFormat)") }
-                input.yield(AnalyzerInput(buffer: try converter.convert(buffer)))
+                yield(try converter.convert(buffer), to: input)
             } else {
-                input.yield(AnalyzerInput(buffer: buffer))
+                yield(buffer, to: input)
             }
         } catch {
             feedErrors += 1
@@ -369,145 +418,96 @@ final class AnalyzerEngine: SpikeEngine {
         }
     }
 
+    private func yield(_ buffer: AVAudioPCMBuffer, to input: AsyncStream<AnalyzerInput>.Continuation) {
+        guard buffer.frameLength > 0 else { return }
+        framesFedAnalyzer += Int(buffer.frameLength)
+        if case .terminated = input.yield(AnalyzerInput(buffer: buffer)) { feedErrors += 1 }
+    }
+
+    /// Ends the input, finalizes everything fed, and waits for the results sequence to end.
     func finish() async {
+        if let input, let converter {
+            do { yield(try converter.flush(), to: input) } catch { result["flushError"] = describe(error) }
+        }
         input?.finish()
         input = nil
+        inputEndedAt = CFAbsoluteTimeGetCurrent()
         let done = Gate()
         let analyzer = analyzer
         let resultsTask = resultsTask
         Task { @MainActor [weak self] in
             do { try await analyzer?.finalizeAndFinishThroughEndOfInput() }
             catch { self?.result["finalizeError"] = describe(error) }
+            self?.finalizeDoneAt = CFAbsoluteTimeGetCurrent()
             await resultsTask?.value
             done.open()
         }
         let completed = await done.wait(timeout: 30)
-        if !completed { result["finishTimeout"] = "no end of results within 30 s" }
-        if finalTextAt == nil, !transcript.isEmpty { finalTextAt = CFAbsoluteTimeGetCurrent() }
-        result["partialCount"] = partials
+        if !completed { result["finishTimeout"] = "results did not end within 30 s of end of input" }
+        if !volatile.isEmpty { result["volatileLeftAtEnd"] = volatile }
+        result["volatileCount"] = volatileCount
+        result["finalCount"] = finalCount
         result["feedErrors"] = feedErrors
+        result["buffersFed"] = buffersFed
+        result["framesFedSource"] = framesFedSource
+        result["framesFedAnalyzer"] = framesFedAnalyzer
+        if let converter {
+            result["converterFramesIn"] = converter.framesIn
+            result["converterFramesOut"] = converter.framesOut
+            result["converterEmptyOutputs"] = converter.emptyOutputs
+        }
+        if let targetFormat {
+            let seconds = Double(framesFedAnalyzer) / targetFormat.sampleRate
+            result["audioSecondsFedToAnalyzer"] = (seconds * 1000).rounded() / 1000
+            // How much of the fed audio the last result covered: well under 1.0 means the tail was lost.
+            if seconds > 0 { result["lastResultEndSeconds"] = (lastResultEnd * 1000).rounded() / 1000 }
+        }
+        result["inputEndToFinalizeDoneMs"] = msBetween(inputEndedAt, finalizeDoneAt)
+        result["inputEndToResultsEndMs"] = msBetween(inputEndedAt, resultsEndedAt)
+        result["resultLog"] = resultLog
         result["outcome"] = result["outcome"] ?? (transcript.isEmpty ? "ran, empty transcript" : "transcribed")
         self.analyzer = nil
     }
 
-    private func handle(_ text: String, final: Bool) {
-        if firstTextAt == nil { firstTextAt = CFAbsoluteTimeGetCurrent() }
+    private func handle(_ text: String, final: Bool, range: CMTimeRange) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if firstTextAt == nil { firstTextAt = now }
+        let end = range.end.seconds
+        if end.isFinite { lastResultEnd = max(lastResultEnd, end) }
         if final {
+            if firstFinalAt == nil { firstFinalAt = now }
             finals.append(text)
             volatile = ""
-            finalTextAt = CFAbsoluteTimeGetCurrent()
+            finalTextAt = now
+            finalCount += 1
         } else {
+            if firstVolatileAt == nil { firstVolatileAt = now }
             volatile = text
-            partials += 1
+            volatileCount += 1
         }
-        onText(transcript)
+        if resultLog.count < 120 {
+            resultLog.append([
+                "ms": msBetween(firstFedAt, now),
+                "final": final,
+                "range": "\(Self.seconds(range.start))-\(Self.seconds(range.end))",
+                "text": String(text.prefix(160)),
+            ])
+        }
+        onText(SpikeText(final: finals.joined(), volatile: volatile))
+    }
+
+    private static func seconds(_ time: CMTime) -> Double {
+        time.seconds.isFinite ? (time.seconds * 1000).rounded() / 1000 : -1
     }
 }
 
-@MainActor
-final class SFSpeechEngine: SpikeEngine {
-    let live: Bool
-    let name = "sfspeechrecognizer-ondevice"
-    var result: [String: Any] = [:]
-    var onText: (String) -> Void = { _ in }
-    private(set) var transcript = ""
-    private(set) var firstTextAt: CFAbsoluteTime?
-    private(set) var finalTextAt: CFAbsoluteTime?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
-    private var recognizer: SFSpeechRecognizer?
-    private let ended = Gate()
-    private var partials = 0
-
-    init(live: Bool) { self.live = live }
-
-    func prepare(progress: @escaping (String) -> Void) async -> Bool {
-        let before = SFSpeechRecognizer.authorizationStatus()
-        result["authorizationBefore"] = speechAuthorizationName(before)
-        if before == .notDetermined {
-            progress("\(name): requesting speech authorization (watch for a prompt)…")
-            let start = CFAbsoluteTimeGetCurrent()
-            let status = await awaitCallback(timeout: 30) { (done: @escaping @Sendable (SFSpeechRecognizerAuthorizationStatus) -> Void) in
-                SFSpeechRecognizer.requestAuthorization { done($0) }
-            }
-            result["requestAuthorization"] = status.map(speechAuthorizationName) ?? "no callback within 30 s"
-            result["requestAuthorizationMs"] = msBetween(start, CFAbsoluteTimeGetCurrent())
-        }
-        let after = SFSpeechRecognizer.authorizationStatus()
-        result["authorizationAfter"] = speechAuthorizationName(after)
-
-        let locale = Locale.current
-        guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US")) else {
-            result["outcome"] = "SFSpeechRecognizer(locale:) returned nil"
-            return false
-        }
-        self.recognizer = recognizer
-        result["locale"] = recognizer.locale.identifier
-        result["isAvailable"] = recognizer.isAvailable
-        result["supportsOnDeviceRecognition"] = recognizer.supportsOnDeviceRecognition
-        progress("\(name): auth \(speechAuthorizationName(after)), available \(recognizer.isAvailable), on-device \(recognizer.supportsOnDeviceRecognition)")
-        guard after == .authorized else {
-            result["outcome"] = "not authorized (\(speechAuthorizationName(after)))"
-            return false
-        }
-
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.requiresOnDeviceRecognition = true
-        request.shouldReportPartialResults = live
-        request.addsPunctuation = true
-        request.taskHint = .dictation
-        self.request = request
-        task = Self.startTask(recognizer: recognizer, request: request) { [weak self] text, isFinal, error in
-            Task { @MainActor in self?.handle(text: text, isFinal: isFinal, error: error) }
-        }
-        result["memoryAfterPrepare"] = SpikeMemory.snapshot()
-        return true
-    }
-
-    /// Nonisolated so the result handler isn't inferred main-actor (it's called on a private queue).
-    nonisolated private static func startTask(
-        recognizer: SFSpeechRecognizer, request: SFSpeechAudioBufferRecognitionRequest,
-        handler: @escaping @Sendable (String?, Bool, [String: String]?) -> Void
-    ) -> SFSpeechRecognitionTask {
-        recognizer.recognitionTask(with: request) { result, error in
-            let text = result?.bestTranscription.formattedString
-            let isFinal = result?.isFinal ?? false
-            let failure = error.map { error -> [String: String] in
-                let ns = error as NSError
-                return ["domain": ns.domain, "code": "\(ns.code)", "message": ns.localizedDescription]
-            }
-            handler(text, isFinal, failure)
-        }
-    }
-
-    func feed(_ buffer: AVAudioPCMBuffer) { request?.append(buffer) }
-
-    func finish() async {
-        request?.endAudio()
-        if request != nil, !(await ended.wait(timeout: 20)) { result["finishTimeout"] = "no final result within 20 s" }
-        if finalTextAt == nil, !transcript.isEmpty { finalTextAt = CFAbsoluteTimeGetCurrent() }
-        result["partialCount"] = partials
-        result["outcome"] = result["outcome"] ?? (transcript.isEmpty ? "ran, empty transcript" : "transcribed")
-        task = nil
-        request = nil
-    }
-
-    private func handle(text: String?, isFinal: Bool, error: [String: String]?) {
-        if let text {
-            if firstTextAt == nil { firstTextAt = CFAbsoluteTimeGetCurrent() }
-            transcript = text
-            if !isFinal { partials += 1 }
-            onText(text)
-        }
-        if isFinal {
-            finalTextAt = CFAbsoluteTimeGetCurrent()
-            ended.open()
-        }
-        if let error {
-            result["error"] = error
-            result["outcome"] = "recognition error"
-            ended.open()
-        }
+private func formatName(_ format: AVAudioCommonFormat) -> String {
+    switch format {
+    case .pcmFormatFloat32: "float32"
+    case .pcmFormatFloat64: "float64"
+    case .pcmFormatInt16: "int16"
+    case .pcmFormatInt32: "int32"
+    default: "other(\(format.rawValue))"
     }
 }
 
@@ -515,29 +515,40 @@ final class SFSpeechEngine: SpikeEngine {
 
 @MainActor
 enum TranscribeSpike {
-    static let seconds = 7
+    /// Capture runs up to this long, or stops on `silenceToStop` of silence after speech.
+    static let maxSeconds = 10
+    static let silenceToStop = 1.2
 
-    /// Captures through WebKit, then feeds the whole capture to each engine in turn.
-    static func batch(host: UIView, progress: @escaping (String) -> Void, show: @escaping (String) -> Void) async -> [[String: Any]] {
-        show("Read aloud when recording starts:\n\"\(SpikeReference.sentence)\"")
-        let capture = WebCaptureRun(origin: .httpsBaseURL, host: host, seconds: seconds, withRecorder: false, filePrefix: "transcribe", progress: progress)
+    /// Kept in the results in place of the SFSpeechRecognizer engine, which can't run here.
+    static let sfSpeechNote: [String: Any] = [
+        "spike": "G0.7",
+        "step": "g07-sfspeechrecognizer-removed",
+        "outcome": "not run: SFSpeechRecognizer.requestAuthorization from the keyboard extension kills it with "
+            + "__TCC_CRASHING_DUE_TO_PRIVACY_VIOLATION__ (YapKeyboard-2026-12-04-143610.ips). The extension can't ask "
+            + "for speech authorization, so SFSpeechRecognizer is out; SpeechAnalyzer needs none.",
+    ]
+
+    /// Captures through WebKit, then feeds the whole capture to each engine in turn. Saves each
+    /// engine's run as soon as it finishes, so a later crash can't lose it.
+    static func batch(
+        host: UIView, progress: @escaping (String) -> Void, show: @escaping (String) -> Void,
+        save: @escaping ([String: Any]) -> Void
+    ) async {
+        save(sfSpeechNote)
+        show("Recording starts in a moment. Read the sentence above, then stop talking.")
+        let capture = makeCapture(host: host, prefix: "transcribe", progress: progress)
         var captureResult = await capture.run()
         captureResult["step"] = "g07-batch-capture"
+        save(captureResult)
         let pcm = capture.captured
         let sampleRate = capture.capturedSampleRate
-        var runs = [captureResult]
         guard !pcm.isEmpty, sampleRate > 0 else {
             progress("no audio captured; skipping recognition")
-            return runs
+            return
         }
         let buffers = SpikePCM.chunks(int16: pcm, sampleRate: sampleRate)
         var transcripts: [String] = []
-        let engines: [any SpikeEngine] = [
-            AnalyzerEngine(module: .speechTranscriber, live: false),
-            AnalyzerEngine(module: .dictationTranscriber, live: false),
-            SFSpeechEngine(live: false),
-        ]
-        for engine in engines {
+        for engine in [AnalyzerEngine(module: .speechTranscriber, live: false), AnalyzerEngine(module: .dictationTranscriber, live: false)] {
             progress("▶ \(engine.name) (batch)…")
             SpikeStore.markInflight("g07-batch-\(engine.name)")
             let memory = MemorySampler()
@@ -548,52 +559,68 @@ enum TranscribeSpike {
                 for buffer in buffers { engine.feed(buffer) }
                 await engine.finish()
                 engine.result["feedStartToFinalMs"] = msBetween(feedStart, engine.finalTextAt)
-                engine.result["recordingStopToFinalMs"] = msBetween(capture.recordingStoppedAt, engine.finalTextAt)
             }
             engine.result["memoryDuring"] = memory.stop()
             var run = finalize(engine: engine, mode: "batch", capture: capture)
             run["audioSeconds"] = (Double(pcm.count / 2) / Double(sampleRate) * 10).rounded() / 10
-            runs.append(run)
+            save(run)
             SpikeStore.markInflight(nil)
-            transcripts.append("\(engine.name): \(engine.transcript.isEmpty ? "(\(engine.result["outcome"] ?? "no text"))" : engine.transcript)")
+            transcripts.append("\(engine.module.rawValue): \(engine.transcript.isEmpty ? "(\(engine.result["outcome"] ?? "no text"))" : engine.transcript)")
             show(transcripts.joined(separator: "\n"))
             progress(summary(run))
         }
-        return runs
     }
 
-    /// Streams each PCM block into the engine while recording, showing partial text.
-    static func live(engine: any SpikeEngine, host: UIView, progress: @escaping (String) -> Void, show: @escaping (String) -> Void) async -> [[String: Any]] {
+    /// Streams each PCM block into the engine while recording, showing volatile and final text.
+    static func live(
+        engine: AnalyzerEngine, host: UIView, progress: @escaping (String) -> Void, show: @escaping (String) -> Void,
+        showText: @escaping (SpikeText) -> Void, save: @escaping ([String: Any]) -> Void
+    ) async {
         let memory = MemorySampler()
         memory.start()
         engine.result["memoryBefore"] = SpikeMemory.snapshot()
-        show("Preparing \(engine.name)…")
+        show("Preparing \(engine.module.rawValue)…")
         guard await engine.prepare(progress: progress) else {
             engine.result["memoryDuring"] = memory.stop()
-            let run = finalize(engine: engine, mode: "live", capture: nil)
+            save(finalize(engine: engine, mode: "live", capture: nil))
             show("\(engine.name) can't run: \(engine.result["outcome"] ?? "?")")
-            return [run]
+            return
         }
-        show("Read aloud now:\n\"\(SpikeReference.sentence)\"")
-        engine.onText = { text in show("LIVE \(engine.name):\n\(text)") }
-        let capture = WebCaptureRun(origin: .httpsBaseURL, host: host, seconds: seconds, withRecorder: false, filePrefix: "live-\(engine.name)", progress: progress)
+        show("Recording starts in a moment. Read the sentence above, then stop talking.")
+        engine.onText = showText
+        let capture = makeCapture(host: host, prefix: "live-\(engine.name)", progress: progress)
         capture.onPCM = { data, sampleRate in
             if let buffer = SpikePCM.floatBuffer(int16: data, sampleRate: sampleRate) { engine.feed(buffer) }
         }
+        capture.onRecording = { show("Recording. Read the sentence above now.") }
         var captureResult = await capture.run()
         captureResult["step"] = "g07-live-capture-\(engine.name)"
+        save(captureResult)
         await engine.finish()
         engine.result["memoryDuring"] = memory.stop()
-        engine.result["recordingStopToFinalMs"] = msBetween(capture.recordingStoppedAt, engine.finalTextAt)
-        engine.result["lastVoicedToFinalMs"] = msBetween(capture.lastVoicedAt, engine.finalTextAt)
         engine.result["firstAudioToFirstTextMs"] = msBetween(capture.firstPCMAt, engine.firstTextAt)
+        engine.result["firstAudioToFirstVolatileMs"] = msBetween(capture.firstPCMAt, engine.firstVolatileAt)
+        engine.result["speechStartToFirstTextMs"] = msBetween(capture.firstVoicedAt, engine.firstTextAt)
+        engine.result["speechStartToFirstVolatileMs"] = msBetween(capture.firstVoicedAt, engine.firstVolatileAt)
+        engine.result["speechStartToFirstFinalMs"] = msBetween(capture.firstVoicedAt, engine.firstFinalAt)
+        engine.result["endOfSpeechToFinalMs"] = msBetween(capture.lastVoicedAt, engine.finalTextAt)
+        engine.result["recordingStopToFinalMs"] = msBetween(capture.recordingStoppedAt, engine.finalTextAt)
+        engine.result["recordingStopToResultsEndMs"] = msBetween(capture.recordingStoppedAt, engine.resultsEndedAt)
         let run = finalize(engine: engine, mode: "live", capture: capture)
-        show("FINAL \(engine.name):\n\(engine.transcript.isEmpty ? "(\(engine.result["outcome"] ?? "no text"))" : engine.transcript)")
+        save(run)
+        showText(SpikeText(final: engine.finalTranscript.isEmpty ? "(\(engine.result["outcome"] ?? "no text"))" : engine.finalTranscript, volatile: ""))
         progress(summary(run))
-        return [captureResult, run]
     }
 
-    private static func finalize(engine: any SpikeEngine, mode: String, capture: WebCaptureRun?) -> [String: Any] {
+    private static func makeCapture(host: UIView, prefix: String, progress: @escaping (String) -> Void) -> WebCaptureRun {
+        let capture = WebCaptureRun(
+            origin: .httpsBaseURL, host: host, seconds: maxSeconds, withRecorder: false, filePrefix: prefix, progress: progress
+        )
+        capture.stopAfterSilence = silenceToStop
+        return capture
+    }
+
+    private static func finalize(engine: AnalyzerEngine, mode: String, capture: WebCaptureRun?) -> [String: Any] {
         var run = engine.result
         run["spike"] = "G0.7"
         run["step"] = "g07-\(mode)-\(engine.name)"
@@ -602,14 +629,21 @@ enum TranscribeSpike {
         if !engine.transcript.isEmpty { run["wer"] = SpikeReference.wordErrorRate(engine.transcript) }
         run["speechAuthorizationAtEnd"] = speechAuthorizationName(SFSpeechRecognizer.authorizationStatus())
         run["memoryAfter"] = SpikeMemory.snapshot()
-        if let capture { run["capturePeakInt16"] = WebCaptureRun.int16Peak(capture.captured) }
+        if let capture {
+            run["capturePeakInt16"] = WebCaptureRun.int16Peak(capture.captured)
+            run["captureSeconds"] = capture.capturedSampleRate > 0
+                ? (Double(capture.captured.count / 2) / Double(capture.capturedSampleRate) * 1000).rounded() / 1000 : 0
+            run["captureStopReason"] = capture.stopReason ?? "?"
+        }
         return run
     }
 
     static func summary(_ r: [String: Any]) -> String {
         var lines = ["  \(r["step"] ?? "?"): \(r["outcome"] ?? "?")"]
-        for key in ["assetStatusBefore", "installOutcome", "authorizationAfter", "requestAuthorization", "prepareMs",
-                    "feedStartToFinalMs", "recordingStopToFinalMs", "lastVoicedToFinalMs", "firstAudioToFirstTextMs", "wer"] {
+        for key in ["assetStatusBefore", "installOutcome", "prepareMs", "captureStopReason", "captureSeconds",
+                    "audioSecondsFedToAnalyzer", "lastResultEndSeconds", "feedErrors",
+                    "speechStartToFirstVolatileMs", "speechStartToFirstFinalMs", "endOfSpeechToFinalMs",
+                    "recordingStopToResultsEndMs", "feedStartToFinalMs", "wer"] {
             if let value = r[key], !(value is NSNull) { lines.append("  \(key): \(value)") }
         }
         if let error = r["error"] ?? r["installError"] ?? r["resultsError"] ?? r["finalizeError"] { lines.append("  error: \(error)") }

@@ -224,6 +224,15 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
     private let progress: (String) -> Void
     /// Every PCM block (mono Int16 LE) as it arrives, for live recognition.
     var onPCM: ((Data, Int) -> Void)?
+    /// Called once getUserMedia resolves and audio is flowing.
+    var onRecording: (() -> Void)?
+    /// Stops the capture this long after the last voiced block, once speech has started. Nil runs
+    /// the full `seconds`.
+    var stopAfterSilence: Double?
+    private(set) var stopReason: String?
+    private(set) var firstVoicedAt: CFAbsoluteTime?
+    private var stopRequested = false
+    private var receivedFrames = 0
     /// The whole capture as mono Int16 LE, kept after the run for batch recognition.
     private(set) var captured = Data()
     private(set) var capturedSampleRate = 0
@@ -320,6 +329,14 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
         result["memoryDuring"] = memory.stop()
         result["pcmBytes"] = pcm.count
         result["sampleRate"] = sampleRate
+        result["receivedFrames"] = receivedFrames
+        if let pageFrames = (result["page"] as? [String: Any])?["frames"] as? NSNumber {
+            // Frames the page processed minus frames that reached Swift: anything above 0 was dropped.
+            result["droppedFrames"] = pageFrames.intValue - receivedFrames
+        }
+        if let stopAfterSilence { result["stopAfterSilenceS"] = stopAfterSilence }
+        result["stopReason"] = stopReason ?? NSNull()
+        if let firstVoicedAt { result["firstVoicedBlockMs"] = ((firstVoicedAt - start) * 10_000).rounded() / 10 }
         result["peakLevel"] = (peak * 1000).rounded() / 1000
         result["tapToFirstPCMms"] = firstPCMMs ?? NSNull()
         result["tapToFirstNonZeroPCMms"] = firstNonZeroMs ?? NSNull()
@@ -356,13 +373,22 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
                     progress("recording… first audio at \(Int(firstPCMMs ?? 0)) ms")
                 }
                 pcm.append(data)
+                receivedFrames += data.count / 2
                 if firstPCMAt == nil { firstPCMAt = CFAbsoluteTimeGetCurrent() }
                 if sampleRate > 0 { onPCM?(data, sampleRate) }
             }
             if let blockPeak = body["peak"] as? Double {
                 peak = max(peak, blockPeak)
                 if blockPeak > 0, firstNonZeroMs == nil { firstNonZeroMs = ms(since: start) }
-                if blockPeak >= Self.voicedPeak { lastVoicedAt = CFAbsoluteTimeGetCurrent() }
+                let now = CFAbsoluteTimeGetCurrent()
+                if blockPeak >= Self.voicedPeak {
+                    if firstVoicedAt == nil { firstVoicedAt = now }
+                    lastVoicedAt = now
+                } else if let stopAfterSilence, let lastVoicedAt, !stopRequested, now - lastVoicedAt >= stopAfterSilence {
+                    stopRequested = true
+                    note("\(stopAfterSilence) s of silence after speech: stopping")
+                    webView?.evaluateJavaScript("stopNow()") { _, _ in }
+                }
             }
         case "recording":
             let mime = body["mime"] as? String ?? "?"
@@ -393,8 +419,14 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
             result[type] = entry
             note(type)
             if type == "ctx" { sampleRate = (body["sampleRate"] as? NSNumber)?.intValue ?? 0 }
-            if type == "gum" { progress("getUserMedia resolved, recording \(seconds) s…") }
-            if type == "stopped" { recordingStoppedAt = CFAbsoluteTimeGetCurrent() }
+            if type == "gum" {
+                progress(stopAfterSilence.map { "recording: up to \(seconds) s, stops after \($0) s of silence…" } ?? "recording \(seconds) s…")
+                onRecording?()
+            }
+            if type == "stopped" {
+                recordingStoppedAt = CFAbsoluteTimeGetCurrent()
+                stopReason = body["reason"] as? String
+            }
         }
     }
 
@@ -470,6 +502,8 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
       for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
       return btoa(s);
     }
+    let stopResolve = null;
+    function stopNow() { if (stopResolve) stopResolve('silence'); }
     async function run(seconds, withRecorder) {
       const t0 = performance.now();
       const at = () => Math.round(performance.now() - t0);
@@ -522,9 +556,13 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
         source.connect(proc); proc.connect(ctx.destination);
       } catch (e) { post({type: 'error', stage: 'AudioContext', name: e.name, message: e.message}); }
 
-      await new Promise((r) => setTimeout(r, seconds * 1000));
+      const reason = await Promise.race([
+        new Promise((r) => setTimeout(() => r('timeout'), seconds * 1000)),
+        new Promise((r) => { stopResolve = r; }),
+      ]);
+      stopResolve = null;
       const ctxStateAtEnd = ctx ? ctx.state : null;
-      post({type: 'stopped', ms: at()});
+      post({type: 'stopped', ms: at(), reason});
       if (recorder && recorder.state !== 'inactive') {
         recorder.stop();
         await Promise.race([recorded, new Promise((r) => setTimeout(r, 2000))]);
@@ -654,49 +692,54 @@ enum NativeCaptureRun {
 
 // MARK: Panel
 
-/// Covers the keyboard while open. Buttons run one step each, or all three in order.
+/// Covers the keyboard while open. Two fixed rows of buttons, the sentence to read, the live
+/// transcript (final text white, volatile text grey), and the log, which shrinks first.
 @MainActor
 final class CaptureSpikePanel: UIView {
     private let output = UITextView()
+    private let referenceLabel = UILabel()
     private let transcriptLabel = UILabel()
     private var running = false
     weak var controller: UIInputViewController?
     var onClose: () -> Void = {}
 
+    private static let rowHeight: CGFloat = 30
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .black
-        let buttons = UIStackView(arrangedSubviews: [
+        let captureRow = row([
             button("Run all", #selector(runAll)),
             button("https", #selector(runHTTPS)),
             button("scheme", #selector(runScheme)),
             button("native", #selector(runNative)),
             button("Close", #selector(close)),
         ])
-        buttons.axis = .horizontal
-        buttons.distribution = .fillEqually
-        buttons.spacing = 4
-        let transcribeButtons = UIStackView(arrangedSubviews: [
+        let transcribeRow = row([
             button("Transcribe", #selector(runTranscribe)),
-            button("Live Analyzer", #selector(runLiveAnalyzer)),
-            button("Live SF", #selector(runLiveSF)),
+            button("Live Speech", #selector(runLiveSpeech)),
+            button("Live Dictation", #selector(runLiveDictation)),
         ])
-        transcribeButtons.axis = .horizontal
-        transcribeButtons.distribution = .fillEqually
-        transcribeButtons.spacing = 4
+        referenceLabel.numberOfLines = 2
+        referenceLabel.textColor = .systemYellow
+        referenceLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        referenceLabel.adjustsFontSizeToFitWidth = true
+        referenceLabel.minimumScaleFactor = 0.7
+        referenceLabel.text = "Read: \"\(SpikeReference.sentence)\""
         transcriptLabel.numberOfLines = 0
-        transcriptLabel.textColor = .white
         transcriptLabel.font = .systemFont(ofSize: 13, weight: .medium)
         transcriptLabel.adjustsFontSizeToFitWidth = true
         transcriptLabel.minimumScaleFactor = 0.6
-        transcriptLabel.text = "Transcript appears here."
+        setStatus("Transcript appears here.")
         output.isEditable = false
         output.backgroundColor = .black
         output.textColor = .green
         output.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
-        let stack = UIStackView(arrangedSubviews: [buttons, transcribeButtons, transcriptLabel, output])
+        output.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        output.setContentHuggingPriority(.defaultLow, for: .vertical)
+        let stack = UIStackView(arrangedSubviews: [captureRow, transcribeRow, referenceLabel, transcriptLabel, output])
         stack.axis = .vertical
-        stack.spacing = 4
+        stack.spacing = 3
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         NSLayoutConstraint.activate([
@@ -704,9 +747,8 @@ final class CaptureSpikePanel: UIView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            buttons.heightAnchor.constraint(equalToConstant: 32),
-            transcribeButtons.heightAnchor.constraint(equalToConstant: 32),
-            transcriptLabel.heightAnchor.constraint(equalToConstant: 72),
+            referenceLabel.heightAnchor.constraint(equalToConstant: 30),
+            transcriptLabel.heightAnchor.constraint(equalToConstant: 56),
         ])
     }
 
@@ -721,20 +763,36 @@ final class CaptureSpikePanel: UIView {
         }
         print("results: \(SpikeStore.resultsURL?.path ?? "App Group unreachable")")
         print(SpikeStore.exportForPull())
-        print("Transcribe / Live: read the sentence shown above within \(TranscribeSpike.seconds) s.")
+        print("Transcribe / Live: read the yellow sentence when it says Recording; it stops "
+            + "\(TranscribeSpike.silenceToStop) s after you stop talking (max \(TranscribeSpike.maxSeconds) s).")
+    }
+
+    private func row(_ buttons: [UIButton]) -> UIStackView {
+        let row = UIStackView(arrangedSubviews: buttons)
+        row.axis = .horizontal
+        row.distribution = .fillEqually
+        row.spacing = 4
+        let height = row.heightAnchor.constraint(equalToConstant: Self.rowHeight)
+        height.priority = .required
+        height.isActive = true
+        row.setContentCompressionResistancePriority(.required, for: .vertical)
+        return row
     }
 
     private func button(_ title: String, _ action: Selector) -> UIButton {
         var configuration = UIButton.Configuration.filled()
         configuration.title = title
         configuration.baseBackgroundColor = .darkGray
-        configuration.contentInsets = .init(top: 4, leading: 2, bottom: 4, trailing: 2)
+        configuration.contentInsets = .init(top: 2, leading: 2, bottom: 2, trailing: 2)
+        configuration.titleLineBreakMode = .byTruncatingTail
         configuration.titleTextAttributesTransformer = .init { attributes in
             var attributes = attributes
             attributes.font = .systemFont(ofSize: 12, weight: .semibold)
             return attributes
         }
         let button = UIButton(configuration: configuration)
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        button.titleLabel?.minimumScaleFactor = 0.7
         button.addTarget(self, action: action, for: .touchUpInside)
         return button
     }
@@ -744,31 +802,52 @@ final class CaptureSpikePanel: UIView {
         output.scrollRangeToVisible(NSRange(location: output.text.utf16.count, length: 0))
     }
 
+    private func setStatus(_ text: String) {
+        transcriptLabel.attributedText = NSAttributedString(string: text, attributes: [.foregroundColor: UIColor.lightGray])
+    }
+
+    /// Final text in white, the volatile tail in grey.
+    private func setTranscript(_ text: SpikeText) {
+        let font = transcriptLabel.font ?? .systemFont(ofSize: 13)
+        let shown = NSMutableAttributedString(string: text.final, attributes: [.foregroundColor: UIColor.white, .font: font])
+        shown.append(NSAttributedString(string: text.volatile, attributes: [.foregroundColor: UIColor.gray, .font: font]))
+        transcriptLabel.attributedText = shown
+    }
+
     @objc private func close() { onClose() }
     @objc private func runAll() { go([.web(.httpsBaseURL), .web(.customScheme), .native]) }
     @objc private func runHTTPS() { go([.web(.httpsBaseURL)]) }
     @objc private func runScheme() { go([.web(.customScheme)]) }
     @objc private func runNative() { go([.native]) }
     @objc private func runTranscribe() { go([.transcribe]) }
-    @objc private func runLiveAnalyzer() { go([.liveAnalyzer]) }
-    @objc private func runLiveSF() { go([.liveSF]) }
+    @objc private func runLiveSpeech() { go([.live(.speechTranscriber)]) }
+    @objc private func runLiveDictation() { go([.live(.dictationTranscriber)]) }
 
     private enum Step {
         case web(WebOrigin)
         case native
         case transcribe
-        case liveAnalyzer
-        case liveSF
+        case live(AnalyzerEngine.Module)
 
         var name: String {
             switch self {
             case let .web(origin): origin.rawValue
             case .native: "native-avaudioengine"
             case .transcribe: "g07-batch"
-            case .liveAnalyzer: "g07-live-analyzer"
-            case .liveSF: "g07-live-sf"
+            case let .live(module): "g07-live-\(module.rawValue)"
             }
         }
+    }
+
+    /// Stamps a run and saves it right away, then refreshes the export devicectl pulls.
+    private func save(_ run: [String: Any]) {
+        var run = run
+        run["at"] = ISO8601DateFormatter().string(from: Date())
+        run["hasFullAccess"] = controller?.hasFullAccess ?? false
+        run["system"] = "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
+        run["device"] = Self.machine
+        SpikeStore.append(run: run)
+        _ = SpikeStore.exportForPull()
     }
 
     private func go(_ steps: [Step]) {
@@ -779,31 +858,25 @@ final class CaptureSpikePanel: UIView {
                 print("▶ \(step.name)…")
                 SpikeStore.markInflight(step.name)
                 let progress: (String) -> Void = { [weak self] in self?.print("  \($0)") }
-                let show: (String) -> Void = { [weak self] in self?.transcriptLabel.text = $0 }
-                var results: [[String: Any]]
+                let show: (String) -> Void = { [weak self] in self?.setStatus($0) }
+                let showText: (SpikeText) -> Void = { [weak self] in self?.setTranscript($0) }
+                let save: ([String: Any]) -> Void = { [weak self] in self?.save($0) }
                 switch step {
                 case let .web(origin):
-                    results = [await WebCaptureRun(origin: origin, host: self, progress: progress).run()]
+                    let result = await WebCaptureRun(origin: origin, host: self, progress: progress).run()
+                    save(result)
+                    print(Self.summary(result))
                 case .native:
-                    results = [await NativeCaptureRun.run()]
+                    let result = await NativeCaptureRun.run()
+                    save(result)
+                    print(Self.summary(result))
                 case .transcribe:
-                    results = await TranscribeSpike.batch(host: self, progress: progress, show: show)
-                case .liveAnalyzer:
-                    let engine = AnalyzerEngine(module: .speechTranscriber, live: true)
-                    results = await TranscribeSpike.live(engine: engine, host: self, progress: progress, show: show)
-                case .liveSF:
-                    results = await TranscribeSpike.live(engine: SFSpeechEngine(live: true), host: self, progress: progress, show: show)
+                    await TranscribeSpike.batch(host: self, progress: progress, show: show, save: save)
+                case let .live(module):
+                    let engine = AnalyzerEngine(module: module, live: true)
+                    await TranscribeSpike.live(engine: engine, host: self, progress: progress, show: show, showText: showText, save: save)
                 }
                 SpikeStore.markInflight(nil)
-                for var result in results {
-                    result["at"] = ISO8601DateFormatter().string(from: Date())
-                    result["hasFullAccess"] = controller?.hasFullAccess ?? false
-                    result["system"] = "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
-                    result["device"] = Self.machine
-                    SpikeStore.append(run: result)
-                    if case .web = step { print(Self.summary(result)) }
-                    if case .native = step { print(Self.summary(result)) }
-                }
                 try? await Task.sleep(for: .milliseconds(500))
             }
             print("Done. Saved to App Group G06/results.json")
