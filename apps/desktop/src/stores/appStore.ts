@@ -5,6 +5,12 @@ import { getVersion } from "@tauri-apps/api/app";
 import { commands } from "@/lib/tauri";
 import { commandErrorMessage } from "@/lib/command-error";
 import { log } from "@/lib/logger";
+import {
+  deriveScreenCapturePermission,
+  effectiveCaptureSource,
+  includesSystemAudio,
+  type ScreenCapturePermission,
+} from "@/lib/screen-capture-permission";
 
 /** Backend event fired by the sync drain after it merges peer changes (R6 item 2). */
 const SYNC_APPLIED_EVENT = "sync://applied";
@@ -366,6 +372,9 @@ export interface Settings {
   /// 0 = no reduction, 1 = mute. Default 0.8.
   dictationDuckAmount: number;
   onboarding: OnboardingState;
+  /// The app has shown the macOS Screen Recording prompt before. macOS only
+  /// reports granted or not, so this is what tells "denied" from "not asked".
+  screenCapturePermissionRequested: boolean;
 }
 
 /// A switch to the recommended Parakeet model failed and the previous one
@@ -399,6 +408,8 @@ interface AppState {
   // Capture (pushed from backend events)
   captureStatus: CaptureStatusDto | null;
   bufferInfo: BufferStatusDto | null;
+  /// Read once at launch without prompting; null until then.
+  screenCapturePermission: ScreenCapturePermission | null;
 
   // Navigation
   currentView: "note-list" | "note-detail" | "settings";
@@ -623,6 +634,9 @@ interface AppState {
 
   // Setters (called by event listeners)
   setCaptureStatus: (status: CaptureStatusDto) => void;
+  /// Shows the macOS Screen Recording prompt when `source` needs system audio
+  /// and the app has never asked. Call only from an explicit user action.
+  requestScreenCaptureIfUndetermined: (source: CaptureSourceDto) => void;
   setBufferInfo: (info: BufferStatusDto) => void;
   setModelDownloadProgress: (p: number | null) => void;
 
@@ -938,6 +952,7 @@ const defaultSettings: Settings = {
   dictationDuckEnabled: false,
   dictationDuckAmount: 0.8,
   onboarding: { completedFlows: {} },
+  screenCapturePermissionRequested: false,
 };
 
 const defaultSyncConfig: SyncConfig = {
@@ -1117,6 +1132,7 @@ function createAppStore() {
       initializingParakeet: null,
       captureStatus: null,
       bufferInfo: null,
+      screenCapturePermission: null,
       currentView: "note-list",
       selectedSessionId: null,
       listFilter: { type: "all" },
@@ -1189,6 +1205,22 @@ function createAppStore() {
 
       // Setters
       setCaptureStatus: (status) => set({ captureStatus: status }),
+
+      requestScreenCaptureIfUndetermined: (source) => {
+        if (
+          !includesSystemAudio(source) ||
+          get().screenCapturePermission !== "NotDetermined"
+        ) {
+          return;
+        }
+        commands.requestScreenCapturePermission().catch(() => {});
+        // macOS applies a grant only after a relaunch, so until then this
+        // launch stays mic-only whatever the user answers.
+        set((state) => ({
+          screenCapturePermission: "Denied",
+          settings: { ...state.settings, screenCapturePermissionRequested: true },
+        }));
+      },
       setBufferInfo: (info) => set({ bufferInfo: info }),
       setModelDownloadProgress: (p) => set({ modelDownloadProgress: p }),
       setDictationSessionId: (id) => set({ dictationSessionId: id }),
@@ -1689,21 +1721,26 @@ function createAppStore() {
             throw new Error("Audio capture is not active");
           }
 
+          const source = effectiveCaptureSource(
+            settings.captureSource,
+            get().screenCapturePermission,
+          );
+          get().requestScreenCaptureIfUndetermined(settings.captureSource);
+
           const sessionId = crypto.randomUUID();
 
           // Attribute the recording to THIS device (LIVE_SESSION_STATE D2); null when
           // sync is not configured → single-device semantics unchanged.
           await dbCreateSession(
             sessionId,
-            settings.captureSource,
+            source,
             get().syncStatus?.deviceFingerprint ?? null,
           );
 
           const config: LiveTranscriptionConfig = {
             backfill_seconds: backfillSeconds ?? 0,
-            source: settings.captureSource,
-            mix_config:
-              settings.captureSource === "Mixed" ? settings.mixConfig : null,
+            source,
+            mix_config: source === "Mixed" ? settings.mixConfig : null,
             language: settings.language,
             session_id: sessionId,
             audio_save_location: settings.audioSaveLocation,
@@ -1731,7 +1768,7 @@ function createAppStore() {
           }
 
           trackSessionCreated({
-            source: settings.captureSource,
+            source,
             backfill_seconds: backfillSeconds ?? 0,
             trigger: trigger ?? "unknown",
           });
@@ -1852,10 +1889,16 @@ function createAppStore() {
         );
         const nextPartIndex = existingParts.length;
 
+        const source = effectiveCaptureSource(
+          settings.captureSource,
+          get().screenCapturePermission,
+        );
+        get().requestScreenCaptureIfUndetermined(settings.captureSource);
+
         const config: LiveTranscriptionConfig = {
           backfill_seconds: 0,
-          source: settings.captureSource,
-          mix_config: settings.captureSource === "Mixed" ? settings.mixConfig : null,
+          source,
+          mix_config: source === "Mixed" ? settings.mixConfig : null,
           language: settings.language,
           session_id: sessionId,
           audio_save_location: settings.audioSaveLocation,
@@ -2243,17 +2286,25 @@ function createAppStore() {
 
           const { settings } = get();
 
-          // Request Screen Recording TCC up front — on macOS 14.2+ this gates
-          // the Core Audio tap cpal uses for system audio loopback. Fire the
-          // prompt before startCapture so users see it during onboarding instead
-          // of later, silently failing.
-          commands.requestScreenCapturePermission().catch(() => {});
+          // Read the Screen Recording permission (it gates the Core Audio tap
+          // behind system audio on macOS 14.2+) without prompting. Rewind runs
+          // mic-only until it is granted; the prompt waits for an explicit
+          // action that needs system audio.
+          const permissionRes = await commands.checkScreenCapturePermission();
+          const permission =
+            permissionRes.status === "ok"
+              ? deriveScreenCapturePermission(
+                  permissionRes.data,
+                  settings.screenCapturePermissionRequested,
+                )
+              : null;
+          set({ screenCapturePermission: permission });
 
           // Track 1 — Start capture (fire and forget, errors surface via capture-status events)
           commands
             .startCapture(
               settings.selectedMicDeviceId,
-              settings.captureSource,
+              effectiveCaptureSource(settings.captureSource, permission),
               settings.bufferMaxSeconds,
             )
             .then((result) => {
@@ -2614,6 +2665,10 @@ function createAppStore() {
           }
         }
 
+        if (partial.captureSource !== undefined) {
+          get().requestScreenCaptureIfUndetermined(partial.captureSource);
+        }
+
         const needsRestart =
           partial.captureSource !== undefined ||
           partial.selectedMicDeviceId !== undefined ||
@@ -2632,7 +2687,10 @@ function createAppStore() {
             .then(() =>
               commands.startCapture(
                 next.selectedMicDeviceId,
-                next.captureSource,
+                effectiveCaptureSource(
+                  next.captureSource,
+                  get().screenCapturePermission,
+                ),
                 next.bufferMaxSeconds,
               ),
             )
@@ -3314,7 +3372,7 @@ function createAppStore() {
     }),
     {
       name: "yapstack-settings",
-      version: 33,
+      version: 34,
       partialize: (state) => ({
         settings: state.settings,
         // Non-secret sync handles only (server URL, enabled flag, cursor,
@@ -3691,6 +3749,11 @@ function createAppStore() {
           if (old.selectedEngine !== "Parakeet") old.selectedEngine = "Parakeet";
           if (old.selectedParakeetVariant === "TdtV3")
             old.selectedParakeetVariant = "TdtV3Int8";
+        }
+        if (version < 34 && state.settings) {
+          // Every earlier build asked for Screen Recording on each launch, so
+          // an upgrading Mac user has been asked already.
+          (state.settings as Record<string, unknown>).screenCapturePermissionRequested = true;
         }
         return state as unknown as { settings: Settings };
       },
