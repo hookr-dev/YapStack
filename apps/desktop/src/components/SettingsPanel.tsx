@@ -77,19 +77,16 @@ const ALL_PAGES = [...EVERYDAY_PAGES, ...MAINTENANCE_PAGES];
 
 /// The page each deep link lands on.
 const REQUEST_PAGE: Record<NonNullable<SettingsRequest>, SettingsPageId> = {
-  "ai-add-connection": "ai",
+  ai: "ai",
   sync: "sync",
   "sync-setup": "sync",
   audio: "recording",
   diagnostics: "advanced",
 };
 
-/// Requests the target page consumes once it has mounted (AITab opens its
-/// editor, SyncTab its wizard). The panel consumes the rest.
-const PAGE_CONSUMES: ReadonlySet<SettingsRequest> = new Set([
-  "ai-add-connection",
-  "sync-setup",
-]);
+/// Requests the target page consumes once it has mounted (SyncTab opens its
+/// wizard). The panel consumes the rest.
+const PAGE_CONSUMES: ReadonlySet<SettingsRequest> = new Set(["sync-setup"]);
 
 export function SettingsPanel() {
   const navigateTo = useAppStore((s) => s.navigateTo);
