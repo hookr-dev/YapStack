@@ -95,7 +95,7 @@ export function TitleBar() {
       dotColor = "bg-destructive";
       statusText = captureStatus.error_message ?? "Capture error";
     } else {
-      dotColor = "bg-muted-foreground/40";
+      dotColor = "bg-muted-foreground/60";
       statusText = "Engine ready";
     }
   } else {

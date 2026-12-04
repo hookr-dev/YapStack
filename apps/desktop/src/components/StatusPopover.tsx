@@ -42,7 +42,7 @@ const DOT_BG: Record<Tone, string> = {
   listening: "bg-listening",
   working: "bg-muted-foreground animate-pulse",
   error: "bg-destructive",
-  idle: "bg-muted-foreground/40",
+  idle: "bg-muted-foreground/60",
 };
 
 const TINT_BG: Record<Tone, string> = {
