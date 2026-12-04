@@ -13,6 +13,7 @@
 mod command;
 mod hesitation;
 mod language;
+mod number;
 mod stutter;
 mod token;
 
@@ -29,6 +30,10 @@ pub enum Stage {
     /// Collapses restarts on function words ("I I think", "the the") and
     /// cut-off fragments ("f- fidgeting").
     Stutters,
+    /// Writes times, years, money, percentages, decimals, counts of ten or
+    /// more and ordinals from 10th up as digits ("three thirty pm" becomes
+    /// "3:30 pm", "twenty first" becomes "21st"). Small counts stay words.
+    Numbers,
 }
 
 impl Stage {
@@ -36,7 +41,9 @@ impl Stage {
     /// safe in any language.
     fn language(self) -> Option<Language> {
         match self {
-            Stage::Commands | Stage::Hesitations | Stage::Stutters => Some(Language::English),
+            Stage::Commands | Stage::Hesitations | Stage::Stutters | Stage::Numbers => {
+                Some(Language::English)
+            }
         }
     }
 }
@@ -49,7 +56,12 @@ pub struct PolishOptions<'a> {
 impl Default for PolishOptions<'static> {
     fn default() -> Self {
         Self {
-            stages: &[Stage::Commands, Stage::Hesitations, Stage::Stutters],
+            stages: &[
+                Stage::Commands,
+                Stage::Hesitations,
+                Stage::Stutters,
+                Stage::Numbers,
+            ],
         }
     }
 }
@@ -68,6 +80,7 @@ pub fn polish_text(input: &str, options: &PolishOptions<'_>) -> String {
             Stage::Commands => command::apply(tokens),
             Stage::Hesitations => hesitation::remove(tokens),
             Stage::Stutters => stutter::collapse(tokens),
+            Stage::Numbers => number::convert(tokens),
         };
     }
     token::render(&tokens)
