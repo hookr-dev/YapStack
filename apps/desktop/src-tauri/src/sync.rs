@@ -8787,12 +8787,12 @@ mod tests {
 
     /// A `CreateSyncTable` of `shares` (the stand-in for a table added after cutover) with
     /// the given SQL.
-    fn shares_migration(sql: &'static str) -> crate::db::Migration {
-        crate::db::Migration {
+    fn shares_migration(sql: &'static str) -> yapstack_schema::Migration {
+        yapstack_schema::Migration {
             version: 990,
             description: "test: create sync table",
             sql,
-            kind: crate::db::MigrationKind::CreateSyncTable { table: "shares" },
+            kind: yapstack_schema::MigrationKind::CreateSyncTable { table: "shares" },
             schema_effects: &[],
         }
     }
