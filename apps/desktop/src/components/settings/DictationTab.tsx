@@ -11,7 +11,6 @@ import { trackDictationSlotCreated, trackDictationSlotDeleted, trackDictationSlo
 import { Switch } from "@/components/ui/switch";
 import { ModelPicker } from "@/components/ai/ModelPicker";
 import { Slider } from "@/components/ui/slider";
-import { AdvancedFold } from "./AdvancedFold";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { KbdKeys } from "@/components/ui/kbd";
@@ -38,8 +37,8 @@ import { SettingRow, SettingsSection } from "./SettingRow";
 
 const OUTPUT_ACTION_LABELS: Record<DictationOutputAction, string> = {
   paste: "Paste",
-  clipboard: "Clipboard Only",
-  "new-note": "New Note",
+  clipboard: "Copy to clipboard",
+  "new-note": "New note",
 };
 
 const ACTIVATION_OPTIONS: { value: DictationActivationMode; label: string }[] = [
@@ -272,7 +271,7 @@ function SlotRows({
             density="compact"
             value={slot.name}
             onChange={(e) => onUpdate(slot.id, { name: e.target.value })}
-            className="-my-1 -ml-2 w-44 border-transparent font-medium hover:border-input data-[density=compact]:bg-transparent"
+            className="-my-1 -ml-2 w-44 border-transparent font-semibold hover:border-input data-[density=compact]:text-sm data-[density=compact]:bg-transparent"
           />
         }
         description={summary}
@@ -293,7 +292,7 @@ function SlotRows({
       />
       <SettingRow
         inset
-        label="Keybind"
+        label="Shortcut"
         control={
           <KeybindRecorder
             slotId={`global.dictation-${slot.id}`}
@@ -455,7 +454,7 @@ export function DictationTab() {
     const keybindKey = `global.dictation-${id}`;
     const hasKeybind = !!shortcutBindings[keybindKey];
 
-    if (hasKeybind && !window.confirm("This slot has a keybind assigned. Delete it?")) {
+    if (hasKeybind && !window.confirm("This slot has a shortcut assigned. Delete it?")) {
       return;
     }
 
@@ -474,9 +473,9 @@ export function DictationTab() {
     <>
       <SettingRow
         id="dictation"
-        label="Voice Dictation"
+        label="Voice dictation"
         htmlFor="settings-dictation"
-        description="Hold a keybind to dictate, release to transcribe. Captures your microphone only — system audio is never included."
+        description="Press a shortcut to dictate into any app. Uses your microphone only."
         control={
           <Switch
             id="settings-dictation"
@@ -489,74 +488,52 @@ export function DictationTab() {
 
       {dictation.enabled && (
         <>
-          <SettingRow
-            id="activation-mode"
-            label="Activation Mode"
-            description={
-              dictation.activationMode === "toggle"
-                ? "Press keybind once to start, press again to stop."
-                : "Hold keybind to record, release to stop."
-            }
-            control={
-              <SegmentedControl
-                aria-label="Activation Mode"
-                value={dictation.activationMode ?? "hold"}
-                onValueChange={(activationMode) =>
-                  updateSettings({ dictation: { ...dictation, activationMode } })
-                }
-                options={ACTIVATION_OPTIONS}
-              />
-            }
-          />
-          <SettingRow
-            id="lower-volume"
-            label="Lower volume while dictating"
-            htmlFor="settings-lower-volume"
-            description="Quiets system audio by a set percentage."
-            control={
-              <Switch
-                id="settings-lower-volume"
-                size="md"
-                checked={dictationDuckEnabled}
-                onCheckedChange={(checked) => updateSettings({ dictationDuckEnabled: checked })}
-              />
-            }
-          />
-
-          <SettingsSection
-            id="dictation-slots"
-            title="Dictation Slots"
-            footer={
-              <>
-                <Button variant="secondary" size="compact" onClick={handleAddSlot}>
-                  <Plus />
-                  Add Slot
-                </Button>
-                <span>Each slot has its own keybind, style, output and AI rewrite.</span>
-              </>
-            }
-          >
-            {dictation.slots.map((slot) => (
-              <SlotRows
-                key={slot.id}
-                slot={slot}
-                binding={shortcutBindings[`global.dictation-${slot.id}`] ?? ""}
-                onUpdate={handleSlotUpdate}
-                onKeybindCapture={handleKeybindCapture}
-                onDelete={handleDeleteSlot}
-              />
-            ))}
-          </SettingsSection>
-
-          <PersonalWordsSection />
-
-          <AdvancedFold>
+          <SettingsSection title="Behavior">
+            <SettingRow
+              id="activation-mode"
+              label="Activation mode"
+              description={
+                dictation.activationMode === "toggle"
+                  ? "Press the shortcut to start, press again to stop."
+                  : "Hold the shortcut while you talk, release to stop."
+              }
+              control={
+                <SegmentedControl
+                  aria-label="Activation mode"
+                  value={dictation.activationMode ?? "hold"}
+                  onValueChange={(activationMode) =>
+                    updateSettings({ dictation: { ...dictation, activationMode } })
+                  }
+                  options={ACTIVATION_OPTIONS}
+                />
+              }
+            />
+            <SettingRow
+              id="lower-volume"
+              label="Lower volume while dictating"
+              htmlFor="settings-lower-volume"
+              description="Quiets other sound on this computer while you talk."
+              control={
+                <Switch
+                  id="settings-lower-volume"
+                  size="md"
+                  checked={dictationDuckEnabled}
+                  onCheckedChange={(checked) => updateSettings({ dictationDuckEnabled: checked })}
+                />
+              }
+            />
             <SettingRow
               id="duck-amount"
-              label="Reduce volume by"
+              inset
+              label={
+                <span className={dictationDuckEnabled ? undefined : "text-muted-foreground"}>
+                  Reduce volume by
+                </span>
+              }
               control={
                 <>
                   <Slider
+                    aria-label="Reduce volume by"
                     min={0}
                     max={100}
                     step={5}
@@ -568,13 +545,39 @@ export function DictationTab() {
                     }}
                     className="w-32"
                   />
-                  <span className="w-8 text-right text-muted-foreground tabular-nums">
+                  <span className="w-9 text-right text-muted-foreground tabular-nums">
                     {Math.round(dictationDuckAmount * 100)}%
                   </span>
                 </>
               }
             />
-          </AdvancedFold>
+          </SettingsSection>
+
+          <SettingsSection
+            id="dictation-slots"
+            title="Dictation slots"
+            description="Each slot has its own shortcut, style, output and AI rewrite."
+            footer={
+              <Button variant="secondary" size="compact" onClick={handleAddSlot}>
+                <Plus />
+                Add slot
+              </Button>
+            }
+          >
+            {dictation.slots.map((slot, index) => (
+              <div key={slot.id} className={index > 0 ? "mt-4" : undefined}>
+                <SlotRows
+                  slot={slot}
+                  binding={shortcutBindings[`global.dictation-${slot.id}`] ?? ""}
+                  onUpdate={handleSlotUpdate}
+                  onKeybindCapture={handleKeybindCapture}
+                  onDelete={handleDeleteSlot}
+                />
+              </div>
+            ))}
+          </SettingsSection>
+
+          <PersonalWordsSection />
         </>
       )}
     </>

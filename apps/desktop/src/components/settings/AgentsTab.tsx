@@ -78,24 +78,15 @@ export function AgentsTab() {
     <>
       <SettingRow
         id="agent-access"
-        label="Let AI apps on this computer read my YapStack library"
+        label="Let AI apps read my library"
         htmlFor="agents-enabled"
         description={
           <>
             <p>
               Apps you connect can search and read your sessions, notes and
               dictations, including ones synced from your other devices.
-              YapStack never sends your library anywhere; the app you connect
-              may send what it reads to its AI provider.
             </p>
-            <p className="mt-1.5">
-              Your library is stored unencrypted on this computer. This switch
-              and the choices below limit what YapStack hands to connected apps.
-              They don't stop other software running as you from opening the
-              library, and they don't control what an app does with what it
-              reads.
-            </p>
-            <p className={cn("mt-1.5", access.enabled && "text-foreground")}>
+            <p className={cn("mt-1", access.enabled && "text-foreground")}>
               Status: {status}
             </p>
           </>
@@ -112,7 +103,19 @@ export function AgentsTab() {
         {error && <ErrorLine message={error} />}
       </SettingRow>
 
-      <SettingsSection id="agent-view" title="What apps can read by default">
+      <SettingsSection
+        id="agent-view"
+        title="What apps can read"
+        description="The default for every app. Each app below can narrow it."
+        footer={
+          <p className="max-w-[60ch] text-pretty">
+            YapStack never sends your library anywhere; a connected app may send
+            what it reads to its AI provider. Your library is stored unencrypted
+            on this computer, and these choices don't stop other software running
+            as you from opening it.
+          </p>
+        }
+      >
         <ViewEditor
           view={access.defaultView}
           onChange={(view) => save(setAgentView(null, view))}
@@ -225,7 +228,7 @@ export function AgentsTab() {
 }
 
 const foldTrigger =
-  "inline-flex items-center gap-1 rounded-sm text-2xs font-medium text-muted-foreground transition-colors duration-(--duration-state) ease-(--ease-state) hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none";
+  "inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground transition-colors duration-(--duration-state) ease-(--ease-state) hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none";
 
 const foldChevron = (openRotation: string) =>
   cn(
@@ -235,7 +238,7 @@ const foldChevron = (openRotation: string) =>
 
 function ErrorLine({ message }: { message: string }) {
   return (
-    <p role="alert" className="mt-1 text-2xs/3.5 text-destructive">
+    <p role="alert" className="mt-1 text-xs/4 text-destructive">
       {message}
     </p>
   );
@@ -347,7 +350,7 @@ function ClientRow({
         }
       >
         {test.phase === "done" && (
-          <p role="status" className={cn("mt-1 text-2xs/3.5", verdictTone)}>
+          <p role="status" className={cn("mt-1 text-xs/4", verdictTone)}>
             {describeVerdict(test.verdict, view)}
           </p>
         )}
@@ -481,7 +484,7 @@ function ViewEditor({
       />
       <SettingRow
         label="Hide these folders"
-        description="Sessions in a hidden folder, or in any folder inside it, stay hidden even when they are filed elsewhere too."
+        description="Includes folders inside them, even for sessions filed elsewhere too."
         control={
           addable.length > 0 && (
             <Select

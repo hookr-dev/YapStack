@@ -38,7 +38,7 @@ export function AboutTab({ onOpenGeneral }: { onOpenGeneral: () => void }) {
       <UpdatesRow />
       <WelcomeRow />
       <WhatLeaves onOpenGeneral={onOpenGeneral} />
-      <p className="mt-7.5 text-2xs/3.5 text-muted-foreground">
+      <p className="mt-7.5 text-xs/4 text-muted-foreground">
         ✨ by{" "}
         <a
           href="https://hookr.dev"
@@ -141,7 +141,7 @@ function UpdatesRow() {
         </span>
         <div className="min-w-0 flex-1">
           <div className="font-semibold">YapStack</div>
-          <div className="text-2xs/3.5 text-muted-foreground tabular-nums">
+          <div className="text-xs/4 text-muted-foreground tabular-nums">
             {appVersion ? `Version ${appVersion}` : "Checking version..."}
           </div>
         </div>
@@ -163,7 +163,7 @@ function UpdatesRow() {
             Version {updateStatus.version} is available
             {installing && (
               <div className="mt-1.5 space-y-1.5">
-                <div className="flex items-center gap-1.5 text-2xs/3.5 text-muted-foreground">
+                <div className="flex items-center gap-1.5 text-xs/4 text-muted-foreground">
                   <Loader2 className="size-3 animate-spin" />
                   Installing update...
                 </div>
@@ -210,8 +210,8 @@ function WelcomeRow() {
   return (
     <SettingRow
       id="welcome"
-      label="Welcome"
-      description="Walk through the setup guide again"
+      label="Setup guide"
+      description="Walk through the welcome again."
       control={
         <Button
           size="compact"

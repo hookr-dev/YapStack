@@ -20,7 +20,7 @@ import {
 import { commands } from "@/lib/tauri";
 import type { LiveTranscriptionStatus, RingBufferInfoDto } from "@/lib/tauri";
 import { formatBytes, formatElapsed, SOURCE_LABELS_FULL } from "@/lib/utils";
-import { SettingRow } from "./SettingRow";
+import { SettingRow, SettingsSection } from "./SettingRow";
 
 /// Settings › Advanced › Diagnostics: what the status popover used to show,
 /// in engineering words, for support.
@@ -117,10 +117,10 @@ export function Diagnostics() {
   };
 
   return (
-    <div data-setting-id="diagnostics">
+    <SettingsSection id="diagnostics" title="Diagnostics">
       <SettingRow
-        label="Diagnostics"
-        description="The technical view, for support. Copy it into a support message."
+        label="Debug info"
+        description="What YapStack is doing right now. Paste it into a support message."
         control={
           <Button variant="secondary" size="compact" onClick={copyDebug}>
             Copy debug info
@@ -241,14 +241,14 @@ export function Diagnostics() {
           <LogsPanel />
         </div>
       </SettingRow>
-    </div>
+    </SettingsSection>
   );
 }
 
 function Group({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <h4 className="font-medium text-muted-foreground">{label}</h4>
+      <h4 className="text-xs font-medium text-muted-foreground">{label}</h4>
       {children}
     </div>
   );
@@ -266,7 +266,7 @@ function Row({
   strong?: boolean;
 }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 text-2xs">
+    <div className="flex items-baseline justify-between gap-3 text-xs">
       <span className="text-muted-foreground">{label}</span>
       <span
         className={
@@ -307,7 +307,7 @@ function BufferRow({
         )}s`}
       />
       <Progress value={pct} className="h-1" />
-      <p className="font-mono text-2xs tabular-nums text-muted-foreground">
+      <p className="font-mono text-xs tabular-nums text-muted-foreground">
         {(info.sample_rate / 1000).toFixed(1)}kHz · {info.channels}ch ·{" "}
         {formatBytes(memBytes)}
       </p>
