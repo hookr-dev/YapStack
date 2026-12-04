@@ -12,6 +12,7 @@ import {
   type AmbientDisplay,
   type BufferStatusDto,
   type ShellPresence,
+  type WindowRect,
 } from "@/lib/tauri";
 import {
   EVENTS,
@@ -29,18 +30,22 @@ import {
   NO_SIZE,
   activityOf,
   cardParts,
+  closeDelay,
   drawsLevels,
   envelopeOf,
   faceOf,
+  fixedEnvelope,
   notchPath,
   padsOf,
   reduce,
   shapeOf,
+  shapeRect,
   sharesDictationSpot,
   transitionEnvelope,
   type Activity,
   type Face,
   type Measured,
+  type Parts,
   type Shape,
   type Size,
 } from "./model";
@@ -60,6 +65,9 @@ export const GRACE_MS = 400;
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const sameSize = (a: Size, b: Size) => a.width === b.width && a.height === b.height;
+const sameRect = (a: WindowRect | null, b: WindowRect | null) =>
+  a === b ||
+  (!!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
 const sameShape = (a: Shape, b: Shape) =>
   a.w === b.w && a.h === b.h && a.rt === b.rt && a.rb === b.rb && a.o === b.o;
 const sameDisplay = (a: AmbientDisplay | null, b: AmbientDisplay) =>
@@ -135,6 +143,13 @@ export function Ambient() {
   const timers = useTimers();
   const activity = activityOf(presence, session);
 
+  // When the open glance opened. It holds a moment even if the pointer
+  // leaves at once, so a brush past the notch doesn't flick it.
+  const glancedAt = useRef<number | null>(null);
+  const glancing = state.mode === "glance";
+  useEffect(() => {
+    glancedAt.current = glancing ? Date.now() : null;
+  }, [glancing]);
   const hover = useCallback(
     (inside: boolean) => {
       if (inside) {
@@ -142,7 +157,9 @@ export function Ambient() {
         timers.after("dwell", DWELL_MS, () => dispatch({ type: "dwell" }));
       } else {
         timers.clear("dwell");
-        timers.after("grace", GRACE_MS, () => dispatch({ type: "dismiss" }));
+        timers.after("grace", closeDelay(Date.now(), glancedAt.current, GRACE_MS), () =>
+          dispatch({ type: "dismiss" }),
+        );
       }
     },
     [timers],
@@ -166,7 +183,7 @@ export function Ambient() {
     ];
     void Promise.all(unlisteners).then(() => emitEvent(EVENTS.AMBIENT_REQUEST_SNAPSHOT));
     // Learn the display. The window starts hidden, and an empty fit keeps it so.
-    void commands.fitAmbient(0, 0, false).then((r) => {
+    void commands.fitAmbient(0, 0, false, null).then((r) => {
       if (r.status === "ok") setDisplay(r.data);
     });
     return () => {
@@ -215,7 +232,7 @@ export function Ambient() {
   useEffect(() => {
     const move = () => {
       moveDue.current = false;
-      void commands.fitAmbient(0, 0, false).then((r) => {
+      void commands.fitAmbient(0, 0, false, null).then((r) => {
         if (r.status !== "ok") return;
         setDisplay(r.data);
         setMoves((n) => n + 1);
@@ -270,12 +287,26 @@ export interface AmbientSurfaceProps {
   onDisplay: (display: AmbientDisplay) => void;
 }
 
+/** What a content layer draws. The outgoing one keeps the values it had
+ *  when it appeared, so it can fade out after its face is gone. */
+interface Layer {
+  key: string;
+  parts: Parts;
+  card: boolean;
+  activity: Activity;
+  presence: ShellPresence | null;
+  flash: AmbientFlash | null;
+  rewindSeconds: number;
+}
+
 /**
- * Draws a face and morphs between faces. The window follows the face's
- * resting envelope: before a move it grows to hold both the old and new
- * shape, the shape springs inside it, and it shrinks once the spring
- * settles. The frame never changes mid-spring, because resizing a webview
- * every frame tears.
+ * Draws a face and morphs between faces. The frame never changes mid-
+ * spring, because resizing a webview every frame tears, and every resize
+ * shows a stale frame offset from the new one. So a notch draws every face
+ * in one fixed window; a pill's window grows to hold both the old and the
+ * new shape before a move and shrinks once the spring settles. Each fit
+ * also reports where the shape is, the only part of the window that takes
+ * the pointer on macOS.
  */
 export function AmbientSurface({
   display,
@@ -334,14 +365,48 @@ export function AmbientSurface({
   // The spring drew its start before the shape mounted.
   useLayoutEffect(() => spring.set(spring.current), [spring]);
 
+  const parts =
+    face.kind === "card" ? cardParts(activity) : face.kind === "wings" ? face.parts : null;
+  const layer: Layer | null = parts
+    ? {
+        key: face.kind === "card" ? `card-${activity.kind}` : `wings-${parts}`,
+        parts,
+        card: face.kind === "card",
+        activity,
+        presence,
+        flash,
+        rewindSeconds,
+      }
+    : null;
+  // The layer on screen and the one fading out. A changed layer keeps the
+  // old one mounted, fading, until the spring settles and the fade is done.
+  const [shown, setShown] = useState(layer);
+  const [outgoing, setOutgoing] = useState<Layer | null>(null);
+  if ((shown?.key ?? null) !== (layer?.key ?? null)) {
+    setShown(layer);
+    setOutgoing(shown);
+  }
+  const faded = useRef(false);
+  useLayoutEffect(() => {
+    faded.current = false;
+  }, [outgoing]);
+  const onFaded = useCallback(() => {
+    faded.current = true;
+    if (!spring.moving) setOutgoing(null);
+  }, [spring]);
+
   const frame = useRef<Size>(NO_SIZE);
   const levelsOn = useRef(false);
+  const hitOn = useRef<WindowRect | null>(null);
   const fit = useCallback(
-    (size: Size, levels: boolean) => {
-      if (sameSize(size, frame.current) && levels === levelsOn.current) return Promise.resolve();
+    (size: Size, levels: boolean, hit: WindowRect | null) => {
+      if (sameSize(size, frame.current) && levels === levelsOn.current && sameRect(hit, hitOn.current)) {
+        return Promise.resolve();
+      }
       frame.current = size;
       levelsOn.current = levels;
-      return commands.fitAmbient(size.width, size.height, levels).then((r) => {
+      hitOn.current = hit;
+      return commands.fitAmbient(size.width, size.height, levels, hit).then((r) => {
         if (r.status === "ok") onDisplay(r.data);
       });
     },
@@ -354,16 +419,22 @@ export function AmbientSurface({
   const levels = drawsLevels(face, activity);
 
   const sync = useCallback(() => {
-    const measured: Measured = {
+    const content: Measured = {
       wing: Math.max(leadRef.current?.offsetWidth ?? 0, trailRef.current?.offsetWidth ?? 0),
       row: rowRef.current?.offsetWidth ?? 0,
-      body: bodyRef.current?.offsetHeight ?? 0,
+      body: 0,
     };
-    const shape = shapeOf(face, display, measured, isMac);
-    const rest = envelopeOf(face, shape, padsOf(face, display));
-    if (layerRef.current) {
-      layerRef.current.style.width = `${notch ? shape.w - 2 * shape.rt : shape.w}px`;
+    const layerWidth = (s: Shape) => `${notch ? s.w - 2 * s.rt : s.w}px`;
+    // The card's width doesn't depend on its body: set it first, so the
+    // body is measured wrapped at the width it will show at.
+    if (layerRef.current && face.kind === "card") {
+      layerRef.current.style.width = layerWidth(shapeOf(face, display, content, isMac));
     }
+    const measured = { ...content, body: bodyRef.current?.offsetHeight ?? 0 };
+    const shape = shapeOf(face, display, measured, isMac);
+    if (layerRef.current) layerRef.current.style.width = layerWidth(shape);
+    const pads = padsOf(face, display);
+    const rest = envelopeOf(face, shape, pads);
     const target = JSON.stringify([shape, rest, levels]);
     if (target === lastTarget.current) return;
     lastTarget.current = target;
@@ -371,23 +442,32 @@ export function AmbientSurface({
     const from = lastFace.current;
     lastFace.current = face.kind;
     const params =
-      face.kind === "card"
-        ? SPRINGS.open
-        : from === "card" || face.kind === "rest" || face.kind === "hidden"
-          ? SPRINGS.close
-          : SPRINGS.slot;
+      face.kind === "card" ? SPRINGS.open : from === "card" ? SPRINGS.close : SPRINGS.lift;
     const gen = ++generation.current;
+    const fixed = display.kind === "notch" && face.kind !== "hidden";
+    const moving = fixed
+      ? fixedEnvelope(display, frame.current, rest)
+      : transitionEnvelope(frame.current, rest);
+    const settled = fixed ? moving : rest;
+    const at = (s: { w: number; h: number }, window: Size) =>
+      shapeRect(s, window, display, pads.near);
     if (sameShape(spring.current, shape)) {
-      void fit(rest, levels);
+      void fit(settled, levels, at(shape, settled));
       return;
     }
-    void fit(transitionEnvelope(frame.current, rest), levels).then(() => {
+    // While it moves, the shape may be anywhere between where it is and
+    // where it is going.
+    const now = spring.current;
+    const sweep = { w: Math.max(now.w, shape.w), h: Math.max(now.h, shape.h) };
+    void fit(moving, levels, at(sweep, moving)).then(() => {
       if (gen !== generation.current) return;
       spring.to(
         shape,
         params,
         () => {
-          if (gen === generation.current) void fit(rest, levels);
+          if (gen !== generation.current) return;
+          void fit(settled, levels, at(shape, settled));
+          if (faded.current) setOutgoing(null);
         },
         reducedMotion(),
       );
@@ -405,21 +485,8 @@ export function AmbientSurface({
     return () => observer.disconnect();
   }, [sync]);
 
-  const parts =
-    face.kind === "card" ? cardParts(activity) : face.kind === "wings" ? face.parts : null;
-  const [lead, trail] = parts
-    ? wingParts(parts, { activity, flash, rewindSeconds, actions, inCard: face.kind === "card" })
-    : [null, null];
-  const contentKey = face.kind === "card" ? `card-${activity.kind}` : `wings-${parts}`;
   const top = notch || display.anchor === "top";
   const near = padsOf(face, display).near;
-
-  const body =
-    face.kind === "card" ? (
-      <div ref={bodyRef}>
-        <CardBody activity={activity} presence={presence} actions={actions} />
-      </div>
-    ) : null;
 
   const surfaceProps = {
     ref: shapeRef,
@@ -430,9 +497,78 @@ export function AmbientSurface({
     onPointerLeave: isMac ? undefined : () => onHover(false),
   } as const;
 
-  const layerClass = cn(
-    "absolute left-1/2 -translate-x-1/2 animate-morph-in motion-reduce:animate-morph-in-reduced",
-    top ? "top-0" : "bottom-0",
+  const edge = top ? "top-0" : "bottom-0";
+  /** The live layer takes the refs the spring measures; the outgoing one is
+   *  inert and fades out across the clip, riding the collapse. */
+  const renderLayer = (l: Layer, live: boolean) => {
+    const [lead, trail] = wingParts(l.parts, {
+      activity: l.activity,
+      flash: l.flash,
+      rewindSeconds: l.rewindSeconds,
+      actions,
+      inCard: l.card,
+    });
+    const body = l.card ? (
+      <div ref={live ? bodyRef : undefined}>
+        <CardBody activity={l.activity} presence={l.presence} actions={actions} />
+      </div>
+    ) : null;
+    const props = live
+      ? {
+          ref: layerRef,
+          className: cn(
+            "absolute left-1/2 -translate-x-1/2 animate-morph-in motion-reduce:animate-morph-in-reduced",
+            edge,
+          ),
+        }
+      : {
+          inert: true,
+          "aria-hidden": true,
+          "data-outgoing": true,
+          onAnimationEnd: onFaded,
+          className: cn("pointer-events-none absolute inset-x-0 animate-morph-out", edge),
+        };
+    if (notch) {
+      return (
+        <div key={live ? l.key : `out-${l.key}`} {...props}>
+          <div
+            className="flex items-center justify-between px-[13px] whitespace-nowrap"
+            style={{ height: display.height }}
+          >
+            <span ref={live ? leadRef : undefined} className="flex w-max items-center gap-[7px]">
+              {lead}
+            </span>
+            <span ref={live ? trailRef : undefined} className="flex w-max items-center gap-[7px]">
+              {trail}
+            </span>
+          </div>
+          {body}
+        </div>
+      );
+    }
+    return (
+      <div key={live ? l.key : `out-${l.key}`} {...props}>
+        <div
+          ref={live ? rowRef : undefined}
+          className="mx-auto flex h-8 w-max items-center gap-2 pr-[13px] pl-[11px] whitespace-nowrap"
+        >
+          <span className="flex items-center gap-[7px]">{lead}</span>
+          {trail && (
+            <>
+              <span aria-hidden className="h-3 w-px bg-hud-foreground/20" />
+              <span className="flex items-center gap-[7px]">{trail}</span>
+            </>
+          )}
+        </div>
+        {body}
+      </div>
+    );
+  };
+  const layers = (
+    <>
+      {outgoing && outgoing.key !== layer?.key && renderLayer(outgoing, false)}
+      {layer && renderLayer(layer, true)}
+    </>
   );
 
   if (notch) {
@@ -450,22 +586,7 @@ export function AmbientSurface({
           <path ref={pathRef} fill="var(--notch)" />
         </svg>
         <div ref={clipRef} className="absolute top-0 h-full overflow-hidden">
-          {parts && (
-            <div key={contentKey} ref={layerRef} className={layerClass}>
-              <div
-                className="flex items-center justify-between px-[13px] whitespace-nowrap"
-                style={{ height: display.height }}
-              >
-                <span ref={leadRef} className="flex w-max items-center gap-[7px]">
-                  {lead}
-                </span>
-                <span ref={trailRef} className="flex w-max items-center gap-[7px]">
-                  {trail}
-                </span>
-              </div>
-              {body}
-            </div>
-          )}
+          {layers}
         </div>
       </div>
     );
@@ -477,23 +598,7 @@ export function AmbientSurface({
       style={top ? { top: near } : { bottom: near }}
       className="absolute left-1/2 -translate-x-1/2 overflow-hidden bg-hud text-xs font-semibold text-hud-foreground shadow-[0_6px_18px_oklch(0_0_0/28%),inset_0_0_0_0.5px_var(--hud-edge)] select-none"
     >
-      {parts && (
-        <div key={contentKey} ref={layerRef} className={layerClass}>
-          <div
-            ref={rowRef}
-            className="mx-auto flex h-8 w-max items-center gap-2 pr-[13px] pl-[11px] whitespace-nowrap"
-          >
-            <span className="flex items-center gap-[7px]">{lead}</span>
-            {trail && (
-              <>
-                <span aria-hidden className="h-3 w-px bg-hud-foreground/20" />
-                <span className="flex items-center gap-[7px]">{trail}</span>
-              </>
-            )}
-          </div>
-          {body}
-        </div>
-      )}
+      {layers}
     </div>
   );
 }

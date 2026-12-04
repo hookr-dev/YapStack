@@ -8,7 +8,8 @@ export interface SpringParams {
 export const SPRINGS = {
   open: { response: 0.4, damping: 0.82 },
   close: { response: 0.45, damping: 1 },
-  slot: { response: 0.32, damping: 0.86 },
+  /** A glance lifting or settling, and wings changing width: no bounce. */
+  lift: { response: 0.3, damping: 1 },
 } satisfies Record<string, SpringParams>;
 
 const STEP = 1 / 240;
@@ -23,7 +24,7 @@ export class Spring<T extends Record<string, number>> {
   private value: T;
   private target: T;
   private velocity: Record<string, number>;
-  private params: SpringParams = SPRINGS.slot;
+  private params: SpringParams = SPRINGS.lift;
   private frame = 0;
   private last = 0;
   private settled: (() => void) | null = null;

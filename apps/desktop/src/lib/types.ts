@@ -430,13 +430,16 @@ async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
  * points, hung from a display's notch, menu bar or taskbar, and shows it.
  * A surface appears on the display under the pointer and stays there while
  * shown. An empty envelope hides it. `levels` says whether the fitted face
- * draws the live level, which streams only while it does. Returns the
- * display this fit was placed for; when it is not the one the page drew
- * for, the window stays hidden.
+ * draws the live level, which streams only while it does. `hit` is the rect
+ * the page draws in, in the window's top-left space: on macOS the window
+ * takes clicks and reports hover only there, and a fit whose `hit` is
+ * exactly a notch is the bare notch at rest; elsewhere the page tracks
+ * hover itself. Returns the display this fit was placed for; when it is not
+ * the one the page drew for, the window stays hidden.
  */
-async fitAmbient(width: number, height: number, levels: boolean) : Promise<Result<AmbientDisplay, CommandError>> {
+async fitAmbient(width: number, height: number, levels: boolean, hit: WindowRect | null) : Promise<Result<AmbientDisplay, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("fit_ambient", { width, height, levels }) };
+    return { status: "ok", data: await TAURI_INVOKE("fit_ambient", { width, height, levels, hit }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1393,6 +1396,10 @@ minClientVersion: string;
  * Verbatim human-readable advisory line.
  */
 raw: string }
+/**
+ * A rect in the window's own top-left space, in logical points.
+ */
+export type WindowRect = { x: number; y: number; width: number; height: number }
 
 /** tauri-specta globals **/
 

@@ -3,14 +3,19 @@ import type { AmbientDisplay, ShellPresence } from "@/lib/tauri";
 import type { AmbientFlash } from "@/lib/events";
 import {
   INITIAL,
+  GLANCE_HOLD_MS,
+  NO_SIZE,
   activityOf,
+  closeDelay,
   drawsLevels,
   envelopeOf,
   faceOf,
+  fixedEnvelope,
   notchPath,
   padsOf,
   reduce,
   shapeOf,
+  shapeRect,
   transitionEnvelope,
   type Activity,
   type AmbientState,
@@ -194,6 +199,68 @@ describe("geometry", () => {
       width: 168,
       height: 68,
     });
+  });
+
+  it("sizes a notch's one window for the open card, before any face needs it", () => {
+    // 14" MacBook Pro: a 224 × 38 notch.
+    const notch = { kind: "notch", width: 224, height: 38 } as const;
+    const stage = fixedEnvelope(notch, NO_SIZE, { width: 224, height: 38 });
+    expect(stage).toEqual({ width: 524, height: 190 });
+    // Every face the 1800-pt screen shows fits it: rest, lifted wings, card.
+    const m = { wing: 60, row: 0, body: 86 };
+    for (const face of [
+      { kind: "rest" },
+      { kind: "wings", parts: "recording", lifted: true },
+      { kind: "card" },
+    ] as const) {
+      const need = envelopeOf(face, shapeOf(face, notch, m, true), padsOf(face, notch));
+      expect(fixedEnvelope(notch, stage, need)).toEqual(stage);
+    }
+  });
+
+  it("grows the notch's window for a face that outgrows it, and never shrinks it", () => {
+    const grown = fixedEnvelope(NOTCH, { width: 524, height: 184 }, { width: 560, height: 38 });
+    expect(grown).toEqual({ width: 576, height: 184 });
+    expect(fixedEnvelope(NOTCH, grown, { width: 191, height: 32 })).toEqual(grown);
+  });
+
+  it("reports a fractional notch exactly, however the window rounds", () => {
+    const notch = { kind: "notch", width: 224.5, height: 38 } as const;
+    const face = { kind: "rest" } as const;
+    const shape = shapeOf(face, notch, { wing: 0, row: 0, body: 0 }, true);
+    const stage = fixedEnvelope(notch, NO_SIZE, envelopeOf(face, shape, padsOf(face, notch)));
+    expect(Number.isInteger(stage.width)).toBe(true);
+    expect(shapeRect(shape, stage, notch, 0)).toEqual({
+      x: (stage.width - 224.5) / 2,
+      y: 0,
+      width: 224.5,
+      height: 38,
+    });
+  });
+
+  it("puts a pill's rect against its bar, past the gap", () => {
+    const shape = { w: 200, h: 32 };
+    expect(shapeRect(shape, { width: 248, height: 62 }, MENU_BAR, 6)).toEqual({
+      x: 24,
+      y: 6,
+      width: 200,
+      height: 32,
+    });
+    expect(shapeRect(shape, { width: 248, height: 68 }, TASKBAR, 12)).toEqual({
+      x: 24,
+      y: 24,
+      width: 200,
+      height: 32,
+    });
+    expect(shapeRect(shape, NO_SIZE, TASKBAR, 12)).toBeNull();
+  });
+
+  it("closes after the grace, or once a fresh glance has held long enough", () => {
+    expect(closeDelay(1000, null, 400)).toBe(400);
+    // Left 100 ms into a glance: it holds to its minimum.
+    expect(closeDelay(1100, 1000, 400)).toBe(GLANCE_HOLD_MS - 100);
+    // Left well after: just the grace.
+    expect(closeDelay(5000, 1000, 400)).toBe(400);
   });
 
   it("draws a notch whose ears meet the top edge and whose bottom is flat", () => {
