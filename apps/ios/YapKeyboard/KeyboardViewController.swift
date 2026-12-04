@@ -42,6 +42,7 @@ final class KeyboardViewController: UIInputViewController {
             view.heightAnchor.constraint(equalToConstant: YapKeyboardView.height),
         ])
         host.didMove(toParent: self)
+        installCaptureSpike()
 
         observers = [
             DarwinNotificationObserver(name: DictationSignal.sessionChanged) { [weak self] in
@@ -311,6 +312,41 @@ final class KeyboardViewController: UIInputViewController {
     private func stopLevel() {
         levelTimer?.invalidate()
         levelTimer = nil
+    }
+}
+
+// MARK: SPIKE G0.6 (not for merge)
+
+extension KeyboardViewController {
+    /// A small "G0.6" button at the bar's top-right opens the capture spike panel over the keyboard.
+    fileprivate func installCaptureSpike() {
+        let panel = CaptureSpikePanel()
+        panel.controller = self
+        panel.isHidden = true
+        panel.translatesAutoresizingMaskIntoConstraints = false
+
+        var configuration = UIButton.Configuration.filled()
+        configuration.title = "G0.6"
+        configuration.baseBackgroundColor = .systemOrange
+        configuration.cornerStyle = .capsule
+        configuration.contentInsets = .init(top: 4, leading: 8, bottom: 4, trailing: 8)
+        let toggle = UIButton(configuration: configuration, primaryAction: UIAction { _ in
+            panel.isHidden = false
+            panel.opened()
+        })
+        toggle.translatesAutoresizingMaskIntoConstraints = false
+        panel.onClose = { panel.isHidden = true }
+
+        view.addSubview(toggle)
+        view.addSubview(panel)
+        NSLayoutConstraint.activate([
+            toggle.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -6),
+            toggle.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            panel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            panel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            panel.topAnchor.constraint(equalTo: view.topAnchor),
+            panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
     }
 }
 

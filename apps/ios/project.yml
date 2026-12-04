@@ -73,6 +73,8 @@ targets:
       path: YapKeyboard/Info.plist
       properties:
         CFBundleDisplayName: YapStack
+        # SPIKE G0.6: lets the keyboard ask for the microphone itself.
+        NSMicrophoneUsageDescription: YapStack records your voice to transcribe it on this iPhone.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.keyboard-service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
