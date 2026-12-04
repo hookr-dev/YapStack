@@ -27,6 +27,7 @@ All colors use [OKLch](https://oklch.com). Runtime values are defined twice: onc
 | Status | `--capture`, `--listening`, `--success` |
 | Record | `--record` |
 | Chat and transcript bubbles | `--chat-bubble`, `--chat-bubble-foreground` |
+| Note editor accent | `--note-accent`, `--note-accent-foreground` |
 | Form | `--border`, `--input`, `--ring` |
 | Charts | `--chart-1` … `--chart-5` |
 | Sidebar | `--sidebar`, `--sidebar-foreground`, `--sidebar-primary`, `--sidebar-primary-foreground`, `--sidebar-accent`, `--sidebar-accent-foreground`, `--sidebar-border`, `--sidebar-ring` |
@@ -34,9 +35,10 @@ All colors use [OKLch](https://oklch.com). Runtime values are defined twice: onc
 ### Color rules
 
 - **Primary is ink.** `--primary` is near-black in light and near-white in dark. Primary buttons look the same in both themes and carry no hue.
-- **Amber means capture in progress.** `capture` is for a recording session or an active dictation: dots, rings and tints on presence surfaces. Never use amber for warnings, badges or emphasis. The one other amber is the dark-mode chat bubble below.
+- **Amber means capture in progress.** `capture` is for a recording session or an active dictation: dots, rings and tints on presence surfaces. Never use amber for warnings, badges or emphasis. The other ambers are the dark-mode chat bubble and note editor accent below.
 - **Red means error, or Record.** `destructive` is for failures and destructive actions. `record` is the red of the Record action: the session header's recording timer and stop pill. It is its own token so the Record control can be tuned without touching errors. No other live-recording surface uses red.
 - **Chat and transcript bubbles keep their own colour.** `chat-bubble` and `chat-bubble-foreground` fill the user's messages in the AI chat and the mic ("you") bubbles in the transcript, with their highlight rings: ink in light, amber in dark. The transcript's "Processing prior audio" dot and "Jump to current" button use it too. They don't follow `primary`.
+- **The note editor keeps its own accent.** `note-accent` and `note-accent-foreground` colour links and checked task-list checkboxes in the note editor (and the checkbox hover border): ink in light, amber in dark. They don't follow `primary`.
 - **Passive listening is quiet.** When the always-on buffer is capturing (Rewind on) and nothing is recording, use `listening`, a neutral ink dot with no pulse. Working states (loading, transcribing, saving) use `muted-foreground`, optionally with `animate-pulse` or a spinner.
 - **Success is brief.** `success` is for short outcomes such as Pasted or Copied. It is not a resting state.
 - Color is never the only signal. Status text sits next to the dot or ring, and amber or green text on a light surface fails contrast, so labels stay `text-foreground` or `text-muted-foreground` beside an amber dot. `record` is dark enough in light (about 4.5:1 on its own 15% tint) to be used as text.
@@ -130,7 +132,7 @@ Picking a result opens the page, forces that page's `AdvancedFold` open through 
 
 Rich-text styling lives in `@layer components` of `index.css`:
 
-- `.tiptap-editor` — headings, lists, blockquotes, code, task lists, segment-ref pills (`span[data-segment-ref]`), link hover, highlight `<mark>`. Themed checklist checkboxes (accent fill, contrast checkmark, focus-visible ring, first-line alignment) and a 5-color highlight palette (yellow/green/blue/purple/red) stored as CSS variable references so highlights re-theme automatically across light/dark. Used by `NoteEditor`.
+- `.tiptap-editor` — headings, lists, blockquotes, code, task lists, segment-ref pills (`span[data-segment-ref]`), link hover, highlight `<mark>`. Themed checklist checkboxes (`note-accent` fill, contrast checkmark, focus-visible ring, first-line alignment) and a 5-color highlight palette (yellow/green/blue/purple/red) stored as CSS variable references so highlights re-theme automatically across light/dark. Used by `NoteEditor`.
 - `.ai-chat-markdown` — smaller type scale, compact margins. Used by the chat response bubble. Headings are intentionally demoted in size (`h1` → `0.875rem`) and the system prompts tell the model to prefer `**bold**` over `#` headings.
 
 **Toolbar / bubble-menu split** mirrors Notion / Linear / Novel:
