@@ -17,8 +17,8 @@ The local SQLite schema has two owners today.
    `sync` feature, the sync engine's out-of-band ALTER list adds columns to
    CRR-tracked tables through the cr-sqlite alter dance.
 2. **TypeScript runtime patches** in the renderer's `getDb()`
-   (`ensureRuntimeSchema` in `lib/db.ts`). They create the four FTS5 tables
-   and every trigger that keeps them in sync, re-create
+   (`ensureRuntimeSchema` in `lib/db.ts`). They re-create the four FTS5 tables
+   and every trigger that keeps them in sync (all already numbered migrations), re-create
    `session_audio_parts` and `chat_context_settings` (both also numbered
    migrations), add `segments.speaker_id` and the `chat_messages` replay
    columns with guarded ALTERs, and run a few backfills.
