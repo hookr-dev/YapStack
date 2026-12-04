@@ -1096,6 +1096,11 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+/**
+ * The one thing the user can do about a `NeedsYou` state.
+ */
+export type PresenceAction = { kind: PresenceActionKind; label: string }
+export type PresenceActionKind = "retry_speech" | "open_audio_settings"
 export type PresenceClaim = "speech_loading" | "speech_failed"
 /**
  * The four states the tray draws as four glyph shapes, in precedence order
@@ -1171,7 +1176,11 @@ export type ShellPresence = {
  * with the highest `seq` it has seen, so a getter reply that races the
  * event can't roll it back.
  */
-seq: number; state: PresenceState; title: string; detail: string | null }
+seq: number; state: PresenceState; title: string; detail: string | null;
+/**
+ * Whether any audio is being saved, read from capture truth alone.
+ */
+kept: string; action: PresenceAction | null }
 /**
  * Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
  */

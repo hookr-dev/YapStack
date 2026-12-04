@@ -2,11 +2,6 @@ import { useState, useEffect, useCallback } from "react";
 import { useAppStore } from "@/stores/appStore";
 import { useCreateSession } from "@/hooks/useCreateSession";
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
-import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -17,8 +12,7 @@ import { getBinding } from "@/lib/shortcuts";
 import { Search, PanelLeftClose, PanelLeftOpen, Plus, PenLine, Minus, Square, X, Loader2 } from "lucide-react";
 import { SearchCommand } from "@/components/SearchCommand";
 import { BackfillDropdown } from "@/components/BackfillDropdown";
-import { StatusPopover } from "@/components/StatusPopover";
-import { PresenceChip } from "@/components/PresenceChip";
+import { StatusItem } from "@/components/StatusItem";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export function TitleBar() {
@@ -123,14 +117,7 @@ export function TitleBar() {
         <div className="flex-1" data-tauri-drag-region />
 
         <div className="flex items-center gap-1">
-            <Popover>
-              <PopoverTrigger asChild>
-                <PresenceChip />
-              </PopoverTrigger>
-              <PopoverContent className="w-auto p-0" align="end">
-                <StatusPopover />
-              </PopoverContent>
-            </Popover>
+            <StatusItem />
 
             {/* Search button */}
             <Tooltip>

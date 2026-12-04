@@ -215,6 +215,8 @@ export const tauriCommandsMock = () => ({
       state: "idle",
       title: "Rewind paused",
       detail: null,
+      kept: "Nothing is being saved",
+      action: null,
     }),
     claimShellPresence: vi.fn().mockResolvedValue(undefined),
     getRecentLogs: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
