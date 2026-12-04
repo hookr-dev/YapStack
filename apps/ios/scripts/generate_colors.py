@@ -2,7 +2,10 @@
 """Generate the iOS colour assets from the desktop tokens in apps/desktop/src/index.css.
 
 Run from anywhere: `python3 apps/ios/scripts/generate_colors.py`. Pass `--check` to fail
-when the committed colour sets have drifted from the desktop tokens.
+when the committed colour sets have drifted from the desktop tokens; CI runs the check in the
+Frontend job, so a change to index.css that moves an iOS colour fails until the colour sets are
+regenerated and committed. Pass `--css PATH` to read another index.css (for example one from an
+unmerged branch) instead of the checked-out file.
 """
 
 import json
@@ -15,8 +18,14 @@ IOS = Path(__file__).resolve().parent.parent
 CSS = IOS.parent / "desktop" / "src" / "index.css"
 OUT = IOS / "YapStack" / "Colors.xcassets"
 
+# Amber as main's desktop CSS has it: the dark-mode primary, oklch(0.78 0.14 65). Capture falls
+# back to it while index.css has no `--capture` token, so the phone's capture colour stays amber
+# whether or not the desktop's capture token has landed, and never follows a primary that changes
+# role (the desktop's dark primary is ink, not amber, once the status-colour tokens land).
+MAIN_AMBER = "oklch(0.78 0.14 65)"
+
 # iOS colour name -> (desktop token in light mode, desktop token in dark mode).
-# Capture is the desktop's dark-mode primary in both appearances: amber always means
+# Capture is the desktop's dark-mode capture amber in both appearances: amber always means
 # "capture in progress" on the phone.
 TOKENS = {
     "Paper": (("root", "background"), ("dark", "background")),
@@ -25,17 +34,49 @@ TOKENS = {
     "InkMuted": (("root", "muted-foreground"), ("dark", "muted-foreground")),
     "OnInk": (("root", "primary-foreground"), ("dark", "primary-foreground")),
     "Hairline": (("root", "border"), ("dark", "border")),
-    "Capture": (("dark", "primary"), ("dark", "primary")),
+    "Capture": (("dark", "capture"), ("dark", "capture")),
     "Failure": (("root", "destructive"), ("dark", "destructive")),
 }
 
 
+def top_level_rules(css: str) -> list[tuple[str, str]]:
+    """Every top-level `selector { body }` rule, in source order. Rules nested in an at-rule
+    (`@media`, `@layer`, `@theme`) are not top level and are skipped with their parent."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    rules, depth, start, selector = [], 0, 0, ""
+    for index, char in enumerate(css):
+        if char == "{":
+            if depth == 0:
+                selector, start = css[start:index].strip(), index + 1
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                rules.append((selector, css[start:index]))
+                start = index + 1
+        elif char == ";" and depth == 0:
+            start = index + 1  # top-level statements such as @import and @custom-variant
+    return rules
+
+
 def blocks(css: str) -> dict[str, dict[str, str]]:
-    found = {}
-    for name, selector in (("root", r":root"), ("dark", r"\.dark")):
-        body = re.search(rf"^{selector}\s*\{{(.*?)^\}}", css, re.S | re.M).group(1)
-        found[name] = dict(re.findall(r"--([a-z0-9-]+):\s*([^;]+);", body))
+    """Custom properties from every top-level `:root` and `.dark` rule, merged in source order so
+    a later declaration wins as it does in the cascade. Qualified selectors such as
+    `:root[data-platform="windows"]` are platform overrides, not the theme, and are left out."""
+    found: dict[str, dict[str, str]] = {"root": {}, "dark": {}}
+    for selector, body in top_level_rules(css):
+        name = {":root": "root", ".dark": "dark"}.get(selector)
+        if name:
+            found[name].update(re.findall(r"--([a-z0-9-]+):\s*([^;]+);", body))
     return found
+
+
+def token(tokens: dict[str, dict[str, str]], block: str, name: str) -> str:
+    if name == "capture" and name not in tokens[block]:
+        return MAIN_AMBER
+    if name not in tokens[block]:
+        raise SystemExit(f"generate_colors.py: index.css has no --{name} in a top-level {block} block")
+    return tokens[block][name]
 
 
 def oklch_to_srgb(value: str) -> tuple[float, float, float, float]:
@@ -66,17 +107,17 @@ def colour(rgba: tuple[float, float, float, float]) -> dict:
     return {"color-space": "srgb", "components": components}
 
 
-def colour_sets() -> dict[Path, str]:
-    tokens = blocks(CSS.read_text())
+def colour_sets(css: Path) -> dict[Path, str]:
+    tokens = blocks(css.read_text())
     files = {OUT / "Contents.json": json.dumps({"info": {"author": "xcode", "version": 1}}, indent=2) + "\n"}
     for name, (light, dark) in TOKENS.items():
         contents = {
             "colors": [
-                {"idiom": "universal", "color": colour(oklch_to_srgb(tokens[light[0]][light[1]]))},
+                {"idiom": "universal", "color": colour(oklch_to_srgb(token(tokens, *light)))},
                 {
                     "idiom": "universal",
                     "appearances": [{"appearance": "luminosity", "value": "dark"}],
-                    "color": colour(oklch_to_srgb(tokens[dark[0]][dark[1]])),
+                    "color": colour(oklch_to_srgb(token(tokens, *dark))),
                 },
             ],
             "info": {"author": "xcode", "version": 1},
@@ -86,7 +127,8 @@ def colour_sets() -> dict[Path, str]:
 
 
 def main() -> int:
-    files = colour_sets()
+    css = Path(sys.argv[sys.argv.index("--css") + 1]) if "--css" in sys.argv else CSS
+    files = colour_sets(css)
     if "--check" in sys.argv:
         stale = [p for p, text in files.items() if not p.exists() or p.read_text() != text]
         for path in stale:
