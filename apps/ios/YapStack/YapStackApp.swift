@@ -3,12 +3,22 @@ import YapCore
 
 @main
 struct YapStackApp: App {
-    @State private var pendingRequest: DictationRequest?
+    @State private var model = CaptureModel(
+        directory: .applicationSupportDirectory.appending(path: "Recordings", directoryHint: .isDirectory),
+        transcriber: nil
+    )
 
     private var root: some View {
-        ContentView(pendingRequest: pendingRequest)
-            .onOpenURL { url in
-                pendingRequest = DictationRequest(url: url)
+        HomeView()
+            .environment(model)
+            .tint(.ink)
+            .task {
+                await model.authorizeNotices()
+                #if DEBUG
+                if let kind = UserDefaults.standard.string(forKey: "captureOnLaunch").flatMap(RecordingKind.init) {
+                    await model.start(kind)
+                }
+                #endif
             }
     }
 
