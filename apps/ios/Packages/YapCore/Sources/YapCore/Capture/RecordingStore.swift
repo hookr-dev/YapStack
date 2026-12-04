@@ -42,13 +42,18 @@ public struct RecordingStore: Sendable {
         return recordings
     }
 
-    /// Marks recordings still `capturing` from a previous run as `interrupted` and returns them.
+    /// Settles recordings a previous run left mid-flight and returns them: `capturing` becomes
+    /// `interrupted`, and `transcribing` fails with `appClosed` so a crash in the engine can't loop.
     /// Run once at launch, before any new recording starts.
     public func recoverInterrupted() throws -> [Recording] {
         var recordings = try load()
         var recovered: [Recording] = []
-        for index in recordings.indices where recordings[index].state == .capturing {
-            recordings[index].state = .interrupted
+        for index in recordings.indices {
+            switch recordings[index].state {
+            case .capturing: recordings[index].state = .interrupted
+            case .transcribing: recordings[index].state = .transcriptionFailed(.appClosed)
+            default: continue
+            }
             recovered.append(recordings[index])
         }
         if !recovered.isEmpty { try write(recordings) }

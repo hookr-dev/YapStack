@@ -19,12 +19,27 @@ public enum RecordingKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
-public enum TranscriptionFailure: String, Codable, Sendable, Error {
-    case engineNotInstalled
+/// Why a recording has no transcript. Every case keeps the audio and offers a retry.
+public enum TranscriptionFailure: String, Codable, Sendable, Error, CaseIterable {
+    case speechModelMissing
+    case speechModelUnusable
+    case noSpeech
+    case recognitionFailed
+    case appClosed
+
+    public var reason: String {
+        switch self {
+        case .speechModelMissing: "Speech recognition isn't downloaded yet"
+        case .speechModelUnusable: "Speech recognition couldn't start on this iPhone"
+        case .noSpeech: "No speech recognized"
+        case .recognitionFailed: "Transcription stopped with an error"
+        case .appClosed: "YapStack closed before the transcript was done"
+        }
+    }
 }
 
-/// A transcription engine. The app has none until the on-device speech model passes its
-/// spike (G0.1); recordings then keep their audio and say so instead of using another recognizer.
+/// A transcription engine. A failure keeps the audio and says why; nothing falls back to
+/// another recognizer.
 public protocol Transcriber: Sendable {
     func transcribe(audioAt url: URL) async throws(TranscriptionFailure) -> String
 }
@@ -33,6 +48,8 @@ public protocol Transcriber: Sendable {
 public enum RecordingState: Codable, Sendable, Equatable {
     /// Written before the first sample. Finding it at launch means the app exited mid-recording.
     case capturing
+    /// Stopped and saved, waiting for or in transcription.
+    case transcribing
     case interrupted
     case transcriptionFailed(TranscriptionFailure)
     case transcribed(text: String)
@@ -41,8 +58,9 @@ public enum RecordingState: Codable, Sendable, Equatable {
     public var statusLine: String {
         switch self {
         case .capturing: "Recording"
+        case .transcribing: "Transcribing on this iPhone"
         case .interrupted: "Recording stopped unexpectedly. Audio saved"
-        case .transcriptionFailed(.engineNotInstalled): "Audio saved. Speech recognition isn't on this iPhone yet"
+        case .transcriptionFailed(let failure): "\(failure.reason). Audio saved"
         case .transcribed: "Transcribed"
         }
     }
@@ -50,7 +68,7 @@ public enum RecordingState: Codable, Sendable, Equatable {
     public var needsTranscript: Bool {
         switch self {
         case .interrupted, .transcriptionFailed: true
-        case .capturing, .transcribed: false
+        case .capturing, .transcribing, .transcribed: false
         }
     }
 }
