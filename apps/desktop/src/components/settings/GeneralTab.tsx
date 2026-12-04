@@ -148,7 +148,7 @@ export function GeneralTab() {
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
           <Label className="text-xs">Recording Indicator</Label>
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             Show floating indicator when recording and app is not focused
           </p>
         </div>
@@ -167,7 +167,7 @@ export function GeneralTab() {
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
           <Label className="text-xs">Launch at Login</Label>
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             Automatically start YapStack when you log in
           </p>
         </div>
@@ -185,7 +185,7 @@ export function GeneralTab() {
         <div className="flex items-center justify-between">
           <div className="space-y-0.5">
             <Label className="text-xs">Updates</Label>
-            <p className="text-[10px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               {appVersion ? `Current version: ${appVersion}` : "Checking version..."}
             </p>
           </div>
@@ -263,7 +263,7 @@ export function GeneralTab() {
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
           <Label className="text-xs">Onboarding</Label>
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             Walk through the setup guide again
           </p>
         </div>
@@ -288,7 +288,7 @@ export function GeneralTab() {
       <div className="flex items-center justify-between gap-4">
         <div className="space-y-0.5">
           <Label className="text-xs">Share anonymous usage analytics</Label>
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             Anonymous product events only — never transcripts, audio, note
             content, or file names. Turning this off stops new events
             immediately; events already queued this session may still be sent
@@ -309,7 +309,7 @@ export function GeneralTab() {
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
           <Label className="text-xs">Clear All Sessions</Label>
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             Permanently delete all sessions and transcripts
           </p>
         </div>
@@ -349,7 +349,7 @@ export function GeneralTab() {
       </div>
 
       <div className="flex-1" />
-      <p className="text-center text-[10px] text-muted-foreground/40 pt-6">
+      <p className="text-center text-2xs text-muted-foreground/40 pt-6">
         ✨ by{" "}
         <a
           href="https://hookr.dev"

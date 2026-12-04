@@ -96,7 +96,7 @@ export function ProfilePicker({
     variant === "pill" ? (
       <button
         type="button"
-        className="inline-flex items-center gap-1 rounded-md border border-muted-foreground/20 px-2 py-0.5 text-[9px] text-muted-foreground hover:border-foreground/40 hover:text-foreground transition-colors"
+        className="inline-flex items-center gap-1 rounded-md border border-muted-foreground/20 px-2 py-0.5 text-2xs text-muted-foreground hover:border-foreground/40 hover:text-foreground transition-colors"
       >
         <Zap className="h-2.5 w-2.5" />
         <span className="truncate max-w-[140px]">{currentLabel}</span>
@@ -144,7 +144,7 @@ export function ProfilePicker({
         )}
 
         {!hasAnyProfiles && (
-          <p className="px-3 py-3 text-center text-[10px] text-muted-foreground">
+          <p className="px-3 py-3 text-center text-2xs text-muted-foreground">
             No profiles yet. Create one in Settings → AI → Profiles.
           </p>
         )}
@@ -154,7 +154,7 @@ export function ProfilePicker({
             {(i > 0 || (defaultLabel || allowNone)) && (
               <div className="my-1 border-t border-border" />
             )}
-            <div className="select-none px-2 pt-1.5 pb-1 text-[9px] uppercase text-muted-foreground/50">
+            <div className="select-none px-2 pt-1.5 pb-1 text-2xs uppercase text-muted-foreground/50">
               {g.connection ? g.connection.name : "Disconnected"}
             </div>
             {g.profiles.map((p) => (
@@ -209,7 +209,7 @@ function PickerItem({
       <div className="min-w-0 flex-1">
         <div className="truncate">{label}</div>
         {sublabel && (
-          <div className="truncate text-[10px] text-muted-foreground">
+          <div className="truncate text-2xs text-muted-foreground">
             {sublabel}
           </div>
         )}

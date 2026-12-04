@@ -1019,10 +1019,10 @@ export function NoteDetailView() {
             </span>
           </div>
           <div
-            className="flex shrink-0 items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-3 py-1 text-xs font-medium text-emerald-600 dark:text-emerald-400"
+            className="flex shrink-0 items-center gap-2 rounded-full border border-capture/25 bg-capture/10 px-3 py-1 text-xs font-medium text-foreground"
             aria-live="polite"
           >
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="h-2 w-2 rounded-full bg-capture animate-pulse" />
             <span>Live on {ownerLabel}</span>
           </div>
         </div>
@@ -1044,7 +1044,7 @@ export function NoteDetailView() {
 
   // Interrupted (D5): a non-active `recording` row whose heartbeat has gone stale, or
   // an own-crashed / legacy-NULL row. Read-only, visually distinct from Live (static
-  // amber badge, no pulse). The "Mark completed" escape hatch (Q1) appears in the
+  // neutral badge, no pulse). The "Mark completed" escape hatch (Q1) appears in the
   // overflow menu ONLY for a foreign+stale row — a dead device's stranded session or a
   // same-hardware re-pair orphan; own-crashed & legacy-NULL rows are finalized by the
   // owner-only boot sweep instead.
@@ -1074,10 +1074,10 @@ export function NoteDetailView() {
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <div
-              className="flex items-center gap-2 rounded-full border border-amber-500/20 bg-amber-500/10 px-3 py-1 text-xs font-medium text-amber-600 dark:text-amber-400"
+              className="flex items-center gap-2 rounded-full border border-border bg-muted px-3 py-1 text-xs font-medium text-muted-foreground"
               aria-live="polite"
             >
-              <span className="h-2 w-2 rounded-full bg-amber-500" />
+              <span className="h-2 w-2 rounded-full bg-muted-foreground" />
               <span>{badgeLabel}</span>
             </div>
             {showMarkCompleted && (

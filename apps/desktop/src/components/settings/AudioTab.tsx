@@ -130,7 +130,7 @@ export function AudioTab() {
             </Button>
           ))}
         </div>
-        <p className="text-[10px] text-muted-foreground/60">
+        <p className="text-2xs text-muted-foreground/60">
           Maximum audio history kept in memory for rewind
         </p>
       </div>
@@ -158,7 +158,7 @@ export function AudioTab() {
             WAV
           </Button>
         </div>
-        <p className="text-[10px] text-muted-foreground/60">
+        <p className="text-2xs text-muted-foreground/60">
           {audioExportFormat === "mp3"
             ? "Compressed — significantly smaller files"
             : "Uncompressed — larger files, lossless quality"}
@@ -188,7 +188,7 @@ export function AudioTab() {
               </Button>
             ))}
           </div>
-          <p className="text-[10px] text-muted-foreground/60">
+          <p className="text-2xs text-muted-foreground/60">
             {mp3Bitrate <= 16
               ? "Very low — smallest files, noticeable artifacts"
               : mp3Bitrate <= 32
@@ -285,7 +285,7 @@ export function AudioTab() {
               }
             />
           </div>
-          <p className="text-[10px] text-muted-foreground/60">
+          <p className="text-2xs text-muted-foreground/60">
             Gain applies to the next recording session
           </p>
         </CollapsibleContent>

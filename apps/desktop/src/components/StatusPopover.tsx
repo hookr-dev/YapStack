@@ -36,20 +36,20 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-type Tone = "green" | "amber" | "red" | "gray";
+type Tone = "listening" | "working" | "error" | "idle";
 
 const DOT_BG: Record<Tone, string> = {
-  green: "bg-green-500",
-  amber: "bg-yellow-500",
-  red: "bg-red-500",
-  gray: "bg-muted-foreground/40",
+  listening: "bg-listening",
+  working: "bg-muted-foreground animate-pulse",
+  error: "bg-destructive",
+  idle: "bg-muted-foreground/40",
 };
 
 const TINT_BG: Record<Tone, string> = {
-  green: "bg-green-500/5 border-green-500/20",
-  amber: "bg-yellow-500/5 border-yellow-500/20",
-  red: "bg-red-500/5 border-red-500/20",
-  gray: "bg-muted/30 border-border",
+  listening: "bg-muted/30 border-border",
+  working: "bg-muted/30 border-border",
+  error: "bg-destructive/5 border-destructive/20",
+  idle: "bg-muted/30 border-border",
 };
 
 function LevelMeter({
@@ -73,17 +73,17 @@ function LevelMeter({
         className={`h-3 w-3 shrink-0 ${active ? "text-foreground" : "text-muted-foreground/40"}`}
       />
       <span
-        className={`w-12 shrink-0 text-[10px] ${active ? "text-muted-foreground" : "text-muted-foreground/40"}`}
+        className={`w-12 shrink-0 text-2xs ${active ? "text-muted-foreground" : "text-muted-foreground/40"}`}
       >
         {label}
       </span>
       <div className="relative h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
         <div
-          className={`h-full transition-[width] duration-100 ${active ? "bg-green-500/70" : "bg-muted-foreground/20"}`}
+          className={`h-full transition-[width] duration-100 ${active ? "bg-listening/70" : "bg-muted-foreground/20"}`}
           style={{ width: `${pct}%` }}
         />
       </div>
-      <span className="w-9 shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground/60">
+      <span className="w-9 shrink-0 text-right font-mono text-2xs tabular-nums text-muted-foreground/60">
         {active && rms != null ? (rms * 100).toFixed(1) : "—"}
       </span>
     </div>
@@ -103,7 +103,7 @@ function BufferRow({
         <span className="text-[11px] font-medium text-muted-foreground/70">
           {label}
         </span>
-        <span className="text-[10px] text-muted-foreground/40">inactive</span>
+        <span className="text-2xs text-muted-foreground/40">inactive</span>
       </div>
     );
   }
@@ -117,7 +117,7 @@ function BufferRow({
     <div className="space-y-1">
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-medium">{label}</span>
-        <span className="font-mono text-[10px] tabular-nums">
+        <span className="font-mono text-2xs tabular-nums">
           {info.available_seconds.toFixed(1)}s
           <span className="text-muted-foreground/50">
             {" "}
@@ -126,7 +126,7 @@ function BufferRow({
         </span>
       </div>
       <Progress value={pct} className="h-1" />
-      <div className="flex items-center gap-1.5 font-mono text-[10px] tabular-nums text-muted-foreground/60">
+      <div className="flex items-center gap-1.5 font-mono text-2xs tabular-nums text-muted-foreground/60">
         <span>{(info.sample_rate / 1000).toFixed(1)}kHz</span>
         <span className="text-muted-foreground/30">·</span>
         <span>{info.channels}ch</span>
@@ -160,7 +160,7 @@ function Section({
   return (
     <section className={`space-y-1.5 ${className ?? ""}`}>
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+        <div className="flex items-center gap-1.5 text-2xs font-medium uppercase tracking-wider text-muted-foreground">
           <Icon className="h-2.5 w-2.5" />
           {label}
         </div>
@@ -248,41 +248,41 @@ export function StatusPopover() {
 
   let headerTitle = "Idle";
   let headerSub = "Not capturing";
-  let tone: Tone = "gray";
+  let tone: Tone = "idle";
   if (enginePhase === "downloading") {
     headerTitle = "Downloading model";
     headerSub = `${Math.round(modelDownloadProgress ?? 0)}%`;
-    tone = "amber";
+    tone = "working";
   } else if (enginePhase === "initializing") {
     headerTitle = preparingModel ? PREPARING_MODEL_TITLE : "Loading engine";
     headerSub = preparingModel
       ? PREPARING_MODEL_DETAIL
       : "Preparing transcription runtime";
-    tone = "amber";
+    tone = "working";
   } else if (enginePhase === "error") {
     headerTitle = "Engine error";
     headerSub = engineError ?? "Unknown";
-    tone = "red";
+    tone = "error";
   } else if (enginePhase === "ready") {
     if (captureStatus?.state === "Capturing") {
       headerTitle = "Listening";
       headerSub = liveActive
         ? "Live transcription active"
         : "Capturing audio";
-      tone = "green";
+      tone = "listening";
     } else if (captureStatus?.state === "Error") {
       headerTitle = "Capture error";
       headerSub = captureStatus.error_message ?? "Unknown capture fault";
-      tone = "red";
+      tone = "error";
     } else {
       headerTitle = "Ready";
       headerSub = "Engine loaded, not capturing";
-      tone = "amber";
+      tone = "idle";
     }
   } else {
     headerTitle = "Setting up";
     headerSub = "Initializing…";
-    tone = "gray";
+    tone = "working";
   }
 
   const displayError =
@@ -368,19 +368,17 @@ export function StatusPopover() {
         className={`flex items-center gap-2 border-b px-3 py-2.5 ${TINT_BG[tone]}`}
       >
         <span
-          className={`inline-block h-2.5 w-2.5 rounded-full ${DOT_BG[tone]} ${
-            tone === "green" ? "animate-pulse" : ""
-          }`}
+          className={`inline-block h-2.5 w-2.5 rounded-full ${DOT_BG[tone]}`}
           aria-hidden
         />
         <div className="min-w-0 flex-1">
           <p className="truncate text-xs font-semibold">{headerTitle}</p>
-          <p className="truncate text-[10px] text-muted-foreground">
+          <p className="truncate text-2xs text-muted-foreground">
             {headerSub}
           </p>
         </div>
         {backfillActive && (
-          <Badge className="border-blue-500/30 bg-blue-500/15 px-1.5 py-0 text-[9px] text-blue-500">
+          <Badge className="border-blue-500/30 bg-blue-500/15 px-1.5 py-0 text-2xs text-blue-500">
             Backfilling
           </Badge>
         )}
@@ -417,7 +415,7 @@ export function StatusPopover() {
                 )}
               </div>
               {loadedEngineInfo?.accel && (
-                <p className="mt-0.5 text-[10px] text-muted-foreground/80">
+                <p className="mt-0.5 text-2xs text-muted-foreground/80">
                   <span className="text-muted-foreground/50">Accelerator:</span>{" "}
                   <span
                     className="font-mono"
@@ -448,13 +446,13 @@ export function StatusPopover() {
               icon={Radio}
               label="Capture"
               right={
-                <span className="text-[10px] text-muted-foreground">
+                <span className="text-2xs text-muted-foreground">
                   {sourceLabel}
                 </span>
               }
             >
               {micActive && (
-                <p className="truncate text-[10px] text-muted-foreground/80">
+                <p className="truncate text-2xs text-muted-foreground/80">
                   <span className="text-muted-foreground/50">Device:</span>{" "}
                   {deviceName ?? "Default"}
                 </p>
@@ -566,7 +564,7 @@ export function StatusPopover() {
                           <Hash className="h-2.5 w-2.5" />
                           Session
                         </span>
-                        <span className="font-mono text-[10px] text-muted-foreground">
+                        <span className="font-mono text-2xs text-muted-foreground">
                           {sessionIdShort}
                         </span>
                       </div>
@@ -581,7 +579,7 @@ export function StatusPopover() {
             <Button
               variant="ghost"
               size="sm"
-              className="h-6 w-full text-[10px]"
+              className="h-6 w-full text-2xs"
               onClick={copyDebug}
             >
               <Copy className="mr-1 h-3 w-3" />
