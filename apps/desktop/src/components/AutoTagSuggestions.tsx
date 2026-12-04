@@ -38,7 +38,7 @@ export function AutoTagSuggestions({
 
   return (
     <div className="flex flex-wrap items-center gap-2 px-4 py-2 border-b bg-muted/30 animate-in fade-in-0 slide-in-from-top-1 duration-150">
-      <Badge variant="secondary" className="gap-1 text-[10px] uppercase tracking-wide font-medium">
+      <Badge variant="secondary" className="gap-1 text-2xs uppercase tracking-wide font-medium">
         <Sparkles className="h-3 w-3" />
         Recommended
       </Badge>
@@ -112,7 +112,7 @@ function SuggestionRow({
             </span>
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <div className="px-2 pt-1 pb-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+          <div className="px-2 pt-1 pb-0.5 text-2xs uppercase tracking-wide text-muted-foreground">
             Or pick a different folder
           </div>
           {folderTree.map((node) => (

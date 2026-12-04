@@ -57,7 +57,7 @@ function RecordingBadge() {
   if (sessionStopping) {
     return (
       <div
-        className="flex items-center gap-2 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 px-3 py-1 text-xs font-medium animate-pulse"
+        className="flex items-center gap-2 rounded-full bg-muted border border-border text-muted-foreground px-3 py-1 text-xs font-medium"
         aria-live="polite"
       >
         <Loader2 className="h-3 w-3 animate-spin" />
@@ -69,10 +69,10 @@ function RecordingBadge() {
   return (
     <button
       onClick={stopActiveSession}
-      className="flex items-center gap-2 rounded-full bg-destructive/10 border border-destructive/20 text-destructive px-3 py-1 text-xs font-medium hover:bg-destructive/20 transition-colors"
+      className="flex items-center gap-2 rounded-full bg-capture/10 border border-capture/25 text-foreground px-3 py-1 text-xs font-medium hover:bg-capture/20 transition-colors"
     >
-      <span className="h-2 w-2 rounded-full bg-destructive animate-pulse" />
-      <span className="font-mono">{formatElapsed(elapsed)}</span>
+      <span className="h-2 w-2 rounded-full bg-capture animate-pulse" />
+      <span className="font-mono tabular-nums">{formatElapsed(elapsed)}</span>
       <Square className="h-3 w-3" />
     </button>
   );

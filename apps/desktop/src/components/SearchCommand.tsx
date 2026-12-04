@@ -56,7 +56,7 @@ function TypeBadge({ type }: { type: "session" | "note" | "segment" | "folder" |
     dictation: "Dictation",
   };
   return (
-    <span className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${styles[type]}`}>
+    <span className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium ${styles[type]}`}>
       {labels[type]}
     </span>
   );
@@ -64,7 +64,7 @@ function TypeBadge({ type }: { type: "session" | "note" | "segment" | "folder" |
 
 function FooterKey({ children }: { children: ReactNode }) {
   return (
-    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border/50 bg-muted/50 px-1 text-[10px] font-medium keybind-display">
+    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border/50 bg-muted/50 px-1 text-2xs font-medium keybind-display">
       {children}
     </kbd>
   );

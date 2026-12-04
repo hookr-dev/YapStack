@@ -1,0 +1,169 @@
+import { render, screen, cleanup } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  tauriCoreMock,
+  tauriEventMock,
+  tauriWindowMock,
+  tauriDpiMock,
+  tauriWebviewWindowMock,
+  tauriSqlMock,
+  tauriCommandsMock,
+} from "@/test/tauri-mocks";
+import { BANNED_TERMS, PRESENCE_FIXTURES } from "@/test/presence-fixtures";
+import { useAppStore } from "@/stores/appStore";
+import { StatusCard } from "./StatusCard";
+import {
+  BACKGROUND_CATCHING_UP,
+  backgroundDownloading,
+  DIAGNOSTICS_LINK,
+  rewindReady,
+} from "./status-card-copy";
+
+vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
+vi.mock("@tauri-apps/api/event", () => tauriEventMock());
+vi.mock("@tauri-apps/api/window", () => tauriWindowMock());
+vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
+vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
+vi.mock("@tauri-apps/plugin-sql", () => tauriSqlMock());
+vi.mock("@/lib/tauri", () => tauriCommandsMock());
+
+const ring = (available_seconds: number) => ({
+  capacity_samples: 0,
+  samples_written: 0,
+  available_samples: 0,
+  capacity_seconds: 300,
+  available_seconds,
+  sample_rate: 48_000,
+  channels: 1,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useAppStore.setState({
+    enginePhase: "ready",
+    engineError: null,
+    modelDownloadProgress: null,
+    backfillActive: false,
+    captureStatus: {
+      state: "Capturing",
+      mic_active: true,
+      system_audio_active: true,
+      error_message: null,
+    },
+    bufferInfo: { mic: ring(272), system: null },
+    devices: [],
+    settings: { ...useAppStore.getState().settings, captureSource: "Mixed" },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("StatusCard", () => {
+  it.each(Object.entries(PRESENCE_FIXTURES))(
+    "shows the payload's words and no engineering terms: %s",
+    (_name, presence) => {
+      const { container } = render(
+        <StatusCard presence={presence} onOpenSettings={vi.fn()} />,
+      );
+      expect(container).toHaveTextContent(presence.title);
+      if (presence.detail) expect(container).toHaveTextContent(presence.detail);
+      expect(container).toHaveTextContent(presence.kept);
+      if (presence.action) {
+        expect(
+          screen.getByRole("button", { name: presence.action.label }),
+        ).toBeInTheDocument();
+      }
+      expect(container.textContent).not.toMatch(BANNED_TERMS);
+    },
+  );
+
+  it("offers no action unless the state needs you", () => {
+    render(
+      <StatusCard
+        presence={PRESENCE_FIXTURES["Rewind on"]}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      DIAGNOSTICS_LINK,
+    ]);
+    expect(screen.getByText(rewindReady(272))).toBeInTheDocument();
+  });
+
+  it("retries speech recognition from its Retry action", async () => {
+    const autoSetup = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({
+      autoSetup,
+      enginePhase: "error",
+      engineError: "ort session failed",
+    });
+    render(
+      <StatusCard
+        presence={PRESENCE_FIXTURES["Speech recognition didn't load"]}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(screen.getByText("ort session failed")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(autoSetup).toHaveBeenCalledExactlyOnceWith({ retry: true });
+  });
+
+  it("sends a mic problem to the audio settings", async () => {
+    const onOpenSettings = vi.fn();
+    render(
+      <StatusCard
+        presence={PRESENCE_FIXTURES["Microphone unavailable"]}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Open settings" }));
+    expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith("audio");
+  });
+
+  it("links to Diagnostics", async () => {
+    const onOpenSettings = vi.fn();
+    render(
+      <StatusCard
+        presence={PRESENCE_FIXTURES.Recording}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: DIAGNOSTICS_LINK }));
+    expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith("diagnostics");
+  });
+
+  it.each([
+    [
+      "a speech download",
+      { enginePhase: "downloading" as const, modelDownloadProgress: 41.6 },
+      backgroundDownloading(42),
+    ],
+    ["catching up from earlier", { backfillActive: true }, BACKGROUND_CATCHING_UP],
+  ])("names background work: %s", (_name, state, line) => {
+    useAppStore.setState(state);
+    render(
+      <StatusCard
+        presence={PRESENCE_FIXTURES["Rewind on, saving"]}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(line)).toBeInTheDocument();
+  });
+
+  it("shows only the meters for the sources being captured", () => {
+    useAppStore.setState({
+      settings: { ...useAppStore.getState().settings, captureSource: "MicOnly" },
+    });
+    render(
+      <StatusCard
+        presence={PRESENCE_FIXTURES["Rewind on"]}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole("meter")).toHaveLength(1);
+  });
+});

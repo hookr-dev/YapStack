@@ -43,7 +43,7 @@ export function AssignmentsSection() {
         <h4 className="text-[11px] font-medium uppercase text-muted-foreground">
           Assignments
         </h4>
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           Which Profile each AI feature uses by default.
         </p>
       </div>
@@ -63,7 +63,7 @@ export function AssignmentsSection() {
                 <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 <div className="min-w-0 space-y-0.5">
                   <Label className="text-xs">{row.label}</Label>
-                  <p className="text-[10px] text-muted-foreground">
+                  <p className="text-2xs text-muted-foreground">
                     {value === null
                       ? "No Profile assigned — AI feature disabled."
                       : row.helper}

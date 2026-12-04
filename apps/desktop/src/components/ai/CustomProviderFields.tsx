@@ -42,7 +42,7 @@ export function CustomBaseUrlField({
             key={p.url}
             type="button"
             onClick={() => onChange(p.url)}
-            className={`text-[10px] px-2 py-0.5 rounded border transition-colors ${
+            className={`text-2xs px-2 py-0.5 rounded border transition-colors ${
               baseUrl === p.url
                 ? "bg-muted border-border text-foreground"
                 : "border-border/50 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -126,12 +126,12 @@ export function CustomModelField({
         className="h-8 text-xs"
       />
       {error && (
-        <Badge variant="destructive" className="text-[10px] w-full justify-center">
+        <Badge variant="destructive" className="text-2xs w-full justify-center">
           {error}
         </Badge>
       )}
       {fetchedModels && fetchedModels.length === 0 && !error && (
-        <Badge variant="secondary" className="text-[10px] w-full justify-center">
+        <Badge variant="secondary" className="text-2xs w-full justify-center">
           Server returned no models
         </Badge>
       )}
