@@ -279,6 +279,9 @@ async clipboardPaste(text: string, autoPaste: boolean) : Promise<Result<null, Co
     else return { status: "error", error: e  as any };
 }
 },
+async polishText(text: string) : Promise<PolishedTextDto> {
+    return await TAURI_INVOKE("polish_text", { text });
+},
 /**
  * Reduce the system output volume by `amount` (0.0..=1.0) of its current
  * level — i.e. land on `current * (1 - amount)`. Snapshots the prior
@@ -1082,6 +1085,11 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+export type PolishedTextDto =
+/**
+ * Nothing worth delivering: empty, punctuation or only hesitations.
+ */
+{ kind: "nonActionable" } | { kind: "text"; text: string }
 /**
  * The workspace's sync capability levels as lane status shows them.
  */

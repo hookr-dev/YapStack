@@ -8414,6 +8414,7 @@ dependencies = [
  "yapstack-audio",
  "yapstack-common",
  "yapstack-crypto",
+ "yapstack-polish",
  "yapstack-sync",
  "yapstack-transcription",
 ]
@@ -8430,6 +8431,14 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "yapstack-polish"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

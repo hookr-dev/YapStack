@@ -175,6 +175,7 @@ export const tauriCommandsMock = () => ({
       },
     }),
     clipboardPaste: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+    polishText: vi.fn(async (text: string) => ({ kind: "text", text })),
     applyVolumeDuck: vi.fn().mockResolvedValue(undefined),
     restoreVolume: vi.fn().mockResolvedValue(undefined),
     checkScreenCapturePermission: vi
