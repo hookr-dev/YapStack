@@ -67,7 +67,7 @@ impl Window {
             Window::new(
                 at(&tz, from, 0),
                 at(&tz, from + Duration::days(days), 0),
-                text,
+                Some(text),
             )
         };
         let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
@@ -112,7 +112,7 @@ impl Window {
                 Ok(Window::new(
                     at(&tz, day, from),
                     at(&tz, day, 0) + Duration::hours(to),
-                    text,
+                    Some(text),
                 ))
             }
         }
@@ -139,10 +139,10 @@ impl Window {
         if finish <= begin {
             return Err(Error::Invalid("end must be after start".into()));
         }
-        Ok(Window::new(begin, finish, "between start and end"))
+        Ok(Window::new(begin, finish, None))
     }
 
-    fn new<Tz: TimeZone>(start: DateTime<Tz>, end: DateTime<Tz>, asked: &str) -> Window {
+    fn new<Tz: TimeZone>(start: DateTime<Tz>, end: DateTime<Tz>, asked: Option<&str>) -> Window {
         let (start, end) = (start.fixed_offset(), end.fixed_offset());
         let span = if start.date_naive() == end.date_naive()
             || end.time() == NaiveTime::MIN
@@ -168,7 +168,10 @@ impl Window {
         Window {
             start,
             end,
-            described: format!("{asked}: {span} (UTC{})", start.format("%:z")),
+            described: match asked {
+                Some(asked) => format!("{asked}: {span} (UTC{})", start.format("%:z")),
+                None => format!("{span} (UTC{})", start.format("%:z")),
+            },
         }
     }
 

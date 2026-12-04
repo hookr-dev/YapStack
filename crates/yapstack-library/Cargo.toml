@@ -14,7 +14,7 @@ fixture = ["dep:tempfile"]
 [dependencies]
 yapstack-schema = { path = "../yapstack-schema" }
 tempfile = { workspace = true, optional = true }
-# `hooks` provides the progress handler that enforces the per-statement time budget.
+# `hooks` provides the progress handler that enforces the per-call time budget.
 rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
 chrono = { workspace = true }
 serde = { workspace = true }
