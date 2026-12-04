@@ -82,12 +82,12 @@ struct ModelInstallerTests {
     }
 }
 
-struct FluidAudioTranscriberTests {
+struct FluidAudioModelLoaderTests {
     @Test func withoutTheModelItAsksForTheDownload() async {
         let installer = ModelInstaller(manifest: .parakeetTdtV3CoreML, parentDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
 
         await #expect(throws: TranscriptionFailure.speechModelMissing) {
-            try await FluidAudioTranscriber(installer: installer).transcribe(audioAt: URL(filePath: "/nonexistent.caf"))
+            try await FluidAudioModelLoader(installer: installer).load()
         }
     }
 
@@ -98,7 +98,9 @@ struct FluidAudioTranscriberTests {
     func transcribesARecordingOnDevice() async throws {
         let environment = ProcessInfo.processInfo.environment
         let installer = ModelInstaller(manifest: .parakeetTdtV3CoreML, parentDirectory: URL(filePath: try #require(environment["YAPSTACK_SPEECH_MODELS"])))
-        let text = try await FluidAudioTranscriber(installer: installer).transcribe(audioAt: URL(filePath: try #require(environment["YAPSTACK_SPEECH_FIXTURE"])))
+        let model = try await FluidAudioModelLoader(installer: installer).load()
+        let text = try await model.transcribe(audioAt: URL(filePath: try #require(environment["YAPSTACK_SPEECH_FIXTURE"])))
+        await model.unload()
 
         #expect(text.lowercased().contains("quick brown fox"))
     }

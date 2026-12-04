@@ -38,12 +38,6 @@ public enum TranscriptionFailure: String, Codable, Sendable, Error, CaseIterable
     }
 }
 
-/// A transcription engine. A failure keeps the audio and says why; nothing falls back to
-/// another recognizer.
-public protocol Transcriber: Sendable {
-    func transcribe(audioAt url: URL) async throws(TranscriptionFailure) -> String
-}
-
 /// Where a recording is in its life. The audio file exists in every state.
 public enum RecordingState: Codable, Sendable, Equatable {
     /// Written before the first sample. Finding it at launch means the app exited mid-recording.
