@@ -3,6 +3,7 @@ import {
   AppWindow,
   AudioLines,
   ChevronDown,
+  ClipboardPaste,
   Copy,
   Eye,
   EyeOff,
@@ -11,6 +12,7 @@ import {
   Square,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { RedactedText } from "@/components/RedactedText";
 import { YapStackIcon } from "@/components/YapStackIcon";
 import { BACKFILL_STEPS_SECONDS } from "@/lib/backfill";
 import { cn, formatElapsed, formatTime } from "@/lib/utils";
@@ -22,17 +24,8 @@ import type {
   TrayPanelSnapshot,
 } from "@/lib/events";
 
-/** Presence plus the one action a needs-you state offers. The Rust payload
- *  gains `action` with the status-words change; until then it is absent and
- *  the needs-you line shows no button. */
-export type PanelPresence = ShellPresence & {
-  action?: {
-    kind: Exclude<TrayPanelAction, "start_rewind">;
-    label: string;
-  } | null;
-};
-
-export type CopyOutcome = { id: string; ok: boolean };
+/** What the last Copy or Paste did to one item, shown in place of its time. */
+export type ItemOutcome = { id: string; label: string; ok: boolean };
 
 export interface TrayPanelActions {
   record: () => void;
@@ -40,17 +33,22 @@ export interface TrayPanelActions {
   startFromEarlier: (seconds: number | "all") => void;
   run: (action: TrayPanelAction) => void;
   copy: (item: TrayPanelItem) => void;
+  paste: (item: TrayPanelItem) => void;
+  openAccessibilitySettings: () => void;
   open: (destination: TrayPanelDestination) => void;
   setHideText: (hide: boolean) => void;
   close: () => void;
 }
 
 export interface TrayPanelViewProps {
-  presence: PanelPresence | null;
+  presence: ShellPresence | null;
   snapshot: TrayPanelSnapshot | null;
   rewindSeconds: number;
   now: number;
-  copied: CopyOutcome | null;
+  outcome: ItemOutcome | null;
+  /** A paste fell back to copying because Accessibility is off. */
+  needsAccessibility: boolean;
+  /** Also gates Paste: Windows is Copy only. */
   isMac: boolean;
   actions: TrayPanelActions;
 }
@@ -84,26 +82,6 @@ function clockTime(at: number, now: number): string {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-/** Text drawn as neutral bars of the same shape, for screen sharing. */
-function Redacted({ text, words }: { text: string; words: number }) {
-  return (
-    <span aria-label="Text hidden" className="select-none">
-      {text
-        .split(/\s+/)
-        .filter(Boolean)
-        .slice(0, words)
-        .map((word, i) => (
-          <span
-            key={i}
-            aria-hidden
-            className="mr-[0.3em] inline-block h-[0.55em] rounded-[2px] bg-muted-foreground/25 align-middle"
-            style={{ width: `${Math.min(word.length, 14) * 0.5}em` }}
-          />
-        ))}
-    </span>
-  );
-}
-
 function ItemText({
   item,
   hideText,
@@ -114,7 +92,7 @@ function ItemText({
   words: number;
 }) {
   if (hideText && item.kind === "dictation") {
-    return <Redacted text={item.text} words={words} />;
+    return <RedactedText text={item.text} words={words} />;
   }
   return <>{item.text || "Untitled"}</>;
 }
@@ -124,7 +102,8 @@ export function TrayPanelView({
   snapshot,
   rewindSeconds,
   now,
-  copied,
+  outcome,
+  needsAccessibility,
   isMac,
   actions,
 }: TrayPanelViewProps) {
@@ -148,6 +127,14 @@ export function TrayPanelView({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (isMac && e.metaKey && e.key === "Enter") {
+        if (e.repeat) return;
+        const target = activeItem?.kind === "dictation" ? activeItem : snapshot?.latest;
+        if (!target) return;
+        e.preventDefault();
+        actions.paste(target);
+        return;
+      }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       switch (e.key) {
         case "Escape":
@@ -179,8 +166,8 @@ export function TrayPanelView({
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const copiedLabel = (item: TrayPanelItem) =>
-    copied?.id === item.id ? (copied.ok ? "Copied" : "Couldn't copy") : null;
+  const outcomeFor = (item: TrayPanelItem) => (outcome?.id === item.id ? outcome : null);
+  const latestOutcome = snapshot?.latest ? outcomeFor(snapshot.latest) : null;
 
   return (
     <div
@@ -359,25 +346,55 @@ export function TrayPanelView({
             <span
               className={cn(
                 "truncate text-xs text-muted-foreground",
-                copied?.id === snapshot.latest.id &&
-                  (copied.ok ? "text-success" : "text-destructive"),
+                latestOutcome && (latestOutcome.ok ? "text-success" : "text-destructive"),
               )}
             >
-              {copiedLabel(snapshot.latest) ??
+              {latestOutcome?.label ??
                 [snapshot.latest.meta, relativeTime(snapshot.latest.at, now)]
                   .filter(Boolean)
                   .join(" · ")}
             </span>
-            <Button
-              variant="outline"
-              size="xs"
-              onClick={() => actions.copy(snapshot.latest!)}
-            >
-              <Copy />
-              Copy
-            </Button>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                variant="outline"
+                size="xs"
+                onClick={() => actions.copy(snapshot.latest!)}
+              >
+                <Copy />
+                Copy
+              </Button>
+              {isMac && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  title="Paste into the app you were using (⌘↩)"
+                  aria-keyshortcuts="Meta+Enter"
+                  onClick={() => actions.paste(snapshot.latest!)}
+                >
+                  <ClipboardPaste />
+                  Paste
+                </Button>
+              )}
+            </div>
           </div>
         </section>
+      )}
+
+      {needsAccessibility && (
+        <p
+          role="status"
+          className="shrink-0 border-t border-border px-3 py-2.5 text-xs text-muted-foreground"
+        >
+          Copied. To paste straight into apps, allow YapStack in Accessibility.{" "}
+          <Button
+            variant="link"
+            size="inline"
+            className="text-xs"
+            onClick={actions.openAccessibilitySettings}
+          >
+            Open Accessibility Settings
+          </Button>
+        </p>
       )}
 
       <section
@@ -392,7 +409,7 @@ export function TrayPanelView({
         <ul>
           {snapshot?.recent.map((item, i) => {
             const index = snapshot.latest ? i + 1 : i;
-            const flash = copiedLabel(item);
+            const flash = outcomeFor(item);
             const Icon = item.kind === "dictation" ? Mic : AudioLines;
             return (
               <li key={item.id}>
@@ -411,10 +428,10 @@ export function TrayPanelView({
                   <span
                     className={cn(
                       "shrink-0 text-2xs tabular-nums text-muted-foreground",
-                      flash && (copied?.ok ? "text-success" : "text-destructive"),
+                      flash && (flash.ok ? "text-success" : "text-destructive"),
                     )}
                   >
-                    {flash ??
+                    {flash?.label ??
                       [item.kind === "session" ? item.meta : null, clockTime(item.at, now)]
                         .filter(Boolean)
                         .join(" · ")}

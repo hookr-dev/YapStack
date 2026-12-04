@@ -394,6 +394,19 @@ async hideTrayPanel() : Promise<void> {
     await TAURI_INVOKE("hide_tray_panel");
 },
 /**
+ * Pastes `text` into the app the user was in before opening the panel. The
+ * panel never activates YapStack, so hiding it hands key focus back to that
+ * app's window, and the dictation paste then lands there.
+ */
+async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("paste_from_panel", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Snapshot of recent entries from the in-memory ring buffer.
  * `limit` caps the number returned (default 500 = the full buffer).
  */
@@ -1089,6 +1102,12 @@ export type LogLevel = "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
  */
 export type LoginBeginResultDto = { saltMismatch: boolean }
 export type MixConfigDto = { mic_gain: number; system_gain: number; normalize: boolean }
+export type PanelPaste = "pasted" |
+/**
+ * Copied only: macOS won't let YapStack send the paste keystroke until
+ * it is allowed in Accessibility.
+ */
+"needs_accessibility"
 export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 /**
  * Parakeet model variant: the int8 ONNX bundle, or the CoreML build that

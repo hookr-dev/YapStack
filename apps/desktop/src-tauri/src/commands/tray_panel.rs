@@ -10,8 +10,14 @@
 
 use std::sync::Mutex;
 
+use serde::Serialize;
+use specta::Type;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, WebviewWindow};
+
+use super::dictation::clipboard_paste;
+use super::error::CommandError;
+use super::permissions::accessibility_trusted;
 
 pub const WINDOW_TRAY_PANEL: &str = "tray-panel";
 pub const OPENED_EVENT: &str = "tray-panel:opened";
@@ -228,6 +234,30 @@ pub fn install(app: &AppHandle) {
 #[specta::specta]
 pub fn hide_tray_panel(app: AppHandle) {
     hide(&app);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelPaste {
+    Pasted,
+    /// Copied only: macOS won't let YapStack send the paste keystroke until
+    /// it is allowed in Accessibility.
+    NeedsAccessibility,
+}
+
+/// Pastes `text` into the app the user was in before opening the panel. The
+/// panel never activates YapStack, so hiding it hands key focus back to that
+/// app's window, and the dictation paste then lands there.
+#[tauri::command]
+#[specta::specta]
+pub async fn paste_from_panel(app: AppHandle, text: String) -> Result<PanelPaste, CommandError> {
+    if !accessibility_trusted() {
+        clipboard_paste(text, false).await?;
+        return Ok(PanelPaste::NeedsAccessibility);
+    }
+    hide(&app);
+    clipboard_paste(text, true).await?;
+    Ok(PanelPaste::Pasted)
 }
 
 #[cfg(test)]

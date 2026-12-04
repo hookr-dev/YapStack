@@ -1,4 +1,5 @@
-//! macOS capture-permission helpers.
+//! macOS capture-permission helpers, plus the Accessibility check that
+//! synthesized keystrokes need.
 //!
 //! On macOS 14.2+ the Core Audio process tap used by cpal's system audio
 //! loopback is gated by the Screen Recording TCC permission. Requesting that
@@ -29,6 +30,21 @@ pub enum ScreenCapturePermissionDto {
 extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
+/// Whether macOS lets YapStack send keystrokes to other apps. Always true
+/// elsewhere, where no such permission exists.
+pub fn accessibility_trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    return unsafe { AXIsProcessTrusted() };
+    #[cfg(not(target_os = "macos"))]
+    true
 }
 
 #[cfg(target_os = "macos")]

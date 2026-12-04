@@ -1,7 +1,17 @@
 {
   "$schema": "https://raw.githubusercontent.com/tauri-apps/tauri/dev/crates/tauri-utils/schema/capability.json",
   "identifier": "tray-panel",
-  "description": "The menu bar / tray panel: events to and from the main window, nothing else",
+  "description": "The menu bar / tray panel: events to and from the main window, and opening the Accessibility pane of System Settings",
   "windows": ["tray-panel"],
-  "permissions": ["core:default"]
+  "permissions": [
+    "core:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        }
+      ]
+    }
+  ]
 }
