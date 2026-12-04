@@ -1,21 +1,8 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { VolumeOff } from "lucide-react";
-import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/appStore";
-import {
-  includesSystemAudio,
-  SCREEN_CAPTURE_SETTINGS_URL,
-} from "@/lib/screen-capture-permission";
-
-async function openScreenRecordingSettings() {
-  try {
-    await openUrl(SCREEN_CAPTURE_SETTINGS_URL);
-  } catch (e) {
-    console.error("Failed to open System Settings:", e);
-    toast.error("Couldn't open System Settings");
-  }
-}
+import { includesSystemAudio } from "@/lib/screen-capture-permission";
+import { openPrivacyPane } from "@/lib/os-permissions";
 
 /** Shown on a live recording that runs mic-only because macOS Screen Recording is off. */
 export function SystemAudioOffNotice() {
@@ -40,7 +27,7 @@ export function SystemAudioOffNotice() {
         variant="outline"
         size="xs"
         className="shrink-0"
-        onClick={() => void openScreenRecordingSettings()}
+        onClick={() => void openPrivacyPane("ScreenRecording")}
       >
         Open System Settings
       </Button>

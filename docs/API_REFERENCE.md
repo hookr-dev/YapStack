@@ -558,6 +558,18 @@ Five managed states. The Tauri-facing names (rather than full type definitions) 
 | `get_buffer_info` | — | `BufferStatusDto` |
 | `peek_capture_energy` | `window_secs: f32` (must be finite > 0; `InvalidInput` otherwise) | `{ mic_rms, system_rms }` (live RMS over the last `window_secs`, used by the recording beacon) |
 
+### Permission Commands (`commands/permissions.rs`)
+| Command | Args | Returns |
+|---------|------|---------|
+| `check_screen_capture_permission` | — | `ScreenCapturePermissionDto` |
+| `request_screen_capture_permission` | — | `ScreenCapturePermissionDto` |
+| `check_microphone_permission` | — | `PermissionStatusDto` |
+| `check_accessibility_permission` | — | `PermissionStatusDto` |
+| `check_automation_permission` | — | `PermissionStatusDto` |
+| `open_privacy_settings` | `pane: PrivacyPane` | `()` |
+
+Every `check_*` reads status without prompting; only `request_screen_capture_permission` shows an OS prompt. macOS reports Accessibility and Screen Recording only as trusted or not, so "not trusted" comes back as `NotDetermined`. Windows has no non-prompting mic check, so `check_microphone_permission` there reports `Denied` from the last capture error when WASAPI refused the device (`E_ACCESSDENIED`, the privacy switch). Automation is checked against System Events, which macOS paste drives through `osascript`. `open_privacy_settings` opens the exact privacy pane on macOS and `ms-settings:privacy-microphone` on Windows, and returns `InvalidInput` for a pane the platform has no page for. Platforms without a check return `Unavailable`.
+
 ### Capture Commands (`commands/capture.rs`)
 | Command | Args | Returns |
 |---------|------|---------|

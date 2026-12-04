@@ -10,6 +10,12 @@ import { createAIClient, markdownToBasicHtml, describeAIRequestError } from "@/l
 import { resolveModel } from "@/lib/ai-config";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
+import { isPasteBlocked } from "@/lib/os-permissions";
+import {
+  PASTE_BLOCKED_ACTION,
+  PASTE_BLOCKED_BODY,
+  PASTE_BLOCKED_TITLE,
+} from "@/components/welcome/welcome-copy";
 import { trackDictationStarted, trackDictationCompleted, trackDictationFailed, trackDictationCancelled } from "@/lib/analytics";
 
 type DictationState = "idle" | "recording" | "transcribing" | "processing" | "cancelling" | "done";
@@ -118,6 +124,11 @@ async function focusMainWindow() {
   } catch {
     // Graceful degradation
   }
+}
+
+function openPermissionHelper() {
+  useAppStore.getState().setWelcomeVisibility("open");
+  focusMainWindow();
 }
 
 function openAISettings() {
@@ -515,6 +526,7 @@ export function useDictation() {
 
         let resultState: DeliveredState | "error";
         let noteSessionId: string | null = null;
+        let pasteBlocked = false;
 
         if (action === "new-note") {
           try {
@@ -532,6 +544,17 @@ export function useDictation() {
             console.error("Failed to create note from dictation:", noteErr);
             await commands.clipboardPaste(text, false);
             resultState = "copied";
+          }
+        } else if (action === "paste" && (await isPasteBlocked())) {
+          // Paste would fail without the permission; copy and say so.
+          const copyResult = await commands.clipboardPaste(text, false);
+          if (copyResult.status === "error") {
+            console.error("clipboard_paste error:", copyResult.error.message);
+            resultState = "error";
+          } else {
+            resultState = "copied";
+            pasteBlocked = true;
+            useAppStore.getState().setPasteBlocked(true);
           }
         } else {
           const shouldPaste = action === "paste";
@@ -598,6 +621,25 @@ export function useDictation() {
             hideBubble();
             setIdle();
           }, 1200);
+        } else if (pasteBlocked) {
+          emitBubbleState("paste-blocked");
+          await showBubble();
+          toast.error(PASTE_BLOCKED_TITLE, {
+            description: PASTE_BLOCKED_BODY,
+            duration: 10_000,
+            action: { label: PASTE_BLOCKED_ACTION, onClick: openPermissionHelper },
+          });
+          if (aiFailureReason !== null) {
+            toast.error("AI rewrite didn't run", {
+              description: `${slot.name}: ${aiFailureReason} ${RAW_DELIVERY.copied.kept}`,
+              duration: 10_000,
+              action: { label: "Open AI settings", onClick: openAISettings },
+            });
+          }
+          setTimeout(() => {
+            hideBubble();
+            setIdle();
+          }, AI_FAILED_DISPLAY_MS);
         } else if (aiFailureReason !== null) {
           const raw = RAW_DELIVERY[resultState];
           emitBubbleState(raw.bubble);

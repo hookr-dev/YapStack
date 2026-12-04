@@ -16,6 +16,7 @@ import { NoteDetailView } from "@/components/NoteDetailView";
 import { NoteCardList } from "@/components/NoteCardList";
 import { ListContextBar } from "@/components/ListContextBar";
 import { WelcomePage } from "@/components/welcome/WelcomePage";
+import { usePermissionRecheck } from "@/hooks/usePermissionRecheck";
 import {
   ResizablePanelGroup,
   ResizablePanel,
@@ -56,6 +57,7 @@ export function AppLayout() {
     activationConstraint: { distance: 5 },
   });
   const sensors = useSensors(pointerSensor);
+  usePermissionRecheck();
 
   const [activeSession, setActiveSession] = useState<{
     id: string;

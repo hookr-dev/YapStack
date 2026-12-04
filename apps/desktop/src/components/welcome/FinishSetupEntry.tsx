@@ -1,13 +1,13 @@
 import { CircleAlert } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { useSetupChecklist } from "@/hooks/useSetupChecklist";
-import { brokenRequiredRows } from "@/lib/setup-checklist";
+import { blockedRows } from "@/lib/setup-checklist";
 import { FINISH_SETUP } from "./welcome-copy";
 
-/// A quiet sidebar entry back into the welcome, shown only while a required
-/// setup row is broken and nothing is being captured.
+/// A quiet sidebar entry back into the welcome, shown only while a setup row
+/// is broken and nothing is being captured.
 export function FinishSetupEntry() {
-  const broken = brokenRequiredRows(useSetupChecklist());
+  const broken = blockedRows(useSetupChecklist());
   const capturing = useAppStore((s) => s.liveTranscriptionActive || s.dictationSessionId !== null);
   const setWelcomeVisibility = useAppStore((s) => s.setWelcomeVisibility);
   if (broken === 0 || capturing) return null;

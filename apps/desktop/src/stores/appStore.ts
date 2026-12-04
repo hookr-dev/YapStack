@@ -3,6 +3,7 @@ import { persist } from "zustand/middleware";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { commands } from "@/lib/tauri";
+import { pasteBlockedBy } from "@/lib/os-permissions";
 import { commandErrorMessage } from "@/lib/command-error";
 import { log } from "@/lib/logger";
 import {
@@ -63,6 +64,9 @@ import type {
   EngineDescriptorDto,
   ParakeetModelInfoDto,
   SortformerModelInfoDto,
+  PermissionStatusDto,
+  CommandError,
+  Result,
 } from "@/lib/tauri";
 import {
   createSession as dbCreateSession,
@@ -318,6 +322,12 @@ export type SettingsRequest =
 
 export type WelcomeVisibility = "auto" | "open" | "closed";
 
+export interface OsPermissions {
+  microphone: PermissionStatusDto;
+  accessibility: PermissionStatusDto;
+  automation: PermissionStatusDto;
+}
+
 export interface OnboardingState {
   completedFlows: Record<string, string>; // flowId → ISO timestamp
 }
@@ -428,6 +438,11 @@ interface AppState {
   bufferInfo: BufferStatusDto | null;
   /// Read once at launch without prompting; null until then.
   screenCapturePermission: ScreenCapturePermission | null;
+  /// Read without prompting by `refreshPermissions`; null until the first read.
+  osPermissions: OsPermissions | null;
+  /// A paste this launch found Accessibility or Automation off and copied
+  /// instead. In memory only.
+  pasteBlocked: boolean;
 
   // Navigation
   currentView: "note-list" | "note-detail" | "settings";
@@ -655,6 +670,10 @@ interface AppState {
   /// Shows the macOS Screen Recording prompt when `source` needs system audio
   /// and the app has never asked. Call only from an explicit user action.
   requestScreenCaptureIfUndetermined: (source: CaptureSourceDto) => void;
+  /// Re-reads the mic, Accessibility, Automation and Screen Recording
+  /// permissions without prompting.
+  refreshPermissions: () => Promise<void>;
+  setPasteBlocked: (blocked: boolean) => void;
   setBufferInfo: (info: BufferStatusDto) => void;
   setModelDownloadProgress: (p: number | null) => void;
 
@@ -1152,6 +1171,8 @@ function createAppStore() {
       captureStatus: null,
       bufferInfo: null,
       screenCapturePermission: null,
+      osPermissions: null,
+      pasteBlocked: false,
       currentView: "note-list",
       selectedSessionId: null,
       listFilter: { type: "all" },
@@ -1240,6 +1261,31 @@ function createAppStore() {
           settings: { ...state.settings, screenCapturePermissionRequested: true },
         }));
       },
+
+      refreshPermissions: async () => {
+        const read = async (
+          check: () => Promise<Result<PermissionStatusDto, CommandError>>,
+        ): Promise<PermissionStatusDto> => {
+          const r = await check();
+          return r.status === "ok" ? r.data : "Unavailable";
+        };
+        const [microphone, accessibility, automation, screen] = await Promise.all([
+          read(commands.checkMicrophonePermission),
+          read(commands.checkAccessibilityPermission),
+          read(commands.checkAutomationPermission),
+          commands.checkScreenCapturePermission(),
+        ]);
+        set((state) => ({
+          osPermissions: { microphone, accessibility, automation },
+          pasteBlocked: state.pasteBlocked && pasteBlockedBy(accessibility, automation),
+          // Only a grant is news: "not granted" after asking stays Denied
+          // (UX8a), and the launch-time read already set the rest.
+          ...(screen.status === "ok" && screen.data === "Granted"
+            ? { screenCapturePermission: "Granted" as const }
+            : {}),
+        }));
+      },
+      setPasteBlocked: (pasteBlocked) => set({ pasteBlocked }),
       setBufferInfo: (info) => set({ bufferInfo: info }),
       setModelDownloadProgress: (p) => set({ modelDownloadProgress: p }),
       setDictationSessionId: (id) => set({ dictationSessionId: id }),

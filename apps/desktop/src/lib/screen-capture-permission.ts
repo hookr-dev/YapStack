@@ -12,9 +12,6 @@ export type ScreenCapturePermission =
   | "Denied"
   | "Unavailable";
 
-export const SCREEN_CAPTURE_SETTINGS_URL =
-  "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
-
 export function deriveScreenCapturePermission(
   status: ScreenCapturePermissionDto,
   requestedBefore: boolean,

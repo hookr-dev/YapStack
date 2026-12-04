@@ -18,6 +18,12 @@ export interface SetupSnapshot {
   captureSource: CaptureSourceDto;
   systemAudio: PermissionState;
   hasDictated: boolean;
+  /// A dictation slot is set to paste.
+  pastes: boolean;
+  accessibility: PermissionState;
+  automation: PermissionState;
+  /// A paste this launch was stopped for want of permission. In memory only.
+  pasteBlocked: boolean;
   aiConnected: boolean;
   syncEnabled: boolean;
 }
@@ -27,6 +33,7 @@ export type SetupRowId =
   | "mic"
   | "windows-mic-privacy"
   | "system-audio"
+  | "paste"
   | "dictation"
   | "ai"
   | "sync";
@@ -78,6 +85,17 @@ export function deriveSetupChecklist(s: SetupSnapshot): SetupRow[] {
     rows.push({ id: "system-audio", required: false, status: permissionStatus(s.systemAudio) });
   }
 
+  if (s.platform === "macos" && s.pastes) {
+    // Automation not yet asked is fine: macOS asks on the first paste.
+    const status: SetupRowStatus =
+      s.automation === "Denied" || s.pasteBlocked
+        ? "blocked"
+        : s.accessibility === "Granted"
+          ? "done"
+          : "open";
+    rows.push({ id: "paste", required: false, status });
+  }
+
   rows.push(
     { id: "ai", required: false, status: s.aiConnected ? "done" : "open" },
     { id: "sync", required: false, status: s.syncEnabled ? "done" : "open" },
@@ -94,8 +112,10 @@ export function requiredDone(rows: SetupRow[]): boolean {
   return rows.every((r) => !r.required || r.status === "done");
 }
 
-/// Required rows that are broken: what brings back the "Finish setup" entry
-/// for someone who already finished the welcome.
-export function brokenRequiredRows(rows: SetupRow[]): number {
-  return rows.filter((r) => r.required && r.status === "blocked").length;
+/// Rows that are broken: what brings back the "Finish setup" entry for
+/// someone who already finished the welcome. Only a feature the person uses
+/// can break: an optional row is blocked only for a capture source or a
+/// dictation output they chose.
+export function blockedRows(rows: SetupRow[]): number {
+  return rows.filter((r) => r.status === "blocked").length;
 }

@@ -25,6 +25,8 @@ import {
   type SetupRowStatus,
 } from "@/lib/setup-checklist";
 import { getBinding } from "@/lib/shortcuts";
+import { openPrivacyPane } from "@/lib/os-permissions";
+import { PermissionHelper } from "./PermissionHelper";
 import { cn, formatGlobalShortcutDisplay } from "@/lib/utils";
 import * as copy from "./welcome-copy";
 
@@ -121,22 +123,17 @@ function ChecklistRow({
       return (
         <RowShell status={row.status} current={current} title={copy.WINDOWS_MIC_TITLE}>
           <p>{copy.WINDOWS_MIC_BODY}</p>
+          <Button size="xs" variant="outline" onClick={() => void openPrivacyPane("Microphone")}>
+            {copy.OPEN_WINDOWS_SETTINGS}
+          </Button>
         </RowShell>
       );
     case "dictation":
       return <DictationRow row={row} current={current} />;
     case "system-audio":
-      return (
-        <RowShell
-          status={row.status}
-          current={current}
-          title={copy.SYSTEM_AUDIO_TITLE}
-          optional
-          done={copy.SYSTEM_AUDIO_DONE}
-        >
-          <p>{copy.SYSTEM_AUDIO_OPEN}</p>
-        </RowShell>
-      );
+      return <SystemAudioRow row={row} current={current} />;
+    case "paste":
+      return <PasteRow row={row} current={current} />;
     case "ai":
       return <AIRow row={row} current={current} />;
     case "sync":
@@ -249,7 +246,10 @@ function MicRow({
   return (
     <RowShell status={row.status} current={current} title={copy.MIC_TITLE} done={copy.MIC_DONE}>
       {row.status === "blocked" ? (
-        <p>{copy.MIC_BLOCKED}</p>
+        <>
+          <p>{copy.MIC_BLOCKED}</p>
+          <PermissionHelper pane="Microphone" />
+        </>
       ) : testing ? (
         <MicTest onHeard={onHeard} />
       ) : (
@@ -298,6 +298,48 @@ function DictationRow({ row, current }: { row: SetupRow; current: boolean }) {
             {copy.DICTATION_TURN_ON}
           </Button>
         </>
+      )}
+    </RowShell>
+  );
+}
+
+function SystemAudioRow({ row, current }: { row: SetupRow; current: boolean }) {
+  const captureSource = useAppStore((s) => s.settings.captureSource);
+  const requestScreenCapture = useAppStore((s) => s.requestScreenCaptureIfUndetermined);
+  return (
+    <RowShell
+      status={row.status}
+      current={current}
+      title={copy.SYSTEM_AUDIO_TITLE}
+      optional
+      done={copy.SYSTEM_AUDIO_DONE}
+    >
+      {row.status === "blocked" ? (
+        <>
+          <p>{copy.SYSTEM_AUDIO_BLOCKED}</p>
+          {/* macOS applies a Screen Recording grant only after a relaunch. */}
+          <PermissionHelper pane="ScreenRecording" needsRelaunch />
+        </>
+      ) : (
+        <>
+          <p>{copy.SYSTEM_AUDIO_OPEN}</p>
+          <Button size="xs" variant="outline" onClick={() => requestScreenCapture(captureSource)}>
+            {copy.SYSTEM_AUDIO_ALLOW}
+          </Button>
+        </>
+      )}
+    </RowShell>
+  );
+}
+
+function PasteRow({ row, current }: { row: SetupRow; current: boolean }) {
+  const accessibility = useAppStore((s) => s.osPermissions?.accessibility);
+  const automationDenied = useAppStore((s) => s.osPermissions?.automation === "Denied");
+  return (
+    <RowShell status={row.status} current={current} title={copy.PASTE_TITLE} optional done={copy.PASTE_DONE}>
+      <p>{row.status === "blocked" ? copy.PASTE_ROW_BLOCKED : copy.PASTE_OPEN}</p>
+      {(automationDenied || accessibility !== "Granted") && (
+        <PermissionHelper pane={automationDenied ? "Automation" : "Accessibility"} />
       )}
     </RowShell>
   );

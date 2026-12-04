@@ -9,9 +9,8 @@ import {
   tauriWebviewWindowMock,
   tauriSqlMock,
   tauriCommandsMock,
-  tauriOpenerMock,
 } from "@/test/tauri-mocks";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { commands } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import type { ScreenCapturePermission } from "@/lib/screen-capture-permission";
 import type { CaptureSourceDto } from "@/lib/types";
@@ -23,7 +22,6 @@ vi.mock("@tauri-apps/api/window", () => tauriWindowMock());
 vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
 vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
 vi.mock("@tauri-apps/plugin-sql", () => tauriSqlMock());
-vi.mock("@tauri-apps/plugin-opener", () => tauriOpenerMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
 vi.mock("@aptabase/tauri", () => ({
   trackEvent: vi.fn().mockResolvedValue(undefined),
@@ -52,9 +50,7 @@ describe("SystemAudioOffNotice", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Open System Settings" }),
     );
-    expect(openUrl).toHaveBeenCalledWith(
-      "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-    );
+    expect(commands.openPrivacySettings).toHaveBeenCalledWith("ScreenRecording");
   });
 
   it.each<ScreenCapturePermission>(["Granted", "NotDetermined", "Unavailable"])(
