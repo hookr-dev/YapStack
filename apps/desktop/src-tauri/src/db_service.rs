@@ -1493,6 +1493,15 @@ mod tests {
         crate::db::migrations().iter().map(|m| m.version).collect()
     }
 
+    /// What a pre-v31 DB applies on upgrade: every later migration, with v31
+    /// recorded instead of applied when the column is already there.
+    fn versions_from_31(column_present: bool) -> Vec<i64> {
+        all_versions()
+            .into_iter()
+            .filter(|&v| v > 31 || (v == 31 && !column_present))
+            .collect()
+    }
+
     fn service_with_schema() -> (tempfile::TempDir, DbService) {
         let (dir, path) = temp_db();
         let svc = DbService::open(&path).expect("open service");
@@ -2332,7 +2341,11 @@ mod tests {
         assert_eq!(synced_index_set(conn).len(), 2);
 
         let applied = run_migrations(conn).unwrap();
-        assert_eq!(applied, vec![18], "only v18 is pending, and it applies");
+        assert_eq!(applied.first(), Some(&18), "v18 is pending, and it applies");
+        assert!(
+            applied[1..].iter().all(|&v| v > 31),
+            "v19–v31 apply nothing here; only later migrations follow: {applied:?}"
+        );
         assert_eq!(synced_index_set(conn), fresh_index_set());
         assert_crr_triggers_fresh(conn);
         // Writes still capture after the index restore.
@@ -2866,7 +2879,7 @@ mod tests {
             }
 
             let applied = run_migrations(&conn).unwrap();
-            let expected: Vec<i64> = if renderer_patched { vec![] } else { vec![31] };
+            let expected = versions_from_31(renderer_patched);
             assert_eq!(applied, expected, "renderer_patched={renderer_patched}");
             assert_eq!(recorded_versions(&conn), all_versions());
             assert_eq!(full_schema(&conn), full_schema(&fresh));
@@ -2896,7 +2909,7 @@ mod tests {
             yapstack_sync::schema::crr_migrate(conn).unwrap();
 
             let applied = run_migrations(conn).unwrap();
-            let expected: Vec<i64> = if renderer_patched { vec![] } else { vec![31] };
+            let expected = versions_from_31(renderer_patched);
             assert_eq!(applied, expected, "renderer_patched={renderer_patched}");
             assert_eq!(recorded_versions(conn), all_versions());
             assert_crr_triggers_fresh(conn);

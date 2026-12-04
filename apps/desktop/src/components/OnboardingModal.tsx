@@ -2,8 +2,8 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useAppStore } from "@/stores/appStore";
 import type { ThemeMode } from "@/stores/appStore";
 import { getActiveFlow, type StepNav } from "./onboarding-utils";
-import { testConnection, fetchCustomModels } from "@/lib/ai";
-import type { AIProviderKind, Connection, Profile } from "@/lib/ai";
+import { testModel, fetchCustomModels, uniqueProviderLabel } from "@/lib/ai";
+import type { AIProviderKind, Provider } from "@/lib/ai";
 import {
   CustomBaseUrlField,
   CustomModelField,
@@ -334,7 +334,7 @@ const PROVIDER_LABELS: Record<AIProviderKind, string> = {
 };
 
 // Default baseUrls per kind. Mirrors the values used elsewhere
-// (ConnectionEditorDialog) — kept inline to avoid coupling onboarding to a
+// (ProviderEditorDialog) — kept inline to avoid coupling onboarding to a
 // shared catalog that exists only for this purpose.
 const DEFAULT_BASE_URLS: Record<AIProviderKind, string> = {
   openai: "https://api.openai.com/v1",
@@ -381,10 +381,9 @@ function AIStep({
   );
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{
-    ok: boolean;
-    error?: string;
-  } | null>(null);
+  const [testResult, setTestResult] = useState<
+    { ok: true } | { ok: false; error: string } | null
+  >(null);
 
   function handleKindChange(next: AIProviderKind) {
     setKind(next);
@@ -394,18 +393,17 @@ function AIStep({
     setTestResult(null);
   }
 
-  async function handleTestConnection() {
+  async function handleTest() {
     setTesting(true);
     setTestResult(null);
-    const probeConnection: Connection = {
+    const probe: Provider = {
       id: "__probe__",
-      name: PROVIDER_LABELS[kind],
       kind,
+      label: PROVIDER_LABELS[kind],
       baseUrl,
       apiKey,
     };
-    const result = await testConnection(probeConnection, model);
-    setTestResult(result);
+    setTestResult(await testModel(probe, model));
     setTesting(false);
   }
 
@@ -414,8 +412,8 @@ function AIStep({
       onNext();
       return;
     }
-    // Try to fetch the model catalog so the Profile picker in Settings has
-    // something to show later. Non-blocking — failures are normal for
+    // Try to fetch the model catalog so the model pickers have something to
+    // show later. Non-blocking — failures are normal for
     // unreachable local servers and shouldn't stop onboarding.
     let available: string[] | undefined = fetchedModels;
     if (available === undefined) {
@@ -425,36 +423,27 @@ function AIStep({
         available = undefined;
       }
     }
-    const connection: Connection = {
+    const provider: Provider = {
       id: crypto.randomUUID(),
-      name: PROVIDER_LABELS[kind],
       kind,
+      label: uniqueProviderLabel(aiConfig.providers, kind, PROVIDER_LABELS[kind]),
       baseUrl,
       apiKey: apiKey.trim(),
       ...(available !== undefined && { availableModels: available }),
       ...(available !== undefined && { fetchedAt: new Date().toISOString() }),
     };
-    const profile: Profile = {
-      id: crypto.randomUUID(),
-      name: `${PROVIDER_LABELS[kind]} · ${model.trim()}`,
-      connectionId: connection.id,
-      model: model.trim(),
-    };
     updateSettings({
       aiConfig: {
-        connections: [...aiConfig.connections, connection],
-        profiles: [...aiConfig.profiles, profile],
-        assignments: {
-          chatProfileId: profile.id,
-          aiActionsProfileId: profile.id,
-        },
+        providers: [...aiConfig.providers, provider],
+        defaultModel: { kind, label: provider.label, model: model.trim() },
+        usageDefaults: { ...aiConfig.usageDefaults, actions: "inherit" },
       },
     });
     onNext();
   }
 
   const starterModels = STARTER_MODELS[kind];
-  // Match the Connection editor's guards: a base URL is always required, and a
+  // Match the provider editor's guards: a base URL is always required, and a
   // non-blank key is required for non-custom providers (custom/local servers may
   // omit it). `.trim()` so whitespace-only input can't enable Add and then
   // persist as an empty key (handleNext saves `apiKey.trim()`).
@@ -470,16 +459,15 @@ function AIStep({
         <h2 className="text-lg font-semibold">Connect an AI provider</h2>
       </div>
       <p className="text-sm text-muted-foreground mb-4">
-        YapStack lets you wire up multiple AI connections — a cloud account
-        for fast chat, a local server for private notes, or both at once.
-        Different features can use different providers.
+        Use a cloud account for fast chat, a server on this computer for
+        private notes, or both. Different features can use different models.
       </p>
 
       <div className="mb-5 rounded-md border border-border bg-muted/40 px-3 py-2.5">
         <p className="text-[11px] leading-relaxed text-muted-foreground">
-          <span className="font-medium text-foreground">Your first Connection</span>
-          {" "}will be assigned to Chat and AI actions by default. Add more
-          Connections and Profiles anytime in{" "}
+          The model you pick here becomes your{" "}
+          <span className="font-medium text-foreground">default model</span>. Add
+          providers or choose other models anytime in{" "}
           <span className="font-medium text-foreground">Settings → AI</span>.
         </p>
       </div>
@@ -594,17 +582,17 @@ function AIStep({
           </div>
         )}
 
-        {/* Test Connection */}
+        {/* Test the model */}
         <div className="space-y-1.5">
           <Button
             size="sm"
             variant="outline"
             className="w-full text-xs"
-            onClick={handleTestConnection}
+            onClick={handleTest}
             disabled={testing || !canTest}
           >
             {testing && <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />}
-            Test Connection
+            Test
           </Button>
           {testResult && (
             <Badge
@@ -613,7 +601,7 @@ function AIStep({
             >
               {testResult.ok
                 ? "Connected successfully"
-                : testResult.error?.slice(0, 60) || "Connection failed"}
+                : testResult.error.slice(0, 60)}
             </Badge>
           )}
         </div>
@@ -626,7 +614,7 @@ function AIStep({
           Back
         </Button>
         <Button className="flex-1" onClick={handleNext} disabled={!canTest}>
-          Add Connection
+          Add provider
           <ChevronRight className="ml-1.5 h-4 w-4" />
         </Button>
       </div>

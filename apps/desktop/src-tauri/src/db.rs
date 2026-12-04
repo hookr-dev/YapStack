@@ -1251,6 +1251,19 @@ pub fn migrations() -> Vec<Migration> {
             kind: MigrationKind::Plain,
             schema_effects: &[SchemaObject::Column("segments", "speaker_id")],
         },
+        Migration {
+            version: 32,
+            description: "add chat_context_settings.model_ref (portable model reference)",
+            // ADR 0012: the per-chat override becomes a JSON model reference
+            // `{kind,label,model}`; NULL means the chat follows the defaults. The
+            // renderer backfills it once from `profile_id` after the settings
+            // migration, then nulls `profile_id`. Not a synced table.
+            sql: r#"
+            ALTER TABLE chat_context_settings ADD COLUMN model_ref TEXT NULL;
+        "#,
+            kind: MigrationKind::Plain,
+            schema_effects: &[],
+        },
     ]
 }
 
@@ -1326,6 +1339,38 @@ mod tests {
         assert_eq!(pid, None, "NULL profile_id means 'use the live default'");
         // Idempotent: re-running the v17 CREATE IF NOT EXISTS is a clean no-op.
         conn.execute_batch(v17.sql).unwrap();
+    }
+
+    #[test]
+    fn test_migration_v32_adds_chat_context_model_ref_and_keeps_rows() {
+        let m = migrations();
+        let v32 = m.iter().find(|x| x.version == 32).expect("v32 exists");
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for mig in m.iter().filter(|x| x.version < 32) {
+            conn.execute_batch(mig.sql)
+                .unwrap_or_else(|e| panic!("migration v{} failed: {}", mig.version, e));
+        }
+        conn.execute(
+            "INSERT INTO chat_context_settings (context_key, profile_id, updated_at) \
+             VALUES ('ctx-a', 'p-1', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(v32.sql).unwrap();
+        let (pid, model_ref): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT profile_id, model_ref FROM chat_context_settings \
+                 WHERE context_key = 'ctx-a'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            pid.as_deref(),
+            Some("p-1"),
+            "the backfill still needs profile_id"
+        );
+        assert_eq!(model_ref, None, "model_ref starts NULL until the backfill");
     }
 
     #[test]
