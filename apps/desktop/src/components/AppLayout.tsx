@@ -13,6 +13,7 @@ import { TitleBar } from "@/components/TitleBar";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { AppSidebar } from "@/components/AppSidebar";
 import { NoteDetailView } from "@/components/NoteDetailView";
+import { InterruptedRecordingNotice } from "@/components/InterruptedRecordingNotice";
 import { NoteCardList } from "@/components/NoteCardList";
 import { ListContextBar } from "@/components/ListContextBar";
 import { OnboardingModal } from "@/components/OnboardingModal";
@@ -51,6 +52,7 @@ export function AppLayout() {
   const loadDictationHistory = useAppStore((s) => s.loadDictationHistory);
   const loadTags = useAppStore((s) => s.loadTags);
   const loadSessionTags = useAppStore((s) => s.loadSessionTags);
+  const takeInterruptedRecording = useAppStore((s) => s.takeInterruptedRecording);
 
   const pointerSensor = useSensor(PointerSensor, {
     activationConstraint: { distance: 5 },
@@ -77,7 +79,17 @@ export function AppLayout() {
     loadSessionFolders();
     loadTags();
     loadSessionTags();
-  }, [loadSessions, loadFolders, loadSessionFolders, loadTags, loadSessionTags]);
+    takeInterruptedRecording().catch((e) =>
+      console.error("taking the interrupted recording failed:", e),
+    );
+  }, [
+    loadSessions,
+    loadFolders,
+    loadSessionFolders,
+    loadTags,
+    loadSessionTags,
+    takeInterruptedRecording,
+  ]);
 
   // Load dictation history unconditionally when dictation is enabled (feeds sidebar tray)
   useEffect(() => {
@@ -183,6 +195,7 @@ export function AppLayout() {
 
   const mainContent = (
     <main className="relative flex flex-1 flex-col min-w-0 h-full">
+      <InterruptedRecordingNotice />
       {currentView === "settings" && <SettingsPanel />}
       {currentView === "note-detail" && <NoteDetailView />}
       {currentView === "note-list" && <NoteCardList />}
