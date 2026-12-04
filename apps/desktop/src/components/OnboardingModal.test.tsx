@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   tauriCoreMock,
@@ -10,7 +11,8 @@ import {
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
 import { setupMatchMedia } from "@/test/match-media";
-import { useAppStore } from "@/stores/appStore";
+import { DEFAULT_AI_CONFIG } from "@/lib/ai";
+import { DEFAULT_DICTATION_SETTINGS, useAppStore } from "@/stores/appStore";
 import type { OnboardingState } from "@/stores/appStore";
 import { getActiveFlow } from "./onboarding-utils";
 
@@ -21,6 +23,8 @@ vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
 vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
 vi.mock("@/lib/db-backend", () => tauriSqlMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
+const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
+vi.mock("@tauri-apps/plugin-http", () => ({ fetch: fetchMock }));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -130,5 +134,71 @@ describe("OnboardingModal accessibility", () => {
     const { OnboardingModal } = await import("./OnboardingModal");
     render(<OnboardingModal />);
     expect(screen.getByText("Setup")).toHaveClass("sr-only");
+  });
+});
+
+describe("OnboardingModal AI step", () => {
+  async function reachAIStep() {
+    useAppStore.setState({
+      settings: {
+        ...useAppStore.getState().settings,
+        onboarding: { completedFlows: {} },
+        aiConfig: DEFAULT_AI_CONFIG,
+        dictation: DEFAULT_DICTATION_SETTINGS,
+      },
+    });
+    const { OnboardingModal } = await import("./OnboardingModal");
+    render(<OnboardingModal />);
+    await userEvent.click(screen.getByRole("button", { name: /^Get Started/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Next/ }));
+    expect(screen.getByRole("heading", { name: "Connect an AI provider" })).toBeInTheDocument();
+  }
+
+  it("new installs ship every dictation slot with AI off", () => {
+    expect(DEFAULT_DICTATION_SETTINGS.slots.map((s) => s.model)).toEqual(["off", "off", "off"]);
+  });
+
+  it("connects a local server inline, uses it for dictation, and moves on", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ data: [{ id: "llama3.1" }] }),
+    } as unknown as Response);
+    await reachAIStep();
+    expect(screen.getByRole("button", { name: "Skip — set up AI later" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Connect Ollama" }));
+    expect(await screen.findByText("Ollama is connected and lists 1 model.")).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole("switch", {
+        name: /Use this model for dictation AI rewrite \(Clean & Focus, Engineer\)/,
+      }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    const { aiConfig, dictation } = useAppStore.getState().settings;
+    expect(aiConfig.providers).toEqual([
+      expect.objectContaining({ kind: "ollama", label: "Ollama", enabled: true }),
+    ]);
+    expect(aiConfig.defaultModel).toEqual({ kind: "ollama", label: "Ollama", model: "llama3.1" });
+    expect(dictation.slots.map((s) => s.model)).toEqual(["off", "inherit", "inherit"]);
+    expect(screen.queryByRole("heading", { name: "Connect an AI provider" })).not.toBeInTheDocument();
+  });
+
+  it("leaves dictation off unless the switch is turned on, and Skip saves nothing", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    fetchMock.mockRejectedValue(new Error("Connection refused"));
+    await reachAIStep();
+    await userEvent.click(screen.getByRole("button", { name: "Connect Ollama" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Is Ollama running?");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const list = screen.getByRole("list");
+    expect(within(list).getByRole("button", { name: "Connect Ollama" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Skip — set up AI later" }));
+
+    const { aiConfig, dictation } = useAppStore.getState().settings;
+    expect(aiConfig.providers).toEqual([]);
+    expect(dictation.slots.map((s) => s.model)).toEqual(["off", "off", "off"]);
   });
 });
