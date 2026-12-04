@@ -53,21 +53,15 @@ final class KeyboardViewController: UIInputViewController {
         ]
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        state.showsGlobeKey = needsInputModeSwitchKey
-        exchange = hasFullAccess ? DictationExchange() : nil
-        if exchange == nil {
-            state.phase = .failed(.needsFullAccess)
-        } else if state.phase == .failed(.needsFullAccess) {
-            state.phase = .idle
-        }
-        loadRecent()
-        syncWithDocument()
-        // The extension may have been suspended or relaunched while the user was in the app,
-        // missing the Darwin notifications.
-        syncSession()
-        collectResult()
+    /// On iOS 27 the host document is not connected yet in `viewWillAppear`: reading
+    /// `needsInputModeSwitchKey` there throws inside UIKit and kills the keyboard, and the other
+    /// proxy-backed reads (`hasFullAccess`, the traits, the context) share that state. Nothing reads
+    /// the proxy until `viewDidAppear` or the first document callback; until then the globe key shows.
+    private var documentConnected = false
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        connectDocument()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -75,12 +69,49 @@ final class KeyboardViewController: UIInputViewController {
         stopLevel()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // The next appearance may be in another host, whose document connects afresh.
+        documentConnected = false
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        guard documentConnected else { return }
+        state.showsGlobeKey = needsInputModeSwitchKey
+    }
+
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
-        syncWithDocument()
+        connectDocument()
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        connectDocument()
     }
 
     // MARK: Host document
+
+    /// Reads everything that needs the host document. The first call after an appearance also
+    /// resolves Full Access and catches up on the session: the extension may have been suspended or
+    /// relaunched while the user was in the app, missing the Darwin notifications.
+    private func connectDocument() {
+        let firstRead = !documentConnected
+        documentConnected = true
+        state.showsGlobeKey = needsInputModeSwitchKey
+        syncWithDocument()
+        guard firstRead else { return }
+        exchange = hasFullAccess ? DictationExchange() : nil
+        if exchange == nil {
+            state.phase = .failed(.needsFullAccess)
+        } else if state.phase == .failed(.needsFullAccess) {
+            state.phase = .idle
+        }
+        loadRecent()
+        syncSession()
+        collectResult()
+    }
 
     private func syncWithDocument() {
         view.overrideUserInterfaceStyle = switch textDocumentProxy.keyboardAppearance {
@@ -143,6 +174,8 @@ final class KeyboardViewController: UIInputViewController {
 
     /// A warm session dictates without leaving the host app; otherwise the app opens to arm one.
     private func dictate() {
+        // A tap means the keyboard is on screen, so the document is connected.
+        if !documentConnected { connectDocument() }
         guard let exchange else {
             state.phase = .failed(.needsFullAccess)
             return
