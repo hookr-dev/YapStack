@@ -32,6 +32,8 @@
   --color-record: var(--record);
   --color-chat-bubble: var(--chat-bubble);
   --color-chat-bubble-foreground: var(--chat-bubble-foreground);
+  --color-note-accent: var(--note-accent);
+  --color-note-accent-foreground: var(--note-accent-foreground);
   --color-hud: var(--hud);
   --color-hud-foreground: var(--hud-foreground);
   --color-hud-muted: var(--hud-muted);
@@ -106,6 +108,8 @@
   --record: oklch(0.51 0.20 27);
   --chat-bubble: oklch(0.22 0.010 65);
   --chat-bubble-foreground: oklch(0.98 0.006 65);
+  --note-accent: oklch(0.22 0.010 65);
+  --note-accent-foreground: oklch(0.98 0.006 65);
   --border: oklch(0.87 0.012 65);
   --input: oklch(0.88 0.010 65);
   --ring: oklch(0.68 0.15 65);
@@ -170,6 +174,8 @@
   --record: oklch(0.704 0.191 22.216);
   --chat-bubble: oklch(0.78 0.14 65);
   --chat-bubble-foreground: oklch(0.18 0.003 60);
+  --note-accent: oklch(0.78 0.14 65);
+  --note-accent-foreground: oklch(0.18 0.003 60);
   --border: oklch(0.30 0.004 60 / 60%);
   --input: oklch(0.30 0.004 60 / 70%);
   --ring: oklch(0.78 0.14 65);
@@ -344,21 +350,21 @@
     position: relative;
   }
   .tiptap-editor ul[data-type="taskList"] li > label input[type="checkbox"]:hover {
-    border-color: var(--primary);
+    border-color: var(--note-accent);
   }
   .tiptap-editor ul[data-type="taskList"] li > label input[type="checkbox"]:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
   .tiptap-editor ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
-    background: var(--primary);
-    border-color: var(--primary);
+    background: var(--note-accent);
+    border-color: var(--note-accent);
   }
   .tiptap-editor ul[data-type="taskList"] li > label input[type="checkbox"]:checked::after {
     content: "";
     width: 0.6em;
     height: 0.6em;
-    background: var(--primary-foreground);
+    background: var(--note-accent-foreground);
     clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0, 43% 62%);
   }
   .tiptap-editor ul[data-type="taskList"] li[data-checked="true"] > div > p {
@@ -373,7 +379,7 @@
     padding: 0 2px;
   }
   .tiptap-editor a {
-    color: var(--primary);
+    color: var(--note-accent);
     text-decoration: underline;
     cursor: pointer;
   }

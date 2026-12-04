@@ -409,7 +409,7 @@ describe("NoteEditor — Link and Underline are registered once", () => {
     expect(link?.options).toMatchObject({
       openOnClick: false,
       autolink: true,
-      HTMLAttributes: { class: "text-primary underline" },
+      HTMLAttributes: { class: "text-note-accent underline" },
     });
     expect(warn).not.toHaveBeenCalledWith(
       expect.stringContaining("Duplicate extension names"),
@@ -421,7 +421,7 @@ describe("NoteEditor — Link and Underline are registered once", () => {
     const open = vi.spyOn(window, "open").mockImplementation(() => null);
     const editor = await mountedEditor('<p><a href="https://example.com">site</a></p>');
     const anchor = editorDom().querySelector("a") as HTMLAnchorElement;
-    expect(anchor.className).toBe("text-primary underline");
+    expect(anchor.className).toBe("text-note-accent underline");
 
     const click = new MouseEvent("click", { button: 0 });
     Object.defineProperty(click, "target", { value: anchor });
