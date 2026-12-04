@@ -305,7 +305,14 @@ mod tests {
         crate::fixture::seed_large(&fx, 2_000, 5_000);
         let lib = fx.library();
         let view = View::default();
-        let window = Window::when("last 7 days", &chrono::Local::now()).unwrap();
+        // Two hours around the 5,000-segment session, so its card is built.
+        let big_start = chrono::Local::now() - chrono::Duration::days(2);
+        let window = Window::iso(
+            Some(&(big_start - chrono::Duration::hours(1)).to_rfc3339()),
+            Some(&(big_start + chrono::Duration::hours(1)).to_rfc3339()),
+            &chrono::Local::now(),
+        )
+        .unwrap();
         let time = |name: &str, f: &dyn Fn()| {
             let mut runs: Vec<Duration> = (0..30)
                 .map(|_| {
@@ -320,15 +327,17 @@ mod tests {
         time("list_sessions (newest 25)", &|| {
             lib.list_sessions(&view, &SessionQuery::default()).unwrap();
         });
-        time("list_sessions (last 7 days, big)", &|| {
-            lib.list_sessions(
-                &view,
-                &SessionQuery {
-                    window: Some(window.clone()),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        time("list_sessions (window with 5k)", &|| {
+            let page = lib
+                .list_sessions(
+                    &view,
+                    &SessionQuery {
+                        window: Some(window.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(page.items.iter().any(|c| c.id == "big"));
         });
         time("search (rare words)", &|| {
             lib.search(
