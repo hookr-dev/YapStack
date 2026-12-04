@@ -79,7 +79,7 @@ depending on which device recorded it.
     change).** It drops only the existing hallucination rules and
     dictations made only of hesitations. "Yes" and "okay" are pasted.
 11. **Existing output is preserved; new installs get polish.** The slot
-    gains a `style` field in persist v35 (PL6). Every existing slot migrates
+    gains a `style` field in persist v36 (PL6). Every existing slot migrates
     to Verbatim, which reproduces today's output, and nothing is renamed.
     New installs ship slots on Standard with AI Off until a provider exists;
     the raw default slot is named "Dictate".
@@ -101,7 +101,7 @@ depending on which device recorded it.
 - Existing users see no change until they pick a style; new users get clean
   dictation without setting up AI.
 - New ask-first surfaces: the `polish_text` and `set_polish_lexicon`
-  commands, persist v35, and later the UniFFI toolchain.
+  commands, persist v36, and later the UniFFI toolchain.
 
 ## Alternatives rejected
 

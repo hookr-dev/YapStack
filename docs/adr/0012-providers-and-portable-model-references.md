@@ -25,7 +25,7 @@ Three properties matter beyond the click count:
 6. **Stored choices are never rewritten behind the user's back.** Removing or disabling a provider leaves every choice stored and Unavailable; the confirmation lists what is affected and offers one explicit "switch these to…" action. The delete cascade is removed.
 7. **Catalogues are advisory caches.** A model missing from the last-known list is still attempted; only a missing or off provider fails before the request.
 8. **Locality is visible.** Every picker and usage row says "On this computer" (loopback address) or "Sent to <account label>", derived from the address, never stored.
-9. **Storage.** AI config stays in the persisted settings store, persist v34, with a pure, isolated-tested migration: Connections become providers (labels de-duplicated per kind), Profiles become references, empty slots become *off*, empty Insights become *inherit* (the one intentional behaviour change), and no favorites or recents are seeded. The per-chat override gains a `chat_context_settings.model_ref` column as one Rust migration under ADR 0014, backfilled once through a keyless map that is deleted when the backfill completes. Downgrade is unsupported.
+9. **Storage.** AI config stays in the persisted settings store, persist v35, with a pure, isolated-tested migration: Connections become providers (labels de-duplicated per kind), Profiles become references, empty slots become *off*, empty Insights become *inherit* (the one intentional behaviour change), and no favorites or recents are seeded. The per-chat override gains a `chat_context_settings.model_ref` column as one Rust migration under ADR 0014, backfilled once through a keyless map that is deleted when the backfill completes. Downgrade is unsupported.
 10. **Keys stay under ADR 0003** for this series. A Rust-routed fetch that adds the key only for the provider's own address, with the keychain move, is the next AI ADR.
 11. **New installs** ship every dictation slot with a rules-only style and AI off until a provider exists. Connecting a provider offers one checkbox that sets the shipped rewrite slots to follow the dictation default; that is the consent step.
 
@@ -38,13 +38,13 @@ Three properties matter beyond the click count:
 - One picker, one default and per-feature "use default" replace three nouns. The target is ≤ 6 clicks and one dialog from a fresh install to a working dictation rewrite.
 - Slots and other choices can cross devices without arriving broken by construction: a device that has the same kind and label just works, and one that doesn't says so honestly.
 - Renaming a provider becomes a reference-updating action and its dialog must say so.
-- Two persisted changes (persist v34, one SQLite migration) carry migration risk. The migration test asserts that every feature resolves to the same address, key and model, or the same error class, before and after, plus a portability table across two fixture devices. A routing test asserts that a failing provider never causes a call to another.
+- Two persisted changes (persist v35, one SQLite migration) carry migration risk. The migration test asserts that every feature resolves to the same address, key and model, or the same error class, before and after, plus a portability table across two fixture devices. A routing test asserts that a failing provider never causes a call to another.
 - AI config still lives in renderer settings and keys stay plaintext there (ADR 0003) until the follow-on ADR.
 - Favorites, recents, per-model options, background health timers and native Anthropic are deferred.
 
 ## Alternatives rejected
 
-- **References carry the device-local provider id.** Simple, and exact on one device, but every synced slot with an explicit model arrives Unavailable on the other device, and a local fix rewrites the other device's choice through the merge. Changing the shape after persist v34 ships would cost another bump, another backfill and another equivalence matrix.
+- **References carry the device-local provider id.** Simple, and exact on one device, but every synced slot with an explicit model arrives Unavailable on the other device, and a local fix rewrites the other device's choice through the merge. Changing the shape after persist v35 ships would cost another bump, another backfill and another equivalence matrix.
 - **Only *Follow* syncs; explicit models stay device-local.** Avoids the identity question but makes the most deliberate choices the ones that don't travel, and needs a second storage location for the same field.
 - **A local overlay binding synced intent to a local provider id.** Works, but adds a second table and a binding step on every device for the common case of one account per kind, which kind plus label already resolves.
 - **Keep Profiles and simplify the UI.** A Profile with a prompt would recreate the same object under a new name; prompts belong on the slot.

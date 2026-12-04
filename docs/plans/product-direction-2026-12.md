@@ -49,7 +49,7 @@ The iPhone app's first job is capture: meetings and voice notes, transcribed on 
 
 | Plan | Headline | Size | Depends on | Risk |
 |---|---|---|---|---|
-| [AI providers and models](./ai-providers-and-models.md) | Connections, Profiles and Assignments become Providers + one Default model; portable model references; one `ModelPicker` with locality badges; about 17 clicks → 6 or fewer | 5 PRs (AIP0, AIP2–AIP4, AIP6; AIP1 is this docs PR; AIP5 deferred) | AIP3 needs ADR 0012 and SCHEMA1 | **High** at AIP3 (persist v34 + one Rust migration); gated by G-MIG and G-ROUTE |
+| [AI providers and models](./ai-providers-and-models.md) | Connections, Profiles and Assignments become Providers + one Default model; portable model references; one `ModelPicker` with locality badges; about 17 clicks → 6 or fewer | 5 PRs (AIP0, AIP2–AIP4, AIP6; AIP1 is this docs PR; AIP5 deferred) | AIP3 needs ADR 0012 and SCHEMA1 | **High** at AIP3 (persist v35 + one Rust migration); gated by G-MIG and G-ROUTE |
 | [Desktop UX simplification](./desktop-ux-simplification.md) | Plain Transcription page, Advanced/Diagnostics, settings nav + search, welcome checklist, permission helper, voice guide | 10 PRs (UX1, UX2, UX4–UX10, UX8a) + copy pass UX0 | SH1 for UX1; SH2 for UX2; AIP6 for UX7 | Low technical; copy rulings per wave |
 | [Desktop shell and menu bar](./desktop-shell-and-menubar.md) | One Rust presence state with leased claims, 4-state menu-bar icon, tray panel, status tokens, amber = capture in progress | 7 PRs (SH1–SH7) + spikes SH-S1, SH-S2 (anchoring only) | SH-S1 + SH2 before SH3 | Medium: native panel behaviour, the claim model |
 | [Dictation polish](./dictation-polish.md) | Rust `yapstack-polish` crate written by us; styles on slots; AI rewrite on top | 7 PRs (PL1–PL7; PL0 is this docs PR) | ADR 0013; PL1 after AIP2; PL6 after AIP3 | Medium: false positives, gated per capability |
@@ -74,8 +74,8 @@ Waves are lettered so they don't collide with the Q4 plan's numbered waves. Shar
 |---|---|---|
 | **A: quick wins + paper** | **AIP0** (surface dictation AI failure) · **UX8a** (request Screen Recording only when needed) · this **DOCS** PR (ADRs 0009, 0012, 0013, 0014) · **VEL1** · **VEL2** · **SH1** tokens · spike **SH-S1** | Two real bugs ship now. The ADRs, tokens and tooling unblock everything else |
 | **B: shared foundations** | **SCHEMA1** → **SCHEMA2** · **AIP2** (stacked on AIP0) → **PL1** (stacked on AIP2) · **UX1** (after SH1) · **SH2** presence · **VEL4** dev rig · **LA1** (after SCHEMA2) | Each is a foundation others consume: one schema owner, the resolver, the crate, the presence value, the gallery |
-| **C: headline changes** | **AIP3** (persist v34; after AIP2 and SCHEMA1) · **UX2** status card + Diagnostics (after SH2 and UX1) · **UX4** settings regroup · **SH3** tray panel · **PL2–PL4** · **LA2–LA3** · **iOS M0** spikes | One headline per plan, little file overlap |
-| **D: surfaces** | **AIP4** Providers list · **UX5** Rewind, **UX9** error copy, **UX10** journal · **SH4**, **SH5**, **SH6** · **PL5** personal words, **PL6** styles + slot (persist v35) · **LA4**, **LA5**, **LA6** · **iOS M1** | Builds on the C headlines |
+| **C: headline changes** | **AIP3** (persist v35; after AIP2 and SCHEMA1) · **UX2** status card + Diagnostics (after SH2 and UX1) · **UX4** settings regroup · **SH3** tray panel · **PL2–PL4** · **LA2–LA3** · **iOS M0** spikes | One headline per plan, little file overlap |
+| **D: surfaces** | **AIP4** Providers list · **UX5** Rewind, **UX9** error copy, **UX10** journal · **SH4**, **SH5**, **SH6** · **PL5** personal words, **PL6** styles + slot (persist v36) · **LA4**, **LA5**, **LA6** · **iOS M1** | Builds on the C headlines |
 | **E: setup + finish** | **AIP6** Connect/Use-it → **UX7** checklist → **UX8** permission helper · **UX6** settings search (after the settings pages settle) · **SH7** type-floor sweep · **PL7** when an iOS target exists · **LA7** after summaries · **iOS M2+** | Onboarding needs the final AI and settings surfaces |
 
 ```
@@ -138,8 +138,9 @@ The owner's review time is the bottleneck, then the agents' loop time. These fou
 - Whichever merges first takes the lower free number, and the other renumbers at rebase (q4 §4.4 rule).
 
 **Settings persist** (Zustand, currently **v33**, shipped in #141):
-- **v34**: AIP3 (Profiles → portable model references, the tri-state slot AI choice, the keyless migration map).
-- **v35**: PL6 (slot `style`; existing slots get Verbatim, which reproduces today's output).
+- **v34**: UX8a (#187: the Screen Recording asked-once flag).
+- **v35**: AIP3 (Profiles → portable model references, the tri-state slot AI choice, the keyless migration map).
+- **v36**: PL6 (slot `style`; existing slots get Verbatim, which reproduces today's output).
 - Whichever merges second renumbers at rebase.
 - **No bump**, because each is a new top-level key that `merge` backfills (q4 C18): "Start Rewind when YapStack opens" (D-UX2), Hide text (shell O6), personal words (PL5), AIP4's kind widening, the checklist dismissal (an existing `completedFlows` map), and the first-close notice flag (SH5).
 - Q4 SP5's planned "v33" is stale and takes the next free number when it merges.
@@ -158,7 +159,7 @@ The owner asked for the plans to be built without stopping for directional calls
 | O-4 | Amber means capture in progress. Rewind on is a quiet neutral state. Red is for errors only. Primary is ink in both themes. The type floor is 11 px |
 | O-5 | "Listening" is retired: "Rewind on", "Rewind paused", "Start from earlier". Dictation flips the menu-bar icon to recording |
 | O-6 | The Transcription page says "Speech recognition on this computer". The model is named in its (i) sheet, Advanced › Speech details and About. The jargon gate bans engine and brand names in default views, not the word "model" |
-| O-7 | ADR 0012 uses portable model references (provider kind plus account identity, resolved on each device), settled before persist v34 |
+| O-7 | ADR 0012 uses portable model references (provider kind plus account identity, resolved on each device), settled before persist v35 |
 | O-8 | Polish v1 covers protected spans, spoken commands, numbers, stutters and hesitations, personal words and four styles. "Like" removal stays off. PL1 stops dropping legitimate one-word dictations and flags the change |
 | O-9 | Rust migrations own all schema (ADR 0014). SCHEMA1 lands before LA1 and AIP3 |
 | O-10 | Presence uses leased claims with heartbeats, mic truth wins, and events carry sequence numbers |
@@ -186,7 +187,7 @@ Only these need the owner. None of them blocks desktop work.
 
 These were in the first drafts and are not built in this series. Each plan's own Deferred list says why.
 
-- **Model favorites and recents** (AIP5), including seeding favorites from Profiles in the v34 migration. That is speculative persisted state.
+- **Model favorites and recents** (AIP5), including seeding favorites from Profiles in the v35 migration. That is speculative persisted state.
 - **Config editing for seven AI clients** (LA5). v1 ships a copy-paste snippet and a Test button.
 - **PL1's fuzz, language and Swift-parity gates.** Fuzzing becomes a nightly job. The language gate arrives with the first English-only rule (PL2). Swift parity arrives with PL7.
 - **The tray panel's snapshot revision counter.** It guards a race on a local event bus that no one has observed.
@@ -199,7 +200,7 @@ These were in the first drafts and are not built in this series. Each plan's own
 | Category | Items |
 |---|---|
 | ADRs | 0009, 0012, 0013, 0014 (this docs PR, Proposed); later 0015+ (keychain, QR-bound approval + CRYPTO_SPEC, Obsidian/`yapstack://`) |
-| Persisted settings | v34 (AIP3), v35 (PL6); release notes say downgrade isn't supported |
+| Persisted settings | v34 (UX8a), v35 (AIP3), v36 (PL6); release notes say downgrade isn't supported |
 | SQLite schema | SCHEMA1 (v31, moves existing objects), AIP3 `model_ref` (v32). iOS pairing: slots and personal words as CRR rows (ADR 0006) |
 | New crates | `yapstack-schema` (SCHEMA2), `yapstack-polish` (PL1), `yapstack-library` (LA1), `yapstack-mcp` (LA2), the mobile FFI crate (PL7) |
 | Tauri commands | SH2: `get_shell_presence`, `claim_shell_presence` · SH3: `show_tray_panel` / `hide_tray_panel` · SH4: `paste_from_panel` · UX8: `check_microphone_permission`, `check_accessibility_permission`, `open_privacy_settings` · PL1: `polish_text` · PL5: `set_polish_lexicon` · LA6: the Agents command set. AI: none |
@@ -211,7 +212,7 @@ There is no third-party notices file. Nothing in this series copies code, tests 
 
 ## 10. Follow-ups (not done in this pass)
 
-- **Q4 ledger (untracked) needs its numbers updated:** q4 §4.5 to the ADR numbers in §6 (0010/0011 reserved, next free 0015), q4 §4.3 to reserve v31 (SCHEMA1) and v32 (AIP3), q4 §4.4 to v34/v35 and SP5's stale v33. Mark AI2/AI4/AI6 as absorbed or superseded and AI3 = AIP0.
+- **Q4 ledger (untracked) needs its numbers updated:** q4 §4.5 to the ADR numbers in §6 (0010/0011 reserved, next free 0015), q4 §4.3 to reserve v31 (SCHEMA1) and v32 (AIP3), q4 §4.4 to v34/v35/v36 and SP5's stale v33. Mark AI2/AI4/AI6 as absorbed or superseded and AI3 = AIP0.
 - **Roadmap §10 ledger** lists MCP as 0008 and Spaces as 0009. Correct it to the numbers above. The roadmap principle "every AI feature uses an assigned Profile" becomes "a chosen or default model".
 - **Worktree `ios-mobile.md`.** When that branch resumes, fold in `ios-direction.md`: v1 is capture-first, AI failure follows PD2, "settings sync" as a prerequisite becomes IO3, "Clean" becomes polish-only, and keyboard recording through WebKit is unverified.
 - **GLOSSARY / UBIQUITOUS_LANGUAGE:** add the §4 vocabulary with the PRs that introduce each term.

@@ -153,7 +153,7 @@ A slot is the one [`ai-providers-and-models.md`](./ai-providers-and-models.md) �
 Field layout belongs in the TS type.
 
 - **Style is a field, not a slot type.** Rules are the base layer; the AI rewrite is an optional second layer.
-- **Existing users (O-12).** The v35 persist migration (PL6, after AIP3's v34) gives every existing slot `style: verbatim`, which reproduces today's output exactly. No slot is renamed. Standard is one click away on each card; nothing nags.
+- **Existing users (O-12).** The v36 persist migration (PL6, after AIP3's v35) gives every existing slot `style: verbatim`, which reproduces today's output exactly. No slot is renamed. Standard is one click away on each card; nothing nags.
 - **New installs (O-12).** Default slots ship on Standard with AI Off. The raw default slot is named "Dictate". When the user connects a provider, the Connect "Use it" step (AIP6) offers the checkbox that sets Clean & Focus and Engineer to Follow.
 - The Dictation tab shows the style as a segmented control on each SlotCard. The AI row is **always visible**: "AI rewrite: off", "AI rewrite: GPT-5.4 Mini", or "AI rewrite: needs a model". Run the frontend design workflow first (docs/FRONTEND.md, SlotCard family).
 - GLOSSARY gains **Polish**, **Style**, **Personal words** and **AI rewrite**. The **Dictation** entry becomes "polished by the slot's style, optionally rewritten by AI".
@@ -242,7 +242,7 @@ Each PR passes `pnpm check`, ships independently, and adds a changelog fragment 
 | PL3 | Spoken formatting commands | PL2 | Command gates |
 | PL4 | Numbers + ordinals | PL3 | Number gates |
 | PL5 | Personal words: exact phrases + sounds-like hints. "Your words" UI + "Always write as…". `set_polish_lexicon` | PL4 | 0 changes outside saved entries |
-| PL6 | Formal and Casual. Slot `style` + v35 migration (existing slots → Verbatim; new-install defaults Standard + AI Off, "Dictate"). Always-visible AI row. Polished fallback on AI failure. `docs/DICTATION_STYLES.md` bound to tests | AIP3 (v34, tri-state AI) | Owner UAT: a week of daily dictation on Standard |
+| PL6 | Formal and Casual. Slot `style` + v36 migration (existing slots → Verbatim; new-install defaults Standard + AI Off, "Dictate"). Always-visible AI row. Polished fallback on AI failure. `docs/DICTATION_STYLES.md` bound to tests | AIP3 (v35, tri-state AI) | Owner UAT: a week of daily dictation on Standard |
 | PL7 | `yapstack-mobile-ffi` with `polish`/`full` features, XCFramework CI, Swift parity test, keyboard size check | an iOS target in the repo | I3 parity on the Swift side |
 | Later | §3 "Later" items | — | Per-capability gate each |
 

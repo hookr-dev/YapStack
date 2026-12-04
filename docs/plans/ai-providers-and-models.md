@@ -137,11 +137,11 @@ Field layouts belong in the TS types in `lib/ai.ts`. This section states what mu
 
 ## 5. Migration
 
-Ask-first items: **a settings persist bump (v33 → v34) and a SQLite migration.** The ADR is already proposed (0012). There are **no Tauri command changes**; every LLM call and all AI config remain in the renderer.
+Ask-first items: **a settings persist bump (v34 → v35) and a SQLite migration.** The ADR is already proposed (0012). There are **no Tauri command changes**; every LLM call and all AI config remain in the renderer.
 
-### 5.1 Settings (persist v34, in `migrate`)
+### 5.1 Settings (persist v35, in `migrate`)
 
-Persist v34 assumes AIP3 is the next bump to merge; the slot-style bump in dictation-polish PL6 follows as v35. Whichever merges second renumbers at rebase (q4 §4.4 rule). The sequence is in [`product-direction-2026-12.md`](./product-direction-2026-12.md) §6.
+Persist v34 went to UX8a (the Screen Recording asked-once flag), so AIP3 takes v35 and the slot-style bump in dictation-polish PL6 follows as v36. Whichever merges second renumbers at rebase (q4 §4.4 rule). The sequence is in [`product-direction-2026-12.md`](./product-direction-2026-12.md) §6.
 
 The migration is a pure function in `lib/ai-config.ts`, next to the v25 legacy migration, and is tested in isolation.
 
@@ -154,7 +154,7 @@ The migration is a pure function in `lib/ai-config.ts`, next to the v25 legacy m
 - **Chat-context overrides** need the Profile → reference map after `migrate` returns, because SQLite is async. The migration therefore stores a **keyless** map `{profileId → reference}` in settings. It holds no keys, so ADR 0003's no-duplicate-key-blob rule holds. The map is deleted once §5.3 completes.
 - **Nothing speculative is persisted.** The migration seeds no favorites or recents (deferred, §11).
 
-Downgrade is not supported, as with every earlier persist bump. An older build that opens v34 state is undefined. The release notes say so.
+Downgrade is not supported, as with every earlier persist bump. An older build that opens v35 state is undefined. The release notes say so.
 
 ### 5.2 Equivalence invariant (the migration test)
 
@@ -169,7 +169,7 @@ The fixture matrix:
 - slots that are null, explicit and dangling;
 - Insights that are null and explicit;
 - chat overrides that are valid and dangling;
-- the v24 legacy state migrated through v25 and on to v34 in one load.
+- the v24 legacy state migrated through v25 and on to v35 in one load.
 
 A second table covers portability: a reference built on one fixture device resolves on a second fixture device that has the same kind and label, and is Unavailable ("needs a model on this device") on one that doesn't.
 
@@ -236,7 +236,7 @@ Each PR is shippable on its own and passes `pnpm check`. User-visible changes ca
 | **AIP0** (= AI3) | Surface dictation AI-rewrite failure on the current model: a distinct bubble end state (destructive token), an in-app toast with the reason, raw text still delivered. RED test: an AI error → raw delivered **and** the error observable | Copy (one string) | Ships first. Copy tightened in AIP3 once typed errors exist |
 | **AIP1** | ADR 0012, the ADR 0007 envelope note, the ADR 0002 pointer | ADR | **Done by the DOCS PR** (Proposed) |
 | **AIP2** (= AI2, reshaped) | The model resolver in `lib/ai-config.ts` with the §4.5 precedence over usages {chat, actions, dictation, insights}, still backed by Profiles. All four consumers call it; the duplicate `resolveProfile` goes. The test matrix (usage × override {valid, dangling, absent} × item × default) lives as JSON vectors | No | No behaviour change. Stacks on AIP0 (same `useDictation.ts` block). Land or close dependabot #125 (openai 7) first |
-| **AIP3** (headline) | Portable model references replace Profiles: v34 migration + equivalence and portability matrices; `model_ref` column (v32) + backfill; tri-state slots; the shared `ModelPicker` (search, provider groups, mode rows, locality badges, Unavailable, custom id); the Models section (Default + three usages, Test); Profiles UI and dialog deleted; remove-provider stops cascading | **Persist bump, schema migration** | Stacks on AIP2; needs SCHEMA1 merged. The Connections section is only relabelled "Providers" here |
+| **AIP3** (headline) | Portable model references replace Profiles: v35 migration + equivalence and portability matrices; `model_ref` column (v32) + backfill; tri-state slots; the shared `ModelPicker` (search, provider groups, mode rows, locality badges, Unavailable, custom id); the Models section (Default + three usages, Test); Profiles UI and dialog deleted; remove-provider stops cascading | **Persist bump, schema migration** | Stacks on AIP2; needs SCHEMA1 merged. The Connections section is only relabelled "Providers" here |
 | **AIP4** (absorbs AI4) | The Providers list: all kinds as rows, local kinds `ollama` / `lmstudio` / `llamacpp` (a kind widening, no bump per C18), Connect-validates-by-listing, classified errors, status line, account labels with Rename and Add another account, on/off switch, Test, the "Use it" step | **Public copy** | `docs/LOCAL_LLM.md` rewrite lands here |
 | **AIP6** | Onboarding's AI step reuses the Providers/Connect/Use-it component, with the dictation checkbox; new-install slot defaults (rules-only, AI Off); delete the onboarding-only connection code | **Onboarding copy** | Closes the two-UIs split. UX7 later mounts this same component |
 
