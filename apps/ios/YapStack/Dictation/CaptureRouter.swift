@@ -1,3 +1,4 @@
+import AVFoundation
 import YapCore
 
 /// Sends intents and the keyboard's requests to whichever recorder they belong to. The microphone
@@ -32,6 +33,19 @@ final class CaptureRouter: CaptureCommandHandling {
 
     func endDictationSession() {
         dictation.end()
+    }
+
+    func setDictationSessionHeld(_ isHeld: Bool, canAskForPermission: Bool) async -> DictationSessionHold {
+        guard isHeld else {
+            dictation.end()
+            return .released
+        }
+        guard capture.capture == nil else { return .recording }
+        // The permission prompt can't show from the background, so an unanswered one opens the app.
+        let permission = AVAudioApplication.shared.recordPermission
+        if permission == .undetermined, !canAskForPermission { return .needsApp }
+        guard permission != .denied else { return .microphoneUnavailable }
+        return await dictation.hold() ? .held : .microphoneUnavailable
     }
 
     func setMeetingRecording(_ isOn: Bool) async {

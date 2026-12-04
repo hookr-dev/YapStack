@@ -5,6 +5,8 @@ public enum DictationSignal {
     public static let startRequested = "dev.yapstack.dictation.start-requested"
     public static let stopRequested = "dev.yapstack.dictation.stop-requested"
     public static let discardRequested = "dev.yapstack.dictation.discard-requested"
+    /// The keyboard asks the app to end the warm session and release the microphone.
+    public static let endRequested = "dev.yapstack.dictation.end-requested"
     /// The app rewrote the session file.
     public static let sessionChanged = "dev.yapstack.dictation.session-changed"
     public static let resultPosted = "dev.yapstack.dictation.result-posted"

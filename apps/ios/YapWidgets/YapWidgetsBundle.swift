@@ -7,5 +7,6 @@ struct YapWidgetsBundle: WidgetBundle {
         CaptureLiveActivity()
         RecordMeetingControl()
         VoiceNoteControl()
+        KeyboardDictationControl()
     }
 }

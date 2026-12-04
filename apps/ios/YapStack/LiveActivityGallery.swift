@@ -4,7 +4,7 @@ import YapCore
 
 /// Renders the Lock Screen card on a Lock Screen-like backdrop for design review screenshots,
 /// since the simulator can't be locked from the command line: launch with
-/// `-activityGallery recording|paused|dictating|ready|saved`.
+/// `-activityGallery recording|paused|dictating|ready|readyOpenEnded|saved`.
 struct LiveActivityGallery: View {
     let presentation: ActivityPresentation
 
@@ -18,6 +18,8 @@ struct LiveActivityGallery: View {
             ActivityPresentation(kind: .dictation, startedAt: now.addingTimeInterval(-15), phase: .live(since: now.addingTimeInterval(-15)), bars: bars)
         case "ready":
             ActivityPresentation(kind: .dictation, startedAt: now, phase: .ready(until: now.addingTimeInterval(552)), bars: [])
+        case "readyOpenEnded":
+            ActivityPresentation(kind: .dictation, startedAt: now, phase: .ready(until: nil), bars: [])
         case "saved":
             ActivityPresentation(kind: .meeting, startedAt: now.addingTimeInterval(-2_562), phase: .saved(duration: 2_562, transcript: .transcribing), bars: [])
         default:
