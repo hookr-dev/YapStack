@@ -46,6 +46,8 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --text-2xs: 11px;
+  --text-body: 13px;
+  --text-body--line-height: 17px;
 }
 
 :root {
@@ -473,11 +475,14 @@
       box-shadow var(--duration-state) var(--ease-state);
   }
   [data-setting-revealed] {
-    --reveal-tint: color-mix(in oklab, var(--ring) 14%, transparent);
+    --reveal-tint: color-mix(in oklch, var(--capture) 16%, transparent);
     background-color: var(--reveal-tint);
-    box-shadow:
-      0 0 0 6px var(--reveal-tint),
-      0 0 0 7px color-mix(in oklab, var(--ring) 30%, transparent);
+    box-shadow: 0 0 0 6px var(--reveal-tint);
+  }
+
+  /* Focus rings inside this subtree are neutral, so amber means capture. */
+  [data-focus="neutral"] {
+    --ring: color-mix(in oklch, var(--foreground) 40%, transparent);
   }
 
   /* FloatingChatBar collapsible animations */

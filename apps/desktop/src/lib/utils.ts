@@ -1,5 +1,9 @@
 import { clsx, type ClassValue } from "clsx"
-import { twMerge } from "tailwind-merge"
+import { extendTailwindMerge } from "tailwind-merge"
+
+// Our custom font sizes, so `cn` doesn't read them as text colors and drop
+// one when a color class follows.
+const twMerge = extendTailwindMerge({ extend: { theme: { text: ["2xs", "body"] } } })
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -146,34 +150,39 @@ export const SOURCE_LABELS_FULL = {
 /** Whether the current platform is macOS. */
 export const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.userAgent);
 
+const MAC_KEY: Record<string, string> = {
+  mod: "⌘",
+  shift: "⇧",
+  alt: "⌥",
+  backspace: "⌫",
+  escape: "⎋",
+};
+const OTHER_KEY: Record<string, string> = {
+  mod: "Ctrl",
+  shift: "Shift",
+  alt: "Alt",
+  backspace: "Backspace",
+  escape: "Esc",
+};
+
+/**
+ * The keys of a binding like "mod+shift+n", one label per key: ["⌘", "⇧", "N"]
+ * on Mac, ["Ctrl", "Shift", "N"] elsewhere.
+ */
+export function shortcutKeys(binding: string): string[] {
+  const names = isMac ? MAC_KEY : OTHER_KEY;
+  return binding
+    .toLowerCase()
+    .split("+")
+    .map((p) => names[p] ?? p.toUpperCase());
+}
+
 /**
  * Convert a binding string like "mod+shift+n" to a display string like "⌘⇧N".
  * On non-Mac: "Ctrl+Shift+N".
  */
 export function formatShortcutDisplay(binding: string): string {
-  const parts = binding.toLowerCase().split("+");
-  if (isMac) {
-    const symbols: string[] = [];
-    for (const p of parts) {
-      if (p === "mod") symbols.push("⌘");
-      else if (p === "shift") symbols.push("⇧");
-      else if (p === "alt") symbols.push("⌥");
-      else if (p === "backspace") symbols.push("⌫");
-      else if (p === "escape") symbols.push("⎋");
-      else symbols.push(p.toUpperCase());
-    }
-    return symbols.join("");
-  }
-  const labels: string[] = [];
-  for (const p of parts) {
-    if (p === "mod") labels.push("Ctrl");
-    else if (p === "shift") labels.push("Shift");
-    else if (p === "alt") labels.push("Alt");
-    else if (p === "backspace") labels.push("Backspace");
-    else if (p === "escape") labels.push("Esc");
-    else labels.push(p.toUpperCase());
-  }
-  return labels.join("+");
+  return shortcutKeys(binding).join(isMac ? "" : "+");
 }
 
 /**

@@ -200,11 +200,11 @@ export function AppLayout() {
         <div className="flex h-full flex-col select-none">
           <TitleBar />
           <ResizablePanelGroup
-            key={sidebarCollapsed ? "collapsed" : "expanded"}
+            key={sidebarCollapsed || currentView === "settings" ? "collapsed" : "expanded"}
             orientation="horizontal"
             className="flex-1 min-h-0"
           >
-            {!sidebarCollapsed && (
+            {!sidebarCollapsed && currentView !== "settings" && (
               <>
                 <ResizablePanel defaultSize="20%" minSize="15%" maxSize="30%">
                   <AppSidebar />
@@ -212,7 +212,7 @@ export function AppLayout() {
                 <ResizableHandle />
               </>
             )}
-            <ResizablePanel defaultSize={sidebarCollapsed ? "100%" : "80%"}>
+            <ResizablePanel defaultSize={sidebarCollapsed || currentView === "settings" ? "100%" : "80%"}>
               {mainContent}
             </ResizablePanel>
           </ResizablePanelGroup>

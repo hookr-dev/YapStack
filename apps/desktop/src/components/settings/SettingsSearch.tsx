@@ -61,7 +61,7 @@ export function SettingsSearch({
     <>
       <div className="relative">
         <Search
-          className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+          className="pointer-events-none absolute top-1/2 left-2 size-3.25 -translate-y-1/2 text-muted-foreground"
           aria-hidden
         />
         <input
@@ -73,12 +73,12 @@ export function SettingsSearch({
           aria-controls={query ? LISTBOX_ID : undefined}
           aria-autocomplete="list"
           aria-activedescendant={activeEntry ? optionId(activeEntry) : undefined}
-          placeholder="Search"
+          placeholder="Search settings"
           spellCheck={false}
           value={query}
           onChange={(e) => change(e.target.value)}
           onKeyDown={onKeyDown}
-          className="peer h-7 w-full rounded-md border border-input bg-transparent pr-8 pl-7 text-xs transition-colors duration-(--duration-state) ease-(--ease-state) placeholder:text-muted-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="peer h-6.5 w-full rounded-sm border border-input bg-background pr-8 pl-6.5 transition-colors duration-(--duration-state) ease-(--ease-state) placeholder:text-muted-foreground focus-visible:border-foreground/35 focus-visible:outline-none"
         />
         {!query && (
           <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 font-sans text-2xs text-muted-foreground peer-focus:hidden">
@@ -88,7 +88,7 @@ export function SettingsSearch({
       </div>
 
       {query && (
-        <div id={LISTBOX_ID} role="listbox" aria-label="Matching settings" className="mt-2 flex flex-col gap-0.5">
+        <div id={LISTBOX_ID} role="listbox" aria-label="Matching settings" className="mt-2.5 flex flex-col gap-0.5">
           {results.map((entry) => (
             <div
               key={entry.id}
@@ -100,11 +100,11 @@ export function SettingsSearch({
               onMouseMove={() => setActive(results.indexOf(entry))}
               onClick={() => onPick(entry)}
               className={cn(
-                "cursor-default rounded-md px-2 py-1.5 transition-colors duration-(--duration-state) ease-(--ease-state)",
-                entry === activeEntry && "bg-muted",
+                "cursor-default rounded-sm px-2 py-1.5 transition-colors duration-(--duration-state) ease-(--ease-state)",
+                entry === activeEntry && "bg-sidebar-accent",
               )}
             >
-              <div className="text-xs leading-snug text-foreground">{entry.title}</div>
+              <div className="text-foreground">{entry.title}</div>
               <div className="text-2xs text-muted-foreground">
                 {pageLabel(entry)}
                 {entry.inAdvanced && " › Advanced"}
@@ -112,7 +112,7 @@ export function SettingsSearch({
             </div>
           ))}
           {!results.length && (
-            <p className="px-2 py-1.5 text-xs text-muted-foreground">No matching settings</p>
+            <p className="px-2 py-1.5 text-muted-foreground">No matching settings</p>
           )}
         </div>
       )}

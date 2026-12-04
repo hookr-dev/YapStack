@@ -3,7 +3,6 @@ import { useAppStore, type SettingsRequest } from "@/stores/appStore";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  ArrowLeft,
   AudioLines,
   Bot,
   Info,
@@ -101,7 +100,6 @@ const REQUEST_PAGE: Record<NonNullable<SettingsRequest>, SettingsPageId> = {
 const PAGE_CONSUMES: ReadonlySet<SettingsRequest> = new Set(["sync-setup"]);
 
 export function SettingsPanel() {
-  const navigateTo = useAppStore((s) => s.navigateTo);
   const settingsRequest = useAppStore((s) => s.settingsRequest);
   const setSettingsRequest = useAppStore((s) => s.setSettingsRequest);
   const [page, setPage] = useState<SettingsPageId>(
@@ -159,25 +157,14 @@ export function SettingsPanel() {
   }, [settingsRequest, setSettingsRequest]);
 
   return (
-    <div ref={rootRef} className="flex flex-1 flex-col min-h-0">
-      <div className="flex items-center gap-2 border-b px-4 py-2">
-        <button
-          className="rounded p-1 text-muted-foreground hover:bg-muted"
-          onClick={() => navigateTo("note-list")}
-          aria-label="Back to notes"
-        >
-          <ArrowLeft className="h-4 w-4" />
-        </button>
-        <span className="text-sm font-bold">Settings</span>
-      </div>
-
+    <div ref={rootRef} data-focus="neutral" className="flex min-h-0 flex-1 text-body">
       <Tabs
         value={page}
         onValueChange={(v) => openPage(v as SettingsPageId)}
         orientation="vertical"
-        className="flex flex-1 min-h-0 gap-0"
+        className="flex min-h-0 flex-1 gap-0"
       >
-        <div className="flex w-44 shrink-0 flex-col border-r p-2">
+        <div className="flex w-50 shrink-0 flex-col border-r border-sidebar-border bg-sidebar px-2 pt-2.5 pb-2">
           <SettingsSearch
             query={query}
             onQueryChange={setQuery}
@@ -185,9 +172,10 @@ export function SettingsPanel() {
             pageLabel={pageLabel}
           />
           <TabsList
+            variant="sidebar"
             aria-label="Settings pages"
             hidden={query !== ""}
-            className="mt-2 h-auto! w-full flex-1 items-stretch justify-start gap-0.5 rounded-none bg-transparent p-0"
+            className="mt-2.5"
           >
             {EVERYDAY_PAGES.map((p) => (
               <NavItem key={p.id} page={p} />
@@ -200,10 +188,14 @@ export function SettingsPanel() {
         </div>
 
         <OpenAdvancedFolds.Provider value={reveal?.inAdvanced ?? false}>
-          {ALL_PAGES.map(({ id, Body }) => (
-            <TabsContent key={id} value={id} className="min-w-0 min-h-0">
-              <ScrollArea className="h-full">
-                <div className="max-w-3xl space-y-5 p-4">
+          {ALL_PAGES.map(({ id, label, icon: Icon, Body }) => (
+            <TabsContent key={id} value={id} className="flex min-h-0 min-w-0 flex-col">
+              <h2 className="flex flex-none items-center gap-2 px-7 pt-4.5 pb-0.5 font-semibold">
+                <Icon className="size-3.75 text-muted-foreground" aria-hidden />
+                {label}
+              </h2>
+              <ScrollArea className="min-h-0 flex-1">
+                <div className="max-w-174 px-7 pt-1 pb-10">
                   <Body openPage={openPage} />
                 </div>
               </ScrollArea>
@@ -218,11 +210,8 @@ export function SettingsPanel() {
 function NavItem({ page }: { page: SettingsPage }) {
   const Icon = page.icon;
   return (
-    <TabsTrigger
-      value={page.id}
-      className="h-8 flex-none gap-2 px-2 text-xs font-normal data-[state=active]:bg-muted data-[state=active]:font-medium dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-muted data-[state=active]:[&_svg]:text-foreground"
-    >
-      <Icon className="size-3.5 text-muted-foreground" aria-hidden />
+    <TabsTrigger value={page.id}>
+      <Icon aria-hidden />
       {page.label}
     </TabsTrigger>
   );
