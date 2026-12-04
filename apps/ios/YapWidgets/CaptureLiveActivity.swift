@@ -54,6 +54,8 @@ struct ActivityPresentation {
     let startedAt: Date
     let phase: Phase
     let bars: [UInt8]
+    /// Past its stale date: the app wasn't there to end it, so it claims nothing.
+    var isStale = false
 
     var isLive: Bool {
         if case .live = phase { true } else { false }
@@ -62,6 +64,7 @@ struct ActivityPresentation {
     var title: String {
         switch (kind, phase) {
         case (_, let .saved(duration, _)): "Saved · \(Self.clock(duration))"
+        case (.dictation, .ready) where isStale: "Dictation ended"
         case (.dictation, .ready): "Dictation ready"
         case (.dictation, _): "Dictating"
         case (.meeting, _): "Meeting"
@@ -72,7 +75,9 @@ struct ActivityPresentation {
 
 extension ActivityViewContext<CaptureActivityAttributes> {
     var presentation: ActivityPresentation {
-        ActivityPresentation(kind: attributes.kind, startedAt: attributes.startedAt, phase: state.phase, bars: state.bars)
+        ActivityPresentation(
+            kind: attributes.kind, startedAt: attributes.startedAt, phase: state.phase, bars: state.bars, isStale: isStale
+        )
     }
 }
 
@@ -144,6 +149,8 @@ private struct ActivityTitle: View {
 
     @ViewBuilder private var subtitle: some View {
         switch (presentation.kind, presentation.phase) {
+        case (_, .ready) where presentation.isStale:
+            Text("Microphone released")
         case let (_, .ready(until)):
             Text("Microphone held · ends in \(Text(timerInterval: Date()...until, countsDown: true))")
         case (_, .saved(_, .transcribing)):
@@ -170,6 +177,15 @@ private struct ActivityControls: View {
     var body: some View {
         HStack(spacing: 12) {
             switch presentation.phase {
+            case .ready where presentation.isStale:
+                Text("Tap the mic on the YapStack keyboard to start again.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(intent: EndDictationSessionIntent()) {
+                    Label("Dismiss", systemImage: "xmark")
+                }
+                .buttonStyle(IslandCapsule())
             case .ready:
                 Text("Dictate from the YapStack keyboard.")
                     .font(.subheadline)

@@ -49,8 +49,31 @@ final class CaptureActivity {
         Task { await Self.activity(activityID)?.end(final, dismissalPolicy: dismissal) }
     }
 
+    /// Ends every activity a previous process left behind. A fresh process holds no microphone,
+    /// so anything still showing describes a capture that is over: the app was closed, crashed or
+    /// was killed before it could end its activity. The ids are read now, so an activity this
+    /// process starts afterwards is never swept.
+    static func endLeftovers() {
+        let ids = Activity<CaptureActivityAttributes>.activities.map(\.id)
+        guard !ids.isEmpty else { return }
+        Task {
+            for id in ids {
+                await activity(id)?.end(nil, dismissalPolicy: .immediate)
+            }
+        }
+    }
+
     private func content(_ phase: Phase) -> ActivityContent<CaptureActivityAttributes.ContentState> {
-        ActivityContent(state: CaptureActivityAttributes.ContentState(phase: phase, bars: levels.bars), staleDate: nil)
+        ActivityContent(
+            state: CaptureActivityAttributes.ContentState(phase: phase, bars: levels.bars),
+            staleDate: Self.staleDate(phase)
+        )
+    }
+
+    /// When the system should stop trusting the card. A ready session ends at `until`; if the app
+    /// isn't alive to end it then, the card turns stale instead of saying "ready" forever.
+    static func staleDate(_ phase: Phase) -> Date? {
+        if case let .ready(until) = phase { until } else { nil }
     }
 
     private func push() {
