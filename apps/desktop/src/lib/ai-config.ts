@@ -1,22 +1,28 @@
 /**
- * AIConfig migration logic and the model resolver.
+ * AIConfig migrations and the model resolver.
  *
- * Pure functions only — no I/O, no Zustand, no Tauri. The migration is
+ * Pure functions only — no I/O, no Zustand, no Tauri. The migrations are
  * called from the persist `migrate` block in stores/appStore.ts; every AI
- * feature calls `resolveModel` to pick its connection and model.
+ * feature calls `resolveModel` to pick its provider and model.
  */
-import type {
-  AIConfig,
-  Connection,
-  Profile,
+import {
+  PROVIDER_KIND_NAMES,
+  findProvider,
+  sameModelRef,
+  uniqueProviderLabel,
+  type AIConfig,
+  type AIProviderKind,
+  type ModelChoice,
+  type ModelRef,
+  type Provider,
+  type SlotModelChoice,
 } from "./ai";
 
 /**
  * Legacy AI settings shape — used only by the v25 migration to read the
- * pre-refactor `state.settings.ai` value. Kept here (not in lib/ai.ts) so
- * the live AI surface area doesn't grow this dead type back. The default
- * baseUrl is inlined to support the "custom configured if baseUrl
- * differs from default" heuristic in isProviderConfigured.
+ * pre-refactor `state.settings.ai` value. The default baseUrl is inlined to
+ * support the "custom configured if baseUrl differs from default" heuristic
+ * in isProviderConfigured.
  */
 type LegacyAIProvider = "openai" | "openrouter" | "custom";
 
@@ -34,12 +40,7 @@ export interface LegacyAISettings {
 
 const LEGACY_CUSTOM_DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1";
 
-/**
- * Pre-Commit-4 DictationSlot shape (carried `aiEnabled: boolean`, no
- * `profileId`). Mirrored here as a local interface so the migration is
- * decoupled from the live `DictationSlot` type in stores/appStore.ts —
- * that type changes in Commit 4 once the migration lands.
- */
+/** Pre-v25 DictationSlot shape (`aiEnabled: boolean`, no `profileId`). */
 export interface LegacyDictationSlot {
   id: string;
   name: string;
@@ -50,29 +51,37 @@ export interface LegacyDictationSlot {
   defaultBinding?: string;
 }
 
-/**
- * Post-Commit-4 DictationSlot shape (`aiEnabled` dropped, `profileId`
- * added). Local mirror — see comment on LegacyDictationSlot.
- */
-export interface MigratedDictationSlot {
+/** v25–v34 Connection: an endpoint and a key. Became `Provider` at v35. */
+export interface ProfileEraConnection {
   id: string;
   name: string;
-  enabled: boolean;
-  profileId: string | null;
-  prompt: string;
-  outputAction: string;
-  defaultBinding?: string;
+  kind: AIProviderKind;
+  baseUrl: string;
+  apiKey: string;
+  availableModels?: string[];
+  fetchedAt?: string;
+  fetchError?: string;
 }
 
-export interface MigrationResult {
-  config: AIConfig;
-  updatedSlots: MigratedDictationSlot[];
+/** v25–v34 Profile: a named Connection plus a model id. Became `ModelRef` at v35. */
+export interface ProfileEraProfile {
+  id: string;
+  name: string;
+  connectionId: string;
+  model: string;
 }
 
-const KIND_DISPLAY: Record<LegacyAIProvider, string> = {
-  openai: "OpenAI",
-  openrouter: "OpenRouter",
-  custom: "Custom",
+/** The v25–v34 persisted `aiConfig`. */
+export interface ProfileEraAIConfig {
+  connections: ProfileEraConnection[];
+  profiles: ProfileEraProfile[];
+  assignments: { chatProfileId: string | null; aiActionsProfileId: string | null };
+}
+
+export const EMPTY_PROFILE_ERA_AI_CONFIG: ProfileEraAIConfig = {
+  connections: [],
+  profiles: [],
+  assignments: { chatProfileId: null, aiActionsProfileId: null },
 };
 
 function isProviderConfigured(
@@ -88,25 +97,24 @@ function isProviderConfigured(
   return cfg.apiKey !== "";
 }
 
+const LEGACY_KIND_DISPLAY: Record<LegacyAIProvider, string> = {
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+  custom: "Custom",
+};
+
 /**
- * Transform legacy single-active-provider AISettings into the new AIConfig
- * (multiple Connections + Profiles + Assignments).
- *
- * Per locked design decision #6: only the *active* provider becomes a
- * Profile. Non-active but configured providers migrate as Connections so
- * their keys aren't silently lost, but no Profile is emitted for them —
- * users re-create Profiles in the new UI if they want them.
- *
- * Per locked design decision #12: dictation slots with `aiEnabled === true`
- * get `profileId = activeProfileId`; slots with `aiEnabled === false` get
- * `profileId = null`. `aiEnabled` is dropped from the output shape.
+ * v25: legacy single-active-provider settings → Connections + Profiles +
+ * Assignments. Only the *active* provider becomes a Profile; other configured
+ * providers migrate as Connections so their keys aren't lost. Slots with
+ * `aiEnabled` point at the active Profile; the rest get `profileId = null`.
  */
 export function migrateLegacyAISettings(
   legacy: LegacyAISettings,
   slots: LegacyDictationSlot[],
-): MigrationResult {
-  const connections: Connection[] = [];
-  const profiles: Profile[] = [];
+): { config: ProfileEraAIConfig; slotProfileIds: (string | null)[] } {
+  const connections: ProfileEraConnection[] = [];
+  const profiles: ProfileEraProfile[] = [];
   let activeProfileId: string | null = null;
 
   for (const kind of Object.keys(legacy.providers) as LegacyAIProvider[]) {
@@ -114,9 +122,9 @@ export function migrateLegacyAISettings(
     if (!isProviderConfigured(kind, cfg)) continue;
 
     const connectionId = crypto.randomUUID();
-    const connection: Connection = {
+    const connection: ProfileEraConnection = {
       id: connectionId,
-      name: KIND_DISPLAY[kind],
+      name: LEGACY_KIND_DISPLAY[kind],
       kind,
       baseUrl: cfg.baseUrl,
       apiKey: cfg.apiKey,
@@ -126,17 +134,13 @@ export function migrateLegacyAISettings(
     }
     connections.push(connection);
 
-    // Only emit a Profile for the active provider when it actually has a
-    // model. A "custom" provider counts as configured on baseUrl alone (local
-    // servers may need no key), so its model can be empty — emitting a Profile
-    // with model "" would assign Chat/AI-actions a broken default on upgrade.
-    // The Connection still migrates (key preserved); the user picks a model in
-    // the new UI, leaving assignments null (greenfield) until then.
+    // A "custom" provider counts as configured on baseUrl alone, so its model
+    // can be empty; a Profile with model "" would be a broken default.
     if (kind === legacy.activeProvider && cfg.model.trim() !== "") {
       const profileId = crypto.randomUUID();
       profiles.push({
         id: profileId,
-        name: `${KIND_DISPLAY[kind]} default`,
+        name: `${LEGACY_KIND_DISPLAY[kind]} default`,
         connectionId,
         model: cfg.model,
       });
@@ -144,26 +148,121 @@ export function migrateLegacyAISettings(
     }
   }
 
-  const config: AIConfig = {
-    connections,
-    profiles,
-    assignments: {
-      chatProfileId: activeProfileId,
-      aiActionsProfileId: activeProfileId,
+  return {
+    config: {
+      connections,
+      profiles,
+      assignments: { chatProfileId: activeProfileId, aiActionsProfileId: activeProfileId },
     },
+    slotProfileIds: slots.map((s) => (s.aiEnabled && activeProfileId ? activeProfileId : null)),
   };
+}
 
-  const updatedSlots: MigratedDictationSlot[] = slots.map((slot) => ({
-    id: slot.id,
-    name: slot.name,
-    enabled: slot.enabled,
-    profileId: slot.aiEnabled && activeProfileId ? activeProfileId : null,
-    prompt: slot.prompt,
-    outputAction: slot.outputAction,
-    defaultBinding: slot.defaultBinding,
-  }));
+/**
+ * The reference migration gives a choice whose Profile or Connection is
+ * already gone. No provider can have an empty label (the editor and the
+ * migration always fill one), so it stays Unavailable on every device and
+ * fails loudly, as it did before.
+ */
+function goneRef(model: string): ModelRef {
+  return { kind: "custom", label: "", model };
+}
 
-  return { config, updatedSlots };
+export interface ModelRefMigration {
+  config: AIConfig;
+  slotChoices: SlotModelChoice[];
+  insightChoices: ModelChoice[];
+  /**
+   * Keyless map from every Profile id to its reference. The
+   * `chat_context_settings` backfill reads it after hydration, because SQLite
+   * is async and `migrate` is not.
+   */
+  chatOverrideRefs: Record<string, ModelRef>;
+}
+
+/**
+ * v35: Connections become providers and Profiles become portable model
+ * references. Each feature resolves to the same address, key and model, or
+ * the same class of error, before and after, with two exceptions that turn an
+ * error into a working default: an Insight with no Profile now follows the
+ * default, and AI actions with no assignment follow chat's model.
+ */
+export function migrateProfilesToModelRefs(
+  old: ProfileEraAIConfig,
+  slotProfileIds: (string | null)[],
+  insightProfileIds: (string | null)[],
+): ModelRefMigration {
+  const providers: Provider[] = [];
+  for (const c of old.connections) {
+    const desired = c.name.trim() || PROVIDER_KIND_NAMES[c.kind];
+    const provider: Provider = {
+      id: c.id,
+      kind: c.kind,
+      label: uniqueProviderLabel(providers, c.kind, desired),
+      baseUrl: c.baseUrl,
+      apiKey: c.apiKey,
+    };
+    if (c.availableModels !== undefined) provider.availableModels = c.availableModels;
+    if (c.fetchedAt !== undefined) provider.fetchedAt = c.fetchedAt;
+    if (c.fetchError !== undefined) provider.fetchError = c.fetchError;
+    providers.push(provider);
+  }
+
+  const chatOverrideRefs: Record<string, ModelRef> = {};
+  for (const p of old.profiles) {
+    const provider = providers.find((x) => x.id === p.connectionId);
+    chatOverrideRefs[p.id] = provider
+      ? { kind: provider.kind, label: provider.label, model: p.model }
+      : goneRef(p.model);
+  }
+  const refOf = (profileId: string): ModelRef => chatOverrideRefs[profileId] ?? goneRef("");
+
+  const { chatProfileId, aiActionsProfileId } = old.assignments;
+  const defaultModel = chatProfileId === null ? null : refOf(chatProfileId);
+  let actions: ModelChoice = "inherit";
+  if (aiActionsProfileId !== null) {
+    const ref = refOf(aiActionsProfileId);
+    if (!defaultModel || !sameModelRef(ref, defaultModel)) actions = ref;
+  }
+
+  return {
+    config: {
+      providers,
+      defaultModel,
+      usageDefaults: { actions, dictation: "inherit", insights: "inherit" },
+    },
+    slotChoices: slotProfileIds.map((id) => (id === null ? "off" : refOf(id))),
+    insightChoices: insightProfileIds.map((id) => (id === null ? "inherit" : refOf(id))),
+    chatOverrideRefs,
+  };
+}
+
+/** True when a stored choice names this provider by kind and label. */
+export function choiceUsesProvider(
+  choice: SlotModelChoice | null,
+  provider: Pick<ModelRef, "kind" | "label">,
+): boolean {
+  return (
+    typeof choice === "object" &&
+    choice !== null &&
+    choice.kind === provider.kind &&
+    choice.label === provider.label
+  );
+}
+
+/**
+ * Point a choice that names provider `from` at provider `to`. Renaming a
+ * provider is the one user action that rewrites stored choices, and only on
+ * this device.
+ */
+export function moveChoice<T extends SlotModelChoice | null>(
+  choice: T,
+  from: Pick<ModelRef, "kind" | "label">,
+  to: Pick<ModelRef, "kind" | "label">,
+): T {
+  return choiceUsesProvider(choice, from)
+    ? ({ ...(choice as ModelRef), kind: to.kind, label: to.label } as T)
+    : choice;
 }
 
 /**
@@ -171,61 +270,67 @@ export function migrateLegacyAISettings(
  * carry that bar's override (null when none is set). A dictation slot or an
  * Insight carries its own choice.
  */
-type DictationRequest = { usage: "dictation"; choice: string | null };
+type DictationRequest = { usage: "dictation"; choice: SlotModelChoice };
 type FeatureRequest =
-  | { usage: "chat" | "actions"; override: string | null }
-  | { usage: "insights"; choice: string | null };
+  | { usage: "chat" | "actions"; override: ModelRef | null }
+  | { usage: "insights"; choice: ModelChoice };
 export type ModelRequest = FeatureRequest | DictationRequest;
 
 /** The precedence stage a choice came from. */
 export type ModelSource = "override" | "item" | "usage-default" | "main-default";
 
-export type UnavailableReason = "not-set-up" | "missing-profile" | "missing-connection";
-
 export type ModelResolution =
-  | { status: "ready"; source: ModelSource; connection: Connection; model: string }
+  | { status: "ready"; source: ModelSource; provider: Provider; model: string }
   | {
       status: "unavailable";
-      source: ModelSource | null;
-      reason: UnavailableReason;
+      source: null;
+      reason: "not-set-up";
+      message: string;
+    }
+  | {
+      status: "unavailable";
+      source: ModelSource;
+      reason: "no-provider";
+      ref: ModelRef;
       message: string;
     };
 
-function pickProfileId(
+export const NOT_SET_UP_MESSAGE =
+  "No AI model is set up. Open Settings → AI to choose a default model.";
+
+/** Why a reference can't run on this device, in the words every surface shows. */
+export function unavailableMessage(ref: ModelRef): string {
+  const model = ref.model || "This choice";
+  const why = ref.label
+    ? `no ${PROVIDER_KIND_NAMES[ref.kind]} provider named "${ref.label}" is set up on this computer`
+    : "its provider was removed";
+  return `${model} is unavailable: ${why}. Open Settings → AI to pick a model.`;
+}
+
+function pickRef(
   config: AIConfig,
   request: ModelRequest,
-): { source: ModelSource; profileId: string } | "off" | null {
-  switch (request.usage) {
-    case "chat":
-    case "actions": {
-      // An override whose Profile was deleted is skipped: settings and the
-      // SQLite override row have no FK, so a stale row must not wedge chat.
-      const { override } = request;
-      if (override !== null && config.profiles.some((p) => p.id === override)) {
-        return { source: "override", profileId: override };
-      }
-      const profileId =
-        request.usage === "actions"
-          ? config.assignments.aiActionsProfileId
-          : config.assignments.chatProfileId;
-      if (profileId === null) return null;
-      return {
-        source: request.usage === "actions" ? "usage-default" : "main-default",
-        profileId,
-      };
-    }
-    case "dictation":
-      return request.choice === null ? "off" : { source: "item", profileId: request.choice };
-    case "insights":
-      return request.choice === null ? null : { source: "item", profileId: request.choice };
+): { source: ModelSource; ref: ModelRef } | "off" | null {
+  if ("override" in request) {
+    if (request.override) return { source: "override", ref: request.override };
+  } else {
+    if (request.choice === "off") return "off";
+    if (request.choice !== "inherit") return { source: "item", ref: request.choice };
   }
+  if (request.usage !== "chat") {
+    const usageDefault = config.usageDefaults[request.usage];
+    if (usageDefault !== "inherit") return { source: "usage-default", ref: usageDefault };
+  }
+  return config.defaultModel ? { source: "main-default", ref: config.defaultModel } : null;
 }
 
 /**
- * The one answer to "which (connection, model) does this feature use now".
- * A stage hands over to the next only when it holds no choice. A choice that
- * can't be resolved is `unavailable`, never a fall-through to another model.
- * Only a dictation slot can be `off`: it never sends text to a model.
+ * The one answer to "which (provider, model) does this feature use now".
+ * Precedence: the chat-bar override, the item's choice, the usage default,
+ * the main default. A stage hands over to the next only when it holds no
+ * choice (`inherit`). A reference with no matching provider on this device is
+ * `unavailable`, never a fall-through to another model. Only a dictation slot
+ * can be `off`: it never sends text to a model.
  */
 export function resolveModel(
   config: AIConfig,
@@ -243,34 +348,21 @@ export function resolveModel(
   config: AIConfig,
   request: ModelRequest,
 ): ModelResolution | { status: "off" } {
-  const picked = pickProfileId(config, request);
+  const picked = pickRef(config, request);
   if (picked === "off") return { status: "off" };
   if (picked === null) {
-    return {
-      status: "unavailable",
-      source: null,
-      reason: "not-set-up",
-      message: "No AI Profile assigned. Open Settings → AI to set one up.",
-    };
+    return { status: "unavailable", source: null, reason: "not-set-up", message: NOT_SET_UP_MESSAGE };
   }
-  const { source, profileId } = picked;
-  const profile = config.profiles.find((p) => p.id === profileId);
-  if (!profile) {
+  const { source, ref } = picked;
+  const provider = findProvider(config.providers, ref);
+  if (!provider) {
     return {
       status: "unavailable",
       source,
-      reason: "missing-profile",
-      message: `AI Profile "${profileId}" not found. Open Settings → AI to reassign.`,
+      reason: "no-provider",
+      ref,
+      message: unavailableMessage(ref),
     };
   }
-  const connection = config.connections.find((c) => c.id === profile.connectionId);
-  if (!connection) {
-    return {
-      status: "unavailable",
-      source,
-      reason: "missing-connection",
-      message: `Profile "${profile.name}" points at a deleted Connection. Open Settings → AI to fix.`,
-    };
-  }
-  return { status: "ready", source, connection, model: profile.model };
+  return { status: "ready", source, provider, model: ref.model };
 }

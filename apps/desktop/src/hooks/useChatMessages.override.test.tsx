@@ -10,23 +10,21 @@ import {
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
 import type { AIContextValue } from "@/lib/ai-context";
-import type { AIConfig, Connection } from "@/lib/ai";
+import type { AIConfig, ModelRef, Provider } from "@/lib/ai";
 
 const {
   getChatMessagesMock,
   insertChatMessageMock,
-  getChatContextProfileIdMock,
-  clearChatContextProfileMock,
-  createAIClientForConnectionMock,
+  getChatContextModelRefMock,
+  createAIClientMock,
   resolveModelSpy,
   streamChatWithToolsMock,
   executeToolMock,
 } = vi.hoisted(() => ({
   getChatMessagesMock: vi.fn(),
   insertChatMessageMock: vi.fn(),
-  getChatContextProfileIdMock: vi.fn(),
-  clearChatContextProfileMock: vi.fn(),
-  createAIClientForConnectionMock: vi.fn(),
+  getChatContextModelRefMock: vi.fn(),
+  createAIClientMock: vi.fn(),
   resolveModelSpy: vi.fn(),
   streamChatWithToolsMock: vi.fn(),
   executeToolMock: vi.fn(),
@@ -51,8 +49,7 @@ vi.mock("@/lib/db", async () => {
     ...actual,
     getChatMessages: getChatMessagesMock,
     insertChatMessage: insertChatMessageMock,
-    getChatContextProfileId: getChatContextProfileIdMock,
-    clearChatContextProfile: clearChatContextProfileMock,
+    getChatContextModelRef: getChatContextModelRefMock,
     // Folder tree is assembled for session-context actions; keep it out of
     // the DB mock surface.
   };
@@ -66,7 +63,7 @@ vi.mock("@/lib/ai", async () => {
   const actual = await vi.importActual<typeof import("@/lib/ai")>("@/lib/ai");
   return {
     ...actual,
-    createAIClientForConnection: createAIClientForConnectionMock,
+    createAIClient: createAIClientMock,
     streamChatWithTools: streamChatWithToolsMock,
   };
 });
@@ -88,18 +85,29 @@ import { useAppStore } from "@/stores/appStore";
 import { getAction } from "@/lib/ai-actions";
 import { useChatMessages } from "./useChatMessages";
 
+const CLOUD: Provider = {
+  id: "c-cloud",
+  kind: "openai",
+  label: "OpenAI",
+  baseUrl: "https://api.openai.com/v1",
+  apiKey: "sk-x",
+};
+const LOCAL: Provider = {
+  id: "c-local",
+  kind: "custom",
+  label: "Ollama",
+  baseUrl: "http://127.0.0.1:11434/v1",
+  apiKey: "",
+};
+const CHAT_DEFAULT: ModelRef = { kind: "openai", label: "OpenAI", model: "gpt-5-mini" };
+const ACTIONS_DEFAULT: ModelRef = { kind: "openai", label: "OpenAI", model: "gpt-5" };
+const PICKED: ModelRef = { kind: "custom", label: "Ollama", model: "llama3.1:8b" };
+const REMOVED: ModelRef = { kind: "custom", label: "Old server", model: "gone" };
+
 const CONFIG: AIConfig = {
-  connections: [
-    { id: "c-cloud", name: "OpenAI", kind: "openai", baseUrl: "https://api.openai.com/v1", apiKey: "sk-x" },
-    { id: "c-local", name: "Ollama", kind: "custom", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "" },
-  ],
-  profiles: [
-    { id: "p-chat-default", name: "Chat default", connectionId: "c-cloud", model: "gpt-5-mini" },
-    { id: "p-actions-default", name: "Actions default", connectionId: "c-cloud", model: "gpt-5" },
-    { id: "p-picked", name: "Local llama", connectionId: "c-local", model: "llama3.1:8b" },
-    { id: "p-orphan", name: "Orphan", connectionId: "c-deleted", model: "gone" },
-  ],
-  assignments: { chatProfileId: "p-chat-default", aiActionsProfileId: "p-actions-default" },
+  providers: [CLOUD, LOCAL],
+  defaultModel: CHAT_DEFAULT,
+  usageDefaults: { actions: ACTIONS_DEFAULT, dictation: "inherit", insights: "inherit" },
 };
 
 function makeCtx(): AIContextValue {
@@ -118,9 +126,8 @@ beforeEach(() => {
   getChatMessagesMock.mockResolvedValue([]);
   insertChatMessageMock.mockResolvedValue(undefined);
   // The user picked "Local llama" in the chat-bar pill for this conversation.
-  getChatContextProfileIdMock.mockResolvedValue("p-picked");
-  clearChatContextProfileMock.mockResolvedValue(undefined);
-  createAIClientForConnectionMock.mockImplementation((c: Connection) => ({
+  getChatContextModelRefMock.mockResolvedValue(PICKED);
+  createAIClientMock.mockImplementation((c: Provider) => ({
     tag: `client-for-${c.id}`,
   }));
   streamChatWithToolsMock.mockImplementation(async function* () {
@@ -142,57 +149,43 @@ async function send(actionId?: string) {
     await result.current.handleSend(actionId ? getAction(actionId) : undefined);
   });
   expect(resolveModelSpy).toHaveBeenCalledTimes(1);
-  expect(createAIClientForConnectionMock).toHaveBeenCalledTimes(1);
-  const connection = createAIClientForConnectionMock.mock.calls[0][0] as Connection;
+  expect(createAIClientMock).toHaveBeenCalledTimes(1);
+  const connection = createAIClientMock.mock.calls[0][0] as Provider;
   const model = streamChatWithToolsMock.mock.calls[0][1] as string;
-  return CONFIG.profiles.find(
-    (p) => p.connectionId === connection.id && p.model === model,
-  )?.id;
+  return { label: connection.label, model };
 }
 
-describe("chat-bar Profile override wins over every per-usage default", () => {
-  it("plain chat send uses the picked Profile", async () => {
-    expect(await send()).toBe("p-picked");
+const ref = (r: ModelRef) => ({ label: r.label, model: r.model });
+
+describe("chat-bar model override wins over every per-usage default", () => {
+  it("plain chat send uses the picked model", async () => {
+    expect(await send()).toEqual(ref(PICKED));
   });
 
   it.each(["summarize", "key-points", "action-items", "meeting-minutes"])(
-    "action '%s' sent from the chat bar uses the picked Profile, not the AI-actions default",
+    "action '%s' sent from the chat bar uses the picked model, not the AI-actions default",
     async (actionId) => {
       expect(getAction(actionId)).toBeDefined();
-      expect(await send(actionId)).toBe("p-picked");
+      expect(await send(actionId)).toEqual(ref(PICKED));
     },
   );
 });
 
-describe("chat-bar sends without a usable override fall back per usage", () => {
-  it("no override: chat uses the Chat default", async () => {
-    getChatContextProfileIdMock.mockResolvedValue(null);
-    expect(await send()).toBe("p-chat-default");
-    expect(clearChatContextProfileMock).not.toHaveBeenCalled();
+describe("chat-bar sends without an override follow the defaults per usage", () => {
+  it("no override: chat uses the main default", async () => {
+    getChatContextModelRefMock.mockResolvedValue(null);
+    expect(await send()).toEqual(ref(CHAT_DEFAULT));
   });
 
   it("no override: an action uses the AI-actions default", async () => {
-    getChatContextProfileIdMock.mockResolvedValue(null);
-    expect(await send("summarize")).toBe("p-actions-default");
-    expect(clearChatContextProfileMock).not.toHaveBeenCalled();
-  });
-
-  it("dangling override: chat falls back to the Chat default and clears the row", async () => {
-    getChatContextProfileIdMock.mockResolvedValue("p-deleted");
-    expect(await send()).toBe("p-chat-default");
-    expect(clearChatContextProfileMock).toHaveBeenCalledWith("s1");
-  });
-
-  it("dangling override: an action falls back to the AI-actions default and clears the row", async () => {
-    getChatContextProfileIdMock.mockResolvedValue("p-deleted");
-    expect(await send("summarize")).toBe("p-actions-default");
-    expect(clearChatContextProfileMock).toHaveBeenCalledWith("s1");
+    getChatContextModelRefMock.mockResolvedValue(null);
+    expect(await send("summarize")).toEqual(ref(ACTIONS_DEFAULT));
   });
 });
 
 describe("chat-bar sends with an unavailable model", () => {
-  it("an override whose Connection was deleted shows the error and calls no provider", async () => {
-    getChatContextProfileIdMock.mockResolvedValue("p-orphan");
+  it("an override whose provider was removed shows the error and calls no provider", async () => {
+    getChatContextModelRefMock.mockResolvedValue(REMOVED);
     const { result } = renderHook(() =>
       useChatMessages(makeCtx(), "hello", vi.fn(), [], vi.fn()),
     );
@@ -201,20 +194,19 @@ describe("chat-bar sends with an unavailable model", () => {
       await result.current.handleSend();
     });
 
-    expect(createAIClientForConnectionMock).not.toHaveBeenCalled();
+    expect(createAIClientMock).not.toHaveBeenCalled();
     expect(streamChatWithToolsMock).not.toHaveBeenCalled();
-    expect(clearChatContextProfileMock).not.toHaveBeenCalled();
     const { messages } = result.current;
     expect(messages[messages.length - 1]?.content).toContain(
-      'Profile "Orphan" points at a deleted Connection.',
+      'gone is unavailable: no Custom server provider named "Old server"',
     );
   });
 });
 
 describe("Summarize's title, tag and folder tool rounds", () => {
-  it("every round runs on the picked Profile's client and model", async () => {
+  it("every round runs on the picked model's client", async () => {
     const pickedClient = { tag: "client-for-c-local" };
-    createAIClientForConnectionMock.mockImplementation((c: Connection) =>
+    createAIClientMock.mockImplementation((c: Provider) =>
       c.id === "c-local" ? pickedClient : { tag: `client-for-${c.id}` },
     );
     executeToolMock.mockResolvedValue({ name: "x", detail: "done" });
@@ -252,9 +244,9 @@ describe("Summarize's title, tag and folder tool rounds", () => {
     expect(resolveModelSpy).toHaveBeenCalledTimes(1);
     expect(resolveModelSpy.mock.calls[0][1]).toEqual({
       usage: "actions",
-      override: "p-picked",
+      override: PICKED,
     });
-    expect(createAIClientForConnectionMock).toHaveBeenCalledTimes(1);
+    expect(createAIClientMock).toHaveBeenCalledTimes(1);
     expect(executeToolMock.mock.calls.map((c) => c[0])).toEqual([
       "update_title",
       "tag_session",
