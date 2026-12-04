@@ -211,7 +211,7 @@ pub fn is_non_actionable(text: &str) -> bool {
     token::tokenize(text).iter().all(|t| match t {
         token::Token::Space(_) | token::Token::Punct(_) => true,
         token::Token::Word(w) => hesitation::is_hesitation(w),
-        token::Token::Protected(_) | token::Token::Command(_) => false,
+        token::Token::Protected(_) | token::Token::FixedWord(_) | token::Token::Command(_) => false,
     })
 }
 
