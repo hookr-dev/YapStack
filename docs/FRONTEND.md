@@ -41,6 +41,8 @@ All colors use [OKLch](https://oklch.com). Runtime values are defined twice: onc
 
 ### Type floor
 
+The menu-bar panel uses its own pair, `text-menu` (13/16) and `text-menu-meta` (11/14), the macOS menu sizes; on Windows (`data-platform="windows"`) they become Fluent's 14/20 and 12/16. `cn()` knows both, and `2xs`, as font sizes.
+
 Nothing renders below **11px**. `text-2xs` (11px, in `@theme`) is the smallest size, for badges, kbd hints and tabular meta. `text-xs` (12px) is secondary text, `text-sm` (14px) is body. Don't add `text-[9px]` or `text-[10px]`; carry hierarchy with color and weight instead.
 
 ### Motion

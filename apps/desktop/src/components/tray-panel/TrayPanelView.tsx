@@ -1,24 +1,21 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import {
   AppWindow,
+  ArrowDownToLine,
   AudioLines,
   Check,
-  ChevronDown,
   ClipboardPaste,
   Copy,
   Eye,
   EyeOff,
   Mic,
-  Power,
-  RotateCw,
-  Settings,
+  MicOff,
   Square,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { LevelBars } from "@/components/LevelBars";
 import { RedactedText } from "@/components/RedactedText";
-import { YapStackIcon } from "@/components/YapStackIcon";
-import { BACKFILL_STEPS_SECONDS } from "@/lib/backfill";
-import { cn, formatElapsed, formatTime } from "@/lib/utils";
+import { cn, formatElapsed } from "@/lib/utils";
 import type { PresenceState, ShellPresence } from "@/lib/tauri";
 import type {
   TrayPanelAction,
@@ -26,14 +23,20 @@ import type {
   TrayPanelItem,
   TrayPanelSnapshot,
 } from "@/lib/events";
+import { RewindStrip, type StartPoint } from "./RewindStrip";
 
 /** What the last Copy or Paste did to one item, shown in place of its time. */
 export type ItemOutcome = { id: string; label: string; ok: boolean };
 
+export interface RewindWaveform {
+  bins: number[];
+  seconds: number;
+}
+
 export interface TrayPanelActions {
   record: () => void;
   stop: () => void;
-  startFromEarlier: (seconds: number | "all") => void;
+  startFromEarlier: (at: StartPoint) => void;
   run: (action: TrayPanelAction) => void;
   copy: (item: TrayPanelItem) => void;
   paste: (item: TrayPanelItem) => void;
@@ -48,6 +51,7 @@ export interface TrayPanelViewProps {
   presence: ShellPresence | null;
   snapshot: TrayPanelSnapshot | null;
   rewindSeconds: number;
+  waveform: RewindWaveform | null;
   now: number;
   outcome: ItemOutcome | null;
   /** A paste fell back to copying because Accessibility is off. */
@@ -57,19 +61,21 @@ export interface TrayPanelViewProps {
   actions: TrayPanelActions;
 }
 
-const DOT: Record<PresenceState, string> = {
+/** Recent rows under the latest dictation: fewer while something is live, so
+ *  the capture block can grow without the panel growing. */
+const RECENT_IDLE = 4;
+const RECENT_LIVE = 3;
+
+/** The status dot: hollow while Rewind listens, amber while capturing. */
+const DOT: Record<Exclude<PresenceState, "needs_you">, string> = {
   idle: "bg-muted-foreground/60",
-  rewind_on: "bg-listening",
+  rewind_on: "shadow-[inset_0_0_0_1.5px_var(--listening)]",
   capture: "bg-capture",
-  needs_you: "bg-destructive",
 };
 
-const EARLIER_LABEL: Record<(typeof BACKFILL_STEPS_SECONDS)[number], string> = {
-  30: "30 s",
-  60: "1 min",
-  120: "2 min",
-  300: "5 min",
-};
+/** Row and control highlight: an inset fill, quick in and slower out. */
+const HIGHLIGHT =
+  "outline-none transition-colors duration-[120ms] hover:bg-foreground/8 hover:duration-[80ms] focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring/60 active:bg-foreground/12 motion-reduce:transition-none";
 
 function relativeTime(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000);
@@ -86,42 +92,85 @@ function clockTime(at: number, now: number): string {
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function ItemText({
-  item,
-  hideText,
-  words,
-}: {
-  item: TrayPanelItem;
-  hideText: boolean;
-  words: number;
-}) {
+function ItemText({ item, hideText, words }: { item: TrayPanelItem; hideText: boolean; words: number }) {
   if (hideText && item.kind === "dictation") {
     return <RedactedText text={item.text} words={words} />;
   }
   return <>{item.text || "Untitled"}</>;
 }
 
+function Keycap({ children }: { children: ReactNode }) {
+  return (
+    <kbd className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-[4px] px-1 font-sans text-2xs leading-none font-medium opacity-60 shadow-[inset_0_0_0_0.5px_currentColor]">
+      {children}
+    </kbd>
+  );
+}
+
+/** The panel's filled button: ink in both themes, 26 pt tall. */
+function InkButton({ className, ...props }: ComponentProps<typeof Button>) {
+  return (
+    <Button
+      size="xs"
+      className={cn(
+        "h-[26px] gap-[7px] rounded-[6px] pr-[11px] pl-[9px] text-menu font-medium has-[>svg]:pl-[9px]",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+function IconAction({
+  label,
+  shortcut,
+  className,
+  children,
+  ...props
+}: ComponentProps<"button"> & { label: string; shortcut?: string }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={shortcut ? `${label}  ${shortcut}` : label}
+      className={cn(
+        "grid size-6 place-items-center rounded-[6px] text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
+        HIGHLIGHT,
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Hairline({ isMac, className }: { isMac: boolean; className?: string }) {
+  return <div aria-hidden className={cn("mx-3 bg-border", isMac ? "h-[0.5px]" : "h-px", className)} />;
+}
+
 export function TrayPanelView({
   presence,
   snapshot,
   rewindSeconds,
+  waveform,
   now,
   outcome,
   needsAccessibility,
   isMac,
   actions,
 }: TrayPanelViewProps) {
-  const [earlierOpen, setEarlierOpen] = useState(false);
   const [cursor, setCursor] = useState(-1);
 
   const hideText = snapshot?.hideText ?? false;
   const session = snapshot?.session ?? null;
   const recording = session !== null && !session.saving;
   const dictating = !session && presence?.state === "capture";
-  const items = snapshot
-    ? [...(snapshot.latest ? [snapshot.latest] : []), ...snapshot.recent]
-    : [];
-  const canStartEarlier = !!snapshot?.canRecord && rewindSeconds > 0;
+  const needsYou = presence?.state === "needs_you";
+  const dot = presence && presence.state !== "needs_you" ? presence.state : null;
+  const live = recording || dictating;
+  const recent = snapshot?.recent.slice(0, live ? RECENT_LIVE : RECENT_IDLE) ?? [];
+  const items = [...(snapshot?.latest ? [snapshot.latest] : []), ...recent];
   const activeItem = cursor >= 0 ? items[cursor] : undefined;
 
   const activate = (item: TrayPanelItem) => {
@@ -143,8 +192,7 @@ export function TrayPanelView({
       switch (e.key) {
         case "Escape":
           e.preventDefault();
-          if (earlierOpen) setEarlierOpen(false);
-          else actions.close();
+          actions.close();
           break;
         case "ArrowDown":
           e.preventDefault();
@@ -171,229 +219,184 @@ export function TrayPanelView({
   });
 
   const outcomeFor = (item: TrayPanelItem) => (outcome?.id === item.id ? outcome : null);
-  const latestOutcome = snapshot?.latest ? outcomeFor(snapshot.latest) : null;
+  const latest = snapshot?.latest ?? null;
+  const latestOutcome = latest ? outcomeFor(latest) : null;
+  const detail = recording ? session.title : presence?.detail;
+
+  const capture = !snapshot ? (
+    <p className="text-menu-meta text-muted-foreground">Starting…</p>
+  ) : recording ? (
+    <div className="flex items-center gap-2">
+      <InkButton onClick={actions.stop}>
+        <Square className="size-3 fill-current" />
+        Stop
+        <Keycap>R</Keycap>
+      </InkButton>
+      <Button
+        variant="ghost"
+        size="xs"
+        className="h-[26px] rounded-[6px] bg-foreground/6 px-[11px] text-menu font-medium hover:bg-foreground/10"
+        onClick={() => actions.open({ session: session.id })}
+      >
+        Open
+      </Button>
+      <LevelBars count={7} className="ml-auto text-foreground" />
+    </div>
+  ) : dictating ? (
+    <div className="flex items-center gap-2 text-menu-meta text-muted-foreground">
+      <LevelBars count={7} className="text-foreground" />
+      <span className="ml-auto">Esc to cancel</span>
+    </div>
+  ) : session?.saving ? null : (
+    <>
+      <InkButton disabled={!snapshot.canRecord} onClick={actions.record}>
+        <span aria-hidden className="size-2 rounded-full bg-capture" />
+        Record
+        <Keycap>R</Keycap>
+      </InkButton>
+      {rewindSeconds > 0 ? (
+        <RewindStrip
+          bins={waveform?.bins ?? []}
+          seconds={waveform?.seconds ?? 0}
+          kept={rewindSeconds}
+          onStart={actions.startFromEarlier}
+        />
+      ) : (
+        presence?.state === "idle" && (
+          <p className="mt-2.5 flex items-center gap-1.5 text-menu-meta text-muted-foreground">
+            Turn on Rewind to keep recent audio.
+            <Button
+              variant="link"
+              size="inline"
+              className="text-menu-meta"
+              onClick={() => actions.run("start_rewind")}
+            >
+              Turn on Rewind
+            </Button>
+          </p>
+        )
+      )}
+    </>
+  );
 
   return (
     <div
       className={cn(
-        "flex h-full w-full select-none flex-col overflow-hidden bg-popover text-popover-foreground",
-        isMac && "rounded-xl border border-border",
+        "flex max-h-[560px] w-full select-none flex-col overflow-hidden bg-panel text-menu text-foreground",
+        isMac ? "rounded-[12px] shadow-[inset_0_0_0_0.5px_var(--border)]" : "rounded-[8px]",
       )}
     >
-      <header className="flex h-10 shrink-0 items-center justify-between pl-3 pr-2">
-        <div className="flex items-center gap-1.5 text-foreground">
-          <YapStackIcon className="size-3.5" />
-          <span className="text-sm font-semibold tracking-tight">YapStack</span>
-        </div>
-        <div className="flex items-center gap-0.5 text-muted-foreground">
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={hideText ? "Show text" : "Hide text"}
-            aria-pressed={hideText}
-            title={hideText ? "Show text" : "Hide text"}
-            onClick={() => actions.setHideText(!hideText)}
-          >
-            {hideText ? <EyeOff /> : <Eye />}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Open YapStack"
-            title="Open YapStack"
-            onClick={() => actions.open("app")}
-          >
-            <AppWindow />
-          </Button>
-        </div>
-      </header>
-
-      <section aria-label="Status" className="shrink-0 px-3 pb-3">
-        {presence && (
-          <div className="flex min-h-7 items-center gap-2">
-            <span
-              aria-hidden
-              data-state={presence.state}
-              className={cn(
-                "size-2 shrink-0 rounded-full transition-colors duration-(--duration-state) ease-(--ease-state)",
-                DOT[presence.state],
-              )}
-            />
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
-              {presence.title}
-              {recording && session.startedAt !== null && (
-                <span className="ml-1.5 font-normal tabular-nums">
-                  {formatElapsed(now - session.startedAt)}
-                </span>
-              )}
-            </span>
-            {presence.action && (
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => actions.run(presence.action!.kind)}
-              >
-                {presence.action.label}
-              </Button>
-            )}
-          </div>
-        )}
-        {(recording ? session.title : presence?.detail) && (
-          <p className="truncate pl-4 text-xs text-muted-foreground">
-            {recording ? session.title : presence?.detail}
-          </p>
-        )}
-
-        <div className="mt-2.5">
-          {!snapshot ? (
-            <p className="text-xs text-muted-foreground">Starting…</p>
-          ) : recording ? (
-            <div className="flex items-center gap-2">
-              <Button size="sm" onClick={actions.stop}>
-                <Square className="fill-current" />
-                Stop
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => actions.open({ session: session.id })}
-              >
-                Open
-              </Button>
-            </div>
-          ) : session?.saving ? null : dictating ? (
-            <p className="text-xs text-muted-foreground">Esc to cancel</p>
+      <section aria-label="Status" className="shrink-0 px-3 pt-2.5">
+        <div className="flex min-h-[22px] items-center gap-2">
+          {needsYou ? (
+            <MicOff aria-hidden className="size-3.5 shrink-0 text-destructive" />
           ) : (
-            <>
-              <div className="flex items-center gap-2">
-                <Button
-                  size="sm"
-                  disabled={!snapshot.canRecord}
-                  onClick={actions.record}
-                >
-                  <span aria-hidden className="size-2 rounded-full bg-capture" />
-                  Record
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!canStartEarlier}
-                  aria-expanded={earlierOpen}
-                  onClick={() => setEarlierOpen((o) => !o)}
-                >
-                  Start from earlier
-                  {rewindSeconds > 0 && (
-                    <span className="tabular-nums text-muted-foreground">
-                      {formatTime(rewindSeconds)}
-                    </span>
-                  )}
-                  <ChevronDown
-                    className={cn(
-                      "transition-transform duration-(--duration-state) ease-(--ease-state)",
-                      earlierOpen && canStartEarlier && "rotate-180",
-                    )}
-                  />
-                </Button>
-              </div>
-              {earlierOpen && canStartEarlier && (
-                <div className="mt-2 flex flex-wrap items-center gap-1">
-                  {BACKFILL_STEPS_SECONDS.filter((s) => s < rewindSeconds).map((s) => (
-                    <Button
-                      key={s}
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => actions.startFromEarlier(s)}
-                    >
-                      {EARLIER_LABEL[s]}
-                    </Button>
-                  ))}
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => actions.startFromEarlier("all")}
-                  >
-                    All
-                    <span className="tabular-nums text-muted-foreground">
-                      {formatTime(rewindSeconds)}
-                    </span>
-                  </Button>
-                </div>
-              )}
-              {presence?.state === "idle" && (
-                <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-                  Turn on Rewind to keep recent audio.
-                  <Button
-                    variant="link"
-                    size="inline"
-                    className="text-xs"
-                    onClick={() => actions.run("start_rewind")}
-                  >
-                    Turn on Rewind
-                  </Button>
-                </p>
-              )}
-            </>
+            dot && (
+              <span
+                aria-hidden
+                data-state={dot}
+                className={cn(
+                  "mx-[3px] size-2 shrink-0 rounded-full transition-colors duration-(--duration-state) ease-(--ease-state)",
+                  DOT[dot],
+                )}
+              />
+            )
           )}
+          <span className="min-w-0 truncate font-semibold tracking-[-0.005em]">
+            {presence?.title}
+            {recording && session.startedAt !== null && (
+              <span className="ml-1.5 font-medium tabular-nums">{formatElapsed(now - session.startedAt)}</span>
+            )}
+          </span>
+          <div className="-mr-[5px] ml-auto flex shrink-0 gap-0.5">
+            <IconAction
+              label={hideText ? "Show text" : "Hide text"}
+              aria-pressed={hideText}
+              onClick={() => actions.setHideText(!hideText)}
+              className="aria-pressed:bg-foreground/6 aria-pressed:text-foreground"
+            >
+              {hideText ? <EyeOff /> : <Eye />}
+            </IconAction>
+            <IconAction label="Open YapStack" onClick={() => actions.open("app")}>
+              <AppWindow />
+            </IconAction>
+          </div>
         </div>
+        {detail && <p className="ml-[22px] truncate text-menu-meta text-muted-foreground">{detail}</p>}
+        {needsYou && presence.action && (
+          <InkButton className="mt-2 ml-[22px]" onClick={() => actions.run(presence.action!.kind)}>
+            {presence.action.label}
+          </InkButton>
+        )}
       </section>
 
-      {snapshot?.latest && (
+      {!needsYou && (
         <section
-          aria-label="Latest dictation"
-          data-active={cursor === 0 || undefined}
-          className="shrink-0 border-t border-border px-3 py-2.5 data-[active]:bg-accent/60"
+          aria-label="Capture"
+          key={recording ? "recording" : dictating ? "dictating" : "idle"}
+          className="shrink-0 animate-in px-3 pt-3 pb-1 fade-in duration-[120ms]"
         >
-          <p className="line-clamp-2 text-sm leading-snug text-foreground">
-            <ItemText item={snapshot.latest} hideText={hideText} words={16} />
-          </p>
-          <div className="mt-1.5 flex items-center justify-between gap-2">
-            <span
-              className={cn(
-                "truncate text-xs text-muted-foreground",
-                latestOutcome && (latestOutcome.ok ? "text-success" : "text-destructive"),
-              )}
-            >
-              {latestOutcome?.label ??
-                [snapshot.latest.meta, relativeTime(snapshot.latest.at, now)]
-                  .filter(Boolean)
-                  .join(" · ")}
-            </span>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => actions.copy(snapshot.latest!)}
-              >
-                <Copy />
-                Copy
-              </Button>
-              {isMac && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  title="Paste into the app you were using (⌘↩)"
-                  aria-keyshortcuts="Meta+Enter"
-                  onClick={() => actions.paste(snapshot.latest!)}
-                >
-                  <ClipboardPaste />
-                  Paste
-                </Button>
-              )}
+          {capture}
+        </section>
+      )}
+
+      <Hairline isMac={isMac} className="mt-3" />
+
+      {latest && (
+        <section aria-label="Latest dictation" className="shrink-0 px-3 pt-1.5">
+          <div
+            data-active={cursor === 0 || undefined}
+            className={cn("-mx-1.5 flex gap-2 rounded-[8px] px-1.5 py-[7px] focus-within:bg-foreground/8 data-[active]:bg-foreground/8", HIGHLIGHT)}
+          >
+            <Mic aria-hidden className="mt-[1.5px] size-3.5 shrink-0 text-muted-foreground" />
+            <div className="min-w-0 flex-1">
+              <p className="line-clamp-2 text-pretty">
+                <ItemText item={latest} hideText={hideText} words={16} />
+              </p>
+              <div className="mt-[3px] flex min-h-[22px] items-center gap-1.5 text-menu-meta text-muted-foreground">
+                {latestOutcome ? (
+                  <span
+                    className={cn(
+                      "inline-flex animate-in items-center gap-1 font-medium fade-in slide-in-from-bottom-0.5 duration-[180ms]",
+                      latestOutcome.ok ? "text-foreground" : "text-destructive",
+                    )}
+                  >
+                    {latestOutcome.ok && <Check aria-hidden className="size-3" />}
+                    {latestOutcome.label}
+                  </span>
+                ) : (
+                  <span className="truncate">
+                    {[latest.meta ?? "Dictation", relativeTime(latest.at, now)].join(" · ")}
+                  </span>
+                )}
+                <span className="ml-auto flex shrink-0 gap-0.5">
+                  <IconAction label="Copy" shortcut={isMac ? "⌘C" : "Ctrl+C"} onClick={() => actions.copy(latest)}>
+                    <Copy />
+                  </IconAction>
+                  {isMac && (
+                    <IconAction
+                      label="Paste"
+                      shortcut="⌘↩"
+                      aria-keyshortcuts="Meta+Enter"
+                      onClick={() => actions.paste(latest)}
+                    >
+                      <ClipboardPaste />
+                    </IconAction>
+                  )}
+                </span>
+              </div>
             </div>
           </div>
         </section>
       )}
 
       {needsAccessibility && (
-        <p
-          role="status"
-          className="shrink-0 border-t border-border px-3 py-2.5 text-xs text-muted-foreground"
-        >
+        <p role="status" className="shrink-0 px-3 pt-1.5 text-menu-meta text-muted-foreground">
           Copied. To paste straight into apps, allow YapStack in Accessibility.{" "}
           <Button
             variant="link"
             size="inline"
-            className="text-xs"
+            className="text-menu-meta"
             onClick={actions.openAccessibilitySettings}
           >
             Open Accessibility Settings
@@ -401,86 +404,88 @@ export function TrayPanelView({
         </p>
       )}
 
-      <section
-        aria-label="Recent"
-        className="min-h-0 flex-1 overflow-y-auto border-t border-border py-1"
-      >
-        {snapshot && snapshot.recent.length === 0 && (
-          <p className="px-3 py-6 text-center text-xs text-muted-foreground">
+      <section aria-label="Recent" className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+        {snapshot && snapshot.recent.length === 0 && !latest && (
+          <p className="py-4 text-center text-menu-meta text-muted-foreground">
             Dictations and recordings show up here.
           </p>
         )}
-        <ul>
-          {snapshot?.recent.map((item, i) => {
-            const index = snapshot.latest ? i + 1 : i;
-            const flash = outcomeFor(item);
-            const Icon = item.kind === "dictation" ? Mic : AudioLines;
-            return (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  data-active={cursor === index || undefined}
-                  onClick={() => activate(item)}
-                  onMouseMove={() => setCursor(index)}
-                  title={item.kind === "dictation" ? "Copy" : "Open"}
-                  className="flex h-8 w-full items-center gap-2 px-3 text-left outline-none data-[active]:bg-accent"
-                >
-                  <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                  <span className="min-w-0 flex-1 truncate text-xs text-foreground">
-                    <ItemText item={item} hideText={hideText} words={6} />
-                  </span>
-                  <span
-                    className={cn(
-                      "shrink-0 text-2xs tabular-nums text-muted-foreground",
-                      flash && (flash.ok ? "text-success" : "text-destructive"),
-                    )}
-                  >
-                    {flash?.label ??
-                      [item.kind === "session" ? item.meta : null, clockTime(item.at, now)]
-                        .filter(Boolean)
-                        .join(" · ")}
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+        {recent.length > 0 && (
+          <>
+            <h2 className="mb-[3px] text-menu-meta font-semibold text-muted-foreground">Recent</h2>
+            <ul className="-mx-1.5">
+              {recent.map((item, i) => {
+                const index = latest ? i + 1 : i;
+                const flash = outcomeFor(item);
+                const Icon = item.kind === "dictation" ? Mic : AudioLines;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      data-active={cursor === index || undefined}
+                      onClick={() => activate(item)}
+                      onMouseMove={() => setCursor(index)}
+                      title={item.kind === "dictation" ? "Copy" : "Open"}
+                      className={cn(
+                        "flex h-7 w-full items-center gap-2 rounded-[6px] px-1.5 text-left data-[active]:bg-foreground/8",
+                        HIGHLIGHT,
+                      )}
+                    >
+                      <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate">
+                        <ItemText item={item} hideText={hideText} words={6} />
+                      </span>
+                      <span
+                        className={cn(
+                          "shrink-0 text-menu-meta tabular-nums text-muted-foreground",
+                          flash && (flash.ok ? "font-medium text-foreground" : "text-destructive"),
+                        )}
+                      >
+                        {flash?.label ??
+                          [item.kind === "session" ? item.meta : null, clockTime(item.at, now)]
+                            .filter(Boolean)
+                            .join(" · ")}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
+        )}
       </section>
 
-      <footer className="flex h-10 shrink-0 items-center justify-between gap-2 border-t border-border px-2">
-        {snapshot?.update ? (
-          <Button
-            variant="outline"
-            size="xs"
-            className="min-w-0 rounded-full border-primary/25 px-2.5"
+      <Hairline isMac={isMac} />
+      <footer className="flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs">
+        {snapshot?.update && (
+          <button
+            type="button"
             onClick={() => actions.run("install_update")}
+            className={cn("-ml-1.5 inline-flex h-6 min-w-0 items-center gap-[7px] rounded-[6px] px-1.5", HIGHLIGHT)}
           >
-            {snapshot.update.queued ? <Check /> : <RotateCw />}
+            {snapshot.update.queued ? (
+              <Check aria-hidden className="size-3.5 shrink-0" />
+            ) : (
+              <ArrowDownToLine aria-hidden className="size-3.5 shrink-0" />
+            )}
             <span className="truncate">{snapshot.update.label}</span>
-          </Button>
-        ) : (
-          <span />
+          </button>
         )}
-        <div className="flex items-center gap-0.5">
-          <Button
-            variant="ghost"
-            size="xs"
-            className="text-muted-foreground"
-            onClick={() => actions.open("settings")}
-          >
-            <Settings />
-            Settings
-          </Button>
-          <Button
-            variant="ghost"
-            size="xs"
-            className="text-muted-foreground"
-            onClick={actions.quit}
-          >
-            <Power />
-            Quit
-          </Button>
-        </div>
+        <span className="flex-1" />
+        <button
+          type="button"
+          onClick={() => actions.open("settings")}
+          className={cn("h-6 rounded-[6px] px-[7px] text-muted-foreground hover:text-foreground", HIGHLIGHT)}
+        >
+          {isMac ? "Settings…" : "Settings"}
+        </button>
+        <button
+          type="button"
+          onClick={actions.quit}
+          className={cn("-mr-[7px] h-6 rounded-[6px] px-[7px] text-muted-foreground hover:text-foreground", HIGHLIGHT)}
+        >
+          Quit
+        </button>
       </footer>
     </div>
   );

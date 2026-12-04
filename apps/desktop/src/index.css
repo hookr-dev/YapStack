@@ -80,6 +80,34 @@
   }
 }
 
+/* The menu-bar panel's type: macOS menu sizes, 13/16 for rows and 11/14 for
+   meta. Windows swaps in Fluent's 14/20 and 12/16 below. Not inline, so the
+   platform override reaches the utilities. */
+@theme {
+  --text-menu: 13px;
+  --text-menu--line-height: 16px;
+  --text-menu-meta: 11px;
+  --text-menu-meta--line-height: 14px;
+  --color-panel: var(--panel);
+}
+
+/* The panel sits on a native material: popover vibrancy on macOS, Acrylic on
+   Windows. Its own fill is clear on macOS and a theme tint on Windows, where
+   Acrylic alone is too thin behind text. */
+:root {
+  --panel: transparent;
+}
+:root[data-platform="windows"] {
+  --panel: oklch(0.975 0.004 65 / 62%);
+  --text-menu: 14px;
+  --text-menu--line-height: 20px;
+  --text-menu-meta: 12px;
+  --text-menu-meta--line-height: 16px;
+}
+:root.dark[data-platform="windows"] {
+  --panel: oklch(0.2 0.003 60 / 62%);
+}
+
 :root {
   --radius: 0.625rem;
   --background: oklch(0.97 0.008 65);

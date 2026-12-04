@@ -137,6 +137,8 @@ windows = { version = "0.61", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    # SHAppBarMessage, for the taskbar edge the tray panel hangs off.
+    "Win32_UI_Shell",
 ] }
 
 # Unix free-space probe (statvfs) for the audio-fetch disk precheck. rust-lang's `libc` is

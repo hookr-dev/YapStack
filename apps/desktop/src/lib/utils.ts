@@ -1,5 +1,11 @@
 import { clsx, type ClassValue } from "clsx"
-import { twMerge } from "tailwind-merge"
+import { extendTailwindMerge } from "tailwind-merge"
+
+// The font sizes index.css adds, so `text-menu` is read as a size and not a
+// colour that would knock out `text-foreground`.
+const twMerge = extendTailwindMerge({
+  extend: { theme: { text: ["2xs", "menu", "menu-meta"] } },
+})
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))

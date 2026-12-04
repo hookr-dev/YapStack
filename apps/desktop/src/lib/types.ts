@@ -406,6 +406,13 @@ async hideTrayPanel() : Promise<void> {
     await TAURI_INVOKE("hide_tray_panel");
 },
 /**
+ * Fits the panel to its content's `height` in logical points, re-hung off
+ * the tray icon so a panel rising from a bottom taskbar keeps its bottom edge.
+ */
+async fitTrayPanel(height: number) : Promise<void> {
+    await TAURI_INVOKE("fit_tray_panel", { height });
+},
+/**
  * Pastes `text` into the app the user was in before opening the panel. The
  * panel never activates YapStack, so hiding it hands key focus back to that
  * app's window, and the dictation paste then lands there.
