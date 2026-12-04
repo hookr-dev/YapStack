@@ -5,15 +5,36 @@
 //! [`Stage`] rewrites only the tokens it understands, so a protected literal
 //! always comes out byte-identical. The stream is then joined back with
 //! whitespace and punctuation spacing repaired.
+//!
+//! Every rule written so far is English. A [`Language`] gate guesses the
+//! dictation's language from its words, and stages that only make sense in
+//! English are skipped for anything else.
 
 mod hesitation;
+mod language;
+mod stutter;
 mod token;
+
+pub use language::Language;
 
 /// One rewriting pass over the token stream, run in the order given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     /// Drops "um", "uh", "erm" and "hmm" used as fillers.
     Hesitations,
+    /// Collapses restarts on function words ("I I think", "the the") and
+    /// cut-off fragments ("f- fidgeting").
+    Stutters,
+}
+
+impl Stage {
+    /// The language a stage's rules are written for, or `None` when it is
+    /// safe in any language.
+    fn language(self) -> Option<Language> {
+        match self {
+            Stage::Hesitations | Stage::Stutters => Some(Language::English),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -24,19 +45,32 @@ pub struct PolishOptions<'a> {
 impl Default for PolishOptions<'static> {
     fn default() -> Self {
         Self {
-            stages: &[Stage::Hesitations],
+            stages: &[Stage::Hesitations, Stage::Stutters],
         }
     }
 }
 
 pub fn polish_text(input: &str, options: &PolishOptions<'_>) -> String {
     let mut tokens = token::tokenize(input);
+    let language = language::detect(&tokens);
     for stage in options.stages {
+        if stage
+            .language()
+            .is_some_and(|required| required != language)
+        {
+            continue;
+        }
         tokens = match stage {
             Stage::Hesitations => hesitation::remove(tokens),
+            Stage::Stutters => stutter::collapse(tokens),
         };
     }
     token::render(&tokens)
+}
+
+/// The language the polish rules treat `text` as.
+pub fn detect_language(text: &str) -> Language {
+    language::detect(&token::tokenize(text))
 }
 
 /// True when the text carries nothing worth delivering: it is empty, only
@@ -45,7 +79,7 @@ pub fn polish_text(input: &str, options: &PolishOptions<'_>) -> String {
 pub fn is_non_actionable(text: &str) -> bool {
     token::tokenize(text).iter().all(|t| match t {
         token::Token::Space(_) | token::Token::Punct(_) => true,
-        token::Token::Word(w) => hesitation::classify(w).is_some(),
+        token::Token::Word(w) => hesitation::is_hesitation(w),
         token::Token::Protected(_) => false,
     })
 }
