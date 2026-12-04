@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useAppStore } from "@/stores/appStore";
 import { ProfilePicker } from "@/components/ai/ProfilePicker";
+import { resolveModel } from "@/lib/ai-config";
 import {
   clearChatContextProfile,
   getChatContextProfileId,
@@ -52,10 +53,10 @@ export function ChatProfilePickerPill({ contextKey }: { contextKey: string }) {
   const { chatProfileId, aiActionsProfileId } = aiConfig.assignments;
   const nameOf = (id: string | null) =>
     aiConfig.profiles.find((p) => p.id === id)?.name ?? "none";
-  // A dangling override (Profile deleted) is ignored by the send path, which
-  // falls back to the defaults, so display it as Default too.
+  // The resolver skips a dangling override (Profile deleted), so the send
+  // path uses the defaults; display it as Default too.
   const value =
-    override !== null && aiConfig.profiles.some((p) => p.id === override)
+    resolveModel(aiConfig, { usage: "chat", override }).source === "override"
       ? override
       : null;
   const defaultSublabel = `Chat: ${nameOf(chatProfileId)} · Actions: ${nameOf(aiActionsProfileId)}`;
