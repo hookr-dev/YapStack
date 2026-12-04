@@ -475,7 +475,7 @@
       box-shadow var(--duration-state) var(--ease-state);
   }
   [data-setting-revealed] {
-    --reveal-tint: color-mix(in oklch, var(--capture) 16%, transparent);
+    --reveal-tint: color-mix(in oklch, var(--foreground) 8%, transparent);
     background-color: var(--reveal-tint);
     box-shadow: 0 0 0 6px var(--reveal-tint);
   }

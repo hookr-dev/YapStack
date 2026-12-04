@@ -24,7 +24,7 @@ export function SettingsSection({
     <section
       data-setting-id={id}
       aria-labelledby={title ? headingId : undefined}
-      className={cn("mt-6.5", title ? "first:mt-2.5" : "first:mt-0", className)}
+      className={cn("mt-6.5", title ? "first:mt-5" : "first:mt-0", className)}
     >
       {title && (
         <h3
