@@ -8,9 +8,16 @@ enum PauseReason {
     case interruption
 }
 
+/// The stretch an interruption took out of a recording, named after recording resumes.
+struct CaptureGap: Equatable {
+    let at: TimeInterval
+    let length: TimeInterval
+}
+
 struct ActiveCapture: Identifiable {
     var recording: Recording
     var pause: PauseReason?
+    var gap: CaptureGap?
 
     var id: UUID { recording.id }
 }
@@ -47,6 +54,23 @@ enum SpeechModelStatus: Equatable {
     case ready
 }
 
+/// A moment the user should feel. The model raises it where the event happens; the app plays it.
+enum Haptic {
+    case captureStarted
+    case captureStopped
+    case pauseToggled
+    case discarded
+    case interrupted
+    case failed
+    case speechModelReady
+}
+
+/// A haptic plus a serial, so the same haptic twice in a row still plays twice.
+struct HapticCue: Equatable {
+    let haptic: Haptic
+    let serial: Int
+}
+
 /// Owns the one recording in progress, the list of saved recordings and their transcription.
 /// Audio-first: the recording's index entry and audio file exist before the first sample,
 /// and transcription only starts after Stop, one recording at a time.
@@ -55,7 +79,14 @@ final class CaptureModel {
     private(set) var recordings: [Recording] = []
     private(set) var capture: ActiveCapture?
     private(set) var speechModel: SpeechModelStatus
-    var problem: CaptureProblem?
+    /// The newest smoothed input levels, oldest first, sampled at the shared UI rate.
+    private(set) var levels = CaptureModel.silentLevels
+    private(set) var hapticCue: HapticCue?
+    var problem: CaptureProblem? {
+        didSet {
+            if let problem, problem != .microphoneDenied { play(.failed) }
+        }
+    }
 
     let speechInstaller: ModelInstaller
     let transcriber: any Transcriber
@@ -64,6 +95,9 @@ final class CaptureModel {
 
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var saveTimer: Timer?
+    @ObservationIgnored private var levelTimer: Timer?
+    @ObservationIgnored private var envelope = LevelEnvelope()
+    @ObservationIgnored private var interruptionBegan: (elapsed: TimeInterval, date: Date)?
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
     /// Set across the permission prompt so a double tap can't start two recorders.
     @ObservationIgnored private var isStarting = false
@@ -72,6 +106,7 @@ final class CaptureModel {
     private let notice = InterruptionNotice()
 
     private static let saveTickInterval: TimeInterval = 15
+    static let silentLevels = [Double](repeating: 0, count: 32)
 
     init(directory: URL, speechInstaller: ModelInstaller, transcriber: any Transcriber) {
         store = RecordingStore(directory: directory)
@@ -104,14 +139,6 @@ final class CaptureModel {
 
     var elapsed: TimeInterval { recorder?.currentTime ?? 0 }
 
-    /// The input level from 0 to 1, read by the recorder's meter.
-    func level() -> Double {
-        guard let recorder, recorder.isRecording else { return 0 }
-        recorder.updateMeters()
-        let decibels = Double(recorder.averagePower(forChannel: 0))
-        return min(max((decibels + 50) / 50, 0), 1)
-    }
-
     func start(_ kind: RecordingKind) async {
         guard capture == nil, !isStarting else { return }
         isStarting = true
@@ -131,6 +158,8 @@ final class CaptureModel {
         do {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.record, mode: .default)
+            // iOS mutes haptics while the microphone records unless the app opts back in.
+            try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
             try session.setActive(true)
             let recorder = try AVAudioRecorder(url: store.audioURL(for: recording), settings: [
                 AVFormatIDKey: kAudioFormatLinearPCM,
@@ -150,11 +179,18 @@ final class CaptureModel {
         }
         capture = ActiveCapture(recording: recording)
         log(.started(kind), recording.id)
+        play(.captureStarted)
         observeInterruptions()
         notice.arm()
         saveTimer = Timer.scheduledTimer(withTimeInterval: Self.saveTickInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.saveTick() }
         }
+        let levelTimer = Timer(timeInterval: AudioLevel.uiSampleInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sampleLevel() }
+        }
+        // Common modes keep the level moving while Home scrolls.
+        RunLoop.main.add(levelTimer, forMode: .common)
+        self.levelTimer = levelTimer
     }
 
     func pause() {
@@ -162,6 +198,7 @@ final class CaptureModel {
         recorder.pause()
         capture?.pause = .user
         log(.pausedByUser, capture?.recording.id)
+        play(.pauseToggled)
     }
 
     func resume() {
@@ -176,8 +213,14 @@ final class CaptureModel {
             problem = .recorderFailed
             return
         }
+        if capture?.pause == .interruption, let began = interruptionBegan {
+            capture?.gap = CaptureGap(at: began.elapsed, length: Date().timeIntervalSince(began.date))
+        }
+        interruptionBegan = nil
         capture?.pause = nil
+        envelope = LevelEnvelope()
         log(.resumed, capture?.recording.id)
+        play(.pauseToggled)
     }
 
     func stop() {
@@ -186,6 +229,7 @@ final class CaptureModel {
         recorder.stop()
         endCapture()
         log(.stopped, recording.id)
+        play(.captureStopped)
         save(recording)
         enqueueTranscription(recording)
     }
@@ -200,6 +244,7 @@ final class CaptureModel {
             problem = .storageFailed
         }
         log(.cancelled, recording.id)
+        play(.discarded)
     }
 
     func transcribeAgain(_ recording: Recording) {
@@ -222,9 +267,11 @@ final class CaptureModel {
             }
         } catch {
             speechModel = .downloadFailed(error)
+            play(.failed)
             return
         }
         speechModel = .ready
+        play(.speechModelReady)
         for recording in recordings where recording.state == .transcriptionFailed(.speechModelMissing) {
             enqueueTranscription(recording)
         }
@@ -270,6 +317,7 @@ final class CaptureModel {
         } catch {
             state = .transcriptionFailed(error)
             log(.transcriptionFailed(error), recording.id)
+            if error != .speechModelMissing { play(.failed) }
         }
         // Deleted while it was transcribing.
         guard var current = recordings.first(where: { $0.id == recording.id }) else { return }
@@ -285,9 +333,27 @@ final class CaptureModel {
         notice.arm()
     }
 
+    /// Feeds the recorder's average power, an RMS level in dBFS, through the shared envelope.
+    private func sampleLevel() {
+        guard let recorder, capture?.pause == nil else { return }
+        recorder.updateMeters()
+        let rms = pow(10, Double(recorder.averagePower(forChannel: 0)) / 20)
+        levels.removeFirst()
+        levels.append(envelope.feed(rms: rms, seconds: AudioLevel.uiSampleInterval))
+    }
+
+    private func play(_ haptic: Haptic) {
+        hapticCue = HapticCue(haptic: haptic, serial: (hapticCue?.serial ?? 0) + 1)
+    }
+
     private func endCapture() {
         saveTimer?.invalidate()
         saveTimer = nil
+        levelTimer?.invalidate()
+        levelTimer = nil
+        levels = Self.silentLevels
+        envelope = LevelEnvelope()
+        interruptionBegan = nil
         if let interruptionObserver {
             NotificationCenter.default.removeObserver(interruptionObserver)
         }
@@ -316,8 +382,10 @@ final class CaptureModel {
     private func handleInterruption(_ type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
         switch type {
         case .began where capture?.pause == nil:
+            interruptionBegan = (elapsed, Date())
             capture?.pause = .interruption
             log(.pausedByInterruption, capture?.recording.id)
+            play(.interrupted)
         case .ended where shouldResume && capture?.pause == .interruption:
             resume()
         default:
@@ -354,6 +422,36 @@ extension CaptureModel {
         save(recording)
         enqueueTranscription(recording)
         return recording.id
+    }
+
+    /// Plays the audio session's interruption, as a phone call would, for simulator runs.
+    func simulateInterruption() {
+        handleInterruption(.began, shouldResume: false)
+    }
+
+    /// Fills an empty library with one recording in each state, for screenshots.
+    func seedLibrary() {
+        guard recordings.isEmpty else { return }
+        let today = Calendar.current.startOfDay(for: Date())
+        func at(_ dayOffset: Int, _ hour: Int, _ minute: Int) -> Date {
+            today.addingTimeInterval(TimeInterval(dayOffset * 86_400 + hour * 3_600 + minute * 60))
+        }
+        let meeting = """
+        Okay, let's start with the onboarding flow, since that's where most of the drop-off happened last week. \
+        The download step is the big one. People see six hundred megabytes and stop. Right, and I think part of it \
+        is that we never say why it's that large. If we explain that transcription happens on the phone, and nothing \
+        gets uploaded, the size reads as a feature instead of a cost. Can we let people record before the model \
+        finishes? The audio keeps, and the transcript catches up once it's ready.
+        """
+        let seeds = [
+            Recording(kind: .meeting, startedAt: at(-1, 10, 2), duration: 1_864, state: .transcriptionFailed(.recognitionFailed)),
+            Recording(kind: .meeting, startedAt: at(-1, 15, 30), duration: 3_100, state: .interrupted),
+            Recording(kind: .voiceNote, startedAt: at(-1, 18, 14), duration: 11, state: .transcribed(text: "Tell Sam the venue moved to the east hall.")),
+            Recording(kind: .meeting, startedAt: at(0, 9, 30), duration: 1_622, state: .transcribing),
+            Recording(kind: .voiceNote, startedAt: at(0, 11, 52), duration: 24, state: .transcribed(text: "Pick up the prints before six and ask about the mat size.")),
+            Recording(kind: .meeting, startedAt: at(0, 14, 7), duration: 2_538, state: .transcribed(text: meeting)),
+        ]
+        for seed in seeds { save(seed) }
     }
 }
 #endif

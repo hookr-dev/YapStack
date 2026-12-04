@@ -16,15 +16,14 @@ xcodebuild -project YapStack.xcodeproj -scheme YapStack \
 
 # Shared logic: runs on the Mac host
 cd Packages/YapCore && swift test
-
-# Colours: regenerate from the desktop tokens, or check for drift
-python3 scripts/generate_colors.py [--check]
 ```
 
 Requires Xcode 26 or later with its first-launch components installed (`sudo xcodebuild -runFirstLaunch`).
 
 Debug builds take launch arguments for screenshots and simulator runs:
-- `-captureOnLaunch meeting|voiceNote` starts a recording;
+- `-firstRunDone NO` shows first run again, and `-firstRunStep microphone|microphoneOff|speechModel|firstRecording` opens it at a step; `-simulateCellular YES` shows the cellular warning;
+- `-seedLibrary YES` fills an empty library with one recording in each state, and `-openRecording <index>` opens one;
+- `-captureOnLaunch meeting|voiceNote` starts a recording, then `-pauseOnLaunch YES`, `-interruptOnLaunch YES` (plus `-resumeOnLaunch YES`) or `-minimizeRecorder YES` show its other states;
 - `-galleryPhase <phase>` shows the keyboard gallery;
 - `-downloadSpeechModel YES` starts the speech model download, as the Download button does;
 - `-transcribeFile <path>` saves a 16 kHz mono `.caf` from the Mac as a voice note, transcribes it and opens it. The simulator can read Mac paths, so `say -o note.caf --data-format=LEI16@16000 "…"` makes a test recording.
@@ -37,4 +36,5 @@ Debug builds take launch arguments for screenshots and simulator runs:
 - `YapKeyboard/`: the keyboard extension. It builds with the scheme but isn't embedded in the app: the keyboard waits for spike G0.6.
 - `Packages/YapCore/`: Swift code shared by every target: the recording model, store and words-free journal, and the keyboard's dictation handoff.
 - `Packages/YapCore/Sources/YapSpeech/`: linked by the app only. Parakeet TDT v3 on CoreML through FluidAudio, pinned to the desktop's version and model revision (ADR 0008), and the installer that downloads the model after the user agrees and checks every file's SHA-256.
-- `scripts/generate_colors.py`: writes `YapStack/Colors.xcassets` from `apps/desktop/src/index.css`.
+- `YapStack/Theme.swift`: the palette is the system's monochrome label, fill and background colours plus one hue, capture amber (`Colors.xcassets`), which means a recording is in progress and nothing else. Red is for errors only, and there is no green.
+- `Packages/YapCore/Sources/YapCore/Level/`: the audio-to-level mapping, envelope and peak-bin waveform summary every level graphic shares. `Tests/Fixtures/level-vectors.json` holds the vectors each platform's helper must reproduce.

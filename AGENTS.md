@@ -88,10 +88,9 @@ xcodegen generate                          # project.yml -> YapStack.xcodeproj, 
 xcodebuild -project YapStack.xcodeproj -scheme YapStack \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
 (cd Packages/YapCore && swift test)        # shared logic, runs on the Mac host
-python3 scripts/generate_colors.py         # regenerate Colors.xcassets from apps/desktop/src/index.css; --check detects drift
 ```
 
-- `YapStack/`: the app. `Capture/` owns recording (audio-first, the words-free journal, the "recording interrupted" notice); `Screens/` holds the SwiftUI views; colours come only from `Colors.xcassets`.
+- `YapStack/`: the app. `Capture/` owns recording (audio-first, the words-free journal, the "recording interrupted" notice); `Screens/` holds the SwiftUI views; colours come only from the tokens in `Theme.swift` (system monochrome plus capture amber).
 - `YapKeyboard/`: the keyboard extension. It builds with the scheme but isn't embedded in the app until spike G0.6 passes.
 - `Packages/YapCore/`: Swift shared by every target and unit-tested with `swift test` (recording model, store, journal, dictation handoff).
 
