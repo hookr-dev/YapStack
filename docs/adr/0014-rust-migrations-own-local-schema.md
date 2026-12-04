@@ -49,19 +49,20 @@ race the same patch pass.
 
 1. **Rust owns every table, index, virtual table and trigger in the local
    database.** The renderer runs no DDL. `lib/db.ts` keeps queries only.
-2. **Numbered migrations are the canonical definition.** The FTS5 tables,
-   their triggers and their first backfill, `chat_context_settings`, and the
-   columns the TS path adds today become numbered Rust migrations (SCHEMA1,
-   reserved as v31). Statements stay idempotent (`IF NOT EXISTS`, column
-   checks), so a database that already has the objects from the TS path
-   migrates without change.
-3. **One Rust boot step covers ledger skew.** The existing
-   `db::ensure_runtime_schema` gains an idempotent pass that creates any of
-   these objects a skewed `_sqlx_migrations` ledger left out. It runs before
-   the command backend serves queries, so no window can observe a
-   half-patched schema. On a CRR-tracked database it adds no columns itself;
-   column additions on synced tables stay with the sync engine's out-of-band
-   ALTER list (ADR 0006), as today.
+2. **Numbered migrations are the canonical definition.** Almost every
+   object the TS path re-creates is already a numbered migration (FTS5 tables,
+   triggers and backfill in v12, the `chat_messages` columns in v13–v14,
+   `session_audio_parts` in v15, `chat_context_settings` in v17, indexes in
+   v14 and v18). The TS pass only re-ran them on every launch. The one object
+   that existed only in TypeScript, `segments.speaker_id`, becomes v31
+   (SCHEMA1). On a synced database the runner applies it the sync-safe way,
+   as it does v16, and a database that already has the column records v31 as
+   applied.
+3. **No extra boot-time repair pass.** The migration runner already applies
+   each missing version on its own and records a failed one as applied when
+   its objects already exist. A further pass that re-creates objects a skewed
+   ledger left out would only cover objects deleted by hand, so it is not
+   built.
 4. **The schema moves into its own crate, `crates/yapstack-schema`**
    (SCHEMA2). It holds the migration list and the open policy: WAL,
    `busy_timeout`, and the read-only open used by external readers. The
