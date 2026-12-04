@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use serde::Serialize;
 use specta::Type;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, Rect, WebviewWindow};
 
 use super::dictation::clipboard_paste;
 use super::error::CommandError;
@@ -66,6 +66,45 @@ pub fn anchor(icon: Bounds, width: f64, height: f64, work: Bounds, gap: f64) -> 
     )
 }
 
+/// The rect containing (`x`, `y`), or the nearest one when the point falls
+/// in a gap between rects. `None` without rects.
+pub fn containing_or_nearest(rects: &[Bounds], x: f64, y: f64) -> Option<usize> {
+    let distance = |b: &Bounds| {
+        if b.contains(x, y) {
+            return -1.0;
+        }
+        let dx = (b.x - x).max(x - b.right()).max(0.0);
+        let dy = (b.y - y).max(y - b.bottom()).max(0.0);
+        dx * dx + dy * dy
+    };
+    rects
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (distance(b), i))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, i)| i)
+}
+
+/// The monitor whose physical rect contains the physical point, else the
+/// nearest one, else the primary. Tauri's `monitor_from_point` can't be used
+/// here: on macOS it tests the point against display bounds in points.
+fn monitor_containing_physical_point(app: &AppHandle, x: f64, y: f64) -> Option<Monitor> {
+    let monitors = app.available_monitors().unwrap_or_default();
+    let rects: Vec<Bounds> = monitors
+        .iter()
+        .map(|monitor| Bounds {
+            x: monitor.position().x.into(),
+            y: monitor.position().y.into(),
+            width: monitor.size().width.into(),
+            height: monitor.size().height.into(),
+        })
+        .collect();
+    match containing_or_nearest(&rects, x, y) {
+        Some(i) => monitors.into_iter().nth(i),
+        None => app.primary_monitor().ok().flatten(),
+    }
+}
+
 /// The tray icon's last known bounds, in physical pixels.
 #[derive(Default)]
 pub struct TrayIconBounds(Mutex<Option<Bounds>>);
@@ -115,7 +154,7 @@ pub fn on_tray_event(app: &AppHandle, event: &TrayIconEvent) {
 
 fn show(app: &AppHandle, window: &WebviewWindow, icon: Bounds) {
     let center = (icon.x + icon.width / 2.0, icon.y + icon.height / 2.0);
-    let monitor = window.monitor_from_point(center.0, center.1).ok().flatten();
+    let monitor = monitor_containing_physical_point(app, center.0, center.1);
     if let (Some(monitor), Ok(size)) = (monitor, window.outer_size()) {
         let area = monitor.work_area();
         let work = Bounds {
@@ -331,6 +370,37 @@ mod tests {
             anchor(icon, WIDTH, HEIGHT, work, 12.0),
             (-978.0 - WIDTH / 2.0, 62.0)
         );
+    }
+
+    #[test]
+    fn finds_the_icon_on_a_retina_display_in_physical_pixels() {
+        // 1800×1169 pt at 2x; the icon centre is past 1800 in physical pixels.
+        let retina = [bounds(0.0, 0.0, 3600.0, 2338.0)];
+        assert_eq!(containing_or_nearest(&retina, 3300.0, 24.0), Some(0));
+    }
+
+    #[test]
+    fn picks_the_display_holding_the_icon_among_several() {
+        // A display to the left of the main one, with a negative origin.
+        let rects = [
+            bounds(0.0, 0.0, 3600.0, 2338.0),
+            bounds(-2560.0, -200.0, 2560.0, 1440.0),
+        ];
+        assert_eq!(containing_or_nearest(&rects, 3300.0, 24.0), Some(0));
+        assert_eq!(containing_or_nearest(&rects, -1000.0, -180.0), Some(1));
+    }
+
+    #[test]
+    fn falls_back_to_the_nearest_display() {
+        let rects = [
+            bounds(0.0, 0.0, 3600.0, 2338.0),
+            bounds(-2560.0, -200.0, 2560.0, 1440.0),
+        ];
+        // Just past the right edge of the main display.
+        assert_eq!(containing_or_nearest(&rects, 3610.0, 10.0), Some(0));
+        // Above the left display, outside both.
+        assert_eq!(containing_or_nearest(&rects, -1000.0, -260.0), Some(1));
+        assert_eq!(containing_or_nearest(&[], 0.0, 0.0), None);
     }
 
     #[test]
