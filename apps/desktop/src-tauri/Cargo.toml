@@ -111,6 +111,7 @@ sync = [
 
 [dev-dependencies]
 tempfile = { workspace = true }
+yapstack-library = { path = "../../../crates/yapstack-library" }
 
 [target."cfg(target_os = \"windows\")".dependencies]
 # Windows credential shim (R5). `keyring` 3.x's Windows backend hardcodes

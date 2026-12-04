@@ -149,11 +149,13 @@ impl Library {
     }
 
     fn open(&self) -> Result<Connection> {
-        if !self.db_path.is_file() {
-            return Err(Error::NoLibrary(self.db_path.clone()));
-        }
+        // The cutover renames the file away before it renames the new one in,
+        // so the journal check comes first.
         if self.db_path.with_file_name(CUTOVER_JOURNAL).exists() {
             return Err(Error::Updating);
+        }
+        if !self.db_path.is_file() {
+            return Err(Error::NoLibrary(self.db_path.clone()));
         }
         let conn = yapstack_schema::open_read_only(&self.db_path).map_err(|e| match e {
             yapstack_schema::OpenError::SchemaTooNew { .. } => Error::SchemaTooNew,
@@ -190,6 +192,9 @@ mod tests {
         let fx = Fixture::new();
         std::fs::write(fx.path().with_file_name(CUTOVER_JOURNAL), b"{}").unwrap();
         assert!(matches!(fx.library().open(), Err(Error::Updating)));
+        // Mid-swap, the old file is already renamed away.
+        let mid_swap = Library::new(fx.path().with_file_name("renamed-away.db"));
+        assert!(matches!(mid_swap.open(), Err(Error::Updating)));
     }
 
     #[test]

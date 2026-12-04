@@ -13,36 +13,10 @@ set -euo pipefail
 # which is the naming convention Tauri expects for bundled sidecars.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-BINARIES_DIR="$PROJECT_ROOT/apps/desktop/src-tauri/binaries"
+# shellcheck source=scripts/staging.sh
+source "$SCRIPT_DIR/staging.sh"
 
 RELEASE=true
-
-# Default: detect host triple
-detect_host_triple() {
-    local os arch
-    os="$(uname -s)"
-    arch="$(uname -m)"
-
-    case "$os" in
-        Darwin)
-            case "$arch" in
-                arm64) echo "aarch64-apple-darwin" ;;
-                x86_64) echo "x86_64-apple-darwin" ;;
-                *) echo "unknown-apple-darwin" ;;
-            esac
-            ;;
-        Linux)
-            echo "x86_64-unknown-linux-gnu"
-            ;;
-        MINGW*|MSYS*|CYGWIN*)
-            echo "x86_64-pc-windows-msvc"
-            ;;
-        *)
-            echo "unknown-unknown-unknown"
-            ;;
-    esac
-}
 
 # Parse flags
 POSITIONAL=()
@@ -60,23 +34,6 @@ else
 fi
 
 mkdir -p "$BINARIES_DIR"
-
-# Copy to a temp name and rename into place, so the destination is always a
-# new inode. A plain `cp` over an existing Mach-O rewrites the same inode, and
-# macOS keeps the old code signature cached for it (especially while the old
-# binary is still running, e.g. in an open `tauri dev`), so the new binary is
-# SIGKILLed at exec. The EXIT trap removes a half-written temp file if the
-# script fails or is interrupted mid-copy.
-staging_tmp=""
-trap 'if [ -n "$staging_tmp" ]; then rm -f "$staging_tmp"; fi' EXIT
-install_file() {
-    local src="$1" dest="$2" mode="$3"
-    staging_tmp="$dest.tmp.$$"
-    cp "$src" "$staging_tmp"
-    chmod "$mode" "$staging_tmp"
-    mv -f "$staging_tmp" "$dest"
-    staging_tmp=""
-}
 
 # Launch a staged binary with a model path that can't exist: it exits right
 # away with an error (exit 1 is expected). 126/127 mean it couldn't be

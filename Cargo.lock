@@ -8510,6 +8510,7 @@ dependencies = [
  "yapstack-audio",
  "yapstack-common",
  "yapstack-crypto",
+ "yapstack-library",
  "yapstack-schema",
  "yapstack-sync",
  "yapstack-transcription",
