@@ -181,7 +181,7 @@ Key frontend dependencies beyond React 19 + Vite:
 
 ### Component Tree
 ```
-App (routes by ?window= param: main → MainApp, dictation → DictationBubble, recording-indicator → RecordingIndicator)
+App (routes by ?window= param: main → MainApp, dictation → DictationPill, recording-indicator → RecordingIndicator)
 ├── MainApp (close-to-minimize: hides on X, Cmd+Q still exits)
 │   └── TooltipProvider
 │       └── DndContext
@@ -217,7 +217,7 @@ App (routes by ?window= param: main → MainApp, dictation → DictationBubble, 
 │               │       └── DictationTab (enable/disable, dynamic slot config)
 │               ├── ListContextBar (AI chat for non-session views)
 │               └── SearchCommand (Cmd+K palette via cmdk)
-├── DictationBubble (separate transparent window, always-on-top)
+├── DictationPill (separate transparent window, always-on-top)
 │   └── YapStackIcon (SVG mask-based icon component)
 └── RecordingIndicator (separate transparent window, always-on-top, 56×120, click → open main)
 ```
