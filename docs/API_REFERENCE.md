@@ -976,9 +976,10 @@ Indexes: `idx_dictation_history_created(created_at)`, `idx_dictation_history_slo
 | 14 | `chat_messages` per-LLM-response columns (`send_id`, `sequence`, `tool_call_id`, `observation`, `status`) for accurate multi-turn replay |
 | 15 | `session_audio_parts` table (id, session_id, part_index, file_path, format, duration_seconds, sample_rate, created_at). Backfilled from legacy `wav_file_path` rows. Durable source of truth for session audio files; resumable sessions append a new row per resume. |
 | 16 | `sessions.recording_device_id` attribution column (synced; see SYNC_SPEC §4.4). |
-| 17 | `chat_context_settings` table (`context_key` PK, `profile_id` nullable, `updated_at`): per-chat-context AI **Profile** override; `NULL`/absent means "use the live default Chat assignment". `CREATE TABLE IF NOT EXISTS`, because earlier builds also created it from the renderer. |
+| 17 | `chat_context_settings` table (`context_key` PK, `profile_id` nullable, `updated_at`): per-chat-context AI override, by Profile id until v32 moved it to `model_ref`. `CREATE TABLE IF NOT EXISTS`, because earlier builds also created it from the renderer. |
 | 18 | Restores the synced-table secondary indexes lost at sync cutover (`SyncIndex`). |
 | 31 | `segments.speaker_id INTEGER` (diarization). Earlier builds added it from the renderer; on those databases the runner records v31 without re-running it. v19–v30 are reserved. |
+| 32 | `chat_context_settings.model_ref TEXT` (ADR 0012): the per-chat override as a JSON model reference `{kind,label,model}`; `NULL` follows the defaults. The renderer backfills it once from `profile_id` after persist v35, then nulls `profile_id`. |
 
 **Runtime schema patches** (in `db::ensure_runtime_schema()`, applied at startup before the command backend serves queries):
 
@@ -1026,6 +1027,7 @@ Settings are stored via Zustand's `persist` middleware with `localStorage`. Sche
 | 30→31 | Remove the redundant `_legacyAi` snapshot written by an early build of the AI refactor (duplicate of legacy `ai`, including plaintext keys, never read). |
 | 31→32 | No-op. It first held the Whisper coercion (`coerceWhisperSettings`), removed before release by the ADR 0005 amendment. |
 | 32→33 | A persisted `selectedEngine` other than `"Parakeet"` (an alpha.12 Whisper user) becomes `"Parakeet"`, and the removed fp32 variant `selectedParakeetVariant: "TdtV3"` becomes `"TdtV3Int8"`. |
+| 34→35 | Providers and portable model references (ADR 0012, `migrateProfilesToModelRefs`). Connections become providers (labels de-duplicated per kind), Profiles become model references, the chat assignment becomes `defaultModel` and the actions assignment a usage default (`"inherit"` when it matches chat). Slots with no Profile become `"off"`; Insights with no Profile become `"inherit"`. Writes the keyless `chatOverrideBackfill` map for the v32 column backfill. |
 
 ---
 
@@ -1033,16 +1035,16 @@ Settings are stored via Zustand's `persist` middleware with `localStorage`. Sche
 
 ### `lib/ai.ts`
 
-> **Connection/Profile model** (replaces the legacy single-active-provider `AISettings`). A **Connection** is a credential+endpoint; a **Profile** binds a Connection to a model; **Assignments** map features → Profiles. The legacy `ai` shape is migrated into `aiConfig` at persist v25 (see Settings Persistence) and is no longer read by the app.
+> **Providers and model references** (ADR 0012). A **Provider** is a configured backend with a device-local id, a kind and an account label unique per kind. A **ModelRef** `(kind, label, model)` is a portable value stored wherever a model is chosen; each device resolves it to its provider with the same kind and label. Persist v35 migrated the earlier Connections, Profiles and Assignments.
 
 **Types**
 | Type | Fields |
 |------|--------|
 | `AIProviderKind` | `"openai" \| "openrouter" \| "custom"` |
-| `Connection` | `{ id, name, kind: AIProviderKind, baseUrl, apiKey, availableModels?, fetchedAt?, fetchError? }` |
-| `Profile` | `{ id, name, connectionId, model }` |
-| `AIAssignments` | `{ chatProfileId: string \| null, aiActionsProfileId: string \| null }` |
-| `AIConfig` | `{ connections: Connection[], profiles: Profile[], assignments: AIAssignments }` |
+| `Provider` | `{ id, kind: AIProviderKind, label, baseUrl, apiKey, availableModels?, fetchedAt?, fetchError? }` |
+| `ModelRef` | `{ kind: AIProviderKind, label, model }` |
+| `ModelChoice` / `SlotModelChoice` | `ModelRef \| "inherit"` / `ModelChoice \| "off"` |
+| `AIConfig` | `{ providers: Provider[], defaultModel: ModelRef \| null, usageDefaults: Record<"actions" \| "dictation" \| "insights", ModelChoice> }` |
 | `ChatMessage` | `{ id, role, content, action?: AIActionType, isStreaming?, toolExecutions? }` |
 | `FileAttachment` | `{ name, content }` |
 | `AIActionType` | `string` — any action ID. Built-in values: `"summarize"`, `"key-points"`, `"action-items"`, `"meeting-minutes"`, `"general"`. Extensible for custom actions. |
@@ -1052,9 +1054,11 @@ Settings are stored via Zustand's `persist` middleware with `localStorage`. Sche
 **Functions**
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `createAIClientForConnection` | `(connection: Connection) → OpenAI` | Creates an OpenAI client with kind-specific headers (blank key allowed for `custom`) |
-| `resolveModel` (`lib/ai-config.ts`) | `(config: AIConfig, request: ModelRequest) → ModelResolution` | The one model resolver. `request` is `{ usage: "chat" \| "actions", override }` or `{ usage: "dictation" \| "insights", choice }`. Precedence: a chat-bar override whose Profile exists, then the item's choice, then the usage default (actions), then the main default (chat). Returns `ready` (`source`, `connection`, `model`), `unavailable` (`source`, `reason`: `not-set-up` \| `missing-profile` \| `missing-connection`, `message`), or `off` for a dictation slot with no Profile. An unresolvable choice never falls through to another model. Cases live in `lib/model-resolver-vectors.json` |
-| `fetchCustomModels` | `(baseUrl: string, apiKey?: string) → Promise<string[]>` | Fetches the `/models` catalog for a Connection |
+| `createAIClient` | `(provider: Provider) → OpenAI` | Creates an OpenAI client with kind-specific headers (blank key allowed for `custom`) |
+| `testModel` | `(provider: Provider, model: string) → Promise<{ ok: true } \| { ok: false, error }>` | Sends a tiny completion; the error is the classified reason |
+| `providerLocality` | `(provider: Provider) → string` | "On this computer" for a loopback address, otherwise "Sent to <label>" |
+| `resolveModel` (`lib/ai-config.ts`) | `(config: AIConfig, request: ModelRequest) → ModelResolution` | The one model resolver. `request` is `{ usage: "chat" \| "actions", override }` or `{ usage: "dictation" \| "insights", choice }`. `override` is a `ModelRef` or null; `choice` is a `ModelChoice` (`SlotModelChoice` for dictation). Precedence: the chat-bar override, then the item's choice, then the usage default, then `defaultModel`; a stage passes on only when it is `"inherit"`. Returns `ready` (`source`, `provider`, `model`), `unavailable` (`reason`: `not-set-up`, or `no-provider` with the `ref`, plus `message`), or `off` for a slot whose AI is off. An unresolvable choice never falls through to another model. Cases live in `lib/model-resolver-vectors.json` |
+| `fetchCustomModels` | `(baseUrl: string, apiKey?: string) → Promise<string[]>` | Fetches the `/models` catalog for a provider |
 | `shouldAutoRefreshModels` | `(args) → boolean` | Whether the editor should re-fetch the catalog on save (endpoint or key changed) |
 | `chatContextKey` | `(ctx: ChatContext) → string` | Returns context identity string for chat message persistence |
 | `assembleTranscriptContext` | `(segments: DbSegment[]) → string` | Formats segments as `[seg:ID timestamp] text` lines. Filters hidden/deleted. |
