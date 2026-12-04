@@ -54,5 +54,12 @@ Fast router for humans and AI agents. One line per doc — load this file first 
 ## Plans (transient)
 
 - [`plans/`](plans/) — historical implementation plans, mostly archived. Browse only when researching prior approaches.
+- [`plans/product-direction-2026-12.md`](plans/product-direction-2026-12.md) — **proposal** (2026-12-03): the December 2026 product direction umbrella (waves, decisions taken, owner decisions, velocity workstream), with six plans:
+  [`ai-providers-and-models.md`](plans/ai-providers-and-models.md) (Providers and portable model references, ADR 0012),
+  [`desktop-ux-simplification.md`](plans/desktop-ux-simplification.md) (settings, onboarding, permissions, copy),
+  [`desktop-shell-and-menubar.md`](plans/desktop-shell-and-menubar.md) (Rust presence, menu-bar panel, status tokens),
+  [`dictation-polish.md`](plans/dictation-polish.md) (rule-based on-device polish, ADR 0013),
+  [`ios-direction.md`](plans/ios-direction.md) (iPhone v1 as a capture device),
+  [`local-agent-access.md`](plans/local-agent-access.md) (read-only MCP server, ADR 0009). Schema ownership is ADR 0014.
 - [`plans/RELAY_COMPACTION.md`](plans/RELAY_COMPACTION.md) — **proposal** (2026-09-16): relay history compaction and snapshot bootstrap, awaiting owner ratification.
 - Sync plans — all executed and folded into [`SYNC_SPEC.md`](SYNC_SPEC.md) §13: [`plans/SYNC_REMEDIATION.md`](plans/SYNC_REMEDIATION.md), [`plans/SYNC_PAGE_REDESIGN.md`](plans/SYNC_PAGE_REDESIGN.md) (superseded by the setup wizard), [`plans/AUDIO_ROUND_TRIP.md`](plans/AUDIO_ROUND_TRIP.md), [`plans/LIVE_SESSION_STATE.md`](plans/LIVE_SESSION_STATE.md).
