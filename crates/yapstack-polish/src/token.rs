@@ -10,6 +10,9 @@ pub(crate) enum Token<'a> {
     Punct(&'a str),
     /// URLs, emails, handles, paths and code-like tokens.
     Protected(&'a str),
+    /// A word whose spelling is fixed. Like `Protected` it renders
+    /// byte-identical, but it reads as a word, so a sentence can end on it.
+    FixedWord(&'a str),
     /// A spoken formatting command. Like `Protected`, no stage can rewrite
     /// or remove it.
     Command(Command),
@@ -83,7 +86,7 @@ impl Token<'_> {
     pub(crate) fn as_str(&self) -> &str {
         match self {
             Token::Word(w) => w,
-            Token::Space(s) | Token::Punct(s) | Token::Protected(s) => s,
+            Token::Space(s) | Token::Punct(s) | Token::Protected(s) | Token::FixedWord(s) => s,
             Token::Command(c) => c.text(),
         }
     }
@@ -234,7 +237,7 @@ pub(crate) fn render(tokens: &[Token<'_>]) -> String {
         match token {
             Token::Command(c) if c.opens_sentence() => capitalize_next = true,
             Token::Command(c) if c.is_mark() => capitalize_next = false,
-            Token::Word(_) | Token::Protected(_) => capitalize_next = false,
+            Token::Word(_) | Token::Protected(_) | Token::FixedWord(_) => capitalize_next = false,
             _ => {}
         }
     }

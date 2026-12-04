@@ -18,14 +18,12 @@ import {
   deleteChatMessages,
   getChatMessageById,
   markToolCallsAsUndone,
-  getChatContextProfileId,
-  clearChatContextProfile,
+  getChatContextModelRef,
 } from "@/lib/db";
 import {
-  createAIClientForConnection,
+  createAIClient,
   streamChatWithTools,
   chatContextTypeFromKey,
-  DEFAULT_AI_CONFIG,
 } from "@/lib/ai";
 import { resolveModel } from "@/lib/ai-config";
 import { GENERAL_DIRECTIVE } from "@/lib/ai-prompts";
@@ -173,7 +171,7 @@ export function useChatMessages(
   // applies. The ref blocks the second call in the same tick.
   const sendingRef = useRef(false);
 
-  const aiConfig = useAppStore((s) => s.settings.aiConfig) ?? DEFAULT_AI_CONFIG;
+  const aiConfig = useAppStore((s) => s.settings.aiConfig);
 
   const contextKey = ctx?.contextKey ?? "";
   // Memoize the empty fallback so identity is stable across renders — without
@@ -399,21 +397,16 @@ export function useChatMessages(
         });
 
         // The chat-bar override applies to every send from this bar, actions
-        // included: a user who picked a Profile in the pill expects Summarize
+        // included: a user who picked a model in the pill expects Summarize
         // (and its title/tag/folder tool calls) to run on it. An unavailable
         // model throws, and the outer catch shows it as an in-chat error row.
-        const override = await getChatContextProfileId(contextKey);
+        const override = await getChatContextModelRef(contextKey);
         const resolution = resolveModel(aiConfig, {
           usage: actionDef ? "actions" : "chat",
           override,
         });
-        // The resolver skips an override whose Profile was deleted. Clear
-        // that stale row so the pill and the next send agree.
-        if (override !== null && resolution.source !== "override") {
-          void clearChatContextProfile(contextKey).catch(() => {});
-        }
         if (resolution.status === "unavailable") throw new Error(resolution.message);
-        const client = createAIClientForConnection(resolution.connection);
+        const client = createAIClient(resolution.provider);
         const resolvedModel = resolution.model;
         const abort = new AbortController();
         abortRef.current = abort;

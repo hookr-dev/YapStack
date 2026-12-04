@@ -11,6 +11,7 @@
 //! English are skipped for anything else.
 
 mod command;
+mod finish;
 mod hesitation;
 mod language;
 mod number;
@@ -36,10 +37,73 @@ pub enum Stage {
     /// spelling itself in any letter case, and in English also each saved
     /// sounds-like phrase. The result is protected from later stages.
     PersonalWords,
+    /// Writes saved spellings in their saved letter case, without the
+    /// sounds-like phrases.
+    PersonalSpellings,
     /// Writes times, years, money, percentages, decimals, counts of ten or
     /// more and ordinals from 10th up as digits ("three thirty pm" becomes
     /// "3:30 pm", "twenty first" becomes "21st"). Small counts stay words.
     Numbers,
+    /// Spells out informal contractions: "gonna" becomes "going to".
+    ExpandInformal,
+    /// Capitalizes the first word of each sentence and the pronoun "I".
+    SentenceCase,
+    /// Writes "!!" or "!!!" as "!".
+    SingleExclamation,
+    /// Ends text that ends on a word with a period.
+    AddFinalPeriod,
+    /// Drops the recognizer's period at the very end.
+    DropFinalPeriod,
+}
+
+const STANDARD: &[Stage] = &[
+    Stage::Commands,
+    Stage::Hesitations,
+    Stage::Stutters,
+    Stage::PersonalWords,
+    Stage::Numbers,
+];
+
+/// How much a dictation is rewritten. `docs/DICTATION_STYLES.md` defines
+/// each style, and its examples are this crate's tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    /// The recognizer's text with only saved spellings applied.
+    Verbatim,
+    /// Removes noise and applies spoken commands, numbers and personal words.
+    Standard,
+    /// Standard, then sentence case, full words and a closing period.
+    Formal,
+    /// Standard without the closing period.
+    Casual,
+}
+
+impl Style {
+    pub fn stages(self) -> &'static [Stage] {
+        match self {
+            Style::Verbatim => &[Stage::PersonalSpellings],
+            Style::Standard => STANDARD,
+            Style::Formal => &[
+                Stage::Commands,
+                Stage::Hesitations,
+                Stage::Stutters,
+                Stage::PersonalWords,
+                Stage::Numbers,
+                Stage::ExpandInformal,
+                Stage::SentenceCase,
+                Stage::SingleExclamation,
+                Stage::AddFinalPeriod,
+            ],
+            Style::Casual => &[
+                Stage::Commands,
+                Stage::Hesitations,
+                Stage::Stutters,
+                Stage::PersonalWords,
+                Stage::Numbers,
+                Stage::DropFinalPeriod,
+            ],
+        }
+    }
 }
 
 impl Stage {
@@ -47,10 +111,16 @@ impl Stage {
     /// safe in any language.
     fn language(self) -> Option<Language> {
         match self {
-            Stage::PersonalWords => None,
-            Stage::Commands | Stage::Hesitations | Stage::Stutters | Stage::Numbers => {
-                Some(Language::English)
-            }
+            Stage::PersonalWords | Stage::PersonalSpellings => None,
+            Stage::Commands
+            | Stage::Hesitations
+            | Stage::Stutters
+            | Stage::Numbers
+            | Stage::ExpandInformal
+            | Stage::SentenceCase
+            | Stage::SingleExclamation
+            | Stage::AddFinalPeriod
+            | Stage::DropFinalPeriod => Some(Language::English),
         }
     }
 }
@@ -64,13 +134,7 @@ pub struct PolishOptions<'a> {
 impl Default for PolishOptions<'_> {
     fn default() -> Self {
         Self {
-            stages: &[
-                Stage::Commands,
-                Stage::Hesitations,
-                Stage::Stutters,
-                Stage::PersonalWords,
-                Stage::Numbers,
-            ],
+            stages: STANDARD,
             lexicon: &personal::EMPTY,
         }
     }
@@ -93,7 +157,13 @@ pub fn polish_text<'a>(input: &'a str, options: &PolishOptions<'a>) -> String {
             Stage::PersonalWords => {
                 personal::apply(tokens, options.lexicon, language == Language::English)
             }
+            Stage::PersonalSpellings => personal::apply(tokens, options.lexicon, false),
             Stage::Numbers => number::convert(tokens),
+            Stage::ExpandInformal => finish::expand_informal(tokens),
+            Stage::SentenceCase => finish::sentence_case(tokens),
+            Stage::SingleExclamation => finish::single_exclamation(tokens),
+            Stage::AddFinalPeriod => finish::add_final_period(tokens),
+            Stage::DropFinalPeriod => finish::drop_final_period(tokens),
         };
     }
     token::render(&tokens)
@@ -141,7 +211,7 @@ pub fn is_non_actionable(text: &str) -> bool {
     token::tokenize(text).iter().all(|t| match t {
         token::Token::Space(_) | token::Token::Punct(_) => true,
         token::Token::Word(w) => hesitation::is_hesitation(w),
-        token::Token::Protected(_) | token::Token::Command(_) => false,
+        token::Token::Protected(_) | token::Token::FixedWord(_) | token::Token::Command(_) => false,
     })
 }
 

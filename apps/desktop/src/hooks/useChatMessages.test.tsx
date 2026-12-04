@@ -15,14 +15,14 @@ import type { DbChatMessage } from "@/lib/db";
 const {
   getChatMessagesMock,
   insertChatMessageMock,
-  getChatContextProfileIdMock,
-  createAIClientForConnectionMock,
+  getChatContextModelRefMock,
+  createAIClientMock,
   streamChatWithToolsMock,
 } = vi.hoisted(() => ({
   getChatMessagesMock: vi.fn(),
   insertChatMessageMock: vi.fn(),
-  getChatContextProfileIdMock: vi.fn(),
-  createAIClientForConnectionMock: vi.fn(),
+  getChatContextModelRefMock: vi.fn(),
+  createAIClientMock: vi.fn(),
   streamChatWithToolsMock: vi.fn(),
 }));
 
@@ -45,14 +45,14 @@ vi.mock("@/lib/db", async () => {
     ...actual,
     getChatMessages: getChatMessagesMock,
     insertChatMessage: insertChatMessageMock,
-    getChatContextProfileId: getChatContextProfileIdMock,
+    getChatContextModelRef: getChatContextModelRefMock,
   };
 });
 vi.mock("@/lib/ai", async () => {
   const actual = await vi.importActual<typeof import("@/lib/ai")>("@/lib/ai");
   return {
     ...actual,
-    createAIClientForConnection: createAIClientForConnectionMock,
+    createAIClient: createAIClientMock,
     streamChatWithTools: streamChatWithToolsMock,
   };
 });
@@ -99,18 +99,18 @@ beforeEach(() => {
   vi.clearAllMocks();
   getChatMessagesMock.mockResolvedValue([]);
   insertChatMessageMock.mockResolvedValue(undefined);
-  getChatContextProfileIdMock.mockResolvedValue(null);
-  createAIClientForConnectionMock.mockReturnValue({});
+  getChatContextModelRefMock.mockResolvedValue(null);
+  createAIClientMock.mockReturnValue({});
   useAppStore.setState((s) => ({
     syncAppliedSeq: 0,
     settings: {
       ...s.settings,
       aiConfig: {
-        connections: [
-          { id: "c", name: "OpenAI", kind: "openai", baseUrl: "https://api.openai.com/v1", apiKey: "sk-x" },
+        providers: [
+          { id: "c", kind: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiKey: "sk-x", enabled: true },
         ],
-        profiles: [{ id: "p", name: "Chat", connectionId: "c", model: "m" }],
-        assignments: { chatProfileId: "p", aiActionsProfileId: "p" },
+        defaultModel: { kind: "openai", label: "OpenAI", model: "m" },
+        usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },
       },
     },
   }));

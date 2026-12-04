@@ -175,7 +175,7 @@ export const tauriCommandsMock = () => ({
       },
     }),
     clipboardPaste: vi.fn().mockResolvedValue({ status: "ok", data: null }),
-    polishText: vi.fn(async (text: string) => ({ kind: "text", text })),
+    polishText: vi.fn(async (text: string, _style: string) => ({ kind: "text", text })),
     setPolishLexicon: vi.fn().mockResolvedValue(undefined),
     restorePolishSpellings: vi.fn(async (text: string) => text),
     applyVolumeDuck: vi.fn().mockResolvedValue(undefined),

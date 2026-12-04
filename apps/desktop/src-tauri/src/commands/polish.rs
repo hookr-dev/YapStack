@@ -5,7 +5,7 @@ use specta::Type;
 use tauri::State;
 use yapstack_polish::{
     is_non_actionable, polish_text as polish, restore_spellings, Lexicon, PersonalWord,
-    PolishOptions,
+    PolishOptions, Style,
 };
 
 /// The user's personal words, compiled once per change by
@@ -22,6 +22,27 @@ pub enum PolishedTextDto {
     },
 }
 
+/// A dictation slot's style. `docs/DICTATION_STYLES.md` defines each one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PolishStyleDto {
+    Verbatim,
+    Standard,
+    Formal,
+    Casual,
+}
+
+impl From<PolishStyleDto> for Style {
+    fn from(style: PolishStyleDto) -> Self {
+        match style {
+            PolishStyleDto::Verbatim => Style::Verbatim,
+            PolishStyleDto::Standard => Style::Standard,
+            PolishStyleDto::Formal => Style::Formal,
+            PolishStyleDto::Casual => Style::Casual,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalWordDto {
@@ -29,7 +50,7 @@ pub struct PersonalWordDto {
     pub sounds_like: Vec<String>,
 }
 
-fn polish_with(text: &str, lexicon: &Lexicon) -> PolishedTextDto {
+fn polish_with(text: &str, style: Style, lexicon: &Lexicon) -> PolishedTextDto {
     if is_non_actionable(text) {
         PolishedTextDto::NonActionable
     } else {
@@ -37,8 +58,8 @@ fn polish_with(text: &str, lexicon: &Lexicon) -> PolishedTextDto {
             text: polish(
                 text,
                 &PolishOptions {
+                    stages: style.stages(),
                     lexicon,
-                    ..Default::default()
                 },
             ),
         }
@@ -47,8 +68,16 @@ fn polish_with(text: &str, lexicon: &Lexicon) -> PolishedTextDto {
 
 #[tauri::command]
 #[specta::specta]
-pub fn polish_text(text: String, lexicon: State<'_, PolishLexiconState>) -> PolishedTextDto {
-    polish_with(&text, &lexicon.read().unwrap_or_else(|e| e.into_inner()))
+pub fn polish_text(
+    text: String,
+    style: PolishStyleDto,
+    lexicon: State<'_, PolishLexiconState>,
+) -> PolishedTextDto {
+    polish_with(
+        &text,
+        style.into(),
+        &lexicon.read().unwrap_or_else(|e| e.into_inner()),
+    )
 }
 
 /// Replaces the personal words every later dictation is polished with.
@@ -83,11 +112,11 @@ mod tests {
     fn drops_pure_hesitations_and_keeps_one_word_replies() {
         let lexicon = Lexicon::default();
         assert_eq!(
-            polish_with("Um, uh.", &lexicon),
+            polish_with("Um, uh.", Style::Verbatim, &lexicon),
             PolishedTextDto::NonActionable
         );
         assert_eq!(
-            polish_with("yes", &lexicon),
+            polish_with("yes", Style::Standard, &lexicon),
             PolishedTextDto::Text { text: "yes".into() }
         );
     }
@@ -99,7 +128,11 @@ mod tests {
             sounds_like: vec!["cooper netties".into()],
         }]);
         assert_eq!(
-            polish_with("I think it runs on cooper netties.", &lexicon),
+            polish_with(
+                "I think it runs on cooper netties.",
+                Style::Standard,
+                &lexicon
+            ),
             PolishedTextDto::Text {
                 text: "I think it runs on Kubernetes.".into()
             }
@@ -113,9 +146,26 @@ mod tests {
             serde_json::json!({ "kind": "nonActionable" })
         );
         assert_eq!(
-            serde_json::to_value(polish_with("Um, send it.", &Lexicon::default())).unwrap(),
+            serde_json::to_value(polish_with(
+                "Um, send it.",
+                Style::Standard,
+                &Lexicon::default()
+            ))
+            .unwrap(),
             serde_json::json!({ "kind": "text", "text": "Send it." })
         );
+    }
+
+    #[test]
+    fn verbatim_keeps_the_recognizer_text() {
+        assert_eq!(
+            polish_with("Um, send it.", Style::Verbatim, &Lexicon::default()),
+            PolishedTextDto::Text {
+                text: "Um, send it.".into()
+            }
+        );
+        let style: PolishStyleDto = serde_json::from_value(serde_json::json!("formal")).unwrap();
+        assert_eq!(style, PolishStyleDto::Formal);
     }
 
     #[test]

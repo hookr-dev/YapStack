@@ -7,7 +7,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { ProfilePicker } from "@/components/ai/ProfilePicker";
+import { ModelPicker } from "@/components/ai/ModelPicker";
 import { Trash2 } from "lucide-react";
 import {
   CADENCE_PRESET_OPTIONS,
@@ -30,7 +30,8 @@ export function InsightCard({
   onUpdate: (id: string, updates: Partial<Insight>) => void;
   onDelete: (id: string) => void;
 }) {
-  const aiConfig = useAppStore((s) => s.settings.aiConfig);
+  const insightsDefault = useAppStore((s) => s.settings.aiConfig.usageDefaults.insights);
+  const defaultModel = useAppStore((s) => s.settings.aiConfig.defaultModel);
   const isCustom = insight.trigger.preset === "custom";
 
   const handleTypeChange = (next: InsightType) => {
@@ -82,7 +83,7 @@ export function InsightCard({
         </button>
       </div>
 
-      {/* Row 2: type + cadence + AI profile — spread edge-to-edge like the
+      {/* Row 2: type + cadence + AI model — spread edge-to-edge like the
           Dictation slot card's controls row (see docs/FRONTEND.md). */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-3">
@@ -130,17 +131,14 @@ export function InsightCard({
               </SelectContent>
             </Select>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex min-w-0 items-center gap-1.5">
             <span className="text-[11px] text-muted-foreground">AI</span>
-            <ProfilePicker
-              profiles={aiConfig.profiles}
-              connections={aiConfig.connections}
-              value={insight.profileId}
-              onChange={(next) => onUpdate(insight.id, { profileId: next })}
-              allowNone
-              noneLabel="None — no model assigned"
-              unassignedLabel="None"
-              variant="pill"
+            <ModelPicker
+              ariaLabel={`Model for ${insight.name}`}
+              modes="inherit"
+              value={insight.model}
+              inheritTarget={insightsDefault === "inherit" ? defaultModel : insightsDefault}
+              onChange={(next) => onUpdate(insight.id, { model: next })}
             />
           </div>
         </div>
