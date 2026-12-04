@@ -17,6 +17,7 @@ struct YapStackApp: App {
     /// Builds the recorders here rather than in a view, because an intent can launch the app in
     /// the background, where no view appears.
     init() {
+        CaptureActivity.endLeftovers()
         let installer = ModelInstaller(
             manifest: .parakeetTdtV3CoreML,
             parentDirectory: .applicationSupportDirectory.appending(path: "SpeechModels", directoryHint: .isDirectory)

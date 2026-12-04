@@ -14,18 +14,25 @@ struct CaptureLiveActivity: Widget {
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             let presentation = context.presentation
+            // Nothing sits in the top corners, where the island's radius crowds content: the mark
+            // hangs centred under the camera, and the title, clock and controls share the full-width
+            // bottom region, so the subtitle never truncates beside the clock.
             return DynamicIsland {
-                DynamicIslandExpandedRegion(.leading, priority: 1) {
-                    ActivityTitle(presentation: presentation)
-                        .padding(.leading, 4)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    ActivityClock(presentation: presentation, size: 28, weight: .medium)
-                        .padding(.trailing, 4)
+                DynamicIslandExpandedRegion(.center) {
+                    Mark(height: 14)
+                        .opacity(0.5)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    ActivityControls(presentation: presentation)
-                        .padding(.horizontal, 4)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .firstTextBaseline) {
+                            ActivityTitle(presentation: presentation)
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            ActivityClock(presentation: presentation, size: 28, weight: .medium)
+                        }
+                        ActivityControls(presentation: presentation)
+                    }
+                    .padding(.horizontal, 8)
                 }
             } compactLeading: {
                 CompactLeading(presentation: presentation)
@@ -47,6 +54,8 @@ struct ActivityPresentation {
     let startedAt: Date
     let phase: Phase
     let bars: [UInt8]
+    /// Past its stale date: the app wasn't there to end it, so it claims nothing.
+    var isStale = false
 
     var isLive: Bool {
         if case .live = phase { true } else { false }
@@ -55,6 +64,7 @@ struct ActivityPresentation {
     var title: String {
         switch (kind, phase) {
         case (_, let .saved(duration, _)): "Saved · \(Self.clock(duration))"
+        case (.dictation, .ready) where isStale: "Dictation ended"
         case (.dictation, .ready): "Dictation ready"
         case (.dictation, _): "Dictating"
         case (.meeting, _): "Meeting"
@@ -65,7 +75,9 @@ struct ActivityPresentation {
 
 extension ActivityViewContext<CaptureActivityAttributes> {
     var presentation: ActivityPresentation {
-        ActivityPresentation(kind: attributes.kind, startedAt: attributes.startedAt, phase: state.phase, bars: state.bars)
+        ActivityPresentation(
+            kind: attributes.kind, startedAt: attributes.startedAt, phase: state.phase, bars: state.bars, isStale: isStale
+        )
     }
 }
 
@@ -82,6 +94,7 @@ extension ActivityPresentation {
 
 private struct Mark: View {
     var height: CGFloat = 16
+    var color: Color = .white
 
     var body: some View {
         Image.yapStackMark
@@ -89,7 +102,7 @@ private struct Mark: View {
             .renderingMode(.template)
             .scaledToFit()
             .frame(height: height)
-            .foregroundStyle(.white)
+            .foregroundStyle(color)
             .accessibilityHidden(true)
     }
 }
@@ -123,22 +136,21 @@ private struct ActivityTitle: View {
     let presentation: ActivityPresentation
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Mark(height: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(presentation.title)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                subtitle
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.6))
-            }
+        VStack(alignment: .leading, spacing: 2) {
+            Text(presentation.title)
+                .font(.headline)
+                .foregroundStyle(.white)
+            subtitle
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.6))
         }
         .lineLimit(1)
     }
 
     @ViewBuilder private var subtitle: some View {
         switch (presentation.kind, presentation.phase) {
+        case (_, .ready) where presentation.isStale:
+            Text("Microphone released")
         case let (_, .ready(until)):
             Text("Microphone held · ends in \(Text(timerInterval: Date()...until, countsDown: true))")
         case (_, .saved(_, .transcribing)):
@@ -165,6 +177,15 @@ private struct ActivityControls: View {
     var body: some View {
         HStack(spacing: 12) {
             switch presentation.phase {
+            case .ready where presentation.isStale:
+                Text("Tap the mic on the YapStack keyboard to start again.")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(intent: EndDictationSessionIntent()) {
+                    Label("Dismiss", systemImage: "xmark")
+                }
+                .buttonStyle(IslandCapsule())
             case .ready:
                 Text("Dictate from the YapStack keyboard.")
                     .font(.subheadline)
@@ -319,7 +340,9 @@ private struct Minimal: View {
 
 // MARK: Lock Screen
 
-/// The island poured onto the Lock Screen: a black card with 14pt margins. Never transcript text.
+/// The island poured onto the Lock Screen: a black card with 16pt margins. Never transcript text.
+/// The mark leads the level strip as the live indicator (amber while capturing, dimmed when
+/// paused) instead of sitting in the top corner, where the card's radius crowds it.
 struct LockScreenCard: View {
     let presentation: ActivityPresentation
 
@@ -327,16 +350,14 @@ struct LockScreenCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top) {
                 ActivityTitle(presentation: presentation)
+                    .layoutPriority(1)
                 Spacer(minLength: 8)
                 ActivityClock(presentation: presentation, size: 34, weight: .light)
             }
             switch presentation.phase {
             case .live, .paused:
                 HStack(spacing: 10) {
-                    Circle()
-                        .strokeBorder(.capture, lineWidth: 1.5)
-                        .background(Circle().fill(presentation.isLive ? Color.capture : .clear))
-                        .frame(width: 7, height: 7)
+                    Mark(height: 18, color: presentation.isLive ? .capture : .white.opacity(0.6))
                     ActivityControls(presentation: presentation)
                 }
             case .ready:
@@ -345,6 +366,6 @@ struct LockScreenCard: View {
                 EmptyView()
             }
         }
-        .padding(14)
+        .padding(16)
     }
 }

@@ -33,7 +33,8 @@ struct LiveActivityGallery: View {
                 .font(.system(size: 96, weight: .bold, design: .rounded))
             Spacer()
             LockScreenCard(presentation: presentation)
-                .background(.black, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .background(.black)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .padding(.horizontal, 14)
                 .padding(.bottom, 120)
         }
