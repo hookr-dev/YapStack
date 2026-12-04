@@ -10,6 +10,7 @@ import { useRecordingIndicator } from "@/hooks/useRecordingIndicator";
 import { useInsightEngine } from "@/hooks/useInsightEngine";
 import { useInsightOverlayController } from "@/hooks/useInsightOverlayController";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
+import { usePresenceClaims } from "@/hooks/usePresenceClaims";
 import { DictationBubble } from "@/components/DictationBubble";
 import { RecordingIndicator } from "@/components/RecordingIndicator";
 import { InsightOverlay } from "@/components/InsightOverlay";
@@ -50,6 +51,7 @@ function MainApp() {
   useInsightEngine();
   useInsightOverlayController();
   useUpdateCheck();
+  usePresenceClaims();
 
   // Apply theme on mount and when setting changes
   useEffect(() => {

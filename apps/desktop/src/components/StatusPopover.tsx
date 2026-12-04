@@ -265,7 +265,7 @@ export function StatusPopover() {
     tone = "error";
   } else if (enginePhase === "ready") {
     if (captureStatus?.state === "Capturing") {
-      headerTitle = "Listening";
+      headerTitle = "Rewind on";
       headerSub = liveActive
         ? "Live transcription active"
         : "Capturing audio";
