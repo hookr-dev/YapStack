@@ -40,11 +40,11 @@ struct TypingKeys: View {
                             Image(systemName: shiftSymbol)
                         }
                     case .numbers:
-                        FunctionKey(label: "Symbols", width: unit * 1.3, action: { layer = .symbols }) {
+                        FunctionKey(label: "Symbols", width: unit * 1.3, action: { switchLayer(to: .symbols) }) {
                             Text("#+=").font(.system(size: 15))
                         }
                     case .symbols:
-                        FunctionKey(label: "Numbers", width: unit * 1.3, action: { layer = .numbers }) {
+                        FunctionKey(label: "Numbers", width: unit * 1.3, action: { switchLayer(to: .numbers) }) {
                             Text("123").font(.system(size: 15))
                         }
                     }
@@ -64,9 +64,7 @@ struct TypingKeys: View {
                         Text(layer == .letters ? "123" : "ABC").font(.system(size: 16))
                     }
                     if state.showsGlobeKey {
-                        FunctionKey(label: "Next keyboard", width: unit * 1.3, action: state.onNextKeyboard) {
-                            Image(systemName: "globe")
-                        }
+                        GlobeKey(state: state, width: unit * 1.3, height: keyHeight)
                     }
                     CharacterKey(title: "space", width: nil, height: keyHeight, fontSize: 16) { state.onText(" ") }
                     FunctionKey(label: state.returnKeyTitle ?? "Return", width: unit * 2.6, action: { state.onText("\n") }) {
@@ -119,6 +117,7 @@ struct TypingKeys: View {
 
     /// Apple's rule: a tap toggles shift, a double tap locks caps.
     private func tapShift() {
+        state.onKeyClick()
         let now = Date()
         let isDoubleTap = now.timeIntervalSince(lastShiftTap) < 0.3
         lastShiftTap = now
@@ -130,11 +129,16 @@ struct TypingKeys: View {
     }
 
     private func toggleLayer() {
-        layer = layer == .letters ? .numbers : .letters
+        switchLayer(to: layer == .letters ? .numbers : .letters)
+    }
+
+    private func switchLayer(to layer: Layer) {
+        state.onKeyClick()
+        self.layer = layer
     }
 }
 
-private struct KeyFace: ButtonStyle {
+struct KeyFace: ButtonStyle {
     let fill: Color
     let pressedFill: Color
 
@@ -148,7 +152,7 @@ private struct KeyFace: ButtonStyle {
     }
 }
 
-private struct CharacterKey: View {
+struct CharacterKey: View {
     let title: String
     let width: CGFloat?
     let height: CGFloat
@@ -167,9 +171,10 @@ private struct CharacterKey: View {
     }
 }
 
-private struct FunctionKey<Glyph: View>: View {
+struct FunctionKey<Glyph: View>: View {
     let label: String
     let width: CGFloat
+    var height: CGFloat = 42
     var isActive = false
     let action: () -> Void
     @ViewBuilder let glyph: Glyph
@@ -182,14 +187,15 @@ private struct FunctionKey<Glyph: View>: View {
             fill: isActive ? KeyboardPalette.letterKey : KeyboardPalette.functionKey,
             pressedFill: KeyboardPalette.pressedFunctionKey
         ))
-        .frame(width: width, height: 42)
+        .frame(width: width, height: height)
         .accessibilityLabel(label)
         .accessibilityAddTraits(.isKeyboardKey)
     }
 }
 
-private struct DeleteKey: View {
+struct DeleteKey: View {
     let width: CGFloat
+    var height: CGFloat = 42
     let action: () -> Void
     @State private var repeatTask: Task<Void, Never>?
 
@@ -197,7 +203,7 @@ private struct DeleteKey: View {
         Image(systemName: "delete.left")
             .font(.system(size: 18))
             .foregroundStyle(KeyboardPalette.glyph)
-            .frame(width: width, height: 42)
+            .frame(width: width, height: height)
             .background(repeatTask == nil ? KeyboardPalette.functionKey : KeyboardPalette.pressedFunctionKey,
                         in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
             .shadow(color: KeyboardPalette.keyShadow, radius: 0, x: 0, y: 1)

@@ -6,11 +6,9 @@ public struct DictationRequest: Equatable, Sendable {
     static let host = "dictate"
 
     public let id: UUID
-    public let slotID: String?
 
-    public init(id: UUID = UUID(), slotID: String?) {
+    public init(id: UUID = UUID()) {
         self.id = id
-        self.slotID = slotID
     }
 
     public init?(url: URL) {
@@ -22,7 +20,6 @@ public struct DictationRequest: Equatable, Sendable {
             let id = UUID(uuidString: idValue)
         else { return nil }
         self.id = id
-        self.slotID = components.queryItems?.first(where: { $0.name == "slot" })?.value
     }
 
     public var url: URL {
@@ -30,9 +27,6 @@ public struct DictationRequest: Equatable, Sendable {
         components.scheme = Self.scheme
         components.host = Self.host
         components.queryItems = [URLQueryItem(name: "id", value: id.uuidString)]
-        if let slotID {
-            components.queryItems?.append(URLQueryItem(name: "slot", value: slotID))
-        }
         return components.url!
     }
 }

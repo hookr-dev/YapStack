@@ -1,25 +1,27 @@
 import Foundation
 
 public struct DictationResult: Codable, Equatable, Sendable {
+    public enum Outcome: Codable, Equatable, Sendable {
+        case transcribed(String)
+        case failed(DictationFailure)
+    }
+
     public let requestID: UUID
-    public let rawText: String
-    public let cleanedText: String?
-    /// Set when AI cleanup was attempted and failed. The keyboard must show it,
-    /// never silently insert `rawText` in its place.
-    public let cleanupFailure: String?
+    public let outcome: Outcome
     public let createdAt: Date
 
-    public init(
-        requestID: UUID,
-        rawText: String,
-        cleanedText: String?,
-        cleanupFailure: String?,
-        createdAt: Date = Date()
-    ) {
+    public init(requestID: UUID, outcome: Outcome, createdAt: Date = Date()) {
         self.requestID = requestID
-        self.rawText = rawText
-        self.cleanedText = cleanedText
-        self.cleanupFailure = cleanupFailure
+        self.outcome = outcome
         self.createdAt = createdAt
     }
+}
+
+/// Why the app couldn't turn a dictation into text. The keyboard shows each one; it never
+/// substitutes another recognizer.
+public enum DictationFailure: Codable, Equatable, Sendable {
+    case transcription(TranscriptionFailure)
+    /// A meeting or voice note holds the microphone.
+    case captureInProgress
+    case microphoneUnavailable
 }

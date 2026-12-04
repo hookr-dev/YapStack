@@ -4,5 +4,7 @@ YapStack/Info.plist
 YapStack/YapStack.entitlements
 YapKeyboard/Info.plist
 YapKeyboard/YapKeyboard.entitlements
+YapWidgets/Info.plist
+YapWidgets/YapWidgets.entitlements
 .build/
 DerivedData/

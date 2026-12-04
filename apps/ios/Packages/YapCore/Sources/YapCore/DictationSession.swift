@@ -1,0 +1,66 @@
+import Foundation
+
+/// The app's warm dictation session, as the keyboard reads it from the App Group. The app is
+/// its only writer; no file means no session.
+public enum DictationSessionState: Codable, Equatable, Sendable {
+    /// The microphone is held and nothing is being kept, until the session times out.
+    case ready(until: Date)
+    /// `startedAt` is shifted forward by any pause, so elapsed time is `now - startedAt`.
+    case dictating(requestID: UUID, startedAt: Date)
+    case paused(requestID: UUID, elapsed: TimeInterval)
+    case finishing(requestID: UUID)
+
+    public var requestID: UUID? {
+        switch self {
+        case .ready: nil
+        case let .dictating(id, _), let .paused(id, _), let .finishing(id): id
+        }
+    }
+}
+
+/// A dictation the keyboard can insert again. Text only, kept for a day.
+public struct RecentDictation: Codable, Equatable, Hashable, Sendable {
+    public static let lifetime: TimeInterval = 24 * 3_600
+    public static let limit = 10
+
+    public let text: String
+    public let createdAt: Date
+
+    public init(text: String, createdAt: Date = Date()) {
+        self.text = text
+        self.createdAt = createdAt
+    }
+
+    /// Newest first, at most `limit`, none older than `lifetime`.
+    public static func pruned(_ items: [RecentDictation], now: Date = Date()) -> [RecentDictation] {
+        Array(items.filter { now.timeIntervalSince($0.createdAt) < lifetime }
+            .sorted { $0.createdAt > $1.createdAt }
+            .prefix(limit))
+    }
+}
+
+/// Where the app and the keyboard exchange dictation state in the App Group. Each file has one
+/// writer: the keyboard writes the pending request, the app writes everything else.
+public struct DictationExchange: Sendable {
+    public let session: SharedFile<DictationSessionState>
+    public let pendingRequest: SharedFile<UUID>
+    public let recent: SharedFile<[RecentDictation]>
+    public let mailbox: DictationMailbox
+
+    public init(directory: URL) {
+        session = SharedFile(url: directory.appending(path: "session.json"))
+        pendingRequest = SharedFile(url: directory.appending(path: "pending-request.json"))
+        recent = SharedFile(url: directory.appending(path: "recent.json"))
+        mailbox = DictationMailbox(directory: directory.appending(path: "Results", directoryHint: .isDirectory))
+    }
+
+    /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.
+    public init?(fileManager: FileManager = .default) {
+        guard let container = AppGroup.containerURL(fileManager: fileManager) else { return nil }
+        self.init(directory: container.appending(path: "Dictation", directoryHint: .isDirectory))
+    }
+
+    public func remember(_ text: String, now: Date = Date()) throws {
+        try recent.write(RecentDictation.pruned([RecentDictation(text: text, createdAt: now)] + (recent.read() ?? []), now: now))
+    }
+}

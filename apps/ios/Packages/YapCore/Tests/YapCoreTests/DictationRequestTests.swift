@@ -4,12 +4,7 @@ import Testing
 
 struct DictationRequestTests {
     @Test func roundTripsThroughURL() {
-        let request = DictationRequest(slotID: "casual")
-        #expect(DictationRequest(url: request.url) == request)
-    }
-
-    @Test func roundTripsWithoutSlot() {
-        let request = DictationRequest(slotID: nil)
+        let request = DictationRequest()
         #expect(DictationRequest(url: request.url) == request)
     }
 

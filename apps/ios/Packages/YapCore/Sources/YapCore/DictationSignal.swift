@@ -1,5 +1,13 @@
-/// Darwin notification names shared by the app and the keyboard.
+/// Darwin notification names shared by the app and the keyboard. Each carries no payload;
+/// receivers read the data from the App Group container.
 public enum DictationSignal {
-    public static let resultPosted = "dev.yapstack.dictation.result-posted"
+    /// The keyboard wrote its pending request and asks the warm session to start it.
+    public static let startRequested = "dev.yapstack.dictation.start-requested"
     public static let stopRequested = "dev.yapstack.dictation.stop-requested"
+    public static let discardRequested = "dev.yapstack.dictation.discard-requested"
+    /// The app rewrote the session file.
+    public static let sessionChanged = "dev.yapstack.dictation.session-changed"
+    public static let resultPosted = "dev.yapstack.dictation.result-posted"
+    /// Notify state rather than a signal: the dictation input level, which the keyboard polls.
+    public static let level = "dev.yapstack.dictation.level"
 }
