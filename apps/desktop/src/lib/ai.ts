@@ -1,4 +1,11 @@
-import OpenAI from "openai";
+import OpenAI, {
+  APIConnectionError,
+  APIConnectionTimeoutError,
+  APIError,
+  AuthenticationError,
+  NotFoundError,
+  PermissionDeniedError,
+} from "openai";
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import type {
   ChatCompletionMessageParam,
@@ -190,6 +197,22 @@ export function resolveAndCreateClient(
     model: profile.model,
     connection,
   };
+}
+
+/**
+ * Turn an error from an AI request into a short, human reason. Covers the
+ * failures the OpenAI SDK distinguishes; anything else keeps its own message,
+ * which for a resolveAndCreateClient failure is already written for the user.
+ */
+export function describeAIRequestError(err: unknown): string {
+  if (err instanceof APIConnectionTimeoutError) return "The request timed out.";
+  if (err instanceof APIConnectionError) return "Couldn't reach the AI server.";
+  if (err instanceof AuthenticationError || err instanceof PermissionDeniedError) {
+    return "The API key was rejected.";
+  }
+  if (err instanceof NotFoundError) return "The model wasn't found.";
+  if (err instanceof APIError) return `The AI server returned an error (${err.status}).`;
+  return err instanceof Error ? err.message : String(err);
 }
 
 /**

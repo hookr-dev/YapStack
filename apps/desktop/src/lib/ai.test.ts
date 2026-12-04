@@ -2,8 +2,9 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 
 // Mock db.ts to prevent Tauri import chain
 vi.mock("@/lib/db", () => ({}));
-// Mock openai to prevent network imports
-vi.mock("openai", () => ({
+// Mock the openai client to prevent network calls; keep its real error classes.
+vi.mock("openai", async () => ({
+  ...(await vi.importActual<typeof import("openai")>("openai")),
   default: vi.fn(),
 }));
 // Mock the Tauri HTTP plugin — AI requests go through it to bypass CORS.
@@ -13,6 +14,13 @@ vi.mock("@tauri-apps/plugin-http", () => ({
 }));
 
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import {
+  APIConnectionError,
+  APIConnectionTimeoutError,
+  AuthenticationError,
+  InternalServerError,
+  NotFoundError,
+} from "openai";
 
 import {
   chatContextKey,
@@ -24,6 +32,7 @@ import {
   fetchCustomModels,
   shouldAutoRefreshModels,
   isVisibleSegment,
+  describeAIRequestError,
   type ChatContext,
 } from "./ai";
 import type { DbSegment } from "./db";
@@ -497,5 +506,18 @@ describe("shouldAutoRefreshModels", () => {
         fetching: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe("describeAIRequestError", () => {
+  it.each([
+    [new AuthenticationError(401, undefined, "bad key", new Headers()), "The API key was rejected."],
+    [new NotFoundError(404, undefined, "no model", new Headers()), "The model wasn't found."],
+    [new APIConnectionTimeoutError(), "The request timed out."],
+    [new APIConnectionError({ message: "refused" }), "Couldn't reach the AI server."],
+    [new InternalServerError(500, undefined, "boom", new Headers()), "The AI server returned an error (500)."],
+    [new Error("No AI Profile assigned. Open Settings → AI to set one up."), "No AI Profile assigned. Open Settings → AI to set one up."],
+  ])("describes %s", (err, reason) => {
+    expect(describeAIRequestError(err)).toBe(reason);
   });
 });

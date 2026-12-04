@@ -295,9 +295,9 @@ export const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
 /**
  * One-shot deep links into Settings. `"sync"` lands on the Sync tab; `"sync-setup"`
  * lands there AND opens the setup wizard (from first-run onboarding or the not-set-up
- * hero); `"ai-add-connection"` opens the AI connection editor.
+ * hero); `"ai"` lands on the AI tab; `"ai-add-connection"` also opens the AI connection editor.
  */
-export type SettingsRequest = "ai-add-connection" | "sync" | "sync-setup" | null;
+export type SettingsRequest = "ai" | "ai-add-connection" | "sync" | "sync-setup" | null;
 
 export interface OnboardingState {
   completedFlows: Record<string, string>; // flowId → ISO timestamp

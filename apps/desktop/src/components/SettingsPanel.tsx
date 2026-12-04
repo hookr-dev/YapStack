@@ -16,22 +16,25 @@ export function SettingsPanel() {
   const navigateTo = useAppStore((s) => s.navigateTo);
   const settingsRequest = useAppStore((s) => s.settingsRequest);
   const setSettingsRequest = useAppStore((s) => s.setSettingsRequest);
-  // Seed the initial tab from a one-shot settingsRequest. The AI request is
-  // consumed+cleared by AITab (it needs the tab mounted first); the `"sync"`
-  // request (ambient sidebar glyph) is cleared here.
+  // Seed the initial tab from a one-shot settingsRequest. `"ai-add-connection"`
+  // is consumed+cleared by AITab (it needs the tab mounted first); `"ai"` and
+  // `"sync"` are cleared here.
   const initialTab =
-    settingsRequest === "ai-add-connection"
+    settingsRequest === "ai" || settingsRequest === "ai-add-connection"
       ? "ai"
       : settingsRequest === "sync" || settingsRequest === "sync-setup"
         ? "sync"
         : "general";
   const [tab, setTab] = useState(initialTab);
 
-  // Handle a sync request that arrives while the panel is already open: switch to
-  // the Sync tab. `"sync"` is consumed here; `"sync-setup"` is left for SyncTab,
-  // which needs to be mounted to open the wizard from it.
+  // Handle a request that arrives while the panel is already open: switch tab.
+  // `"sync-setup"` is left for SyncTab, which needs to be mounted to open the
+  // wizard from it.
   useEffect(() => {
-    if (settingsRequest === "sync" || settingsRequest === "sync-setup") {
+    if (settingsRequest === "ai") {
+      setTab("ai");
+      setSettingsRequest(null);
+    } else if (settingsRequest === "sync" || settingsRequest === "sync-setup") {
       setTab("sync");
       if (settingsRequest === "sync") setSettingsRequest(null);
     }
