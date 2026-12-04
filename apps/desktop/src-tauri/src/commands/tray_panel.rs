@@ -55,7 +55,7 @@ impl Bounds {
         self.y + self.height
     }
 
-    fn right(&self) -> f64 {
+    pub fn right(&self) -> f64 {
         self.x + self.width
     }
 

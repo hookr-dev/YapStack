@@ -187,9 +187,11 @@ export const EVENTS = {
   TRAY_PANEL_RUN: "tray-panel:run",
   TRAY_PANEL_SET_HIDE_TEXT: "tray-panel:set-hide-text",
 
-  // Ambient notch or pill. Rust reports hover (macOS); main pushes snapshots
-  // and flashes, and answers the window's snapshot request when it loads.
+  // Ambient notch or pill. Rust reports hover (macOS) and the pointer
+  // settling on another display; main pushes snapshots and flashes, and
+  // answers the window's snapshot request when it loads.
   AMBIENT_HOVER: "ambient:hover",
+  AMBIENT_DISPLAY_CHANGED: "ambient:display-changed",
   AMBIENT_SNAPSHOT: "ambient:snapshot",
   AMBIENT_REQUEST_SNAPSHOT: "ambient:request-snapshot",
   AMBIENT_FLASH: "ambient:flash",
@@ -334,6 +336,7 @@ type EventPayloadMap = {
   [EVENTS.TRAY_PANEL_RUN]: TrayPanelAction;
   [EVENTS.TRAY_PANEL_SET_HIDE_TEXT]: boolean;
   [EVENTS.AMBIENT_HOVER]: boolean;
+  [EVENTS.AMBIENT_DISPLAY_CHANGED]: void;
   [EVENTS.AMBIENT_SNAPSHOT]: AmbientSnapshot;
   [EVENTS.AMBIENT_REQUEST_SNAPSHOT]: void;
   [EVENTS.AMBIENT_FLASH]: AmbientFlash;
