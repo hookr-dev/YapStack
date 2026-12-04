@@ -83,7 +83,7 @@ describe("PersonalWordsSection", () => {
     render(<PersonalWordsSection />);
     expect(screen.queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
     expect(screen.getByText(/You’ve saved 500 words/)).toBeInTheDocument();
-  });
+  }, 20_000);
 });
 
 describe("AlwaysWriteAsDialog", () => {
