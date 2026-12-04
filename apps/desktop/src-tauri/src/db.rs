@@ -17,7 +17,7 @@ pub struct Migration {
     /// applied and all of them are already present by name (on a CRR DB, a synced
     /// table must also be a CRR with current triggers), the runner records it as applied
     /// instead of failing it on every boot. Declare them only for a migration whose
-    /// schema can land out of band (a runtime schema patch, cutover) and whose data
+    /// schema can land out of band (a pre-v31 renderer patch, cutover) and whose data
     /// changes that path also makes; an empty list never records a failed migration.
     /// A [`MigrationKind::CreateSyncTable`] leaves it empty: the runner takes its table
     /// and indexes from its SQL.
@@ -91,9 +91,9 @@ const AUDIO_SAVE_LOCATIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS audio_save_lo
     registered_at TEXT NOT NULL DEFAULT (datetime('now'))\
 )";
 
-/// Pre-migration runtime patches. Currently only sweeps stale `recording`
-/// sessions left by a prior crash; runtime *schema* patches (segments.speaker_id)
-/// live in the frontend's `getDb()` so they run after migrations on fresh installs.
+/// Boot-time patches outside the migration list: sweeps stale `recording` sessions
+/// left by a prior crash and creates `audio_save_locations`. Every other schema
+/// object comes from [`migrations`].
 /// `me` = this device's `device_fingerprint` (LIVE_SESSION_STATE.md D7), threaded from the
 /// boot call site via `sync::current_device_fingerprint()`. `None` when sync is
 /// unconfigured, the identity is unloadable, or the build has no `sync` feature. It flows
@@ -1023,8 +1023,8 @@ pub fn migrations() -> Vec<Migration> {
             END;
         "#,
             kind: MigrationKind::Plain,
-            // db.ts `ensureRuntimeSchema` creates the same tables, backfill and
-            // triggers.
+            // Before v31 the renderer also created these tables, backfill and
+            // triggers on every launch.
             schema_effects: &[
                 SchemaObject::VirtualTable("segments_fts"),
                 SchemaObject::VirtualTable("notes_fts"),
@@ -1051,8 +1051,8 @@ pub fn migrations() -> Vec<Migration> {
             ALTER TABLE chat_messages ADD COLUMN tool_calls TEXT;
         "#,
             kind: MigrationKind::Plain,
-            // db.ts `ensureRuntimeSchema`, or on a CRR DB the boot self-heal
-            // (`OUT_OF_BAND_ALTERS`), adds the column.
+            // Before v31 the renderer added the column on every launch; on a CRR
+            // DB the boot self-heal (`OUT_OF_BAND_ALTERS`) adds it.
             schema_effects: &[SchemaObject::Column("chat_messages", "tool_calls")],
         },
         Migration {
@@ -1092,8 +1092,8 @@ pub fn migrations() -> Vec<Migration> {
                 ON chat_messages(context_key, send_id, sequence);
         "#,
             kind: MigrationKind::Plain,
-            // db.ts `ensureRuntimeSchema` adds the columns (on a CRR DB the boot
-            // self-heal does), and runs the backfill and the index on every launch.
+            // Before v31 the renderer added the columns, backfill and index on
+            // every launch; on a CRR DB the boot self-heal adds the columns.
             schema_effects: &[
                 SchemaObject::Column("chat_messages", "send_id"),
                 SchemaObject::Column("chat_messages", "sequence"),
@@ -1179,14 +1179,9 @@ pub fn migrations() -> Vec<Migration> {
         Migration {
             version: 17,
             description: "chat_context_settings table (per-chat-context Profile override)",
-            // Folds the former frontend-only runtime CREATE (lib/db.ts) into the
-            // migration list so a fresh DB gets the table from the ordered migrations
-            // rather than the idempotent getDb() bootstrap. `profile_id` NULL means
-            // "use the live default Chat Assignment"; a non-null row is an explicit
-            // per-context override. CREATE TABLE IF NOT EXISTS keeps it idempotent and
-            // harmless on any DB that already has the table (dev DBs whose
-            // `_sqlx_migrations` history is misaligned still carry the db.ts copy — the
-            // db.ts CREATE stays as a belt-and-suspenders no-op for exactly that case).
+            // `profile_id` NULL means "use the live default Chat Assignment"; a
+            // non-null row is an explicit per-context override. IF NOT EXISTS because
+            // builds before v31 also created the table from the renderer.
             sql: r#"
             CREATE TABLE IF NOT EXISTS chat_context_settings (
                 context_key TEXT PRIMARY KEY,
@@ -1241,10 +1236,34 @@ pub fn migrations() -> Vec<Migration> {
             kind: MigrationKind::SyncIndex,
             schema_effects: &[],
         },
-        // segments.speaker_id is added by the frontend's `getDb()` after
-        // migrations run — kept out of the migration list because some
-        // local dev DBs picked up a "ghost" v11 entry from another branch
-        // that makes sqlx silently refuse later migrations.
+        // v19–v30 are reserved by the Q4 plan.
+        Migration {
+            version: 31,
+            description: "add segments.speaker_id diarization column",
+            // One `ALTER TABLE segments …` so a CRR DB takes it through `crsql_alter`,
+            // like v16. Before this the renderer added the column on every launch, and
+            // on a CRR DB the sync engine's OUT_OF_BAND_ALTERS did. Most existing DBs
+            // therefore have it already: the ALTER fails on the duplicate column and
+            // the runner records v31 from `schema_effects`.
+            sql: r#"
+            ALTER TABLE segments ADD COLUMN speaker_id INTEGER;
+        "#,
+            kind: MigrationKind::Plain,
+            schema_effects: &[SchemaObject::Column("segments", "speaker_id")],
+        },
+        Migration {
+            version: 32,
+            description: "add chat_context_settings.model_ref (portable model reference)",
+            // ADR 0012: the per-chat override becomes a JSON model reference
+            // `{kind,label,model}`; NULL means the chat follows the defaults. The
+            // renderer backfills it once from `profile_id` after the settings
+            // migration, then nulls `profile_id`. Not a synced table.
+            sql: r#"
+            ALTER TABLE chat_context_settings ADD COLUMN model_ref TEXT NULL;
+        "#,
+            kind: MigrationKind::Plain,
+            schema_effects: &[],
+        },
     ]
 }
 
@@ -1320,6 +1339,38 @@ mod tests {
         assert_eq!(pid, None, "NULL profile_id means 'use the live default'");
         // Idempotent: re-running the v17 CREATE IF NOT EXISTS is a clean no-op.
         conn.execute_batch(v17.sql).unwrap();
+    }
+
+    #[test]
+    fn test_migration_v32_adds_chat_context_model_ref_and_keeps_rows() {
+        let m = migrations();
+        let v32 = m.iter().find(|x| x.version == 32).expect("v32 exists");
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for mig in m.iter().filter(|x| x.version < 32) {
+            conn.execute_batch(mig.sql)
+                .unwrap_or_else(|e| panic!("migration v{} failed: {}", mig.version, e));
+        }
+        conn.execute(
+            "INSERT INTO chat_context_settings (context_key, profile_id, updated_at) \
+             VALUES ('ctx-a', 'p-1', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(v32.sql).unwrap();
+        let (pid, model_ref): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT profile_id, model_ref FROM chat_context_settings \
+                 WHERE context_key = 'ctx-a'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            pid.as_deref(),
+            Some("p-1"),
+            "the backfill still needs profile_id"
+        );
+        assert_eq!(model_ref, None, "model_ref starts NULL until the backfill");
     }
 
     #[test]

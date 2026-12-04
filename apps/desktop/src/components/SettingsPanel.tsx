@@ -16,11 +16,10 @@ export function SettingsPanel() {
   const navigateTo = useAppStore((s) => s.navigateTo);
   const settingsRequest = useAppStore((s) => s.settingsRequest);
   const setSettingsRequest = useAppStore((s) => s.setSettingsRequest);
-  // Seed the initial tab from a one-shot settingsRequest. `"ai-add-connection"`
-  // is consumed+cleared by AITab (it needs the tab mounted first); `"ai"` and
-  // `"sync"` are cleared here.
+  // Seed the initial tab from a one-shot settingsRequest; `"ai"` and `"sync"`
+  // are cleared by the effect below.
   const initialTab =
-    settingsRequest === "ai" || settingsRequest === "ai-add-connection"
+    settingsRequest === "ai"
       ? "ai"
       : settingsRequest === "sync" || settingsRequest === "sync-setup"
         ? "sync"

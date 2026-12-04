@@ -9,7 +9,7 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
-import type { AIConfig } from "@/lib/ai";
+import type { AIConfig, ModelRef, SlotModelChoice } from "@/lib/ai";
 
 const { providerFetchMock, insertDictationHistoryMock } = vi.hoisted(() => ({
   providerFetchMock: vi.fn(),
@@ -50,16 +50,15 @@ const PROVIDER_A = "https://provider-a.test/v1";
 const PROVIDER_B = "https://provider-b.test/v1";
 
 const CONFIG: AIConfig = {
-  connections: [
-    { id: "c-a", name: "Provider A", kind: "openai", baseUrl: PROVIDER_A, apiKey: "sk-bad" },
-    { id: "c-b", name: "Provider B", kind: "openai", baseUrl: PROVIDER_B, apiKey: "sk-good" },
+  providers: [
+    { id: "c-a", kind: "openai", label: "Provider A", baseUrl: PROVIDER_A, apiKey: "sk-bad", enabled: true },
+    { id: "c-b", kind: "openai", label: "Provider B", baseUrl: PROVIDER_B, apiKey: "sk-good", enabled: true },
   ],
-  profiles: [
-    { id: "p-a", name: "A", connectionId: "c-a", model: "model-a" },
-    { id: "p-b", name: "B", connectionId: "c-b", model: "model-b" },
-  ],
-  assignments: { chatProfileId: "p-b", aiActionsProfileId: "p-b" },
+  defaultModel: { kind: "openai", label: "Provider B", model: "model-b" },
+  usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },
 };
+
+const MODEL_A: ModelRef = { kind: "openai", label: "Provider A", model: "model-a" };
 
 const SPOKEN = "um so send the report by friday";
 const POLISHED = "so send the report by friday";
@@ -120,7 +119,7 @@ async function dictate(slotId: string) {
   await waitFor(() => expect(insertDictationHistoryMock).toHaveBeenCalled(), { timeout: 3000 });
 }
 
-function setSlot(outputAction: "paste" | "clipboard", profileId: string | null = "p-a") {
+function setSlot(outputAction: "paste" | "clipboard", model: SlotModelChoice = MODEL_A) {
   useAppStore.setState((s) => ({
     enginePhase: "ready",
     captureStatus: { state: "Capturing" } as never,
@@ -138,7 +137,7 @@ function setSlot(outputAction: "paste" | "clipboard", profileId: string | null =
             id: "slot-clean",
             name: "Clean & Focus",
             enabled: true,
-            profileId,
+            model,
             prompt: "Clean this up.",
             outputAction,
             defaultBinding: "Control+Shift+C",
@@ -257,7 +256,7 @@ describe("useDictation AI rewrite failure", () => {
   });
 
   it("surfaces an unavailable model and never falls back to the chat default", async () => {
-    setSlot("paste", "p-deleted");
+    setSlot("paste", { kind: "openai", label: "Removed account", model: "model-a" });
     renderHook(() => useDictation());
 
     await dictate("slot-clean");
@@ -269,13 +268,13 @@ describe("useDictation AI rewrite failure", () => {
       "AI rewrite didn't run",
       expect.objectContaining({
         description:
-          'Clean & Focus: AI Profile "p-deleted" not found. Open Settings → AI to reassign. Your words were pasted as spoken.',
+          'Clean & Focus: model-a is unavailable: no OpenAI provider named "Removed account" is set up on this computer. Open Settings → AI to pick a model. Your words were pasted as spoken.',
       }),
     );
   });
 
   it("sends nothing to a model when the slot's AI is off", async () => {
-    setSlot("paste", null);
+    setSlot("paste", "off");
     renderHook(() => useDictation());
 
     await dictate("slot-clean");
