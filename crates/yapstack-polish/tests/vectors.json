@@ -186,6 +186,50 @@
     { "note": "number after a spoken comma", "input": "Send twenty comma no thirty", "expected": "Send 20, no 30" },
     { "note": "number opening a line after a command", "input": "Totals colon new line twenty five units", "expected": "Totals:\nTwenty five units" }
   ],
+  "personalWords": {
+    "words": [
+      { "spelling": "Kubernetes", "soundsLike": ["cooper netties", "cube a netties"] },
+      { "spelling": "Claude Code", "soundsLike": [] },
+      { "spelling": "YapStack", "soundsLike": ["yap stack"] },
+      { "spelling": "Area 51", "soundsLike": ["area fifty one"] },
+      { "spelling": "Node.js", "soundsLike": ["node js"] },
+      { "spelling": "C++", "soundsLike": ["c plus plus"] },
+      { "spelling": "", "soundsLike": ["the"] }
+    ],
+    "polish": [
+      { "note": "sounds-like phrase becomes the spelling", "input": "I think we should deploy it on cooper netties now", "expected": "I think we should deploy it on Kubernetes now" },
+      { "note": "second sounds-like phrase for the same word", "input": "I think the cube a netties cluster is down", "expected": "I think the Kubernetes cluster is down" },
+      { "note": "spelling in the wrong case is recased", "input": "I think kubernetes is great.", "expected": "I think Kubernetes is great." },
+      { "note": "multi-word spelling in any case", "input": "Open CLAUDE code and run the tests", "expected": "Open Claude Code and run the tests" },
+      { "note": "spelling joins split words through a hint", "input": "I use the yap stack app every day", "expected": "I use the YapStack app every day" },
+      { "note": "saved phrase is protected from the number rules", "input": "They say the aliens are at area fifty one", "expected": "They say the aliens are at Area 51" },
+      { "note": "spelling that holds a literal is reached through its hint", "input": "I think node js is fine", "expected": "I think Node.js is fine" },
+      { "note": "symbol spelling through its hint, sentence mark kept", "input": "I wrote it in c plus plus.", "expected": "I wrote it in C++." },
+      { "note": "question mark after a saved phrase", "input": "Is it running on cooper netties?", "expected": "Is it running on Kubernetes?" },
+      { "note": "filler inside a saved phrase is removed first", "input": "I think it runs on cooper um netties", "expected": "I think it runs on Kubernetes" },
+      { "note": "restart before a saved phrase is collapsed first", "input": "I use the the yap stack app", "expected": "I use the YapStack app" },
+      { "note": "spelling opens a sentence as saved", "input": "Yes. node js is fine", "expected": "Yes. Node.js is fine" },
+      { "note": "other languages get spellings but not sounds-like phrases", "input": "Wir nutzen cooper netties und kubernetes", "expected": "Wir nutzen cooper netties und Kubernetes" }
+    ],
+    "unchanged": [
+      "The cooper and the netties left.",
+      "I think the cooper, netties are fine.",
+      "I think cooper\nnetties are fine.",
+      "Cooper's kitchen is open and the netties are not.",
+      "I think we should stack the yaps.",
+      "They say that area fifty is closed.",
+      "I got the code from claude yesterday.",
+      "I think kubernetesish is not a word.",
+      "Look at https://cooper-netties.example.com today.",
+      "I think plus plus c is wrong.",
+      "Send the report by Friday."
+    ],
+    "restore": [
+      { "note": "spellings restored, every other byte kept", "input": "Deploy it on kubernetes.\n\n  - Use claude CODE  twice", "expected": "Deploy it on Kubernetes.\n\n  - Use Claude Code  twice" },
+      { "note": "sounds-like phrases are not applied", "input": "the cooper netties cluster", "expected": "the cooper netties cluster" },
+      { "note": "text with no saved words is untouched", "input": "  Hello ,  world  ", "expected": "  Hello ,  world  " }
+    ]
+  },
   "language": [
     { "text": "Send the report by Friday.", "english": true },
     { "text": "I think we should ship it.", "english": true },
