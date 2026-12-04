@@ -13,6 +13,7 @@ import {
   Square,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
 import { LevelBars } from "@/components/LevelBars";
 import { RedactedText } from "@/components/RedactedText";
 import { cn, formatElapsed } from "@/lib/utils";
@@ -73,9 +74,14 @@ const DOT: Record<Exclude<PresenceState, "needs_you">, string> = {
   capture: "bg-capture",
 };
 
-/** Row and control highlight: an inset fill, quick in and slower out. */
-const HIGHLIGHT =
-  "outline-none transition-colors duration-[120ms] hover:bg-foreground/8 hover:duration-[80ms] focus-visible:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring/60 active:bg-foreground/12 motion-reduce:transition-none";
+/** Row highlight, the sidebar's: half an accent on hover, a full accent for
+ *  the keyboard cursor, and the Button focus ring. */
+const ROW =
+  "rounded-md outline-none transition-colors duration-150 hover:bg-accent/50 focus-visible:ring-[3px] focus-visible:ring-ring/50 data-[active]:bg-accent data-[active]:text-accent-foreground motion-reduce:transition-none";
+
+/** Quiet text buttons (Open, Settings, Quit, update): the ghost Button in
+ *  muted ink, as in the sidebar's footer. */
+const QUIET = "text-muted-foreground hover:text-foreground dark:hover:bg-accent";
 
 function relativeTime(at: number, now: number): string {
   const minutes = Math.floor((now - at) / 60_000);
@@ -101,24 +107,15 @@ function ItemText({ item, hideText, words }: { item: TrayPanelItem; hideText: bo
 
 function Keycap({ children }: { children: ReactNode }) {
   return (
-    <kbd className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-[4px] px-1 font-sans text-2xs leading-none font-medium opacity-60 shadow-[inset_0_0_0_0.5px_currentColor]">
+    <kbd className="ml-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-sm border border-current/25 px-1 font-sans text-2xs leading-none font-medium opacity-70">
       {children}
     </kbd>
   );
 }
 
-/** The panel's filled button: ink in both themes, 26 pt tall. */
+/** The app's primary Button, ink in both themes, at the sidebar's size. */
 function InkButton({ className, ...props }: ComponentProps<typeof Button>) {
-  return (
-    <Button
-      size="xs"
-      className={cn(
-        "h-[26px] gap-[7px] rounded-[6px] pr-[11px] pl-[9px] text-menu font-medium has-[>svg]:pl-[9px]",
-        className,
-      )}
-      {...props}
-    />
-  );
+  return <Button size="sm" className={cn("h-7 gap-2 px-2.5 text-xs has-[>svg]:px-2.5", className)} {...props} />;
 }
 
 function IconAction({
@@ -129,24 +126,17 @@ function IconAction({
   ...props
 }: ComponentProps<"button"> & { label: string; shortcut?: string }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="icon-xs"
       aria-label={label}
       title={shortcut ? `${label}  ${shortcut}` : label}
-      className={cn(
-        "grid size-6 place-items-center rounded-[6px] text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
-        HIGHLIGHT,
-        className,
-      )}
+      className={cn(QUIET, "[&_svg:not([class*='size-'])]:size-3.5", className)}
       {...props}
     >
       {children}
-    </button>
+    </Button>
   );
-}
-
-function Hairline({ isMac, className }: { isMac: boolean; className?: string }) {
-  return <div aria-hidden className={cn("mx-3 bg-border", isMac ? "h-[0.5px]" : "h-px", className)} />;
 }
 
 export function TrayPanelView({
@@ -224,33 +214,32 @@ export function TrayPanelView({
   const detail = recording ? session.title : presence?.detail;
 
   const capture = !snapshot ? (
-    <p className="text-menu-meta text-muted-foreground">Starting…</p>
+    <p className="text-xs text-muted-foreground">Starting…</p>
   ) : recording ? (
     <div className="flex items-center gap-2">
-      <InkButton onClick={actions.stop}>
+      {/* The session header's stop pill: Record red, so stopping reads the same here as in the window. */}
+      <InkButton
+        className="border border-record/25 bg-record/10 text-record hover:bg-record/15"
+        onClick={actions.stop}
+      >
         <Square className="size-3 fill-current" />
         Stop
         <Keycap>R</Keycap>
       </InkButton>
-      <Button
-        variant="ghost"
-        size="xs"
-        className="h-[26px] rounded-[6px] bg-foreground/6 px-[11px] text-menu font-medium hover:bg-foreground/10"
-        onClick={() => actions.open({ session: session.id })}
-      >
+      <Button variant="outline" size="sm" className="h-7 px-2.5 text-xs" onClick={() => actions.open({ session: session.id })}>
         Open
       </Button>
       <LevelBars count={7} className="ml-auto text-foreground" />
     </div>
   ) : dictating ? (
-    <div className="flex items-center gap-2 text-menu-meta text-muted-foreground">
+    <div className="flex items-center gap-2 text-xs text-muted-foreground">
       <LevelBars count={7} className="text-foreground" />
       <span className="ml-auto">Esc to cancel</span>
     </div>
   ) : session?.saving ? null : (
     <>
       <InkButton disabled={!snapshot.canRecord} onClick={actions.record}>
-        <span aria-hidden className="size-2 rounded-full bg-capture" />
+        <span aria-hidden className="size-2 rounded-full bg-record" />
         Record
         <Keycap>R</Keycap>
       </InkButton>
@@ -263,12 +252,12 @@ export function TrayPanelView({
         />
       ) : (
         presence?.state === "idle" && (
-          <p className="mt-2.5 flex items-center gap-1.5 text-menu-meta text-muted-foreground">
+          <p className="mt-2.5 flex items-center gap-1.5 text-xs text-muted-foreground">
             Turn on Rewind to keep recent audio.
             <Button
               variant="link"
               size="inline"
-              className="text-menu-meta"
+              className="text-xs"
               onClick={() => actions.run("start_rewind")}
             >
               Turn on Rewind
@@ -282,8 +271,9 @@ export function TrayPanelView({
   return (
     <div
       className={cn(
-        "flex max-h-[560px] w-full select-none flex-col overflow-hidden bg-panel text-menu text-foreground",
-        isMac ? "rounded-[12px] shadow-[inset_0_0_0_0.5px_var(--border)]" : "rounded-[8px]",
+        "flex max-h-[560px] w-full select-none flex-col overflow-hidden border border-border bg-background text-sm text-foreground",
+        // The native window's own corner: the 12 pt popover on macOS, Windows 11's 8 px.
+        isMac ? "rounded-[12px]" : "rounded-[8px]",
       )}
     >
       <section aria-label="Status" className="shrink-0 px-3 pt-2.5">
@@ -302,7 +292,7 @@ export function TrayPanelView({
               />
             )
           )}
-          <span className="min-w-0 truncate font-semibold tracking-[-0.005em]">
+          <span className="min-w-0 truncate font-medium">
             {presence?.title}
             {recording && session.startedAt !== null && (
               <span className="ml-1.5 font-medium tabular-nums">{formatElapsed(now - session.startedAt)}</span>
@@ -313,7 +303,7 @@ export function TrayPanelView({
               label={hideText ? "Show text" : "Hide text"}
               aria-pressed={hideText}
               onClick={() => actions.setHideText(!hideText)}
-              className="aria-pressed:bg-foreground/6 aria-pressed:text-foreground"
+              className="aria-pressed:bg-accent aria-pressed:text-accent-foreground"
             >
               {hideText ? <EyeOff /> : <Eye />}
             </IconAction>
@@ -322,7 +312,7 @@ export function TrayPanelView({
             </IconAction>
           </div>
         </div>
-        {detail && <p className="ml-[22px] truncate text-menu-meta text-muted-foreground">{detail}</p>}
+        {detail && <p className="ml-[22px] truncate text-xs text-muted-foreground">{detail}</p>}
         {needsYou && presence.action && (
           <InkButton className="mt-2 ml-[22px]" onClick={() => actions.run(presence.action!.kind)}>
             {presence.action.label}
@@ -340,20 +330,20 @@ export function TrayPanelView({
         </section>
       )}
 
-      <Hairline isMac={isMac} className="mt-3" />
+      <Separator className="mt-3" />
 
       {latest && (
         <section aria-label="Latest dictation" className="shrink-0 px-3 pt-1.5">
           <div
             data-active={cursor === 0 || undefined}
-            className={cn("-mx-1.5 flex gap-2 rounded-[8px] px-1.5 py-[7px] focus-within:bg-foreground/8 data-[active]:bg-foreground/8", HIGHLIGHT)}
+            className={cn("-mx-2 flex gap-2 px-2 py-2 focus-within:bg-accent/50", ROW)}
           >
-            <Mic aria-hidden className="mt-[1.5px] size-3.5 shrink-0 text-muted-foreground" />
+            <Mic aria-hidden className="mt-[3px] size-3.5 shrink-0 text-muted-foreground" />
             <div className="min-w-0 flex-1">
               <p className="line-clamp-2 text-pretty">
                 <ItemText item={latest} hideText={hideText} words={16} />
               </p>
-              <div className="mt-[3px] flex min-h-[22px] items-center gap-1.5 text-menu-meta text-muted-foreground">
+              <div className="mt-1 flex min-h-6 items-center gap-1.5 text-xs text-muted-foreground">
                 {latestOutcome ? (
                   <span
                     className={cn(
@@ -391,12 +381,12 @@ export function TrayPanelView({
       )}
 
       {needsAccessibility && (
-        <p role="status" className="shrink-0 px-3 pt-1.5 text-menu-meta text-muted-foreground">
+        <p role="status" className="shrink-0 px-3 pt-1.5 text-xs text-muted-foreground">
           Copied. To paste straight into apps, allow YapStack in Accessibility.{" "}
           <Button
             variant="link"
             size="inline"
-            className="text-menu-meta"
+            className="text-xs"
             onClick={actions.openAccessibilitySettings}
           >
             Open Accessibility Settings
@@ -406,14 +396,14 @@ export function TrayPanelView({
 
       <section aria-label="Recent" className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         {snapshot && snapshot.recent.length === 0 && !latest && (
-          <p className="py-4 text-center text-menu-meta text-muted-foreground">
+          <p className="py-4 text-center text-xs text-muted-foreground">
             Dictations and recordings show up here.
           </p>
         )}
         {recent.length > 0 && (
           <>
-            <h2 className="mb-[3px] text-menu-meta font-semibold text-muted-foreground">Recent</h2>
-            <ul className="-mx-1.5">
+            <h2 className="mb-1 text-2xs font-medium text-muted-foreground uppercase">Recent</h2>
+            <ul className="-mx-2 space-y-0.5">
               {recent.map((item, i) => {
                 const index = latest ? i + 1 : i;
                 const flash = outcomeFor(item);
@@ -427,8 +417,8 @@ export function TrayPanelView({
                       onMouseMove={() => setCursor(index)}
                       title={item.kind === "dictation" ? "Copy" : "Open"}
                       className={cn(
-                        "flex h-7 w-full items-center gap-2 rounded-[6px] px-1.5 text-left data-[active]:bg-foreground/8",
-                        HIGHLIGHT,
+                        "flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs",
+                        ROW,
                       )}
                     >
                       <Icon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
@@ -437,7 +427,7 @@ export function TrayPanelView({
                       </span>
                       <span
                         className={cn(
-                          "shrink-0 text-menu-meta tabular-nums text-muted-foreground",
+                          "shrink-0 text-2xs tabular-nums text-muted-foreground",
                           flash && (flash.ok ? "font-medium text-foreground" : "text-destructive"),
                         )}
                       >
@@ -455,37 +445,25 @@ export function TrayPanelView({
         )}
       </section>
 
-      <Hairline isMac={isMac} />
-      <footer className="flex shrink-0 items-center gap-1 px-3 py-1.5 text-xs">
+      <Separator />
+      <footer className="flex shrink-0 items-center gap-1 px-3 py-1.5">
         {snapshot?.update && (
-          <button
-            type="button"
-            onClick={() => actions.run("install_update")}
-            className={cn("-ml-1.5 inline-flex h-6 min-w-0 items-center gap-[7px] rounded-[6px] px-1.5", HIGHLIGHT)}
-          >
+          <Button variant="ghost" size="xs" onClick={() => actions.run("install_update")} className="-ml-2 min-w-0">
             {snapshot.update.queued ? (
               <Check aria-hidden className="size-3.5 shrink-0" />
             ) : (
               <ArrowDownToLine aria-hidden className="size-3.5 shrink-0" />
             )}
             <span className="truncate">{snapshot.update.label}</span>
-          </button>
+          </Button>
         )}
         <span className="flex-1" />
-        <button
-          type="button"
-          onClick={() => actions.open("settings")}
-          className={cn("h-6 rounded-[6px] px-[7px] text-muted-foreground hover:text-foreground", HIGHLIGHT)}
-        >
+        <Button variant="ghost" size="xs" onClick={() => actions.open("settings")} className={QUIET}>
           {isMac ? "Settings…" : "Settings"}
-        </button>
-        <button
-          type="button"
-          onClick={actions.quit}
-          className={cn("-mr-[7px] h-6 rounded-[6px] px-[7px] text-muted-foreground hover:text-foreground", HIGHLIGHT)}
-        >
+        </Button>
+        <Button variant="ghost" size="xs" onClick={actions.quit} className={cn("-mr-2", QUIET)}>
           Quit
-        </button>
+        </Button>
       </footer>
     </div>
   );
