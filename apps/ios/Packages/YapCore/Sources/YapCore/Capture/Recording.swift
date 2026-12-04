@@ -73,14 +73,42 @@ public struct Recording: Codable, Sendable, Identifiable, Equatable {
     public let startedAt: Date
     public var duration: TimeInterval
     public var state: RecordingState
+    public var isPinned: Bool
 
-    public init(id: UUID = UUID(), kind: RecordingKind, startedAt: Date, duration: TimeInterval = 0, state: RecordingState = .capturing) {
+    public init(id: UUID = UUID(), kind: RecordingKind, startedAt: Date, duration: TimeInterval = 0, state: RecordingState = .capturing, isPinned: Bool = false) {
         self.id = id
         self.kind = kind
         self.startedAt = startedAt
         self.duration = duration
         self.state = state
+        self.isPinned = isPinned
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, startedAt, duration, state, isPinned
+    }
+
+    /// Indexes written before pinning existed have no `isPinned`; those recordings are unpinned.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        kind = try container.decode(RecordingKind.self, forKey: .kind)
+        startedAt = try container.decode(Date.self, forKey: .startedAt)
+        duration = try container.decode(TimeInterval.self, forKey: .duration)
+        state = try container.decode(RecordingState.self, forKey: .state)
+        isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 
     public var audioFileName: String { "\(id.uuidString).caf" }
+}
+
+extension Recording {
+    /// Voice notes are titled by their first words; everything else by kind and time.
+    public var title: String {
+        if kind == .voiceNote, case .transcribed(let text) = state {
+            let words = text.split(whereSeparator: \.isWhitespace).prefix(12)
+            if !words.isEmpty { return words.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters) }
+        }
+        return "\(kind.title), \(startedAt.formatted(date: .omitted, time: .shortened))"
+    }
 }
