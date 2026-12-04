@@ -1040,8 +1040,8 @@ Settings are stored via Zustand's `persist` middleware with `localStorage`. Sche
 **Types**
 | Type | Fields |
 |------|--------|
-| `AIProviderKind` | `"openai" \| "openrouter" \| "custom"` |
-| `Provider` | `{ id, kind: AIProviderKind, label, baseUrl, apiKey, availableModels?, fetchedAt?, fetchError? }` |
+| `AIProviderKind` | `"openai" \| "openrouter" \| "ollama" \| "lmstudio" \| "llamacpp" \| "custom"`. `PROVIDER_KINDS` holds each kind's name, default address, whether it needs a key, its key link and its recommended model |
+| `Provider` | `{ id, kind: AIProviderKind, label, baseUrl, apiKey, enabled, availableModels?, fetchedAt?, fetchError? }`. `enabled: false` keeps the key and catalogue; `fetchError` is the last check's failure in plain words |
 | `ModelRef` | `{ kind: AIProviderKind, label, model }` |
 | `ModelChoice` / `SlotModelChoice` | `ModelRef \| "inherit"` / `ModelChoice \| "off"` |
 | `AIConfig` | `{ providers: Provider[], defaultModel: ModelRef \| null, usageDefaults: Record<"actions" \| "dictation" \| "insights", ModelChoice> }` |
@@ -1054,12 +1054,12 @@ Settings are stored via Zustand's `persist` middleware with `localStorage`. Sche
 **Functions**
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `createAIClient` | `(provider: Provider) → OpenAI` | Creates an OpenAI client with kind-specific headers (blank key allowed for `custom`) |
+| `createAIClient` | `(provider: Provider) → OpenAI` | Creates an OpenAI client with kind-specific headers (blank key allowed for kinds that don't need one) |
 | `testModel` | `(provider: Provider, model: string) → Promise<{ ok: true } \| { ok: false, error }>` | Sends a tiny completion; the error is the classified reason |
 | `providerLocality` | `(provider: Provider) → string` | "On this computer" for a loopback address, otherwise "Sent to <label>" |
-| `resolveModel` (`lib/ai-config.ts`) | `(config: AIConfig, request: ModelRequest) → ModelResolution` | The one model resolver. `request` is `{ usage: "chat" \| "actions", override }` or `{ usage: "dictation" \| "insights", choice }`. `override` is a `ModelRef` or null; `choice` is a `ModelChoice` (`SlotModelChoice` for dictation). Precedence: the chat-bar override, then the item's choice, then the usage default, then `defaultModel`; a stage passes on only when it is `"inherit"`. Returns `ready` (`source`, `provider`, `model`), `unavailable` (`reason`: `not-set-up`, or `no-provider` with the `ref`, plus `message`), or `off` for a slot whose AI is off. An unresolvable choice never falls through to another model. Cases live in `lib/model-resolver-vectors.json` |
-| `fetchCustomModels` | `(baseUrl: string, apiKey?: string) → Promise<string[]>` | Fetches the `/models` catalog for a provider |
-| `shouldAutoRefreshModels` | `(args) → boolean` | Whether the editor should re-fetch the catalog on save (endpoint or key changed) |
+| `resolveModel` (`lib/ai-config.ts`) | `(config: AIConfig, request: ModelRequest) → ModelResolution` | The one model resolver. `request` is `{ usage: "chat" \| "actions", override }` or `{ usage: "dictation" \| "insights", choice }`. `override` is a `ModelRef` or null; `choice` is a `ModelChoice` (`SlotModelChoice` for dictation). Precedence: the chat-bar override, then the item's choice, then the usage default, then `defaultModel`; a stage passes on only when it is `"inherit"`. Returns `ready` (`source`, `provider`, `model`), `unavailable` (`reason`: `not-set-up`, or `no-provider` / `provider-off` with the `ref`, plus `message`), or `off` for a slot whose AI is off. An unresolvable choice never falls through to another model. Cases live in `lib/model-resolver-vectors.json` |
+| `fetchModelList` | `(baseUrl: string, apiKey?: string) → Promise<string[]>` | Lists `<baseUrl>/models`. How Connect validates a provider and Test checks it. Throws `ModelListError` with `failure`: `key-rejected`, `unreachable`, `not-compatible`, `timed-out` or `other` (10 s timeout) |
+| `describeModelListError` | `(err, kind, baseUrl) → { failure, summary, detail? }` | A model-list failure in the words Connect and the status line show; `detail` (the raw reason) only for `other` |
 | `chatContextKey` | `(ctx: ChatContext) → string` | Returns context identity string for chat message persistence |
 | `assembleTranscriptContext` | `(segments: DbSegment[]) → string` | Formats segments as `[seg:ID timestamp] text` lines. Filters hidden/deleted. |
 | `assembleNoteContext` | `(noteHtml: string) → string` | Strips HTML to plain text |
