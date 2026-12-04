@@ -1,0 +1,81 @@
+name: YapStack
+options:
+  bundleIdPrefix: dev.yapstack
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+packages:
+  YapCore:
+    path: Packages/YapCore
+targets:
+  YapStack:
+    type: application
+    platform: iOS
+    sources: [YapStack]
+    dependencies:
+      - package: YapCore
+      - package: YapCore
+        product: YapKeyboardUI
+      - target: YapKeyboard
+    info:
+      path: YapStack/Info.plist
+      properties:
+        CFBundleDisplayName: YapStack
+        UILaunchScreen: {}
+        NSMicrophoneUsageDescription: YapStack records your voice to transcribe it on this iPhone.
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.yapstack.app
+            CFBundleURLSchemes: [yapstack]
+    entitlements:
+      path: YapStack/YapStack.entitlements
+      properties:
+        com.apple.security.application-groups: [group.dev.yapstack]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app
+  YapKeyboard:
+    type: app-extension
+    platform: iOS
+    sources: [YapKeyboard]
+    dependencies:
+      - package: YapCore
+      - package: YapCore
+        product: YapKeyboardUI
+    info:
+      path: YapKeyboard/Info.plist
+      properties:
+        CFBundleDisplayName: YapStack
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+          NSExtensionAttributes:
+            IsASCIICapable: false
+            PrefersRightToLeft: false
+            PrimaryLanguage: en-US
+            RequestsOpenAccess: true
+    entitlements:
+      path: YapKeyboard/YapKeyboard.entitlements
+      properties:
+        com.apple.security.application-groups: [group.dev.yapstack]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.keyboard
+schemes:
+  YapStack:
+    build:
+      targets:
+        YapStack: all
+    test:
+      targets:
+        - package: YapCore/YapCoreTests
