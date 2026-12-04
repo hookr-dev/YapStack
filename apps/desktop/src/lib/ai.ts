@@ -161,48 +161,8 @@ export function createAIClientForConnection(connection: Connection): OpenAI {
 }
 
 /**
- * Resolve a Profile reference into a usable (client, model) pair. Throws
- * if the profileId can't be resolved (missing Profile, missing Connection,
- * or null input) — per locked design decision #8, AI feature consumers
- * surface this error rather than silently retrying through another Profile.
- *
- * Error message is actionable so the feature can route the user to fix
- * the underlying configuration.
- */
-export function resolveAndCreateClient(
-  config: AIConfig,
-  profileId: string | null,
-): { client: OpenAI; model: string; connection: Connection } {
-  if (!profileId) {
-    throw new Error(
-      "No AI Profile assigned. Open Settings → AI to set one up.",
-    );
-  }
-  const profile = config.profiles.find((p) => p.id === profileId);
-  if (!profile) {
-    throw new Error(
-      `AI Profile "${profileId}" not found. Open Settings → AI to reassign.`,
-    );
-  }
-  const connection = config.connections.find(
-    (c) => c.id === profile.connectionId,
-  );
-  if (!connection) {
-    throw new Error(
-      `Profile "${profile.name}" points at a deleted Connection. Open Settings → AI to fix.`,
-    );
-  }
-  return {
-    client: createAIClientForConnection(connection),
-    model: profile.model,
-    connection,
-  };
-}
-
-/**
  * Turn an error from an AI request into a short, human reason. Covers the
- * failures the OpenAI SDK distinguishes; anything else keeps its own message,
- * which for a resolveAndCreateClient failure is already written for the user.
+ * failures the OpenAI SDK distinguishes; anything else keeps its own message.
  */
 export function describeAIRequestError(err: unknown): string {
   if (err instanceof APIConnectionTimeoutError) return "The request timed out.";

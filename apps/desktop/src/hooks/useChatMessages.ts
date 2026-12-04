@@ -22,11 +22,12 @@ import {
   clearChatContextProfile,
 } from "@/lib/db";
 import {
-  resolveAndCreateClient,
+  createAIClientForConnection,
   streamChatWithTools,
   chatContextTypeFromKey,
   DEFAULT_AI_CONFIG,
 } from "@/lib/ai";
+import { resolveModel } from "@/lib/ai-config";
 import { GENERAL_DIRECTIVE } from "@/lib/ai-prompts";
 import { getToolsById, executeTool, undoToolCalls, getToolKind } from "@/lib/ai-tools";
 import { assembleHistoryForRequest } from "@/lib/chat-history";
@@ -397,36 +398,23 @@ export function useChatMessages(
           status: null,
         });
 
-        // Resolve which Profile to use for THIS send. The per-chat override
-        // in chat_context_settings (set by the chat-bar pill) wins for every
-        // send from this bar, actions included: the pill sits next to the
-        // actions button, so a user who picked a Profile there expects
-        // Summarize (and its title/tag/folder tool calls) to run on it.
-        // With no override, actions fall back to `aiActionsProfileId` and
-        // ordinary chat to `chatProfileId`. No fallback chain on resolution
-        // failure — resolveAndCreateClient throws and the outer catch
-        // surfaces the message as an in-chat error row so the user can act.
+        // The chat-bar override applies to every send from this bar, actions
+        // included: a user who picked a Profile in the pill expects Summarize
+        // (and its title/tag/folder tool calls) to run on it. An unavailable
+        // model throws, and the outer catch shows it as an in-chat error row.
         const override = await getChatContextProfileId(contextKey);
-        // Self-heal a dangling override: settings (Profiles) and SQLite (this
-        // override) are separate stores with no FK, and delete-time cleanup is
-        // best-effort. If the override points at a Profile that no longer
-        // exists, ignore it — fall back to the live assignment — and clear
-        // the stale row so chat doesn't keep erroring on a dead Profile.
-        const overrideValid =
-          override !== null &&
-          aiConfig.profiles.some((p) => p.id === override);
-        if (override !== null && !overrideValid) {
+        const resolution = resolveModel(aiConfig, {
+          usage: actionDef ? "actions" : "chat",
+          override,
+        });
+        // The resolver skips an override whose Profile was deleted. Clear
+        // that stale row so the pill and the next send agree.
+        if (override !== null && resolution.source !== "override") {
           void clearChatContextProfile(contextKey).catch(() => {});
         }
-        const profileId: string | null = overrideValid
-          ? override
-          : actionDef
-            ? aiConfig.assignments.aiActionsProfileId
-            : aiConfig.assignments.chatProfileId;
-        const { client, model: resolvedModel } = resolveAndCreateClient(
-          aiConfig,
-          profileId,
-        );
+        if (resolution.status === "unavailable") throw new Error(resolution.message);
+        const client = createAIClientForConnection(resolution.connection);
+        const resolvedModel = resolution.model;
         const abort = new AbortController();
         abortRef.current = abort;
 

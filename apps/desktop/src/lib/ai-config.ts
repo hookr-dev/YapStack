@@ -1,9 +1,9 @@
 /**
- * AIConfig builders and migration logic.
+ * AIConfig migration logic and the model resolver.
  *
- * Pure functions only — no I/O, no Zustand, no Tauri. Designed to be
- * exercised in unit tests and called from the persist `migrate` block
- * in stores/appStore.ts.
+ * Pure functions only — no I/O, no Zustand, no Tauri. The migration is
+ * called from the persist `migrate` block in stores/appStore.ts; every AI
+ * feature calls `resolveModel` to pick its connection and model.
  */
 import type {
   AIConfig,
@@ -167,24 +167,110 @@ export function migrateLegacyAISettings(
 }
 
 /**
- * Resolve a profileId to the concrete (Connection, model) pair.
- * Returns null when:
- *   - profileId is null
- *   - the Profile doesn't exist (deleted, never created, stale reference)
- *   - the referenced Connection doesn't exist (cascade-delete race, manual edit)
- *
- * Callers decide whether to surface an error or fall back to a default —
- * per locked design decision #8, AI feature consumers throw rather than
- * silently retrying on a different Profile.
+ * What a feature asks the resolver. Chat and actions sent from the chat bar
+ * carry that bar's override (null when none is set). A dictation slot or an
+ * Insight carries its own choice.
  */
-export function resolveProfile(
+type DictationRequest = { usage: "dictation"; choice: string | null };
+type FeatureRequest =
+  | { usage: "chat" | "actions"; override: string | null }
+  | { usage: "insights"; choice: string | null };
+export type ModelRequest = FeatureRequest | DictationRequest;
+
+/** The precedence stage a choice came from. */
+export type ModelSource = "override" | "item" | "usage-default" | "main-default";
+
+export type UnavailableReason = "not-set-up" | "missing-profile" | "missing-connection";
+
+export type ModelResolution =
+  | { status: "ready"; source: ModelSource; connection: Connection; model: string }
+  | {
+      status: "unavailable";
+      source: ModelSource | null;
+      reason: UnavailableReason;
+      message: string;
+    };
+
+function pickProfileId(
   config: AIConfig,
-  profileId: string | null,
-): { connection: Connection; model: string } | null {
-  if (!profileId) return null;
+  request: ModelRequest,
+): { source: ModelSource; profileId: string } | "off" | null {
+  switch (request.usage) {
+    case "chat":
+    case "actions": {
+      // An override whose Profile was deleted is skipped: settings and the
+      // SQLite override row have no FK, so a stale row must not wedge chat.
+      const { override } = request;
+      if (override !== null && config.profiles.some((p) => p.id === override)) {
+        return { source: "override", profileId: override };
+      }
+      const profileId =
+        request.usage === "actions"
+          ? config.assignments.aiActionsProfileId
+          : config.assignments.chatProfileId;
+      if (profileId === null) return null;
+      return {
+        source: request.usage === "actions" ? "usage-default" : "main-default",
+        profileId,
+      };
+    }
+    case "dictation":
+      return request.choice === null ? "off" : { source: "item", profileId: request.choice };
+    case "insights":
+      return request.choice === null ? null : { source: "item", profileId: request.choice };
+  }
+}
+
+/**
+ * The one answer to "which (connection, model) does this feature use now".
+ * A stage hands over to the next only when it holds no choice. A choice that
+ * can't be resolved is `unavailable`, never a fall-through to another model.
+ * Only a dictation slot can be `off`: it never sends text to a model.
+ */
+export function resolveModel(
+  config: AIConfig,
+  request: DictationRequest,
+): ModelResolution | { status: "off" };
+export function resolveModel(
+  config: AIConfig,
+  request: FeatureRequest,
+): ModelResolution;
+export function resolveModel(
+  config: AIConfig,
+  request: ModelRequest,
+): ModelResolution | { status: "off" };
+export function resolveModel(
+  config: AIConfig,
+  request: ModelRequest,
+): ModelResolution | { status: "off" } {
+  const picked = pickProfileId(config, request);
+  if (picked === "off") return { status: "off" };
+  if (picked === null) {
+    return {
+      status: "unavailable",
+      source: null,
+      reason: "not-set-up",
+      message: "No AI Profile assigned. Open Settings → AI to set one up.",
+    };
+  }
+  const { source, profileId } = picked;
   const profile = config.profiles.find((p) => p.id === profileId);
-  if (!profile) return null;
+  if (!profile) {
+    return {
+      status: "unavailable",
+      source,
+      reason: "missing-profile",
+      message: `AI Profile "${profileId}" not found. Open Settings → AI to reassign.`,
+    };
+  }
   const connection = config.connections.find((c) => c.id === profile.connectionId);
-  if (!connection) return null;
-  return { connection, model: profile.model };
+  if (!connection) {
+    return {
+      status: "unavailable",
+      source,
+      reason: "missing-connection",
+      message: `Profile "${profile.name}" points at a deleted Connection. Open Settings → AI to fix.`,
+    };
+  }
+  return { status: "ready", source, connection, model: profile.model };
 }

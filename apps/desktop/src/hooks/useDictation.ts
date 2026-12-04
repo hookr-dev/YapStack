@@ -6,7 +6,8 @@ import { register as registerGlobalShortcut, unregister as unregisterGlobalShort
 import { useAppStore } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { EVENTS, WINDOWS, listenEvent, emitEvent, type BubbleState } from "@/lib/events";
-import { resolveAndCreateClient, markdownToBasicHtml, describeAIRequestError } from "@/lib/ai";
+import { createAIClientForConnection, markdownToBasicHtml, describeAIRequestError } from "@/lib/ai";
+import { resolveModel } from "@/lib/ai-config";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
 import { trackDictationStarted, trackDictationCompleted, trackDictationFailed, trackDictationCancelled } from "@/lib/analytics";
@@ -465,40 +466,45 @@ export function useDictation() {
           return;
         }
 
-        // The AI rewrite runs when the slot has a Profile assigned and a
-        // prompt to apply. On any failure the raw transcription is still
-        // delivered and the failure is surfaced after delivery. Never retried
-        // through another Profile or provider.
+        // The AI rewrite runs when the slot isn't off and has a prompt to
+        // apply. On any failure, an unavailable model included, the raw
+        // transcription is still delivered and the failure is surfaced after
+        // delivery. Never retried through another Profile or provider.
         let aiFailureReason: string | null = null;
-        if (slot.profileId !== null && slot.prompt) {
+        const rewriteModel = resolveModel(s.settings.aiConfig, {
+          usage: "dictation",
+          choice: slot.profileId,
+        });
+        if (rewriteModel.status !== "off" && slot.prompt) {
           stateRef.current = "processing";
           emitBubbleState("processing", slot.name);
 
-          try {
-            const { client, model } = resolveAndCreateClient(
-              s.settings.aiConfig,
-              slot.profileId,
-            );
-            const response = await client.chat.completions.create(
-              {
-                model,
-                messages: [
-                  { role: "system", content: slot.prompt },
-                  { role: "user", content: text },
-                ],
-              },
-              { signal: abort.signal },
-            );
-            const processed = response.choices[0]?.message?.content;
-            if (processed?.trim()) {
-              text = processed.trim();
-            } else {
-              aiFailureReason = "The model returned no text.";
+          if (rewriteModel.status === "unavailable") {
+            aiFailureReason = rewriteModel.message;
+          } else {
+            try {
+              const client = createAIClientForConnection(rewriteModel.connection);
+              const response = await client.chat.completions.create(
+                {
+                  model: rewriteModel.model,
+                  messages: [
+                    { role: "system", content: slot.prompt },
+                    { role: "user", content: text },
+                  ],
+                },
+                { signal: abort.signal },
+              );
+              const processed = response.choices[0]?.message?.content;
+              if (processed?.trim()) {
+                text = processed.trim();
+              } else {
+                aiFailureReason = "The model returned no text.";
+              }
+            } catch (aiErr) {
+              if (abort.signal.aborted) return;
+              console.error("AI rewrite failed, delivering raw text:", aiErr);
+              aiFailureReason = describeAIRequestError(aiErr);
             }
-          } catch (aiErr) {
-            if (abort.signal.aborted) return;
-            console.error("AI rewrite failed, delivering raw text:", aiErr);
-            aiFailureReason = describeAIRequestError(aiErr);
           }
         }
 
