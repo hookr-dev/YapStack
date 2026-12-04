@@ -1081,17 +1081,9 @@ pub fn run() {
                         .to_panel::<OverlayPanel>()
                         .expect("failed to convert overlay window to panel");
                     panel.set_level(PanelLevel::MainMenu.value());
-                    // Base panel style: non-activating so clicking it never
-                    // steals focus from the app the user is working in. The
-                    // insight overlay is additionally user-resizable (its
-                    // tauri.conf entry sets `resizable: true`); without the
-                    // Resizable mask bit here, NSPanel conversion would silently
-                    // drop that. The dictation bubble is intentionally
-                    // fixed-size, so it keeps the bare mask.
-                    let mut style = StyleMask::empty().nonactivating_panel();
-                    if label == WINDOW_INSIGHT {
-                        style = style.resizable();
-                    }
+                    // Non-activating, so clicking it never steals focus from
+                    // the app the user is working in.
+                    let style = StyleMask::empty().nonactivating_panel();
                     if let Err(e) = panel.set_style_mask(style.into()) {
                         tracing::error!(window = label, "failed to set panel style mask: {e}");
                     }

@@ -13,6 +13,8 @@ export interface PartsContext {
   actions: AmbientActions;
   /** The parts head the card, whose body already says it in words. */
   inCard: boolean;
+  /** A folded drawer holds a result the user hasn't seen. */
+  unseen?: boolean;
 }
 
 const GLYPH = "size-3.5 shrink-0";
@@ -20,7 +22,7 @@ const GLYPH = "size-3.5 shrink-0";
 /** The two halves of a wing pair (or of the pill's one row): leading and
  *  trailing content for each kind of thing the surface can say. */
 export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNode] {
-  const { activity, flash, rewindSeconds, actions, inCard } = ctx;
+  const { activity, flash, rewindSeconds, actions, inCard, unseen } = ctx;
   switch (parts) {
     case "rewind": {
       const on = activity.kind !== "idle" || activity.rewindOn;
@@ -37,11 +39,20 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
           <CaptureDot />
           <LevelBars count={4} className="text-hud-foreground" />
         </>,
-        activity.kind === "recording" && activity.startedAt !== null ? (
-          <Elapsed since={activity.startedAt} />
-        ) : (
-          <span className="text-hud-capture">Recording</span>
-        ),
+        <>
+          {unseen && (
+            <span
+              role="img"
+              aria-label="New insight"
+              className="size-1.5 shrink-0 animate-pulse rounded-full bg-hud-foreground motion-reduce:animate-none"
+            />
+          )}
+          {activity.kind === "recording" && activity.startedAt !== null ? (
+            <Elapsed since={activity.startedAt} />
+          ) : (
+            <span className="text-hud-capture">Recording</span>
+          )}
+        </>,
       ];
     case "dictating":
       return [

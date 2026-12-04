@@ -107,7 +107,7 @@ import {
 import type { DbDictationHistory, DbTag } from "@/lib/db";
 import { findBranchConflicts, buildFolderTree, buildChildMap, type FolderTreeNode } from "@/lib/folder-tree";
 import type { DbSession, DbSegment, DbFolder, DbAudioPart } from "@/lib/db";
-import type { SessionPartReadyEvent } from "@/lib/events";
+import type { InsightPlacement, SessionPartReadyEvent } from "@/lib/events";
 import { toast } from "sonner";
 import { DEFAULT_AI_CONFIG } from "@/lib/ai";
 import {
@@ -569,12 +569,16 @@ interface AppState {
   /** The Current Insight: the slot whose output is rendering in the overlay
    *  right now. Distinct from `settings.insights.defaultInsightId` — the
    *  Default is persisted and drives session-start; Current is ephemeral
-   *  and mutated only by overlay interactions (header dropdown picks,
-   *  × button). Initialized from the Default at session start; cleared on
-   *  session end. Setting to `null` mid-session hides the overlay for that
+   *  and mutated only by the live surfaces (header picks, "Off for this
+   *  recording"). Initialized from the Default at session start; cleared on
+   *  session end. Setting to `null` mid-session hides insights for that
    *  session only — Default is untouched. */
   currentInsightId: string | null;
   setCurrentInsightId: (id: string | null) => void;
+  /** Whether live insights hang from the ambient surface or sit in a card
+   *  the user tore off. Runtime only; a relaunch docks them again. */
+  insightPlacement: InsightPlacement;
+  setInsightPlacement: (placement: InsightPlacement) => void;
 
   // Update availability (runtime, not persisted)
   updateAvailable: { version: string; body: string | undefined } | null;
@@ -1182,6 +1186,8 @@ function createAppStore() {
       liveInsightStatus: "idle",
       liveInsightError: null,
       currentInsightId: null,
+      insightPlacement: "docked",
+      setInsightPlacement: (placement) => set({ insightPlacement: placement }),
       setLiveInsightResult: (result) => set({ liveInsightResult: result }),
       setLiveInsightStatus: (status) => set({ liveInsightStatus: status }),
       setLiveInsightError: (error) => set({ liveInsightError: error }),
