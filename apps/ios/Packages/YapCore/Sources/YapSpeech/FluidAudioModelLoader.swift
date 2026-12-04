@@ -3,9 +3,7 @@ import Foundation
 import YapCore
 
 /// Parakeet TDT v3 on CoreML through FluidAudio, the desktop's Mac engine (ADR 0008).
-/// The model loads at the start of each transcription and is released at its end, so its
-/// memory is held only while a recording is being transcribed.
-public struct FluidAudioTranscriber: Transcriber {
+public struct FluidAudioModelLoader: SpeechModelLoader {
     let installer: ModelInstaller
 
     public init(installer: ModelInstaller) {
@@ -13,7 +11,7 @@ public struct FluidAudioTranscriber: Transcriber {
     }
 
     @concurrent
-    public func transcribe(audioAt url: URL) async throws(TranscriptionFailure) -> String {
+    public func load() async throws(TranscriptionFailure) -> any LoadedSpeechModel {
         guard installer.isInstalled else { throw .speechModelMissing }
         let manager = AsrManager(config: .default)
         do {
@@ -25,18 +23,30 @@ public struct FluidAudioTranscriber: Transcriber {
             await manager.cleanup()
             throw .speechModelUnusable
         }
-        let result: Result<ASRResult, TranscriptionFailure>
+        return FluidAudioModel(manager: manager)
+    }
+}
+
+struct FluidAudioModel: LoadedSpeechModel {
+    let manager: AsrManager
+
+    @concurrent
+    func transcribe(audioAt url: URL) async throws(TranscriptionFailure) -> String {
+        let result: ASRResult
         do {
             var state = try TdtDecoderState()
-            result = .success(try await manager.transcribe(url, decoderState: &state))
+            result = try await manager.transcribe(url, decoderState: &state)
         } catch ASRError.invalidAudioData {
-            result = .failure(.noSpeech)
+            throw .noSpeech
         } catch {
-            result = .failure(.recognitionFailed)
+            throw .recognitionFailed
         }
-        await manager.cleanup()
-        let text = try result.get().text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw .noSpeech }
         return text
+    }
+
+    func unload() async {
+        await manager.cleanup()
     }
 }

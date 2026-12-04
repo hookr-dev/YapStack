@@ -21,13 +21,13 @@ struct YapStackApp: App {
             manifest: .parakeetTdtV3CoreML,
             parentDirectory: .applicationSupportDirectory.appending(path: "SpeechModels", directoryHint: .isDirectory)
         )
-        let transcriber = FluidAudioTranscriber(installer: installer)
+        let transcription = TranscriptionScheduler(loader: FluidAudioModelLoader(installer: installer))
         let model = CaptureModel(
             directory: .applicationSupportDirectory.appending(path: "Recordings", directoryHint: .isDirectory),
             speechInstaller: installer,
-            transcriber: transcriber
+            transcription: transcription
         )
-        router = CaptureRouter(capture: model, dictation: DictationSession(transcriber: transcriber))
+        router = CaptureRouter(capture: model, dictation: DictationSession(transcription: transcription))
         CaptureCommands.handler = router
         _model = State(initialValue: model)
     }
@@ -79,6 +79,14 @@ struct YapStackApp: App {
             }
             if defaults.bool(forKey: "downloadSpeechModel") {
                 await model.downloadSpeechModel()
+            }
+            if let clip = defaults.string(forKey: "benchmarkTranscription") {
+                await TranscriptionBenchmark.run(
+                    clip: URL(filePath: clip),
+                    models: defaults.integer(forKey: "benchmarkModels"),
+                    transcription: model.transcription,
+                    loader: FluidAudioModelLoader(installer: model.speechInstaller)
+                )
             }
             #endif
         }
