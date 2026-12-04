@@ -191,21 +191,27 @@ export function formatShortcutDisplay(binding: string): string {
  */
 export function formatGlobalShortcutDisplay(binding: string): string {
   if (!binding) return "Not set";
-  const parts = binding.split("+");
-  if (isMac) {
-    const symbols: string[] = [];
-    for (const p of parts) {
-      if (p === "CommandOrControl") symbols.push("⌘");
-      else if (p === "Control") symbols.push("⌃");
-      else if (p === "Shift") symbols.push("⇧");
-      else if (p === "Alt") symbols.push("⌥");
-      else if (p === "Backspace") symbols.push("⌫");
-      else if (p === "Escape") symbols.push("⎋");
-      else symbols.push(p.toUpperCase());
-    }
-    return symbols.join("");
-  }
-  return parts
-    .map((p) => (p === "CommandOrControl" || p === "Control" ? "Ctrl" : p))
-    .join("+");
+  return globalShortcutKeys(binding).join(isMac ? "" : "+");
+}
+
+const MAC_GLOBAL_KEY: Record<string, string> = {
+  CommandOrControl: "⌘",
+  Control: "⌃",
+  Shift: "⇧",
+  Alt: "⌥",
+  Backspace: "⌫",
+  Escape: "⎋",
+};
+
+/** The keys of a global-shortcut binding, one label per key. */
+export function globalShortcutKeys(binding: string): string[] {
+  return binding
+    .split("+")
+    .map((p) =>
+      isMac
+        ? (MAC_GLOBAL_KEY[p] ?? p.toUpperCase())
+        : p === "CommandOrControl" || p === "Control"
+          ? "Ctrl"
+          : p,
+    );
 }

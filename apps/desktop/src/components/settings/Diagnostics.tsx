@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Copy, Mic, Speaker } from "lucide-react";
+import { Mic, Speaker } from "lucide-react";
 import { toast } from "sonner";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,7 @@ import {
 import { commands } from "@/lib/tauri";
 import type { LiveTranscriptionStatus, RingBufferInfoDto } from "@/lib/tauri";
 import { formatBytes, formatElapsed, SOURCE_LABELS_FULL } from "@/lib/utils";
+import { SettingRow } from "./SettingRow";
 
 /// Settings › Advanced › Diagnostics: what the status popover used to show,
 /// in engineering words, for support.
@@ -116,23 +117,18 @@ export function Diagnostics() {
   };
 
   return (
-    <section data-setting-id="diagnostics" aria-labelledby="diagnostics-heading" className="space-y-4">
-      <div className="flex items-start justify-between gap-4">
-        <div className="space-y-0.5">
-          <h3 id="diagnostics-heading" className="text-sm font-medium">
-            Diagnostics
-          </h3>
-          <p className="text-xs text-muted-foreground">
-            The technical view, for support. Copy it into a support message.
-          </p>
-        </div>
-        <Button variant="outline" size="xs" onClick={copyDebug}>
-          <Copy aria-hidden />
-          Copy debug info
-        </Button>
-      </div>
+    <div data-setting-id="diagnostics">
+      <SettingRow
+        label="Diagnostics"
+        description="The technical view, for support. Copy it into a support message."
+        control={
+          <Button variant="secondary" size="compact" onClick={copyDebug}>
+            Copy debug info
+          </Button>
+        }
+      />
 
-      <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2">
+      <div className="grid gap-x-8 gap-y-5 py-2 sm:grid-cols-2">
         <Group label="Speech">
           <Row
             label="Phase"
@@ -240,20 +236,19 @@ export function Diagnostics() {
         </Group>
       </div>
 
-      <div data-setting-id="logs" className="space-y-2">
-        <h4 className="text-xs font-medium text-muted-foreground">Logs</h4>
-        <div className="overflow-hidden rounded-md border">
+      <SettingRow id="logs" label="Logs">
+        <div className="mt-2 overflow-hidden rounded-md border">
           <LogsPanel />
         </div>
-      </div>
-    </section>
+      </SettingRow>
+    </div>
   );
 }
 
 function Group({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="space-y-1.5">
-      <h4 className="text-xs font-medium text-muted-foreground">{label}</h4>
+      <h4 className="font-medium text-muted-foreground">{label}</h4>
       {children}
     </div>
   );

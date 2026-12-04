@@ -2,14 +2,17 @@ import { useId, type ReactNode } from "react";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
-/// A titled run of setting rows. Whitespace, not a box, sets it apart.
+/// A titled run of setting rows. Whitespace, not a box, sets it apart. `id`
+/// is the search index id when the whole section is one indexed row.
 export function SettingsSection({
+  id,
   title,
   description,
   footer,
   className,
   children,
 }: {
+  id?: string;
   title?: ReactNode;
   description?: ReactNode;
   footer?: ReactNode;
@@ -19,8 +22,9 @@ export function SettingsSection({
   const headingId = useId();
   return (
     <section
+      data-setting-id={id}
       aria-labelledby={title ? headingId : undefined}
-      className={cn("mt-6.5 first:mt-0", className)}
+      className={cn("mt-6.5", title ? "first:mt-2.5" : "first:mt-0", className)}
     >
       {title && (
         <h3
