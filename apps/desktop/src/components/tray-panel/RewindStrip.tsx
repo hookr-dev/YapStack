@@ -57,7 +57,7 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
 
   return (
     <div className="mt-2.5">
-      <div className="mb-[5px] flex items-baseline justify-between text-menu-meta text-muted-foreground">
+      <div className="mb-1.5 flex items-baseline justify-between text-xs text-muted-foreground">
         {hot === null ? (
           <span>Start from earlier</span>
         ) : (
@@ -78,14 +78,14 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
             <i
               key={i}
               data-lit={lit || undefined}
-              className="min-w-px flex-1 rounded-[1px] bg-foreground/20 transition-colors duration-[80ms] ease-linear data-[lit]:bg-foreground/85 motion-reduce:transition-none"
+              className="min-w-px flex-1 rounded-full bg-muted-foreground/35 transition-colors duration-[80ms] ease-linear data-[lit]:bg-foreground motion-reduce:transition-none"
               style={{ height: `${Math.round(Math.max(0.12, Math.min(1, level)) * 100)}%` }}
             />
           );
         })}
-        <span className="absolute inset-y-0.5 right-0 w-[1.5px] rounded-[1px] bg-foreground" />
+        <span className="absolute inset-y-0.5 right-0 w-[1.5px] rounded-full bg-foreground" />
       </div>
-      <div className="-mx-1.5 mt-[3px] flex justify-between">
+      <div className="-mx-2 mt-1 flex justify-between">
         {MARKS.map(({ at, label }) => (
           <button
             key={label}
@@ -98,7 +98,7 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
             onFocus={() => setHot(at)}
             onBlur={() => setHot(null)}
             onClick={() => onStart(at)}
-            className="h-6 min-w-[34px] rounded-[6px] px-1.5 text-menu-meta font-medium tabular-nums whitespace-nowrap text-muted-foreground outline-none transition-colors duration-[120ms] hover:bg-foreground/8 hover:text-foreground hover:duration-[80ms] focus-visible:ring-2 focus-visible:ring-ring active:bg-foreground/12 disabled:opacity-40 data-[hot]:bg-foreground/8 data-[hot]:text-foreground motion-reduce:transition-none"
+            className="h-6 min-w-[34px] rounded-md px-2 text-xs font-medium tabular-nums whitespace-nowrap text-muted-foreground outline-none transition-colors duration-150 hover:bg-accent/50 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[hot]:bg-accent data-[hot]:text-accent-foreground motion-reduce:transition-none"
           >
             {at === "all" ? `All ${formatTime(kept)}` : label}
           </button>
