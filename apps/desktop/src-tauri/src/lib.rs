@@ -1,3 +1,4 @@
+mod agents;
 mod commands;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod coreml_cache;
@@ -274,13 +275,13 @@ fn read_file_range(path: &Path, start: u64, end: u64) -> std::io::Result<Vec<u8>
     Ok(buf)
 }
 
-pub fn run() {
+fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     // The sync ceremony commands (T010e) are registered ONLY when the off-by-default
     // `sync` feature is on — the module and its deps (cr-sqlite/yapstack-crypto) exist
     // only there. `collect_commands!` cannot `#[cfg]` individual entries, so the builder
     // is constructed per-feature; the base command list is identical in both branches.
     #[cfg(not(feature = "sync"))]
-    let specta_builder =
+    let builder =
         tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
             commands::health_check,
             commands::backend_ready,
@@ -328,9 +329,11 @@ pub fn run() {
             db_service::db_execute,
             db_service::db_select,
             commands::export::write_text_file,
+            commands::agents::get_agent_snippet,
+            commands::agents::test_agent_connection,
         ]);
     #[cfg(feature = "sync")]
-    let specta_builder =
+    let builder =
         tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
             commands::health_check,
             commands::backend_ready,
@@ -400,45 +403,58 @@ pub fn run() {
             sync::audio_cache_stats,
             sync::audio_cache_clear,
             commands::export::write_text_file,
+            commands::agents::get_agent_snippet,
+            commands::agents::test_agent_connection,
         ]);
 
-    #[cfg(debug_assertions)]
-    {
-        let types_path = "../src/lib/types.ts";
-        specta_builder
-            .export(
-                specta_typescript::Typescript::default()
-                    .header("// @ts-nocheck")
-                    .bigint(specta_typescript::BigIntExportBehavior::Number)
-                    .formatter(specta_typescript::formatter::prettier),
-                types_path,
-            )
-            .expect("failed to export specta types");
-        // Specta + the prettier formatter leaves trailing whitespace on
-        // JSDoc comment continuation lines (e.g. ` * ` produced from a Rust
-        // doc-comment with a blank intermediate line). Prettier doesn't
-        // normalize them and `git diff --check` flags them as "trailing
-        // whitespace". Strip per-line as a post-export pass so the
-        // generated file is clean every time and future regenerations
-        // can't reintroduce the diff noise.
-        if let Ok(contents) = std::fs::read_to_string(types_path) {
-            let trimmed: String = contents
-                .lines()
-                .map(str::trim_end)
-                .collect::<Vec<_>>()
-                .join("\n");
-            // Preserve a final newline if the original had one.
-            let needs_trailing_newline = contents.ends_with('\n');
-            let out = if needs_trailing_newline {
-                format!("{trimmed}\n")
-            } else {
-                trimmed
-            };
-            if out != contents {
-                let _ = std::fs::write(types_path, out);
-            }
+    builder
+}
+
+/// Writes the command and DTO types to `src/lib/types.ts`, relative to the
+/// crate root (debug builds at launch, or the `export_specta_types` test).
+#[cfg(debug_assertions)]
+fn export_types(builder: &tauri_specta::Builder<tauri::Wry>) {
+    let types_path = "../src/lib/types.ts";
+    builder
+        .export(
+            specta_typescript::Typescript::default()
+                .header("// @ts-nocheck")
+                .bigint(specta_typescript::BigIntExportBehavior::Number)
+                .formatter(specta_typescript::formatter::prettier),
+            types_path,
+        )
+        .expect("failed to export specta types");
+    // Specta + the prettier formatter leaves trailing whitespace on
+    // JSDoc comment continuation lines (e.g. ` * ` produced from a Rust
+    // doc-comment with a blank intermediate line). Prettier doesn't
+    // normalize them and `git diff --check` flags them as "trailing
+    // whitespace". Strip per-line as a post-export pass so the
+    // generated file is clean every time and future regenerations
+    // can't reintroduce the diff noise.
+    if let Ok(contents) = std::fs::read_to_string(types_path) {
+        let trimmed: String = contents
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Preserve a final newline if the original had one.
+        let needs_trailing_newline = contents.ends_with('\n');
+        let out = if needs_trailing_newline {
+            format!("{trimmed}\n")
+        } else {
+            trimmed
+        };
+        if out != contents {
+            let _ = std::fs::write(types_path, out);
         }
     }
+}
+
+pub fn run() {
+    let specta_builder = specta_builder();
+
+    #[cfg(debug_assertions)]
+    export_types(&specta_builder);
 
     let mut builder = tauri::Builder::default();
     // Must be the first plugin registered so a second launch short-circuits
@@ -1091,6 +1107,14 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// Regenerates `src/lib/types.ts` without launching the app:
+    /// `cargo test -p yapstack-desktop --features sync -- --ignored export_specta_types`.
+    #[test]
+    #[ignore]
+    fn export_specta_types() {
+        export_types(&specta_builder());
+    }
 
     fn test_temp_dir() -> PathBuf {
         let unique = format!(
