@@ -89,6 +89,21 @@ enum SpikeStore {
     static var resultsURL: URL? { directory?.appendingPathComponent("results.json") }
     private static var inflightURL: URL? { directory?.appendingPathComponent("inflight.json") }
 
+    /// devicectl can only read the App Group's Library folder, so each open copies the results there.
+    static func exportForPull() -> String {
+        guard let directory, let container = AppGroup.containerURL() else { return "export: no App Group" }
+        let target = container.appendingPathComponent("Library/Caches/G06-export", isDirectory: true)
+        let fm = FileManager.default
+        try? fm.removeItem(at: target)
+        do {
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.copyItem(at: directory, to: target)
+            return "export: copied to Library/Caches/G06-export"
+        } catch {
+            return "export failed: \(error)"
+        }
+    }
+
     static func ensureDirectory() throws {
         guard let directory else { throw SpikeError("App Group unreachable (Full Access off?)") }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -638,6 +653,7 @@ final class CaptureSpikePanel: UIView {
             print("PREVIOUS RUN DIED during \(step) (likely jetsam). Recorded.")
         }
         print("results: \(SpikeStore.resultsURL?.path ?? "App Group unreachable")")
+        print(SpikeStore.exportForPull())
         print("Tap Run all, speak for ~15 s.")
     }
 
@@ -703,6 +719,7 @@ final class CaptureSpikePanel: UIView {
                 try? await Task.sleep(for: .milliseconds(500))
             }
             print("Done. Saved to App Group G06/results.json")
+            print(SpikeStore.exportForPull())
             running = false
         }
     }
