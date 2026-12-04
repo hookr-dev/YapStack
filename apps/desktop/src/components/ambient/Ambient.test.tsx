@@ -311,17 +311,17 @@ describe("Ambient", () => {
     expect(screen.getAllByTestId("level-bar")).toHaveLength(4);
   });
 
-  it("lifts the pill when the pointer rests on it on Windows", async () => {
+  it("lifts the pill when Rust reports the pointer resting on it on Windows", async () => {
     platform.isMac = false;
     await mount(TASKBAR, { state: "capture", title: "Recording" });
     await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() }, insight: null });
     // A 32-pt pill, its 12-pt gap to the taskbar and a 24-pt shadow pad.
     expect(lastFit()?.[1]).toBe(68);
     vi.useFakeTimers();
-    fireEvent.pointerEnter(screen.getByRole("status"));
+    await fire(EVENTS.AMBIENT_HOVER, true);
     await tick(DWELL_MS);
     expect(lastFit()?.[1]).toBe(72);
-    fireEvent.pointerLeave(screen.getByRole("status"));
+    await fire(EVENTS.AMBIENT_HOVER, false);
     await tick(GLANCE_HOLD_MS);
     expect(lastFit()?.[1]).toBe(68);
   });

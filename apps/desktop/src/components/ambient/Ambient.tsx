@@ -131,7 +131,7 @@ function useRewindSeconds(active: boolean): number {
 }
 
 /** The ambient window: presence from Rust, the recording and events from
- *  the main window, and hover from Rust (macOS) or the page (Windows). It
+ *  the main window, and hover from Rust's hit test. It
  *  never loads the store or the database. */
 export function Ambient() {
   useOverlayStyles();
@@ -186,7 +186,7 @@ export function Ambient() {
       listenEvent(EVENTS.OVERLAY_PANEL_VISIBILITY, (v) => {
         if (v.label === WINDOWS.DICTATION) setDictationUp(v.visible);
       }),
-      ...(isMac ? [listenEvent(EVENTS.AMBIENT_HOVER, hover)] : []),
+      listenEvent(EVENTS.AMBIENT_HOVER, hover),
     ];
     void Promise.all(unlisteners).then(() => emitEvent(EVENTS.AMBIENT_REQUEST_SNAPSHOT));
     // Learn the display. The window starts hidden, and an empty fit keeps it so.
@@ -292,7 +292,6 @@ export function Ambient() {
       unseen={state.unseen}
       rewindSeconds={rewindSeconds}
       actions={actions}
-      onHover={hover}
       onClick={() =>
         dispatch(face.kind === "drawer" && face.peek ? { type: "expand" } : { type: "click" })
       }
@@ -313,7 +312,6 @@ export interface AmbientSurfaceProps {
   unseen: boolean;
   rewindSeconds: number;
   actions: AmbientActions;
-  onHover: (inside: boolean) => void;
   onClick: () => void;
   /** The display the last fit read. */
   onDisplay: (display: AmbientDisplay) => void;
@@ -352,7 +350,6 @@ export function AmbientSurface({
   unseen,
   rewindSeconds,
   actions,
-  onHover,
   onClick,
   onDisplay,
 }: AmbientSurfaceProps) {
@@ -540,8 +537,6 @@ export function AmbientSurface({
     role: "status",
     "aria-label": "YapStack",
     onClick,
-    onPointerEnter: isMac ? undefined : () => onHover(true),
-    onPointerLeave: isMac ? undefined : () => onHover(false),
   } as const;
 
   const edge = top ? "top-0" : "bottom-0";

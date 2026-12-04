@@ -9,10 +9,11 @@
 //! shows more than the bare notch it stays on that display; once the pointer
 //! settles on another, Rust tells the page, which hides and refits there.
 //!
-//! On macOS the window is larger than the shape it draws, so it lets the
-//! pointer through by default. The page reports the shape's rect with each
-//! fit; a mouse-moved monitor hit-tests the pointer against it, takes clicks
-//! only inside it, and reports hover with a little hysteresis.
+//! The window can be larger than the shape it draws, so it lets the pointer
+//! through by default. The page reports the shape's rect with each fit; Rust
+//! hit-tests the pointer against it, takes clicks only inside it, and reports
+//! hover with a little hysteresis. On macOS mouse-moved monitors drive the
+//! hit test; elsewhere a short poll does while the window shows a shape.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -29,7 +30,6 @@ use super::tray_panel::{bar_edge, panel_area, Edge};
 
 pub const WINDOW_AMBIENT: &str = "ambient";
 /// Rust → page: the pointer entered (`true`) or left (`false`) the shape.
-#[cfg(target_os = "macos")]
 pub const HOVER_EVENT: &str = "ambient:hover";
 /// Rust → page: the pointer settled on another display while the surface
 /// showed more than the bare notch.
@@ -84,12 +84,10 @@ impl From<WindowRect> for Bounds {
 
 /// How far the pointer may stray past the shape before a hover ends, so a
 /// pointer resting on its edge doesn't flap.
-#[cfg(any(target_os = "macos", test))]
 const HOVER_SLACK: f64 = 4.0;
 
 /// Where the pointer stands against the shape: `over` is the hover the page
 /// sees, `inside` decides whether the window takes clicks.
-#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PointerHit {
     pub over: bool,
@@ -99,7 +97,6 @@ pub struct PointerHit {
 /// Hit-tests a window-local point against the shape's rect. Hover starts
 /// inside the rect and ends only past it plus [`HOVER_SLACK`]; clicks are
 /// taken only strictly inside it. No rect (a hidden window) hits nothing.
-#[cfg(any(target_os = "macos", test))]
 pub fn hit_test(was_over: bool, rect: Option<Bounds>, x: f64, y: f64) -> PointerHit {
     let Some(rect) = rect else {
         return PointerHit::default();
@@ -118,17 +115,33 @@ pub fn hit_test(was_over: bool, rect: Option<Bounds>, x: f64, y: f64) -> Pointer
 }
 
 /// The shape's rect from the last fit and where the pointer stood against
-/// it at the last reconcile.
-#[cfg(target_os = "macos")]
+/// it at the last reconcile. Off macOS the rect is in logical points over a
+/// window placed in physical pixels at `scale`, and `polling` says the
+/// pointer poll is running.
 #[derive(Default)]
 struct Pointer {
     rect: Option<Bounds>,
     hit: PointerHit,
+    #[cfg(not(target_os = "macos"))]
+    scale: f64,
+    #[cfg(not(target_os = "macos"))]
+    polling: bool,
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Default)]
 pub struct AmbientPointer(std::sync::Mutex<Pointer>);
+
+/// How often the pointer is read off macOS while the window shows a shape.
+/// No system monitor reports pointer moves there, so a poll drives the hit
+/// test; it runs only while there is a shape to hit.
+#[cfg(not(target_os = "macos"))]
+const POINTER_POLL: std::time::Duration = std::time::Duration::from_millis(33);
+
+/// A physical screen point in a window's logical top-left space.
+#[cfg(any(not(target_os = "macos"), test))]
+pub fn window_point(cursor: (f64, f64), origin: (f64, f64), scale: f64) -> (f64, f64) {
+    ((cursor.0 - origin.0) / scale, (cursor.1 - origin.1) / scale)
+}
 
 /// A point the window hangs from: centred on `x`, with its `edge` on `y`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -343,13 +356,13 @@ tauri_nspanel::tauri_panel! {
 /// never becomes key, so WebKit's own hover tracking can't be trusted in
 /// it. Runs once from the setup hook, on the main thread.
 pub fn install(app: &AppHandle) {
+    app.manage(AmbientPointer::default());
     #[cfg(target_os = "macos")]
     {
         use block2::RcBlock;
         use std::ptr::NonNull;
         use tauri_nspanel::objc2_app_kit::{NSEvent, NSEventMask};
         use tauri_nspanel::{CollectionBehavior, PanelLevel, StyleMask, WebviewWindowExt};
-        app.manage(AmbientPointer::default());
         let Some(window) = app.get_webview_window(WINDOW_AMBIENT) else {
             return;
         };
@@ -395,8 +408,6 @@ pub fn install(app: &AppHandle) {
         // The monitors live as long as the app.
         std::mem::forget((global, local));
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = app;
 }
 
 /// Hit-tests the pointer against the shape's rect, lets the panel take
@@ -586,6 +597,7 @@ fn fit_window(
     let pointer = display_containing(targets.iter().map(|t| t.frame), cursor.0, cursor.1)
         .ok_or_else(|| internal("no displays"))?;
     let (target, show) = place(app, &targets, pointer, width, height, hit);
+    watch_pointer(app, hit.filter(|_| show).map(Bounds::from), target.scale);
     if !show {
         let _ = window.hide();
         return Ok((target.display, false));
@@ -604,16 +616,97 @@ fn fit_window(
     Ok((target.display, true))
 }
 
+/// Records the shape's rect for the hit test and starts the pointer poll
+/// when there is a shape to hit. A window starting the poll lets the pointer
+/// through until the first reading says it is over the shape.
+#[cfg(not(target_os = "macos"))]
+fn watch_pointer(app: &AppHandle, rect: Option<Bounds>, scale: f64) {
+    let Some(state) = app.try_state::<AmbientPointer>() else {
+        return;
+    };
+    let mut pointer = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+    pointer.rect = rect;
+    pointer.scale = scale;
+    if rect.is_none() || pointer.polling {
+        return;
+    }
+    pointer.polling = true;
+    pointer.hit = PointerHit::default();
+    drop(pointer);
+    if let Some(window) = app.get_webview_window(WINDOW_AMBIENT) {
+        let _ = window.set_ignore_cursor_events(true);
+    }
+    let handle = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("ambient-pointer".into())
+        .spawn(move || poll_pointer(handle))
+        .is_ok();
+    if !spawned {
+        state
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .polling = false;
+        if let Some(window) = app.get_webview_window(WINDOW_AMBIENT) {
+            let _ = window.set_ignore_cursor_events(false);
+        }
+    }
+}
+
+/// Hit-tests the pointer against the shape's rect until the window no
+/// longer shows one, letting the window take clicks only inside it and
+/// telling the page when hover changes, as [`reconcile_pointer`] does on
+/// macOS.
+#[cfg(not(target_os = "macos"))]
+fn poll_pointer(app: AppHandle) {
+    loop {
+        std::thread::sleep(POINTER_POLL);
+        let Some(window) = app.get_webview_window(WINDOW_AMBIENT) else {
+            return;
+        };
+        let reading = match (app.cursor_position(), window.outer_position()) {
+            (Ok(cursor), Ok(origin)) => Some((
+                (cursor.x, cursor.y),
+                (f64::from(origin.x), f64::from(origin.y)),
+            )),
+            _ => None,
+        };
+        let state = app.state::<AmbientPointer>();
+        let mut pointer = state.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let hit = match reading {
+            Some((cursor, origin)) => {
+                let (x, y) = window_point(cursor, origin, pointer.scale);
+                hit_test(pointer.hit.over, pointer.rect, x, y)
+            }
+            None => PointerHit::default(),
+        };
+        let was = std::mem::replace(&mut pointer.hit, hit);
+        let done = pointer.rect.is_none();
+        if done {
+            pointer.polling = false;
+        }
+        drop(pointer);
+        if hit.inside != was.inside {
+            let _ = window.set_ignore_cursor_events(!hit.inside);
+        }
+        if hit.over != was.over {
+            let _ = app.emit_to(WINDOW_AMBIENT, HOVER_EVENT, hit.over);
+        }
+        if done {
+            return;
+        }
+    }
+}
+
 /// Places the ambient window as a `width` × `height` envelope in logical
 /// points, hung from a display's notch, menu bar or taskbar, and shows it.
 /// A surface appears on the display under the pointer and stays there while
 /// shown. An empty envelope hides it. `levels` says whether the fitted face
 /// draws the live level, which streams only while it does. `hit` is the rect
-/// the page draws in, in the window's top-left space: on macOS the window
-/// takes clicks and reports hover only there, and a fit whose `hit` is
-/// exactly a notch is the bare notch at rest; elsewhere the page tracks
-/// hover itself. Returns the display this fit was placed for; when it is not
-/// the one the page drew for, the window stays hidden.
+/// the page draws in, in the window's top-left space: the window takes
+/// clicks and reports hover only there, and a fit whose `hit` is exactly a
+/// notch is the bare notch at rest. Returns the display this fit was placed
+/// for; when it is not the one the page drew for, the window stays hidden.
 #[tauri::command]
 #[specta::specta]
 pub async fn fit_ambient(
@@ -698,6 +791,19 @@ mod tests {
         let hit = hit_test(false, lifted, 120.0, 30.0);
         assert!(hit.over);
         assert_eq!(hit_test(hit.over, rest, 120.0, 30.0), PointerHit::default());
+    }
+
+    #[test]
+    fn reads_the_pointer_in_the_windows_own_points() {
+        // A 150% display left of the primary one: the window's origin and
+        // the pointer are physical pixels, the shape's rect logical points.
+        let (x, y) = window_point((-1500.0, 1400.0), (-1590.0, 1338.0), 1.5);
+        assert_eq!((x, y), (60.0, 41.333_333_333_333_336));
+        let drawer = Some(bounds(24.0, 24.0, 440.0, 200.0));
+        assert!(hit_test(false, drawer, x, y).inside);
+        // The shadow pad beside the drawer lets clicks through.
+        let (x, y) = window_point((-1560.0, 1400.0), (-1590.0, 1338.0), 1.5);
+        assert_eq!(hit_test(false, drawer, x, y), PointerHit::default());
     }
 
     #[test]
