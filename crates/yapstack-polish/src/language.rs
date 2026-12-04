@@ -42,7 +42,8 @@ pub(crate) fn detect(tokens: &[Token<'_>]) -> Language {
 /// "we", "so", "was", "die", "a", "no", "me", "on" and "do" are left out on
 /// purpose. A homograph elsewhere ("to" in Polish, "for" in Danish) is
 /// tolerated: the English rules match English words, and the one filler
-/// that is a real word, "um", is German and Portuguese.
+/// that is a real word, "um", is German and Portuguese. Number words count,
+/// except "six" (French) and "million" and "billion".
 fn is_english_marker(word: &str) -> bool {
     // Italian uses lowercase "i" as an article; the recognizer capitalizes
     // the English pronoun.
@@ -146,5 +147,32 @@ fn is_english_marker(word: &str) -> bool {
             | "here"
             | "today"
             | "tomorrow"
+            | "two"
+            | "three"
+            | "four"
+            | "five"
+            | "seven"
+            | "eight"
+            | "nine"
+            | "ten"
+            | "eleven"
+            | "twelve"
+            | "thirteen"
+            | "fourteen"
+            | "fifteen"
+            | "sixteen"
+            | "seventeen"
+            | "eighteen"
+            | "nineteen"
+            | "twenty"
+            | "thirty"
+            | "forty"
+            | "fifty"
+            | "sixty"
+            | "seventy"
+            | "eighty"
+            | "ninety"
+            | "hundred"
+            | "thousand"
     )
 }
