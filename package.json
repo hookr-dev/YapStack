@@ -20,6 +20,7 @@
     "test:watch": "pnpm --filter @yapstack/desktop test:watch",
     "lint": "cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop lint",
     "typecheck": "pnpm --filter @yapstack/desktop typecheck",
+    "changelog:assemble": "node scripts/assemble-changelog.mjs",
     "check": "cargo build --all && cargo test --all && cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop check"
   }
 }

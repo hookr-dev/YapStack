@@ -54,7 +54,7 @@ Canonical names for things in YapStack. Use these in code, commits, and tickets 
 ## CI & process
 
 - **Verification** — `pnpm check`. The single command that gates merge.
-- **CHANGELOG entry** — required for any user-visible change. Added under `## [Unreleased]`.
+- **CHANGELOG entry** — required for any user-visible change. Added as a `changelog.d/` fragment, which the release cut assembles under `## [Unreleased]`.
 - **ADR (architecture decision record)** — short doc in `docs/adr/` capturing a structural decision and its rationale. Append-only; supersede rather than edit.
 
 ## Sync
