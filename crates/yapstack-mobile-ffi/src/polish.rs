@@ -73,14 +73,14 @@ mod tests {
             spelling: "Kubernetes".into(),
             sounds_like: vec!["cooper netties".into()],
         }]);
-        let said = "um i'm gonna deploy cooper netties today";
+        let said = "um i'm gonna deploy cooper netties";
         assert_eq!(
             polish_text(said.into(), Style::Verbatim, lexicon.clone()),
             said
         );
         assert_eq!(
             polish_text(said.into(), Style::Formal, lexicon),
-            "I'm going to deploy Kubernetes today."
+            "I'm going to deploy Kubernetes."
         );
     }
 
