@@ -878,7 +878,7 @@ Managed by the repo-owned command backend (`src-tauri/src/db_service.rs`, `src/l
 | `edited_at` | TEXT | Nullable |
 | `deleted_at` | TEXT | Nullable (soft delete) |
 | `hidden` | INTEGER | 0 or 1 |
-| `speaker_id` | INTEGER | Nullable. Set by Parakeet+Sortformer diarization. *Not* added via the migration list — added by the frontend's `getDb()` after the Rust migrations run (idempotent ALTER) to sidestep a ghost v11 entry on dev DBs; on a CRR database the column is added through the sync engine's out-of-band ALTER path instead (SYNC_SPEC §4.3). |
+| `speaker_id` | INTEGER | Nullable. Set by Parakeet+Sortformer diarization. Migration v31; on a CRR database it goes through the crsql alter dance, and cutover adds it through the sync engine's out-of-band ALTER path if it is missing (SYNC_SPEC §4.3). |
 
 **folders**
 | Column | Type | Notes |
@@ -976,17 +976,16 @@ Indexes: `idx_dictation_history_created(created_at)`, `idx_dictation_history_slo
 | 14 | `chat_messages` per-LLM-response columns (`send_id`, `sequence`, `tool_call_id`, `observation`, `status`) for accurate multi-turn replay |
 | 15 | `session_audio_parts` table (id, session_id, part_index, file_path, format, duration_seconds, sample_rate, created_at). Backfilled from legacy `wav_file_path` rows. Durable source of truth for session audio files; resumable sessions append a new row per resume. |
 | 16 | `sessions.recording_device_id` attribution column (synced; see SYNC_SPEC §4.4). |
-| 17 | `chat_context_settings` table in the versioned list (`CREATE TABLE IF NOT EXISTS`, so databases that already got it from the frontend patch are unaffected). |
+| 17 | `chat_context_settings` table (`context_key` PK, `profile_id` nullable, `updated_at`): per-chat-context AI **Profile** override; `NULL`/absent means "use the live default Chat assignment". `CREATE TABLE IF NOT EXISTS`, because earlier builds also created it from the renderer. |
+| 18 | Restores the synced-table secondary indexes lost at sync cutover (`SyncIndex`). |
+| 31 | `segments.speaker_id INTEGER` (diarization). Earlier builds added it from the renderer; on those databases the runner records v31 without re-running it. v19–v30 are reserved. |
 
 **Runtime schema patches** (in `db::ensure_runtime_schema()`, applied at startup before the command backend serves queries):
 
 - Sweeps stale `recording`-status sessions left by a prior crash (recomputes duration from `session_audio_parts` or `segments`, marks them `completed`).
 - Creates `audio_save_locations` table (idempotent) — every directory the app has written audio into. Used by `scan_missing_audio_parts()` on next startup to recover orphan part files if a row insert was missed.
 
-Additional schema is also created by the **frontend's** `getDb()` (`ensureRuntimeSchema`) after migrations run, historically to sidestep a "ghost" v11 entry that some local dev DBs picked up from another branch (which makes sqlx silently refuse later numbered migrations). See [ADR 0002](adr/0002-chat-context-settings-frontend-schema.md):
-
-- `segments.speaker_id INTEGER` — Parakeet+Sortformer diarization. On a CRR-tracked database `addColumnIfMissing` refuses a bare ALTER and the sync engine's out-of-band ALTER list adds it instead.
-- `chat_context_settings` table (`context_key` PK, `profile_id` nullable, `updated_at`) — per-chat-context AI **Profile** override; `NULL`/absent means "use the live default Chat assignment". Created idempotently with `CREATE TABLE IF NOT EXISTS` (also migration v17).
+The frontend runs no DDL. Every other table, column, index, FTS5 table and trigger comes from the numbered migrations ([ADR 0014](adr/0014-rust-migrations-own-local-schema.md)).
 
 ### Settings Persistence (Zustand)
 

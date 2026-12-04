@@ -16,7 +16,7 @@
 //! reality. After the A3 CRR cutover there are **three writer classes on the one
 //! `yapstack.db` WAL file**: (1) this service's serialized writer (UI reads/writes),
 //! (2) the sync drain's long-lived `CrsqlDb` connection (push/pull merge), and
-//! (3) short-lived `open_managed` connections (audio-part inserts, runtime schema
+//! (3) short-lived `open_managed` connections (audio-part inserts, boot-time
 //! patches, reconciliation) opened+dropped inside a single function.
 //!
 //! The real invariant is therefore **serialization via WAL + `busy_timeout`**, not
@@ -489,11 +489,11 @@ fn value_ref_to_json(v: ValueRef<'_>) -> JsonValue {
 /// missing ones — so a user's existing DB (the owner's) NEVER re-runs an old
 /// migration. Newly-applied migrations are recorded in the same table shape so
 /// the bookkeeping stays coherent. A migration that fails on a divergent dev DB
-/// is logged and skipped rather than aborting startup (matching the app's
-/// existing idempotent runtime-schema safety net); on a fresh DB all succeed. When
-/// that safety net (or cutover) already created every object the failed migration
-/// declares in [`crate::db::Migration::schema_effects`], it is recorded instead, so
-/// it isn't retried and logged as an error on every boot.
+/// is logged and skipped rather than aborting startup; on a fresh DB all succeed.
+/// When the renderer's pre-v31 schema patches (or cutover) already created every
+/// object the failed migration declares in
+/// [`crate::db::Migration::schema_effects`], it is recorded instead, so it isn't
+/// retried and logged as an error on every boot.
 ///
 /// Returns the list of versions applied by this call (empty when already
 /// up-to-date).
@@ -645,8 +645,7 @@ fn run_migrations_list_with(
                     );
                 } else {
                     tracing::error!(
-                        "migration v{} ({}) failed; skipping (runtime schema patches will \
-                         backfill if applicable): {e}",
+                        "migration v{} ({}) failed; skipping: {e}",
                         m.version,
                         m.description
                     );
@@ -1433,8 +1432,7 @@ async fn run_db<T: Send + 'static>(
     raw.map_err(|e| e.to_string())
 }
 
-/// `db.execute(sql, params)` — write path. Rejects on SQL error so the
-/// frontend's `.catch()` on idempotent runtime patches keeps working.
+/// `db.execute(sql, params)` — write path. Rejects on SQL error.
 #[tauri::command]
 #[specta::specta]
 pub async fn db_execute(
@@ -2480,7 +2478,8 @@ mod tests {
     }
 
     /// A dev DB whose `_sqlx_migrations` history skipped v11–v14 while their schema
-    /// landed anyway (the misaligned-history case the runtime patches cover). None
+    /// landed anyway (the misaligned-history case the pre-v31 renderer patches
+    /// covered). None
     /// of the four can re-run cleanly (`tags` exists, `tool_calls` is a duplicate
     /// column…), so each one used to fail and stay unrecorded on every boot. Every
     /// object they create is present, so the runner records them.
@@ -2750,6 +2749,172 @@ mod tests {
             recorded.contains(&13) && recorded.contains(&14),
             "{recorded:?}"
         );
+    }
+
+    // ── v31: the last renderer-owned schema moves into the migration list ──
+
+    /// What the renderer's schema pass changed on a DB at v18 before v31: its
+    /// `IF NOT EXISTS` creates were no-ops there, and it added this column.
+    const PRE_V31_RENDERER_ALTER: &str = "ALTER TABLE segments ADD COLUMN speaker_id INTEGER;";
+
+    /// Every schema object with its SQL, and every table's columns in order with
+    /// their type, nullability, default and key position.
+    fn full_schema(conn: &Connection) -> Vec<String> {
+        let mut out: Vec<String> = conn
+            .prepare(
+                "SELECT type || ' ' || name || ': ' || COALESCE(sql, '') FROM sqlite_master \
+                 WHERE name <> '_sqlx_migrations' ORDER BY type, name",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|x| x.unwrap())
+            .collect();
+        for t in tables {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT cid || ' ' || name || ' ' || type || ' ' || \"notnull\" || ' ' || \
+                     COALESCE(dflt_value, '-') || ' ' || pk FROM pragma_table_info(?1)",
+                )
+                .unwrap();
+            let cols = stmt
+                .query_map([&t], |r| r.get::<_, String>(0))
+                .unwrap()
+                .map(|x| format!("{t}.{}", x.unwrap()));
+            out.extend(cols);
+        }
+        out
+    }
+
+    fn insert_segment(conn: &Connection, id: &str, text: &str, speaker: i64) {
+        conn.execute(
+            "INSERT OR IGNORE INTO sessions (id, title, source) VALUES ('s31', 'standup', 'Mic')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO segments \
+               (id, session_id, source, text, audio_offset_seconds, chunk_duration_seconds, speaker_id) \
+             VALUES (?1, 's31', 'Mic', ?2, 0, 1, ?3)",
+            rusqlite::params![id, text, speaker],
+        )
+        .unwrap();
+    }
+
+    fn segment_search(conn: &Connection, term: &str) -> Vec<String> {
+        conn.prepare(
+            "SELECT segment_id FROM segments_fts WHERE segments_fts MATCH ?1 ORDER BY segment_id",
+        )
+        .unwrap()
+        .query_map([term], |r| r.get(0))
+        .unwrap()
+        .map(|x| x.unwrap())
+        .collect()
+    }
+
+    /// A fresh install gets `speaker_id` as the last `segments` column, the type the
+    /// renderer used to add, and search indexes a segment written with it.
+    #[test]
+    fn v31_fresh_install_has_speaker_id_and_search_works() {
+        let conn = Connection::open_in_memory().unwrap();
+        assert_eq!(run_migrations(&conn).unwrap(), all_versions());
+        let last: (String, String) = conn
+            .query_row(
+                "SELECT name, type FROM pragma_table_info('segments') ORDER BY cid DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(last, ("speaker_id".to_string(), "INTEGER".to_string()));
+
+        insert_segment(&conn, "g1", "quarterly revenue review", 2);
+        assert_eq!(segment_search(&conn, "revenue"), vec!["g1"]);
+    }
+
+    /// An install from before v31, whether or not the renderer's patch already
+    /// added the column, upgrades to exactly the fresh schema with v31 recorded,
+    /// and search keeps finding rows written before and after the upgrade.
+    #[test]
+    fn v31_upgrades_an_existing_install_to_the_fresh_schema() {
+        let fresh = Connection::open_in_memory().unwrap();
+        run_migrations(&fresh).unwrap();
+
+        for renderer_patched in [true, false] {
+            let conn = Connection::open_in_memory().unwrap();
+            run_migrations_list(&conn, &migrations_below(31)).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, title, source) VALUES ('s31', 'standup', 'Mic')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO segments \
+                   (id, session_id, source, text, audio_offset_seconds, chunk_duration_seconds) \
+                 VALUES ('g1', 's31', 'Mic', 'before the upgrade', 0, 1)",
+                [],
+            )
+            .unwrap();
+            if renderer_patched {
+                conn.execute_batch(PRE_V31_RENDERER_ALTER).unwrap();
+            }
+
+            let applied = run_migrations(&conn).unwrap();
+            let expected: Vec<i64> = if renderer_patched { vec![] } else { vec![31] };
+            assert_eq!(applied, expected, "renderer_patched={renderer_patched}");
+            assert_eq!(recorded_versions(&conn), all_versions());
+            assert_eq!(full_schema(&conn), full_schema(&fresh));
+
+            insert_segment(&conn, "g2", "after the upgrade", 1);
+            conn.execute("UPDATE segments SET speaker_id = 3 WHERE id = 'g1'", [])
+                .unwrap();
+            assert_eq!(segment_search(&conn, "upgrade"), vec!["g1", "g2"]);
+        }
+    }
+
+    /// On a synced (CRR) DB from before v31, v31 is recorded when cutover already
+    /// gave `segments` the column, and taken through the crsql alter dance when it
+    /// didn't. Either way the crsql triggers match the columns, a `speaker_id` edit
+    /// is captured for sync, and the FTS triggers still index the rows.
+    #[cfg(feature = "sync")]
+    #[test]
+    fn v31_on_a_crr_db_keeps_crr_triggers_and_search() {
+        for renderer_patched in [true, false] {
+            let (_dir, path) = temp_db();
+            let db = yapstack_sync::CrsqlDb::open(&path).unwrap();
+            let conn = db.conn();
+            run_migrations_list(conn, &migrations_below(31)).unwrap();
+            if renderer_patched {
+                conn.execute_batch(PRE_V31_RENDERER_ALTER).unwrap();
+            }
+            yapstack_sync::schema::crr_migrate(conn).unwrap();
+
+            let applied = run_migrations(conn).unwrap();
+            let expected: Vec<i64> = if renderer_patched { vec![] } else { vec![31] };
+            assert_eq!(applied, expected, "renderer_patched={renderer_patched}");
+            assert_eq!(recorded_versions(conn), all_versions());
+            assert_crr_triggers_fresh(conn);
+
+            insert_segment(conn, "g1", "before the edit", 1);
+            insert_segment(conn, "g2", "another edit", 2);
+            conn.execute("UPDATE segments SET speaker_id = 3 WHERE id = 'g1'", [])
+                .unwrap();
+            assert_eq!(segment_search(conn, "edit"), vec!["g1", "g2"]);
+            let captured: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM crsql_changes WHERE \"table\" = 'segments' AND cid = 'speaker_id'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(captured > 0, "the speaker_id edit is captured for sync");
+        }
     }
 
     // ── CreateSyncTable (ADR 0006 §1) ──
