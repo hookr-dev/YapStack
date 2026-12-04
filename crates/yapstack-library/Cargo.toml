@@ -1,0 +1,25 @@
+[package]
+name = "yapstack-library"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+description = "Read-only queries over the local YapStack library (yapstack.db)."
+
+[features]
+# Builds a migrated library on disk and writes rows into it, for tests in this
+# crate and its dependents. Never enabled in a shipped binary.
+fixture = ["dep:tempfile"]
+
+[dependencies]
+yapstack-schema = { path = "../yapstack-schema" }
+tempfile = { workspace = true, optional = true }
+# `hooks` provides the progress handler that enforces the per-statement time budget.
+rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
+chrono = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }
