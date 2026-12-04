@@ -26,7 +26,7 @@ All colors use [OKLch](https://oklch.com). Runtime values are defined twice: onc
 | Destructive | `--destructive` |
 | Status | `--capture`, `--listening`, `--success` |
 | Record | `--record` |
-| Chat | `--chat-bubble`, `--chat-bubble-foreground` |
+| Chat and transcript bubbles | `--chat-bubble`, `--chat-bubble-foreground` |
 | Form | `--border`, `--input`, `--ring` |
 | Charts | `--chart-1` … `--chart-5` |
 | Sidebar | `--sidebar`, `--sidebar-foreground`, `--sidebar-primary`, `--sidebar-primary-foreground`, `--sidebar-accent`, `--sidebar-accent-foreground`, `--sidebar-border`, `--sidebar-ring` |
@@ -36,7 +36,7 @@ All colors use [OKLch](https://oklch.com). Runtime values are defined twice: onc
 - **Primary is ink.** `--primary` is near-black in light and near-white in dark. Primary buttons look the same in both themes and carry no hue.
 - **Amber means capture in progress.** `capture` is for a recording session or an active dictation: dots, rings and tints on presence surfaces. Never use amber for warnings, badges or emphasis. The one other amber is the dark-mode chat bubble below.
 - **Red means error, or Record.** `destructive` is for failures and destructive actions. `record` is the red of the Record action: the session header's recording timer and stop pill. It is its own token so the Record control can be tuned without touching errors. No other live-recording surface uses red.
-- **Chat bubbles keep their own colour.** `chat-bubble` and `chat-bubble-foreground` fill the user's messages in the AI chat: ink in light, amber in dark. They don't follow `primary`.
+- **Chat and transcript bubbles keep their own colour.** `chat-bubble` and `chat-bubble-foreground` fill the user's messages in the AI chat and the mic ("you") bubbles in the transcript, with their highlight rings: ink in light, amber in dark. The transcript's "Processing prior audio" dot and "Jump to current" button use it too. They don't follow `primary`.
 - **Passive listening is quiet.** When the always-on buffer is capturing (Rewind on) and nothing is recording, use `listening`, a neutral ink dot with no pulse. Working states (loading, transcribing, saving) use `muted-foreground`, optionally with `animate-pulse` or a spinner.
 - **Success is brief.** `success` is for short outcomes such as Pasted or Copied. It is not a resting state.
 - Color is never the only signal. Status text sits next to the dot or ring, and amber or green text on a light surface fails contrast, so labels stay `text-foreground` or `text-muted-foreground` beside an amber dot. `record` is dark enough in light (about 4.5:1 on its own 15% tint) to be used as text.
