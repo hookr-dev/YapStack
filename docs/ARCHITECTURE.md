@@ -18,6 +18,7 @@ yapstack/
 │   ├── yapstack-sync/             # Sync engine: CRDT capture/merge, outbox, audio blobs, transport
 │   ├── yapstack-schema/           # Local SQLite schema: migration list, open policy, read-only open
 │   ├── yapstack-library/          # Read-only queries over the local library, for agent access
+│   ├── yapstack-mcp/              # Read-only stdio MCP server binary over yapstack-library
 │   ├── yapstack-server/           # Self-hostable blind relay (axum + Postgres + MinIO)
 │   └── yapstack-entitlements/     # Typed quantitative limits (Limit::Unlimited | Max) + admin contract
 ├── apps/
@@ -48,8 +49,9 @@ yapstack-desktop
 yapstack-transcription-sidecar (standalone binary)
 └── yapstack-common
 
-yapstack-library (read-only queries, no Tauri)
-└── yapstack-schema
+yapstack-mcp (standalone binary, not bundled yet)
+└── yapstack-library (read-only queries, no Tauri)
+    └── yapstack-schema
 
 yapstack-server (standalone binary, the relay)
 ├── yapstack-common
@@ -82,6 +84,14 @@ Read-only queries over `yapstack.db` for processes other than the app (ADR 0009)
 - `markdown.rs` — note HTML to Markdown; segment pills become `[seg:ID]`.
 - `fts.rs`, `speakers.rs` — the FTS escaping and speaker-label rules the app's TypeScript also implements; `vectors/*.json` run in both cargo and vitest.
 - `fixture.rs` (feature `fixture`) — a migrated library on disk for tests.
+- `agents.rs` — `Access`: reads the app-owned `agents.json` (master switch, default view, per-client views) and fails closed when it is missing, unreadable or of another version.
+
+### yapstack-mcp
+The `yapstack-mcp` stdio MCP server (ADR 0009). Each AI app launches its own copy with `--client <id>`. It opens no port and links no HTTP, TLS or socket crate (`scripts/check-mcp-no-network.sh`, run in CI).
+- `server.rs` — the `rmcp` handler. Every request re-reads `agents.json`; when access is off only `yapstack_status` is listed. A watcher checks the file every 2 s and sends `tools/list_changed`. Library calls run on the blocking pool.
+- `tools.rs` — the six read-only tools: names, descriptions, argument schemas (unknown arguments are refused) and their mapping onto `yapstack-library`. Responses are capped at 100,000 characters.
+- `instructions.rs` — the `initialize` instructions and the description of a client's view.
+- `activity.rs` — appends one line per call to `agents-activity.jsonl`: time, client, tool, result count, returned ids. No query text, no content.
 
 ### yapstack-audio
 All audio capture and processing. Core of the application.

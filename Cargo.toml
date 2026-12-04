@@ -11,6 +11,7 @@ members = [
     "crates/yapstack-sync",
     "crates/yapstack-schema",
     "crates/yapstack-library",
+    "crates/yapstack-mcp",
     "apps/desktop/src-tauri",
 ]
 

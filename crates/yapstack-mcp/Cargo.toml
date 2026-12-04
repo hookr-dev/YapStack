@@ -1,0 +1,24 @@
+[package]
+name = "yapstack-mcp"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+description = "Read-only stdio MCP server over the local YapStack library."
+
+[[bin]]
+name = "yapstack-mcp"
+path = "src/main.rs"
+
+[dependencies]
+yapstack-library = { path = "../yapstack-library" }
+# Stdio server only. No HTTP transport, client, auth or TLS feature: the binary
+# makes no network connection (scripts/check-mcp-no-network.sh).
+rmcp = { version = "3.12", default-features = false, features = ["server"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "io-std"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+yapstack-library = { path = "../yapstack-library", features = ["fixture"] }

@@ -85,6 +85,9 @@ jobs:
       - name: Run tests
         run: cargo test --all
 
+      - name: Agent server has no network crates
+        run: scripts/check-mcp-no-network.sh
+
   rust-sync:
     name: Rust sync feature (macos-latest)
     # `cargo test --all` above builds the desktop crate without its `sync` feature, so the
