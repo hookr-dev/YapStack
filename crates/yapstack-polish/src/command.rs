@@ -22,8 +22,10 @@ const CUES: &[(&[&str], Command)] = &[
 
 /// Turns spoken cues into command tokens. A cue stays a word when the
 /// sentence uses it as a noun: after a determiner or modifier ("the period
-/// of time", "a new line of products", "add a comma"), before "of", or, for
-/// a mark, with nothing before it to attach to ("Period.").
+/// of time", "a new line of products", "add a comma"), inside a
+/// prepositional phrase ("due for colon cancer screening", "a big question
+/// mark for the team"), or, for a mark, with nothing before it to attach to
+/// ("Period.").
 ///
 /// The recognizer often punctuates around a cue it heard as a word ("so,
 /// comma, then" or "done. Period."). That punctuation is replaced by the
@@ -109,8 +111,50 @@ fn is_literal(out: &[Token<'_>], tokens: &[Token<'_>], end: usize, command: Comm
     if matches!(previous, Some(Token::Word(w)) if makes_cue_a_noun(w)) {
         return true;
     }
+    if matches!(previous, Some(Token::Word(w)) if is_one_of(w, TAKES_NOUN_OBJECT))
+        && !ends_clause(tokens, end)
+    {
+        return true;
+    }
     let next = tokens[end..].iter().find(|t| !matches!(t, Token::Space(_)));
-    matches!(next, Some(Token::Word(w)) if w.eq_ignore_ascii_case("of"))
+    let Some(Token::Word(next)) = next else {
+        return false;
+    };
+    next.eq_ignore_ascii_case("of")
+        || (command.is_mark() && command != Command::Comma && is_one_of(next, MODIFIES_NOUN))
+}
+
+/// Prepositions whose object is a noun, so a cue right after one is that
+/// noun ("for colon cancer", "with comma separated values"). Particles that
+/// can end a clause ("in", "on", "over") are left out.
+const TAKES_NOUN_OBJECT: &[&str] = &[
+    "for", "with", "without", "from", "about", "into", "between", "during", "via",
+];
+
+/// Prepositions that open a phrase describing the noun before them, so a
+/// mark cue right before one is that noun ("a question mark over the plan").
+/// The comma is exempt: "comma for" is how a spoken clause continues.
+const MODIFIES_NOUN: &[&str] = &["for", "over", "about", "with", "between"];
+
+fn is_one_of(word: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| word.eq_ignore_ascii_case(w))
+}
+
+/// The cue ending at `end` closes its clause: nothing follows it on the line
+/// but punctuation or another cue ("what is it for question mark").
+fn ends_clause(tokens: &[Token<'_>], end: usize) -> bool {
+    let mut at = end;
+    while let Some(Token::Space(s)) = tokens.get(at) {
+        if s.contains('\n') {
+            return true;
+        }
+        at += 1;
+    }
+    match tokens.get(at) {
+        None => true,
+        Some(Token::Punct(p)) => is_recognizer_mark(p),
+        Some(_) => cue_at(tokens, at).is_some(),
+    }
 }
 
 /// Words that, right before a cue, make it the name of the thing rather than
