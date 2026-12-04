@@ -17,13 +17,19 @@ targets:
   YapStack:
     type: application
     platform: iOS
-    sources: [YapStack]
+    sources:
+      - YapStack
+      - Shared
+      # Debug builds render the Lock Screen card in the app for design review; Release excludes it.
+      - YapWidgets/CaptureLiveActivity.swift
     dependencies:
       - package: YapCore
       - package: YapCore
         product: YapKeyboardUI
       - package: YapCore
         product: YapSpeech
+      - target: YapKeyboard
+      - target: YapWidgets
     info:
       path: YapStack/Info.plist
       properties:
@@ -31,6 +37,8 @@ targets:
         UILaunchScreen: {}
         NSMicrophoneUsageDescription: YapStack records your voice to transcribe it on this iPhone.
         UIBackgroundModes: [audio]
+        # Ask first: the Live Activity shows whenever the app holds the microphone.
+        NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -46,6 +54,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
+      configs:
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: CaptureLiveActivity.swift
   YapKeyboard:
     type: app-extension
     platform: iOS
@@ -73,12 +84,36 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.keyboard
+  YapWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [YapWidgets, Shared, YapStack/Colors.xcassets]
+    dependencies:
+      - package: YapCore
+      - package: YapCore
+        product: YapKeyboardUI
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    info:
+      path: YapWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: YapStack
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: YapWidgets/YapWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.dev.yapstack]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.widgets
 schemes:
   YapStack:
     build:
       targets:
         YapStack: all
         YapKeyboard: all
+        YapWidgets: all
     test:
       targets:
         - package: YapCore/YapCoreTests

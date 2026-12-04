@@ -10,7 +10,7 @@ cd apps/ios
 xcodegen generate
 open YapStack.xcodeproj
 
-# Simulator build (the scheme also builds the keyboard extension)
+# Simulator build (the scheme also builds and embeds the keyboard and widget extensions)
 xcodebuild -project YapStack.xcodeproj -scheme YapStack \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
 
@@ -24,7 +24,10 @@ Debug builds take launch arguments for screenshots and simulator runs:
 - `-firstRunDone NO` shows first run again, and `-firstRunStep microphone|microphoneOff|speechModel|firstRecording` opens it at a step; `-simulateCellular YES` shows the cellular warning;
 - `-seedLibrary YES` fills an empty library with one recording in each state, and `-openRecording <index>` opens one;
 - `-captureOnLaunch meeting|voiceNote` starts a recording, then `-pauseOnLaunch YES`, `-interruptOnLaunch YES` (plus `-resumeOnLaunch YES`) or `-minimizeRecorder YES` show its other states;
-- `-galleryPhase <phase>` shows the keyboard gallery;
+- `-galleryPhase idle|recent|opening|listening|paused|finishing|inserted|kept|error|fullAccess|letters|homeButton` shows the keyboard in that state;
+- `-keyboardHost YES` shows a focused text field, so the simulator shows whichever keyboard is current (add YapStack under Settings › General › Keyboard › Keyboards), and `-keyboardHostDark YES` makes the field ask for a dark keyboard;
+- `-activityGallery recording|paused|dictating|ready|saved` shows the Lock Screen card, since the simulator can't be locked from the command line, and `-expandActivityOnLaunch YES` (with `-captureOnLaunch`) expands the island through an alerting update;
+- `-dictateOnLaunch <uuid>` starts a dictation as `yapstack://dictate?id=<uuid>` does, without the simulator's "Open in YapStack?" prompt;
 - `-downloadSpeechModel YES` starts the speech model download, as the Download button does;
 - `-transcribeFile <path>` saves a 16 kHz mono `.caf` from the Mac as a voice note, transcribes it and opens it. The simulator can read Mac paths, so `say -o note.caf --data-format=LEI16@16000 "…"` makes a test recording.
 
@@ -33,8 +36,21 @@ Debug builds take launch arguments for screenshots and simulator runs:
 ## Layout
 
 - `YapStack/`: the app. `Capture/CaptureModel.swift` owns the one recording in progress and the transcription queue. Audio streams to a 16 kHz PCM file from the first sample, and transcription runs after Stop, one recording at a time. A failure keeps the audio and offers Retry; the app never substitutes Apple's recognizer.
-- `YapKeyboard/`: the keyboard extension. It builds with the scheme but isn't embedded in the app: the keyboard waits for spike G0.6.
-- `Packages/YapCore/`: Swift code shared by every target: the recording model, store and words-free journal, and the keyboard's dictation handoff.
+- `YapKeyboard/`: the dictation keyboard. It never records and never loads a model: it asks the app's warm session to dictate, polls the level the app publishes, and inserts the text the app posts back. Its faces live in `Packages/YapCore/Sources/YapKeyboardUI/`.
+- `YapStack/Dictation/`: the warm dictation session. While it lasts (10 minutes after it was armed or last used) the app holds the microphone with a Live Activity saying so, discards every buffer outside a dictation, transcribes on the iPhone and posts the text through the App Group. `CaptureRouter` gives the microphone one owner: recording a meeting or voice note ends the session, and the keyboard is refused while one records.
+- `YapWidgets/`: the Live Activity (Dynamic Island and Lock Screen) and the Control Center controls. `Shared/CaptureIntents.swift` holds the App Intents both targets compile; the system runs them in the app.
+- `Packages/YapCore/`: Swift code shared by every target: the recording model, store and words-free journal, the keyboard's dictation exchange (`DictationExchange`: one writer per App Group file, plus Darwin signals and the level in Darwin notify state), and the Live Activity's attributes.
 - `Packages/YapCore/Sources/YapSpeech/`: linked by the app only. Parakeet TDT v3 on CoreML through FluidAudio, pinned to the desktop's version and model revision (ADR 0008), and the installer that downloads the model after the user agrees and checks every file's SHA-256.
 - `YapStack/Theme.swift`: the palette is the system's monochrome label, fill and background colours plus one hue, capture amber (`Colors.xcassets`), which means a recording is in progress and nothing else. Red is for errors only, and there is no green.
 - `Packages/YapCore/Sources/YapCore/Level/`: the audio-to-level mapping, envelope and peak-bin waveform summary every level graphic shares. `Tests/Fixtures/level-vectors.json` holds the vectors each platform's helper must reproduce.
+
+## Live Activity budget
+
+ActivityKit limits what an activity can carry and how often it changes, so the level never streams to it:
+
+- Each update's content state must stay under 4 KB. Ours is a phase plus 24 one-byte bars, about 100 bytes.
+- The system throttles frequent updates from the app and may drop them, and every animated change must finish within 2 s.
+- On an always-on display the system stops animating, so the strip lies flat rather than showing stale peaks.
+- An activity ends on its own after 8 hours.
+
+`CoarseLevels` folds the 15 Hz level into one bar per 2 s window, the loudest level in it quantized to six steps. The app pushes an update only when a window closes and the bars changed, so silence costs nothing. Phase changes (pause, resume, stop, transcript ready) update at once. Elapsed time is a self-updating `Text(timerInterval:)`, so the clock never needs an update.
