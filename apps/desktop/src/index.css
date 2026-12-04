@@ -94,6 +94,15 @@
       filter: blur(0);
     }
   }
+  /* Content leaving a morphing shape: gone in 80 ms, well before the shape
+     settles, so it never rides the collapse into view. Opacity only, so
+     Reduce Motion keeps it. */
+  --animate-morph-out: morph-out 80ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  @keyframes morph-out {
+    to {
+      opacity: 0;
+    }
+  }
   --animate-morph-in-reduced: morph-in-reduced 150ms linear backwards;
   @keyframes morph-in-reduced {
     from {

@@ -429,12 +429,14 @@ async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
  * Places the ambient window as a `width` × `height` envelope in logical
  * points, hung from the primary display's notch, menu bar or taskbar, and
  * shows it. An empty envelope hides it. `levels` says whether the fitted
- * face draws the live level, which streams only while it does. Returns the
- * display as read for this fit.
+ * face draws the live level, which streams only while it does. `hit` is
+ * the rect the page draws in, in the window's top-left space: on macOS the
+ * window takes clicks and reports hover only there; elsewhere the page
+ * tracks hover itself. Returns the display as read for this fit.
  */
-async fitAmbient(width: number, height: number, levels: boolean) : Promise<Result<AmbientDisplay, CommandError>> {
+async fitAmbient(width: number, height: number, levels: boolean, hit: WindowRect | null) : Promise<Result<AmbientDisplay, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("fit_ambient", { width, height, levels }) };
+    return { status: "ok", data: await TAURI_INVOKE("fit_ambient", { width, height, levels, hit }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1391,6 +1393,10 @@ minClientVersion: string;
  * Verbatim human-readable advisory line.
  */
 raw: string }
+/**
+ * A rect in the window's own top-left space, in logical points.
+ */
+export type WindowRect = { x: number; y: number; width: number; height: number }
 
 /** tauri-specta globals **/
 

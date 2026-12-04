@@ -38,7 +38,7 @@ describe("Spring", () => {
     const spring = new Spring({ w: 0 }, (v) => frames.push(v.w));
     const first = vi.fn();
     const second = vi.fn();
-    spring.to({ w: 200 }, SPRINGS.slot, first);
+    spring.to({ w: 200 }, SPRINGS.lift, first);
     vi.advanceTimersByTime(100);
     const mid = spring.current.w;
     expect(mid).toBeGreaterThan(0);

@@ -7,11 +7,13 @@
 //! page asks for a size with [`fit_ambient`], and Rust anchors that size to
 //! the primary display's notch, menu bar or taskbar. The display is read on
 //! every fit, so a changed display is picked up on the next one.
+//!
+//! On macOS the window is larger than the shape it draws, so it lets the
+//! pointer through by default. The page reports the shape's rect with each
+//! fit; a mouse-moved monitor hit-tests the pointer against it, takes clicks
+//! only inside it, and reports hover with a little hysteresis.
 
-// `panel_event!` handler signatures must spell out `-> ()`.
-#![cfg_attr(target_os = "macos", allow(clippy::unused_unit))]
-
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::AppHandle;
 #[cfg(target_os = "macos")]
@@ -24,7 +26,7 @@ use super::tray_panel::Bounds;
 use super::tray_panel::{bar_edge, panel_area, Edge};
 
 pub const WINDOW_AMBIENT: &str = "ambient";
-/// Rust → page: the pointer entered (`true`) or left (`false`) the window.
+/// Rust → page: the pointer entered (`true`) or left (`false`) the shape.
 #[cfg(target_os = "macos")]
 pub const HOVER_EVENT: &str = "ambient:hover";
 
@@ -54,6 +56,74 @@ pub enum AmbientDisplay {
     /// No notch: a floating pill hung off the menu bar or the taskbar.
     Pill { anchor: AmbientAnchor },
 }
+
+/// A rect in the window's own top-left space, in logical points.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Type)]
+pub struct WindowRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl From<WindowRect> for Bounds {
+    fn from(r: WindowRect) -> Self {
+        Bounds {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        }
+    }
+}
+
+/// How far the pointer may stray past the shape before a hover ends, so a
+/// pointer resting on its edge doesn't flap.
+#[cfg(any(target_os = "macos", test))]
+const HOVER_SLACK: f64 = 4.0;
+
+/// Where the pointer stands against the shape: `over` is the hover the page
+/// sees, `inside` decides whether the window takes clicks.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PointerHit {
+    pub over: bool,
+    pub inside: bool,
+}
+
+/// Hit-tests a window-local point against the shape's rect. Hover starts
+/// inside the rect and ends only past it plus [`HOVER_SLACK`]; clicks are
+/// taken only strictly inside it. No rect (a hidden window) hits nothing.
+#[cfg(any(target_os = "macos", test))]
+pub fn hit_test(was_over: bool, rect: Option<Bounds>, x: f64, y: f64) -> PointerHit {
+    let Some(rect) = rect else {
+        return PointerHit::default();
+    };
+    let inside = rect.contains(x, y);
+    let slack = Bounds {
+        x: rect.x - HOVER_SLACK,
+        y: rect.y - HOVER_SLACK,
+        width: rect.width + 2.0 * HOVER_SLACK,
+        height: rect.height + 2.0 * HOVER_SLACK,
+    };
+    PointerHit {
+        over: inside || (was_over && slack.contains(x, y)),
+        inside,
+    }
+}
+
+/// The shape's rect from the last fit and where the pointer stood against
+/// it at the last reconcile.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Pointer {
+    rect: Option<Bounds>,
+    hit: PointerHit,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub struct AmbientPointer(std::sync::Mutex<Pointer>);
 
 /// A point the window hangs from: centred on `x`, with its `edge` on `y`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -134,28 +204,22 @@ tauri_nspanel::tauri_panel! {
             can_become_main_window: false,
             is_floating_panel: true
         }
-        with: {
-            tracking_area: {
-                options: tauri_nspanel::TrackingAreaOptions::new()
-                    .active_always()
-                    .mouse_entered_and_exited(),
-                auto_resize: true
-            }
-        }
     })
-
-    panel_event!(AmbientPanelEvents {})
 }
 
 /// Turns the configured `ambient` window into a non-activating panel above
-/// the menu bar that follows every Space, and forwards hover to the page.
-/// The panel never becomes key, so WebKit's own hover tracking can't be
-/// trusted in it; a native tracking area reports enter and exit instead.
-/// Runs once from the setup hook, on the main thread.
+/// the menu bar that follows every Space and lets the pointer through, and
+/// starts the pointer monitors that drive [`reconcile_pointer`]. The panel
+/// never becomes key, so WebKit's own hover tracking can't be trusted in
+/// it. Runs once from the setup hook, on the main thread.
 pub fn install(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     {
+        use block2::RcBlock;
+        use std::ptr::NonNull;
+        use tauri_nspanel::objc2_app_kit::{NSEvent, NSEventMask};
         use tauri_nspanel::{CollectionBehavior, PanelLevel, StyleMask, WebviewWindowExt};
+        app.manage(AmbientPointer::default());
         let Some(window) = app.get_webview_window(WINDOW_AMBIENT) else {
             return;
         };
@@ -179,18 +243,69 @@ pub fn install(app: &AppHandle) {
                 .into(),
         );
         panel.set_has_shadow(false);
-        let handler = AmbientPanelEvents::new();
-        let hover = |app: AppHandle, inside: bool| {
-            move |_: &tauri_nspanel::objc2_app_kit::NSEvent| {
-                let _ = app.emit_to(WINDOW_AMBIENT, HOVER_EVENT, inside);
-            }
-        };
-        handler.on_mouse_entered(hover(app.clone(), true));
-        handler.on_mouse_exited(hover(app.clone(), false));
-        panel.set_event_handler(Some(handler.as_ref()));
+        panel.set_ignores_mouse_events(true);
+        panel.set_accepts_mouse_moved_events(true);
+
+        // Moves over other apps reach the global monitor; moves over this
+        // app's windows, the panel included, reach the local one.
+        let mask = NSEventMask::MouseMoved;
+        let global = app.clone();
+        let global = RcBlock::new(move |_: NonNull<NSEvent>| reconcile_pointer(&global));
+        let local = app.clone();
+        let local = RcBlock::new(move |event: NonNull<NSEvent>| {
+            reconcile_pointer(&local);
+            event.as_ptr()
+        });
+        let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global);
+        // SAFETY: the handler returns the event it was given, unchanged.
+        let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
+        if global.is_none() || local.is_none() {
+            tracing::error!("failed to watch the pointer for the ambient surface");
+        }
+        // The monitors live as long as the app.
+        std::mem::forget((global, local));
     }
     #[cfg(not(target_os = "macos"))]
     let _ = app;
+}
+
+/// Hit-tests the pointer against the shape's rect, lets the panel take
+/// clicks only inside it, and tells the page when hover changes. Runs on
+/// every pointer move and after every fit, so a shape that grows or shrinks
+/// under a still pointer is picked up too. Main thread only.
+#[cfg(target_os = "macos")]
+pub fn reconcile_pointer(app: &AppHandle) {
+    use tauri_nspanel::objc2_app_kit::NSEvent;
+    use tauri_nspanel::ManagerExt;
+    let Some(state) = app.try_state::<AmbientPointer>() else {
+        return;
+    };
+    let Ok(panel) = app.get_webview_panel(WINDOW_AMBIENT) else {
+        return;
+    };
+    let mut pointer = state
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let window = panel.as_panel();
+    let rect = if panel.is_visible() {
+        pointer.rect
+    } else {
+        None
+    };
+    let frame = window.frame();
+    let mouse = NSEvent::mouseLocation();
+    let x = mouse.x - frame.origin.x;
+    let y = frame.origin.y + frame.size.height - mouse.y;
+    let hit = hit_test(pointer.hit.over, rect, x, y);
+    let was = std::mem::replace(&mut pointer.hit, hit);
+    drop(pointer);
+    if hit.inside != was.inside {
+        window.setIgnoresMouseEvents(!hit.inside);
+    }
+    if hit.over != was.over {
+        let _ = app.emit_to(WINDOW_AMBIENT, HOVER_EVENT, hit.over);
+    }
 }
 
 /// The primary (menu-bar) screen's display kind and anchor, in its top-left
@@ -252,27 +367,44 @@ fn primary_screen(
 }
 
 #[cfg(target_os = "macos")]
-fn fit_panel(app: &AppHandle, width: f64, height: f64) -> Option<AmbientDisplay> {
+fn fit_panel(
+    app: &AppHandle,
+    width: f64,
+    height: f64,
+    hit: Option<WindowRect>,
+) -> Option<AmbientDisplay> {
     use tauri_nspanel::objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
     use tauri_nspanel::ManagerExt;
     let mtm = MainThreadMarker::new()?;
     let panel = app.get_webview_panel(WINDOW_AMBIENT).ok()?;
     let (display, anchor, screen_height) = primary_screen(mtm)?;
-    if width <= 0.0 || height <= 0.0 {
+    let shown = width > 0.0 && height > 0.0;
+    if let Some(state) = app.try_state::<AmbientPointer>() {
+        let mut pointer = state
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pointer.rect = hit.filter(|_| shown).map(Bounds::from);
+    }
+    if !shown {
         panel.hide();
+        reconcile_pointer(app);
         return Some(display);
     }
     let frame = frame_at(anchor, width, height);
-    // One atomic frame change, so the window never shows a moved-but-not-
-    // resized state.
-    panel.as_panel().setFrame_display(
-        NSRect::new(
-            NSPoint::new(frame.x, screen_height - frame.y - frame.height),
-            NSSize::new(frame.width, frame.height),
-        ),
-        true,
+    let rect = NSRect::new(
+        NSPoint::new(frame.x, screen_height - frame.y - frame.height),
+        NSSize::new(frame.width, frame.height),
     );
+    // One atomic frame change, so the window never shows a moved-but-not-
+    // resized state, and none at all when nothing moved: WebKit shows a
+    // stale layer for a frame after every resize.
+    let window = panel.as_panel();
+    if window.frame() != rect {
+        window.setFrame_display(rect, true);
+    }
     panel.show();
+    reconcile_pointer(app);
     Some(display)
 }
 
@@ -327,8 +459,10 @@ fn fit_window(app: &AppHandle, width: f64, height: f64) -> Result<AmbientDisplay
 /// Places the ambient window as a `width` × `height` envelope in logical
 /// points, hung from the primary display's notch, menu bar or taskbar, and
 /// shows it. An empty envelope hides it. `levels` says whether the fitted
-/// face draws the live level, which streams only while it does. Returns the
-/// display as read for this fit.
+/// face draws the live level, which streams only while it does. `hit` is
+/// the rect the page draws in, in the window's top-left space: on macOS the
+/// window takes clicks and reports hover only there; elsewhere the page
+/// tracks hover itself. Returns the display as read for this fit.
 #[tauri::command]
 #[specta::specta]
 pub async fn fit_ambient(
@@ -336,6 +470,7 @@ pub async fn fit_ambient(
     width: f64,
     height: f64,
     levels: bool,
+    hit: Option<WindowRect>,
 ) -> Result<AmbientDisplay, CommandError> {
     let shown = width > 0.0 && height > 0.0;
     set_surface_visible(&app, LevelSurface::Ambient, shown && levels);
@@ -344,7 +479,7 @@ pub async fn fit_ambient(
         let (tx, rx) = tokio::sync::oneshot::channel();
         let handle = app.clone();
         app.run_on_main_thread(move || {
-            let _ = tx.send(fit_panel(&handle, width, height));
+            let _ = tx.send(fit_panel(&handle, width, height, hit));
         })
         .map_err(|e| CommandError::Internal {
             message: e.to_string(),
@@ -357,7 +492,10 @@ pub async fn fit_ambient(
             })
     }
     #[cfg(not(target_os = "macos"))]
-    fit_window(&app, width, height)
+    {
+        let _ = hit;
+        fit_window(&app, width, height)
+    }
 }
 
 #[cfg(test)]
@@ -371,6 +509,52 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn hovers_from_the_shape_and_leaves_only_past_its_slack() {
+        // The 224 × 38 notch centred in a 524-wide window.
+        let rest = Some(bounds(150.0, 0.0, 224.0, 38.0));
+        let lifted = Some(bounds(100.0, 0.0, 324.0, 42.0));
+        // Beside the notch, over the menu bar: no hover, clicks pass.
+        assert_eq!(hit_test(false, rest, 140.0, 10.0), PointerHit::default());
+        // Entering the bare notch hovers and takes clicks.
+        let hit = hit_test(false, rest, 160.0, 10.0);
+        assert_eq!(
+            hit,
+            PointerHit {
+                over: true,
+                inside: true
+            }
+        );
+        // Lifted, a pointer just past the edge stays over but lets clicks
+        // through; past the slack it leaves.
+        let edge = hit_test(true, lifted, 98.0, 44.0);
+        assert_eq!(
+            edge,
+            PointerHit {
+                over: true,
+                inside: false
+            }
+        );
+        assert!(!hit_test(true, lifted, 95.0, 10.0).over);
+        assert!(!hit_test(true, lifted, 200.0, 47.0).over);
+        // Not yet over, the slack doesn't count.
+        assert!(!hit_test(false, lifted, 98.0, 10.0).over);
+    }
+
+    #[test]
+    fn a_shape_shrinking_under_a_still_pointer_ends_the_hover() {
+        let lifted = Some(bounds(100.0, 0.0, 324.0, 42.0));
+        let rest = Some(bounds(150.0, 0.0, 224.0, 38.0));
+        let hit = hit_test(false, lifted, 120.0, 30.0);
+        assert!(hit.over);
+        assert_eq!(hit_test(hit.over, rest, 120.0, 30.0), PointerHit::default());
+    }
+
+    #[test]
+    fn a_hidden_window_hits_nothing() {
+        assert_eq!(hit_test(true, None, 10.0, 10.0), PointerHit::default());
     }
 
     #[test]

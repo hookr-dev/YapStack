@@ -1,4 +1,4 @@
-import type { AmbientDisplay, PresenceAction, ShellPresence } from "@/lib/tauri";
+import type { AmbientDisplay, PresenceAction, ShellPresence, WindowRect } from "@/lib/tauri";
 import type { AmbientFlash, AmbientSnapshot } from "@/lib/events";
 
 /** What the microphone is doing, as the ambient surface tells it. */
@@ -220,6 +220,58 @@ export function transitionEnvelope(from: Size, to: Size): Size {
     width: Math.max(from.width, to.width + 2 * OVERSHOOT),
     height: Math.max(from.height, to.height + OVERSHOOT),
   };
+}
+
+/** Room a fixed window keeps below the notch for the card's body, which is
+ *  at most a title, a detail line and a row of buttons. */
+const CARD_BODY_ROOM = 120;
+
+/**
+ * The one window a notch surface draws every face in. A resize shows a
+ * stale frame of the old layer, offset from the new one, so the window is
+ * sized once for the open card and grows only if a face ever outgrows it.
+ * It never shrinks while the display lasts; the area around the shape lets
+ * the pointer through.
+ */
+export function fixedEnvelope(display: Extract<AmbientDisplay, { kind: "notch" }>, current: Size, needs: Size): Size {
+  const card = transitionEnvelope(NO_SIZE, {
+    width: NOTCH_CARD_WIDTH + 2 * SHADOW_PAD,
+    height: Math.ceil(display.height + CARD_BODY_ROOM + SHADOW_PAD),
+  });
+  const grown = transitionEnvelope(NO_SIZE, needs);
+  return {
+    width: Math.max(current.width, card.width, grown.width),
+    height: Math.max(current.height, card.height, grown.height),
+  };
+}
+
+/** Where a `w` × `h` shape sits in a `window`-sized frame: centred, against
+ *  the anchored edge less its `near` pad. Null for a hidden window. */
+export function shapeRect(
+  shape: { w: number; h: number },
+  window: Size,
+  display: AmbientDisplay,
+  near: number,
+): WindowRect | null {
+  if (window.width === 0) return null;
+  const top = display.kind === "notch" || display.anchor === "top";
+  return {
+    x: (window.width - shape.w) / 2,
+    y: top ? near : window.height - near - shape.h,
+    width: shape.w,
+    height: shape.h,
+  };
+}
+
+/** How long a glance stays up at least, so a pointer that brushes the notch
+ *  doesn't flick it open and shut. */
+export const GLANCE_HOLD_MS = 600;
+
+/** How long to wait after the pointer leaves before closing: the grace, or
+ *  what remains of the glance's minimum hold if that is longer. */
+export function closeDelay(now: number, glancedAt: number | null, grace: number): number {
+  if (glancedAt === null) return grace;
+  return Math.max(grace, glancedAt + GLANCE_HOLD_MS - now);
 }
 
 /**

@@ -5,6 +5,7 @@ import { emit, listen } from "@tauri-apps/api/event";
 import { commands, type AmbientDisplay, type ShellPresence } from "@/lib/tauri";
 import { EVENTS } from "@/lib/events";
 import { Ambient, BLOCKED_CARD_MS, DWELL_MS, FLASH_MS, GRACE_MS } from "./Ambient";
+import { GLANCE_HOLD_MS } from "./model";
 
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
@@ -33,6 +34,13 @@ const tick = async (ms: number) => {
 const emitted = (event: string) =>
   vi.mocked(emit).mock.calls.filter(([name]) => name === event).map(([, p]) => p);
 const lastFit = () => vi.mocked(commands.fitAmbient).mock.lastCall;
+/** Ends the outgoing layers' fades, which jsdom never runs. */
+const endFades = async () => {
+  act(() => {
+    for (const el of document.querySelectorAll("[data-outgoing]")) fireEvent.animationEnd(el);
+  });
+  await flush();
+};
 
 const presence = (p: Partial<ShellPresence> = {}): ShellPresence => ({
   seq: 1,
@@ -76,28 +84,35 @@ afterEach(() => {
 });
 
 const NOTCH: AmbientDisplay = { kind: "notch", width: 191, height: 32 };
+/** The notch's one window: the 460-pt card, its shadow and overshoot, and
+ *  room below the notch for the card's body. */
+const STAGE = [524, 184] as const;
+/** The shape's rect, centred at the top of the notch's window. */
+const atTop = (width: number, height = 32) => ({ x: (524 - width) / 2, y: 0, width, height });
 const TASKBAR: AmbientDisplay = { kind: "pill", anchor: "bottom" };
 
 describe("Ambient", () => {
   it("asks main for a snapshot once it listens, and rests on the bare notch", async () => {
     await mount(NOTCH);
     expect(emitted(EVENTS.AMBIENT_REQUEST_SNAPSHOT)).toHaveLength(1);
-    expect(lastFit()).toEqual([191, 32, false]);
+    expect(lastFit()).toEqual([...STAGE, false, atTop(191)]);
     expect(screen.getByRole("status").textContent).toBe("");
   });
 
   it("grows live wings while recording and streams levels only then", async () => {
     await mount(NOTCH, { state: "capture", title: "Recording" });
     await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() - 65_000 } });
+    await endFades();
     expect(screen.getByText("1:05")).toBeInTheDocument();
     expect(screen.getAllByTestId("level-bar")).toHaveLength(4);
-    // Two 40-pt wings beside the notch, and levels on.
-    expect(lastFit()).toEqual([191 + 80, 32, true]);
+    // Two 40-pt wings beside the notch, and levels on, in the same window.
+    expect(lastFit()).toEqual([...STAGE, true, atTop(191 + 80)]);
 
     await fire(EVENTS.AMBIENT_SNAPSHOT, { session: null });
     await fire(EVENTS.SHELL_PRESENCE, presence({ seq: 2 }));
+    await endFades();
     expect(screen.queryAllByTestId("level-bar")).toHaveLength(0);
-    expect(lastFit()).toEqual([191, 32, false]);
+    expect(lastFit()).toEqual([...STAGE, false, atTop(191)]);
   });
 
   it("shows Dictating wings without a recording", async () => {
@@ -119,6 +134,7 @@ describe("Ambient", () => {
     await tick(FLASH_MS - 1);
     expect(screen.getByText("Pasted")).toBeInTheDocument();
     await tick(1);
+    await endFades();
     expect(screen.queryByText("Pasted")).not.toBeInTheDocument();
   });
 
@@ -142,6 +158,7 @@ describe("Ambient", () => {
     expect(screen.getByText("Microphone unavailable")).toBeInTheDocument();
     const fix = screen.getByRole("button", { name: "Open settings" });
     await tick(BLOCKED_CARD_MS);
+    await endFades();
     expect(fix).not.toBeInTheDocument();
     expect(screen.getByText("Mic unavailable")).toBeInTheDocument();
 
@@ -171,6 +188,8 @@ describe("Ambient", () => {
     await tick(1);
     expect(screen.getByLabelText("Rewind")).toBeInTheDocument();
 
+    // Past the glance's minimum hold, a leave closes after the grace.
+    await tick(GLANCE_HOLD_MS);
     await fire(EVENTS.AMBIENT_HOVER, false);
     await tick(GRACE_MS - 1);
     await fire(EVENTS.AMBIENT_HOVER, true);
@@ -178,7 +197,44 @@ describe("Ambient", () => {
     expect(screen.getByLabelText("Rewind")).toBeInTheDocument();
     await fire(EVENTS.AMBIENT_HOVER, false);
     await tick(GRACE_MS);
+    await endFades();
     expect(screen.queryByLabelText("Rewind")).not.toBeInTheDocument();
+  });
+
+  it("holds a glance open a moment even if the pointer leaves at once", async () => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await fire(EVENTS.AMBIENT_HOVER, true);
+    await tick(DWELL_MS);
+    await fire(EVENTS.AMBIENT_HOVER, false);
+    await tick(GRACE_MS);
+    expect(screen.getByLabelText("Rewind").closest("[data-outgoing]")).toBeNull();
+    await tick(GLANCE_HOLD_MS - GRACE_MS);
+    // Closed: the glance's content fades out instead of vanishing.
+    const leaving = screen.getByLabelText("Rewind").closest("[data-outgoing]");
+    expect(leaving).toHaveAttribute("inert");
+    expect(leaving).toHaveAttribute("aria-hidden", "true");
+    await endFades();
+    expect(screen.queryByLabelText("Rewind")).not.toBeInTheDocument();
+  });
+
+  it("draws every notch face in one window, and reports where the shape is", async () => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await fire(EVENTS.AMBIENT_HOVER, true);
+    await tick(DWELL_MS);
+    // Lifted: 191 + two 40-pt wings + 16, and at least 38 tall.
+    expect(lastFit()).toEqual([...STAGE, false, atTop(287, 38)]);
+    act(() => screen.getByRole("status").click());
+    await flush();
+    expect(lastFit()?.[3]).toEqual(atTop(460, 32));
+    act(() => screen.getByRole("status").click());
+    await flush();
+    const sizes = vi
+      .mocked(commands.fitAmbient)
+      .mock.calls.filter(([width]) => width > 0)
+      .map(([width, height]) => [width, height]);
+    expect(new Set(sizes.map(String))).toEqual(new Set([String(STAGE)]));
   });
 
   it("opens the live card on click and stops the recording from it", async () => {
@@ -187,7 +243,8 @@ describe("Ambient", () => {
     act(() => screen.getByRole("status").click());
     await flush();
     expect(screen.getByText("Standup")).toBeInTheDocument();
-    expect(lastFit()?.[0]).toBe(460 + 48);
+    expect(lastFit()?.slice(0, 2)).toEqual([...STAGE]);
+    expect(lastFit()?.[3]?.width).toBe(460);
     act(() => screen.getByRole("button", { name: "Stop" }).click());
     await flush();
     expect(emitted(EVENTS.TRAY_STOP_SESSION)).toHaveLength(1);
@@ -197,7 +254,7 @@ describe("Ambient", () => {
   it("stays hidden while idle on a pill display", async () => {
     platform.isMac = false;
     await mount(TASKBAR);
-    expect(lastFit()).toEqual([0, 0, false]);
+    expect(lastFit()).toEqual([0, 0, false, null]);
     expect(screen.getByRole("status").textContent).toBe("");
   });
 
@@ -207,8 +264,9 @@ describe("Ambient", () => {
     await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
     expect(lastFit()?.[0]).toBeGreaterThan(0);
     await fire(EVENTS.OVERLAY_PANEL_VISIBILITY, { label: "dictation", visible: true });
+    await endFades();
     expect(screen.queryAllByTestId("level-bar")).toHaveLength(0);
-    expect(lastFit()).toEqual([0, 0, false]);
+    expect(lastFit()).toEqual([0, 0, false, null]);
     await fire(EVENTS.OVERLAY_PANEL_VISIBILITY, { label: "dictation", visible: false });
     expect(screen.getAllByTestId("level-bar")).toHaveLength(4);
   });
@@ -224,7 +282,7 @@ describe("Ambient", () => {
     await tick(DWELL_MS);
     expect(lastFit()?.[1]).toBe(72);
     fireEvent.pointerLeave(screen.getByRole("status"));
-    await tick(GRACE_MS);
+    await tick(GLANCE_HOLD_MS);
     expect(lastFit()?.[1]).toBe(68);
   });
 });
