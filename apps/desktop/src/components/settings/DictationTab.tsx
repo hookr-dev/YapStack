@@ -454,7 +454,7 @@ export function DictationTab() {
   return (
     <>
       {/* Main toggle */}
-      <div className="flex items-center justify-between">
+      <div data-setting-id="dictation" className="flex items-center justify-between">
         <div>
           <h3 className="text-xs font-medium">Voice Dictation</h3>
           <p className="text-xs text-muted-foreground mt-0.5">
@@ -473,7 +473,7 @@ export function DictationTab() {
           <Separator />
 
           {/* Activation mode */}
-          <div className="flex items-center justify-between">
+          <div data-setting-id="activation-mode" className="flex items-center justify-between">
             <div>
               <Label className="text-xs">Activation Mode</Label>
               <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -502,7 +502,7 @@ export function DictationTab() {
 
           <Separator />
 
-          <div className="flex items-center justify-between">
+          <div data-setting-id="lower-volume" className="flex items-center justify-between">
             <div>
               <Label className="text-xs">Lower volume while dictating</Label>
               <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -520,7 +520,7 @@ export function DictationTab() {
           <Separator />
 
           {/* Slots */}
-          <div className="space-y-2">
+          <div data-setting-id="dictation-slots" className="space-y-2">
             <Label className="text-xs text-muted-foreground">
               Dictation Slots
             </Label>
@@ -552,7 +552,7 @@ export function DictationTab() {
           <PersonalWordsSection />
 
           <AdvancedFold>
-            <div className="space-y-1.5">
+            <div data-setting-id="duck-amount" className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <Label className="text-xs text-muted-foreground">Reduce volume by</Label>
                 <span className="text-[11px] text-muted-foreground tabular-nums">

@@ -36,7 +36,10 @@ function ShortcutRow({
     : formatShortcutDisplay(binding);
 
   return (
-    <div className="flex items-center justify-between py-1.5 group">
+    <div
+      data-setting-id={shortcut.isDictation ? undefined : `shortcut-${shortcut.id}`}
+      className="flex items-center justify-between py-1.5 group"
+    >
       <div className="flex flex-col gap-0.5 min-w-0">
         <div className="flex items-center gap-1.5">
           <span className="text-xs font-medium">{shortcut.label}</span>
@@ -269,7 +272,7 @@ export function ShortcutsTab() {
   const hasAnyOverride = Object.keys(overrides).length > 0;
 
   return (
-    <div className="space-y-6">
+    <div data-setting-id="shortcuts" className="space-y-6">
       {/* Header with reset all */}
       <div className="flex items-center justify-between">
         <div>

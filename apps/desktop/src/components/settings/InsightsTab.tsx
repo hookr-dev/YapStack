@@ -74,7 +74,7 @@ export function InsightsTab() {
   return (
     <>
       {/* Master toggle */}
-      <div className="flex items-center justify-between gap-6">
+      <div data-setting-id="insights" className="flex items-center justify-between gap-6">
         <div className="min-w-0 max-w-prose">
           <h3 className="text-xs font-medium">Live insights</h3>
           <p className="text-xs text-muted-foreground mt-0.5">
@@ -93,7 +93,7 @@ export function InsightsTab() {
           <Separator />
 
           {/* Default Insight picker — drives session-start auto-load only. */}
-          <div className="flex items-center justify-between gap-6">
+          <div data-setting-id="default-insight" className="flex items-center justify-between gap-6">
             <div className="min-w-0 max-w-prose">
               <Label className="text-xs">Default Insight</Label>
               <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -124,7 +124,7 @@ export function InsightsTab() {
           <Separator />
 
           {/* Slots list */}
-          <div className="space-y-2">
+          <div data-setting-id="insight-list" className="space-y-2">
             <Label className="text-xs text-muted-foreground">Insights</Label>
             {hasSlots ? (
               <div className="space-y-2">

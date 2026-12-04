@@ -169,7 +169,7 @@ export function SyncTab() {
     isCommandNotFound(syncStatus.lastError, "sync_status")
   ) {
     return (
-      <div className="space-y-2">
+      <div data-setting-id="sync" className="space-y-2">
         <div className="flex items-center gap-2">
           <Label className="text-xs">Sync</Label>
           <Badge variant="outline" className="text-2xs">
@@ -204,7 +204,7 @@ export function SyncTab() {
     if (midway && syncStatus?.removed) {
       return (
         <>
-          <div className="flex flex-col items-center rounded-xl border bg-gradient-to-b from-amber-500/[0.08] to-transparent px-6 py-8 text-center">
+          <div data-setting-id="sync" className="flex flex-col items-center rounded-xl border bg-gradient-to-b from-amber-500/[0.08] to-transparent px-6 py-8 text-center">
             <DevicesIllustration className="mb-5" />
             <h3 className="mb-1 text-base font-semibold">This device was removed</h3>
             <p className="mb-5 max-w-sm text-xs text-muted-foreground">
@@ -221,7 +221,7 @@ export function SyncTab() {
     }
     return (
       <>
-        <div className="flex flex-col items-center rounded-xl border bg-gradient-to-b from-primary/[0.06] to-transparent px-6 py-8 text-center">
+        <div data-setting-id="sync" className="flex flex-col items-center rounded-xl border bg-gradient-to-b from-primary/[0.06] to-transparent px-6 py-8 text-center">
           <DevicesIllustration className="mb-5" />
           <h3 className="mb-1 text-base font-semibold">Your notes on every device</h3>
           <p className="mb-5 max-w-sm text-xs text-muted-foreground">
@@ -261,7 +261,7 @@ export function SyncTab() {
 
   return (
     <>
-      <div className="space-y-2">
+      <div data-setting-id="sync" className="space-y-2">
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-0.5">
             <Label className="text-xs">Sync</Label>

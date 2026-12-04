@@ -78,7 +78,7 @@ export function PersonalWordsSection() {
   const save = (personalWords: PersonalWord[]) => updateSettings({ personalWords });
 
   return (
-    <div className="space-y-2">
+    <div data-setting-id="personal-words" className="space-y-2">
       <div>
         <Label className="text-xs text-muted-foreground">Your words</Label>
         <p className="text-[11px] text-muted-foreground mt-0.5">

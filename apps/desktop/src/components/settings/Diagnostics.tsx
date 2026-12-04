@@ -116,7 +116,7 @@ export function Diagnostics() {
   };
 
   return (
-    <section aria-labelledby="diagnostics-heading" className="space-y-4">
+    <section data-setting-id="diagnostics" aria-labelledby="diagnostics-heading" className="space-y-4">
       <div className="flex items-start justify-between gap-4">
         <div className="space-y-0.5">
           <h3 id="diagnostics-heading" className="text-sm font-medium">
@@ -240,7 +240,7 @@ export function Diagnostics() {
         </Group>
       </div>
 
-      <div className="space-y-2">
+      <div data-setting-id="logs" className="space-y-2">
         <h4 className="text-xs font-medium text-muted-foreground">Logs</h4>
         <div className="overflow-hidden rounded-md border">
           <LogsPanel />
