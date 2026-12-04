@@ -2,13 +2,20 @@
 //! any other binding of this crate must produce the same output for them.
 
 use serde::Deserialize;
-use yapstack_polish::{is_non_actionable, polish_text, PolishOptions};
+use yapstack_polish::{detect_language, is_non_actionable, polish_text, Language, PolishOptions};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Vectors {
     polish: Vec<PolishCase>,
     non_actionable: Vec<DropCase>,
+    language: Vec<LanguageCase>,
+}
+
+#[derive(Deserialize)]
+struct LanguageCase {
+    text: String,
+    english: bool,
 }
 
 #[derive(Deserialize)]
@@ -57,5 +64,17 @@ fn polishing_twice_changes_nothing() {
 fn non_actionable_vectors() {
     for case in vectors().non_actionable {
         assert_eq!(is_non_actionable(&case.text), case.drop, "{:?}", case.text);
+    }
+}
+
+#[test]
+fn language_vectors() {
+    for case in vectors().language {
+        let expected = if case.english {
+            Language::English
+        } else {
+            Language::Other
+        };
+        assert_eq!(detect_language(&case.text), expected, "{:?}", case.text);
     }
 }

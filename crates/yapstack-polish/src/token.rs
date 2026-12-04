@@ -146,6 +146,17 @@ fn joins_previous(token: &Token<'_>) -> bool {
     matches!(token, Token::Punct(p) if p.starts_with([',', '.']))
 }
 
+/// Uppercases the first letter, for a word that now opens a sentence.
+pub(crate) fn capitalize(word: Cow<'_, str>) -> Cow<'_, str> {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) if first.is_lowercase() => {
+            Cow::Owned(first.to_uppercase().chain(chars).collect())
+        }
+        _ => word,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
