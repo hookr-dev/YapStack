@@ -71,13 +71,13 @@ export function DictationFeedEntry({
               {formatTime12h(entry.created_at)}
             </span>
             <span className="text-muted-foreground/40">·</span>
-            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium truncate max-w-24">
+            <span className="rounded-full bg-muted px-1.5 py-0.5 text-2xs font-medium truncate max-w-24">
               {entry.slot_name}
             </span>
             {entry.ai_enabled === 1 && (
               <>
                 <span className="text-muted-foreground/40">·</span>
-                <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-2xs font-medium text-amber-600 dark:text-amber-400">
                   <Bot className="h-2.5 w-2.5" />
                   AI
                 </span>
@@ -88,7 +88,7 @@ export function DictationFeedEntry({
                 <span className="text-muted-foreground/40">·</span>
                 <button
                   onClick={handleOpenNote}
-                  className="inline-flex items-center gap-0.5 rounded-full bg-blue-500/10 px-1.5 py-0.5 text-[10px] font-medium text-blue-500 hover:bg-blue-500/20 transition-colors"
+                  className="inline-flex items-center gap-0.5 rounded-full bg-blue-500/10 px-1.5 py-0.5 text-2xs font-medium text-blue-500 hover:bg-blue-500/20 transition-colors"
                 >
                   <FileText className="h-2.5 w-2.5" />
                   Note

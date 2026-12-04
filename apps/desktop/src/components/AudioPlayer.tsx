@@ -322,7 +322,7 @@ export function AudioPlayer({
               }
               onResume();
             }}
-            className="text-red-500 hover:text-red-500 hover:bg-red-500/10"
+            className="text-capture hover:text-capture hover:bg-capture/10"
             title="Resume recording"
           >
             <Circle className="h-3 w-3 fill-current" />

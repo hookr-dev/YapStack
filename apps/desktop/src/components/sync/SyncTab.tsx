@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AdvancedFold } from "@/components/settings/AdvancedFold";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -171,11 +172,11 @@ export function SyncTab() {
       <div className="space-y-2">
         <div className="flex items-center gap-2">
           <Label className="text-xs">Sync</Label>
-          <Badge variant="outline" className="text-[10px]">
+          <Badge variant="outline" className="text-2xs">
             Not in this build
           </Badge>
         </div>
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           This copy of YapStack was built without the optional sync feature, so
           there is nothing to set up here — everything you record stays on this
           device. Official releases include sync. To build it yourself, compile
@@ -264,7 +265,7 @@ export function SyncTab() {
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-0.5">
             <Label className="text-xs">Sync</Label>
-            <p className="text-[10px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               Your notes and recordings, the same on every device.
             </p>
           </div>
@@ -357,44 +358,10 @@ export function SyncTab() {
 
       <Separator />
 
-      {/* Server + account: quiet identity rows. */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <Label className="text-xs">Server</Label>
-          <p className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-            <Lock className="h-3 w-3" />
-            {hostOnly(status.serverUrl)}
-          </p>
-        </div>
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button size="sm" variant="ghost" className="text-xs">
-              Change
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Change sync server?</AlertDialogTitle>
-              <AlertDialogDescription>
-                Changing servers signs this device out and stops syncing. Your
-                notes on this device are untouched. You can set up sync again
-                with the new server afterwards.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={() => void handleSignOut()}>
-                Sign out & change
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      </div>
-
       <div className="flex items-center justify-between gap-3">
         <div className="space-y-0.5">
           <Label className="text-xs">Sync on this device</Label>
-          <p className="text-[10px] text-muted-foreground">
+          <p className="text-2xs text-muted-foreground">
             Stop syncing here without signing out. Turn it back on any time.
           </p>
         </div>
@@ -425,7 +392,7 @@ export function SyncTab() {
       <div className="flex items-center justify-between gap-3">
         <div className="space-y-0.5">
           <Label className="text-xs">Account</Label>
-          <p className="text-[10px] text-muted-foreground">{status.email}</p>
+          <p className="text-2xs text-muted-foreground">{status.email}</p>
         </div>
         <div className="flex items-center gap-1">
         <ChangePasswordDialog />
@@ -454,6 +421,41 @@ export function SyncTab() {
         </AlertDialog>
         </div>
       </div>
+
+      <AdvancedFold>
+        <div className="flex items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <Label className="text-xs">Server</Label>
+            <p className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+              <Lock className="h-3 w-3" />
+              {hostOnly(status.serverUrl)}
+            </p>
+          </div>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button size="sm" variant="ghost" className="text-xs">
+                Change
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Change sync server?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Changing servers signs this device out and stops syncing. Your
+                  notes on this device are untouched. You can set up sync again
+                  with the new server afterwards.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction onClick={() => void handleSignOut()}>
+                  Sign out & change
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
+      </AdvancedFold>
 
       {wizardEl}
     </>
@@ -516,7 +518,7 @@ function DeviceTile({
       </span>
       <div className="min-w-0 space-y-0.5">
         <p className="truncate text-xs font-medium">{label}</p>
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           {device.isSelf ? "This device" : (name ?? "Approved")}
         </p>
       </div>
@@ -541,7 +543,7 @@ function RemoveDeviceButton({
       <AlertDialogTrigger asChild>
         <button
           type="button"
-          className="text-[10px] text-muted-foreground underline-offset-2 hover:underline"
+          className="text-2xs text-muted-foreground underline-offset-2 hover:underline"
           aria-label={`Remove ${label}`}
         >
           Remove
@@ -687,7 +689,7 @@ function PendingDeviceTile({
       </span>
       <div className="min-w-0 space-y-0.5">
         <p className="truncate text-xs font-medium">{device.label ?? "New device"}</p>
-        <p className="text-[10px] text-amber-700 dark:text-amber-300">Wants to join</p>
+        <p className="text-2xs text-amber-700 dark:text-amber-300">Wants to join</p>
       </div>
       <DeviceApprovalDialog
         device={device}
@@ -809,7 +811,7 @@ function SyncStatusLine({ status, display }: { status: SyncStatus; display: Sync
 }
 
 function StatusBadge({ display }: { display: SyncDisplay }) {
-  const cls = "shrink-0 text-[10px]";
+  const cls = "shrink-0 text-2xs";
   if (display.tone === "destructive") {
     return <Badge variant="destructive" className={cls}>{display.label}</Badge>;
   }
@@ -895,7 +897,7 @@ function AudioBackupRow({ status, onRetried }: { status: SyncStatus; onRetried: 
       <div className="space-y-0.5">
         <Label className="text-xs">Audio backup</Label>
         <p
-          className={`flex items-center gap-1.5 text-[10px] ${
+          className={`flex items-center gap-1.5 text-2xs ${
             audio.state === "failed" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
           }`}
         >
@@ -977,7 +979,7 @@ function DownloadedAudioRow() {
     <div className="view-enter flex items-center justify-between gap-3">
       <div className="space-y-0.5">
         <Label className="text-xs">Downloaded audio</Label>
-        <p className="text-[10px] text-muted-foreground">
+        <p className="text-2xs text-muted-foreground">
           {formatBytes(stats.bytes)} from your other devices, kept for playback until you
           clear it.
         </p>

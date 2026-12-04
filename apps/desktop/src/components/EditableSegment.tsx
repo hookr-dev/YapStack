@@ -221,7 +221,7 @@ export const EditableSegment = memo(forwardRef<
         </div>
         <div
           className={cn(
-            "flex items-center gap-1 text-[9px] text-muted-foreground/60",
+            "flex items-center gap-1 text-2xs text-muted-foreground/60",
             isMic ? "justify-end" : "justify-start",
           )}
         >

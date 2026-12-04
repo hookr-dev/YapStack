@@ -24,9 +24,28 @@ All colors use [OKLch](https://oklch.com). Runtime values are defined twice: onc
 | Primary | `--primary`, `--primary-foreground` |
 | Secondary / muted / accent | `--secondary`, `--secondary-foreground`, `--muted`, `--muted-foreground`, `--accent`, `--accent-foreground` |
 | Destructive | `--destructive` |
+| Status | `--capture`, `--listening`, `--success` |
 | Form | `--border`, `--input`, `--ring` |
 | Charts | `--chart-1` … `--chart-5` |
 | Sidebar | `--sidebar`, `--sidebar-foreground`, `--sidebar-primary`, `--sidebar-primary-foreground`, `--sidebar-accent`, `--sidebar-accent-foreground`, `--sidebar-border`, `--sidebar-ring` |
+
+### Color rules
+
+- **Primary is ink.** `--primary` is near-black in light and near-white in dark. Primary buttons look the same in both themes and carry no hue.
+- **Amber means capture in progress.** `capture` is for a recording session or an active dictation only: dots, rings, tints and the record control. Never use amber for warnings, badges or emphasis.
+- **Red means error.** `destructive` is for failures and destructive actions only. It never marks a live recording.
+- **Passive listening is quiet.** When the always-on buffer is capturing (Rewind on) and nothing is recording, use `listening`, a neutral ink dot with no pulse. Working states (loading, transcribing, saving) use `muted-foreground`, optionally with `animate-pulse` or a spinner.
+- **Success is brief.** `success` is for short outcomes such as Pasted or Copied. It is not a resting state.
+- Color is never the only signal. Status text sits next to the dot or ring, and amber or green text on a light surface fails contrast, so labels stay `text-foreground` or `text-muted-foreground` beside an amber dot.
+- No inline `rgba()` glows or `border-white/[…]` on overlays. Use `border-border` and the shadow scale.
+
+### Type floor
+
+Nothing renders below **11px**. `text-2xs` (11px, in `@theme`) is the smallest size, for badges, kbd hints and tabular meta. `text-xs` (12px) is secondary text, `text-sm` (14px) is body. Don't add `text-[9px]` or `text-[10px]`; carry hierarchy with color and weight instead.
+
+### Motion
+
+`--duration-state` (200ms) and `--ease-state` live on `:root`. State changes such as a label or ring swap use `transition-colors duration-(--duration-state) ease-(--ease-state)`; CSS animations use `var(--duration-state) var(--ease-state)`. Under `prefers-reduced-motion: reduce` the duration is 0ms, so anything on the token stops animating with no extra code.
 
 ### Radius scale
 

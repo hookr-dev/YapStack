@@ -223,7 +223,7 @@ function CitationChip({
   const preview =
     segment.text.length > 80 ? segment.text.slice(0, 80) + "..." : segment.text;
   const chipClass =
-    "inline-flex items-center gap-0.5 rounded bg-accent px-1 py-0.5 text-[10px] font-medium text-accent-foreground align-baseline";
+    "inline-flex items-center gap-0.5 rounded bg-accent px-1 py-0.5 text-2xs font-medium text-accent-foreground align-baseline";
 
   return (
     <Tooltip>
