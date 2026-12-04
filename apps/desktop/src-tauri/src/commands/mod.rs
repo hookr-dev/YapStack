@@ -1,3 +1,4 @@
+pub mod ambient;
 pub mod audio;
 pub mod audio_level;
 pub mod capture;
@@ -130,11 +131,27 @@ fn ensure_overlay_label(label: &str) -> Result<(), error::CommandError> {
     }
 }
 
-/// The dictation overlay draws the live level while it is shown.
-fn set_level_surface(app: &tauri::AppHandle, label: &str, visible: bool) {
+/// Rust → every window: an overlay panel was shown or hidden.
+pub const OVERLAY_VISIBILITY_EVENT: &str = "overlay-panel:visibility";
+
+#[derive(Clone, Serialize)]
+struct OverlayVisibility<'a> {
+    label: &'a str,
+    visible: bool,
+}
+
+/// Records that an overlay was shown or hidden: the dictation overlay draws
+/// the live level while it is shown, and surfaces that share its spot on
+/// screen make way for it.
+fn set_overlay_visible(app: &tauri::AppHandle, label: &str, visible: bool) {
     if label == "dictation" {
         audio_level::set_surface_visible(app, audio_level::LevelSurface::DictationOverlay, visible);
     }
+    let _ = tauri::Emitter::emit(
+        app,
+        OVERLAY_VISIBILITY_EVENT,
+        OverlayVisibility { label, visible },
+    );
 }
 
 #[tauri::command]
@@ -144,7 +161,7 @@ pub async fn show_overlay_panel(
     label: String,
 ) -> Result<(), error::CommandError> {
     ensure_overlay_label(&label)?;
-    set_level_surface(&app, &label, true);
+    set_overlay_visible(&app, &label, true);
     #[cfg(target_os = "macos")]
     {
         let app_clone = app.clone();
@@ -239,7 +256,7 @@ pub async fn hide_overlay_panel(
     label: String,
 ) -> Result<(), error::CommandError> {
     ensure_overlay_label(&label)?;
-    set_level_surface(&app, &label, false);
+    set_overlay_visible(&app, &label, false);
     #[cfg(target_os = "macos")]
     {
         let app_clone = app.clone();

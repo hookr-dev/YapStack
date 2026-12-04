@@ -426,6 +426,21 @@ async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
 }
 },
 /**
+ * Places the ambient window as a `width` × `height` envelope in logical
+ * points, hung from the primary display's notch, menu bar or taskbar, and
+ * shows it. An empty envelope hides it. `levels` says whether the fitted
+ * face draws the live level, which streams only while it does. Returns the
+ * display as read for this fit.
+ */
+async fitAmbient(width: number, height: number, levels: boolean) : Promise<Result<AmbientDisplay, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("fit_ambient", { width, height, levels }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Snapshot of recent entries from the in-memory ring buffer.
  * `limit` caps the number returned (default 500 = the full buffer).
  */
@@ -866,6 +881,24 @@ async writeTextFile(path: string, contents: string) : Promise<Result<null, Comma
 
 /** user-defined types **/
 
+/**
+ * Which edge of the window is pinned: the top edge hangs down from the
+ * screen top or the menu bar; the bottom edge rests on a bottom taskbar.
+ */
+export type AmbientAnchor = "top" | "bottom"
+/**
+ * What the primary display offers the ambient surface.
+ */
+export type AmbientDisplay =
+/**
+ * A notched screen. The size is the black shape that covers the
+ * hardware notch, bezel overlap included, in points.
+ */
+{ kind: "notch"; width: number; height: number } |
+/**
+ * No notch: a floating pill hung off the menu bar or the taskbar.
+ */
+{ kind: "pill"; anchor: AmbientAnchor }
 /**
  * Fetched-audio cache footprint for the sync panel row ("Fetched audio: N MB — Clear").
  */
