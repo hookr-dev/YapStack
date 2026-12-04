@@ -1,4 +1,4 @@
-import { check } from "@tauri-apps/plugin-updater";
+import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 
 export type UpdateStatus =
@@ -18,6 +18,26 @@ export async function checkForUpdate(): Promise<UpdateStatus> {
     version: update.version,
     body: update.body ?? undefined,
   };
+}
+
+/** An update downloaded in the background, held until the user restarts. */
+let downloaded: Update | null = null;
+
+/** Downloads the latest update without installing it, so the restart that
+ *  installs it is quick. Returns the version, or null when there is none. */
+export async function downloadUpdate(): Promise<{ version: string; body: string | undefined } | null> {
+  const update = await check();
+  if (!update) return null;
+  await update.download();
+  downloaded = update;
+  return { version: update.version, body: update.body ?? undefined };
+}
+
+/** Installs what {@link downloadUpdate} fetched and restarts. */
+export async function installDownloadedUpdate(): Promise<void> {
+  if (!downloaded) throw new Error("No downloaded update");
+  await downloaded.install();
+  await relaunch();
 }
 
 export async function downloadAndInstallUpdate(
