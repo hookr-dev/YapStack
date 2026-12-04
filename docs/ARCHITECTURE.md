@@ -16,6 +16,7 @@ yapstack/
 │   ├── yapstack-transcription-sidecar/  # Standalone Parakeet inference binary
 │   ├── yapstack-crypto/           # E2E primitives: AEAD envelopes, KDFs, roster signing, KATs
 │   ├── yapstack-sync/             # Sync engine: CRDT capture/merge, outbox, audio blobs, transport
+│   ├── yapstack-schema/           # Local SQLite schema: migration list, open policy, read-only open
 │   ├── yapstack-server/           # Self-hostable blind relay (axum + Postgres + MinIO)
 │   └── yapstack-entitlements/     # Typed quantitative limits (Limit::Unlimited | Max) + admin contract
 ├── apps/
@@ -37,6 +38,7 @@ yapstack-desktop
 ├── yapstack-transcription
 │   └── yapstack-common
 ├── yapstack-common
+├── yapstack-schema
 └── (feature `sync`) yapstack-sync
     ├── yapstack-crypto
     └── yapstack-common
@@ -62,6 +64,11 @@ Shared types used across all crates. No business logic.
 - `types.rs` — Domain types (`CaptureState`, `CaptureSource`, `PermissionStatus`, `EngineKind`, etc.). `TranscriptSegment` carries an optional `speaker_id` for Parakeet+Sortformer output. IPC protocol (`SidecarRequest`, `SidecarResponse`) is engine-agnostic; `Transcribe` carries an optional `diarization: bool`.
 - `engines.rs` — Static `engine_catalogue()` exposing `EngineDescriptor { kind, display_name, languages, supports_diarization }` per engine (one entry today: Parakeet). Single source of truth for engine capabilities + supported languages, consumed by both backend validation and the frontend (via the `get_engine_catalogue` Tauri command).
 - `hallucination.rs` — Two-tier filler/outro pattern tables: `is_always_reject(text)` (canned outros, dropped at any confidence) and `is_marginal_reject(text)` (short fillers, dropped only at low confidence by the caller).
+
+### yapstack-schema
+The local `yapstack.db` schema (ADR 0014). Pure Rust on `rusqlite`; no Tauri. Depended on by the desktop app, and later by the agent-access read layer and the iOS build.
+- `migrations.rs` — `migrations()`, the numbered migration list, with `Migration`, `MigrationKind` and `SchemaObject`. The desktop runner (`db_service::run_migrations`) applies them and records each in `_sqlx_migrations` (`SQLX_MIGRATIONS_DDL`).
+- `lib.rs` — the open policy: `apply_pragmas` (WAL, `foreign_keys`, `BUSY_TIMEOUT`), and `open_read_only` for processes other than the app, which refuses a database migrated past `newest_version()`.
 
 ### yapstack-audio
 All audio capture and processing. Core of the application.
@@ -456,7 +463,7 @@ Startup also runs `db::ensure_runtime_schema()` *before* the command backend ser
 
 ### Frontend (TypeScript)
 - **State**: Zustand store (`stores/appStore.ts`) with persisted settings (**version 33**, migrations for schema changes). Settings include capture source, **selected engine** (`"Parakeet"`, the only engine per ADR 0005; v33 rewrites any other persisted value), **selected Parakeet variant** (`"TdtV3Int8"`, the only one; v33 rewrites a persisted `"TdtV3"`), **diarization enabled**, **per-session `speakerNames` map** (renames `Speaker N` → custom labels, persisted client-side), language (kept even when the engine doesn't list it), theme, sidebar state, buffer size, AI settings, shortcut bindings, audio save location, dictation settings, `showRecordingIndicator`. The store also caches the engine catalogue (`engineCatalogue: EngineDescriptorDto[]`) and Parakeet/Sortformer download status (`parakeetModels`, `sortformerStatus`) loaded on `autoSetup`.
-- **Persistence**: SQLite through the repo-owned command backend (`db_service.rs` + `lib/db-backend.ts`, consumed by `lib/db.ts`) for sessions, segments, notes, note versions, folders, session_folders (many-to-many), chat messages, dictation history, tags, session_tags, FTS5 search tables, and `session_audio_parts`. DB file at app data dir. 17 SQL migration versions; `segments.speaker_id INTEGER` is added by the frontend's `getDb()` after migrations run (or by the sync engine's out-of-band ALTER on a CRR database).
+- **Persistence**: SQLite through the repo-owned command backend (`db_service.rs` + `lib/db-backend.ts`, consumed by `lib/db.ts`) for sessions, segments, notes, note versions, folders, session_folders (many-to-many), chat messages, dictation history, tags, session_tags, FTS5 search tables, and `session_audio_parts`. DB file at app data dir. Every table, index, FTS5 table and trigger comes from the numbered migrations in `crates/yapstack-schema`.
 - **Type generation**: Specta-generated types in `src/lib/types.ts` (auto-generated, excluded from tsconfig). Tauri command wrappers in `src/lib/tauri.ts`.
 - **Serialization queue**: `onLiveSegment` uses a promise queue (`segmentQueueTail`) to prevent concurrent backfill + live events from racing on DB writes.
 - **Hooks**: `useAutoSetup` (engine init), `useCaptureEvents` (backend status push), `useLiveTranscriptionEvents` (segment/phase/backfill/session-part-ready/session-wav-error events), `useCreateSession` (session creation guard), `useDownloadProgress` (model download), `useKeyboardShortcuts` (in-app capture-phase keydown in AppLayout), `useGlobalShortcuts` (Tauri global-shortcut plugin in App.tsx), `useDictation` (hold-to-talk or toggle mode voice dictation lifecycle in App.tsx; also registers Escape as a global hotkey while non-idle for cancel), `useDictationEntry` (per-row state for `DictationFeedEntry` and `DictationTrayItem` — copy/play/move-to-note/delete handlers), `useRecordingIndicator` (show/hide floating overlay when recording + unfocused, in App.tsx), `useTrayEvents` (listen for tray menu actions, in AppLayout), `useChatMessages` (chat message lifecycle: send, stream, tool execution, undo, DB persistence).
@@ -482,7 +489,7 @@ Startup also runs `db::ensure_runtime_schema()` *before* the command backend ser
 The persisted domain model. All writes flow through the repo-owned command backend via `lib/db.ts`; the DB file lives in the app data dir.
 
 - **Sessions** (`sessions`) — capture + transcription root. Owns a title, pinned flag, start/end timestamps, zero-or-more `session_audio_parts` rows (one per recording run; resumed sessions append a new part), and optional note via `notes.session_id` FK. `session_type` distinguishes `"transcription"` (recorded + transcribed) from `"manual"` (no transcript — note-only).
-- **Segments** (`segments`) — transcript rows keyed by session, with timestamps, text, and an optional `speaker_id`. Writes serialize through the `segmentQueueTail` promise queue to prevent backfill / live races. `speaker_id` is added by the frontend's `getDb()` after migrations run (outside the migration list — see API_REFERENCE schema note).
+- **Segments** (`segments`) — transcript rows keyed by session, with timestamps, text, and an optional `speaker_id`. Writes serialize through the `segmentQueueTail` promise queue to prevent backfill / live races. `speaker_id` comes from migration v31.
 - **Notes** (`notes`) + **note versions** (`note_versions`) — rich-text body (Tiptap HTML). Versions persist the history for restore. One note per session.
 - **Folders** (`folders`) — nested via `parent_id` (root has null). Carry `icon`, `color`, `description`. The `description` feeds the AI multi-session system prompt as an organizational layer (see `AI_CONTEXT.md`).
 - **Session ↔ folder junction** (`session_folders`) — many-to-many. A session can live in multiple folders; branch conflicts detected by `findBranchConflicts()` in `lib/folder-tree.ts`.
