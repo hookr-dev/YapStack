@@ -26,8 +26,10 @@ yapstack/
 │       ├── src/                # React frontend
 │       └── src-tauri/          # Tauri backend (commands, state management)
 └── scripts/
-    ├── build-sidecars.sh                  # Wrapper: builds every sidecar worker
+    ├── build-sidecars.sh                  # Wrapper: builds every bundled binary
     ├── build-transcription-sidecar.sh     # Build the transcription sidecar for target triples
+    ├── build-mcp-server.sh                # Build and stage yapstack-mcp for target triples
+    ├── staging.sh                         # Shared helpers for staging binaries into binaries/
     └── download-test-fixtures.sh
 ```
 
@@ -49,7 +51,7 @@ yapstack-desktop
 yapstack-transcription-sidecar (standalone binary)
 └── yapstack-common
 
-yapstack-mcp (standalone binary, not bundled yet)
+yapstack-mcp (standalone binary, bundled beside the app)
 └── yapstack-library (read-only queries, no Tauri)
     └── yapstack-schema
 
@@ -87,7 +89,7 @@ Read-only queries over `yapstack.db` for processes other than the app (ADR 0009)
 - `agents.rs` — `Access`: reads the app-owned `agents.json` (master switch, default view, per-client views) and fails closed when it is missing, unreadable or of another version.
 
 ### yapstack-mcp
-The `yapstack-mcp` stdio MCP server (ADR 0009). Each AI app launches its own copy with `--client <id>`. It opens no port and links no HTTP, TLS or socket crate (`scripts/check-mcp-no-network.sh`, run in CI).
+The `yapstack-mcp` stdio MCP server (ADR 0009). It ships as a second `externalBin` beside the transcription sidecar (`Contents/MacOS/` on macOS, the install directory on Windows) and speaks MCP, not the sidecar IPC. Each AI app launches its own copy with `--client <id>`. It opens no port and links no HTTP, TLS or socket crate (`scripts/check-mcp-no-network.sh`, run in CI).
 - `server.rs` — the `rmcp` handler. Every request re-reads `agents.json`; when access is off only `yapstack_status` is listed, with no prompts or resources. A watcher checks the file every 2 s and sends the tool, prompt and resource `list_changed` notifications. Library calls run on the blocking pool.
 - `tools.rs` — the six read-only tools: names, descriptions, argument schemas (unknown arguments are refused) and their mapping onto `yapstack-library`. Responses are capped at 100,000 characters.
 - `prompts.rs` — seven prompts (`recap-day`, `last-meeting`, …), each a request in the person's voice naming the tools to use. A prompt is listed only when the view holds a kind it needs.

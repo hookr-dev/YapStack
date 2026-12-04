@@ -116,7 +116,13 @@ Every copy goes to a temp name and is renamed into place. A plain `cp` over an e
 
 The CoreML compile cache (ADR [0008](adr/0008-fluidaudio-coreml-mac-default.md)) is `~/Library/Caches/dev.yapstack.app/com.apple.e5rt.e5bundlecache/` for the installed app but `~/Library/Caches/yapstack-transcription-sidecar-<triple>/com.apple.e5rt.e5bundlecache/` (keyed by process name) for an unbundled dev sidecar, so dev and installed builds each compile a model once. Delete that `com.apple.e5rt.e5bundlecache/` directory (or its parent) to force a cold first load.
 
-The `tauri.conf.json` has `externalBin` configured to bundle `binaries/yapstack-transcription-sidecar`.
+### yapstack-mcp
+
+`./scripts/build-sidecars.sh` also runs `./scripts/build-mcp-server.sh`, which builds the agent server (ADR 0009) and stages it as `binaries/yapstack-mcp-{target-triple}`. It takes the same `--dev` flag and target arguments. On the host's own target it smoke-launches the staged copy: it sends MCP `initialize` with an app dir that can't exist and fails unless the server answers as `yapstack`.
+
+Every Rust build of the desktop crate needs both files staged, because tauri-build checks each `externalBin` path. In a fresh worktree, run `./scripts/build-mcp-server.sh --dev` once. tauri-build also copies each staged binary to `target/<profile>/<name>`, the path where cargo writes the `yapstack-mcp` binary that its stdio tests spawn, so stage a real build there, never an empty placeholder.
+
+The `tauri.conf.json` has `externalBin` configured to bundle `binaries/yapstack-transcription-sidecar` and `binaries/yapstack-mcp`. On macOS the bundler signs both with the app's identity and the hardened runtime, and notarization covers the whole `.app`. On Windows the NSIS installer puts both next to `YapStack.exe`.
 
 ## Building the DMG
 

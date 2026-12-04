@@ -58,8 +58,8 @@ cargo build -p yapstack-transcription-sidecar --features parakeet               
 cargo build -p yapstack-transcription-sidecar --features parakeet,webgpu                        # + ORT-WebGPU EP (what ships on Windows)
 cargo build -p yapstack-transcription-sidecar --features parakeet,webgpu,fluidaudio             # + CoreML/ANE via FluidAudio (what ships on Apple silicon; Xcode 26, ADR 0008)
 
-# Sidecar release/dev build (copies into apps/desktop/src-tauri/binaries/ + mirrors target/debug/,
-# then smoke-launches the staged copies on macOS)
+# Sidecar + yapstack-mcp release/dev build (copies into apps/desktop/src-tauri/binaries/ + mirrors
+# target/debug/, then smoke-launches the staged copies). Desktop builds need both staged.
 ./scripts/build-sidecars.sh
 ./scripts/build-sidecars.sh --dev
 
