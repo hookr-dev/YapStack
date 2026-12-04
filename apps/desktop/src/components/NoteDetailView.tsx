@@ -1022,7 +1022,7 @@ export function NoteDetailView() {
             className="flex shrink-0 items-center gap-2 rounded-full border border-capture/25 bg-capture/10 px-3 py-1 text-xs font-medium text-foreground"
             aria-live="polite"
           >
-            <span className="h-2 w-2 rounded-full bg-capture animate-pulse" />
+            <span className="h-2 w-2 rounded-full bg-capture animate-presence-pulse" />
             <span>Live on {ownerLabel}</span>
           </div>
         </div>

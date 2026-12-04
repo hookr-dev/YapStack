@@ -362,6 +362,9 @@ export interface Settings {
   /// Draw transcript and dictation text in the menu bar panel as neutral
   /// bars, for screen sharing. Persisted so it doesn't reset on restart.
   hideText: boolean;
+  /// Whether the one-time "still running" notice has been shown on closing
+  /// the main window with Rewind on.
+  closeNoticeShown: boolean;
   /// Opt out of anonymous usage analytics. Default true (ON), matching the
   /// behavior before the toggle existed. Device-local by design: consent is
   /// per-machine and must never travel over sync (SYNC_SPEC §4.5).
@@ -941,6 +944,7 @@ const defaultSettings: Settings = {
   insights: DEFAULT_INSIGHTS_SETTINGS,
   showRecordingIndicator: true,
   hideText: false,
+  closeNoticeShown: false,
   analyticsEnabled: true,
   dictationDuckEnabled: false,
   dictationDuckAmount: 0.8,

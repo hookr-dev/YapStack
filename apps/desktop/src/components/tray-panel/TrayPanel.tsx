@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { exit } from "@tauri-apps/plugin-process";
 import { commands, type BufferStatusDto } from "@/lib/tauri";
 import {
   EVENTS,
@@ -139,6 +140,12 @@ export function TrayPanel() {
       },
       setHideText: (hide) => void emitEvent(EVENTS.TRAY_PANEL_SET_HIDE_TEXT, hide),
       close: () => void commands.hideTrayPanel(),
+      // Goes through the quit guard in Rust, which asks first in the main
+      // window while a recording would be cut off.
+      quit: () => {
+        void commands.hideTrayPanel();
+        void exit(0);
+      },
     };
   }, []);
 

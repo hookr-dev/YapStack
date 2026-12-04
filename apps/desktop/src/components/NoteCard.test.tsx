@@ -131,7 +131,7 @@ describe("NoteCard", () => {
   it("shows recording indicator (pulsing dot) when session is active", () => {
     useAppStore.setState({ activeSessionId: "session-1" });
     const { container } = renderNoteCard(makeSession({ id: "session-1" }));
-    const pulsingDot = container.querySelector(".animate-pulse");
+    const pulsingDot = container.querySelector(".animate-presence-pulse");
     expect(pulsingDot).toBeInTheDocument();
   });
 
@@ -140,7 +140,7 @@ describe("NoteCard", () => {
     const { container } = renderNoteCard(
       makeSession({ id: "session-1", status: "completed" }),
     );
-    const pulsingDot = container.querySelector(".animate-pulse");
+    const pulsingDot = container.querySelector(".animate-presence-pulse");
     expect(pulsingDot).not.toBeInTheDocument();
   });
 

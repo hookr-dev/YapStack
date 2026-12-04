@@ -46,6 +46,21 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --text-2xs: 11px;
+
+  /* The one looping animation on presence surfaces (bubble ring, floating
+     indicator, sidebar beacon, recording dots). Stepped rather than smooth so
+     it repaints a handful of times per cycle, and timed off the motion token
+     so Reduce Motion (0ms) stops it. */
+  --animate-presence-pulse: presence-pulse calc(var(--duration-state) * 8) steps(4, jump-none) infinite;
+  @keyframes presence-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.4;
+    }
+  }
 }
 
 :root {
@@ -143,6 +158,9 @@
 @media (prefers-reduced-motion: reduce) {
   :root {
     --duration-state: 0ms;
+  }
+  .animate-presence-pulse {
+    animation: none;
   }
 }
 

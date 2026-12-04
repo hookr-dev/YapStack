@@ -5,6 +5,7 @@ import { tauriEventMock, tauriCommandsMock, tauriOpenerMock } from "@/test/tauri
 import { setupMatchMedia } from "@/test/match-media";
 import { emit, listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { exit } from "@tauri-apps/plugin-process";
 import { commands } from "@/lib/tauri";
 import { EVENTS, type TrayPanelSnapshot } from "@/lib/events";
 import { TrayPanel } from "./TrayPanel";
@@ -13,6 +14,7 @@ import type { ShellPresence } from "@/lib/tauri";
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
 vi.mock("@tauri-apps/plugin-opener", () => tauriOpenerMock());
+vi.mock("@tauri-apps/plugin-process", () => ({ exit: vi.fn() }));
 
 const platform = vi.hoisted(() => ({ isMac: false }));
 vi.mock("@/lib/utils", async (importOriginal) => ({
@@ -233,6 +235,14 @@ describe("TrayPanel", () => {
     expect(openUrl).toHaveBeenCalledWith(
       "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
     );
+    expect(commands.hideTrayPanel).toHaveBeenCalled();
+  });
+
+  it("quits from the footer through the app's quit path", async () => {
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(screen.getByRole("button", { name: "Quit" }));
+    expect(exit).toHaveBeenCalledWith(0);
     expect(commands.hideTrayPanel).toHaveBeenCalled();
   });
 });

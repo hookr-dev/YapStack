@@ -71,7 +71,7 @@ function RecordingBadge() {
       onClick={stopActiveSession}
       className="flex items-center gap-2 rounded-full bg-capture/10 border border-capture/25 text-foreground px-3 py-1 text-xs font-medium hover:bg-capture/20 transition-colors"
     >
-      <span className="h-2 w-2 rounded-full bg-capture animate-pulse" />
+      <span className="h-2 w-2 rounded-full bg-capture animate-presence-pulse" />
       <span className="font-mono tabular-nums">{formatElapsed(elapsed)}</span>
       <Square className="h-3 w-3" />
     </button>

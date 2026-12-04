@@ -59,4 +59,26 @@ describe("DictationBubble", () => {
     act(() => emitDictation({ state: "recording", slotName: "Raw Dictation" }));
     expect(screen.getByText("Raw Dictation")).toBeInTheDocument();
   });
+
+  it.each([
+    ["recording", "capture"],
+    ["no-input", "capture"],
+    ["transcribing", "working"],
+    ["processing", "working"],
+    ["pasted", "success"],
+    ["copied", "success"],
+    ["note-created", "success"],
+    ["no-speech", "neutral"],
+    ["cancelled", "neutral"],
+    ["error", "error"],
+  ] as const)("colours %s as %s", async (state, tone) => {
+    vi.mocked(commands.getShellPresence).mockResolvedValue(PRESENCE_FIXTURES.Dictating);
+    const { container } = render(<DictationBubble />);
+    await screen.findByText("Dictating");
+    act(() => emitDictation({ state }));
+    const ring = container.querySelector("[data-tone]")!;
+    expect(ring.getAttribute("data-tone")).toBe(tone);
+    expect(ring.className.includes("ring-capture")).toBe(tone === "capture");
+    expect(ring.className.includes("destructive")).toBe(tone === "error");
+  });
 });
