@@ -7,9 +7,6 @@ import YapCore
 /// Stop. The text is transcribed on this iPhone and posted to the keyboard through the App Group.
 @Observable @MainActor
 final class DictationSession {
-    /// The session ends this long after it was armed or last dictated, releasing the microphone.
-    static let length: TimeInterval = 10 * 60
-
     /// Nil while there is no session.
     private(set) var state: DictationSessionState?
 
@@ -21,10 +18,19 @@ final class DictationSession {
     @ObservationIgnored private var observers: [DarwinNotificationObserver] = []
     @ObservationIgnored private var timeout: Task<Void, Never>?
     @ObservationIgnored private var levelTimer: Timer?
+    /// Read each time the session becomes ready, so a change in Settings applies from the next one.
+    @ObservationIgnored private let length: () -> DictationSessionLength
 
-    init(transcription: TranscriptionScheduler, exchange: DictationExchange? = DictationExchange()) {
+    init(
+        transcription: TranscriptionScheduler,
+        exchange: DictationExchange? = DictationExchange(),
+        length: @escaping () -> DictationSessionLength = {
+            DictationSessionLength(storedValue: UserDefaults.standard.string(forKey: DictationSessionLength.storageKey))
+        }
+    ) {
         self.transcription = transcription
         self.exchange = exchange
+        self.length = length
         // A session file left by a previous process describes a microphone nobody holds.
         exchange?.session.clear()
         DarwinNotificationObserver.post(DictationSignal.sessionChanged)
@@ -40,6 +46,17 @@ final class DictationSession {
         }
         if state?.requestID != nil { discard() }
         start(request.id)
+    }
+
+    /// Arms a session without dictating, from a control or a Shortcut, so the keyboard can
+    /// dictate in place. An armed session restarts its countdown. False when the microphone
+    /// couldn't be opened.
+    func hold() async -> Bool {
+        guard state == nil else {
+            if case .ready = state { becomeReady() }
+            return true
+        }
+        return await arm()
     }
 
     /// The keyboard can't dictate while a meeting or voice note holds the microphone.
@@ -76,6 +93,7 @@ final class DictationSession {
         state = nil
         exchange?.session.clear()
         DarwinNotificationObserver.post(DictationSignal.sessionChanged)
+        DictationSessionControl.reload()
         activity.end(nil, dismissal: .immediate)
         transcription.keepModelLoaded(false)
     }
@@ -99,22 +117,29 @@ final class DictationSession {
             DarwinNotificationObserver(name: DictationSignal.discardRequested) { [weak self] in
                 Task { @MainActor in self?.discard() }
             },
+            DarwinNotificationObserver(name: DictationSignal.endRequested) { [weak self] in
+                Task { @MainActor in self?.end() }
+            },
         ]
         activity = CaptureActivity()
-        activity.start(kind: .dictation, startedAt: Date(), phase: .ready(until: Date()))
+        activity.start(kind: .dictation, startedAt: Date(), phase: .ready(until: nil))
         becomeReady()
+        DictationSessionControl.reload()
         // Loaded for the whole session, so Stop goes straight to recognition.
         transcription.keepModelLoaded(true)
         return true
     }
 
+    /// Publishes the deadline the current length gives, or none for a session that lasts until the
+    /// user ends it. Either way the session releases the microphone after `length.timeout`.
     private func becomeReady() {
-        let until = Date().addingTimeInterval(Self.length)
+        let length = length()
+        let until = length.deadline(from: Date())
         publish(.ready(until: until))
         activity.update(.ready(until: until))
         timeout?.cancel()
         timeout = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(Self.length))
+            try? await Task.sleep(for: .seconds(length.timeout))
             guard !Task.isCancelled, let self, case .ready = state else { return }
             end()
         }

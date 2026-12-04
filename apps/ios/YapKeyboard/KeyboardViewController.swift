@@ -14,6 +14,8 @@ final class KeyboardViewController: UIInputViewController {
     private var levelTimer: Timer?
     private var acknowledgement: Task<Void, Never>?
     private var receiptDismissal: Task<Void, Never>?
+    /// Re-reads the session when its countdown runs out, in case the app isn't alive to say so.
+    private var availabilityExpiry: Task<Void, Never>?
 
     private static let faceKey = "face"
     /// How long a warm session has to confirm a request before the keyboard says it isn't running.
@@ -124,6 +126,7 @@ final class KeyboardViewController: UIInputViewController {
         state.onStop = { [weak self] in self?.stop() }
         state.onDiscard = { [weak self] in self?.discard() }
         state.onCancel = { [weak self] in self?.discard() }
+        state.onEndSession = { [weak self] in self?.endSession() }
         state.onUndo = { [weak self] in self?.undo() }
         state.onInsertRecent = { [weak self] item in self?.insert(item.text) }
         state.onFailureAction = { [weak self] action in self?.perform(action) }
@@ -200,10 +203,21 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    /// Follows the app's session file for the request this keyboard owns.
+    /// Ends the warm session from the keyboard. The app confirms by clearing the session file.
+    private func endSession() {
+        DarwinNotificationObserver.post(DictationSignal.endRequested)
+        state.availability = .cold
+    }
+
+    /// Follows the app's session file: whether a session is ready, and the request this keyboard owns.
     private func syncSession() {
-        guard let exchange, let pending = exchange.pendingRequest.read() else { return }
+        guard let exchange else {
+            state.availability = .cold
+            return
+        }
         let session = exchange.session.read()
+        updateAvailability(session)
+        guard let pending = exchange.pendingRequest.read() else { return }
         guard session?.requestID == pending else {
             // The session ended under a live dictation, from the island or by timing out.
             if session == nil, state.phase.isCapturing {
@@ -228,6 +242,17 @@ final class KeyboardViewController: UIInputViewController {
             stopLevel()
         case .ready, nil:
             break
+        }
+    }
+
+    private func updateAvailability(_ session: DictationSessionState?) {
+        state.availability = DictationAvailability(session)
+        availabilityExpiry?.cancel()
+        guard case let .ready(until?) = state.availability else { return }
+        availabilityExpiry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow) + 1))
+            guard !Task.isCancelled else { return }
+            self?.syncSession()
         }
     }
 
