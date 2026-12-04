@@ -92,8 +92,8 @@ export function BackfillDivider() {
     <div className="flex items-center gap-4 py-2 text-muted-foreground">
       <div className="h-px flex-1 border-t border-dashed" />
       <span className="relative flex h-2 w-2">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
-        <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-chat-bubble opacity-75" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-chat-bubble" />
       </span>
       <span className="text-[11px] font-medium">Processing prior audio</span>
       <div className="h-px flex-1 border-t border-dashed" />
