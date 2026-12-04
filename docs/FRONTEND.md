@@ -36,7 +36,7 @@ All colors use [OKLch](https://oklch.com). Runtime values are defined twice: onc
 
 - **Primary is ink.** `--primary` is near-black in light and near-white in dark. Primary buttons look the same in both themes and carry no hue.
 - **Amber means capture in progress.** `capture` is for a recording session or an active dictation: dots, rings and tints on presence surfaces. Never use amber for warnings, badges or emphasis. The other ambers are the dark-mode chat bubble and note editor accent below.
-- **Red means error, or Record.** `destructive` is for failures and destructive actions. `record` is the red of the Record action: the session header's recording timer and stop pill. It is its own token so the Record control can be tuned without touching errors. No other live-recording surface uses red.
+- **Red means error, or Record.** `destructive` is for failures and destructive actions. `record` is the red of the Record action: the session header's recording timer and stop pill, and the menu-bar panel's Record dot and Stop button. It is its own token so the Record control can be tuned without touching errors. No other live-recording surface uses red.
 - **Chat and transcript bubbles keep their own colour.** `chat-bubble` and `chat-bubble-foreground` fill the user's messages in the AI chat and the mic ("you") bubbles in the transcript, with their highlight rings: ink in light, amber in dark. The transcript's "Processing prior audio" dot and "Jump to current" button use it too. They don't follow `primary`.
 - **The note editor keeps its own accent.** `note-accent` and `note-accent-foreground` colour links and checked task-list checkboxes in the note editor (and the checkbox hover border): ink in light, amber in dark. They don't follow `primary`.
 - **Passive listening is quiet.** When the always-on buffer is capturing (Rewind on) and nothing is recording, use `listening`, a neutral ink dot with no pulse. Working states (loading, transcribing, saving) use `muted-foreground`, optionally with `animate-pulse` or a spinner.
@@ -46,7 +46,7 @@ All colors use [OKLch](https://oklch.com). Runtime values are defined twice: onc
 
 ### Type floor
 
-The menu-bar panel uses its own pair, `text-menu` (13/16) and `text-menu-meta` (11/14), the macOS menu sizes; on Windows (`data-platform="windows"`) they become Fluent's 14/20 and 12/16. `cn()` knows both, and `2xs`, as font sizes.
+The menu-bar panel uses the app's scale, not a menu-specific one, so it reads as the same app on both platforms. `cn()` knows `2xs` as a font size.
 
 Nothing renders below **11px**. `text-2xs` (11px, in `@theme`) is the smallest size, for badges, kbd hints and tabular meta. `text-xs` (12px) is secondary text, `text-sm` (14px) is body. Don't add `text-[9px]` or `text-[10px]`; carry hierarchy with color and weight instead.
 
