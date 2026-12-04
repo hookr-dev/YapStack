@@ -309,9 +309,9 @@ export const AIChatMessage = memo(function AIChatMessage({
       const Icon = actionDef.icon;
       return (
         <div className="flex justify-end">
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-primary/10 border border-primary/20 px-3 py-1.5">
-            <Icon className="h-3 w-3 text-primary" />
-            <span className="text-xs font-medium text-primary">
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-chat-bubble/10 border border-chat-bubble/20 px-3 py-1.5">
+            <Icon className="h-3 w-3 text-chat-bubble" />
+            <span className="text-xs font-medium text-chat-bubble">
               {actionDef.label}
             </span>
           </div>
@@ -321,7 +321,7 @@ export const AIChatMessage = memo(function AIChatMessage({
 
     return (
       <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-2xl rounded-br-md bg-primary text-primary-foreground px-3 py-2">
+        <div className="max-w-[85%] rounded-2xl rounded-br-md bg-chat-bubble text-chat-bubble-foreground px-3 py-2">
           <p className="text-xs whitespace-pre-wrap">{message.content}</p>
         </div>
       </div>
