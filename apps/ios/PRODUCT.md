@@ -8,46 +8,45 @@ ios
 
 ## Users
 
-Existing YapStack desktop users who want the same private dictation and meeting capture on their iPhone. On the phone they dictate messages, email and notes, and prompt AI apps. Desktop users already know dictation slots, AI cleanup and dictation history.
+Existing YapStack desktop users who want to capture meetings and thoughts wherever they are, privately, and find them later in their desktop library. Desktop users already know sessions, notes, dictation slots and AI cleanup.
 
 ## Product Purpose
 
-The YapStack iOS app brings on-device transcription to the iPhone through two surfaces:
+The phone captures; the desktop works. v1 is a capture device:
 
-- a dictation keyboard that inserts transcribed, optionally AI-cleaned text into any app;
-- a Granola-style meeting recorder with a live transcript, notes and summaries.
+- a meeting recorder for in-person meetings (mic only), transcribed on the phone after Stop;
+- voice notes for quick thoughts;
+- both land in the desktop library once the phone is paired (M2).
 
-Success: dictating from the keyboard feels as quick and trustworthy as on the desktop, and audio never leaves the phone.
+A dictation keyboard comes later, and only if spike G0.6 proves recording inside a keyboard.
+
+Success: no recording is ever lost, and every recording either has a transcript or shows its saved audio with a way to retry.
 
 ## Positioning
 
-Speech-to-text runs on the iPhone's Neural Engine (Parakeet TDT v3 via FluidAudio). It works offline with no word or minute caps, collects no tracking data, and lets users bring their own AI or use none. Sync with the desktop is end-to-end encrypted (planned for v1.1). Cloud dictation keyboards can't truthfully claim this.
+Speech-to-text runs on the iPhone's Neural Engine (Parakeet TDT v3 via FluidAudio). It works offline with no word or minute caps, collects no tracking data, and lets users bring their own AI or use none. Recordings reach the desktop through the same end-to-end encrypted sync relay (M2).
 
 ## Operating Context
 
-- The keyboard sits inside other apps, mid-conversation, often one-handed and in motion.
-- iOS keyboard extensions can't use the microphone. Dictation opens the YapStack app to record, and the user swipes back to their app. A warm session (the mic stays open for a short, visible time) lets later dictations skip the bounce.
-- Bounce-free entry points: the Action button, Control Center, the Lock Screen and Shortcuts.
+- A meeting recording may sit on a table for hours, often with the screen locked.
+- A voice note starts one-handed, in motion, and lasts seconds.
+- Entry points beyond Home (M1): the Action button, Control Center, the Lock Screen and Shortcuts, with a Live Activity whenever the mic is held.
 - Meetings on iPhone record the mic only (mostly in-person meetings); iOS can't capture other apps' audio.
 
 ## Capabilities and Constraints
 
-- **Keyboard extension:** about 50–60 MB of memory, so no model loads inside it. It needs Allow Full Access to read results from the App Group, and must still work as a plain keyboard without it. It must show the system globe key when iOS asks for one.
-- **Dictation slots:** each slot is a prompt plus an optional AI Profile; there is no separate tone setting. Planned mobile defaults: Raw, Clean, Casual, Email, Engineer.
-- **AI failures are always surfaced.** If cleanup fails, show the reason and offer to insert the raw transcript; never silently fall back to raw text or another provider.
-- **Undo and Raw:** after inserting, the user can undo, or swap the cleaned text for the raw transcript.
-- **History:** dictation history keeps both the raw and the cleaned text.
-- **Undecided:**
-  - the warm-session default length;
-  - the iOS minimum version (26 proposed);
-  - the AGPL-3.0 App Store question;
-  - a hosted sync relay.
+- **Audio first.** Every recording streams to disk before any transcription. A "recording interrupted" notification stays scheduled ahead while recording, so a killed app still tells the user.
+- **No silent fallback.** A missing or failing speech engine keeps the audio and says so. The app never switches to Apple's recognizer or another provider on its own.
+- **Recording log without words.** Diagnostics come from a per-recording timeline of plain phrases, never transcript text. Zero analytics.
+- **Keyboard extension (later):** about 50–60 MB of memory, so no model loads inside it.
+- **Undecided:** the AGPL-3.0 App Store question; a hosted sync relay.
 
 ## Brand Commitments
 
 - Name: YapStack.
-- The keyboard feels native: system keyboard materials, SF Symbols and San Francisco. YapStack's warm amber accent (desktop `--primary` in dark mode, `oklch(0.78 0.14 65)`) marks only the dictation affordances.
-- Voice: plain, honest about limits (e.g. the swipe back), never cute.
+- Native iOS controls, SF Symbols and San Francisco, on the desktop's warm neutrals (generated from the desktop tokens).
+- Amber (desktop `--primary` in dark mode, `oklch(0.78 0.14 65)`) marks capture in progress only. Red marks errors only. Primary actions are ink.
+- Voice: plain, honest about limits, never cute.
 
 ## Evidence on Hand
 
@@ -58,14 +57,14 @@ Speech-to-text runs on the iPhone's Neural Engine (Parakeet TDT v3 via FluidAudi
 ## Product Principles
 
 1. Private by construction: audio stays on the device, and every network use is visible and chosen by the user.
-2. Never lose words: failed dictations keep their audio and offer a retry.
-3. Honest about the platform: explain the swipe back once and plainly; don't hide or fake it.
-4. Quiet by default: the keyboard shows only what this moment needs.
-5. Same mental model as the desktop: slots, history and AI profiles mean the same thing on both.
+2. Never lose words: every recording keeps its audio until it has a transcript, and offers a retry.
+3. Honest about the platform: say what the phone can't do yet; don't hide or fake it.
+4. Quiet by default: the recorder is calm because it may run for hours.
+5. Same mental model as the desktop: meetings, notes and the library mean the same thing on both.
 
 ## Accessibility & Inclusion
 
-Dynamic Type where the keyboard height allows, VoiceOver labels on every control, Reduce Motion respected (the waveform has a static fallback), and 44 pt touch targets.
+Dynamic Type, VoiceOver labels on every control, Reduce Motion respected (the level meter changes brightness only), and 44 pt touch targets.
 
 ## Later
 

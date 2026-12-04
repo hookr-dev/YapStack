@@ -1,6 +1,6 @@
 # YapStack iOS
 
-The iOS app and its dictation keyboard. The plan is in [`docs/plans/ios-mobile.md`](../../docs/plans/ios-mobile.md).
+A capture app for meetings and voice notes. v1 records on the iPhone, transcribes on the iPhone, and (from M2) lands recordings in the desktop library. The plan is in [`docs/plans/ios-mobile.md`](../../docs/plans/ios-mobile.md).
 
 `project.yml` is the source of truth. The Xcode project, Info.plists and entitlements are generated from it and are not committed.
 
@@ -10,18 +10,24 @@ cd apps/ios
 xcodegen generate
 open YapStack.xcodeproj
 
-# Shared logic (App Group handoff, dictation mailbox): runs on the Mac host
+# Simulator build (the scheme also builds the keyboard extension)
+xcodebuild -project YapStack.xcodeproj -scheme YapStack \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
+
+# Shared logic: runs on the Mac host
 cd Packages/YapCore && swift test
 
-# Unsigned device build
-xcodebuild -project YapStack.xcodeproj -scheme YapStack \
-  -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+# Colours: regenerate from the desktop tokens, or check for drift
+python3 scripts/generate_colors.py [--check]
 ```
 
-Requires Xcode 26 with its first-launch components installed (`sudo xcodebuild -runFirstLaunch`).
+Requires Xcode 26 or later with its first-launch components installed (`sudo xcodebuild -runFirstLaunch`).
+
+Debug builds take launch arguments for screenshots: `-captureOnLaunch meeting|voiceNote` starts a recording, and `-galleryPhase <phase>` shows the keyboard gallery.
 
 ## Layout
 
-- `YapStack/`: the main app. It owns the microphone, transcription (FluidAudio) and AI cleanup.
-- `YapKeyboard/`: the keyboard extension. It has no microphone access and a ~50–60 MB memory budget, so it never loads a model. It opens the app with `yapstack://dictate`, then inserts the result the app leaves in the App Group container.
-- `Packages/YapCore/`: Swift code shared by every target.
+- `YapStack/`: the app. `Capture/CaptureModel.swift` owns the one recording in progress. Audio streams to a 16 kHz PCM file from the first sample, and transcription only runs after Stop. No speech engine is wired yet, so recordings keep their audio and say so; the app never substitutes Apple's recognizer.
+- `YapKeyboard/`: the keyboard extension. It builds with the scheme but isn't embedded in the app: the keyboard waits for spike G0.6.
+- `Packages/YapCore/`: Swift code shared by every target: the recording model, store and words-free journal, and the keyboard's dictation handoff.
+- `scripts/generate_colors.py`: writes `YapStack/Colors.xcassets` from `apps/desktop/src/index.css`.
