@@ -88,10 +88,12 @@ Read-only queries over `yapstack.db` for processes other than the app (ADR 0009)
 
 ### yapstack-mcp
 The `yapstack-mcp` stdio MCP server (ADR 0009). Each AI app launches its own copy with `--client <id>`. It opens no port and links no HTTP, TLS or socket crate (`scripts/check-mcp-no-network.sh`, run in CI).
-- `server.rs` — the `rmcp` handler. Every request re-reads `agents.json`; when access is off only `yapstack_status` is listed. A watcher checks the file every 2 s and sends `tools/list_changed`. Library calls run on the blocking pool.
+- `server.rs` — the `rmcp` handler. Every request re-reads `agents.json`; when access is off only `yapstack_status` is listed, with no prompts or resources. A watcher checks the file every 2 s and sends the tool, prompt and resource `list_changed` notifications. Library calls run on the blocking pool.
 - `tools.rs` — the six read-only tools: names, descriptions, argument schemas (unknown arguments are refused) and their mapping onto `yapstack-library`. Responses are capped at 100,000 characters.
+- `prompts.rs` — seven prompts (`recap-day`, `last-meeting`, …), each a request in the person's voice naming the tools to use. A prompt is listed only when the view holds a kind it needs.
+- `resources.rs` — `yapstack://` Markdown resources (`today`, `day/{date}`, `session/latest`, `session/{id}`, `dictations/recent`), capped at 50,000 characters, and the skill (`skill/SKILL.md` plus references, from `crates/yapstack-mcp/skill/`).
 - `instructions.rs` — the `initialize` instructions and the description of a client's view.
-- `activity.rs` — appends one line per call to `agents-activity.jsonl`: time, client, tool, result count, returned ids. No query text, no content.
+- `activity.rs` — appends one line per tool call, prompt or resource read to `agents-activity.jsonl`: time, client, what was asked for by name, result count, returned ids. No query text, no content.
 
 ### yapstack-audio
 All audio capture and processing. Core of the application.
