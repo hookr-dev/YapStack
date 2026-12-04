@@ -142,6 +142,7 @@ export const WINDOWS = {
   RECORDING_INDICATOR: "recording-indicator",
   INSIGHT: "insight",
   TRAY_PANEL: "tray-panel",
+  AMBIENT: "ambient",
 } as const;
 
 // --- Centralized event name constants ---
@@ -185,6 +186,16 @@ export const EVENTS = {
   TRAY_PANEL_OPEN_MAIN: "tray-panel:open-main",
   TRAY_PANEL_RUN: "tray-panel:run",
   TRAY_PANEL_SET_HIDE_TEXT: "tray-panel:set-hide-text",
+
+  // Ambient notch or pill. Rust reports hover (macOS); main pushes snapshots
+  // and flashes, and answers the window's snapshot request when it loads.
+  AMBIENT_HOVER: "ambient:hover",
+  AMBIENT_SNAPSHOT: "ambient:snapshot",
+  AMBIENT_REQUEST_SNAPSHOT: "ambient:request-snapshot",
+  AMBIENT_FLASH: "ambient:flash",
+
+  /** Rust → every window: an overlay panel was shown or hidden. */
+  OVERLAY_PANEL_VISIBILITY: "overlay-panel:visibility",
 
   // Quit guard. Rust asks main to confirm a quit that would cut off a
   // recording; main answers once the user confirms.
@@ -266,6 +277,25 @@ export type TrayPanelDestination = "app" | "settings" | { session: string };
  *  or the action a needs-you presence offers. */
 export type TrayPanelAction = "start_rewind" | "install_update" | PresenceActionKind;
 
+/** Payload for {@link EVENTS.AMBIENT_SNAPSHOT}: what the ambient surface
+ *  needs from the store. `session` is the recording in progress, null once
+ *  it is stopping. */
+export interface AmbientSnapshot {
+  session: { title: string; startedAt: number | null } | null;
+}
+
+/** Payload for {@link EVENTS.AMBIENT_FLASH}: something that just happened,
+ *  shown on the ambient surface for a moment. */
+export type AmbientFlash =
+  | { kind: "saved"; title: string; seconds: number }
+  | { kind: "pasted" }
+  | { kind: "update" };
+
+export interface OverlayPanelVisibility {
+  label: string;
+  visible: boolean;
+}
+
 /** Payload for {@link EVENTS.INSIGHT_CHANGE_ACTIVE}. Emitted by the overlay
  *  when the user picks a different Insight (or "None") from the in-header
  *  switcher; the main-window controller listens and writes the change to
@@ -303,6 +333,11 @@ type EventPayloadMap = {
   [EVENTS.TRAY_PANEL_OPEN_MAIN]: TrayPanelDestination;
   [EVENTS.TRAY_PANEL_RUN]: TrayPanelAction;
   [EVENTS.TRAY_PANEL_SET_HIDE_TEXT]: boolean;
+  [EVENTS.AMBIENT_HOVER]: boolean;
+  [EVENTS.AMBIENT_SNAPSHOT]: AmbientSnapshot;
+  [EVENTS.AMBIENT_REQUEST_SNAPSHOT]: void;
+  [EVENTS.AMBIENT_FLASH]: AmbientFlash;
+  [EVENTS.OVERLAY_PANEL_VISIBILITY]: OverlayPanelVisibility;
   [EVENTS.APP_CONFIRM_QUIT]: void;
   [EVENTS.APP_QUIT_CONFIRMED]: void;
   [EVENTS.DICTATION_STATE]: DictationStateEvent;

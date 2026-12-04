@@ -13,6 +13,7 @@ export default defineConfig(async () => ({
       input: {
         main: path.resolve(__dirname, "index.html"),
         "tray-panel": path.resolve(__dirname, "tray-panel.html"),
+        ambient: path.resolve(__dirname, "ambient.html"),
       },
     },
   },
