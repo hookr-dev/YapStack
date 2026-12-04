@@ -57,6 +57,7 @@ import type {
   EngineDescriptorDto,
   ParakeetModelInfoDto,
   SortformerModelInfoDto,
+  PolishStyleDto,
 } from "@/lib/tauri";
 import {
   createSession as dbCreateSession,
@@ -157,6 +158,8 @@ export interface DictationSlot {
   id: string;
   name: string;
   enabled: boolean;
+  /** How much the on-device rules rewrite the text (docs/DICTATION_STYLES.md). */
+  style: DictationStyle;
   /** The AI rewrite's model. "off" never sends dictated text to a model. */
   model: SlotModelChoice;
   prompt: string;
@@ -170,6 +173,8 @@ export interface PersonalWord {
   spelling: string;
   soundsLike: string[];
 }
+
+export type DictationStyle = PolishStyleDto;
 
 export type DictationActivationMode = "hold" | "toggle";
 
@@ -269,8 +274,9 @@ Rules:
 export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
   {
     id: "1",
-    name: "Raw Dictation",
+    name: "Dictate",
     enabled: true,
+    style: "standard",
     model: "off",
     prompt: "",
     outputAction: "paste",
@@ -280,6 +286,7 @@ export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
     id: "2",
     name: "Clean & Focus",
     enabled: true,
+    style: "standard",
     model: "off",
     prompt: CLEAN_FOCUS_PROMPT,
     outputAction: "paste",
@@ -289,6 +296,7 @@ export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
     id: "3",
     name: "Engineer",
     enabled: true,
+    style: "standard",
     model: "off",
     prompt: ENGINEER_PROMPT,
     outputAction: "paste",
@@ -3332,7 +3340,7 @@ function createAppStore() {
     }),
     {
       name: "yapstack-settings",
-      version: 35,
+      version: 36,
       partialize: (state) => ({
         settings: state.settings,
         // Non-secret sync handles only (server URL, enabled flag, cursor,
@@ -3747,6 +3755,17 @@ function createAppStore() {
           }
           if (Object.keys(migrated.chatOverrideRefs).length > 0) {
             old.chatOverrideBackfill = migrated.chatOverrideRefs;
+          }
+        }
+        if (version < 36 && state.settings) {
+          // Dictation styles (docs/DICTATION_STYLES.md). Every existing slot
+          // becomes Verbatim, which keeps today's output; new installs start
+          // on Standard from the defaults.
+          const dict = state.settings.dictation as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          if (dict?.slots) {
+            dict.slots = dict.slots.map((slot) => ({ ...slot, style: "verbatim" }));
           }
         }
         return state as unknown as { settings: Settings };

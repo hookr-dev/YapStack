@@ -137,6 +137,7 @@ function setSlot(outputAction: "paste" | "clipboard", model: SlotModelChoice = M
             id: "slot-clean",
             name: "Clean & Focus",
             enabled: true,
+            style: "standard",
             model,
             prompt: "Clean this up.",
             outputAction,
@@ -224,7 +225,7 @@ describe("useDictation AI rewrite failure", () => {
 
     await dictate("slot-clean");
 
-    expect(commands.polishText).toHaveBeenCalledWith(SPOKEN);
+    expect(commands.polishText).toHaveBeenCalledWith(SPOKEN, "standard");
     const [, init] = providerFetchMock.mock.calls[0];
     const body = JSON.parse(String((init as RequestInit).body));
     expect(body.messages).toContainEqual({ role: "user", content: POLISHED });
@@ -294,7 +295,7 @@ describe("useDictation non-actionable text", () => {
     await speakAndStop("slot-clean");
 
     await waitFor(() => expect(bubbleStates()).toContain("no-speech"));
-    expect(commands.polishText).toHaveBeenCalledWith(SPOKEN);
+    expect(commands.polishText).toHaveBeenCalledWith(SPOKEN, "standard");
     expect(commands.clipboardPaste).not.toHaveBeenCalled();
     expect(providerFetchMock).not.toHaveBeenCalled();
     expect(insertDictationHistoryMock).not.toHaveBeenCalled();

@@ -440,7 +440,7 @@ export function useDictation() {
         if (phase() === "cancelling") return;
 
         const inputText = accumulatedTextRef.current.trim();
-        const polished = await commands.polishText(inputText);
+        const polished = await commands.polishText(inputText, slot.style);
         if (phase() === "cancelling") return;
 
         if (polished.kind === "nonActionable") {

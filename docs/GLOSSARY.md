@@ -36,7 +36,11 @@ Canonical names for things in YapStack. Use these in code, commits, and tickets 
 - **Note** — Tiptap rich-text doc associated with a session. `notes` table; versions in `note_versions`.
 - **Folder** — primary organizational primitive. Hierarchical, with icons and colors. Folder names drive live auto-tag folder suggestions.
 - **Tag** — flat metadata applied by AI during summarization. Lighter than folders.
-- **Dictation** — short voice-to-text utterance, processed via a per-slot system prompt and routed to paste/copy/note. Distinct from sessions; persisted in `dictation_history`. Can run concurrently with an active session — the dictation runtime opens a **mic-ownership window** that the session honors (its own mic-side dispatch suspends, WAV mutes the overlap) so dictated audio doesn't appear in the session transcript or recording.
+- **Dictation** — short voice-to-text utterance, polished by its slot's **style** and optionally rewritten by AI, then routed to paste/copy/note. Distinct from sessions; persisted in `dictation_history` (raw text in `input_text`). Can run concurrently with an active session — the dictation runtime opens a **mic-ownership window** that the session honors (its own mic-side dispatch suspends, WAV mutes the overlap) so dictated audio doesn't appear in the session transcript or recording.
+- **Polish** — the deterministic, on-device rules in `crates/yapstack-polish` that clean dictated text before delivery or an AI rewrite (ADR 0013).
+- **Style** — a dictation slot's polish level: Verbatim, Standard, Formal or Casual. Defined in [`DICTATION_STYLES.md`](DICTATION_STYLES.md).
+- **Personal words** — the user's saved spellings and their "sounds like" phrases ("Your words" in settings). Applied by polish, restored after an AI rewrite, never sent to a provider, device-local.
+- **AI rewrite** — the optional model pass a slot runs on polished text (Off, the dictation default, or a specific model). On failure the polished text is delivered and the failure is shown.
 - **Slot** — named dictation configuration with its own keybind, mode (hold/toggle), AI prompt, and output action.
 - **Volume duck** — temporarily lowering the system output volume during a dictation so you can hear yourself over earphone playback. Snapshots `(device_id, prior_level)` so the *original* device is restored even if the default output changes mid-duck. macOS only; no-op elsewhere. Mechanism in `apps/desktop/src-tauri/src/system_volume.rs`; Tauri surface in `commands/system_volume.rs`.
 
