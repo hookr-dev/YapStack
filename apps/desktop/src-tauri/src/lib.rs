@@ -371,6 +371,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::export::write_text_file,
             commands::agents::get_agent_snippet,
             commands::agents::test_agent_connection,
+            commands::agents::get_agent_access,
+            commands::agents::set_agent_access_enabled,
+            commands::agents::set_agent_view,
+            commands::agents::get_agent_activity,
+            commands::agents::clear_agent_activity,
         ]);
     #[cfg(feature = "sync")]
     let builder =
@@ -447,6 +452,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::export::write_text_file,
             commands::agents::get_agent_snippet,
             commands::agents::test_agent_connection,
+            commands::agents::get_agent_access,
+            commands::agents::set_agent_access_enabled,
+            commands::agents::set_agent_view,
+            commands::agents::get_agent_activity,
+            commands::agents::clear_agent_activity,
         ]);
 
     builder
@@ -1151,6 +1161,19 @@ mod tests {
     #[ignore]
     fn export_specta_types() {
         export_types(&specta_builder());
+    }
+
+    /// `yapstack-mcp` finds the app's files with its own resolver. A Tauri
+    /// upgrade that moved `app_config_dir()` would split them (ADR 0009).
+    #[test]
+    fn agent_server_resolves_the_app_config_dir_tauri_does() {
+        let app = tauri::test::mock_builder()
+            .build(tauri::generate_context!(test = true))
+            .expect("mock app");
+        assert_eq!(
+            app.path().app_config_dir().ok(),
+            yapstack_library::paths::app_config_dir()
+        );
     }
 
     fn test_temp_dir() -> PathBuf {

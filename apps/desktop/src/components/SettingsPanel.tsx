@@ -5,6 +5,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   ArrowLeft,
   AudioLines,
+  Bot,
   Info,
   Keyboard,
   Lightbulb,
@@ -24,6 +25,7 @@ import { AITab } from "@/components/settings/AITab";
 import { DictationTab } from "@/components/settings/DictationTab";
 import { InsightsTab } from "@/components/settings/InsightsTab";
 import { SyncTab } from "@/components/sync/SyncTab";
+import { AgentsTab } from "@/components/settings/AgentsTab";
 import { AdvancedTab } from "@/components/settings/AdvancedTab";
 import { AboutTab } from "@/components/settings/AboutTab";
 
@@ -35,6 +37,7 @@ export type SettingsPageId =
   | "dictation"
   | "insights"
   | "sync"
+  | "agents"
   | "shortcuts"
   | "advanced"
   | "about";
@@ -56,6 +59,7 @@ const EVERYDAY_PAGES: SettingsPage[] = [
   { id: "dictation", label: "Dictation", icon: TextCursorInput, Body: DictationTab },
   { id: "insights", label: "Live insights", icon: Lightbulb, Body: InsightsTab },
   { id: "sync", label: "Sync", icon: RefreshCw, Body: SyncTab },
+  { id: "agents", label: "Agents", icon: Bot, Body: AgentsTab },
   { id: "shortcuts", label: "Shortcuts", icon: Keyboard, Body: ShortcutsTab },
 ];
 

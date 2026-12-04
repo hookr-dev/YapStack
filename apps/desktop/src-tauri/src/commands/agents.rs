@@ -3,10 +3,21 @@
 //! the command that text describes.
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, Manager};
+use yapstack_library::agents::AgentsSettings;
+use yapstack_library::View;
 
 use super::error::CommandError;
+use crate::agents::activity::{self, AgentActivity};
 use crate::agents::handshake::{self, HandshakeVerdict};
 use crate::agents::setup::{server_path, AgentClient, AgentSnippet};
+
+/// Serializes the app's read-change-write of `agents.json`.
+static SETTINGS: Mutex<()> = Mutex::new(());
 
 fn exe_dir() -> Result<PathBuf, CommandError> {
     let exe = std::env::current_exe().map_err(|e| CommandError::Internal {
@@ -39,4 +50,172 @@ pub async fn test_agent_connection(client: AgentClient) -> Result<HandshakeVerdi
     .map_err(|e| CommandError::Internal {
         message: format!("the connection test failed to run: {e}"),
     })
+}
+
+/// What one app may read. Mirrors `yapstack_library::View`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentView {
+    pub transcripts: bool,
+    pub notes: bool,
+    pub dictations: bool,
+    /// Dictations pasted or copied into another app.
+    pub dictations_sent_elsewhere: bool,
+    /// The words as heard, before clean-up.
+    pub raw_dictation_text: bool,
+    pub hidden_folders: Vec<String>,
+}
+
+impl From<View> for AgentView {
+    fn from(v: View) -> Self {
+        AgentView {
+            transcripts: v.transcripts,
+            notes: v.notes,
+            dictations: v.dictations,
+            dictations_sent_elsewhere: v.dictations_sent_elsewhere,
+            raw_dictation_text: v.raw_dictation_text,
+            hidden_folders: v.hidden_folders,
+        }
+    }
+}
+
+impl From<AgentView> for View {
+    fn from(v: AgentView) -> Self {
+        View {
+            transcripts: v.transcripts,
+            notes: v.notes,
+            dictations: v.dictations,
+            dictations_sent_elsewhere: v.dictations_sent_elsewhere,
+            raw_dictation_text: v.raw_dictation_text,
+            hidden_folders: v.hidden_folders,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientView {
+    pub client: AgentClient,
+    pub view: AgentView,
+}
+
+/// The switch and the views, as Settings → Agents shows them.
+#[derive(Clone, Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentAccess {
+    pub enabled: bool,
+    pub default_view: AgentView,
+    /// Apps with their own view; every other app uses the default.
+    pub clients: Vec<ClientView>,
+}
+
+impl From<AgentsSettings> for AgentAccess {
+    fn from(s: AgentsSettings) -> Self {
+        AgentAccess {
+            enabled: s.enabled,
+            default_view: s.default_view.into(),
+            clients: AgentClient::ALL
+                .into_iter()
+                .filter_map(|client| {
+                    Some(ClientView {
+                        client,
+                        view: s.clients.get(client.id())?.clone().into(),
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+fn app_dir(app: &AppHandle) -> Result<PathBuf, CommandError> {
+    app.path()
+        .app_config_dir()
+        .map_err(|e| CommandError::Internal {
+            message: format!("can't find YapStack's data folder: {e}"),
+        })
+}
+
+fn io_error(e: std::io::Error) -> CommandError {
+    CommandError::Internal {
+        message: e.to_string(),
+    }
+}
+
+/// Loads `agents.json`, applies `change`, and saves it.
+fn update(
+    app: &AppHandle,
+    change: impl FnOnce(&mut AgentsSettings),
+) -> Result<AgentAccess, CommandError> {
+    let dir = app_dir(app)?;
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut settings = AgentsSettings::load(&dir);
+    change(&mut settings);
+    settings.save(&dir).map_err(io_error)?;
+    Ok(settings.into())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_agent_access(app: AppHandle) -> Result<AgentAccess, CommandError> {
+    Ok(AgentsSettings::load(&app_dir(&app)?).into())
+}
+
+/// The master switch. Off by default; a running server notices within 2 s.
+#[tauri::command]
+#[specta::specta]
+pub fn set_agent_access_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<AgentAccess, CommandError> {
+    update(&app, |s| s.enabled = enabled)
+}
+
+/// Sets the default view (`client` empty), or one app's own view. An app's
+/// `view` left empty makes it use the default again. A view has at least
+/// one kind: an app that should see nothing is disconnected instead.
+#[tauri::command]
+#[specta::specta]
+pub fn set_agent_view(
+    app: AppHandle,
+    client: Option<AgentClient>,
+    view: Option<AgentView>,
+) -> Result<AgentAccess, CommandError> {
+    if let Some(v) = &view {
+        if !(v.transcripts || v.notes || v.dictations) {
+            return Err(CommandError::InvalidInput {
+                message: "a view needs at least one of transcripts, notes or dictations".into(),
+            });
+        }
+    }
+    match (client, view) {
+        (None, None) => Err(CommandError::InvalidInput {
+            message: "the default view can't be removed".into(),
+        }),
+        (None, Some(view)) => update(&app, |s| s.default_view = view.into()),
+        (Some(client), Some(view)) => update(&app, |s| {
+            s.clients.insert(client.id().to_owned(), view.into());
+        }),
+        (Some(client), None) => update(&app, |s| {
+            s.clients.remove(client.id());
+        }),
+    }
+}
+
+/// Recent requests from connected apps, without queries or content.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_agent_activity(app: AppHandle) -> Result<AgentActivity, CommandError> {
+    let dir = app_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || activity::read(&dir, chrono::Utc::now()))
+        .await
+        .map_err(|e| CommandError::Internal {
+            message: e.to_string(),
+        })?
+        .map_err(io_error)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn clear_agent_activity(app: AppHandle) -> Result<(), CommandError> {
+    activity::clear(&app_dir(&app)?).map_err(io_error)
 }

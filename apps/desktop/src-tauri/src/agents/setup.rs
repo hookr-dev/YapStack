@@ -31,7 +31,6 @@ pub enum AgentClient {
 }
 
 impl AgentClient {
-    #[cfg(test)]
     pub const ALL: [AgentClient; 8] = [
         AgentClient::ClaudeCode,
         AgentClient::ClaudeDesktop,

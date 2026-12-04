@@ -1,5 +1,21 @@
 import { vi } from "vitest";
 
+/** Agent access as a fresh install has it: off, with the plan's default view. */
+const MOCK_DEFAULT_VIEW = {
+  transcripts: true,
+  notes: true,
+  dictations: true,
+  dictationsSentElsewhere: false,
+  rawDictationText: false,
+  hiddenFolders: [] as string[],
+};
+
+export const MOCK_AGENT_ACCESS = {
+  enabled: false,
+  defaultView: MOCK_DEFAULT_VIEW,
+  clients: [] as { client: "cursor"; view: typeof MOCK_DEFAULT_VIEW }[],
+};
+
 /**
  * Shared mock factory functions for Tauri APIs.
  *
@@ -233,5 +249,15 @@ export const tauriCommandsMock = () => ({
       status: "ok",
       data: { verdict: "answers", tools: 6 },
     }),
+    getAgentAccess: vi.fn().mockResolvedValue({ status: "ok", data: MOCK_AGENT_ACCESS }),
+    setAgentAccessEnabled: vi.fn().mockImplementation(async (enabled: boolean) => ({
+      status: "ok",
+      data: { ...MOCK_AGENT_ACCESS, enabled },
+    })),
+    setAgentView: vi.fn().mockResolvedValue({ status: "ok", data: MOCK_AGENT_ACCESS }),
+    getAgentActivity: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: { recent: [], clientsThisWeek: [] } }),
+    clearAgentActivity: vi.fn().mockResolvedValue({ status: "ok", data: null }),
   },
 });

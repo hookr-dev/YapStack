@@ -22,6 +22,8 @@ tracing-subscriber = { workspace = true }
 tracing-appender = "0.2"
 thiserror = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+# The agent server's settings file and activity log formats (ADR 0009).
+yapstack-library = { path = "../../../crates/yapstack-library" }
 # Backs the repo-owned `db_service` command pool (Option A′ stage 2) that
 # replaced tauri-plugin-sql, plus `db`'s ad-hoc startup writers. `bundled`
 # pins the SQLite build. Same 0.32 that yapstack-sync uses, so the
@@ -110,8 +112,8 @@ sync = [
 ]
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 tempfile = { workspace = true }
-yapstack-library = { path = "../../../crates/yapstack-library" }
 toml = "0.9"
 
 [target."cfg(target_os = \"windows\")".dependencies]
