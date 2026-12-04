@@ -93,8 +93,7 @@ describe("DictationPill", () => {
 
   it.each([
     ["transcribing", "Transcribing"],
-    ["pasted", "Pasted"],
-    ["note-created", "Saved as a note"],
+    ["processing", "Processing"],
   ] as const)("shows %s as %s", async (state, text) => {
     await renderPill();
     act(() => emitDictation({ state, shortcut: SHORTCUT }));

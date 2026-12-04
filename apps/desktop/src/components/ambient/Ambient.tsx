@@ -55,9 +55,14 @@ import { CardBody, type AmbientActions } from "./parts";
 import { DrawerBody } from "./drawer";
 import { wingParts } from "./wings";
 import { SPRINGS, Spring } from "./spring";
+import {
+  flashDuration,
+  pauseCountdown,
+  resumeCountdown,
+  startCountdown,
+  type Countdown,
+} from "./toast";
 
-/** How long an event borrows the surface. */
-export const FLASH_MS = 2400;
 /** How long the card opens by itself when something needs the user. */
 export const BLOCKED_CARD_MS = 3200;
 /** How long the pointer rests before a hover becomes a glance, and how long
@@ -154,8 +159,34 @@ export function Ambient() {
   useEffect(() => {
     glancedAt.current = glancing ? Date.now() : null;
   }, [glancing]);
+
+  // A flash runs out on its countdown, which stops while the pointer rests
+  // on the surface, so a toast being read or pressed never closes under it.
+  const hovered = useRef(false);
+  const flashing = useRef<{ flash: AmbientFlash; countdown: Countdown } | null>(null);
+  const runFlash = useCallback(
+    (flash: AmbientFlash, countdown: Countdown) => {
+      flashing.current = { flash, countdown };
+      if (countdown.since === null) {
+        timers.clear("flash");
+        return;
+      }
+      timers.after("flash", countdown.left, () => {
+        flashing.current = null;
+        dispatch({ type: "expire", flash });
+      });
+    },
+    [timers],
+  );
+
   const hover = useCallback(
     (inside: boolean) => {
+      hovered.current = inside;
+      const now = Date.now();
+      if (flashing.current) {
+        const { flash, countdown } = flashing.current;
+        runFlash(flash, inside ? pauseCountdown(countdown, now) : resumeCountdown(countdown, now));
+      }
       if (inside) {
         timers.clear("grace");
         timers.after("dwell", DWELL_MS, () => dispatch({ type: "dwell" }));
@@ -166,13 +197,15 @@ export function Ambient() {
         );
       }
     },
-    [timers],
+    [timers, runFlash],
   );
 
   useEffect(() => {
     const flash = (next: AmbientFlash) => {
       dispatch({ type: "flash", flash: next });
-      timers.after("flash", FLASH_MS, () => dispatch({ type: "expire", flash: next }));
+      const now = Date.now();
+      const countdown = startCountdown(flashDuration(next), now);
+      runFlash(next, hovered.current ? pauseCountdown(countdown, now) : countdown);
     };
     const unlisteners = [
       listenEvent(EVENTS.AMBIENT_SNAPSHOT, (s) => {
@@ -180,9 +213,6 @@ export function Ambient() {
         setInsight(s.insight);
       }),
       listenEvent(EVENTS.AMBIENT_FLASH, flash),
-      listenEvent(EVENTS.DICTATION_STATE, (e) => {
-        if (e.state === "pasted") flash({ kind: "pasted" });
-      }),
       listenEvent(EVENTS.OVERLAY_PANEL_VISIBILITY, (v) => {
         if (v.label === WINDOWS.DICTATION) setDictationUp(v.visible);
       }),
@@ -196,7 +226,7 @@ export function Ambient() {
     return () => {
       for (const unlisten of unlisteners) void unlisten.then((fn) => fn());
     };
-  }, [timers, hover]);
+  }, [runFlash, hover]);
 
   // A blocked mic opens the card once, then leaves a red wing until fixed.
   const blocked = activity.kind === "blocked";
@@ -233,13 +263,21 @@ export function Ambient() {
         void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, "app");
       },
       installUpdate: () => void emitEvent(EVENTS.TRAY_PANEL_RUN, "install_update"),
+      // The toast has done its job once its fix is under way.
+      deliveryAction: (action) => {
+        void emitEvent(EVENTS.AMBIENT_DELIVERY_ACTION, action);
+        const done = flashing.current?.flash;
+        flashing.current = null;
+        timers.clear("flash");
+        if (done) dispatch({ type: "expire", flash: done });
+      },
       collapse: () => dispatch({ type: "collapse" }),
       tearOff: () => void emitEvent(EVENTS.INSIGHT_PLACE, "torn"),
       pick: (insightId) => void emitEvent(EVENTS.INSIGHT_CHANGE_ACTIVE, { insightId }),
       off: () => void emitEvent(EVENTS.INSIGHT_HIDE_REQUEST),
       openSettings: () => void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, "settings"),
     }),
-    [],
+    [timers],
   );
 
   const face: Face = display
@@ -256,6 +294,9 @@ export function Ambient() {
   useEffect(() => {
     const move = () => {
       moveDue.current = false;
+      // The pointer is on another display, so it is off the shape: a held
+      // toast runs on.
+      if (hovered.current) hover(false);
       void commands.fitAmbient(0, 0, false, null).then((r) => {
         if (r.status !== "ok") return;
         setDisplay(r.data);
@@ -270,7 +311,7 @@ export function Ambient() {
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, [card]);
+  }, [card, hover]);
 
   const onDisplay = useCallback(
     (next: AmbientDisplay) => setDisplay((prev) => (sameDisplay(prev, next) ? prev : next)),

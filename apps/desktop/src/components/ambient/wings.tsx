@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import { ArrowDownToLine, Check, History, Mic, MicOff, TriangleAlert } from "lucide-react";
 import { LevelBars } from "@/components/LevelBars";
-import { cn, formatTime } from "@/lib/utils";
+import { cn, formatTime, isMac } from "@/lib/utils";
 import type { AmbientFlash } from "@/lib/events";
 import type { Activity, Parts } from "./model";
-import { CaptureDot, Elapsed, type AmbientActions } from "./parts";
+import { CaptureDot, Elapsed, WingButton, type AmbientActions } from "./parts";
+import { deliveryToast } from "./toast";
 
 export interface PartsContext {
   activity: Activity;
@@ -82,31 +83,39 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
           </>
         ),
       ];
-    case "pasted":
+    case "delivered": {
+      if (flash?.kind !== "delivered") return [null, null];
+      const toast = deliveryToast(flash, isMac ? "⌘V" : "Ctrl+V");
+      const trail =
+        toast.detail || toast.actions.length > 0 ? (
+          // Wider than the wing's own gap: each button's hover fill reaches
+          // 6 pt past its label.
+          <span className="flex items-center gap-3.5">
+            {toast.detail && <span className="font-medium text-hud-muted">{toast.detail}</span>}
+            {toast.actions.map(({ action, label }) => (
+              <WingButton key={action} label={label} onPress={() => actions.deliveryAction(action)} />
+            ))}
+          </span>
+        ) : null;
       return [
         <>
-          <Check className={GLYPH} />
-          <span>Pasted</span>
+          {toast.attention ? (
+            <TriangleAlert aria-hidden className={cn(GLYPH, "text-hud-destructive")} />
+          ) : (
+            <Check aria-hidden className={GLYPH} />
+          )}
+          <span>{toast.title}</span>
         </>,
-        null,
+        trail,
       ];
+    }
     case "update":
       return [
         <>
           <ArrowDownToLine className={GLYPH} />
           <span>Update ready</span>
         </>,
-        <button
-          type="button"
-          data-act
-          onClick={(e) => {
-            e.stopPropagation();
-            actions.installUpdate();
-          }}
-          className="-mx-1.5 rounded-[6px] px-1.5 py-0.5 text-hud-foreground outline-none hover:bg-white/12 focus-visible:ring-2 focus-visible:ring-hud-foreground/50"
-        >
-          Restart
-        </button>,
+        <WingButton label="Restart" onPress={actions.installUpdate} />,
       ];
   }
 }

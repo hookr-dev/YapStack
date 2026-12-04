@@ -2,6 +2,7 @@ import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import { Square } from "lucide-react";
 import { cn, formatTime } from "@/lib/utils";
 import type { PresenceActionKind, ShellPresence } from "@/lib/tauri";
+import type { DeliveryAction } from "@/lib/events";
 import type { Activity } from "./model";
 import type { DrawerActions } from "./drawer";
 
@@ -10,6 +11,8 @@ export interface AmbientActions extends DrawerActions {
   fix: (kind: PresenceActionKind) => void;
   open: () => void;
   installUpdate: () => void;
+  /** A delivery toast's fix, carried out by main. */
+  deliveryAction: (action: DeliveryAction) => void;
 }
 
 export function Elapsed({ since }: { since: number }) {
@@ -30,6 +33,23 @@ export function CaptureDot() {
       aria-hidden
       className="size-2 shrink-0 animate-in rounded-full bg-hud-capture fade-in duration-600 motion-reduce:duration-150"
     />
+  );
+}
+
+/** A text button inside a wing: the one thing to do about what it says. */
+export function WingButton({ label, onPress }: { label: string; onPress: () => void }) {
+  return (
+    <button
+      type="button"
+      data-act
+      onClick={(e) => {
+        e.stopPropagation();
+        onPress();
+      }}
+      className="-mx-1.5 rounded-[6px] px-1.5 py-0.5 text-hud-foreground outline-none hover:bg-white/12 focus-visible:ring-2 focus-visible:ring-hud-foreground/50"
+    >
+      {label}
+    </button>
   );
 }
 

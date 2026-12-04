@@ -5,7 +5,16 @@ import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { register as registerGlobalShortcut, unregister as unregisterGlobalShortcut } from "@tauri-apps/plugin-global-shortcut";
 import { useAppStore, type DictationSlot } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
-import { EVENTS, WINDOWS, listenEvent, emitEvent, type BubbleState } from "@/lib/events";
+import {
+  EVENTS,
+  WINDOWS,
+  listenEvent,
+  emitEvent,
+  emitEventTo,
+  type BubbleState,
+  type Delivery,
+  type DeliveryAction,
+} from "@/lib/events";
 import { formatGlobalShortcutDisplay } from "@/lib/utils";
 import { resolveAndCreateClient, markdownToBasicHtml } from "@/lib/ai";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
@@ -14,10 +23,9 @@ import { trackDictationStarted, trackDictationCompleted, trackDictationFailed, t
 
 type DictationState = "idle" | "recording" | "transcribing" | "processing" | "cancelling" | "done";
 
-// How long the pill shows each kind of outcome before hiding. A new
-// dictation replaces a failure at once.
+// How long the pill shows a cancel or a failure before hiding. A new
+// dictation replaces a failure at once. A delivery closes the pill at once.
 const CANCEL_DISPLAY_MS = 450;
-const SUCCESS_DISPLAY_MS = 1600;
 const FAILURE_DISPLAY_MS = 4000;
 // How long to wait after stopLiveTranscription for the part to be finalized
 // (session-part-ready) so we can delete it on cancel. Past this we give up.
@@ -85,6 +93,18 @@ async function emitBubbleState(state: BubbleState, slot: DictationSlot) {
   await emitEvent(EVENTS.DICTATION_STATE, { state, slotName: slot.name, shortcut }).catch(() => {});
 }
 
+/** Closes the pill and tells the delivery on the ambient surface, which
+ *  shows it as a toast with the fix when something needs the user. */
+async function announceDelivery(delivery: Delivery, aiFailed: boolean, pasteBlocked = false) {
+  await hideBubble();
+  await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
+    kind: "delivered",
+    delivery,
+    aiFailed,
+    pasteBlocked,
+  }).catch(() => {});
+}
+
 async function registerCancelHotkey() {
   try {
     await registerGlobalShortcut(["Escape"], (event) => {
@@ -117,6 +137,19 @@ async function focusMainWindow() {
   } catch {
     // Graceful degradation
   }
+}
+
+/** Carries out the fix a delivery toast offered. */
+function runDeliveryAction(action: DeliveryAction) {
+  switch (action) {
+    case "ai-settings":
+      useAppStore.getState().navigateTo("settings");
+      break;
+    case "paste-permission":
+      // The app window carries the permission help.
+      break;
+  }
+  void focusMainWindow();
 }
 
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
@@ -451,6 +484,9 @@ export function useDictation() {
         if (phase() === "cancelling") return;
 
         let text = accumulatedTextRef.current.trim();
+        // The rewrite failed and the words go out as spoken; the delivery
+        // toast says so and offers the AI settings.
+        let aiFailed = false;
         const inputText = text; // Capture raw transcription before AI
 
         if (isNonActionable(text)) {
@@ -486,13 +522,13 @@ export function useDictation() {
               },
               { signal: abort.signal },
             );
-            const processed = response.choices[0]?.message?.content;
-            if (processed) {
-              text = processed.trim();
-            }
+            const processed = response.choices[0]?.message?.content?.trim();
+            if (processed) text = processed;
+            else aiFailed = true;
           } catch (aiErr) {
             if (abort.signal.aborted) return;
             console.error("AI processing failed, using raw text:", aiErr);
+            aiFailed = true;
           }
         }
 
@@ -501,7 +537,7 @@ export function useDictation() {
         // Output based on slot action
         const action = slot.outputAction ?? "paste";
 
-        let resultState: BubbleState;
+        let resultState: Delivery | "error";
         let noteSessionId: string | null = null;
 
         if (action === "new-note") {
@@ -539,10 +575,15 @@ export function useDictation() {
 
         if (phase() === "cancelling") return;
 
-        // Show the outcome now and save the history behind it. The paste
-        // path hid the pill to hand focus back; it comes back here.
-        emitBubbleState(resultState, slot);
-        await showBubble();
+        // Tell the outcome now and save the history behind it. A delivery
+        // closes the pill and borrows the ambient surface; a failed paste
+        // keeps the pill up with the way to try again.
+        if (resultState === "error") {
+          emitBubbleState("error", slot);
+          await showBubble();
+        } else {
+          await announceDelivery(resultState, aiFailed);
+        }
 
         trackDictationCompleted({
           slot_id: slotIdRef.current,
@@ -579,7 +620,8 @@ export function useDictation() {
         }
 
         stateRef.current = "done";
-        holdOutcome(resultState === "error" ? FAILURE_DISPLAY_MS : SUCCESS_DISPLAY_MS);
+        if (resultState === "error") holdOutcome(FAILURE_DISPLAY_MS);
+        else setIdle();
       } catch (err) {
         if (abort.signal.aborted) return;
         console.error("Dictation failed:", err);
@@ -695,6 +737,7 @@ export function useDictation() {
       setIdle();
     }
 
+    const unlistenDeliveryAction = listenEvent(EVENTS.AMBIENT_DELIVERY_ACTION, runDeliveryAction);
     window.addEventListener("yapstack:dictation-start", handleStart);
     window.addEventListener("yapstack:dictation-stop", handleStop);
     window.addEventListener("yapstack:dictation-cancel", handleCancel);
@@ -703,6 +746,7 @@ export function useDictation() {
       window.removeEventListener("yapstack:dictation-start", handleStart);
       window.removeEventListener("yapstack:dictation-stop", handleStop);
       window.removeEventListener("yapstack:dictation-cancel", handleCancel);
+      void unlistenDeliveryAction.then((fn) => fn());
       abortRef.current?.abort();
       endOutcome();
       if (stateRef.current !== "idle" && stateRef.current !== "done") {
