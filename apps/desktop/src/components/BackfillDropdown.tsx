@@ -23,7 +23,7 @@ const STEP_LABEL: Record<(typeof BACKFILL_STEPS_SECONDS)[number], string> = {
 
 /** The "Start from earlier" choices for whatever Rewind holds: each step
  *  shorter than the buffer, then all of it. */
-export function StartFromEarlierItems({
+function StartFromEarlierItems({
   availableSeconds,
   disabled,
   onBackfill,
@@ -79,7 +79,10 @@ export function BackfillDropdown({
             </Button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent>Start from earlier</TooltipContent>
+        <TooltipContent>
+          Start from earlier · Rewind{" "}
+          <span className="tabular-nums">{formatTime(availableSeconds)}</span> kept
+        </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="start">
         <StartFromEarlierItems
