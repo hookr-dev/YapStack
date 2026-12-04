@@ -1,0 +1,183 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { tauriEventMock, tauriCommandsMock } from "@/test/tauri-mocks";
+import { setupMatchMedia } from "@/test/match-media";
+import { emit, listen } from "@tauri-apps/api/event";
+import { commands } from "@/lib/tauri";
+import { EVENTS, type TrayPanelSnapshot } from "@/lib/events";
+import { TrayPanel } from "./TrayPanel";
+import type { PanelPresence } from "./TrayPanelView";
+
+vi.mock("@tauri-apps/api/event", () => tauriEventMock());
+vi.mock("@/lib/tauri", () => tauriCommandsMock());
+
+let handlers: Record<string, (payload: unknown) => void> = {};
+const fire = (event: string, payload?: unknown) =>
+  act(() => handlers[event](payload));
+
+const presence = (p: Partial<PanelPresence> = {}): PanelPresence => ({
+  seq: 1,
+  state: "rewind_on",
+  title: "Rewind on",
+  detail: null,
+    ...p,
+});
+
+const snapshot = (s: Partial<TrayPanelSnapshot> = {}): TrayPanelSnapshot => ({
+  theme: "light",
+  hideText: false,
+  canRecord: true,
+  session: null,
+  latest: {
+    kind: "dictation",
+    id: "d1",
+    text: "Move the review to Thursday",
+    at: Date.now() - 120_000,
+    meta: "Clean",
+  },
+  recent: [
+    { kind: "session", id: "s1", text: "Weekly sync", at: Date.now() - 3_600_000, meta: "32 min" },
+    { kind: "dictation", id: "d2", text: "Sounds good", at: Date.now() - 7_200_000, meta: "Clean" },
+  ],
+  updateVersion: null,
+  ...s,
+});
+
+const emitted = (event: string) =>
+  vi.mocked(emit).mock.calls.filter(([name]) => name === event).map(([, p]) => p);
+
+async function openPanel(s?: Partial<TrayPanelSnapshot>, p?: Partial<PanelPresence>) {
+  vi.mocked(commands.getShellPresence).mockResolvedValue(presence(p));
+  vi.mocked(commands.getBufferInfo).mockResolvedValue({
+    status: "ok",
+    data: {
+      mic: {
+        capacity_samples: 0,
+        samples_written: 0,
+        available_samples: 0,
+        capacity_seconds: 300,
+        available_seconds: 90,
+        sample_rate: 16000,
+        channels: 1,
+      },
+      system: null,
+    },
+  });
+  render(<TrayPanel />);
+  await screen.findByText(p?.title ?? "Rewind on");
+  fire(EVENTS.TRAY_PANEL_OPENED);
+  fire(EVENTS.TRAY_PANEL_SNAPSHOT, snapshot(s));
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  setupMatchMedia();
+  handlers = {};
+  vi.mocked(listen).mockImplementation(async (event, handler) => {
+    handlers[event as string] = (payload) =>
+      handler({ payload } as Parameters<typeof handler>[0]);
+    return () => {};
+  });
+});
+
+describe("TrayPanel", () => {
+  it("shows presence before main answers, then the snapshot", async () => {
+    vi.mocked(commands.getShellPresence).mockResolvedValue(presence());
+    render(<TrayPanel />);
+    expect(await screen.findByText("Starting…")).toBeInTheDocument();
+    fire(EVENTS.TRAY_PANEL_SNAPSHOT, snapshot());
+    expect(screen.queryByText("Starting…")).not.toBeInTheDocument();
+    expect(screen.getByText("Move the review to Thursday")).toBeInTheDocument();
+    expect(screen.getByText("Weekly sync")).toBeInTheDocument();
+  });
+
+  it("records in the background without opening the main window", async () => {
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(screen.getByRole("button", { name: /Record/ }));
+    expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([0]);
+    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual([]);
+    expect(commands.hideTrayPanel).not.toHaveBeenCalled();
+  });
+
+  it("starts from earlier with only the lengths Rewind holds", async () => {
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(await screen.findByRole("button", { name: /Start from earlier/ }));
+    expect(screen.getByRole("button", { name: "30 s" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "1 min" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "2 min" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "1 min" }));
+    expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([60]);
+    await user.click(screen.getByRole("button", { name: /All/ }));
+    expect(emitted(EVENTS.TRAY_NEW_SESSION_ALL)).toHaveLength(1);
+  });
+
+  it("copies the latest dictation and says so", async () => {
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(commands.clipboardPaste).toHaveBeenCalledWith("Move the review to Thursday", false);
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
+  });
+
+  it("stops a recording and offers no Record while one runs", async () => {
+    const user = userEvent.setup();
+    await openPanel(
+      {
+        canRecord: false,
+        session: { id: "s9", title: "Standup", startedAt: Date.now() - 5000, saving: false },
+      },
+      { state: "capture", title: "Recording" },
+    );
+    expect(screen.getByText("Standup")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Record/ })).not.toBeInTheDocument();
+    await user.keyboard("r");
+    expect(emitted(EVENTS.TRAY_STOP_SESSION)).toHaveLength(1);
+  });
+
+  it("moves through rows with the arrow keys and opens a session with Return", async () => {
+    const user = userEvent.setup();
+    await openPanel();
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual([{ session: "s1" }]);
+    expect(commands.hideTrayPanel).toHaveBeenCalled();
+  });
+
+  it("closes on Escape, after first folding the earlier choices", async () => {
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(await screen.findByRole("button", { name: /Start from earlier/ }));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "30 s" })).not.toBeInTheDocument();
+    expect(commands.hideTrayPanel).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(commands.hideTrayPanel).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides dictation text but keeps session titles and controls", async () => {
+    const user = userEvent.setup();
+    await openPanel({ hideText: true });
+    expect(screen.queryByText("Move the review to Thursday")).not.toBeInTheDocument();
+    expect(screen.queryByText("Sounds good")).not.toBeInTheDocument();
+    expect(screen.getAllByLabelText("Text hidden")).toHaveLength(2);
+    expect(screen.getByText("Weekly sync")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show text" }));
+    expect(emitted(EVENTS.TRAY_PANEL_SET_HIDE_TEXT)).toEqual([false]);
+  });
+
+  it("offers the action a needs-you presence carries", async () => {
+    const user = userEvent.setup();
+    await openPanel(
+      { canRecord: false },
+      {
+        state: "needs_you",
+        title: "Microphone unavailable",
+        action: { kind: "open_audio_settings", label: "Open settings" },
+      },
+    );
+    await user.click(screen.getByRole("button", { name: "Open settings" }));
+    expect(emitted(EVENTS.TRAY_PANEL_RUN)).toEqual(["open_audio_settings"]);
+  });
+});

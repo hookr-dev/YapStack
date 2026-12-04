@@ -1,4 +1,4 @@
-import { listen, emit } from "@tauri-apps/api/event";
+import { listen, emit, emitTo } from "@tauri-apps/api/event";
 import type {
   AudioDeviceInfoDto,
   CaptureStatusDto,
@@ -129,6 +129,7 @@ export const WINDOWS = {
   DICTATION: "dictation",
   RECORDING_INDICATOR: "recording-indicator",
   INSIGHT: "insight",
+  TRAY_PANEL: "tray-panel",
 } as const;
 
 // --- Centralized event name constants ---
@@ -162,6 +163,15 @@ export const EVENTS = {
   TRAY_NEW_SESSION: "tray:new-session",
   TRAY_NEW_SESSION_ALL: "tray:new-session-all",
   TRAY_STOP_SESSION: "tray:stop-session",
+
+  // Tray panel. Rust emits opened/closed; main answers with snapshots and
+  // handles the panel's requests.
+  TRAY_PANEL_OPENED: "tray-panel:opened",
+  TRAY_PANEL_CLOSED: "tray-panel:closed",
+  TRAY_PANEL_SNAPSHOT: "tray-panel:snapshot",
+  TRAY_PANEL_OPEN_MAIN: "tray-panel:open-main",
+  TRAY_PANEL_RUN: "tray-panel:run",
+  TRAY_PANEL_SET_HIDE_TEXT: "tray-panel:set-hide-text",
 
   // Dictation
   DICTATION_STATE: "dictation:state",
@@ -200,6 +210,40 @@ export interface InsightStateEvent {
   slots: { id: string; name: string }[];
 }
 
+/** One row in the tray panel, projected by the main window from its loaded
+ *  history. `text` is the full dictation (Copy needs it) or the session
+ *  title; the panel clamps it. `meta` is display-ready. */
+export interface TrayPanelItem {
+  kind: "dictation" | "session";
+  id: string;
+  text: string;
+  at: number;
+  meta: string | null;
+}
+
+/** Payload for {@link EVENTS.TRAY_PANEL_SNAPSHOT}: everything the panel shows
+ *  that isn't presence, which it reads from Rust directly. */
+export interface TrayPanelSnapshot {
+  theme: "light" | "dark" | "system";
+  hideText: boolean;
+  canRecord: boolean;
+  session: {
+    id: string;
+    title: string;
+    startedAt: number | null;
+    saving: boolean;
+  } | null;
+  latest: TrayPanelItem | null;
+  recent: TrayPanelItem[];
+  updateVersion: string | null;
+}
+
+export type TrayPanelDestination = "app" | "settings" | { session: string };
+
+/** Work the panel hands to main: its own "Turn on Rewind", or the action a
+ *  needs-you presence offers. */
+export type TrayPanelAction = "start_rewind" | "retry_speech" | "open_audio_settings";
+
 /** Payload for {@link EVENTS.INSIGHT_CHANGE_ACTIVE}. Emitted by the overlay
  *  when the user picks a different Insight (or "None") from the in-header
  *  switcher; the main-window controller listens and writes the change to
@@ -230,6 +274,12 @@ type EventPayloadMap = {
   [EVENTS.TRAY_NEW_SESSION]: number;
   [EVENTS.TRAY_NEW_SESSION_ALL]: void;
   [EVENTS.TRAY_STOP_SESSION]: void;
+  [EVENTS.TRAY_PANEL_OPENED]: void;
+  [EVENTS.TRAY_PANEL_CLOSED]: void;
+  [EVENTS.TRAY_PANEL_SNAPSHOT]: TrayPanelSnapshot;
+  [EVENTS.TRAY_PANEL_OPEN_MAIN]: TrayPanelDestination;
+  [EVENTS.TRAY_PANEL_RUN]: TrayPanelAction;
+  [EVENTS.TRAY_PANEL_SET_HIDE_TEXT]: boolean;
   [EVENTS.DICTATION_STATE]: DictationStateEvent;
   [EVENTS.RECORDING_INDICATOR_ACTIVE]: boolean;
   [EVENTS.RECORDING_INDICATOR_OPEN_MAIN]: void;
@@ -261,4 +311,13 @@ export function emitEvent<E extends EventName>(
   ...args: EventPayloadMap[E] extends void ? [] : [EventPayloadMap[E]]
 ) {
   return emit(event, args[0]);
+}
+
+/** {@link emitEvent} delivered to one window only. */
+export function emitEventTo<E extends EventName>(
+  target: (typeof WINDOWS)[keyof typeof WINDOWS],
+  event: E,
+  ...args: EventPayloadMap[E] extends void ? [] : [EventPayloadMap[E]]
+) {
+  return emitTo(target, event, args[0]);
 }

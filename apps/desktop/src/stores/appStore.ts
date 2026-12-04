@@ -352,6 +352,9 @@ export interface Settings {
   /** Live insights — overlay-driven LLM extractions on a cadence trigger. */
   insights: InsightsSettings;
   showRecordingIndicator: boolean;
+  /// Draw transcript and dictation text in the menu bar panel as neutral
+  /// bars, for screen sharing. Persisted so it doesn't reset on restart.
+  hideText: boolean;
   /// Opt out of anonymous usage analytics. Default true (ON), matching the
   /// behavior before the toggle existed. Device-local by design: consent is
   /// per-machine and must never travel over sync (SYNC_SPEC §4.5).
@@ -934,6 +937,7 @@ const defaultSettings: Settings = {
   dictation: DEFAULT_DICTATION_SETTINGS,
   insights: DEFAULT_INSIGHTS_SETTINGS,
   showRecordingIndicator: true,
+  hideText: false,
   analyticsEnabled: true,
   dictationDuckEnabled: false,
   dictationDuckAmount: 0.8,
