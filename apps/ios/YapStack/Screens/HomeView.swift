@@ -2,29 +2,6 @@ import SwiftUI
 import YapCore
 import YapKeyboardUI
 
-/// Which recordings the library shows.
-enum LibraryFilter: CaseIterable, Hashable {
-    case all
-    case meetings
-    case voiceNotes
-
-    var title: String {
-        switch self {
-        case .all: "All"
-        case .meetings: "Meetings"
-        case .voiceNotes: "Voice notes"
-        }
-    }
-
-    func includes(_ recording: Recording) -> Bool {
-        switch self {
-        case .all: true
-        case .meetings: recording.kind == .meeting
-        case .voiceNotes: recording.kind == .voiceNote
-        }
-    }
-}
-
 struct HomeView: View {
     @Environment(CaptureModel.self) private var model
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
@@ -36,7 +13,7 @@ struct HomeView: View {
     var body: some View {
         @Bindable var model = model
         NavigationStack(path: $path) {
-            Library(filter: $filter)
+            LibraryList(filter: $filter) { path = [$0] }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     BottomBar(isMeetingMinimized: $isMeetingMinimized)
                 }
@@ -118,154 +95,6 @@ struct HomeView: View {
     }
 }
 
-private struct Library: View {
-    @Environment(CaptureModel.self) private var model
-    @Binding var filter: LibraryFilter
-
-    var body: some View {
-        let saved = model.recordings.filter { $0.state != .capturing }
-        if saved.isEmpty {
-            EmptyLibrary()
-        } else {
-            List {
-                Picker("Show", selection: $filter) {
-                    ForEach(LibraryFilter.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 0, trailing: 16))
-                .listRowSeparator(.hidden)
-
-                if model.speechModel != .ready, saved.contains(where: { $0.state == .transcriptionFailed(.speechModelMissing) }) {
-                    SpeechModelRow()
-                        .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 4, trailing: 16))
-                        .listRowSeparator(.hidden)
-                }
-
-                ForEach(days(saved.filter(filter.includes)), id: \.day) { group in
-                    Section {
-                        ForEach(group.recordings) { recording in
-                            NavigationLink(value: recording.id) {
-                                RecordingRow(recording: recording)
-                            }
-                            .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
-                        }
-                        .listSectionSeparator(.hidden)
-                    } header: {
-                        Text(dayTitle(group.day))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.ink)
-                            .textCase(nil)
-                    }
-                }
-            }
-            .listStyle(.plain)
-            .listSectionSpacing(8)
-            .scrollContentBackground(.hidden)
-        }
-    }
-
-    private func dayTitle(_ day: Date) -> String {
-        let calendar = Calendar.current
-        if calendar.isDateInToday(day) { return "Today" }
-        if calendar.isDateInYesterday(day) { return "Yesterday" }
-        return day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
-    }
-
-    private func days(_ recordings: [Recording]) -> [(day: Date, recordings: [Recording])] {
-        let calendar = Calendar.current
-        var groups: [(day: Date, recordings: [Recording])] = []
-        for recording in recordings {
-            let day = calendar.startOfDay(for: recording.startedAt)
-            if groups.last?.day == day {
-                groups[groups.count - 1].recordings.append(recording)
-            } else {
-                groups.append((day, [recording]))
-            }
-        }
-        return groups
-    }
-}
-
-/// The explainer lives here only: the first thing a new user reads.
-private struct EmptyLibrary: View {
-    @Environment(CaptureModel.self) private var model
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Nothing recorded yet")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(.ink)
-                Text("Record a meeting in the room, or a quick voice note. Audio saves on this iPhone as you record, and the transcript appears here.")
-                    .font(.body)
-                    .foregroundStyle(.inkSecondary)
-                if model.speechModel != .ready {
-                    Divider()
-                        .padding(.top, 28)
-                    SpeechModelRow()
-                        .padding(.top, 8)
-                }
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 96)
-        }
-    }
-}
-
-struct RecordingRow: View {
-    let recording: Recording
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: recording.kind == .meeting ? "person.2" : "waveform")
-                .font(.system(size: 17))
-                .foregroundStyle(.inkSecondary)
-                .frame(width: 28)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(recording.title)
-                    .font(.body)
-                    .foregroundStyle(.ink)
-                    .lineLimit(1)
-                Text(recording.subtitle)
-                    .font(.subheadline)
-                    .foregroundStyle(.inkSecondary)
-                    .lineLimit(1)
-                if recording.state == .transcribing {
-                    IndeterminateLine()
-                        .frame(width: 120)
-                        .padding(.top, 7)
-                }
-            }
-            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            Spacer(minLength: 8)
-            Text(recording.duration.clockText)
-                .font(.callout.monospacedDigit())
-                .foregroundStyle(.inkSecondary)
-        }
-    }
-}
-
-/// A 2pt line with a sweeping segment, for work whose progress isn't known.
-struct IndeterminateLine: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        TimelineView(.animation(paused: reduceMotion)) { timeline in
-            let phase = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-            GeometryReader { geometry in
-                Capsule()
-                    .fill(.ink)
-                    .frame(width: geometry.size.width * 0.3)
-                    .offset(x: reduceMotion ? 0 : geometry.size.width * (phase * 1.3 - 0.3))
-            }
-        }
-        .frame(height: 2)
-        .background(.controlFill, in: .capsule)
-        .clipShape(.capsule)
-        .accessibilityHidden(true)
-    }
-}
-
 private struct BottomBar: View {
     @Environment(CaptureModel.self) private var model
     @Binding var isMeetingMinimized: Bool
@@ -343,25 +172,5 @@ private struct LiveCapsule: View {
         }
         .buttonStyle(PressStyle())
         .accessibilityLabel("Return to the meeting recording")
-    }
-}
-
-extension Recording {
-    /// Voice notes are titled by their first words; everything else by kind and time.
-    var title: String {
-        if kind == .voiceNote, case .transcribed(let text) = state {
-            let words = text.split(whereSeparator: \.isWhitespace).prefix(12)
-            if !words.isEmpty { return words.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters) }
-        }
-        return "\(kind.title), \(startedAt.formatted(date: .omitted, time: .shortened))"
-    }
-
-    /// A voice note's title is already its words, so its subtitle names it; a meeting's previews them.
-    var subtitle: String {
-        switch state {
-        case .transcribed where kind == .voiceNote: "\(kind.title) · \(startedAt.formatted(date: .omitted, time: .shortened))"
-        case .transcribed(let text): text
-        default: state.statusLine
-        }
     }
 }
