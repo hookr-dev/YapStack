@@ -1,5 +1,5 @@
-use crate::hesitation;
 use crate::token::Token;
+use crate::{command, hesitation};
 
 /// Which rule set a dictation gets. The recognizer reports no language, so
 /// this is a guess from the words themselves.
@@ -11,14 +11,18 @@ pub enum Language {
 }
 
 /// English when at least one word in eight is a common English word, and at
-/// least one is. Fillers, numbers and protected literals don't count either
-/// way. Erring towards `Other` only costs a missed cleanup; erring towards
-/// `English` lets English rules rewrite another language.
+/// least one is. Fillers, command cue words, numbers and protected literals
+/// don't count either way. Erring towards `Other` only costs a missed
+/// cleanup; erring towards `English` lets English rules rewrite another
+/// language.
 pub(crate) fn detect(tokens: &[Token<'_>]) -> Language {
     let (mut words, mut english) = (0usize, 0usize);
     for token in tokens {
         let Token::Word(word) = token else { continue };
-        if hesitation::is_hesitation(word) || word.contains(|c: char| c.is_ascii_digit()) {
+        if hesitation::is_hesitation(word)
+            || command::is_cue_word(word)
+            || word.contains(|c: char| c.is_ascii_digit())
+        {
             continue;
         }
         words += 1;
