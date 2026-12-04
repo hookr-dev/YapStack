@@ -9,7 +9,7 @@ export const PREPARING_MODEL_AFTER_MS = 3_000;
 /// the status popover header, the detail in the popover and Settings.
 export const PREPARING_MODEL_TITLE = "Preparing model…";
 export const PREPARING_MODEL_DETAIL =
-  "Optimizing for the Neural Engine. The first time can take a minute.";
+  "Getting speech recognition ready for this Mac. The first time after an update can take a minute.";
 
 /// True once a CoreML model load has run past `PREPARING_MODEL_AFTER_MS`,
 /// counted from when the load started, so a view opened mid-load agrees with
