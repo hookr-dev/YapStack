@@ -628,30 +628,37 @@ async function pumpUntil(done: () => boolean, stepMs = 50, maxSteps = 200) {
 
 describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () => {
   it("arms the fetch BY ITSELF when a synced session with missing audio opens", async () => {
-    vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
-    mockSyncInvoke({ p0: { state: "fetching", received: 25, total: 100 } });
-    openCompleted([makePart()]);
-    render(
-      <TooltipProvider>
-        <NoteDetailView />
-      </TooltipProvider>,
-    );
+    // Virtual time (see `pumpUntil`): the progress bar lands behind the probe, the first
+    // prepare tick and the label debounce, which a wall-clock `findBy*` budget can lose.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
+      mockSyncInvoke({ p0: { state: "fetching", received: 25, total: 100 } });
+      openCompleted([makePart()]);
+      render(
+        <TooltipProvider>
+          <NoteDetailView />
+        </TooltipProvider>,
+      );
 
-    // No click: the progress bar appears on its own and the idle affordance never shows.
-    expect(await screen.findByText("Fetching… 25%")).toBeInTheDocument();
-    expect(screen.queryByText(/click to fetch/)).not.toBeInTheDocument();
-    await waitFor(() => expect(prepareCalls()).toContain("p0"));
-    // The session view submits in the HIGH class (outranks background dictation prefetches).
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith("audio_prepare_part", {
-      partId: "p0",
-      highPriority: true,
-    });
-    // The transcript still renders read-through; seeking stays withheld until fetched.
-    expect(screen.getByText("recorded on the peer")).toBeInTheDocument();
-    // Cancel affordance is present while fetching.
-    expect(
-      screen.getByRole("button", { name: "Cancel fetch" }),
-    ).toBeInTheDocument();
+      // No click: the progress bar appears on its own and the idle affordance never shows.
+      await pumpUntil(() => screen.queryByText("Fetching… 25%") !== null);
+      expect(screen.queryByText(/click to fetch/)).not.toBeInTheDocument();
+      expect(prepareCalls()).toContain("p0");
+      // The session view submits in the HIGH class (outranks background dictation prefetches).
+      expect(vi.mocked(invoke)).toHaveBeenCalledWith("audio_prepare_part", {
+        partId: "p0",
+        highPriority: true,
+      });
+      // The transcript still renders read-through; seeking stays withheld until fetched.
+      expect(screen.getByText("recorded on the peer")).toBeInTheDocument();
+      // Cancel affordance is present while fetching.
+      expect(
+        screen.getByRole("button", { name: "Cancel fetch" }),
+      ).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("submits multi-part fetches in part_index order and shows 'part K of M' copy", async () => {
