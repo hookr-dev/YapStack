@@ -1,5 +1,5 @@
 import { renderHook, waitFor } from "@testing-library/react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   tauriCoreMock,
   tauriEventMock,
@@ -45,6 +45,7 @@ import { commands } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import { EVENTS } from "@/lib/events";
 import { useDictation } from "./useDictation";
+import { setDictationTarget } from "@/lib/dictation-target";
 import {
   PASTE_BLOCKED_ACTION,
   PASTE_BLOCKED_BODY,
@@ -286,7 +287,7 @@ describe("useDictation paste permission", () => {
     const action = vi.mocked(toast.error).mock.calls[0][1]?.action as Action;
     expect(action.label).toBe(PASTE_BLOCKED_ACTION);
     action.onClick({} as never);
-    expect(useAppStore.getState().welcomeVisibility).toBe("open");
+    expect(useAppStore.getState().welcomeVisibility).toBe("open-at-blocked");
   });
 
   it("pastes when Accessibility is allowed and System Events hasn't been asked yet", async () => {
@@ -301,5 +302,39 @@ describe("useDictation paste permission", () => {
 
     expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, true);
     expect(bubbleStates()).not.toContain("paste-blocked");
+  });
+});
+
+describe("useDictation into a field in our own window", () => {
+  afterEach(() => setDictationTarget(null));
+
+  it("types into the focused field without the OS paste or its permission check", async () => {
+    setSlot("paste", "off");
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const field = vi.fn();
+    setDictationTarget(field);
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(field).toHaveBeenCalledWith(SPOKEN);
+    expect(commands.clipboardPaste).not.toHaveBeenCalled();
+    expect(commands.checkAccessibilityPermission).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(insertDictationHistoryMock).toHaveBeenCalledWith(expect.objectContaining({ output_text: SPOKEN }));
+  });
+
+  it("pastes through the OS as usual once our window loses focus", async () => {
+    setSlot("paste", "off");
+    vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({ status: "ok", data: "NotDetermined" });
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const field = vi.fn();
+    setDictationTarget(field);
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(field).not.toHaveBeenCalled();
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, true);
   });
 });

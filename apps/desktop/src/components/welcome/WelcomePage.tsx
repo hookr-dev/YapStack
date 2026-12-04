@@ -1,442 +1,381 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Check, CircleAlert, Loader2, Mic } from "lucide-react";
-import { useAppStore } from "@/stores/appStore";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { relaunch } from "@tauri-apps/plugin-process";
+import {
+  ChartColumn,
+  CircleArrowDown,
+  CircleCheck,
+  CircleX,
+  ClipboardPaste,
+  Keyboard,
+  PanelTop,
+  Sparkles,
+  Volume2,
+} from "lucide-react";
+import { useAppStore, type WelcomeVisibility } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
-import { Notice } from "@/components/Notice";
-import { LevelMeter } from "@/components/LevelMeter";
+import { Switch } from "@/components/ui/switch";
 import { YapStackIcon } from "@/components/YapStackIcon";
 import { ConnectFlow, type ConnectRequest } from "@/components/ai/ConnectFlow";
 import { ProvidersList } from "@/components/ai/ProvidersList";
 import { formatModelSize, recommendedModel } from "@/components/settings/speech-model";
-import {
-  DOWNLOAD_DISCLOSURE,
-  DOWNLOAD_FAILED_TITLE,
-  RECOGNITION_STATUS,
-  SETUP_FAILED_BODY,
-  SETUP_FAILED_TITLE,
-} from "@/components/settings/transcription-copy";
-import { ANALYTICS_DEFAULT, ANALYTICS_SUMMARY } from "@/components/settings/privacy-copy";
-import { useCaptureLevels } from "@/hooks/useCaptureLevels";
+import { SPEECH_MODEL_HOST, SPEECH_MODEL_NAME } from "@/components/settings/transcription-copy";
+import { ANALYTICS_LABEL, ANALYTICS_SUMMARY } from "@/components/settings/privacy-copy";
 import { useSetupChecklist } from "@/hooks/useSetupChecklist";
 import {
-  firstUnsatisfiedRow,
-  requiredDone,
-  type SetupRow,
-  type SetupRowStatus,
+  entryStep,
+  setupSteps,
+  stepStatus,
+  type SetupEntry,
+  type SetupStepId,
 } from "@/lib/setup-checklist";
-import { getBinding } from "@/lib/shortcuts";
-import { openPrivacyPane } from "@/lib/os-permissions";
-import { PermissionHelper } from "./PermissionHelper";
-import { cn, formatGlobalShortcutDisplay } from "@/lib/utils";
+import { cn, isMac, isWindows } from "@/lib/utils";
+import { MicStep, SystemAudioStep, WindowsMicStep } from "./PermissionSteps";
+import { PracticeStep } from "./PracticeStep";
+import {
+  DrawnCheck,
+  Group,
+  Note,
+  ProgressBar,
+  Row,
+  SMALL_BUTTON,
+  Spinner,
+  Status,
+  StepScreen,
+} from "./SetupFrame";
+import { SetupFlowContext, shortcutKeys, useSetupFlow, type SetupFlow } from "./setup-flow";
 import * as copy from "./welcome-copy";
 
-/// RMS the mic test counts as hearing a voice; the meter's own floor is lower.
-const HEARD_RMS = 0.01;
+const ENTRY: Record<Exclude<WelcomeVisibility, "closed">, SetupEntry> = {
+  auto: "resume",
+  "open-at-start": "start",
+  "open-at-blocked": "blocked",
+};
 
-/// Whether the welcome shows: on first launch until it's finished, or when
-/// About or "Finish setup" opens it for this launch.
-function useWelcomeOpen(): boolean {
-  return useAppStore(
-    (s) =>
-      s.welcomeVisibility === "open" ||
-      (s.welcomeVisibility === "auto" && !s.settings.onboarding.completedFlows.initial),
-  );
-}
-
-/// The first-run welcome: one page, one checklist derived from live state.
+/// The setup flow: on first launch until it's finished, or when About,
+/// "Finish setup" or a stopped paste opens it for this launch.
 export function WelcomePage() {
-  const open = useWelcomeOpen();
-  if (!open) return null;
-  return <Welcome />;
+  const entry = useAppStore((s) => {
+    if (s.welcomeVisibility === "closed") return null;
+    if (s.welcomeVisibility === "auto" && s.settings.onboarding.completedFlows.initial) return null;
+    return ENTRY[s.welcomeVisibility];
+  });
+  if (!entry) return null;
+  return <Setup entry={entry} />;
 }
 
-function Welcome() {
+function Setup({ entry }: { entry: SetupEntry }) {
   const [micHeard, setMicHeard] = useState(false);
+  // The Screen Recording prompt was answered this launch; macOS applies a
+  // grant only after a relaunch.
+  const [askedSystemAudio, setAskedSystemAudio] = useState(false);
   const rows = useSetupChecklist(micHeard);
-  const current = firstUnsatisfiedRow(rows);
-  const ready = requiredDone(rows);
-  const completeFlow = useAppStore((s) => s.completeFlow);
+  const steps = useMemo(() => setupSteps(rows), [rows]);
+  const [start] = useState(() => entryStep(rows, entry));
+  const [{ step, wentBack }, setPosition] = useState({ step: start, wentBack: false });
   const setWelcomeVisibility = useAppStore((s) => s.setWelcomeVisibility);
 
-  const finish = () => {
-    completeFlow("initial");
-    setWelcomeVisibility("closed");
-  };
-  const notNow = () => setWelcomeVisibility("closed");
+  const flow = useMemo<SetupFlow>(() => {
+    const index = steps.indexOf(step);
+    const go = (target: SetupStepId) =>
+      setPosition({ step: target, wentBack: steps.indexOf(target) < index });
+    return {
+      steps,
+      step,
+      rows,
+      wentBack,
+      resumed: entry === "resume" && step === start && start !== "welcome",
+      go,
+      next: () => go(steps[Math.min(index + 1, steps.length - 1)]),
+      back: () => go(steps[Math.max(index - 1, 0)]),
+    };
+  }, [steps, step, rows, wentBack, entry, start]);
+
   const onMicHeard = useCallback(() => setMicHeard(true), []);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-labelledby="welcome-title"
-      className="fixed inset-0 z-50 overflow-y-auto bg-background view-enter"
+      aria-label={copy.SETUP_LABEL}
+      className="fixed inset-0 z-50 grid grid-rows-[auto_1fr_auto] bg-background text-[13px] leading-[18px] view-enter"
     >
-      <div className="mx-auto flex min-h-full max-w-lg flex-col px-6 pt-14">
-        <header className="mb-8 space-y-2">
-          <YapStackIcon className="mb-4 size-10 text-foreground" />
-          <h1 id="welcome-title" className="text-xl font-semibold text-balance">
-            {copy.WELCOME_TITLE}
-          </h1>
-          <p className="text-sm text-muted-foreground">{copy.WELCOME_LEAD}</p>
-        </header>
-
-        <ol className="divide-y divide-border border-t">
-          {rows.map((row) => (
-            <ChecklistRow key={row.id} row={row} current={row.id === current} onMicHeard={onMicHeard} />
-          ))}
-        </ol>
-
-        {ready && <YoureSet />}
-
-        <footer className="sticky bottom-0 mt-auto space-y-4 border-t bg-background pt-5 pb-8">
-          <div className="flex items-center gap-2">
-            <Button className="flex-1" onClick={finish}>
-              {ready ? copy.START : copy.FINISH_LATER}
-            </Button>
-            <Button variant="ghost" onClick={notNow}>
-              {copy.NOT_NOW}
-            </Button>
-          </div>
-          <AnalyticsLine onLeave={notNow} />
-        </footer>
-      </div>
+      <header data-tauri-drag-region className="flex h-10 items-center justify-end px-3.5">
+        <Button
+          variant="ghost"
+          className="h-7 rounded-[7px] px-2.5 text-[13px] font-normal text-muted-foreground hover:text-foreground"
+          onClick={() => setWelcomeVisibility("closed")}
+        >
+          {copy.NOT_NOW}
+        </Button>
+      </header>
+      <SetupFlowContext.Provider value={flow}>
+        <CurrentStep
+          key={step}
+          step={step}
+          micHeard={micHeard}
+          onMicHeard={onMicHeard}
+          askedSystemAudio={askedSystemAudio}
+          onAskSystemAudio={() => setAskedSystemAudio(true)}
+        />
+      </SetupFlowContext.Provider>
     </div>
   );
 }
 
-function ChecklistRow({
-  row,
-  current,
+function CurrentStep({
+  step,
+  micHeard,
   onMicHeard,
+  askedSystemAudio,
+  onAskSystemAudio,
 }: {
-  row: SetupRow;
-  current: boolean;
+  step: SetupStepId;
+  micHeard: boolean;
   onMicHeard: () => void;
+  askedSystemAudio: boolean;
+  onAskSystemAudio: () => void;
 }) {
-  switch (row.id) {
-    case "speech":
-      return <SpeechRow row={row} current={current} />;
+  switch (step) {
+    case "welcome":
+      return <WelcomeStep />;
+    case "windows-mic":
+      return <WindowsMicStep />;
     case "mic":
-      return <MicRow row={row} current={current} onHeard={onMicHeard} />;
-    case "windows-mic-privacy":
-      return (
-        <RowShell status={row.status} current={current} title={copy.WINDOWS_MIC_TITLE}>
-          <p>{copy.WINDOWS_MIC_BODY}</p>
-          <Button size="xs" variant="outline" onClick={() => void openPrivacyPane("Microphone")}>
-            {copy.OPEN_WINDOWS_SETTINGS}
-          </Button>
-        </RowShell>
-      );
-    case "dictation":
-      return <DictationRow row={row} current={current} />;
+      return <MicStep heard={micHeard} onHeard={onMicHeard} />;
     case "system-audio":
-      return <SystemAudioRow row={row} current={current} />;
-    case "paste":
-      return <PasteRow row={row} current={current} />;
+      return <SystemAudioStep asked={askedSystemAudio} onAsk={onAskSystemAudio} />;
+    case "speech":
+      return <SpeechStep />;
+    case "practice":
+      return <PracticeStep />;
     case "ai":
-      return <AIRow row={row} current={current} />;
-    case "sync":
-      return <SyncRow row={row} current={current} />;
+      return <AIStep />;
+    case "done":
+      return <DoneStep askedSystemAudio={askedSystemAudio} />;
   }
 }
 
-const MARK: Record<SetupRowStatus, ReactNode> = {
-  done: <Check className="size-3.5 text-success" aria-hidden />,
-  working: <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-hidden />,
-  open: <span className="size-3 rounded-full border border-muted-foreground/50" aria-hidden />,
-  blocked: <CircleAlert className="size-3.5 text-destructive" aria-hidden />,
-};
-
-/// One checklist line. A done row collapses to its title and what happened;
-/// every other row shows its explanation and action.
-function RowShell({
-  status,
-  current,
-  title,
-  optional = false,
-  done,
-  aside,
-  children,
-}: {
-  status: SetupRowStatus;
-  current: boolean;
-  title: string;
-  optional?: boolean;
-  done?: string;
-  aside?: ReactNode;
-  children?: ReactNode;
-}) {
-  const isDone = status === "done";
+function WelcomeStep() {
+  const { next } = useSetupFlow();
   return (
-    <li aria-current={current ? "step" : undefined} className="flex gap-3 py-4">
-      <span
-        className={cn(
-          "flex h-5 w-4 shrink-0 items-center justify-center",
-          current && status === "open" && "[&>span]:border-foreground",
-        )}
-      >
-        {MARK[status]}
-      </span>
-      <div className="min-w-0 flex-1 space-y-2">
-        <div className="flex min-h-5 items-baseline gap-2">
-          <h2 className={cn("text-sm font-medium", isDone && "text-muted-foreground")}>{title}</h2>
-          {isDone && done && <span className="text-xs text-muted-foreground">{done}</span>}
-          {!isDone && optional && <span className="text-2xs text-muted-foreground">{copy.OPTIONAL}</span>}
-          {aside && <span className="ml-auto text-xs text-muted-foreground tabular-nums">{aside}</span>}
-        </div>
-        {!isDone && children && (
-          <div className="space-y-3 text-xs leading-relaxed text-muted-foreground">{children}</div>
-        )}
-      </div>
-    </li>
+    <StepScreen
+      glyph={<YapStackIcon />}
+      mark
+      title={copy.WELCOME_TITLE}
+      body={copy.WELCOME_BODY}
+      primary={{ label: copy.GET_STARTED, run: next }}
+    >
+      <Note>{copy.WELCOME_NOTE}</Note>
+    </StepScreen>
   );
 }
 
-function SpeechRow({ row, current }: { row: SetupRow; current: boolean }) {
+function SpeechStep() {
+  const { next } = useSetupFlow();
   const enginePhase = useAppStore((s) => s.enginePhase);
-  const progress = useAppStore((s) => s.modelDownloadProgress);
+  const percent = useAppStore((s) => Math.round(s.modelDownloadProgress ?? 0));
   const engineError = useAppStore((s) => s.engineError);
   const autoSetup = useAppStore((s) => s.autoSetup);
-  const model = useAppStore((s) =>
-    recommendedModel(s.parakeetModels, s.settings.selectedParakeetVariant),
-  );
+  const model = useAppStore((s) => recommendedModel(s.parakeetModels, s.settings.selectedParakeetVariant));
   const size = model ? formatModelSize(model.approximate_size_bytes) : null;
-  const downloaded = model?.downloaded ?? false;
 
-  const aside =
-    enginePhase === "downloading"
-      ? RECOGNITION_STATUS.downloading(Math.round(progress ?? 0))
-      : enginePhase === "initializing"
-        ? RECOGNITION_STATUS.preparing
-        : undefined;
+  let status = null;
+  if (enginePhase === "downloading") {
+    status = (
+      <>
+        <ProgressBar percent={percent} className="mt-0.5" />
+        <span className="mt-2 block text-2xs text-muted-foreground tabular-nums">
+          {copy.SPEECH_PROGRESS(percent, size)}
+        </span>
+      </>
+    );
+  } else if (enginePhase === "initializing") {
+    status = <Status mark={<Spinner />}>{copy.SPEECH_PREPARING}</Status>;
+  } else if (enginePhase === "ready") {
+    status = (
+      <Status ok mark={<DrawnCheck />}>
+        {copy.SPEECH_READY(size)}
+      </Status>
+    );
+  } else if (enginePhase === "error") {
+    status = (
+      <div className="flex items-center gap-2">
+        <Status mark={<CircleX className="size-3.5 text-destructive" aria-hidden />}>
+          {copy.SPEECH_FAILED} {engineError}
+        </Status>
+        <Button
+          variant="outline"
+          className={cn(SMALL_BUTTON, "ml-auto")}
+          onClick={() => void autoSetup({ retry: true }).catch(() => {})}
+        >
+          {copy.TRY_AGAIN}
+        </Button>
+      </div>
+    );
+  }
 
   return (
-    <RowShell
-      status={row.status}
-      current={current}
+    <StepScreen
+      glyph={<CircleArrowDown aria-hidden />}
       title={copy.SPEECH_TITLE}
-      done={copy.SPEECH_DONE(size)}
-      aside={aside}
+      body={copy.SPEECH_BODY}
+      primary={{ label: copy.CONTINUE, run: next }}
     >
-      <p>{DOWNLOAD_DISCLOSURE(size, downloaded)}</p>
-      {row.status === "blocked" && (
-        <Notice
-          tone="error"
-          title={downloaded ? SETUP_FAILED_TITLE : DOWNLOAD_FAILED_TITLE}
-          body={SETUP_FAILED_BODY}
-          action={{ label: "Retry", run: () => autoSetup({ retry: true }).catch(() => {}) }}
-          details={engineError}
-        />
-      )}
-    </RowShell>
-  );
-}
-
-function MicRow({
-  row,
-  current,
-  onHeard,
-}: {
-  row: SetupRow;
-  current: boolean;
-  onHeard: () => void;
-}) {
-  const [testing, setTesting] = useState(false);
-  return (
-    <RowShell status={row.status} current={current} title={copy.MIC_TITLE} done={copy.MIC_DONE}>
-      {row.status === "blocked" ? (
-        <>
-          <p>{copy.MIC_BLOCKED}</p>
-          <PermissionHelper pane="Microphone" />
-        </>
-      ) : testing ? (
-        <MicTest onHeard={onHeard} />
-      ) : (
-        <>
-          <p>{copy.MIC_OPEN}</p>
-          <Button size="xs" variant="outline" onClick={() => setTesting(true)}>
-            <Mic aria-hidden />
-            {copy.MIC_TEST}
-          </Button>
-        </>
-      )}
-    </RowShell>
-  );
-}
-
-function MicTest({ onHeard }: { onHeard: () => void }) {
-  const { mic } = useCaptureLevels();
-  const micActive = useAppStore((s) => s.captureStatus?.mic_active ?? false);
-  const heard = (mic ?? 0) > HEARD_RMS;
-  useEffect(() => {
-    if (heard) onHeard();
-  }, [heard, onHeard]);
-  return <LevelMeter label={copy.MIC_LISTENING} rms={mic} Icon={Mic} active={micActive} />;
-}
-
-function DictationRow({ row, current }: { row: SetupRow; current: boolean }) {
-  const dictation = useAppStore((s) => s.settings.dictation);
-  const bindings = useAppStore((s) => s.settings.shortcutBindings);
-  const updateSettings = useAppStore((s) => s.updateSettings);
-  const slot = dictation.slots[0];
-  const binding = slot ? (bindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? "") : "";
-  const key = formatGlobalShortcutDisplay(binding);
-
-  return (
-    <RowShell status={row.status} current={current} title={copy.DICTATION_TITLE} optional done={copy.DICTATION_DONE}>
-      {dictation.enabled ? (
-        <p>{dictation.activationMode === "hold" ? copy.DICTATION_HOLD(key) : copy.DICTATION_TOGGLE(key)}</p>
-      ) : (
-        <>
-          <p>{copy.DICTATION_OFF}</p>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => updateSettings({ dictation: { ...dictation, enabled: true } })}
-          >
-            {copy.DICTATION_TURN_ON}
-          </Button>
-        </>
-      )}
-    </RowShell>
-  );
-}
-
-function SystemAudioRow({ row, current }: { row: SetupRow; current: boolean }) {
-  const captureSource = useAppStore((s) => s.settings.captureSource);
-  const requestScreenCapture = useAppStore((s) => s.requestScreenCaptureIfUndetermined);
-  return (
-    <RowShell
-      status={row.status}
-      current={current}
-      title={copy.SYSTEM_AUDIO_TITLE}
-      optional
-      done={copy.SYSTEM_AUDIO_DONE}
-    >
-      {row.status === "blocked" ? (
-        <>
-          <p>{copy.SYSTEM_AUDIO_BLOCKED}</p>
-          {/* macOS applies a Screen Recording grant only after a relaunch. */}
-          <PermissionHelper pane="ScreenRecording" needsRelaunch />
-        </>
-      ) : (
-        <>
-          <p>{copy.SYSTEM_AUDIO_OPEN}</p>
-          <Button size="xs" variant="outline" onClick={() => requestScreenCapture(captureSource)}>
-            {copy.SYSTEM_AUDIO_ALLOW}
-          </Button>
-        </>
-      )}
-    </RowShell>
-  );
-}
-
-function PasteRow({ row, current }: { row: SetupRow; current: boolean }) {
-  const accessibility = useAppStore((s) => s.osPermissions?.accessibility);
-  const automationDenied = useAppStore((s) => s.osPermissions?.automation === "Denied");
-  return (
-    <RowShell status={row.status} current={current} title={copy.PASTE_TITLE} optional done={copy.PASTE_DONE}>
-      <p>{row.status === "blocked" ? copy.PASTE_ROW_BLOCKED : copy.PASTE_OPEN}</p>
-      {(automationDenied || accessibility !== "Granted") && (
-        <PermissionHelper pane={automationDenied ? "Automation" : "Accessibility"} />
-      )}
-    </RowShell>
+      <Group>
+        <dl className="m-0 grid grid-cols-[96px_1fr] gap-y-1.5 p-3">
+          <dt className="text-muted-foreground">{copy.SPEECH_MODEL}</dt>
+          <dd>{SPEECH_MODEL_NAME}</dd>
+          {size && (
+            <>
+              <dt className="text-muted-foreground">{copy.SPEECH_SIZE}</dt>
+              <dd className="tabular-nums">{copy.SPEECH_SIZE_VALUE(size)}</dd>
+            </>
+          )}
+          <dt className="text-muted-foreground">{copy.SPEECH_FROM}</dt>
+          <dd>{SPEECH_MODEL_HOST}</dd>
+          <dt className="text-muted-foreground">{copy.SPEECH_KEPT}</dt>
+          <dd>{copy.SPEECH_KEPT_VALUE}</dd>
+        </dl>
+        {status && <Row>{status}</Row>}
+      </Group>
+      {enginePhase === "downloading" && <Note>{copy.SPEECH_BACKGROUND}</Note>}
+    </StepScreen>
   );
 }
 
 /// Hosts the same Providers list and Connect flow as Settings › AI.
-function AIRow({ row, current }: { row: SetupRow; current: boolean }) {
-  const [showProviders, setShowProviders] = useState(false);
+function AIStep() {
+  const { next, rows } = useSetupFlow();
   const [connecting, setConnecting] = useState<ConnectRequest | null>(null);
-
+  const connected = stepStatus(rows, "ai") === "done";
   return (
-    // Connecting adds the provider before its "Use it" step, so the row stays
-    // open until the flow finishes.
-    <RowShell
-      status={connecting ? "open" : row.status}
-      current={current}
+    <StepScreen
+      glyph={<Sparkles aria-hidden />}
       title={copy.AI_TITLE}
-      optional
-      done={copy.AI_DONE}
+      body={copy.AI_BODY}
+      primary={{ label: connected ? copy.CONTINUE : copy.AI_SKIP, run: next }}
     >
-      {connecting ? (
-        <div className="text-foreground">
+      <div className="mt-[22px] text-sm">
+        {connecting ? (
           <ConnectFlow
             request={connecting}
-            onDone={() => {
-              setConnecting(null);
-              setShowProviders(false);
-            }}
+            onDone={() => setConnecting(null)}
             onCancel={() => setConnecting(null)}
           />
-        </div>
-      ) : showProviders ? (
-        <div className="text-foreground">
+        ) : (
           <ProvidersList onConnect={setConnecting} />
-        </div>
-      ) : (
-        <>
-          <p>{copy.AI_OPEN}</p>
-          <Button size="xs" variant="outline" onClick={() => setShowProviders(true)}>
-            {copy.AI_CONNECT}
-          </Button>
-        </>
-      )}
-    </RowShell>
+        )}
+      </div>
+      <Note>{copy.AI_NOTE}</Note>
+    </StepScreen>
   );
 }
 
-function SyncRow({ row, current }: { row: SetupRow; current: boolean }) {
-  const setSettingsRequest = useAppStore((s) => s.setSettingsRequest);
-  const navigateTo = useAppStore((s) => s.navigateTo);
+function DoneStep({ askedSystemAudio }: { askedSystemAudio: boolean }) {
+  const { rows } = useSetupFlow();
+  const completeFlow = useAppStore((s) => s.completeFlow);
   const setWelcomeVisibility = useAppStore((s) => s.setWelcomeVisibility);
-  return (
-    <RowShell status={row.status} current={current} title={copy.SYNC_TITLE} optional done={copy.SYNC_DONE}>
-      <p>{copy.SYNC_OPEN}</p>
-      <Button
-        size="xs"
-        variant="outline"
-        onClick={() => {
-          setWelcomeVisibility("closed");
-          setSettingsRequest("sync-setup");
-          navigateTo("settings");
-        }}
-      >
-        {copy.SYNC_SET_UP}
-      </Button>
-    </RowShell>
-  );
-}
-
-function YoureSet() {
+  const analyticsEnabled = useAppStore((s) => s.settings.analyticsEnabled);
+  const updateSettings = useAppStore((s) => s.updateSettings);
   const bindings = useAppStore((s) => s.settings.shortcutBindings);
   const slot = useAppStore((s) => s.settings.dictation.slots[0]);
-  const record = formatGlobalShortcutDisplay(getBinding("global.new-session", bindings));
-  const dictate = slot
-    ? formatGlobalShortcutDisplay(bindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? "")
-    : "";
-  return <p className="mt-6 text-xs text-muted-foreground">{copy.YOURE_SET(record, dictate)}</p>;
+  const dictate = slot ? (bindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? null) : null;
+  const paste = rows.find((r) => r.id === "paste")?.status;
+
+  return (
+    <StepScreen
+      glyph={<CircleCheck aria-hidden />}
+      title={copy.DONE_TITLE}
+      primary={{
+        label: copy.START,
+        run: () => {
+          completeFlow("initial");
+          setWelcomeVisibility("closed");
+        },
+      }}
+    >
+      <ul className="mt-[22px] grid gap-[18px]">
+        <DoneItem
+          icon={<PanelTop aria-hidden />}
+          title={copy.DONE_WHERE(isWindows ? copy.DONE_WHERE_WINDOWS : copy.DONE_WHERE_MAC)}
+          note={copy.DONE_WHERE_NOTE}
+        />
+        {dictate && (
+          <DoneItem
+            icon={<Keyboard aria-hidden />}
+            title={
+              <>
+                <span className="mr-1 inline-flex gap-[3px] align-[-3px]">
+                  {shortcutKeys(dictate).map((k, i) => (
+                    <kbd
+                      key={i}
+                      className="inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] bg-card px-[5px] font-sans text-2xs font-medium shadow-[0_0_0_0.5px_var(--border),0_1px_0_var(--border)]"
+                    >
+                      {k.glyph}
+                    </kbd>
+                  ))}
+                </span>
+                {copy.DONE_DICTATES}
+              </>
+            }
+            note={copy.DONE_DICTATES_NOTE}
+          />
+        )}
+        {paste && (
+          <DoneItem
+            icon={<ClipboardPaste aria-hidden />}
+            title={paste === "done" ? copy.DONE_PASTES : copy.DONE_COPIES}
+            note={paste === "done" ? copy.DONE_PASTES_NOTE : copy.DONE_COPIES_NOTE}
+          />
+        )}
+        {isMac && askedSystemAudio && (
+          <DoneItem
+            icon={<Volume2 aria-hidden />}
+            title={copy.DONE_REOPEN}
+            note={copy.DONE_REOPEN_NOTE}
+            end={
+              <Button variant="outline" className={SMALL_BUTTON} onClick={() => void relaunch()}>
+                {copy.QUIT_AND_REOPEN}
+              </Button>
+            }
+          />
+        )}
+        <DoneItem
+          icon={<ChartColumn aria-hidden />}
+          title={ANALYTICS_LABEL}
+          note={ANALYTICS_SUMMARY}
+          end={
+            <Switch
+              aria-label={ANALYTICS_LABEL}
+              checked={analyticsEnabled}
+              onCheckedChange={(on) => updateSettings({ analyticsEnabled: on })}
+            />
+          }
+        />
+      </ul>
+    </StepScreen>
+  );
 }
 
-function AnalyticsLine({ onLeave }: { onLeave: () => void }) {
-  const setSettingsRequest = useAppStore((s) => s.setSettingsRequest);
-  const navigateTo = useAppStore((s) => s.navigateTo);
+function DoneItem({
+  icon,
+  title,
+  note,
+  end,
+}: {
+  icon: ReactNode;
+  title: ReactNode;
+  note: string;
+  end?: ReactNode;
+}) {
   return (
-    <p className="text-2xs leading-relaxed text-muted-foreground">
-      {ANALYTICS_SUMMARY} {ANALYTICS_DEFAULT}{" "}
-      <Button
-        variant="inline"
-        size="inline"
-        className="underline underline-offset-2"
-        onClick={() => {
-          onLeave();
-          setSettingsRequest("about");
-          navigateTo("settings");
-        }}
-      >
-        {copy.WHAT_LEAVES_LINK}
-      </Button>
-    </p>
+    <li className="grid grid-cols-[28px_1fr_auto] items-start gap-x-3">
+      <span className="pt-px text-muted-foreground [&>svg]:size-[18px]">{icon}</span>
+      <div>
+        <div>{title}</div>
+        <div className="mt-0.5 text-2xs leading-[14px] text-muted-foreground">{note}</div>
+      </div>
+      {end && <span className="self-center">{end}</span>}
+    </li>
   );
 }

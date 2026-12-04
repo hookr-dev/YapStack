@@ -11,6 +11,7 @@ import { resolveModel } from "@/lib/ai-config";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
 import { isPasteBlocked } from "@/lib/os-permissions";
+import { focusedDictationTarget } from "@/lib/dictation-target";
 import {
   PASTE_BLOCKED_ACTION,
   PASTE_BLOCKED_BODY,
@@ -127,7 +128,7 @@ async function focusMainWindow() {
 }
 
 function openPermissionHelper() {
-  useAppStore.getState().setWelcomeVisibility("open");
+  useAppStore.getState().setWelcomeVisibility("open-at-blocked");
   focusMainWindow();
 }
 
@@ -527,8 +528,12 @@ export function useDictation() {
         let resultState: DeliveredState | "error";
         let noteSessionId: string | null = null;
         let pasteBlocked = false;
+        const inWindowTarget = action === "paste" ? focusedDictationTarget() : null;
 
-        if (action === "new-note") {
+        if (inWindowTarget) {
+          inWindowTarget(text);
+          resultState = "pasted";
+        } else if (action === "new-note") {
           try {
             noteSessionId = crypto.randomUUID();
             const sessionId = noteSessionId;

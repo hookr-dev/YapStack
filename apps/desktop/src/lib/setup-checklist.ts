@@ -3,17 +3,17 @@ import type { CaptureSourceDto } from "@/lib/tauri";
 
 export type Platform = "macos" | "windows" | "other";
 
-/// A permission as the checklist sees it. "Unavailable" means this platform
-/// (or this build) has no way to read it.
+/// A permission as setup sees it. "Unavailable" means this platform (or this
+/// build) has no way to read it.
 export type PermissionState = "Granted" | "Denied" | "NotDetermined" | "Unavailable";
 
-/// Everything the welcome checklist reads. Built fresh from live state on
-/// every render and never stored, so the checklist resumes after a quit.
+/// Everything the setup flow reads. Built fresh from live state on every
+/// render and never stored, so setup resumes after a quit.
 export interface SetupSnapshot {
   platform: Platform;
   enginePhase: EnginePhase;
   micPermission: PermissionState;
-  /// The mic test has heard sound this launch. In memory only.
+  /// The mic check has heard sound this launch. In memory only.
   micHeard: boolean;
   captureSource: CaptureSourceDto;
   systemAudio: PermissionState;
@@ -25,7 +25,6 @@ export interface SetupSnapshot {
   /// A paste this launch was stopped for want of permission. In memory only.
   pasteBlocked: boolean;
   aiConnected: boolean;
-  syncEnabled: boolean;
 }
 
 export type SetupRowId =
@@ -35,11 +34,10 @@ export type SetupRowId =
   | "system-audio"
   | "paste"
   | "dictation"
-  | "ai"
-  | "sync";
+  | "ai";
 
-/// done: nothing to do. working: the app is on it (a download). open: the
-/// person hasn't done it yet. blocked: something is broken and needs them.
+/// done: nothing to do. working: the app is on it (a download, a first read).
+/// open: the person hasn't done it yet. blocked: something is off and needs them.
 export type SetupRowStatus = "done" | "working" | "open" | "blocked";
 
 export interface SetupRow {
@@ -67,11 +65,21 @@ export function deriveSetupChecklist(s: SetupSnapshot): SetupRow[] {
     { id: "speech", required: true, status: ENGINE_STATUS[s.enginePhase] },
   ];
 
-  if (s.platform === "windows" && s.micPermission === "Denied") {
-    rows.push({ id: "windows-mic-privacy", required: true, status: "blocked" });
+  // A dictation already proves the mic was heard on an earlier launch.
+  const heard = s.micHeard || s.hasDictated;
+  if (s.platform === "windows") {
+    // Windows reads the mic from capture: denied means its privacy switch is
+    // off, and nothing read yet means capture hasn't opened the mic.
+    rows.push(
+      {
+        id: "windows-mic-privacy",
+        required: true,
+        status:
+          s.micPermission === "Denied" ? "blocked" : s.micPermission === "Granted" ? "done" : "working",
+      },
+      { id: "mic", required: true, status: heard ? "done" : "open" },
+    );
   } else {
-    // A dictation already proves the mic was heard on an earlier launch.
-    const heard = s.micHeard || s.hasDictated;
     rows.push({
       id: "mic",
       required: true,
@@ -96,25 +104,73 @@ export function deriveSetupChecklist(s: SetupSnapshot): SetupRow[] {
     rows.push({ id: "paste", required: false, status });
   }
 
-  rows.push(
-    { id: "ai", required: false, status: s.aiConnected ? "done" : "open" },
-    { id: "sync", required: false, status: s.syncEnabled ? "done" : "open" },
-  );
+  rows.push({ id: "ai", required: false, status: s.aiConnected ? "done" : "open" });
   return rows;
 }
 
-/// The row the welcome opens on: the first one that still needs the person.
-export function firstUnsatisfiedRow(rows: SetupRow[]): SetupRowId | null {
-  return rows.find((r) => r.status === "open" || r.status === "blocked")?.id ?? null;
+/// One screen of the setup flow, in the order they're shown.
+export type SetupStepId =
+  | "welcome"
+  | "windows-mic"
+  | "mic"
+  | "system-audio"
+  | "speech"
+  | "practice"
+  | "ai"
+  | "done";
+
+/// The rows each step settles, in the order the steps are shown. A step with
+/// rows shows only when its first row applies here, and that row is the
+/// step's own status. The rest ride along: the practice step asks about paste
+/// once a dictation lands.
+const STEP_ROWS: Record<SetupStepId, SetupRowId[]> = {
+  welcome: [],
+  "windows-mic": ["windows-mic-privacy"],
+  mic: ["mic"],
+  "system-audio": ["system-audio"],
+  speech: ["speech"],
+  practice: ["dictation", "paste"],
+  ai: ["ai"],
+  done: [],
+};
+
+const STEP_ORDER = Object.keys(STEP_ROWS) as SetupStepId[];
+
+export function setupSteps(rows: SetupRow[]): SetupStepId[] {
+  return STEP_ORDER.filter((step) => {
+    const [own] = STEP_ROWS[step];
+    return own === undefined || rows.some((r) => r.id === own);
+  });
 }
 
-export function requiredDone(rows: SetupRow[]): boolean {
-  return rows.every((r) => !r.required || r.status === "done");
+/// A step's own status, or null for the welcome and done screens.
+export function stepStatus(rows: SetupRow[], step: SetupStepId): SetupRowStatus | null {
+  const [own] = STEP_ROWS[step];
+  return rows.find((r) => r.id === own)?.status ?? null;
+}
+
+/// Where the flow opens. "start" is the welcome screen. "resume" is the first
+/// step still waiting on the person, except that it stays the welcome screen
+/// while that step is the mic or earlier: hearing the mic is in memory only,
+/// so that is every launch before a first dictation. "blocked" is the first
+/// step with something off.
+export type SetupEntry = "start" | "resume" | "blocked";
+
+export function entryStep(rows: SetupRow[], entry: SetupEntry): SetupStepId {
+  if (entry === "start") return "welcome";
+  const steps = setupSteps(rows);
+  const hasBlocked = (step: SetupStepId) =>
+    STEP_ROWS[step].some((id) => rows.find((r) => r.id === id)?.status === "blocked");
+  if (entry === "blocked") return steps.find(hasBlocked) ?? "welcome";
+
+  const next =
+    steps.find((step) => stepStatus(rows, step) === "open" || hasBlocked(step)) ?? "done";
+  return steps.indexOf(next) <= steps.indexOf("mic") ? "welcome" : next;
 }
 
 /// Rows that are broken: what brings back the "Finish setup" entry for
-/// someone who already finished the welcome. Only a feature the person uses
-/// can break: an optional row is blocked only for a capture source or a
+/// someone who already finished setup. Only a feature the person uses can
+/// break: an optional row is blocked only for a capture source or a
 /// dictation output they chose.
 export function blockedRows(rows: SetupRow[]): number {
   return rows.filter((r) => r.status === "blocked").length;
