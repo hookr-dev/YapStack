@@ -283,6 +283,20 @@ async polishText(text: string) : Promise<PolishedTextDto> {
     return await TAURI_INVOKE("polish_text", { text });
 },
 /**
+ * Replaces the personal words every later dictation is polished with.
+ */
+async setPolishLexicon(words: PersonalWordDto[]) : Promise<void> {
+    await TAURI_INVOKE("set_polish_lexicon", { words });
+},
+/**
+ * Writes each personal word found in `text` in its saved spelling and
+ * leaves every other character as it was. Used on an AI rewrite, which
+ * never receives the personal words.
+ */
+async restorePolishSpellings(text: string) : Promise<string> {
+    return await TAURI_INVOKE("restore_polish_spellings", { text });
+},
+/**
  * Reduce the system output volume by `amount` (0.0..=1.0) of its current
  * level — i.e. land on `current * (1 - amount)`. Snapshots the prior
  * value so `restore_volume` can put it back. Always succeeds from the
@@ -1085,6 +1099,7 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+export type PersonalWordDto = { spelling: string; soundsLike: string[] }
 export type PolishedTextDto =
 /**
  * Nothing worth delivering: empty, punctuation or only hesitations.

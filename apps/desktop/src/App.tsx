@@ -6,6 +6,7 @@ import { useAppStore } from "@/stores/appStore";
 import type { ThemeMode } from "@/stores/appStore";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useDictation } from "@/hooks/useDictation";
+import { usePolishLexicon } from "@/hooks/usePolishLexicon";
 import { useRecordingIndicator } from "@/hooks/useRecordingIndicator";
 import { useInsightEngine } from "@/hooks/useInsightEngine";
 import { useInsightOverlayController } from "@/hooks/useInsightOverlayController";
@@ -46,6 +47,7 @@ function MainApp() {
   const theme = useAppStore((s) => s.settings.theme);
   useGlobalShortcuts();
   useDictation();
+  usePolishLexicon();
   useRecordingIndicator();
   useInsightEngine();
   useInsightOverlayController();
