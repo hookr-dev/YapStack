@@ -40,20 +40,6 @@ const SILENT_POLLS_FOR_NO_INPUT = 6;
 const ENERGY_POLL_MS = 500;
 const ENERGY_WINDOW_SECS = 0.5;
 
-const NON_ACTIONABLE_PATTERNS = new Set([
-  "thank you", "thanks for watching", "thanks for listening",
-  "bye", "the end", "subscribe", "like and subscribe",
-  "please subscribe", "see you next time",
-  "you", "yeah", "yes", "no", "okay", "oh", "hmm", "uh", "um", "so", "right",
-  "...",
-]);
-
-function isNonActionable(text: string): boolean {
-  const normalized = text.trim().toLowerCase().replace(/[.,!?;:]+$/, "");
-  if (!normalized) return true;
-  return NON_ACTIONABLE_PATTERNS.has(normalized);
-}
-
 async function showBubble() {
   try {
     const win = await WebviewWindow.getByLabel(WINDOWS.DICTATION);
@@ -453,10 +439,11 @@ export function useDictation() {
         }
         if (phase() === "cancelling") return;
 
-        let text = accumulatedTextRef.current.trim();
-        const inputText = text; // Capture raw transcription before AI
+        const inputText = accumulatedTextRef.current.trim();
+        const polished = await commands.polishText(inputText);
+        if (phase() === "cancelling") return;
 
-        if (isNonActionable(text)) {
+        if (polished.kind === "nonActionable") {
           stateRef.current = "done";
           emitBubbleState("no-speech");
           setTimeout(() => {
@@ -466,10 +453,12 @@ export function useDictation() {
           return;
         }
 
-        // The AI rewrite runs when the slot isn't off and has a prompt to
-        // apply. On any failure, an unavailable model included, the raw
-        // transcription is still delivered and the failure is surfaced after
-        // delivery. Never retried through another Profile or provider.
+        // The AI rewrite runs on the polished text when the slot isn't off
+        // and has a prompt to apply. On any failure, an unavailable model
+        // included, the polished text is still delivered and the failure is
+        // surfaced after delivery. Never retried through another Profile or
+        // provider.
+        let text = polished.text;
         let aiFailureReason: string | null = null;
         const rewriteModel = resolveModel(s.settings.aiConfig, {
           usage: "dictation",
@@ -502,7 +491,7 @@ export function useDictation() {
               }
             } catch (aiErr) {
               if (abort.signal.aborted) return;
-              console.error("AI rewrite failed, delivering raw text:", aiErr);
+              console.error("AI rewrite failed, delivering polished text:", aiErr);
               aiFailureReason = describeAIRequestError(aiErr);
             }
           }
