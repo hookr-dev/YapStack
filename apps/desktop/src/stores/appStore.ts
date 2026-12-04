@@ -298,16 +298,19 @@ export const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
 /**
  * One-shot deep links into Settings. `"sync"` lands on the Sync tab; `"sync-setup"`
  * lands there AND opens the setup wizard (from first-run onboarding or the not-set-up
- * hero); `"ai"` lands on the AI page; `"audio"` and `"diagnostics"` land on the
- * Audio and Advanced pages.
+ * hero); `"ai"` lands on the AI page; `"audio"`, `"diagnostics"` and `"about"`
+ * land on the Audio, Advanced and About pages.
  */
 export type SettingsRequest =
   | "ai"
+  | "about"
   | "sync"
   | "sync-setup"
   | "audio"
   | "diagnostics"
   | null;
+
+export type WelcomeVisibility = "auto" | "open" | "closed";
 
 export interface OnboardingState {
   completedFlows: Record<string, string>; // flowId → ISO timestamp
@@ -679,6 +682,11 @@ interface AppState {
    */
   settingsRequest: SettingsRequest;
   setSettingsRequest: (request: SettingsRequest) => void;
+  /** This launch's override of the welcome: `"auto"` shows it until
+   *  `completedFlows.initial` is set; `"open"` and `"closed"` come from About,
+   *  "Finish setup" and "Not now". Never persisted. */
+  welcomeVisibility: WelcomeVisibility;
+  setWelcomeVisibility: (visibility: WelcomeVisibility) => void;
   setListFilter: (filter: ListFilter) => void;
   refreshDevices: () => Promise<void>;
   /**
@@ -2063,6 +2071,8 @@ function createAppStore() {
       setSettingsRequest: (request) => {
         set({ settingsRequest: request });
       },
+      welcomeVisibility: "auto",
+      setWelcomeVisibility: (welcomeVisibility) => set({ welcomeVisibility }),
 
       setSyncConfig: (partial) => {
         set({ syncConfig: { ...get().syncConfig, ...partial } });

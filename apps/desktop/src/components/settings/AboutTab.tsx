@@ -212,7 +212,7 @@ function UpdatesRow() {
 }
 
 function WelcomeRow() {
-  const updateSettings = useAppStore((s) => s.updateSettings);
+  const setWelcomeVisibility = useAppStore((s) => s.setWelcomeVisibility);
   return (
     <div className="flex items-center justify-between">
       <div className="space-y-0.5">
@@ -225,11 +225,7 @@ function WelcomeRow() {
         size="sm"
         variant="outline"
         className="text-xs gap-1.5"
-        onClick={() => {
-          const { initial: _, ...rest } = useAppStore.getState().settings.onboarding?.completedFlows ?? {};
-          updateSettings({ onboarding: { completedFlows: rest } });
-          useAppStore.getState().navigateTo("note-list");
-        }}
+        onClick={() => setWelcomeVisibility("open")}
       >
         <PlayCircle className="h-3.5 w-3.5" />
         Show the welcome

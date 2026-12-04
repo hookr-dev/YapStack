@@ -56,8 +56,8 @@ YapStack is a desktop app for **meeting transcription, AI note-taking, and voice
 
 1. Download the latest build from [**GitHub Releases**](https://github.com/hookr-dev/YapStack/releases):
    - **macOS:** `.dmg` (macOS 14 Sonoma or later, Apple Silicon recommended). Recording system audio from calls needs macOS 14.2 or later.
-   - **Windows (x64):** `-setup.exe`
-2. Open YapStack and follow the setup. It downloads the speech-recognition model the first time it runs.
+   - **Windows (x64):** `-setup.exe`. Windows may say it protected your PC. Choose More info, then Run anyway.
+2. Open YapStack and check the welcome list. It downloads the speech-recognition model the first time it runs.
 3. Grant microphone access. On macOS, also grant screen-recording permission, which macOS requires for capturing system audio.
 
 **Building from source:** `pnpm install && pnpm dev` (this builds the required transcription sidecars first). See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for prerequisites; `pnpm check` runs the full test gate.
