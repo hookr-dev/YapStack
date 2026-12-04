@@ -75,14 +75,14 @@ describe("AIChatMessage", () => {
   // ---- User messages ----
 
   describe("user messages", () => {
-    it("renders right-aligned with primary background", () => {
+    it("renders right-aligned with the chat bubble background", () => {
       const { container } = renderWithTooltip(
         <AIChatMessage message={makeMessage()} />,
       );
       const wrapper = container.firstChild as HTMLElement;
       expect(wrapper.className).toContain("justify-end");
       const bubble = wrapper.firstChild as HTMLElement;
-      expect(bubble.className).toContain("bg-primary");
+      expect(bubble.className).toContain("bg-chat-bubble");
     });
 
     it("shows text content", () => {

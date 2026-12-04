@@ -29,6 +29,9 @@
   --color-capture: var(--capture);
   --color-listening: var(--listening);
   --color-success: var(--success);
+  --color-record: var(--record);
+  --color-chat-bubble: var(--chat-bubble);
+  --color-chat-bubble-foreground: var(--chat-bubble-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -68,6 +71,9 @@
   --capture: oklch(0.64 0.15 65);
   --listening: oklch(0.30 0.010 65);
   --success: oklch(0.52 0.11 150);
+  --record: oklch(0.51 0.20 27);
+  --chat-bubble: oklch(0.22 0.010 65);
+  --chat-bubble-foreground: oklch(0.98 0.006 65);
   --border: oklch(0.87 0.012 65);
   --input: oklch(0.88 0.010 65);
   --ring: oklch(0.68 0.15 65);
@@ -116,6 +122,9 @@
   --capture: oklch(0.78 0.14 65);
   --listening: oklch(0.88 0.004 60);
   --success: oklch(0.74 0.12 150);
+  --record: oklch(0.704 0.191 22.216);
+  --chat-bubble: oklch(0.78 0.14 65);
+  --chat-bubble-foreground: oklch(0.18 0.003 60);
   --border: oklch(0.30 0.004 60 / 60%);
   --input: oklch(0.30 0.004 60 / 70%);
   --ring: oklch(0.78 0.14 65);
