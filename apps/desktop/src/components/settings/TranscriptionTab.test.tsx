@@ -19,7 +19,6 @@ import {
   FLOW_TRANSCRIPT_LOCAL,
   FLOW_TRANSCRIPT_SYNCED,
   LANGUAGE_UNSUPPORTED_TITLE,
-  MODEL_DELETE_FAILED_TITLE,
   SETUP_FAILED_TITLE,
   SHEET_STAYS_LOCAL,
   SHEET_SYNCED,
@@ -83,12 +82,6 @@ function setup(overrides: Partial<State> = {}) {
     updateSettings: vi.fn(),
     ...overrides,
   });
-}
-
-async function openSpeechDetails() {
-  await userEvent.click(
-    screen.getByRole("button", { name: /Speech details/ }),
-  );
 }
 
 beforeEach(() => {
@@ -343,122 +336,5 @@ describe("TranscriptionTab — setup notices", () => {
     setup();
     render(<TranscriptionTab />);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-  });
-});
-
-describe("TranscriptionTab — Speech details fold", () => {
-  it("starts closed and stays closed on the next visit", async () => {
-    setup();
-    const { unmount } = render(<TranscriptionTab />);
-    const fold = screen.getByRole("button", { name: /Speech details/ });
-    expect(fold).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText(SPEECH_MODEL_NAME)).toBeNull();
-
-    await userEvent.click(fold);
-    expect(screen.getByText(SPEECH_MODEL_NAME)).toBeInTheDocument();
-    unmount();
-
-    render(<TranscriptionTab />);
-    expect(
-      screen.getByRole("button", { name: /Speech details/ }),
-    ).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText(SPEECH_MODEL_NAME)).toBeNull();
-  });
-
-  it("names the host and the size on disk", async () => {
-    setup({ parakeetModels: [INT8, COREML] });
-    render(<TranscriptionTab />);
-    await openSpeechDetails();
-    expect(screen.getByText("· 1.3 GB on disk")).toBeInTheDocument();
-  });
-
-  it("shows one model row where the faster setup isn't offered (Windows, Intel)", async () => {
-    setup();
-    render(<TranscriptionTab />);
-    await openSpeechDetails();
-    expect(screen.getByText(INT8.display_name)).toBeInTheDocument();
-    expect(screen.getByText("In use")).toBeInTheDocument();
-    expect(screen.queryByText(COREML.display_name)).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: `Delete ${INT8.display_name}` }),
-    ).toBeNull();
-  });
-
-  it("shows each model's size and deletes the one not in use", async () => {
-    const deleteParakeetModel = vi.fn().mockResolvedValue(undefined);
-    setup({ parakeetModels: [INT8, COREML], deleteParakeetModel });
-    render(<TranscriptionTab />);
-    await openSpeechDetails();
-
-    expect(screen.getByText("670 MB")).toBeInTheDocument();
-    expect(screen.getByText("632 MB")).toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("button", { name: `Delete ${COREML.display_name}` }),
-    );
-    expect(deleteParakeetModel).toHaveBeenCalledExactlyOnceWith("TdtV3CoreMl");
-  });
-
-  it("re-downloads a missing model", async () => {
-    const downloadParakeetModel = vi.fn().mockResolvedValue(undefined);
-    setup({
-      parakeetModels: [INT8, { ...COREML, downloaded: false }],
-      downloadParakeetModel,
-    });
-    render(<TranscriptionTab />);
-    await openSpeechDetails();
-    await userEvent.click(
-      screen.getByRole("button", { name: `Download ${COREML.display_name}` }),
-    );
-    expect(downloadParakeetModel).toHaveBeenCalledExactlyOnceWith("TdtV3CoreMl");
-  });
-
-  it.each(["downloading", "initializing"] as const)(
-    "offers no Delete on any row while speech recognition is %s",
-    async (phase) => {
-      // autoSetup persists the variant only after the load, so int8 is
-      // still selected while the CoreML model compiles.
-      setup({
-        enginePhase: phase,
-        initializingParakeet: { variant: "TdtV3CoreMl", startedAt: Date.now() },
-        parakeetModels: [INT8, COREML],
-      });
-      render(<TranscriptionTab />);
-      await openSpeechDetails();
-      expect(screen.queryByRole("button", { name: /^Delete / })).toBeNull();
-    },
-  );
-
-  it("offers Delete on the selected model once its setup failed", async () => {
-    setup({
-      enginePhase: "error",
-      engineError: "request timed out after 190s",
-      parakeetModels: [COREML],
-      settings: settingsWith({ selectedParakeetVariant: "TdtV3CoreMl" }),
-    });
-    render(<TranscriptionTab />);
-    await openSpeechDetails();
-    expect(screen.queryByText("In use")).toBeNull();
-    expect(
-      screen.getByRole("button", { name: `Delete ${COREML.display_name}` }),
-    ).toBeInTheDocument();
-  });
-
-  it("shows a refused delete as a Notice whose Try again repeats it", async () => {
-    const deleteParakeetModel = vi
-      .fn()
-      .mockRejectedValue(new Error("Cannot delete the active model"));
-    setup({ parakeetModels: [INT8, COREML], deleteParakeetModel });
-    render(<TranscriptionTab />);
-    await openSpeechDetails();
-
-    await userEvent.click(
-      screen.getByRole("button", { name: `Delete ${COREML.display_name}` }),
-    );
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      MODEL_DELETE_FAILED_TITLE,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(deleteParakeetModel).toHaveBeenCalledTimes(2);
-    expect(deleteParakeetModel).toHaveBeenLastCalledWith("TdtV3CoreMl");
   });
 });

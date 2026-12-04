@@ -295,9 +295,16 @@ export const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
 /**
  * One-shot deep links into Settings. `"sync"` lands on the Sync tab; `"sync-setup"`
  * lands there AND opens the setup wizard (from first-run onboarding or the not-set-up
- * hero); `"ai-add-connection"` opens the AI connection editor.
+ * hero); `"ai-add-connection"` opens the AI connection editor; `"audio"` and
+ * `"diagnostics"` land on the Audio and Advanced tabs.
  */
-export type SettingsRequest = "ai-add-connection" | "sync" | "sync-setup" | null;
+export type SettingsRequest =
+  | "ai-add-connection"
+  | "sync"
+  | "sync-setup"
+  | "audio"
+  | "diagnostics"
+  | null;
 
 export interface OnboardingState {
   completedFlows: Record<string, string>; // flowId → ISO timestamp
@@ -608,7 +615,7 @@ interface AppState {
   /// transcription client initialized — resolved acceleration provider
   /// and the variant directory it loaded from. Populated by the
   /// `transcription-engine-loaded` event listener; cleared when the
-  /// engine is shut down. Lets `StatusPopover` show "Parakeet · WebGPU"
+  /// engine is shut down. Lets Diagnostics show "Parakeet · WebGPU"
   /// (or "· CPU" after fallback) keyed to ground truth.
   loadedEngineInfo: {
     engine: EngineKindDto;
@@ -2374,7 +2381,7 @@ function createAppStore() {
               );
             }
 
-            // Persist whichever variant we ended up using so StatusPopover,
+            // Persist whichever variant we ended up using so Diagnostics,
             // pressure-event tagging, and the next autoSetup pass all see
             // a coherent view.
             if (variant !== settings.selectedParakeetVariant) {

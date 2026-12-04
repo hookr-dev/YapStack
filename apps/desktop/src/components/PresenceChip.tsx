@@ -1,19 +1,15 @@
 import type { ComponentProps } from "react";
-import type { PresenceState } from "@/lib/tauri";
-import { useShellPresence } from "@/hooks/useShellPresence";
+import type { ShellPresence } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
-
-const DOT: Record<PresenceState, string> = {
-  idle: "bg-muted-foreground/60",
-  rewind_on: "bg-listening",
-  capture: "bg-capture",
-  needs_you: "bg-destructive",
-};
+import { PRESENCE_DOT } from "./presence-dot";
 
 /** Title-bar status: a dot plus the presence words from Rust. Amber only
  *  while capture is in progress; Rewind on stays neutral. */
-export function PresenceChip({ className, ...props }: ComponentProps<"button">) {
-  const presence = useShellPresence();
+export function PresenceChip({
+  presence,
+  className,
+  ...props
+}: ComponentProps<"button"> & { presence: ShellPresence | null }) {
   const emphasis =
     presence?.state === "capture" || presence?.state === "needs_you";
 
@@ -31,7 +27,7 @@ export function PresenceChip({ className, ...props }: ComponentProps<"button">) 
             data-state={presence.state}
             className={cn(
               "inline-block h-2 w-2 shrink-0 rounded-full transition-colors duration-(--duration-state) ease-(--ease-state)",
-              DOT[presence.state],
+              PRESENCE_DOT[presence.state],
             )}
             aria-hidden
           />

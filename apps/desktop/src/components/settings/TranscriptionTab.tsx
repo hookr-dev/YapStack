@@ -23,7 +23,6 @@ import {
   PREPARING_MODEL_DETAIL,
   usePreparingModel,
 } from "@/hooks/usePreparingModel";
-import { SpeechDetails } from "./SpeechDetails";
 import { formatModelSize, recommendedModel } from "./speech-model";
 import {
   DOWNLOAD_DISCLOSURE,
@@ -122,8 +121,6 @@ export function TranscriptionTab() {
       <LanguagesSection />
       <Separator />
       <FlowSection />
-      <Separator />
-      <SpeechDetails />
     </div>
   );
 }

@@ -1,12 +1,7 @@
 import { useState } from "react";
-import { ChevronsUpDown, Download, Trash2 } from "lucide-react";
+import { Download, Trash2 } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
 import { Progress } from "@/components/ui/progress";
 import { Notice } from "@/components/Notice";
 import { accelDisplayLabel } from "@/lib/accel";
@@ -26,24 +21,8 @@ interface ModelActionFailure {
   message: string;
 }
 
-/// Advanced › Speech details: the speech model's facts and its downloads.
-/// Collapsed on every visit; the open state isn't persisted.
+/// Settings › Advanced › Speech details: the speech model's facts and its downloads.
 export function SpeechDetails() {
-  const [open, setOpen] = useState(false);
-  return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger className="flex w-full items-center justify-between text-left text-xs text-muted-foreground hover:text-foreground">
-        Advanced › Speech details
-        <ChevronsUpDown className="size-3.5 text-muted-foreground/60" aria-hidden />
-      </CollapsibleTrigger>
-      <CollapsibleContent className="pt-3">
-        <SpeechDetailsBody />
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-function SpeechDetailsBody() {
   const selectedVariant = useAppStore((s) => s.settings.selectedParakeetVariant);
   const parakeetModels = useAppStore((s) => s.parakeetModels);
   const modelDownloadProgress = useAppStore((s) => s.modelDownloadProgress);
