@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod audio;
 pub mod capture;
 pub mod dictation;

@@ -452,8 +452,7 @@ async logFrontend(level: FrontendLogLevel, module: string | null, message: strin
 }
 },
 /**
- * `db.execute(sql, params)` — write path. Rejects on SQL error so the
- * frontend's `.catch()` on idempotent runtime patches keeps working.
+ * `db.execute(sql, params)` — write path. Rejects on SQL error.
  */
 async dbExecute(query: string, values: JsonValue[]) : Promise<Result<DbExecuteResult, string>> {
     try {
@@ -807,6 +806,29 @@ async writeTextFile(path: string, contents: string) : Promise<Result<null, Comma
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * The setup text for `client`, pointing at the bundled server.
+ */
+async getAgentSnippet(client: AgentClient) : Promise<Result<AgentSnippet, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_snippet", { client }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Launches the server as `client` would, runs `initialize` and
+ * `tools/list`, and reports what happened. Reads no library data.
+ */
+async testAgentConnection(client: AgentClient) : Promise<Result<HandshakeVerdict, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_agent_connection", { client }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -820,6 +842,22 @@ async writeTextFile(path: string, contents: string) : Promise<Result<null, Comma
 
 /** user-defined types **/
 
+/**
+ * An AI app YapStack writes setup text for. Its serde name is the
+ * `--client` id the server keys this app's view on
+ * (`yapstack_library::agents::KNOWN_CLIENTS`, plus "other").
+ */
+export type AgentClient = "claude-code" | "claude-desktop" | "codex" | "cursor" | "vscode" | "windsurf" | "gemini-cli" | "other"
+/**
+ * What Settings → Agents shows for one app.
+ */
+export type AgentSnippet = { kind: "ready"; serverPath: string; text: string } |
+/**
+ * macOS is running the app from a randomized copy (App Translocation)
+ * or straight off the disk image. That path disappears, so a snippet
+ * with it would break: the person moves the app to Applications first.
+ */
+{ kind: "moveToApplications"; serverPath: string }
 /**
  * Fetched-audio cache footprint for the sync panel row ("Fetched audio: N MB — Clear").
  */
@@ -942,6 +980,31 @@ export type EngineKindDto = "Parakeet"
  * Lowercase serde matches the JS-side string literals.
  */
 export type FrontendLogLevel = "error" | "warn" | "info" | "debug" | "trace"
+export type HandshakeVerdict =
+/**
+ * The server answered and listed its tools.
+ */
+{ verdict: "answers"; tools: number } |
+/**
+ * The server answered, but agent access is off on this computer.
+ */
+{ verdict: "accessOff" } |
+/**
+ * Nothing to launch at this path.
+ */
+{ verdict: "missing"; path: string } |
+/**
+ * The command exited (or couldn't start) before it answered.
+ */
+{ verdict: "exited"; code: number | null; stderr: string } |
+/**
+ * Something answered, but not a YapStack server.
+ */
+{ verdict: "notYapStack" } |
+/**
+ * No answer within the timeout.
+ */
+{ verdict: "noAnswer" }
 export type HealthStatus = { status: string; version: string }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
