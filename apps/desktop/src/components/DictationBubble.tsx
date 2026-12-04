@@ -3,6 +3,13 @@ import { YapStackIcon } from "@/components/YapStackIcon";
 import { EVENTS, listenEvent, type BubbleState } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 
+// The text was delivered without its AI rewrite.
+const AI_FAILED_STYLE = {
+  ringColor: "ring-destructive",
+  textColor: "text-destructive",
+  glow: "shadow-[0_0_12px_color-mix(in_oklab,var(--destructive)_50%,transparent)]",
+};
+
 const stateConfig: Record<
   BubbleState,
   { label: string; ringColor: string; textColor: string; glow: string; animate?: string }
@@ -46,6 +53,9 @@ const stateConfig: Record<
     textColor: "text-green-400",
     glow: "shadow-[0_0_12px_rgba(34,197,94,0.5)]",
   },
+  "pasted-raw": { label: "AI failed · pasted as spoken", ...AI_FAILED_STYLE },
+  "copied-raw": { label: "AI failed · copied as spoken", ...AI_FAILED_STYLE },
+  "note-created-raw": { label: "AI failed · saved as spoken", ...AI_FAILED_STYLE },
   "no-speech": {
     label: "No Speech",
     ringColor: "ring-yellow-500",
