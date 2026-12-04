@@ -112,7 +112,7 @@ export function TrayPanel() {
 
   useEffect(() => () => clearTimeout(outcomeTimer.current), []);
 
-  // The window hugs the content, so the native material behind it does too.
+  // The window hugs the content, so its native corners and shadow do too.
   const content = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = content.current;
