@@ -139,7 +139,6 @@ export type DictationStateEvent = {
 export const WINDOWS = {
   MAIN: "main",
   DICTATION: "dictation",
-  RECORDING_INDICATOR: "recording-indicator",
   INSIGHT: "insight",
   TRAY_PANEL: "tray-panel",
   AMBIENT: "ambient",
@@ -206,10 +205,6 @@ export const EVENTS = {
 
   // Dictation
   DICTATION_STATE: "dictation:state",
-
-  // Recording indicator
-  RECORDING_INDICATOR_ACTIVE: "recording-indicator:active",
-  RECORDING_INDICATOR_OPEN_MAIN: "recording-indicator:open-main",
 
   // Insight overlay
   INSIGHT_STATE: "insight:state",
@@ -344,8 +339,6 @@ type EventPayloadMap = {
   [EVENTS.APP_CONFIRM_QUIT]: void;
   [EVENTS.APP_QUIT_CONFIRMED]: void;
   [EVENTS.DICTATION_STATE]: DictationStateEvent;
-  [EVENTS.RECORDING_INDICATOR_ACTIVE]: boolean;
-  [EVENTS.RECORDING_INDICATOR_OPEN_MAIN]: void;
   [EVENTS.INSIGHT_STATE]: InsightStateEvent;
   [EVENTS.INSIGHT_HIDE_REQUEST]: void;
   [EVENTS.INSIGHT_CHANGE_ACTIVE]: InsightChangeActiveEvent;

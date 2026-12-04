@@ -358,7 +358,6 @@ export interface Settings {
   dictation: DictationSettings;
   /** Live insights — overlay-driven LLM extractions on a cadence trigger. */
   insights: InsightsSettings;
-  showRecordingIndicator: boolean;
   /// Draw transcript and dictation text in the menu bar panel as neutral
   /// bars, for screen sharing. Persisted so it doesn't reset on restart.
   hideText: boolean;
@@ -947,7 +946,6 @@ const defaultSettings: Settings = {
   mp3Bitrate: 64,
   dictation: DEFAULT_DICTATION_SETTINGS,
   insights: DEFAULT_INSIGHTS_SETTINGS,
-  showRecordingIndicator: true,
   hideText: false,
   closeNoticeShown: false,
   analyticsEnabled: true,
@@ -2575,7 +2573,6 @@ function createAppStore() {
 
         const trackedKeys = [
           "captureSource", "theme", "language", "bufferMaxSeconds",
-          "showRecordingIndicator",
         ] as const;
         for (const key of trackedKeys) {
           if (key in partial) {
@@ -3283,7 +3280,7 @@ function createAppStore() {
     }),
     {
       name: "yapstack-settings",
-      version: 33,
+      version: 34,
       partialize: (state) => ({
         settings: state.settings,
         // Non-secret sync handles only (server URL, enabled flag, cursor,
@@ -3427,12 +3424,6 @@ function createAppStore() {
                 slot.outputAction = "paste";
               }
             }
-          }
-        }
-        if (version < 13 && state.settings) {
-          const old = state.settings as Record<string, unknown>;
-          if (old.showRecordingIndicator === undefined) {
-            old.showRecordingIndicator = true;
           }
         }
         if (version < 14 && state.settings) {
@@ -3660,6 +3651,11 @@ function createAppStore() {
           if (old.selectedEngine !== "Parakeet") old.selectedEngine = "Parakeet";
           if (old.selectedParakeetVariant === "TdtV3")
             old.selectedParakeetVariant = "TdtV3Int8";
+        }
+        if (version < 34 && state.settings) {
+          // The floating recording indicator is gone: the notch, menu-bar
+          // pill or taskbar pill is the one recording indicator, always on.
+          delete (state.settings as Record<string, unknown>).showRecordingIndicator;
         }
         return state as unknown as { settings: Settings };
       },

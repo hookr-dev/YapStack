@@ -17,8 +17,6 @@ const WINDOW_MAIN: &str = "main";
 #[cfg(target_os = "macos")]
 const WINDOW_DICTATION: &str = "dictation";
 #[cfg(target_os = "macos")]
-const WINDOW_RECORDING_INDICATOR: &str = "recording-indicator";
-#[cfg(target_os = "macos")]
 const WINDOW_INSIGHT: &str = "insight";
 
 use std::collections::HashSet;
@@ -1077,7 +1075,7 @@ pub fn run() {
 
             // Convert overlay windows to NSPanels for fullscreen visibility
             #[cfg(target_os = "macos")]
-            for label in [WINDOW_DICTATION, WINDOW_RECORDING_INDICATOR, WINDOW_INSIGHT] {
+            for label in [WINDOW_DICTATION, WINDOW_INSIGHT] {
                 if let Some(window) = app.get_webview_window(label) {
                     let panel = window
                         .to_panel::<OverlayPanel>()
@@ -1088,8 +1086,8 @@ pub fn run() {
                     // insight overlay is additionally user-resizable (its
                     // tauri.conf entry sets `resizable: true`); without the
                     // Resizable mask bit here, NSPanel conversion would silently
-                    // drop that. The dictation bubble and recording indicator
-                    // are intentionally fixed-size, so they keep the bare mask.
+                    // drop that. The dictation bubble is intentionally
+                    // fixed-size, so it keeps the bare mask.
                     let mut style = StyleMask::empty().nonactivating_panel();
                     if label == WINDOW_INSIGHT {
                         style = style.resizable();

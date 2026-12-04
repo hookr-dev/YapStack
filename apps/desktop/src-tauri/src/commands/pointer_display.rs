@@ -142,14 +142,12 @@ impl<T: Copy + PartialEq> Settle<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Follower {
     Ambient,
-    RecordingIndicator,
     Insight,
 }
 
 impl Follower {
     pub fn from_label(label: &str) -> Option<Self> {
         match label {
-            "recording-indicator" => Some(Self::RecordingIndicator),
             "insight" => Some(Self::Insight),
             _ => None,
         }
@@ -158,7 +156,6 @@ impl Follower {
     fn label(self) -> &'static str {
         match self {
             Self::Ambient => super::ambient::WINDOW_AMBIENT,
-            Self::RecordingIndicator => "recording-indicator",
             Self::Insight => "insight",
         }
     }

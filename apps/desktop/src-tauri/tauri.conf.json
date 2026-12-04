@@ -50,23 +50,6 @@
         "backgroundThrottling": "disabled"
       },
       {
-        "label": "recording-indicator",
-        "title": "YapStack - Recording Indicator",
-        "url": "index.html?window=recording-indicator",
-        "width": 56,
-        "height": 120,
-        "visible": false,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "visibleOnAllWorkspaces": true,
-        "skipTaskbar": true,
-        "focus": false,
-        "shadow": false,
-        "backgroundThrottling": "disabled"
-      },
-      {
         "label": "insight",
         "title": "YapStack - Insight",
         "url": "index.html?window=insight",
