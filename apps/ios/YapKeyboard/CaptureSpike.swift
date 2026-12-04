@@ -212,12 +212,24 @@ enum WebOrigin: String {
 
 @MainActor
 final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate, WKURLSchemeHandler {
-    static let seconds = 5
     static let scheme = "yapspike"
+    /// A block whose peak clears this counts as voiced, for end-of-speech timing.
+    static let voicedPeak = 0.02
 
     private let origin: WebOrigin
     private let host: UIView
+    private let seconds: Int
+    private let withRecorder: Bool
+    private let filePrefix: String
     private let progress: (String) -> Void
+    /// Every PCM block (mono Int16 LE) as it arrives, for live recognition.
+    var onPCM: ((Data, Int) -> Void)?
+    /// The whole capture as mono Int16 LE, kept after the run for batch recognition.
+    private(set) var captured = Data()
+    private(set) var capturedSampleRate = 0
+    private(set) var firstPCMAt: CFAbsoluteTime?
+    private(set) var lastVoicedAt: CFAbsoluteTime?
+    private(set) var recordingStoppedAt: CFAbsoluteTime?
     private var webView: WKWebView?
     private var start: CFAbsoluteTime = 0
     private var result: [String: Any] = [:]
@@ -231,11 +243,25 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
     private var continuation: CheckedContinuation<Void, Never>?
     private var timeout: Task<Void, Never>?
 
-    init(origin: WebOrigin, host: UIView, progress: @escaping (String) -> Void) {
+    init(
+        origin: WebOrigin, host: UIView, seconds: Int = 5, withRecorder: Bool = true, filePrefix: String = "",
+        progress: @escaping (String) -> Void
+    ) {
         self.origin = origin
         self.host = host
+        self.seconds = seconds
+        self.withRecorder = withRecorder
+        self.filePrefix = filePrefix
         self.progress = progress
     }
+
+    /// Per-run file names, so a later run never overwrites an earlier one.
+    private lazy var stamp: String = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter.string(from: Date()) + (filePrefix.isEmpty ? "" : "-\(filePrefix)")
+    }()
 
     func run() async -> [String: Any] {
         start = CFAbsoluteTimeGetCurrent()
@@ -246,9 +272,9 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
             self.continuation = continuation
             load()
             timeout = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(Self.seconds + 15))
+                try? await Task.sleep(for: .seconds((self?.seconds ?? 5) + 15))
                 guard !Task.isCancelled else { return }
-                self?.finish(outcome: "timeout: no 'done' from the page within \(Self.seconds + 15) s")
+                self?.finish(outcome: "timeout: no 'done' from the page within the run + 15 s")
             }
         }
         return result
@@ -297,9 +323,17 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
         result["peakLevel"] = (peak * 1000).rounded() / 1000
         result["tapToFirstPCMms"] = firstPCMMs ?? NSNull()
         result["tapToFirstNonZeroPCMms"] = firstNonZeroMs ?? NSNull()
+        if recordingStoppedAt == nil { recordingStoppedAt = CFAbsoluteTimeGetCurrent() }
         if !pcm.isEmpty, sampleRate > 0 {
-            result["pcmFile"] = SpikeStore.save(wav(int16: pcm, sampleRate: sampleRate), name: "\(origin.rawValue).wav") ?? NSNull()
+            result["pcmFile"] = SpikeStore.save(wav(int16: pcm, sampleRate: sampleRate), name: "\(stamp)-\(origin.rawValue).wav") ?? NSNull()
+            // Checks the saved samples themselves, not the page's float peak.
+            let int16Peak = Self.int16Peak(pcm)
+            result["wavInt16Peak"] = int16Peak
+            result["wavPeakLevel"] = (Double(int16Peak) / 32767 * 1000).rounded() / 1000
         }
+        if let lastVoicedAt { result["lastVoicedBlockMs"] = ((lastVoicedAt - start) * 10_000).rounded() / 10 }
+        captured = pcm
+        capturedSampleRate = sampleRate
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "spike")
         webView?.stopLoading()
         webView?.removeFromSuperview()
@@ -322,10 +356,13 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
                     progress("recording… first audio at \(Int(firstPCMMs ?? 0)) ms")
                 }
                 pcm.append(data)
+                if firstPCMAt == nil { firstPCMAt = CFAbsoluteTimeGetCurrent() }
+                if sampleRate > 0 { onPCM?(data, sampleRate) }
             }
             if let blockPeak = body["peak"] as? Double {
                 peak = max(peak, blockPeak)
                 if blockPeak > 0, firstNonZeroMs == nil { firstNonZeroMs = ms(since: start) }
+                if blockPeak >= Self.voicedPeak { lastVoicedAt = CFAbsoluteTimeGetCurrent() }
             }
         case "recording":
             let mime = body["mime"] as? String ?? "?"
@@ -333,7 +370,7 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
             if let b64 = body["b64"] as? String, let data = Data(base64Encoded: b64) {
                 let ext = mime.contains("webm") ? "webm" : mime.contains("mp4") ? "m4a" : "bin"
                 result["mediaRecorderBytes"] = data.count
-                result["mediaRecorderFile"] = SpikeStore.save(data, name: "\(origin.rawValue)-mediarecorder.\(ext)") ?? NSNull()
+                result["mediaRecorderFile"] = SpikeStore.save(data, name: "\(stamp)-\(origin.rawValue)-mediarecorder.\(ext)") ?? NSNull()
             }
         case "done":
             var page = body
@@ -356,7 +393,8 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
             result[type] = entry
             note(type)
             if type == "ctx" { sampleRate = (body["sampleRate"] as? NSNumber)?.intValue ?? 0 }
-            if type == "gum" { progress("getUserMedia resolved, recording \(Self.seconds) s…") }
+            if type == "gum" { progress("getUserMedia resolved, recording \(seconds) s…") }
+            if type == "stopped" { recordingStoppedAt = CFAbsoluteTimeGetCurrent() }
         }
     }
 
@@ -378,7 +416,7 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         note("page loaded")
-        webView.evaluateJavaScript("run(\(Self.seconds))") { [weak self] _, error in
+        webView.evaluateJavaScript("run(\(seconds), \(withRecorder))") { [weak self] _, error in
             if let error { MainActor.assumeIsolated { self?.note("evaluate run() error: \(error)") } }
         }
     }
@@ -411,6 +449,16 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
 
+    static func int16Peak(_ pcm: Data) -> Int {
+        pcm.withUnsafeBytes { raw in
+            var peak = 0
+            for offset in stride(from: 0, to: raw.count - 1, by: 2) {
+                peak = max(peak, abs(Int(raw.loadUnaligned(fromByteOffset: offset, as: Int16.self))))
+            }
+            return peak
+        }
+    }
+
     // MARK: Page
 
     static let page = #"""
@@ -422,7 +470,7 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
       for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
       return btoa(s);
     }
-    async function run(seconds) {
+    async function run(seconds, withRecorder) {
       const t0 = performance.now();
       const at = () => Math.round(performance.now() - t0);
       post({type: 'env', secure: window.isSecureContext, origin: location.origin,
@@ -444,7 +492,7 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
                    track.onmute = () => post({type: 'error', stage: 'track', message: 'track muted', ms: at()}); }
 
       let recorder = null, chunks = [], firstChunkMs = null, recorded = null;
-      try {
+      if (withRecorder) try {
         recorder = new MediaRecorder(stream);
         recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) { if (firstChunkMs === null) firstChunkMs = at(); chunks.push(e.data); } };
         recorded = new Promise((resolve) => { recorder.onstop = resolve; });
@@ -464,7 +512,8 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
           let p = 0; const out = new Int16Array(d.length);
           for (let i = 0; i < d.length; i++) {
             const v = Math.max(-1, Math.min(1, d[i])); const a = Math.abs(v); if (a > p) p = a;
-            out[i] = v * 32767;
+            const s = Math.round(v * 32767);
+            out[i] = s > 32767 ? 32767 : (s < -32768 ? -32768 : s);
           }
           if (p > peak) peak = p;
           frames += d.length;
@@ -475,6 +524,7 @@ final class WebCaptureRun: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
 
       await new Promise((r) => setTimeout(r, seconds * 1000));
       const ctxStateAtEnd = ctx ? ctx.state : null;
+      post({type: 'stopped', ms: at()});
       if (recorder && recorder.state !== 'inactive') {
         recorder.stop();
         await Promise.race([recorded, new Promise((r) => setTimeout(r, 2000))]);
@@ -608,6 +658,7 @@ enum NativeCaptureRun {
 @MainActor
 final class CaptureSpikePanel: UIView {
     private let output = UITextView()
+    private let transcriptLabel = UILabel()
     private var running = false
     weak var controller: UIInputViewController?
     var onClose: () -> Void = {}
@@ -625,11 +676,25 @@ final class CaptureSpikePanel: UIView {
         buttons.axis = .horizontal
         buttons.distribution = .fillEqually
         buttons.spacing = 4
+        let transcribeButtons = UIStackView(arrangedSubviews: [
+            button("Transcribe", #selector(runTranscribe)),
+            button("Live Analyzer", #selector(runLiveAnalyzer)),
+            button("Live SF", #selector(runLiveSF)),
+        ])
+        transcribeButtons.axis = .horizontal
+        transcribeButtons.distribution = .fillEqually
+        transcribeButtons.spacing = 4
+        transcriptLabel.numberOfLines = 0
+        transcriptLabel.textColor = .white
+        transcriptLabel.font = .systemFont(ofSize: 13, weight: .medium)
+        transcriptLabel.adjustsFontSizeToFitWidth = true
+        transcriptLabel.minimumScaleFactor = 0.6
+        transcriptLabel.text = "Transcript appears here."
         output.isEditable = false
         output.backgroundColor = .black
         output.textColor = .green
         output.font = .monospacedSystemFont(ofSize: 10, weight: .regular)
-        let stack = UIStackView(arrangedSubviews: [buttons, output])
+        let stack = UIStackView(arrangedSubviews: [buttons, transcribeButtons, transcriptLabel, output])
         stack.axis = .vertical
         stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -639,7 +704,9 @@ final class CaptureSpikePanel: UIView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
-            buttons.heightAnchor.constraint(equalToConstant: 36),
+            buttons.heightAnchor.constraint(equalToConstant: 32),
+            transcribeButtons.heightAnchor.constraint(equalToConstant: 32),
+            transcriptLabel.heightAnchor.constraint(equalToConstant: 72),
         ])
     }
 
@@ -647,14 +714,14 @@ final class CaptureSpikePanel: UIView {
 
     func opened() {
         output.text = ""
-        print("G0.6 spike. Full Access: \(controller?.hasFullAccess == true)")
+        print("G0.6/G0.7 spike. Full Access: \(controller?.hasFullAccess == true)")
         print("memory: \(SpikeMemory.snapshot())")
         if let step = SpikeStore.reportUnfinishedStep() {
             print("PREVIOUS RUN DIED during \(step) (likely jetsam). Recorded.")
         }
         print("results: \(SpikeStore.resultsURL?.path ?? "App Group unreachable")")
         print(SpikeStore.exportForPull())
-        print("Tap Run all, speak for ~15 s.")
+        print("Transcribe / Live: read the sentence shown above within \(TranscribeSpike.seconds) s.")
     }
 
     private func button(_ title: String, _ action: Selector) -> UIButton {
@@ -682,15 +749,24 @@ final class CaptureSpikePanel: UIView {
     @objc private func runHTTPS() { go([.web(.httpsBaseURL)]) }
     @objc private func runScheme() { go([.web(.customScheme)]) }
     @objc private func runNative() { go([.native]) }
+    @objc private func runTranscribe() { go([.transcribe]) }
+    @objc private func runLiveAnalyzer() { go([.liveAnalyzer]) }
+    @objc private func runLiveSF() { go([.liveSF]) }
 
     private enum Step {
         case web(WebOrigin)
         case native
+        case transcribe
+        case liveAnalyzer
+        case liveSF
 
         var name: String {
             switch self {
             case let .web(origin): origin.rawValue
             case .native: "native-avaudioengine"
+            case .transcribe: "g07-batch"
+            case .liveAnalyzer: "g07-live-analyzer"
+            case .liveSF: "g07-live-sf"
             }
         }
     }
@@ -702,20 +778,32 @@ final class CaptureSpikePanel: UIView {
             for step in steps {
                 print("▶ \(step.name)…")
                 SpikeStore.markInflight(step.name)
-                var result: [String: Any]
+                let progress: (String) -> Void = { [weak self] in self?.print("  \($0)") }
+                let show: (String) -> Void = { [weak self] in self?.transcriptLabel.text = $0 }
+                var results: [[String: Any]]
                 switch step {
                 case let .web(origin):
-                    result = await WebCaptureRun(origin: origin, host: self) { [weak self] in self?.print("  \($0)") }.run()
+                    results = [await WebCaptureRun(origin: origin, host: self, progress: progress).run()]
                 case .native:
-                    result = await NativeCaptureRun.run()
+                    results = [await NativeCaptureRun.run()]
+                case .transcribe:
+                    results = await TranscribeSpike.batch(host: self, progress: progress, show: show)
+                case .liveAnalyzer:
+                    let engine = AnalyzerEngine(module: .speechTranscriber, live: true)
+                    results = await TranscribeSpike.live(engine: engine, host: self, progress: progress, show: show)
+                case .liveSF:
+                    results = await TranscribeSpike.live(engine: SFSpeechEngine(live: true), host: self, progress: progress, show: show)
                 }
-                result["at"] = ISO8601DateFormatter().string(from: Date())
-                result["hasFullAccess"] = controller?.hasFullAccess ?? false
-                result["system"] = "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
-                result["device"] = Self.machine
                 SpikeStore.markInflight(nil)
-                SpikeStore.append(run: result)
-                print(Self.summary(result))
+                for var result in results {
+                    result["at"] = ISO8601DateFormatter().string(from: Date())
+                    result["hasFullAccess"] = controller?.hasFullAccess ?? false
+                    result["system"] = "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"
+                    result["device"] = Self.machine
+                    SpikeStore.append(run: result)
+                    if case .web = step { print(Self.summary(result)) }
+                    if case .native = step { print(Self.summary(result)) }
+                }
                 try? await Task.sleep(for: .milliseconds(500))
             }
             print("Done. Saved to App Group G06/results.json")
@@ -732,7 +820,7 @@ final class CaptureSpikePanel: UIView {
 
     private static func summary(_ r: [String: Any]) -> String {
         var lines = ["  outcome: \(r["outcome"] ?? "?")"]
-        if let bytes = r["pcmBytes"] { lines.append("  pcm bytes: \(bytes) @ \(r["sampleRate"] ?? "?") Hz, peak \(r["peakLevel"] ?? "?")") }
+        if let bytes = r["pcmBytes"] { lines.append("  pcm bytes: \(bytes) @ \(r["sampleRate"] ?? "?") Hz, peak \(r["peakLevel"] ?? "?"), wav peak \(r["wavPeakLevel"] ?? "?")") }
         if let first = r["tapToFirstPCMms"], !(first is NSNull) { lines.append("  tap→first audio: \(first) ms") }
         if let bytes = r["mediaRecorderBytes"] { lines.append("  MediaRecorder: \(bytes) B \(r["mediaRecorderMime"] ?? "")") }
         if let frames = r["frames"] { lines.append("  native frames: \(frames), peak \(r["peakLevel"] ?? "?")") }

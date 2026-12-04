@@ -75,6 +75,8 @@ targets:
         CFBundleDisplayName: YapStack
         # SPIKE G0.6: lets the keyboard ask for the microphone itself.
         NSMicrophoneUsageDescription: YapStack records your voice to transcribe it on this iPhone.
+        # SPIKE G0.7: lets the keyboard ask for Apple's on-device speech recognition itself.
+        NSSpeechRecognitionUsageDescription: YapStack transcribes your voice on this iPhone.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.keyboard-service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
