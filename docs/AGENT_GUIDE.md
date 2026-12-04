@@ -88,7 +88,7 @@ When uncertain, `git grep -n <symbol>` from repo root.
 
 - Reads the **smallest** relevant slice of code to make a confident change.
 - Runs `pnpm check` (or the targeted subset) before claiming done, and reads any `cfg(windows)` code it touched, since only CI compiles it.
-- Updates `CHANGELOG.md` for user-visible changes.
+- Adds a `changelog.d/` fragment for user-visible changes.
 - Adds or updates tests for behaviour changes.
 - Writes a tight commit subject + a *why* in the body when non-obvious.
 - Uses the `Co-Authored-By:` trailer.

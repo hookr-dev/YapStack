@@ -33,6 +33,11 @@ jobs:
         # ProseMirror and React break at runtime when two versions are loaded.
         run: node scripts/check-lockfile-singletons.mjs
 
+      - name: Check changelog fragments
+        run: |
+          node --test scripts/assemble-changelog.test.mjs
+          node scripts/assemble-changelog.mjs --check
+
   rust:
     name: Rust (macos-latest)
     runs-on: macos-latest
