@@ -118,7 +118,7 @@ describe("StatusItem card", () => {
     await userEvent.click(await screen.findByRole("button", { name: /Rewind on/ }));
     const card = await screen.findByRole("dialog");
     expect(card).toHaveTextContent(presence.title);
-    expect(card).toHaveTextContent(presence.kept);
+    expect(card).toHaveTextContent(presence.detail!);
   });
 
   it("reaches the logs in two clicks: the chip, then Diagnostics…", async () => {
