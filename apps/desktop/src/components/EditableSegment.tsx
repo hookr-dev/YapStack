@@ -195,17 +195,17 @@ export const EditableSegment = memo(forwardRef<
           className={cn(
             "rounded-2xl px-2.5 py-1.5 text-xs leading-relaxed whitespace-pre-wrap transition-colors",
             isMic
-              ? "bg-primary text-primary-foreground rounded-br-md"
+              ? "bg-chat-bubble text-chat-bubble-foreground rounded-br-md"
               : "bg-muted text-foreground rounded-bl-md",
             isLowConfidence && "opacity-60",
             isActive && "ring-2 shadow-md scale-[1.02]",
             isActive && (isMic
-              ? "ring-primary ring-offset-2 ring-offset-background"
+              ? "ring-chat-bubble ring-offset-2 ring-offset-background"
               : "ring-ring"),
             isSelected && "ring-2 shadow-sm",
             isSelected && (isMic
-              ? "ring-primary/60 ring-offset-2 ring-offset-background"
-              : "ring-primary/60"),
+              ? "ring-chat-bubble/60 ring-offset-2 ring-offset-background"
+              : "ring-chat-bubble/60"),
             isEditing
               ? "outline-none ring-2 ring-ring cursor-text select-text"
               : readOnly
