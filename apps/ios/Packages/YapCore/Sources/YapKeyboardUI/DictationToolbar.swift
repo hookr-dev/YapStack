@@ -253,7 +253,7 @@ private struct MarkButton: View {
         case .needsFullAccess:
             Image(systemName: "mic.slash").font(.system(size: 13, weight: .semibold))
         default:
-            Image("YapStackMark", bundle: .module)
+            Image.yapStackMark
                 .resizable()
                 .renderingMode(.template)
                 .scaledToFit()

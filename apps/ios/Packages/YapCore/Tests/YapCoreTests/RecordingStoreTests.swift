@@ -43,7 +43,7 @@ struct RecordingStoreTests {
 
     @Test func everyFailureSaysTheAudioIsSaved() {
         for failure in TranscriptionFailure.allCases {
-            #expect(RecordingState.transcriptionFailed(failure).statusLine.hasSuffix("Audio saved"))
+            #expect(RecordingState.transcriptionFailed(failure).statusLine.hasSuffix("Audio saved."))
         }
         #expect(!RecordingState.transcribing.needsTranscript)
     }

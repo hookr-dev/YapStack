@@ -3,6 +3,7 @@ import YapCore
 
 struct SettingsView: View {
     @Environment(CaptureModel.self) private var model
+    @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
 
     var body: some View {
         List {
@@ -11,10 +12,15 @@ struct SettingsView: View {
                     LabeledContent("Transcribes", value: "On this iPhone")
                     LabeledContent("Model", value: model.speechInstaller.manifest.name)
                 } else {
-                    SpeechDownloadCard()
-                        .listRowInsets(EdgeInsets())
-                        .listRowBackground(Color.clear)
+                    SpeechModelRow()
+                        .padding(.vertical, 4)
                 }
+            }
+
+            Section {
+                Toggle("Haptics", isOn: $hapticsEnabled)
+            } footer: {
+                Text("Taps you feel when recording starts, pauses, stops or needs attention.")
             }
 
             Section("Help") {
@@ -23,8 +29,6 @@ struct SettingsView: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(.paper)
         .navigationTitle("Settings")
     }
 }
@@ -43,15 +47,13 @@ struct RecordingLogView: View {
                             .foregroundStyle(.ink)
                         Text(entry.date.formatted(date: .abbreviated, time: .standard))
                             .font(.footnote.monospacedDigit())
-                            .foregroundStyle(.inkMuted)
+                            .foregroundStyle(.inkSecondary)
                     }
                 }
             } footer: {
                 Text("The log records what happened, never what was said. It stays on this iPhone unless you share it.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(.paper)
         .overlay {
             if entries.isEmpty {
                 ContentUnavailableView("Nothing recorded yet", systemImage: "list.bullet.rectangle")
