@@ -1,4 +1,4 @@
-//! The activity log: one line per tool call, with no query text and no
+//! The activity log: one line per request, with no query text and no
 //! library content (OD8). The app shows it and trims it.
 
 use std::fs::OpenOptions;
@@ -8,10 +8,21 @@ use std::path::Path;
 use serde::Serialize;
 use yapstack_library::agents::ACTIVITY_FILE;
 
+/// What was asked for, by name only: `{"tool": "search_library"}`,
+/// `{"prompt": "recap-day"}` or `{"resource": "session"}`.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Request<'a> {
+    Tool(&'a str),
+    Prompt(&'a str),
+    Resource(&'a str),
+}
+
 #[derive(Serialize)]
 pub struct Line<'a> {
     pub client: &'a str,
-    pub tool: &'a str,
+    #[serde(flatten)]
+    pub request: Request<'a>,
     pub ok: bool,
     pub results: usize,
     pub ids: &'a [String],
