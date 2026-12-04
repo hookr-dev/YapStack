@@ -181,7 +181,7 @@ Key frontend dependencies beyond React 19 + Vite:
 
 ### Component Tree
 ```
-App (routes by ?window= param: main → MainApp, dictation → DictationPill, recording-indicator → RecordingIndicator)
+App (routes by ?window= param: main → MainApp, dictation → DictationPill, insight → InsightCard; ambient.html and tray-panel.html are their own entries)
 ├── MainApp (close-to-minimize: hides on X, Cmd+Q still exits)
 │   └── TooltipProvider
 │       └── DndContext
@@ -212,14 +212,14 @@ App (routes by ?window= param: main → MainApp, dictation → DictationPill, re
 │               │   └── SettingsPanel (tabbed settings)
 │               │       ├── AudioTab
 │               │       ├── TranscriptionTab
-│               │       ├── GeneralTab (theme, audio save location, recording indicator toggle, clear sessions)
+│               │       ├── GeneralTab (theme, audio save location, clear sessions)
 │               │       ├── ShortcutsTab (keybind viewer/editor with capture mode)
 │               │       └── DictationTab (enable/disable, dynamic slot config)
 │               ├── ListContextBar (AI chat for non-session views)
 │               └── SearchCommand (Cmd+K palette via cmdk)
 ├── DictationPill (separate transparent window, always-on-top)
 │   └── YapStackIcon (SVG mask-based icon component)
-└── RecordingIndicator (separate transparent window, always-on-top, 56×120, click → open main)
+└── InsightCard (torn-off live insights card, separate transparent window, drag by its header, dock back)
 ```
 
 ### Hooks
@@ -233,7 +233,7 @@ App (routes by ?window= param: main → MainApp, dictation → DictationPill, re
 | `useKeyboardShortcuts` | In-app keyboard shortcuts via capture-phase keydown (mounted in AppLayout). 11 actions. |
 | `useGlobalShortcuts` | Global shortcuts via `@tauri-apps/plugin-global-shortcut` (mounted in App.tsx). Handles both static global shortcuts and dynamic dictation slot bindings. Re-registers when bindings or slots change. |
 | `useDictation` | Voice dictation lifecycle with hold-to-talk and toggle modes (mounted in App.tsx, main window only). State machine: idle → recording → transcribing → processing → done. Controls dictation bubble window. Includes no-input detection and history persistence. |
-| `useRecordingIndicator` | Shows/hides recording indicator overlay based on recording state + main window focus + setting. Positions at middle-right of screen. Listens for click-to-open events. Mounted in App.tsx (MainApp). |
+| `useInsightController` | Live insights for the surfaces that show them: writes their picks (switch, off for this recording, dock or tear off) to the store, and shows the torn-off Insight card while insights are live and torn off, pushing it the state. Mounted in App.tsx (MainApp). |
 | `useTrayEvents` | Listens for tray menu Tauri events (`tray:new-session`, `tray:new-session-all`, `tray:stop-session`). Guards on engine/capture state. Mounted in AppLayout. |
 | `useClickOutside` | Detects clicks outside a ref element. Used by FloatingChatBar for collapse-on-click-outside. |
 

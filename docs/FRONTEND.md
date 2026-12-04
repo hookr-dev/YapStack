@@ -217,11 +217,11 @@ Dictation shortcuts (hold-to-talk) live per-slot on the settings store, not in `
 - **Citations** — AI output containing `[[seg:ID]]` is converted to `<span data-segment-ref …>` via `convertCitationsToSegmentRefs()` in `ai-tools.ts`. The pill shows `MM:SS`; clicking seeks the audio player.
 - **Tool feedback** — AI tool calls surface as `sonner` toasts with a 10 s undo window. `executeTool` + `undoToolCalls` in `ai-tools.ts` handle both sides.
 - **Dictation bubble** — separate Tauri window (NSPanel on macOS). Floats above all spaces while dictation is active; shows listening → transcribing → processing → done states.
-- **Recording indicator** — separate 56×120 transparent always-on-top window; visible only when recording *and* the main window is unfocused. Click returns to the active session.
+- **Ambient surface** — the notch, menu-bar pill or taskbar pill is the one recording indicator outside the app. While live insights are docked it hangs them in a drawer under the wings; the drawer folds, peeks on hover, and breaks away into the **Insight card**, a separate window dragged by its header and docked back from its button or by dropping it near the notch or taskbar. Only the drawn shape takes the pointer.
 
 ### Overlay windows
 
-Dictation and recording-indicator are real Tauri WebviewWindows. On macOS they are converted to NSPanels (`tauri-nspanel`) so they float non-activating at the `MainMenu` panel level. On other platforms, `visibleOnAllWorkspaces: true` in `tauri.conf.json` gives the equivalent behavior. Frontend always calls `commands.showOverlayPanel(label)` / `commands.hideOverlayPanel(label)` — don't branch on platform in component code.
+The dictation pill and the Insight card are real Tauri WebviewWindows. On macOS they are converted to NSPanels (`tauri-nspanel`) so they float non-activating at the `MainMenu` panel level. On other platforms, `visibleOnAllWorkspaces: true` in `tauri.conf.json` gives the equivalent behavior. Frontend always calls `commands.showOverlayPanel(label)` / `commands.hideOverlayPanel(label)` — don't branch on platform in component code.
 
 ---
 
