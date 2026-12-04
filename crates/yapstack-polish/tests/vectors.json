@@ -106,6 +106,16 @@
     { "note": "the end quote", "input": "I think the end quote was wrong.", "expected": "I think the end quote was wrong." },
     { "note": "a mark with nothing to attach to", "input": "Comma is the hardest mark to get right.", "expected": "Comma is the hardest mark to get right." },
     { "note": "plural is never a command", "input": "Remove the extra commas and periods.", "expected": "Remove the extra commas and periods." },
+    { "note": "an adjective between the determiner and the cue", "input": "That is a big question mark for the team.", "expected": "That is a big question mark for the team." },
+    { "note": "a cue followed by a phrase that modifies it", "input": "There is a huge question mark over the plan.", "expected": "There is a huge question mark over the plan." },
+    { "note": "a cue as the object of a preposition", "input": "She is due for colon cancer screening.", "expected": "She is due for colon cancer screening." },
+    { "note": "the object of a preposition, mid-sentence", "input": "The app is great for period tracking.", "expected": "The app is great for period tracking." },
+    { "note": "comma as the object of a preposition", "input": "Export it with comma separated values.", "expected": "Export it with comma separated values." },
+    { "note": "the period of the contract", "input": "Check the period of the contract.", "expected": "Check the period of the contract." },
+    { "note": "a comma separated list", "input": "Paste a comma separated list.", "expected": "Paste a comma separated list." },
+    { "note": "the question mark key", "input": "Press the question mark key twice.", "expected": "Press the question mark key twice." },
+    { "note": "an exclamation point about the launch", "input": "It was a loud exclamation point about the launch.", "expected": "It was a loud exclamation point about the launch." },
+    { "note": "a stranded preposition before a mark that ends the dictation", "input": "What is it for question mark", "expected": "What is it for?" },
     { "note": "non-English text keeps the word", "input": "Das ist gut period", "expected": "Das ist gut period" }
   ],
   "language": [
