@@ -15,6 +15,7 @@ use specta::Type;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Rect, WebviewWindow};
 
+use super::audio_level::{set_surface_visible, LevelSurface};
 use super::dictation::clipboard_paste;
 use super::error::CommandError;
 use super::permissions::accessibility_trusted;
@@ -142,6 +143,7 @@ fn show(app: &AppHandle, window: &WebviewWindow, icon: Bounds) {
     let _ = AsRef::<tauri::Webview>::as_ref(window).set_focus();
     #[cfg(not(target_os = "macos"))]
     let _ = window.set_focus();
+    set_surface_visible(app, LevelSurface::TrayPanel, true);
     let _ = app.emit(OPENED_EVENT, ());
 }
 
@@ -151,6 +153,7 @@ fn hide(app: &AppHandle) {
     };
     if window.is_visible().unwrap_or(false) {
         let _ = window.hide();
+        set_surface_visible(app, LevelSurface::TrayPanel, false);
         let _ = app.emit(CLOSED_EVENT, ());
     }
 }

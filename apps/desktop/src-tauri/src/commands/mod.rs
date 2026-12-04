@@ -1,4 +1,5 @@
 pub mod audio;
+pub mod audio_level;
 pub mod capture;
 pub mod dictation;
 pub mod error;
@@ -129,6 +130,13 @@ fn ensure_overlay_label(label: &str) -> Result<(), error::CommandError> {
     }
 }
 
+/// The dictation overlay draws the live level while it is shown.
+fn set_level_surface(app: &tauri::AppHandle, label: &str, visible: bool) {
+    if label == "dictation" {
+        audio_level::set_surface_visible(app, audio_level::LevelSurface::DictationOverlay, visible);
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn show_overlay_panel(
@@ -136,6 +144,7 @@ pub async fn show_overlay_panel(
     label: String,
 ) -> Result<(), error::CommandError> {
     ensure_overlay_label(&label)?;
+    set_level_surface(&app, &label, true);
     #[cfg(target_os = "macos")]
     {
         let app_clone = app.clone();
@@ -230,6 +239,7 @@ pub async fn hide_overlay_panel(
     label: String,
 ) -> Result<(), error::CommandError> {
     ensure_overlay_label(&label)?;
+    set_level_surface(&app, &label, false);
     #[cfg(target_os = "macos")]
     {
         let app_clone = app.clone();

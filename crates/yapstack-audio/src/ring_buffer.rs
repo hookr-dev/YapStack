@@ -403,6 +403,22 @@ impl AudioRingBuffer {
         Some((sum_sq / to_read as f64).sqrt() as f32)
     }
 
+    /// Peak levels of the last `window_samples` samples in `bins` bins (see
+    /// [`crate::levels::waveform_summary`]), read in place without copying
+    /// the window. Samples the buffer doesn't hold yet count as silence, so
+    /// the newest audio always lands in the last bin.
+    pub fn waveform_summary(&self, window_samples: usize, bins: usize) -> Vec<f32> {
+        let write_pos = self.write_pos.load(Ordering::Acquire);
+        let held = write_pos.min(self.capacity).min(window_samples);
+        let start_offset = (write_pos - held) % self.capacity;
+        let first = held.min(self.capacity - start_offset);
+        let load = |i: usize| f32::from_bits(self.buffer[i].load(Ordering::Relaxed));
+        let samples = std::iter::repeat_n(0.0, window_samples - held)
+            .chain((start_offset..start_offset + first).map(load))
+            .chain((0..held - first).map(load));
+        crate::levels::waveform_summary(samples, window_samples, bins)
+    }
+
     /// Resets the buffer, zeroing all data and resetting the write position.
     ///
     /// Only call this when capture is stopped (no concurrent writer).

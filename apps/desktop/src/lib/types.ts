@@ -76,6 +76,18 @@ async peekCaptureEnergy(windowSecs: number) : Promise<Result<CaptureEnergyDto, C
 }
 },
 /**
+ * The audio Rewind holds, reduced to `bins` peak levels for a waveform.
+ * Empty when nothing has been captured.
+ */
+async getRewindWaveform(bins: number) : Promise<Result<RewindWaveformDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_rewind_waveform", { bins }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Glob-deletes every `{session_id}.*.wav` / `.mp3` under `audio_dir`. Used
  * for sessions that pre-date the v15 `session_audio_parts` migration (where
  * the FE has no per-part path to delete) and as the fallback path inside
@@ -1187,6 +1199,16 @@ part_index: number;
  * `audio_offset_seconds` so persisted Segments stay continuous.
  */
 offset_base_seconds: number }
+export type RewindWaveformDto = {
+/**
+ * Peak levels (0..1), oldest first. Mic and system audio merge by
+ * taking the louder of the two in each bin.
+ */
+bins: number[];
+/**
+ * Seconds of audio the bins span.
+ */
+seconds: number }
 export type RingBufferInfoDto = { capacity_samples: number; samples_written: number; available_samples: number; capacity_seconds: number; available_seconds: number; sample_rate: number; channels: number }
 export type ScreenCapturePermissionDto = "Granted" | "NotDetermined" | "Unavailable"
 export type ShellPresence = {
