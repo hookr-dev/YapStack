@@ -10,6 +10,32 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Changed scopes
+    # Pull requests skip the Rust and Frontend jobs their diff can't affect;
+    # pushes to main run everything (release.yml checks those results).
+    # scripts/check-changed.mjs holds the path table `pnpm check:changed` uses.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.scopes.outputs.rust }}
+      frontend: ${{ steps.scopes.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          # A PR checks out its merge commit, whose first parent is the base
+          # tip, so two commits hold the whole PR diff.
+          fetch-depth: 2
+
+      - name: Classify changed paths
+        id: scopes
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            node scripts/check-changed.mjs --print-scopes --base HEAD^1
+          else
+            printf 'rust=true\nfrontend=true\n'
+          fi | tee -a "$GITHUB_OUTPUT"
+
   rust-fmt:
     name: Rust Format
     runs-on: ubuntu-latest
@@ -33,8 +59,15 @@ jobs:
         # ProseMirror and React break at runtime when two versions are loaded.
         run: node scripts/check-lockfile-singletons.mjs
 
+      - name: Check numbered ledgers
+        # ADR, migration and persisted-settings numbers that two branches
+        # both claimed merge without a git conflict.
+        run: node scripts/check-ledgers.mjs
+
   rust:
     name: Rust (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -87,6 +120,8 @@ jobs:
 
   rust-sync:
     name: Rust sync feature (macos-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     # `cargo test --all` above builds the desktop crate without its `sync` feature, so the
     # desktop-side sync guards (migration runner on a CRR DB, CreateSyncTable, the drain's
     # boot heal, lane status) only run here. Release builds use `-f sync`.
@@ -133,6 +168,8 @@ jobs:
 
   rust-fluidaudio:
     name: Rust fluidaudio feature (macos-26)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     # The sidecar's `fluidaudio` feature (ADR 0008) builds a Swift package
     # from build.rs, so it needs Swift 6.2+ and is only built on Apple
     # silicon. The other macOS jobs never enable it.
@@ -196,6 +233,8 @@ jobs:
 
   rust-windows:
     name: Rust (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -252,6 +291,8 @@ jobs:
 
   frontend:
     name: Frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -291,3 +332,19 @@ jobs:
 
       - name: Test
         run: pnpm --filter @yapstack/desktop test
+
+  ci-ok:
+    name: ci-ok
+    # The one check branch protection requires: every job passed or was
+    # skipped by the path filter.
+    if: always()
+    needs: [changes, rust-fmt, rust, rust-sync, rust-fluidaudio, rust-windows, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require success or a path-filter skip
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null
