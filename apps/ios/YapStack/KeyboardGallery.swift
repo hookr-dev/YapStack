@@ -4,7 +4,7 @@ import YapCore
 import YapKeyboardUI
 
 /// Renders the keyboard in a fixed state for design review screenshots: launch with
-/// `-galleryPhase idle|recent|opening|listening|paused|finishing|inserted|kept|error|fullAccess|letters|homeButton`.
+/// `-galleryPhase idle|ready|readyOpenEnded|recent|opening|listening|paused|finishing|inserted|kept|error|fullAccess|letters|homeButton`.
 struct KeyboardGallery: View {
     let state: KeyboardState
 
@@ -28,6 +28,11 @@ struct KeyboardGallery: View {
         case "error": .failed(.appNotRunning)
         case "fullAccess": .failed(.needsFullAccess)
         default: .idle
+        }
+        state.availability = switch phaseName {
+        case "ready": .ready(until: now.addingTimeInterval(9 * 60 - 5))
+        case "readyOpenEnded", "listening", "paused", "finishing", "inserted", "kept": .ready(until: nil)
+        default: .cold
         }
         state.face = phaseName == "letters" ? .letters : .dictation
         for level in Self.sampleLevels { state.appendLevel(level) }

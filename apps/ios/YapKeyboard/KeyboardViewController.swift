@@ -14,6 +14,8 @@ final class KeyboardViewController: UIInputViewController {
     private var levelTimer: Timer?
     private var acknowledgement: Task<Void, Never>?
     private var receiptDismissal: Task<Void, Never>?
+    /// Re-reads the session when its countdown runs out, in case the app isn't alive to say so.
+    private var availabilityExpiry: Task<Void, Never>?
 
     private static let faceKey = "face"
     /// How long a warm session has to confirm a request before the keyboard says it isn't running.
@@ -54,21 +56,15 @@ final class KeyboardViewController: UIInputViewController {
         ]
     }
 
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        state.showsGlobeKey = needsInputModeSwitchKey
-        exchange = hasFullAccess ? DictationExchange() : nil
-        if exchange == nil {
-            state.phase = .failed(.needsFullAccess)
-        } else if state.phase == .failed(.needsFullAccess) {
-            state.phase = .idle
-        }
-        loadRecent()
-        syncWithDocument()
-        // The extension may have been suspended or relaunched while the user was in the app,
-        // missing the Darwin notifications.
-        syncSession()
-        collectResult()
+    /// On iOS 27 the host document is not connected yet in `viewWillAppear`: reading
+    /// `needsInputModeSwitchKey` there throws inside UIKit and kills the keyboard, and the other
+    /// proxy-backed reads (`hasFullAccess`, the traits, the context) share that state. Nothing reads
+    /// the proxy until `viewDidAppear` or the first document callback; until then the globe key shows.
+    private var documentConnected = false
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        connectDocument()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -76,12 +72,49 @@ final class KeyboardViewController: UIInputViewController {
         stopLevel()
     }
 
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // The next appearance may be in another host, whose document connects afresh.
+        documentConnected = false
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        guard documentConnected else { return }
+        state.showsGlobeKey = needsInputModeSwitchKey
+    }
+
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
-        syncWithDocument()
+        connectDocument()
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        connectDocument()
     }
 
     // MARK: Host document
+
+    /// Reads everything that needs the host document. The first call after an appearance also
+    /// resolves Full Access and catches up on the session: the extension may have been suspended or
+    /// relaunched while the user was in the app, missing the Darwin notifications.
+    private func connectDocument() {
+        let firstRead = !documentConnected
+        documentConnected = true
+        state.showsGlobeKey = needsInputModeSwitchKey
+        syncWithDocument()
+        guard firstRead else { return }
+        exchange = hasFullAccess ? DictationExchange() : nil
+        if exchange == nil {
+            state.phase = .failed(.needsFullAccess)
+        } else if state.phase == .failed(.needsFullAccess) {
+            state.phase = .idle
+        }
+        loadRecent()
+        syncSession()
+        collectResult()
+    }
 
     private func syncWithDocument() {
         view.overrideUserInterfaceStyle = switch textDocumentProxy.keyboardAppearance {
@@ -125,6 +158,7 @@ final class KeyboardViewController: UIInputViewController {
         state.onStop = { [weak self] in self?.stop() }
         state.onDiscard = { [weak self] in self?.discard() }
         state.onCancel = { [weak self] in self?.discard() }
+        state.onEndSession = { [weak self] in self?.endSession() }
         state.onUndo = { [weak self] in self?.undo() }
         state.onInsertRecent = { [weak self] item in self?.insert(item.text) }
         state.onFailureAction = { [weak self] action in self?.perform(action) }
@@ -144,6 +178,8 @@ final class KeyboardViewController: UIInputViewController {
 
     /// A warm session dictates without leaving the host app; otherwise the app opens to arm one.
     private func dictate() {
+        // A tap means the keyboard is on screen, so the document is connected.
+        if !documentConnected { connectDocument() }
         guard let exchange else {
             state.phase = .failed(.needsFullAccess)
             return
@@ -201,10 +237,21 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    /// Follows the app's session file for the request this keyboard owns.
+    /// Ends the warm session from the keyboard. The app confirms by clearing the session file.
+    private func endSession() {
+        DarwinNotificationObserver.post(DictationSignal.endRequested)
+        state.availability = .cold
+    }
+
+    /// Follows the app's session file: whether a session is ready, and the request this keyboard owns.
     private func syncSession() {
-        guard let exchange, let pending = exchange.pendingRequest.read() else { return }
+        guard let exchange else {
+            state.availability = .cold
+            return
+        }
         let session = exchange.session.read()
+        updateAvailability(session)
+        guard let pending = exchange.pendingRequest.read() else { return }
         guard session?.requestID == pending else {
             // The session ended under a live dictation, from the island or by timing out.
             if session == nil, state.phase.isCapturing {
@@ -229,6 +276,17 @@ final class KeyboardViewController: UIInputViewController {
             stopLevel()
         case .ready, nil:
             break
+        }
+    }
+
+    private func updateAvailability(_ session: DictationSessionState?) {
+        state.availability = DictationAvailability(session)
+        availabilityExpiry?.cancel()
+        guard case let .ready(until?) = state.availability else { return }
+        availabilityExpiry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow) + 1))
+            guard !Task.isCancelled else { return }
+            self?.syncSession()
         }
     }
 

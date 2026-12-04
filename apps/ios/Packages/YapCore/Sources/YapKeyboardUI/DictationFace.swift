@@ -129,6 +129,7 @@ private struct MarkButton: View {
         .buttonStyle(PressScaleStyle())
         .disabled(isWaiting)
         .accessibilityLabel(isCapturing ? "Stop and insert" : "Dictate")
+        .accessibilityHint(isCapturing || state.availability.isReady ? "" : "Opens YapStack once to start the microphone")
     }
 
     private var isCapturing: Bool {
@@ -176,9 +177,12 @@ private struct LevelBand: View {
     var body: some View {
         switch state.phase {
         case .idle:
-            Text("Tap to dictate")
-                .font(.subheadline)
-                .foregroundStyle(KeyboardPalette.secondaryGlyph)
+            switch state.availability {
+            case .cold:
+                ColdHint()
+            case let .ready(until):
+                ReadyLine(until: until, end: state.onEndSession)
+            }
         case .opening:
             ZStack {
                 LevelBars(levels: Self.placeholder, isLive: false)
@@ -203,6 +207,59 @@ private struct LevelBand: View {
     private static let placeholder: [Double] = (0..<LevelBars.capacity).map { index in
         let position = Double(index) / Double(LevelBars.capacity - 1)
         return 0.25 + 0.45 * sin(position * .pi) * (0.6 + 0.4 * sin(position * 19))
+    }
+}
+
+/// At rest with no session: what the first tap will do, in one line, and the way around it.
+private struct ColdHint: View {
+    var body: some View {
+        VStack(spacing: 3) {
+            Text("Tap to start · YapStack opens once")
+                .font(.subheadline)
+                .foregroundStyle(KeyboardPalette.secondaryGlyph)
+            Text("or start it from Control Center")
+                .font(.footnote)
+                .foregroundStyle(KeyboardPalette.tertiaryGlyph)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// At rest with a session: the keyboard dictates in place, for how long, and a way to end it.
+/// The countdown redraws once a minute, on the minute boundaries before the deadline.
+private struct ReadyLine: View {
+    let until: Date?
+    let end: () -> Void
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Spacer(minLength: 0)
+            Group {
+                if let until {
+                    TimelineView(.explicit(MinuteCountdown.timeline(until: until, now: Date()))) { context in
+                        line(detail: "dictate here for \(MinuteCountdown.text(until: until, now: context.date))")
+                    }
+                } else {
+                    line(detail: "dictate here until you end it")
+                }
+            }
+            Button("End", action: end)
+                .buttonStyle(TextAction())
+                .accessibilityLabel("End dictation session")
+                .accessibilityHint("Releases the microphone")
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 8)
+    }
+
+    private func line(detail: String) -> some View {
+        Text("\(Text("Ready").fontWeight(.semibold).foregroundStyle(KeyboardPalette.glyph)) \(Text("· \(detail)").foregroundStyle(KeyboardPalette.secondaryGlyph))")
+            .font(.subheadline)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .contentTransition(.numericText(countsDown: true))
     }
 }
 

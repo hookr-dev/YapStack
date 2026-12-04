@@ -18,8 +18,9 @@ public struct CaptureActivityAttributes: ActivityAttributes {
     }
 
     public enum Phase: Codable, Hashable, Sendable {
-        /// The dictation session holds the microphone and keeps nothing, until `until`.
-        case ready(until: Date)
+        /// The dictation session holds the microphone and keeps nothing, until `until`, or until
+        /// the user ends it when nil.
+        case ready(until: Date?)
         /// Recording. `since` is shifted forward by pauses, so a timer from it shows the elapsed time.
         case live(since: Date)
         case paused(elapsed: TimeInterval)

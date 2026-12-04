@@ -4,6 +4,7 @@ import YapCore
 struct SettingsView: View {
     @Environment(CaptureModel.self) private var model
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
+    @AppStorage(DictationSessionLength.storageKey) private var sessionLength = DictationSessionLength.default
 
     var body: some View {
         List {
@@ -15,6 +16,18 @@ struct SettingsView: View {
                     SpeechModelRow()
                         .padding(.vertical, 4)
                 }
+            }
+
+            Section {
+                Picker("Keep microphone ready", selection: $sessionLength) {
+                    ForEach(DictationSessionLength.allCases, id: \.self) { length in
+                        Text(length.title).tag(length)
+                    }
+                }
+            } header: {
+                Text("Keyboard")
+            } footer: {
+                Text(sessionLengthFooter)
             }
 
             Section {
@@ -30,6 +43,13 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+    }
+
+    private var sessionLengthFooter: String {
+        let base = "Once you start dictating from the keyboard, it dictates in any app without opening YapStack for this long. YapStack holds the microphone, with a Live Activity showing, and keeps nothing until you tap the mic."
+        return sessionLength == .untilEnded
+            ? base + " iOS ends it after 8 hours."
+            : base + " Each dictation starts the time again."
     }
 }
 

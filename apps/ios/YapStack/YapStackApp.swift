@@ -13,6 +13,10 @@ struct YapStackApp: App {
     private let router: CaptureRouter
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @AppStorage(PreferenceKey.firstRunDone) private var firstRunDone = false
+    @AppStorage(DictationSessionLength.storageKey) private var sessionLength = DictationSessionLength.default
+    @Environment(\.scenePhase) private var scenePhase
+    /// The swipe-back coach, shown when the keyboard opened the app and a session is ready.
+    @State private var coach: ShowingCounter.Detail?
 
     /// Builds the recorders here rather than in a view, because an intent can launch the app in
     /// the background, where no view appears.
@@ -50,7 +54,27 @@ struct YapStackApp: App {
         .tint(.ink)
         .onOpenURL { url in
             guard let request = DictationRequest(url: url) else { return }
-            Task { await router.dictate(request) }
+            Task {
+                await router.dictate(request)
+                guard router.dictation.state != nil else { return }
+                coach = DictationReadyCoach.counter.recordShowing()
+            }
+        }
+        .sheet(isPresented: coachShown) {
+            if let coach {
+                DictationReadyCoach(
+                    detail: coach,
+                    length: sessionLength,
+                    isListening: router.dictation.state?.requestID != nil
+                ) { self.coach = nil }
+                .presentationDetents([.height(DictationReadyCoach.height(for: coach))])
+                .presentationBackground(.canvas)
+                .presentationDragIndicator(coach == .full ? .visible : .hidden)
+            }
+        }
+        // Swiping back to the other app is the coach's whole point; it's done once that happens.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { coach = nil }
         }
         .sensoryFeedback(trigger: model.hapticCue) { _, cue in
             hapticsEnabled ? cue?.haptic.feedback : nil
@@ -78,6 +102,9 @@ struct YapStackApp: App {
             if let id = defaults.string(forKey: "dictateOnLaunch").flatMap(UUID.init(uuidString:)) {
                 await router.dictate(DictationRequest(id: id))
             }
+            if let detail = defaults.string(forKey: "coachGallery") {
+                coach = detail == "compact" ? .compact : .full
+            }
             if defaults.bool(forKey: "downloadSpeechModel") {
                 await model.downloadSpeechModel()
             }
@@ -91,6 +118,10 @@ struct YapStackApp: App {
             }
             #endif
         }
+    }
+
+    private var coachShown: Binding<Bool> {
+        Binding(get: { coach != nil }, set: { if !$0 { coach = nil } })
     }
 
     private var firstRunStep: FirstRunStep? {
