@@ -16,6 +16,7 @@ import {
   type DeliveryAction,
   type DictationIssueFlash,
   type DictationPhase,
+  type ScreensChanged,
 } from "@/lib/events";
 import { formatGlobalShortcutDisplay, isMac } from "@/lib/utils";
 import { resolveAndCreateClient, markdownToBasicHtml } from "@/lib/ai";
@@ -58,10 +59,11 @@ function isNonActionable(text: string): boolean {
 }
 
 /**
- * Where a dictation shows, decided once as it starts from the display it
- * will show on (the one under the pointer, which the ambient surface and
- * the pill both go to): the notch's wings on a notched display, the
- * floating pill on any other display and on Windows.
+ * Where a dictation shows, decided as it starts from the display it will
+ * show on (the one under the pointer, which the ambient surface and the
+ * pill both go to): the notch's wings on a notched display, the floating
+ * pill on any other display and on Windows. A dictation whose notch goes
+ * away, as when the lid closes, carries on in the pill.
  */
 export type DictationSurface = "notch" | "pill";
 
@@ -261,8 +263,11 @@ export function useDictation() {
     // intermediate assignments (e.g. = "transcribing"), so cancel bail-points
     // can compare against "cancelling".
     const phase = (): DictationState => stateRef.current;
-    const bubble = (state: BubbleState, slot: DictationSlot) =>
-      surfaceRef.current.then((surface) => emitBubbleState(state, slot, surface));
+    let shown: { state: BubbleState; slot: DictationSlot } | null = null;
+    const bubble = (state: BubbleState, slot: DictationSlot) => {
+      shown = { state, slot };
+      return surfaceRef.current.then((surface) => emitBubbleState(state, slot, surface));
+    };
     const show = () => surfaceRef.current.then(showBubble);
     const hide = () => surfaceRef.current.then(hideBubble);
     const failureHold = async () =>
@@ -824,7 +829,24 @@ export function useDictation() {
       setIdle();
     }
 
+    /** A display came, went or moved. A live dictation whose notch is gone
+     *  carries on in the pill, and a pill is placed again on a display that
+     *  is still there. */
+    async function handleScreensChanged({ notch }: ScreensChanged) {
+      const live = phase();
+      if (live !== "recording" && live !== "transcribing" && live !== "processing") return;
+      const surface = await surfaceRef.current;
+      if (surface === "notch") {
+        if (notch) return;
+        await emitNotchPhase("idle");
+        surfaceRef.current = Promise.resolve("pill");
+        if (shown) await bubble(shown.state, shown.slot);
+      }
+      await show();
+    }
+
     const unlistenDeliveryAction = listenEvent(EVENTS.AMBIENT_DELIVERY_ACTION, runDeliveryAction);
+    const unlistenScreens = listenEvent(EVENTS.SCREENS_CHANGED, handleScreensChanged);
     window.addEventListener("yapstack:dictation-start", handleStart);
     window.addEventListener("yapstack:dictation-stop", handleStop);
     window.addEventListener("yapstack:dictation-cancel", handleCancel);
@@ -834,6 +856,7 @@ export function useDictation() {
       window.removeEventListener("yapstack:dictation-stop", handleStop);
       window.removeEventListener("yapstack:dictation-cancel", handleCancel);
       void unlistenDeliveryAction.then((fn) => fn());
+      void unlistenScreens.then((fn) => fn());
       abortRef.current?.abort();
       endOutcome();
       if (stateRef.current !== "idle" && stateRef.current !== "done") {

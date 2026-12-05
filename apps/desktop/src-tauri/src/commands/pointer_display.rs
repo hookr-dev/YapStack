@@ -21,10 +21,21 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// Gaps this close count as centred: seeded positions are rounded.
 const CENTRED: f64 = 2.0;
 
-/// A display: its frame, the part not under a menu bar, dock or taskbar,
-/// and its scale (1 in AppKit points).
+/// What tells one display from another. On macOS it is the display's ID,
+/// which holds while displays come, go and change places; elsewhere it is
+/// the frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScreenId {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Display(u32),
+    Frame(Bounds),
+}
+
+/// A display: what identifies it, its frame, the part not under a menu
+/// bar, dock or taskbar, and its scale (1 in AppKit points).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Screen {
+    pub id: ScreenId,
     pub frame: Bounds,
     pub visible: Bounds,
     pub scale: f64,
@@ -165,7 +176,7 @@ impl Follower {
 struct FollowState {
     shown: Vec<Follower>,
     polling: bool,
-    settle: Settle<Bounds>,
+    settle: Settle<ScreenId>,
 }
 
 /// The shown followers and the pointer watch that runs while there are any.
@@ -233,14 +244,14 @@ fn tick(app: &AppHandle) {
         let Ok(mut s) = state.0.lock() else {
             return;
         };
-        if s.settle.observe(to.frame, Instant::now()).is_none() {
+        if s.settle.observe(to.id, Instant::now()).is_none() {
             return;
         }
         s.shown.clone()
     };
     for follower in shown {
         match follower {
-            Follower::Ambient => super::ambient::follow(app, to.frame),
+            Follower::Ambient => super::ambient::follow(app, to.id),
             _ => carry_window(app, follower.label(), &screens, to, cursor),
         }
     }
@@ -292,6 +303,20 @@ pub fn appkit_bounds(rect: tauri_nspanel::objc2_foundation::NSRect) -> Bounds {
     }
 }
 
+/// A screen's display ID, from its `NSScreenNumber`; its frame if AppKit
+/// gives none.
+#[cfg(target_os = "macos")]
+pub fn screen_id(screen: &tauri_nspanel::objc2_app_kit::NSScreen) -> ScreenId {
+    use tauri_nspanel::objc2_foundation::{NSNumber, NSString};
+    screen
+        .deviceDescription()
+        .objectForKey(&NSString::from_str("NSScreenNumber"))
+        .and_then(|number| number.downcast::<NSNumber>().ok())
+        .map_or(ScreenId::Frame(appkit_bounds(screen.frame())), |number| {
+            ScreenId::Display(number.unsignedIntValue())
+        })
+}
+
 #[cfg(target_os = "macos")]
 pub fn read(_: &AppHandle) -> Option<(Vec<Screen>, (f64, f64))> {
     use tauri_nspanel::objc2_app_kit::{NSEvent, NSScreen};
@@ -300,6 +325,7 @@ pub fn read(_: &AppHandle) -> Option<(Vec<Screen>, (f64, f64))> {
     let screens = NSScreen::screens(mtm)
         .iter()
         .map(|screen| Screen {
+            id: screen_id(&screen),
             frame: appkit_bounds(screen.frame()),
             visible: appkit_bounds(screen.visibleFrame()),
             scale: 1.0,
@@ -324,8 +350,10 @@ pub fn read(app: &AppHandle) -> Option<(Vec<Screen>, (f64, f64))> {
         .iter()
         .map(|monitor| {
             let work = monitor.work_area();
+            let frame = rect(*monitor.position(), *monitor.size());
             Screen {
-                frame: rect(*monitor.position(), *monitor.size()),
+                id: ScreenId::Frame(frame),
+                frame,
                 visible: rect(work.position, work.size),
                 scale: monitor.scale_factor(),
             }
@@ -429,6 +457,7 @@ mod tests {
     /// A display whose visible frame is the whole frame.
     fn bare(frame: Bounds) -> Screen {
         Screen {
+            id: ScreenId::Frame(frame),
             frame,
             visible: frame,
             scale: 1.0,
