@@ -222,11 +222,13 @@ public struct AutocorrectSession: Equatable, Sendable {
         return correction
     }
 
-    /// Tapping the offered original: put it back with a space, as picking any slot does.
+    /// Tapping the offered original: put it back with a space, as picking any slot does. The
+    /// document matching the snapshot is what makes deleting the correction safe; a correction may
+    /// be several words ("a lot"), so it isn't checked as the current word.
     public mutating func revert(at context: DocumentContext) -> WordEdit? {
         defer { phase = .idle }
-        guard let correction = original(at: context) else { return nil }
-        return WordReplacement.plan(replacing: correction.corrected, with: correction.typed + " ", in: context)
+        guard let correction = original(at: context), context.before.hasSuffix(correction.corrected) else { return nil }
+        return WordEdit(deleteCount: correction.corrected.count, insert: correction.typed + " ")
     }
 
     /// The user chose their own spelling. Returns whether to teach it to the spell checker: only a

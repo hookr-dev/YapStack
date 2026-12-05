@@ -197,6 +197,25 @@ struct AutocorrectSessionTests {
         #expect(session.original(at: afterBackspace) == nil)
     }
 
+    @Test func aCorrectionOfSeveralWordsCanBeUndone() {
+        var session = AutocorrectSession()
+        let twoWords = AutocorrectSession.Correction(typed: "alot", corrected: "a lot", separator: " ")
+        let corrected = DocumentContext(before: "thanks a lot ", after: "")
+        let backspaced = DocumentContext(before: "thanks a lot", after: "")
+        session.corrected(twoWords, now: corrected)
+        session.backspaced(from: corrected, to: backspaced)
+        let edit = session.revert(at: backspaced)
+        #expect(edit == WordEdit(deleteCount: 5, insert: "alot "))
+    }
+
+    @Test func originalIsNotOfferedAtAnotherContext() {
+        var session = corrected()
+        session.backspaced(from: afterCorrection, to: afterBackspace)
+        let elsewhere = DocumentContext(before: "We saw the", after: "")
+        #expect(session.original(at: afterBackspace) == correction)
+        #expect(session.original(at: elsewhere) == nil)
+    }
+
     @Test func revertingAloneDoesNotRejectTheWord() {
         var session = corrected()
         session.backspaced(from: afterCorrection, to: afterBackspace)
