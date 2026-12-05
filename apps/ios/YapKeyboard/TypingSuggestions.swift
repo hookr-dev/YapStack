@@ -1,9 +1,10 @@
 import UIKit
 import YapCore
 
-/// Suggestions from the system spell checker and the user's lexicon (text replacements and
-/// contact names). Everything stays on the phone. The checker's dictionary lives in the system
-/// frameworks; the lexicon is asked for once per process and indexed off the main thread.
+/// Suggestions and autocorrection from the system spell checker, the user's lexicon (text
+/// replacements and contact names) and a bundled word-frequency list. Everything stays on the
+/// phone. The checker's dictionary lives in the system frameworks; the lexicon is asked for once
+/// per process and indexed off the main thread; the frequency list is memory-mapped.
 @MainActor
 final class TypingSuggestions {
     /// Created on the first typed word. Dropped while the keyboard dictates by itself and on a
@@ -16,6 +17,12 @@ final class TypingSuggestions {
     /// Words the lexicon spells itself, such as contact names.
     private static var names: [String] = []
     private static var lexiconRequested = false
+    /// Kept for the process, so a word the user turned down stays uncorrected until the keyboard
+    /// is unloaded.
+    static var session = AutocorrectSession()
+    private static let autocorrector = Autocorrector(frequencies: Bundle.main
+        .url(forResource: "word-frequencies-en", withExtension: "txt")
+        .flatMap(WordFrequencies.init(contentsOf:)))
 
     func loadLexicon(from controller: UIInputViewController) {
         guard !Self.lexiconRequested else { return }
@@ -55,15 +62,21 @@ final class TypingSuggestions {
         let range = NSRange(location: 0, length: (word as NSString).length)
         let lower = word.lowercased()
         let isName = Self.names.contains { $0.caseInsensitiveCompare(word) == .orderedSame }
-        let isMisspelled = !isName && word.count > 1 && checker.rangeOfMisspelledWord(
+        let isKnown = isName || word.count == 1 || checker.rangeOfMisspelledWord(
             in: word, range: range, startingAt: 0, wrap: false, language: Self.language
-        ).location != NSNotFound
-        let guesses = isMisspelled ? checker.guesses(forWordRange: range, in: word, language: Self.language) ?? [] : []
+        ).location == NSNotFound
+        let guesses = isKnown ? [] : checker.guesses(forWordRange: range, in: word, language: Self.language) ?? []
         let nameCompletions = Self.names.lazy.filter { $0.count > word.count && $0.lowercased().hasPrefix(lower) }.prefix(2)
         let completions = Array(nameCompletions) + (checker.completions(forPartialWordRange: range, in: word, language: Self.language) ?? [])
-        return SuggestionSlots.arrange(
-            typed: word, isMisspelled: isMisspelled, guesses: guesses, completions: completions,
-            replacement: Self.replacements[lower]
+        let evidence = WordEvidence(
+            typed: word, isKnown: isKnown, guesses: guesses, completions: completions, replacement: Self.replacements[lower]
         )
+        return Self.autocorrector.slots(for: evidence, before: before, rejected: Self.session.rejected)
+    }
+
+    /// The user tapped the word as typed: Apple's keyboard learns it, and so does the checker here.
+    func keep(_ word: String) {
+        Self.session.keep(word)
+        if !UITextChecker.hasLearnedWord(word) { UITextChecker.learnWord(word) }
     }
 }

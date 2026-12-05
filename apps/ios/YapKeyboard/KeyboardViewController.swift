@@ -210,15 +210,21 @@ final class KeyboardViewController: UIInputViewController {
 
     private func type(_ key: KeyGrid.Key, alternate: String?) {
         switch key {
+        case .shift, .layer, .delete: break
+        default: TypingSuggestions.session.settle()
+        }
+        switch key {
         case let .character(character):
             state.typed()
             let text = alternate ?? state.displayed(character)
+            autocorrect(endingWith: text)
             textDocumentProxy.insertText(text)
             state.shift.typedCharacter()
             state.layer = TypingRules.layer(after: text, on: state.layer)
             lastSpace = nil
         case .space:
             state.typed()
+            autocorrect(endingWith: " ")
             let before = textDocumentProxy.documentContextBeforeInput ?? ""
             if TypingRules.doubleSpaceMakesPeriod(before: before, sinceLastSpace: lastSpace.map { Date().timeIntervalSince($0) }) {
                 textDocumentProxy.deleteBackward()
@@ -231,6 +237,7 @@ final class KeyboardViewController: UIInputViewController {
             state.layer = TypingRules.layer(after: " ", on: state.layer)
         case .return:
             state.typed()
+            autocorrect(endingWith: "\n")
             textDocumentProxy.insertText("\n")
             lastSpace = nil
         case .shift:
@@ -249,9 +256,23 @@ final class KeyboardViewController: UIInputViewController {
         refreshTyping()
     }
 
+    /// Space, return or punctuation after a confidently misspelled word puts the correction in first.
+    private func autocorrect(endingWith separator: String) {
+        guard AutocorrectSession.endsWord(separator), let correction = state.suggestions.autocorrection else { return }
+        let applied = TypingSuggestions.session.apply(typed: state.suggestions.typed, corrected: correction, separator: separator)
+        for _ in 0..<applied.deleteCount { textDocumentProxy.deleteBackward() }
+        textDocumentProxy.insertText(applied.insert)
+    }
+
     private func delete(_ unit: DeleteRepeat.Unit) {
         state.typed()
         lastSpace = nil
+        if let revert = TypingSuggestions.session.revert(before: textDocumentProxy.documentContextBeforeInput ?? "") {
+            for _ in 0..<revert.deleteCount { textDocumentProxy.deleteBackward() }
+            textDocumentProxy.insertText(revert.insert)
+            refreshTyping()
+            return
+        }
         switch unit {
         case .character:
             textDocumentProxy.deleteBackward()
@@ -265,7 +286,9 @@ final class KeyboardViewController: UIInputViewController {
     /// The typed word stays as typed with a space after it; any other slot replaces it.
     private func pick(_ slot: SuggestionSlots.Slot) {
         let typed = state.suggestions.typed
+        TypingSuggestions.session.settle()
         if slot.isTyped {
+            suggestions.keep(typed)
             textDocumentProxy.insertText(" ")
         } else {
             let applied = SuggestionSlots.application(of: slot, typed: typed)
@@ -301,7 +324,10 @@ final class KeyboardViewController: UIInputViewController {
         state.onFailureAction = { [weak self] action in self?.perform(action) }
         state.onKey = { [weak self] key, alternate in self?.type(key, alternate: alternate) }
         state.onDelete = { [weak self] unit in self?.delete(unit) }
-        state.onMoveCursor = { [weak self] offset in self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset) }
+        state.onMoveCursor = { [weak self] offset in
+            TypingSuggestions.session.settle()
+            self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+        }
         state.onSuggestion = { [weak self] slot in self?.pick(slot) }
         state.onRedo = { [weak self] in self?.redo() }
         state.onInsertRescued = { [weak self] in

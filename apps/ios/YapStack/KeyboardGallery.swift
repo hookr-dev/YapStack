@@ -58,7 +58,7 @@ struct KeyboardGallery: View {
             state.press.alternates = KeyPress.Alternates(key: .character("e"), options: KeyAlternates.alternates(for: "e") ?? [], selected: 2)
         }
         if phaseName == "typing" {
-            state.suggestions = SuggestionSlots.arrange(typed: "printuots", isMisspelled: true, guesses: ["printouts", "printout"], completions: [])
+            state.suggestions = SuggestionSlots.arrange(typed: "printuots", corrections: ["printouts", "printout"], completions: [], autocorrection: "printouts")
         }
         state.dictatesHere = ["idleHere", "starting", "listeningHere", "finishingHere", "errorHere"].contains(phaseName)
         if state.dictatesHere { state.source = .keyboard }

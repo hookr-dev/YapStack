@@ -122,39 +122,34 @@ struct SuggestionTests {
         #expect(SuggestionSlots.currentWord(before: "") == "")
     }
 
-    @Test func aMisspellingPutsTheCorrectionInTheMarkedMiddle() {
-        let slots = SuggestionSlots.arrange(typed: "teh", isMisspelled: true, guesses: ["the", "tech"], completions: [])
+    @Test func theAutocorrectionTakesTheMarkedMiddle() {
+        let slots = SuggestionSlots.arrange(typed: "teh", corrections: ["tech", "the"], completions: [], autocorrection: "the")
         #expect(slots.slots.map(\.text) == ["teh", "the", "tech"])
         #expect(slots.slots[0].isTyped)
         #expect(slots.middleIsCorrection)
     }
 
-    @Test func aKnownPrefixOffersCompletionsUnmarked() {
-        let slots = SuggestionSlots.arrange(typed: "hel", isMisspelled: false, guesses: [], completions: ["hello", "help", "held"])
+    @Test func withoutAnAutocorrectionTheMiddleIsUnmarked() {
+        let slots = SuggestionSlots.arrange(typed: "hel", corrections: [], completions: ["hello", "help", "held"])
         #expect(slots.slots.map(\.text) == ["hel", "hello", "help"])
         #expect(!slots.middleIsCorrection)
     }
 
-    @Test func aTextReplacementWinsTheMiddle() {
-        let slots = SuggestionSlots.arrange(typed: "omw", isMisspelled: true, guesses: ["now"], completions: [], replacement: "On my way!")
-        #expect(slots.slots[1].text == "On my way!")
-        #expect(slots.middleIsCorrection)
-    }
-
     @Test func suggestionsFollowTheTypedCase() {
-        let capital = SuggestionSlots.arrange(typed: "Teh", isMisspelled: true, guesses: ["the"], completions: [])
+        let capital = SuggestionSlots.arrange(typed: "Teh", corrections: ["the"], completions: [], autocorrection: "the")
         #expect(capital.slots[1].text == "The")
-        let shouting = SuggestionSlots.arrange(typed: "TEH", isMisspelled: true, guesses: ["the"], completions: [])
+        #expect(capital.autocorrection == "The")
+        let shouting = SuggestionSlots.arrange(typed: "TEH", corrections: ["the"], completions: [])
         #expect(shouting.slots[1].text == "THE")
     }
 
     @Test func duplicatesAndTheTypedWordAreDropped() {
-        let slots = SuggestionSlots.arrange(typed: "the", isMisspelled: false, guesses: [], completions: ["the", "then", "then", "there"])
+        let slots = SuggestionSlots.arrange(typed: "the", corrections: [], completions: ["the", "then", "then", "there"])
         #expect(slots.slots.map(\.text) == ["the", "then", "there"])
     }
 
     @Test func nothingTypedShowsNothing() {
-        #expect(SuggestionSlots.arrange(typed: "", isMisspelled: false, guesses: [], completions: ["a"]).isEmpty)
+        #expect(SuggestionSlots.arrange(typed: "", corrections: [], completions: ["a"]).isEmpty)
     }
 
     @Test func pickingASlotReplacesTheTypedWord() {
