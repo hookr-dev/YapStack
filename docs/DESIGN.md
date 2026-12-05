@@ -62,7 +62,8 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--input` | `oklch(0.88 0.010 65)` | `oklch(0.30 0.004 60 / 70%)` | Form control stroke and dark fill | Input, select and textarea borders; unchecked switch track; dark outline-button fill (`bg-input/30`) | Non-form borders |
 | `--ring` | `oklch(0.50 0.012 65)` | `oklch(0.70 0.004 60)` | Focus indicator, neutral ink (owner ruling 2) | `focus-visible` rings and borders, default outline (`outline-ring/50`) | Selection, status, decoration; an amber or per-surface ring |
 | `--capture` | `oklch(0.64 0.15 65)` | `oklch(0.78 0.14 65)` | Capture in progress (amber) | Recording and dictation dots, rings and tints: the sidebar beacon, the floating recording indicator, the dictation bubble's recording ring, the note and session-list live dots | Warnings, badges, categories, emphasis, focus; text on a light surface (it fails contrast, so labels stay `foreground` beside an amber dot) |
-| `--listening` | `oklch(0.30 0.010 65)` | `oklch(0.88 0.004 60)` | Passive listening (Rewind on, nothing recording) | The quiet title-bar and status dot | Pulsing; anything that means "recording" |
+| `--listening` | `oklch(0.30 0.010 65)` | `oklch(0.88 0.004 60)` | Passive listening drawn as a signal | Live level traces, Rewind's fill bar, the Diagnostics level meter | The status dot (use `ready`); pulsing; anything that means "recording" |
+| `--ready` | `oklch(0.52 0.11 150)` | `oklch(0.74 0.12 150)` | On and healthy: Ready (owner ruling 2026-12-04) | The Ready status dot and its matching glyph on every surface that shows Rewind's status | Warnings, buttons, text, fills, outcomes (Pasted, Copied); any other state |
 | `--record` | `oklch(0.51 0.20 27)` | `oklch(0.704 0.191 22.216)` | The Record control (red) | The session header's recording timer and stop pill, Resume recording in the audio player (owner ruling 5) | Errors (use `destructive`); other live-recording surfaces (they use `capture`) |
 | `--chat-bubble` | `oklch(0.22 0.010 65)` | `oklch(0.78 0.14 65)` | The user's voice in chat and transcript: ink in light, amber in dark | The user's AI chat bubbles, the transcript's mic ("you") bubbles and their highlight rings, the chat context pills (owner ruling 1), the "processing prior audio" dot | Anything that is not the user's own message or the chat context |
 | `--chat-bubble-foreground` | `oklch(0.98 0.006 65)` | `oklch(0.18 0.003 60)` | Ink on `chat-bubble` | Text in the user's bubbles | Elsewhere |
@@ -106,7 +107,8 @@ The highlight palette is hex because TipTap stores the variable reference in the
 ### Status
 - **Capture Amber** (`--capture`): capture in progress, nothing else.
 - **Record Red** (`--record`): the Record control. **Error Red** (`--destructive`): failures and destructive actions.
-- **Listening Ink** (`--listening`): the passive always-on buffer, a quiet dot.
+- **Ready Green** (`--ready`): on and healthy. The Ready status dot and its matching glyph, nothing else (owner ruling 2026-12-04).
+- **Listening Ink** (`--listening`): the passive always-on buffer drawn as a signal (live traces, Rewind's fill).
 
 ### Categories
 - **Category set** (`--category-1` to `--category-4`: blue, green, rose, teal): speakers and search-result kinds. None is amber, so a category never reads as capture (owner ruling 7).
@@ -120,6 +122,8 @@ The highlight palette is hex because TipTap stores the variable reference in the
 **The Amber Means Capture Rule.** Amber marks capture in progress (`--capture`) and nothing else, apart from the two surfaces that kept their dark-mode amber (`--chat-bubble`, `--note-accent`). Not warnings, not badges, not focus, not emphasis.
 
 **The Warnings Are Ink Rule.** A warning is neutral ink with an icon (`AlertTriangle`, `ShieldAlert`) on a neutral surface (`muted`, the default `Alert`). If it is a failure, it is `destructive`. There is no warning hue (owner ruling 7).
+
+**The Green Means Ready Rule.** `--ready` marks one state: on and healthy, shown as the status dot (and its matching glyph) next to the word Ready. Never a warning, a button, text, a fill or an outcome such as Pasted (owner ruling 2026-12-04).
 
 **The One Focus Ring Rule.** Every focus ring is `--ring`, a neutral ink. No surface overrides it (owner ruling 2).
 
@@ -217,7 +221,7 @@ Which token family each surface uses:
 
 | Surface | Tokens |
 | --- | --- |
-| Main window shell, title bar | `background`, `foreground`, `muted-foreground`, `border`; status dot `capture` / `listening` / `destructive` |
+| Main window shell, title bar | `background`, `foreground`, `muted-foreground`, `border`; status dot `ready` / `capture` / `destructive` |
 | Sidebar, folders, session list | `sidebar`, `sidebar-foreground`, `sidebar-accent(-foreground)`, `sidebar-border`; recording beacon and live dot `capture` |
 | Session view, transcript | `background`, `foreground`, `muted-foreground`, `accent`; mic bubbles `chat-bubble`; speaker chips `category-*`; header timer `record`; Resume recording `record` |
 | Note editor | `.tiptap-editor` on `note-accent` (links, checked boxes), `muted` (code), `border`, `ring`, `--tt-color-highlight-*`; warnings `foreground` + icon, failures `destructive` |
@@ -228,7 +232,7 @@ Which token family each surface uses:
 | Dictation pill (overlay window) | `hud` capsule with `hud-edge`, `hud-foreground`, `hud-muted`; `hud-capture` while recording, `hud-destructive` for Failed |
 | Recording indicator (overlay window) | `capture` ring and icon |
 | Insight overlay (overlay window) | `card` at 75% (translucent), `muted`, `.ai-chat-markdown.markdown-overlay` |
-| Status popover | `popover`, `listening`, `destructive` for lag; warnings `foreground` |
+| Status popover | `popover`, status dot `ready`, level meter `listening`, `destructive` for lag; warnings `foreground` |
 
 ## Do's and Don'ts
 
@@ -268,6 +272,8 @@ The owner ruled on the design-audit questions. Each ruling is recorded in the `d
 6. **`--success` is deleted.** It had no lasting consumer; brief outcomes (Pasted, Copied) are ink.
 7. **No amber for warnings.** Warnings are neutral ink with an icon, or `destructive` for failures. Speakers and badges use the `--category-*` set.
 8. **Settings rows are readable at 14px** (`--text-body`, added with the settings refresh).
+
+9. **Green Ready dot restored (2026-12-04, later the same day).** The on-and-healthy status dot is green again, on every surface that shows Rewind's status, and its label is "Ready"; hovering it or opening the status card says what Rewind is keeping. This narrows ruling 6: there is still no general success hue, but `--ready` exists for this one state only, never for warnings, buttons or text.
 
 **Not ruled:** the dialog scrim. `--overlay` (warm charcoal at each scrim's alpha) is the recommended option, applied pending a ruling.
 
