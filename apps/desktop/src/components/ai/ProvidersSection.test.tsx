@@ -10,7 +10,7 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
-import type { AIConfig, ModelRef } from "@/lib/ai";
+import { DEFAULT_AI_CONFIG, type AIConfig, type ModelRef } from "@/lib/ai";
 
 const { moveMock, fetchMock } = vi.hoisted(() => ({ moveMock: vi.fn(), fetchMock: vi.fn() }));
 
@@ -114,6 +114,32 @@ describe("Providers list", () => {
       model: "anthropic/claude-haiku-4.5",
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("offers dictation AI rewrite for the shipped slots, and changes nothing unless it's turned on", async () => {
+    const s = useAppStore.getState().settings;
+    useAppStore.setState({
+      settings: {
+        ...s,
+        aiConfig: { ...DEFAULT_AI_CONFIG },
+        dictation: { ...s.dictation, slots: DEFAULT_DICTATION_SLOTS },
+      },
+    });
+    fetchMock.mockResolvedValue(listed(["gpt-5.4-mini"]));
+    render(<ProvidersSection />);
+    await userEvent.click(screen.getByRole("button", { name: "Connect OpenAI" }));
+    await userEvent.type(screen.getByLabelText("API key"), "sk-1");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    const consent = await screen.findByRole("switch", {
+      name: /Use this model for dictation AI rewrite \(Clean & Focus, Engineer\)/,
+    });
+    expect(consent).not.toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    const { aiConfig, dictation } = useAppStore.getState().settings;
+    expect(aiConfig.defaultModel).toEqual({ kind: "openai", label: "OpenAI", model: "gpt-5.4-mini" });
+    expect(dictation.slots.map((slot) => slot.model)).toEqual(["off", "off", "off"]);
   });
 
   it("shows a rejected key inline, saves nothing, and keeps the dialog open", async () => {
