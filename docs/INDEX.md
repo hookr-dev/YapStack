@@ -28,6 +28,7 @@ Fast router for humans and AI agents. One line per doc — load this file first 
 
 - [`DEVELOPMENT.md`](DEVELOPMENT.md) — build issues, feature flags, sidecar compilation, test infra, model paths.
 - [`FRONTEND.md`](FRONTEND.md) — Tailwind tokens, shadcn inventory, framework stack, shortcuts, UX patterns.
+- [`DESIGN.md`](DESIGN.md) — the locked desktop design system: tokens, roles, scales, and how to change a token.
 - [`PRINCIPLES.md`](PRINCIPLES.md) — design, testing, and coding posture. Read before refactoring.
 - [`AGENT_GUIDE.md`](AGENT_GUIDE.md) — navigation tips and common task recipes for AI agents.
 - [`LINEAR_TICKETS.md`](LINEAR_TICKETS.md) — ticket structure for agent pickup.
