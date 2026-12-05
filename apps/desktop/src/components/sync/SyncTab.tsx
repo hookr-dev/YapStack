@@ -5,7 +5,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -31,11 +30,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import {
   AlertTriangle,
-  Laptop,
   Loader2,
   Lock,
-  Monitor,
-  MonitorSmartphone,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -53,6 +49,7 @@ import {
 import type { AudioCacheStats, DeviceRosterEntry, SyncStatus } from "@/lib/sync";
 import { formatRelativeTime } from "@/lib/utils";
 import { deriveSyncDisplay, type SyncDisplay } from "@/lib/syncDisplay";
+import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import { DevicesIllustration } from "./DevicesIllustration";
 import { SyncSetupWizard, type WizardStart } from "./SyncSetupWizard";
 import { DeviceApprovalDialog } from "./DeviceApprovalDialog";
@@ -169,23 +166,26 @@ export function SyncTab() {
     isCommandNotFound(syncStatus.lastError, "sync_status")
   ) {
     return (
-      <div data-setting-id="sync" className="space-y-2">
-        <div className="flex items-center gap-2">
-          <Label className="text-xs">Sync</Label>
-          <Badge variant="outline" className="text-2xs">
+      <SettingRow
+        id="sync"
+        label="Sync"
+        aside={
+          <Badge variant="outline" className="ml-1 text-2xs">
             Not in this build
           </Badge>
-        </div>
-        <p className="text-2xs text-muted-foreground">
-          This copy of YapStack was built without the optional sync feature, so
-          there is nothing to set up here — everything you record stays on this
-          device. Official releases include sync. To build it yourself, compile
-          with{" "}
-          <code className="rounded bg-muted px-1 py-0.5 font-mono">--features sync</code>{" "}
-          and point it at your own server: see{" "}
-          <span className="font-medium text-foreground">docs/self-hosting.md</span>.
-        </p>
-      </div>
+        }
+        description={
+          <>
+            This copy of YapStack was built without the optional sync feature, so
+            there is nothing to set up here — everything you record stays on this
+            device. Official releases include sync. To build it yourself, compile
+            with{" "}
+            <code className="rounded bg-muted px-1 py-0.5 font-mono">--features sync</code>{" "}
+            and point it at your own server: see{" "}
+            <span className="font-medium text-foreground">docs/self-hosting.md</span>.
+          </>
+        }
+      />
     );
   }
 
@@ -204,14 +204,14 @@ export function SyncTab() {
     if (midway && syncStatus?.removed) {
       return (
         <>
-          <div data-setting-id="sync" className="flex flex-col items-center rounded-xl border bg-gradient-to-b from-muted to-transparent px-6 py-8 text-center">
+          <div data-setting-id="sync" className="flex flex-col items-center px-6 py-8 text-center">
             <DevicesIllustration className="mb-5" />
-            <h3 className="mb-1 text-base font-semibold">This device was removed</h3>
-            <p className="mb-5 max-w-sm text-xs text-muted-foreground">
+            <h3 className="mb-1 font-medium">This device was removed</h3>
+            <p className="mb-4 max-w-sm text-muted-foreground">
               Another device removed this one from {syncStatus.email}. Sign out; to
               rejoin, sign in again and approve it from another device.
             </p>
-            <Button className="w-48" variant="outline" onClick={() => void handleSignOut()}>
+            <Button size="compact" variant="secondary" onClick={() => void handleSignOut()}>
               Sign out
             </Button>
           </div>
@@ -221,31 +221,32 @@ export function SyncTab() {
     }
     return (
       <>
-        <div data-setting-id="sync" className="flex flex-col items-center rounded-xl border bg-gradient-to-b from-primary/[0.06] to-transparent px-6 py-8 text-center">
+        <div data-setting-id="sync" className="flex flex-col items-center px-6 py-8 text-center">
           <DevicesIllustration className="mb-5" />
-          <h3 className="mb-1 text-base font-semibold">Your notes on every device</h3>
-          <p className="mb-5 max-w-sm text-xs text-muted-foreground">
+          <h3 className="mb-1 font-medium">Your notes on every device</h3>
+          <p className="mb-4 max-w-sm text-muted-foreground">
             {waiting
               ? "This device is signed in and waiting for one of your other devices to approve it."
               : midway
                 ? `Signed in as ${syncStatus?.email}. Sync is off on this device.`
                 : "Record on one device, read and edit on another. Everything is encrypted before it leaves this device — the server you run only ever holds scrambled data."}
           </p>
-          <Button className="w-48" onClick={() => openWizard("auto")}>
+          <Button size="compact" onClick={() => openWizard("auto")}>
             {waiting ? "Continue setup" : midway ? "Turn on sync" : "Set up sync"}
           </Button>
-          <p className="mt-4 flex items-center gap-2 text-[11px] text-muted-foreground">
-            <ShieldCheck className="h-3 w-3 text-primary" />
+          <p className="mt-4 flex items-center gap-1.5 text-2xs/3.5 text-muted-foreground">
+            <ShieldCheck className="size-3" />
             End-to-end encrypted · Self-hosted
           </p>
           {midway && (
-            <button
-              type="button"
-              className="mt-3 text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+            <Button
+              size="compact"
+              variant="quiet"
+              className="mt-2"
               onClick={() => void handleSignOut()}
             >
               Use a different account
-            </button>
+            </Button>
           )}
         </div>
         {wizardEl}
@@ -261,200 +262,196 @@ export function SyncTab() {
 
   return (
     <>
-      <div data-setting-id="sync" className="space-y-2">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-0.5">
-            <Label className="text-xs">Sync</Label>
-            <p className="text-2xs text-muted-foreground">
-              Your notes and recordings, the same on every device.
-            </p>
-          </div>
-          <StatusBadge display={display} />
-        </div>
+      <SettingRow
+        id="sync"
+        label="Sync"
+        description="Your notes and recordings, the same on every device."
+        control={<StatusBadge display={display} />}
+      >
         <SyncStatusLine status={status} display={display} />
-      </div>
+      </SettingRow>
 
-      {/* Pinned verbatim connection error (never auto-routed, must-preserve). The drain
-          leaves out only the capability refusals the notice below already shows. */}
-      {status.lastError && !authExpired && (
-        <Alert variant="destructive">
-          <AlertTriangle className="h-4 w-4" />
-          <AlertTitle>Connection problem</AlertTitle>
-          <AlertDescription>{status.lastError}</AlertDescription>
-        </Alert>
-      )}
+      <div className="flex flex-col gap-2 py-2 empty:hidden">
+        {/* Pinned verbatim connection error (never auto-routed, must-preserve). The drain
+            leaves out only the capability refusals the notice below already shows. */}
+        {status.lastError && !authExpired && (
+          <Alert variant="destructive" className="text-body">
+            <AlertTriangle className="h-4 w-4" />
+            <AlertTitle>Connection problem</AlertTitle>
+            <AlertDescription>{status.lastError}</AlertDescription>
+          </Alert>
+        )}
 
-      {authExpired && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/40 p-3">
-          <div className="flex items-center gap-2 text-xs text-foreground">
-            <ShieldAlert className="h-4 w-4 shrink-0" />
-            Your sign-in expired. Sign in again to keep syncing.
+        {authExpired && (
+          <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/40 p-3">
+            <div className="flex items-center gap-2 text-foreground">
+              <ShieldAlert className="size-4 shrink-0" />
+              Your sign-in expired. Sign in again to keep syncing.
+            </div>
+            <Button size="compact" className="shrink-0" onClick={() => openWizard("sign-in")}>
+              Sign in
+            </Button>
           </div>
-          <Button size="sm" className="shrink-0 text-xs" onClick={() => openWizard("sign-in")}>
-            Sign in
-          </Button>
-        </div>
-      )}
+        )}
 
-      {status.removed && (
-        <Alert>
-          <ShieldAlert className="h-4 w-4" />
-          <AlertTitle>This device was removed</AlertTitle>
-          <AlertDescription className="flex items-center justify-between gap-3 text-xs">
-            <span>
-              Another device removed this one from the account. Sign out; to rejoin, sign
-              in again and approve it from another device.
-            </span>
-            <Button size="sm" variant="outline" className="text-xs" onClick={() => void handleSignOut()}>
-              Sign out
-            </Button>
-          </AlertDescription>
-        </Alert>
-      )}
-      {status.versionAdvisory && (
-        <Alert>
-          <ShieldAlert className="h-4 w-4" />
-          <AlertTitle>A newer YapStack is available for this relay</AlertTitle>
-          <AlertDescription className="text-xs">{status.versionAdvisory.raw}</AlertDescription>
-        </Alert>
-      )}
-      <SyncCapabilityNoticeRow
-        status={status}
-        onRemove={status.removed ? undefined : handleRemoveDevice}
-      />
-      {(status.syncTableSetupFailures?.length ?? 0) > 0 && (
-        <Alert>
-          <ShieldAlert className="h-4 w-4" />
-          <AlertTitle>Part of this device's sync setup didn't finish</AlertTitle>
-          <AlertDescription className="text-xs">
-            YapStack couldn't prepare a new kind of synced data on this device. Changes of that
-            kind from your other devices are kept and will apply once it finishes. Restart
-            YapStack to try again.
-          </AlertDescription>
-        </Alert>
-      )}
-      <UnreadableChangesWarning status={status} onRetried={() => void refreshSyncStatus()} />
-
-      {/* Devices */}
-      <div className="space-y-2">
-        <Label className="text-xs">Devices</Label>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-          {pendingDevices.map((d) => (
-            <PendingDeviceTile key={d.fingerprint} device={d} status={status} />
-          ))}
-          {roster.map((d) => (
-            <DeviceTile
-              key={d.fingerprint}
-              device={d}
-              onRemove={status.removed ? undefined : handleRemoveDevice}
-            />
-          ))}
-          <AddDeviceTile email={status.email ?? ""} serverUrl={status.serverUrl} />
-        </div>
-      </div>
-
-      <AudioBackupRow status={status} onRetried={() => void refreshSyncStatus()} />
-      <DownloadedAudioRow />
-
-      <Separator />
-
-      <div className="flex items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <Label className="text-xs">Sync on this device</Label>
-          <p className="text-2xs text-muted-foreground">
-            Stop syncing here without signing out. Turn it back on any time.
-          </p>
-        </div>
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button size="sm" variant="ghost" className="text-xs">
-              Turn off
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Turn off sync on this device?</AlertDialogTitle>
-              <AlertDialogDescription>
-                New changes here stay on this device until you turn sync back on;
-                nothing is deleted anywhere. You stay signed in.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={() => void handleDisable()}>
-                Turn off sync
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      </div>
-
-      <div className="flex items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <Label className="text-xs">Account</Label>
-          <p className="text-2xs text-muted-foreground">{status.email}</p>
-        </div>
-        <div className="flex items-center gap-1">
-        <ChangePasswordDialog />
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button size="sm" variant="ghost" className="text-xs">
-              Sign out
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Sign out of sync on this device?</AlertDialogTitle>
-              <AlertDialogDescription>
-                Syncing stops here until you sign in again. Your notes on this
-                device are untouched, and signing back in won't need a new
-                approval.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={() => void handleSignOut()}>
+        {status.removed && (
+          <Alert className="text-body">
+            <ShieldAlert className="h-4 w-4" />
+            <AlertTitle>This device was removed</AlertTitle>
+            <AlertDescription className="flex items-center justify-between gap-3 text-2xs/3.5">
+              <span>
+                Another device removed this one from the account. Sign out; to rejoin, sign
+                in again and approve it from another device.
+              </span>
+              <Button size="compact" variant="secondary" onClick={() => void handleSignOut()}>
                 Sign out
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-        </div>
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+        {status.versionAdvisory && (
+          <Alert className="text-body">
+            <ShieldAlert className="h-4 w-4" />
+            <AlertTitle>A newer YapStack is available for this relay</AlertTitle>
+            <AlertDescription className="text-2xs/3.5">{status.versionAdvisory.raw}</AlertDescription>
+          </Alert>
+        )}
+        <SyncCapabilityNoticeRow
+          status={status}
+          onRemove={status.removed ? undefined : handleRemoveDevice}
+        />
+        {(status.syncTableSetupFailures?.length ?? 0) > 0 && (
+          <Alert className="text-body">
+            <ShieldAlert className="h-4 w-4" />
+            <AlertTitle>Part of this device's sync setup didn't finish</AlertTitle>
+            <AlertDescription className="text-2xs/3.5">
+              YapStack couldn't prepare a new kind of synced data on this device. Changes of that
+              kind from your other devices are kept and will apply once it finishes. Restart
+              YapStack to try again.
+            </AlertDescription>
+          </Alert>
+        )}
+        <UnreadableChangesWarning status={status} onRetried={() => void refreshSyncStatus()} />
       </div>
+
+      <SettingsSection
+        title="Devices"
+        footer={<AddDeviceButton email={status.email ?? ""} serverUrl={status.serverUrl} />}
+      >
+        {pendingDevices.map((d) => (
+          <PendingDeviceRow key={d.fingerprint} device={d} status={status} />
+        ))}
+        {roster.map((d) => (
+          <DeviceRow
+            key={d.fingerprint}
+            device={d}
+            onRemove={status.removed ? undefined : handleRemoveDevice}
+          />
+        ))}
+      </SettingsSection>
+
+      <SettingsSection>
+        <AudioBackupRow status={status} onRetried={() => void refreshSyncStatus()} />
+        <DownloadedAudioRow />
+
+        <SettingRow
+          label="Sync on this device"
+          description="Stop syncing here without signing out. Turn it back on any time."
+          control={
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button size="compact" variant="secondary">
+                  Turn off
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Turn off sync on this device?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    New changes here stay on this device until you turn sync back on;
+                    nothing is deleted anywhere. You stay signed in.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => void handleDisable()}>
+                    Turn off sync
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          }
+        />
+
+        <SettingRow
+          label="Account"
+          description={status.email}
+          control={
+            <>
+            <ChangePasswordDialog />
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button size="compact" variant="secondary">
+                  Sign out
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Sign out of sync on this device?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Syncing stops here until you sign in again. Your notes on this
+                    device are untouched, and signing back in won't need a new
+                    approval.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => void handleSignOut()}>
+                    Sign out
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+            </>
+          }
+        />
+      </SettingsSection>
 
       <AdvancedFold>
-        <div className="flex items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <Label className="text-xs">Server</Label>
-            <p className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-              <Lock className="h-3 w-3" />
+        <SettingRow
+          label="Server"
+          description={
+            <span className="flex items-center gap-1.5">
+              <Lock className="size-3" />
               {hostOnly(status.serverUrl)}
-            </p>
-          </div>
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button size="sm" variant="ghost" className="text-xs">
-                Change
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Change sync server?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  Changing servers signs this device out and stops syncing. Your
-                  notes on this device are untouched. You can set up sync again
-                  with the new server afterwards.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction onClick={() => void handleSignOut()}>
-                  Sign out & change
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        </div>
+            </span>
+          }
+          control={
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button size="compact" variant="secondary">
+                  Change
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Change sync server?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Changing servers signs this device out and stops syncing. Your
+                    notes on this device are untouched. You can set up sync again
+                    with the new server afterwards.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction onClick={() => void handleSignOut()}>
+                    Sign out & change
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          }
+        />
       </AdvancedFold>
 
       {wizardEl}
@@ -472,62 +469,39 @@ function hostOnly(url: string): string {
   }
 }
 
-/** OS as the device reported it → icon + the word people use for it. */
-function platformLook(platform: string | null): { Icon: typeof Laptop; name: string | null } {
+/** OS as the device reported it → the word people use for it. */
+function platformName(platform: string | null): string | null {
   switch (platform) {
     case "macos":
-      return { Icon: Laptop, name: "macOS" };
+      return "macOS";
     case "windows":
-      return { Icon: Monitor, name: "Windows" };
+      return "Windows";
     case "linux":
-      return { Icon: Monitor, name: "Linux" };
+      return "Linux";
     default:
-      return { Icon: MonitorSmartphone, name: null };
+      return null;
   }
 }
 
-function TileShell({
-  children,
-  className = "",
-}: {
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <div
-      className={`flex min-h-[7.5rem] flex-col items-center justify-center gap-2 rounded-lg border bg-card p-3 text-center ${className}`}
-    >
-      {children}
-    </div>
-  );
-}
-
-function DeviceTile({
+function DeviceRow({
   device,
   onRemove,
 }: {
   device: DeviceRosterEntry;
   onRemove?: (device: DeviceRosterEntry, password: string) => void;
 }) {
-  const { Icon, name } = platformLook(device.platform);
-  const label = device.label ?? "Unnamed device";
   return (
-    <TileShell className={device.isSelf ? "border-primary/40" : ""}>
-      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-primary/10 text-primary">
-        <Icon className="h-4 w-4" />
-      </span>
-      <div className="min-w-0 space-y-0.5">
-        <p className="truncate text-xs font-medium">{label}</p>
-        <p className="text-2xs text-muted-foreground">
-          {device.isSelf ? "This device" : (name ?? "Approved")}
-        </p>
-      </div>
-      {!device.isSelf && onRemove && <RemoveDeviceButton device={device} onRemove={onRemove} />}
-    </TileShell>
+    <SettingRow
+      label={device.label ?? "Unnamed device"}
+      description={device.isSelf ? "This device" : (platformName(device.platform) ?? "Approved")}
+      control={
+        !device.isSelf && onRemove && <RemoveDeviceButton device={device} onRemove={onRemove} />
+      }
+    />
   );
 }
 
-/** The roster's Remove action (asks for the password), shared by the device tile and the
+/** The roster's Remove action (asks for the password), shared by the device row and the
  *  sync capability blocker list. */
 function RemoveDeviceButton({
   device,
@@ -541,13 +515,9 @@ function RemoveDeviceButton({
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <button
-          type="button"
-          className="text-2xs text-muted-foreground underline-offset-2 hover:underline"
-          aria-label={`Remove ${label}`}
-        >
+        <Button size="compact" variant="quiet" aria-label={`Remove ${label}`}>
           Remove
-        </button>
+        </Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogHeader>
@@ -604,10 +574,10 @@ function SyncCapabilityNoticeRow({
   if (!notice) return null;
   if (notice.kind === "update-required") {
     return (
-      <Alert>
+      <Alert className="text-body">
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Update YapStack to keep syncing</AlertTitle>
-        <AlertDescription className="text-xs">
+        <AlertDescription className="text-2xs/3.5">
           Your account now holds changes this version can't apply, so syncing is paused on
           this device. Your local notes are untouched. Update to resume.
         </AlertDescription>
@@ -616,10 +586,10 @@ function SyncCapabilityNoticeRow({
   }
   if (notice.kind === "another-device-needs-update") {
     return (
-      <Alert>
+      <Alert className="text-body">
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Another device needs you to update YapStack</AlertTitle>
-        <AlertDescription className="text-xs">
+        <AlertDescription className="text-2xs/3.5">
           Sync still works here. Another device is waiting for this one to run a newer
           version before it can share some changes.
         </AlertDescription>
@@ -628,10 +598,10 @@ function SyncCapabilityNoticeRow({
   }
   if (notice.kind === "relay-needs-update") {
     return (
-      <Alert>
+      <Alert className="text-body">
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Your sync server needs an update</AlertTitle>
-        <AlertDescription className="text-xs">
+        <AlertDescription className="text-2xs/3.5">
           Changes made on this device are waiting until the sync server is updated. Changes
           from your other devices still arrive.
         </AlertDescription>
@@ -639,10 +609,10 @@ function SyncCapabilityNoticeRow({
     );
   }
   return (
-    <Alert>
+    <Alert className="text-body">
       <ShieldAlert className="h-4 w-4" />
       <AlertTitle>Waiting for other devices to update</AlertTitle>
-      <AlertDescription className="space-y-2 text-xs">
+      <AlertDescription className="space-y-2 text-2xs/3.5">
         <p>
           Some changes on this device need every device you've used in the last 30 days to
           run a newer YapStack. They'll send once these update. Changes from your other
@@ -653,7 +623,7 @@ function SyncCapabilityNoticeRow({
             const rosterDevice = b.fingerprint
               ? status.roster.find((d) => d.fingerprint === b.fingerprint && !d.isSelf)
               : undefined;
-            const { name } = platformLook(b.platform);
+            const name = platformName(b.platform);
             return (
               <li key={b.fingerprint ?? i} className="flex items-center justify-between gap-3">
                 <span className="min-w-0 truncate">
@@ -672,49 +642,39 @@ function SyncCapabilityNoticeRow({
   );
 }
 
-/** A requesting device: neutral, with the Review button that opens the ceremony. */
-function PendingDeviceTile({
+/** A requesting device, with the Review button that opens the ceremony. */
+function PendingDeviceRow({
   device,
   status,
 }: {
   device: DeviceRosterEntry;
   status: SyncStatus;
 }) {
-  const { Icon } = platformLook(device.platform);
   return (
-    <TileShell className="bg-muted/40">
-      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-foreground">
-        <Icon className="h-4 w-4" />
-      </span>
-      <div className="min-w-0 space-y-0.5">
-        <p className="truncate text-xs font-medium">{device.label ?? "New device"}</p>
-        <p className="text-2xs text-foreground">Wants to join</p>
-      </div>
-      <DeviceApprovalDialog
-        device={device}
-        rosterFingerprint={status.rosterFingerprint}
-        vaultKeyEpoch={status.vaultKeyEpoch}
-      />
-    </TileShell>
+    <SettingRow
+      label={device.label ?? "New device"}
+      description={<span className="text-foreground">Wants to join</span>}
+      control={
+        <DeviceApprovalDialog
+          device={device}
+          rosterFingerprint={status.rosterFingerprint}
+          vaultKeyEpoch={status.vaultKeyEpoch}
+        />
+      }
+    />
   );
 }
 
 /** Opens a short guide: nothing can be "added" from here — the other device signs in
  *  and this one approves it. */
-function AddDeviceTile({ email, serverUrl }: { email: string; serverUrl: string }) {
+function AddDeviceButton({ email, serverUrl }: { email: string; serverUrl: string }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        className="flex min-h-[7.5rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-3 text-center text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
-      >
-        <span className="flex h-9 w-9 items-center justify-center rounded-full border border-dashed">
-          <Plus className="h-4 w-4" />
-        </span>
-        <p className="text-xs font-medium">Add a device</p>
-      </button>
+      <Button size="compact" variant="secondary" onClick={() => setOpen(true)}>
+        <Plus />
+        Add a device
+      </Button>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent className="sm:max-w-md">
           <SheetHeader className="p-0">
@@ -781,20 +741,20 @@ function SyncStatusLine({ status, display }: { status: SyncStatus; display: Sync
 
   const icon =
     display.state === "syncing" || display.state === "catching-up" ? (
-      <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+      <Loader2 className="size-3 animate-spin" />
     ) : display.state === "error" ? (
-      <AlertTriangle className="h-3.5 w-3.5 text-destructive" />
+      <AlertTriangle className="size-3 text-destructive" />
     ) : display.tone === "attention" ? (
-      <ShieldAlert className="h-3.5 w-3.5 text-foreground" />
+      <ShieldAlert className="size-3 text-foreground" />
     ) : (
-      <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+      <ShieldCheck className="size-3" />
     );
 
   return (
-    <div className="space-y-1.5 pt-1">
+    <div className="mt-1.5 space-y-1.5">
       {showBar && <Progress value={pct} className="h-1.5" />}
       <div
-        className={`flex items-center gap-1.5 text-xs ${
+        className={`flex items-center gap-1.5 text-2xs/3.5 ${
           display.tone === "destructive"
             ? "text-destructive"
             : display.tone === "attention"
@@ -854,8 +814,8 @@ function useAsyncAction(fn: () => Promise<string>): { run: () => Promise<void>; 
 
 function RetryButton({ busy, onClick }: { busy: boolean; onClick: () => void }) {
   return (
-    <Button size="sm" variant="outline" className="shrink-0 text-xs" onClick={onClick} disabled={busy}>
-      {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+    <Button size="compact" variant="secondary" onClick={onClick} disabled={busy}>
+      {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
       Retry
     </Button>
   );
@@ -880,32 +840,33 @@ function AudioBackupRow({ status, onRetried }: { status: SyncStatus; onRetried: 
 
   const icon =
     audio.state === "uploading" ? (
-      <Loader2 className="h-3 w-3 animate-spin text-primary" />
+      <Loader2 className="size-3 animate-spin" />
     ) : audio.state === "failed" ? (
-      <AlertTriangle className="h-3 w-3 text-destructive" />
+      <AlertTriangle className="size-3 text-destructive" />
     ) : audio.state === "incomplete" ? (
       // Lighter than `failed`: nothing needs the user — the walk lost a race with the
       // boot write-lock and retries by itself next launch.
-      <ShieldAlert className="h-3 w-3 text-muted-foreground" />
+      <ShieldAlert className="size-3 text-muted-foreground" />
     ) : (
-      <ShieldCheck className="h-3 w-3 text-primary" />
+      <ShieldCheck className="size-3" />
     );
 
   return (
-    <div className="view-enter flex items-center justify-between gap-3">
-      <div className="space-y-0.5">
-        <Label className="text-xs">Audio backup</Label>
-        <p
-          className={`flex items-center gap-1.5 text-2xs ${
-            audio.state === "failed" ? "text-destructive" : "text-muted-foreground"
+    <SettingRow
+      className="view-enter"
+      label="Audio backup"
+      description={
+        <span
+          className={`flex items-center gap-1.5 ${
+            audio.state === "failed" ? "text-destructive" : ""
           }`}
         >
           {icon}
           {resting ? "Nothing waiting" : audio.label}
-        </p>
-      </div>
-      {audio.state === "failed" && <RetryButton busy={busy} onClick={() => void retry()} />}
-    </div>
+        </span>
+      }
+      control={audio.state === "failed" && <RetryButton busy={busy} onClick={() => void retry()} />}
+    />
   );
 }
 
@@ -926,10 +887,10 @@ function UnreadableChangesWarning({ status, onRetried }: { status: SyncStatus; o
   if (n === 0) return null;
 
   return (
-    <Alert variant="destructive">
+    <Alert variant="destructive" className="text-body">
       <AlertTriangle className="h-4 w-4" />
       <AlertTitle>{n === 1 ? "1 change couldn't be read" : `${n} changes couldn't be read`}</AlertTitle>
-      <AlertDescription className="space-y-2">
+      <AlertDescription className="space-y-2 text-2xs/3.5">
         <p>
           {n === 1 ? "A change" : "Some changes"} from your other devices couldn't be
           decrypted here. That usually means a device's key hasn't caught up yet — or,
@@ -975,36 +936,34 @@ function DownloadedAudioRow() {
   if (!stats || stats.bytes <= 0) return null;
 
   return (
-    <div className="view-enter flex items-center justify-between gap-3">
-      <div className="space-y-0.5">
-        <Label className="text-xs">Downloaded audio</Label>
-        <p className="text-2xs text-muted-foreground">
-          {formatBytes(stats.bytes)} from your other devices, kept for playback until you
-          clear it.
-        </p>
-      </div>
-      <AlertDialog>
-        <AlertDialogTrigger asChild>
-          <Button size="sm" variant="outline" className="shrink-0 text-xs" disabled={busy}>
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Clear"}
-          </Button>
-        </AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Clear downloaded audio?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Frees {formatBytes(stats.bytes)} on this device. Recordings stay safe on the
-              devices that made them and on your sync server — you can download them
-              again anytime.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void clear()}>Clear</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </div>
+    <SettingRow
+      className="view-enter"
+      label="Downloaded audio"
+      description={`${formatBytes(stats.bytes)} from your other devices, kept for playback until you clear it.`}
+      control={
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button size="compact" variant="quiet" disabled={busy}>
+              {busy ? <Loader2 className="animate-spin" /> : "Clear"}
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Clear downloaded audio?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Frees {formatBytes(stats.bytes)} on this device. Recordings stay safe on the
+                devices that made them and on your sync server — you can download them
+                again anytime.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction onClick={() => void clear()}>Clear</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      }
+    />
   );
 }
 
@@ -1052,7 +1011,7 @@ function ChangePasswordDialog() {
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm" variant="ghost" className="text-xs">
+        <Button size="compact" variant="secondary">
           Change password
         </Button>
       </DialogTrigger>

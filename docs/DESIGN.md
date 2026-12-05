@@ -136,7 +136,7 @@ These are debt, recorded so nobody copies them. They are not part of the system 
 **Character:** native and compact. Hierarchy comes from weight (`font-medium` is the workhorse, `font-semibold` for headings) and ink level (`foreground` vs `muted-foreground`), rarely from size.
 
 ### Hierarchy
-Tailwind's default scale plus one token, `--text-2xs` (11px), the floor.
+Tailwind's default scale plus two tokens: `--text-2xs` (11px), the floor, and `--text-body` (14px / 20px), the settings row size (owner ruling 8: settings rows are readable at 14px).
 - **Title** (600, `text-lg` 18/28): dialog and view titles.
 - **Body** (400 to 500, `text-sm` 14/20): buttons, inputs, select items, settings rows.
 - **UI text** (400 to 500, `text-xs` 12/16): the dominant size, about 260 uses: lists, menus, metadata, badges.

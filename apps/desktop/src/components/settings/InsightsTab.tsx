@@ -1,8 +1,6 @@
 import { useAppStore } from "@/stores/appStore";
 import { Switch } from "@/components/ui/switch";
-import { Label } from "@/components/ui/label";
 import { Button } from "@/components/ui/button";
-import { Separator } from "@/components/ui/separator";
 import {
   Select,
   SelectContent,
@@ -10,9 +8,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Plus, Sparkles } from "lucide-react";
-import { InsightCard } from "@/components/insights/InsightCard";
+import { Plus } from "lucide-react";
+import { InsightCadenceKnobs, InsightCard } from "@/components/insights/InsightCard";
 import { buildInsight, type Insight } from "@/lib/insights";
+import { AdvancedFold } from "./AdvancedFold";
+import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
 
 const DEFAULT_INSIGHT_NONE = "__none__";
 
@@ -69,109 +69,102 @@ export function InsightsTab() {
     }
   };
 
+
   const hasSlots = insights.slots.length > 0;
+  const customSlots = insights.slots.filter((s) => s.trigger.preset === "custom");
 
   return (
     <>
-      {/* Master toggle */}
-      <div data-setting-id="insights" className="flex items-center justify-between gap-6">
-        <div className="min-w-0 max-w-prose">
-          <h3 className="text-xs font-medium">Live insights</h3>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Surface AI commentary on the live transcript while a session is
-            running.
-          </p>
-        </div>
-        <Switch
-          checked={insights.enabled}
-          onCheckedChange={handleToggleEnabled}
-        />
-      </div>
+      <SettingRow
+        id="insights"
+        label="Live insights"
+        htmlFor="settings-insights"
+        description="Surface AI commentary on the live transcript while a session is running."
+        control={
+          <Switch
+            id="settings-insights"
+            size="md"
+            checked={insights.enabled}
+            onCheckedChange={handleToggleEnabled}
+          />
+        }
+      />
 
       {insights.enabled && (
         <>
-          <Separator />
-
           {/* Default Insight picker — drives session-start auto-load only. */}
-          <div data-setting-id="default-insight" className="flex items-center justify-between gap-6">
-            <div className="min-w-0 max-w-prose">
-              <Label className="text-xs">Default Insight</Label>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
-                Auto-loads at the start of each session. Overlay switches are
-                session-only and don&rsquo;t change this.
-              </p>
-            </div>
-            <Select
-              value={insights.defaultInsightId ?? DEFAULT_INSIGHT_NONE}
-              onValueChange={handleDefaultChange}
+          <SettingRow
+            id="default-insight"
+            label="Default Insight"
+            description="Auto-loads at the start of each session. Overlay switches are session-only and don’t change this."
+            control={
+              <Select
+                value={insights.defaultInsightId ?? DEFAULT_INSIGHT_NONE}
+                onValueChange={handleDefaultChange}
+              >
+                <SelectTrigger size="xs">
+                  <SelectValue placeholder="None" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={DEFAULT_INSIGHT_NONE}>None — no auto-start</SelectItem>
+                  {insights.slots.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>
+                      {s.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            }
+          />
+
+          <div data-setting-id="insight-list" className="mt-6.5">
+            <SettingsSection
+              title="Insights"
+              footer={
+                hasSlots ? (
+                  <Button variant="secondary" size="compact" onClick={handleAddSlot}>
+                    <Plus />
+                    Add Insight
+                  </Button>
+                ) : (
+                  <Button size="compact" onClick={handleAddSlot}>
+                    <Plus />
+                    Add your first Insight
+                  </Button>
+                )
+              }
             >
-              <SelectTrigger className="w-[200px] text-xs">
-                <SelectValue placeholder="None" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={DEFAULT_INSIGHT_NONE} className="text-xs">
-                  None — no auto-start
-                </SelectItem>
-                {insights.slots.map((s) => (
-                  <SelectItem key={s.id} value={s.id} className="text-xs">
-                    {s.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <Separator />
-
-          {/* Slots list */}
-          <div data-setting-id="insight-list" className="space-y-2">
-            <Label className="text-xs text-muted-foreground">Insights</Label>
-            {hasSlots ? (
-              <div className="space-y-2">
-                {insights.slots.map((insight) => (
+              {hasSlots ? (
+                insights.slots.map((insight) => (
                   <InsightCard
                     key={insight.id}
                     insight={insight}
                     onUpdate={handleSlotUpdate}
                     onDelete={handleDeleteSlot}
                   />
+                ))
+              ) : (
+                <SettingDescription className="py-2">
+                  No Insights yet. Each Insight bundles a system prompt and a cadence
+                  — assign one to feed the overlay during a live session.
+                </SettingDescription>
+              )}
+            </SettingsSection>
+
+            {customSlots.length > 0 && (
+              <AdvancedFold>
+                {customSlots.map((insight) => (
+                  <InsightCadenceKnobs
+                    key={insight.id}
+                    insight={insight}
+                    onUpdate={handleSlotUpdate}
+                  />
                 ))}
-              </div>
-            ) : (
-              <EmptyState onAdd={handleAddSlot} />
-            )}
-            {hasSlots && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleAddSlot}
-                className="w-full text-xs"
-              >
-                <Plus className="h-3 w-3 mr-1" />
-                Add Insight
-              </Button>
+              </AdvancedFold>
             )}
           </div>
         </>
       )}
     </>
-  );
-}
-
-function EmptyState({ onAdd }: { onAdd: () => void }) {
-  return (
-    <div className="rounded-md border border-dashed border-border px-6 py-5 text-center">
-      <div className="mx-auto mb-2 flex h-7 w-7 items-center justify-center rounded-full bg-muted">
-        <Sparkles className="h-3 w-3 text-muted-foreground" />
-      </div>
-      <p className="mx-auto max-w-xs text-[11px] leading-relaxed text-muted-foreground">
-        No Insights yet. Each Insight bundles a system prompt and a cadence
-        — assign one to feed the overlay during a live session.
-      </p>
-      <Button size="sm" onClick={onAdd} className="mt-3 text-xs">
-        <Plus className="mr-1 h-3 w-3" />
-        Add your first Insight
-      </Button>
-    </div>
   );
 }
