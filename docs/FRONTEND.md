@@ -117,16 +117,14 @@ All 25 shadcn-style primitives live under [`apps/desktop/src/components/ui/`](..
 
 **Adding a new primitive:** prefer `npx shadcn add <name>` so the wrapper inherits the project's token conventions. Hand-rolling is fine for app-specific composites (e.g. `ContextPill` and `ChatModelPill` under `components/chat/`, `ModelPicker` under `components/ai/`) — those don't belong in `ui/`.
 
-### Settings slot cards
+### Settings item lists
 
-Repeatable per-item config cards in the Settings tabs (Dictation slots, Insights) share one layout. The **canonical implementation is `SlotCard` in [`DictationTab.tsx`](../apps/desktop/src/components/settings/DictationTab.tsx)**; `InsightCard` mirrors it. New "list of configurable things" tabs should match this so the tabs feel like one family:
+A settings page that holds a list of configurable things (dictation slots, `SlotItem` in [`DictationTab.tsx`](../apps/desktop/src/components/settings/DictationTab.tsx)) shows them as a compact list inside one `SettingsSection` card, one item per row with a hairline between:
 
-- **Card:** `rounded-lg border p-3 space-y-2`.
-- **Row 1 — identity:** `flex items-center justify-between gap-2` → a compact name `<input>` (`h-6 text-xs font-medium rounded border border-border bg-transparent px-2 max-w-[160px]`) on the left, a `Trash2` delete button (`h-3 w-3`, muted → `hover:text-destructive`) on the right.
-- **Row 2 — controls:** `flex items-center justify-between gap-3`. Each control is its own group — `flex items-center gap-1.5 shrink-0` — with an `text-[11px] text-muted-foreground` label followed by a compact control (`Select` triggers are `!h-6 … text-[11px] px-2 py-0`; the AI model is `<ModelPicker>` from `components/ai/`, the one picker used wherever a model is chosen). **Use `justify-between` to spread the groups edge-to-edge — do not left-pack with `flex-wrap`/`gap-x-*`.** This even distribution is the signature of the pattern.
-- **Body — freeform:** a full-width `textarea` (`w-full rounded-md border bg-muted/50 px-2.5 py-1.5 text-xs resize-none`), shown always or conditionally.
-
-Tab chrome around the cards also matches: a master `Switch` header row (`flex items-center justify-between`), `Separator`s between sections, a `text-xs text-muted-foreground` section label above the card list, and a full-width outline `Button` (`Plus` icon) to add a new card.
+- **Row.** The whole row is one button (`aria-expanded`, `aria-controls`) that opens the item. It shows the name, a muted one-line summary of the item's choices in the order they apply, the item's shortcut as `KbdKeys` (or "No shortcut"), and a chevron.
+- **Editor.** Opening a row shows its fields in place, indented under it as `SettingRow`s with no hairlines between them. One item is open at a time. Fields follow the order the user decides them in, and a destructive action sits last as a labelled `inline-destructive` button.
+- **Long text.** A freeform field (an AI prompt) spans the editor's width at 12px, starts at three lines, grows with its text and scrolls past its max height (`max-h-32`).
+- **Add.** The section footer's button adds an item, opens it and focuses its name. An empty list says what an item is for.
 
 ### Settings rows
 
