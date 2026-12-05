@@ -168,7 +168,7 @@ export const NoteCard = memo(function NoteCard({ session }: { session: DbSession
             <div className="flex min-w-0 items-center gap-2">
               {isRecording && (
                 <span
-                  className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-capture"
+                  className="h-2 w-2 shrink-0 animate-presence-pulse rounded-full bg-capture"
                   aria-hidden
                 />
               )}

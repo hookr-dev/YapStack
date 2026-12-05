@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Mic,
+  Power,
   Settings,
   Square,
 } from "lucide-react";
@@ -39,6 +40,7 @@ export interface TrayPanelActions {
   open: (destination: TrayPanelDestination) => void;
   setHideText: (hide: boolean) => void;
   close: () => void;
+  quit: () => void;
 }
 
 export interface TrayPanelViewProps {
@@ -469,15 +471,26 @@ export function TrayPanelView({
         ) : (
           <span />
         )}
-        <Button
-          variant="ghost"
-          size="xs"
-          className="text-muted-foreground"
-          onClick={() => actions.open("settings")}
-        >
-          <Settings />
-          Settings
-        </Button>
+        <div className="flex items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="xs"
+            className="text-muted-foreground"
+            onClick={() => actions.open("settings")}
+          >
+            <Settings />
+            Settings
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            className="text-muted-foreground"
+            onClick={actions.quit}
+          >
+            <Power />
+            Quit
+          </Button>
+        </div>
       </footer>
     </div>
   );

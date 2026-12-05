@@ -174,6 +174,11 @@ export const EVENTS = {
   TRAY_PANEL_RUN: "tray-panel:run",
   TRAY_PANEL_SET_HIDE_TEXT: "tray-panel:set-hide-text",
 
+  // Quit guard. Rust asks main to confirm a quit that would cut off a
+  // recording; main answers once the user confirms.
+  APP_CONFIRM_QUIT: "app:confirm-quit",
+  APP_QUIT_CONFIRMED: "app:quit-confirmed",
+
   // Dictation
   DICTATION_STATE: "dictation:state",
 
@@ -283,6 +288,8 @@ type EventPayloadMap = {
   [EVENTS.TRAY_PANEL_OPEN_MAIN]: TrayPanelDestination;
   [EVENTS.TRAY_PANEL_RUN]: TrayPanelAction;
   [EVENTS.TRAY_PANEL_SET_HIDE_TEXT]: boolean;
+  [EVENTS.APP_CONFIRM_QUIT]: void;
+  [EVENTS.APP_QUIT_CONFIRMED]: void;
   [EVENTS.DICTATION_STATE]: DictationStateEvent;
   [EVENTS.RECORDING_INDICATOR_ACTIVE]: boolean;
   [EVENTS.RECORDING_INDICATOR_OPEN_MAIN]: void;
