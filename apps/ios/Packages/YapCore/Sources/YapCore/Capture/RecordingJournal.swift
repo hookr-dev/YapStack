@@ -15,6 +15,8 @@ public enum JournalEvent: Codable, Sendable, Equatable {
     case transcribed
     case transcriptionFailed(TranscriptionFailure)
     case speechModelUnloadedForMemory
+    /// The keyboard recorded but didn't insert text, and the app took its audio.
+    case pickedUpFromKeyboard
 
     public var phrase: String {
         switch self {
@@ -30,6 +32,7 @@ public enum JournalEvent: Codable, Sendable, Equatable {
         case .transcribed: "Transcribed"
         case .transcriptionFailed(let failure): "Not transcribed. \(failure.reason)"
         case .speechModelUnloadedForMemory: "Speech recognition unloaded to free memory"
+        case .pickedUpFromKeyboard: "Keyboard recording picked up. Audio kept"
         }
     }
 }

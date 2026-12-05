@@ -32,8 +32,12 @@ struct KeyboardBar: View {
                 Button("Cancel", action: state.onCancel)
                     .buttonStyle(TextAction())
             }
+        case .starting:
+            StatusLine(headline: "Dictating here", detail: "· Apple speech recognition") {
+                Circle().strokeBorder(KeyboardPalette.secondaryGlyph, lineWidth: 1.5).frame(width: 7, height: 7)
+            }
         case .listening:
-            StatusLine(headline: "Dictating", detail: "· level from the YapStack app") {
+            StatusLine(headline: "Dictating", detail: state.source == .keyboard ? "· Apple speech recognition" : "· level from the YapStack app") {
                 Circle().fill(KeyboardPalette.capture).frame(width: 7, height: 7)
             }
         case .paused:

@@ -19,6 +19,13 @@ public enum RecordingKind: String, Codable, Sendable, CaseIterable {
     }
 }
 
+/// Where a recording was captured.
+public enum RecordingOrigin: String, Codable, Sendable {
+    case app
+    /// Recorded by the keyboard, which didn't finish with it, and picked up by the app.
+    case keyboard
+}
+
 /// Why a recording has no transcript. Every case keeps the audio and offers a retry.
 public enum TranscriptionFailure: String, Codable, Sendable, Error, CaseIterable {
     case speechModelMissing
@@ -74,21 +81,27 @@ public struct Recording: Codable, Sendable, Identifiable, Equatable {
     public var duration: TimeInterval
     public var state: RecordingState
     public var isPinned: Bool
+    public let origin: RecordingOrigin
 
-    public init(id: UUID = UUID(), kind: RecordingKind, startedAt: Date, duration: TimeInterval = 0, state: RecordingState = .capturing, isPinned: Bool = false) {
+    public init(
+        id: UUID = UUID(), kind: RecordingKind, startedAt: Date, duration: TimeInterval = 0, state: RecordingState = .capturing,
+        isPinned: Bool = false, origin: RecordingOrigin = .app
+    ) {
         self.id = id
         self.kind = kind
         self.startedAt = startedAt
         self.duration = duration
         self.state = state
         self.isPinned = isPinned
+        self.origin = origin
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, startedAt, duration, state, isPinned
+        case id, kind, startedAt, duration, state, isPinned, origin
     }
 
     /// Indexes written before pinning existed have no `isPinned`; those recordings are unpinned.
+    /// Indexes written before keyboard recordings have no `origin`; those came from the app.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -97,6 +110,7 @@ public struct Recording: Codable, Sendable, Identifiable, Equatable {
         duration = try container.decode(TimeInterval.self, forKey: .duration)
         state = try container.decode(RecordingState.self, forKey: .state)
         isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        origin = try container.decodeIfPresent(RecordingOrigin.self, forKey: .origin) ?? .app
     }
 
     public var audioFileName: String { "\(id.uuidString).caf" }
@@ -109,6 +123,7 @@ extension Recording {
             let words = text.split(whereSeparator: \.isWhitespace).prefix(12)
             if !words.isEmpty { return words.joined(separator: " ").trimmingCharacters(in: .punctuationCharacters) }
         }
-        return "\(kind.title), \(startedAt.formatted(date: .omitted, time: .shortened))"
+        let name = origin == .keyboard ? "Keyboard recording" : kind.title
+        return "\(name), \(startedAt.formatted(date: .omitted, time: .shortened))"
     }
 }

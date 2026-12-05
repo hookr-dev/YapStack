@@ -91,7 +91,7 @@ xcodebuild -project YapStack.xcodeproj -scheme YapStack \
 ```
 
 - `YapStack/`: the app. `Capture/` owns recording (audio-first, the words-free journal, the "recording interrupted" notice); `Screens/` holds the SwiftUI views; colours come only from the tokens in `Theme.swift` (system monochrome plus capture amber).
-- `YapKeyboard/`: the keyboard extension. It builds with the scheme but isn't embedded in the app until spike G0.6 passes.
+- `YapKeyboard/`: the keyboard extension. A tap goes to the app's warm session when one is ready; otherwise the keyboard records through an offscreen web view and transcribes with Apple's on-device `DictationTranscriber` itself (never `SFSpeechRecognizer`, which crashes an extension), sealing the audio to the App Group first; otherwise it opens the app.
 - `Packages/YapCore/`: Swift shared by every target and unit-tested with `swift test` (recording model, store, journal, dictation handoff).
 
 ## Permission boundaries

@@ -73,6 +73,8 @@ targets:
       path: YapKeyboard/Info.plist
       properties:
         CFBundleDisplayName: YapStack
+        # The keyboard records through a web view when no warm session is running.
+        NSMicrophoneUsageDescription: YapStack records your voice to transcribe it on this iPhone.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.keyboard-service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
