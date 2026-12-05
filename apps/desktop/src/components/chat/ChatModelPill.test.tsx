@@ -46,8 +46,8 @@ const LLAMA: ModelRef = { kind: "custom", label: "Ollama", model: "llama3.1:8b" 
 
 const CONFIG: AIConfig = {
   providers: [
-    { id: "c-cloud", kind: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiKey: "sk-x", availableModels: ["gpt-5-mini"] },
-    { id: "c-local", kind: "custom", label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", availableModels: ["llama3.1:8b"] },
+    { id: "c-cloud", kind: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiKey: "sk-x", enabled: true, availableModels: ["gpt-5-mini"] },
+    { id: "c-local", kind: "custom", label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", enabled: true, availableModels: ["llama3.1:8b"] },
   ],
   defaultModel: { kind: "openai", label: "OpenAI", model: "gpt-5-mini" },
   usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },

@@ -128,11 +128,11 @@ export function FloatingChatBar() {
   if (!ctx) return null;
 
   // Greenfield empty state: no providers at all. Inline prompt with a
-  // CTA that deep-links into Settings → AI → Providers with the editor
-  // dialog already open, via the one-shot settingsRequest signal.
+  // CTA that deep-links into Settings → AI, where every provider kind has a
+  // Connect button.
   if (!hasAnyProvider) {
     const startSetup = () => {
-      setSettingsRequest("ai-add-provider");
+      setSettingsRequest("ai");
       navigateTo("settings");
     };
     return (
@@ -147,7 +147,7 @@ export function FloatingChatBar() {
             onClick={startSetup}
             className="ml-auto rounded-md border border-border bg-muted/50 px-2 py-1 text-[11px] font-medium hover:bg-muted transition-colors"
           >
-            Add provider
+            Set up AI
           </button>
         </div>
       </div>
