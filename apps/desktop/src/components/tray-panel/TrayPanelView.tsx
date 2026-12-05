@@ -70,10 +70,11 @@ export interface TrayPanelViewProps {
 const RECENT_IDLE = 4;
 const RECENT_LIVE = 3;
 
-/** The status dot: hollow while Rewind listens, amber while capturing. */
+/** The status dot: green while Rewind is on and nothing is wrong, amber
+ *  while capturing. */
 const DOT: Record<Exclude<PresenceState, "needs_you">, string> = {
   idle: "bg-muted-foreground/60",
-  rewind_on: "shadow-[inset_0_0_0_1.5px_var(--listening)]",
+  rewind_on: "bg-ready",
   capture: "bg-capture",
 };
 
