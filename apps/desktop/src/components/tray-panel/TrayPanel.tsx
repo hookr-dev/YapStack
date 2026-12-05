@@ -14,8 +14,10 @@ import { isMac } from "@/lib/utils";
 import {
   TrayPanelView,
   type ItemOutcome,
+  type RewindWaveform,
   type TrayPanelActions,
 } from "./TrayPanelView";
+import { REWIND_BINS } from "./RewindStrip";
 
 /** How long a row says "Copied" before its time comes back. */
 const OUTCOME_MS = 1500;
@@ -61,6 +63,7 @@ export function TrayPanel() {
   const [opens, setOpens] = useState(0);
   const [open, setOpen] = useState(false);
   const [rewindSeconds, setRewindSeconds] = useState(0);
+  const [waveform, setWaveform] = useState<RewindWaveform | null>(null);
   const [rewindCapacity, setRewindCapacity] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [outcome, setOutcome] = useState<ItemOutcome | null>(null);
@@ -86,7 +89,9 @@ export function TrayPanel() {
   const theme = snapshot?.theme ?? "system";
   useEffect(() => applyTheme(theme), [theme]);
 
-  // Rewind length and the clock only matter while the panel is on screen.
+  // Rewind, its waveform and the clock only matter while the panel is on
+  // screen. The waveform follows the clock, so the strip scrolls once a
+  // second at most.
   useEffect(() => {
     if (!open) return;
     let active = true;
@@ -95,11 +100,20 @@ export function TrayPanel() {
       setRewindSeconds(availableSeconds(buffer));
       setRewindCapacity(capacitySeconds(buffer));
     };
+    const sample = () => {
+      void commands.getRewindWaveform(REWIND_BINS).then((r) => {
+        if (active && r.status === "ok") setWaveform(r.data);
+      });
+    };
     const unlisten = listenEvent(EVENTS.BUFFER_INFO, take);
     void commands.getBufferInfo().then((r) => {
       if (r.status === "ok") take(r.data);
     });
-    const clock = setInterval(() => setNow(Date.now()), 1000);
+    sample();
+    const clock = setInterval(() => {
+      setNow(Date.now());
+      sample();
+    }, 1000);
     return () => {
       active = false;
       clearInterval(clock);
@@ -108,6 +122,22 @@ export function TrayPanel() {
   }, [open]);
 
   useEffect(() => () => clearTimeout(outcomeTimer.current), []);
+
+  // The window hugs the content, so its native corners and shadow do too.
+  const content = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = content.current;
+    if (!el) return;
+    let fitted = 0;
+    const observer = new ResizeObserver(() => {
+      const height = Math.ceil(el.getBoundingClientRect().height);
+      if (height === fitted) return;
+      fitted = height;
+      void commands.fitTrayPanel(height);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const actions = useMemo<TrayPanelActions>(() => {
     const flash = (next: ItemOutcome) => {
@@ -161,12 +191,13 @@ export function TrayPanel() {
   }, []);
 
   return (
-    <div className="h-screen w-screen">
+    <div ref={content} className="w-screen">
       <TrayPanelView
         key={opens}
         presence={presence}
         snapshot={snapshot}
         rewindSeconds={rewindSeconds}
+        waveform={waveform}
         rewindCapacity={rewindCapacity}
         now={now}
         outcome={outcome}

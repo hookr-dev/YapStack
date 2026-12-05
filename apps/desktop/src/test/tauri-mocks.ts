@@ -179,6 +179,7 @@ export const tauriCommandsMock = () => ({
     }),
     clipboardPaste: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     hideTrayPanel: vi.fn().mockResolvedValue(undefined),
+    fitTrayPanel: vi.fn().mockResolvedValue(undefined),
     pasteFromPanel: vi.fn().mockResolvedValue({ status: "ok", data: "pasted" }),
     applyVolumeDuck: vi.fn().mockResolvedValue(undefined),
     restoreVolume: vi.fn().mockResolvedValue(undefined),

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { X } from "lucide-react";
 import { EVENTS, listenEvent, type BubbleState, type DictationStateEvent } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
+import { LevelBars } from "@/components/LevelBars";
 import { formatTime, isMac } from "@/lib/utils";
 
 type Glyph = "live" | "spinner" | "check" | "xmark" | "none";
@@ -22,42 +23,6 @@ const STATES: Record<BubbleState, { glyph: Glyph; text?: string; note?: string; 
 };
 
 const CAPSULE_RADIUS = 16;
-const BAR_COUNT = 9;
-const CENTER = (BAR_COUNT - 1) / 2;
-const REST_SCALE = 0.18;
-
-/** The mic level as a ripple: the newest level sits in the middle bar and
- *  older ones move outward, tapering toward the ends. */
-function LevelBars() {
-  const [history, setHistory] = useState<number[]>(() => Array(CENTER + 1).fill(0));
-
-  useEffect(() => {
-    const unlisten = listenEvent(EVENTS.AUDIO_LEVEL, ({ source, level }) => {
-      if (source === "mic") setHistory((h) => [level, ...h.slice(0, CENTER)]);
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, []);
-
-  return (
-    <span className="flex h-[18px] items-center gap-[2.5px]" aria-hidden>
-      {Array.from({ length: BAR_COUNT }, (_, i) => {
-        const age = Math.abs(i - CENTER);
-        const taper = 1 - (age / BAR_COUNT) * 0.9;
-        const scale = Math.max(REST_SCALE, history[age] * taper);
-        return (
-          <i
-            key={i}
-            data-testid="level-bar"
-            className="h-full w-[2.5px] rounded-full bg-hud-foreground transition-transform duration-[70ms] ease-linear motion-reduce:transition-none"
-            style={{ transform: `scaleY(${scale.toFixed(3)})` }}
-          />
-        );
-      })}
-    </span>
-  );
-}
 
 function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(since);
@@ -99,7 +64,7 @@ function Glyph({ glyph }: { glyph: Glyph }) {
       return (
         <>
           <span className="size-[7px] shrink-0 rounded-full bg-hud-capture" aria-hidden />
-          <LevelBars />
+          <LevelBars count={9} className="text-hud-foreground" />
         </>
       );
     case "spinner":

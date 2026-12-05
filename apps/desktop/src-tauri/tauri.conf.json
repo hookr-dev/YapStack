@@ -89,8 +89,8 @@
         "label": "tray-panel",
         "title": "YapStack",
         "url": "tray-panel.html",
-        "width": 340,
-        "height": 480,
+        "width": 320,
+        "height": 420,
         "visible": false,
         "resizable": false,
         "decorations": false,
@@ -99,7 +99,12 @@
         "visibleOnAllWorkspaces": true,
         "skipTaskbar": true,
         "focus": false,
-        "shadow": true
+        "shadow": true,
+        "windowEffects": {
+          "effects": ["popover", "acrylic"],
+          "state": "active",
+          "radius": 12
+        }
       }
     ],
     "security": {
