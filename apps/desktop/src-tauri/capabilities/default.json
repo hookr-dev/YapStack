@@ -27,6 +27,8 @@
     "autostart:allow-is-enabled",
     "core:window:allow-set-position",
     "core:window:allow-set-size",
+    "core:window:allow-set-background-color",
+    "core:webview:allow-set-webview-background-color",
     "core:window:allow-current-monitor",
     "aptabase:allow-track-event",
     "updater:default",
