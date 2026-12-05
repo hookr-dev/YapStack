@@ -485,7 +485,7 @@ export function useDictation() {
               );
               const processed = response.choices[0]?.message?.content;
               if (processed?.trim()) {
-                text = processed.trim();
+                text = await commands.restorePolishSpellings(processed.trim());
               } else {
                 aiFailureReason = "The model returned no text.";
               }

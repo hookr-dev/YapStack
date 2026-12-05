@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { formatGlobalShortcutDisplay } from "@/lib/utils";
 import { Plus, Trash2 } from "lucide-react";
+import { PersonalWordsSection } from "./PersonalWordsSection";
 
 const OUTPUT_ACTION_LABELS: Record<DictationOutputAction, string> = {
   paste: "Paste",
@@ -482,6 +483,10 @@ export function DictationTab() {
               Add Slot
             </Button>
           </div>
+
+          <Separator />
+
+          <PersonalWordsSection />
         </>
       )}
     </>
