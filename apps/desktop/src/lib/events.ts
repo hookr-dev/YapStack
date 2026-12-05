@@ -5,6 +5,7 @@ import type {
   BufferStatusDto,
   EngineKindDto,
   LiveTranscriptionStatus,
+  ShellPresence,
 } from "@/lib/tauri";
 import type { LiveSegmentEvent } from "@/lib/tauri";
 
@@ -152,6 +153,9 @@ export const EVENTS = {
   STREAM_HEALTH: "stream-health",
   DEVICES_CHANGED: "devices-changed",
 
+  // Presence (Rust-derived; see commands/presence.rs)
+  SHELL_PRESENCE: "shell-presence",
+
   // Model
   MODEL_DOWNLOAD_PROGRESS: "model-download-progress",
 
@@ -222,6 +226,7 @@ type EventPayloadMap = {
   [EVENTS.SESSION_WAV_WARNING]: SessionWavWarningEvent;
   [EVENTS.STREAM_HEALTH]: StreamHealthEvent;
   [EVENTS.DEVICES_CHANGED]: DevicesChangedEvent;
+  [EVENTS.SHELL_PRESENCE]: ShellPresence;
   [EVENTS.MODEL_DOWNLOAD_PROGRESS]: ModelDownloadProgress;
   [EVENTS.TRAY_NEW_SESSION]: number;
   [EVENTS.TRAY_NEW_SESSION_ALL]: void;

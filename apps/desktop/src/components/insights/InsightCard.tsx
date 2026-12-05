@@ -8,6 +8,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ModelPicker } from "@/components/ai/ModelPicker";
+import { AdvancedFold } from "@/components/settings/AdvancedFold";
 import { Trash2 } from "lucide-react";
 import {
   CADENCE_PRESET_OPTIONS,
@@ -110,7 +111,7 @@ export function InsightCard({
             </Select>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <span className="text-[11px] text-muted-foreground">Cadence</span>
+            <span className="text-[11px] text-muted-foreground">How often</span>
             <Select
               value={insight.trigger.preset}
               onValueChange={(v) => handlePresetChange(v as CadencePreset)}
@@ -143,42 +144,45 @@ export function InsightCard({
           </div>
         </div>
 
-        {isCustom && (
-          <div className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md border border-dashed border-border/70 px-2.5 py-2">
-            <Knob
-              label="Threshold"
-              suffix="words"
-              step={10}
-              value={insight.trigger.thresholdWords}
-              onChange={(v) => setKnob("thresholdWords", v)}
-            />
-            <Knob
-              label="Settle"
-              suffix="s"
-              step={0.5}
-              value={insight.trigger.settleSeconds}
-              onChange={(v) => setKnob("settleSeconds", v)}
-            />
-            <Knob
-              label="Min gap"
-              suffix="s"
-              step={1}
-              value={insight.trigger.minIntervalSeconds}
-              onChange={(v) => setKnob("minIntervalSeconds", v)}
-            />
-            <Knob
-              label="Max wait"
-              suffix="s"
-              step={5}
-              value={insight.trigger.maxWaitSeconds}
-              onChange={(v) => setKnob("maxWaitSeconds", v)}
-            />
-          </div>
-        )}
-
         <p className="text-[11px] text-muted-foreground/80">
           {describeTrigger(resolveTriggerConfig(insight))}
         </p>
+
+        {isCustom && (
+          <AdvancedFold className="border-t-0 pt-0">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md border border-dashed border-border/70 px-2.5 py-2">
+              <Knob
+                label="Threshold"
+                suffix="words"
+                step={10}
+                value={insight.trigger.thresholdWords}
+                onChange={(v) => setKnob("thresholdWords", v)}
+              />
+              <Knob
+                label="Settle"
+                suffix="s"
+                step={0.5}
+                value={insight.trigger.settleSeconds}
+                onChange={(v) => setKnob("settleSeconds", v)}
+              />
+              <Knob
+                label="Min gap"
+                suffix="s"
+                step={1}
+                value={insight.trigger.minIntervalSeconds}
+                onChange={(v) => setKnob("minIntervalSeconds", v)}
+              />
+              <Knob
+                label="Max wait"
+                suffix="s"
+                step={5}
+                value={insight.trigger.maxWaitSeconds}
+                onChange={(v) => setKnob("maxWaitSeconds", v)}
+              />
+            </div>
+          </AdvancedFold>
+        )}
+
       </div>
 
       {/* Row 4: prompt textarea (always shown — the prompt is the feature).
@@ -223,7 +227,7 @@ function Knob({
           onChange={(e) => onChange(Number(e.target.value))}
           className="h-6 w-14 px-1.5 text-[11px] text-right"
         />
-        <span className="w-8 text-[10px] text-muted-foreground/70">
+        <span className="w-8 text-2xs text-muted-foreground/70">
           {suffix}
         </span>
       </span>

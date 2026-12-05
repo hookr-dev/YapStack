@@ -379,6 +379,17 @@ async setOverlayIgnoreCursorEvents(label: string, ignore: boolean) : Promise<Res
     else return { status: "error", error: e  as any };
 }
 },
+async getShellPresence() : Promise<ShellPresence> {
+    return await TAURI_INVOKE("get_shell_presence");
+},
+/**
+ * Replaces the main window's leased claims. `generation` must increase on
+ * every call; the window renews the same set on a heartbeat while it is
+ * non-empty.
+ */
+async claimShellPresence(generation: number, claims: PresenceClaim[]) : Promise<void> {
+    await TAURI_INVOKE("claim_shell_presence", { generation, claims });
+},
 /**
  * Snapshot of recent entries from the in-memory ring buffer.
  * `limit` caps the number returned (default 500 = the full buffer).
@@ -1083,6 +1094,17 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
 /**
+ * The one thing the user can do about a `NeedsYou` state.
+ */
+export type PresenceAction = { kind: PresenceActionKind; label: string }
+export type PresenceActionKind = "retry_speech" | "open_audio_settings"
+export type PresenceClaim = "speech_loading" | "speech_failed"
+/**
+ * The four states the tray draws as four glyph shapes, in precedence order
+ * from highest: `NeedsYou` > `Capture` > `RewindOn` > `Idle`.
+ */
+export type PresenceState = "idle" | "rewind_on" | "capture" | "needs_you"
+/**
  * The workspace's sync capability levels as lane status shows them.
  */
 export type RelayCapabilityDto = {
@@ -1145,6 +1167,17 @@ part_index: number;
 offset_base_seconds: number }
 export type RingBufferInfoDto = { capacity_samples: number; samples_written: number; available_samples: number; capacity_seconds: number; available_seconds: number; sample_rate: number; channels: number }
 export type ScreenCapturePermissionDto = "Granted" | "NotDetermined" | "Unavailable"
+export type ShellPresence = {
+/**
+ * Increases by one on every emitted change. A window keeps the value
+ * with the highest `seq` it has seen, so a getter reply that races the
+ * event can't roll it back.
+ */
+seq: number; state: PresenceState; title: string; detail: string | null;
+/**
+ * Whether any audio is being saved, read from capture truth alone.
+ */
+kept: string; action: PresenceAction | null }
 /**
  * Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
  */

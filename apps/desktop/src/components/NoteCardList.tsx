@@ -235,7 +235,7 @@ export function NoteCardList() {
                   <span className="truncate text-xs font-medium flex-1">
                     Pinned
                   </span>
-                  <span className="text-[10px] text-muted-foreground shrink-0">
+                  <span className="text-2xs text-muted-foreground shrink-0">
                     {pinnedCount}
                   </span>
                 </button>
@@ -259,7 +259,7 @@ export function NoteCardList() {
                       {f.name}
                     </span>
                     {count > 0 && (
-                      <span className="text-[10px] text-muted-foreground shrink-0">
+                      <span className="text-2xs text-muted-foreground shrink-0">
                         {count}
                       </span>
                     )}
