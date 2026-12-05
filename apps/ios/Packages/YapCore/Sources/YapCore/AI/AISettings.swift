@@ -1,0 +1,262 @@
+import Foundation
+import Observation
+
+/// The AI settings and the dictation slots on this iPhone, and every change to them. Only the
+/// app writes them. Both files sit in the App Group so the keyboard can read them, and keys sit
+/// in the Keychain under the App Group's access group (`ProviderKeychain`).
+@Observable @MainActor
+public final class AISettings {
+    public private(set) var config: AIConfig
+    public private(set) var slots: [DictationSlot]
+
+    @ObservationIgnored private let configFile: SharedFile<AIConfig>?
+    @ObservationIgnored private let slotsFile: SharedFile<[DictationSlot]>?
+    @ObservationIgnored public let keys: any ProviderKeyStore
+    @ObservationIgnored private let client: OpenAICompatibleClient
+    @ObservationIgnored private let rewriter: TextRewriter
+    @ObservationIgnored private let onDeviceReason: @Sendable () -> String?
+
+    /// Nil files keep everything in memory, for tests and screenshots.
+    public init(
+        configFile: SharedFile<AIConfig>?,
+        slotsFile: SharedFile<[DictationSlot]>?,
+        keys: any ProviderKeyStore,
+        client: OpenAICompatibleClient = OpenAICompatibleClient(),
+        rewriter: TextRewriter? = nil,
+        onDeviceReason: @escaping @Sendable () -> String? = { OnDeviceModel.unavailableReason() }
+    ) {
+        self.configFile = configFile
+        self.slotsFile = slotsFile
+        self.keys = keys
+        self.client = client
+        self.rewriter = rewriter ?? TextRewriter(keys: keys, client: client)
+        self.onDeviceReason = onDeviceReason
+        config = configFile?.read() ?? .empty
+        slots = slotsFile?.read() ?? DictationSlot.defaults
+    }
+
+    /// The files in the App Group container, or nil when the container isn't available.
+    public static func sharedFiles() -> (config: SharedFile<AIConfig>, slots: SharedFile<[DictationSlot]>)? {
+        guard let container = AppGroup.containerURL() else { return nil }
+        let folder = container.appending(path: "Settings", directoryHint: .isDirectory)
+        return (
+            SharedFile(url: folder.appending(path: "ai-config.json")),
+            SharedFile(url: folder.appending(path: "dictation-slots.json"))
+        )
+    }
+
+    // MARK: Providers
+
+    public enum ConnectFailure: Error, Equatable, Sendable {
+        case labelTaken(String)
+        case modelList(ModelListError)
+        case onDeviceUnavailable(String)
+        case keychain(KeychainError)
+    }
+
+    /// Lists the provider's models and, only if that works, saves it turned on with its key.
+    /// On failure nothing is saved. `label` defaults to the kind's name, made unique.
+    public func connect(
+        kind: AIProviderKind,
+        label: String? = nil,
+        baseURL: String,
+        key: String?
+    ) async throws(ConnectFailure) -> AIProvider {
+        let desired = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalLabel: String
+        if let desired, !desired.isEmpty {
+            guard !config.providers.contains(where: { $0.kind == kind && $0.label == desired }) else {
+                throw .labelTaken(desired)
+            }
+            finalLabel = desired
+        } else {
+            finalLabel = config.providers.uniqueLabel(kind: kind, desired: kind.name)
+        }
+
+        let models: [String]
+        let address = kind.isOnDevice ? "" : baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind.isOnDevice {
+            if let reason = onDeviceReason() { throw .onDeviceUnavailable(reason) }
+            models = [OnDeviceModel.modelID]
+        } else {
+            do throws(ModelListError) {
+                models = try await client.listModels(baseURL: address, key: key)
+            } catch {
+                throw .modelList(error)
+            }
+        }
+
+        let provider = AIProvider(
+            kind: kind, label: finalLabel, baseURL: address, availableModels: models, checkedAt: Date()
+        )
+        if let key = key?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            do throws(KeychainError) {
+                try keys.setKey(key, for: provider.id)
+            } catch {
+                throw .keychain(error)
+            }
+        }
+        config.providers.append(provider)
+        saveConfig()
+        return provider
+    }
+
+    /// Lists the provider's models again. A failure keeps the last-known catalogue and goes on
+    /// the status line.
+    public func refresh(_ id: String) async {
+        guard let provider = config.provider(id: id) else { return }
+        var failure: String?
+        var models = provider.availableModels
+        if provider.kind.isOnDevice {
+            failure = onDeviceReason()
+            if failure == nil { models = [OnDeviceModel.modelID] }
+        } else {
+            let key = try? keys.key(for: id)
+            do throws(ModelListError) {
+                models = try await client.listModels(baseURL: provider.baseURL, key: key)
+            } catch {
+                failure = error.summary(kind: provider.kind, baseURL: provider.baseURL)
+            }
+        }
+        update(id) {
+            $0.availableModels = models
+            $0.checkedAt = Date()
+            $0.checkFailure = failure
+        }
+    }
+
+    public func setEnabled(_ id: String, _ enabled: Bool) {
+        update(id) { $0.enabled = enabled }
+    }
+
+    /// Renames a provider. This is the one action that rewrites stored choices: every choice on
+    /// this iPhone that names the old label moves with it. False when the label is taken.
+    @discardableResult
+    public func rename(_ id: String, to newLabel: String) -> Bool {
+        let label = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let provider = config.provider(id: id), !label.isEmpty else { return false }
+        guard label != provider.label else { return true }
+        guard !config.providers.contains(where: { $0.kind == provider.kind && $0.label == label && $0.id != id })
+        else { return false }
+
+        func move(_ ref: ModelRef) -> ModelRef {
+            ref.names(provider) ? ModelRef(kind: ref.kind, label: label, model: ref.model) : ref
+        }
+        func move(_ choice: ModelChoice) -> ModelChoice {
+            if case let .model(ref) = choice { .model(move(ref)) } else { choice }
+        }
+        config.defaultModel = config.defaultModel.map(move)
+        for usage in ModelUsage.allCases {
+            config.usageDefaults[usage] = move(config.usageDefaults[usage])
+        }
+        for index in slots.indices {
+            if case let .model(ref) = slots[index].model { slots[index].model = .model(move(ref)) }
+        }
+        update(id) { $0.label = label }
+        saveSlots()
+        return true
+    }
+
+    /// Removes a provider and its key. Stored choices that name it are kept and read Unavailable;
+    /// nothing is re-pointed to another provider.
+    public func remove(_ id: String) {
+        try? keys.removeKey(for: id)
+        config.providers.removeAll { $0.id == id }
+        saveConfig()
+    }
+
+    /// Every place on this iPhone that a provider's choices are used, for the Remove dialog.
+    public func uses(of provider: AIProvider) -> [String] {
+        var names: [String] = []
+        if config.defaultModel?.names(provider) == true { names.append("Default model") }
+        if case let .model(ref) = config.usageDefaults.dictation, ref.names(provider) {
+            names.append("Dictation AI rewrite")
+        }
+        for slot in slots {
+            if slot.model.ref?.names(provider) == true { names.append("Slot “\(slot.name)”") }
+        }
+        return names
+    }
+
+    // MARK: Models
+
+    public func setDefaultModel(_ ref: ModelRef?) {
+        config.defaultModel = ref
+        saveConfig()
+    }
+
+    public func setUsageDefault(_ usage: ModelUsage, _ choice: ModelChoice) {
+        config.usageDefaults[usage] = choice
+        saveConfig()
+    }
+
+    /// The shipped slots with instructions whose AI is still off: what "Use it" offers.
+    public var slotsOfferedForDictation: [DictationSlot] {
+        slots.filter { DictationSlot.shippedAISlotIDs.contains($0.id) && $0.model == .off }
+    }
+
+    /// The "Use it" step. Ticking the dictation box is the consent to send dictated text: only
+    /// then do the offered slots follow the dictation default.
+    public func useIt(defaultModel: ModelRef?, forDictation: Bool) {
+        if let defaultModel { config.defaultModel = defaultModel }
+        saveConfig()
+        guard forDictation else { return }
+        let offered = Set(slotsOfferedForDictation.map(\.id))
+        for index in slots.indices where offered.contains(slots[index].id) {
+            slots[index].model = .inherit
+        }
+        saveSlots()
+    }
+
+    // MARK: Slots
+
+    public func slot(_ id: String) -> DictationSlot? {
+        slots.first { $0.id == id }
+    }
+
+    public func setSlotModel(_ id: String, _ choice: SlotModelChoice) {
+        guard let index = slots.firstIndex(where: { $0.id == id }) else { return }
+        slots[index].model = choice
+        saveSlots()
+    }
+
+    public func setSlotPrompt(_ id: String, _ prompt: String) {
+        guard let index = slots.firstIndex(where: { $0.id == id }) else { return }
+        slots[index].prompt = prompt
+        saveSlots()
+    }
+
+    public func resolve(_ request: ModelRequest) -> ModelResolution {
+        ModelResolver.resolve(config, request)
+    }
+
+    /// Rewrites text with a slot's instructions and model. On failure the caller keeps the text.
+    public func rewrite(_ text: String, slotID: String) async -> RewriteOutcome {
+        guard let slot = slot(slotID) else { return .skipped }
+        return await rewriter.rewrite(text, instructions: slot.prompt, choice: slot.model, config: config)
+    }
+
+    // MARK: Saving
+
+    private func update(_ id: String, _ change: (inout AIProvider) -> Void) {
+        guard let index = config.providers.firstIndex(where: { $0.id == id }) else { return }
+        change(&config.providers[index])
+        saveConfig()
+    }
+
+    private func saveConfig() {
+        try? configFile?.write(config)
+    }
+
+    private func saveSlots() {
+        try? slotsFile?.write(slots)
+    }
+
+    #if DEBUG
+    /// Replaces everything, for screenshots.
+    public func seed(_ config: AIConfig, slots: [DictationSlot]? = nil) {
+        self.config = config
+        if let slots { self.slots = slots }
+    }
+    #endif
+}

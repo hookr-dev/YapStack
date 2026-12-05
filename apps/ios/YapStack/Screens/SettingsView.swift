@@ -5,6 +5,7 @@ import YapCore
 /// desktop's words for each row, so "parakeet" or "api key" lands where it would there.
 struct SettingsView: View {
     @Environment(CaptureModel.self) private var model
+    @Environment(AISettings.self) private var ai
     @AppStorage(DictationSessionLength.storageKey) private var sessionLength = DictationSessionLength.default
     @State private var query = ""
 
@@ -34,8 +35,8 @@ struct SettingsView: View {
         }
         Section {
             row(.keyboard, value: sessionLength.title)
-            row(.dictation, value: "\(DictationSlot.defaults.count) slots")
-            row(.ai, value: "Off")
+            row(.dictation, value: "\(ai.slots.count) slots")
+            row(.ai, value: ai.config.defaultModel.map { displayName($0.model) } ?? "Off")
         }
         Section {
             row(.sync, value: "Not yet")
@@ -112,7 +113,7 @@ struct SettingsPageView: View {
             case .speechRecognition: SpeechRecognitionSettings()
             case .keyboard: KeyboardSettings()
             case .dictation: DictationSettings()
-            case .ai: AISettings()
+            case .ai: AISettingsPage()
             case .sync: SyncSettings()
             case .about: AboutSettings()
             }

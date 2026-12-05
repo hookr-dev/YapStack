@@ -1,0 +1,188 @@
+import Foundation
+import Security
+import Testing
+@testable import YapCore
+
+@MainActor @Suite(.serialized)
+struct AISettingsTests {
+    let keys = InMemoryKeyStore()
+
+    func settings(folder: URL? = nil, onDevice: String? = "Not on this Mac") -> AISettings {
+        AISettings(
+            configFile: folder.map { SharedFile(url: $0.appending(path: "ai-config.json")) },
+            slotsFile: folder.map { SharedFile(url: $0.appending(path: "dictation-slots.json")) },
+            keys: keys,
+            client: OpenAICompatibleClient(session: URLSession(configuration: .ephemeral)),
+            onDeviceReason: { onDevice }
+        )
+    }
+
+    @Test func connectSavesTheProviderOnlyAfterItListsModels() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json(#"{"data":[{"id":"gpt-5.4-mini"}]}"#))
+        let ai = settings()
+
+        let provider = try await ai.connect(kind: .openai, baseURL: server.baseURL, key: "sk-live")
+
+        #expect(provider.label == "OpenAI")
+        #expect(provider.enabled)
+        #expect(provider.availableModels == ["gpt-5.4-mini"])
+        #expect(ai.config.providers == [provider])
+        #expect(try keys.key(for: provider.id) == "sk-live")
+    }
+
+    @Test func aFailedConnectSavesNothing() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json("{}", status: 401))
+        let ai = settings()
+
+        await #expect(throws: AISettings.ConnectFailure.modelList(ModelListError(.keyRejected, "HTTP 401"))) {
+            try await ai.connect(kind: .openai, baseURL: server.baseURL, key: "sk-bad")
+        }
+        #expect(ai.config.providers.isEmpty)
+    }
+
+    @Test func onDeviceConnectsOnlyWhenTheModelCanRun() async throws {
+        await #expect(throws: AISettings.ConnectFailure.onDeviceUnavailable("Not on this Mac")) {
+            try await settings().connect(kind: .foundationModels, baseURL: "", key: nil)
+        }
+        let ai = settings(onDevice: nil)
+        let provider = try await ai.connect(kind: .foundationModels, baseURL: "", key: nil)
+        #expect(provider.availableModels == [OnDeviceModel.modelID])
+        #expect(provider.locality == "On this iPhone")
+    }
+
+    @Test func aSecondAccountNeedsItsOwnLabel() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json(#"{"data":[{"id":"m"}]}"#))
+        let ai = settings()
+        _ = try await ai.connect(kind: .openai, baseURL: server.baseURL, key: "k1")
+
+        await #expect(throws: AISettings.ConnectFailure.labelTaken("OpenAI")) {
+            try await ai.connect(kind: .openai, label: "OpenAI", baseURL: server.baseURL, key: "k2")
+        }
+        let second = try await ai.connect(kind: .openai, baseURL: server.baseURL, key: "k2")
+        #expect(second.label == "OpenAI (2)")
+        #expect(second.locality == "Sent to OpenAI (2)")
+    }
+
+    @Test func aFailedRefreshKeepsTheCatalogueAndSaysWhy() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json(#"{"data":[{"id":"llama3.2"}]}"#))
+        let ai = settings()
+        let provider = try await ai.connect(kind: .ollama, baseURL: server.baseURL, key: nil)
+        server.route("/v1/models", .json("{}", status: 500))
+
+        await ai.refresh(provider.id)
+
+        let refreshed = try #require(ai.config.provider(id: provider.id))
+        #expect(refreshed.availableModels == ["llama3.2"])
+        #expect(refreshed.checkFailure == "Couldn't list models from 127.0.0.1:\(server.port).")
+    }
+
+    @Test func useItIsTheConsentForDictation() {
+        let ai = settings()
+        let ref = ModelRef(kind: .openai, label: "OpenAI", model: "gpt-5.4-mini")
+        #expect(ai.slotsOfferedForDictation.map(\.name) == ["Clean & Focus", "Engineer"])
+
+        ai.useIt(defaultModel: ref, forDictation: false)
+        #expect(ai.config.defaultModel == ref)
+        #expect(ai.slots.allSatisfy { $0.model == .off })
+
+        ai.useIt(defaultModel: ref, forDictation: true)
+        #expect(ai.slots.map(\.model) == [.off, .inherit, .inherit])
+        #expect(ai.slotsOfferedForDictation.isEmpty)
+    }
+
+    @Test func renameMovesThisIPhonesChoicesWithIt() {
+        let ai = settings()
+        let provider = AIProvider(id: "p", kind: .openai, label: "OpenAI", baseURL: "https://api.openai.com/v1")
+        let other = AIProvider(id: "q", kind: .openrouter, label: "OpenAI", baseURL: "https://openrouter.ai/api/v1")
+        let ref = ModelRef(kind: .openai, label: "OpenAI", model: "gpt")
+        let otherRef = ModelRef(kind: .openrouter, label: "OpenAI", model: "router")
+        ai.seed(AIConfig(providers: [provider, other], defaultModel: ref, usageDefaults: UsageDefaults(dictation: .model(otherRef))))
+        ai.setSlotModel("2", .model(ref))
+
+        #expect(ai.rename("p", to: "OpenAI (work)"))
+
+        let moved = ModelRef(kind: .openai, label: "OpenAI (work)", model: "gpt")
+        #expect(ai.config.defaultModel == moved)
+        #expect(ai.slot("2")?.model == .model(moved))
+        #expect(ai.config.usageDefaults.dictation == .model(otherRef), "A reference of another kind stays")
+    }
+
+    @Test func removeKeepsChoicesUnavailableAndDeletesTheKey() throws {
+        let ai = settings()
+        let provider = AIProvider(id: "p", kind: .openai, label: "OpenAI", baseURL: "https://api.openai.com/v1")
+        let ref = ModelRef(kind: .openai, label: "OpenAI", model: "gpt")
+        ai.seed(AIConfig(providers: [provider], defaultModel: ref))
+        try keys.setKey("sk", for: "p")
+        ai.setSlotModel("3", .inherit)
+        #expect(ai.uses(of: provider) == ["Default model"])
+
+        ai.remove("p")
+
+        #expect(try keys.key(for: "p") == nil)
+        #expect(ai.config.defaultModel == ref)
+        guard case let .unavailable(unavailable) = ai.resolve(.dictation(.inherit)) else {
+            Issue.record("Expected Unavailable"); return
+        }
+        #expect(unavailable.reason == .noProvider)
+    }
+
+    @Test func settingsAndSlotsPersistWithoutKeys() async throws {
+        let folder = URL.temporaryDirectory.appending(path: "AISettingsTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json(#"{"data":[{"id":"m"}]}"#))
+
+        let ai = settings(folder: folder)
+        let provider = try await ai.connect(kind: .openai, baseURL: server.baseURL, key: "sk-secret")
+        ai.setSlotPrompt("1", "Fix typos.")
+        ai.setSlotModel("1", .inherit)
+
+        let reopened = settings(folder: folder)
+        #expect(reopened.config.providers.map(\.id) == [provider.id])
+        #expect(reopened.slot("1")?.prompt == "Fix typos.")
+        #expect(reopened.slot("1")?.model == .inherit)
+        let onDisk = try String(contentsOf: folder.appending(path: "ai-config.json"), encoding: .utf8)
+        #expect(!onDisk.contains("sk-secret"))
+    }
+}
+
+struct ProviderKeychainTests {
+    @Test func itemsAreThisDeviceOnlyInTheAppGroup() {
+        let keychain = ProviderKeychain()
+        let item = keychain.addAttributes("provider-1")
+        #expect(item[kSecAttrService as String] as? String == "dev.yapstack.ai-provider")
+        #expect(item[kSecAttrAccount as String] as? String == "provider-1")
+        #expect(item[kSecAttrAccessGroup as String] as? String == AppGroup.identifier)
+        #expect(item[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        #expect(item[kSecAttrSynchronizable as String] as? Bool == false)
+    }
+
+    @Test func lookupsMatchOnlyOneProvidersItem() {
+        let query = ProviderKeychain().baseQuery("provider-1")
+        #expect(query[kSecAttrAccount as String] as? String == "provider-1")
+        #expect(query[kSecAttrAccessible as String] == nil, "A lookup never filters on accessibility")
+    }
+
+    @Test func theInMemoryStoreRoundTrips() throws {
+        let store = InMemoryKeyStore()
+        try store.setKey("a", for: "p")
+        try store.setKey("b", for: "p")
+        #expect(try store.key(for: "p") == "b")
+        try store.removeKey(for: "p")
+        #expect(try store.key(for: "p") == nil)
+    }
+}
