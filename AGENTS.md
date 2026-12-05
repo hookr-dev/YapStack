@@ -21,6 +21,7 @@ If you have one question, the answer is probably here. If not, follow the doc ro
 - [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — exact signatures, struct fields, error variants, Tauri command shapes.
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — build issues, feature flags, sidecar compilation, test infrastructure, model paths.
 - [`docs/FRONTEND.md`](docs/FRONTEND.md) — Tailwind tokens, shadcn inventory, framework stack, shortcuts, UX patterns.
+- [`docs/DESIGN.md`](docs/DESIGN.md) — the locked desktop design system: every token's light/dark value, role and allowed uses, and how to change one (manifest entry with a why, owner review).
 - [`docs/AI_CONTEXT.md`](docs/AI_CONTEXT.md) — AI chat context flow, tool registry + how to add a tool.
 - [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) — design, testing, and coding posture. Read before refactoring.
 - [`docs/LOCAL_LLM.md`](docs/LOCAL_LLM.md) — llama.cpp, LM Studio, Ollama integration.
