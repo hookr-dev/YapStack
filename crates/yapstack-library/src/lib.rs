@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use serde::Serialize;
 
+pub mod agents;
 mod dictations;
 mod excerpt;
 #[cfg(any(test, feature = "fixture"))]
@@ -27,6 +28,7 @@ pub mod time;
 mod transcript;
 mod view;
 
+pub use agents::{Access, Off};
 pub use dictations::{Dictation, DictationAction, DictationQuery};
 pub use notes::{Note, NotesPage, NotesQuery};
 pub use search::{HitKind, Matched, SearchHit, SearchQuery};
