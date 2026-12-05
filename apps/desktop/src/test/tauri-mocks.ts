@@ -1,5 +1,21 @@
 import { vi } from "vitest";
 
+/** Agent access as a fresh install has it: off, with the plan's default view. */
+const MOCK_DEFAULT_VIEW = {
+  transcripts: true,
+  notes: true,
+  dictations: true,
+  dictationsSentElsewhere: false,
+  rawDictationText: false,
+  hiddenFolders: [] as string[],
+};
+
+export const MOCK_AGENT_ACCESS = {
+  enabled: false,
+  defaultView: MOCK_DEFAULT_VIEW,
+  clients: [] as { client: "cursor"; view: typeof MOCK_DEFAULT_VIEW }[],
+};
+
 /**
  * Shared mock factory functions for Tauri APIs.
  *
@@ -208,6 +224,15 @@ export const tauriCommandsMock = () => ({
     hideOverlayPanel: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: null }),
+    getShellPresence: vi.fn().mockResolvedValue({
+      seq: 0,
+      state: "idle",
+      title: "Rewind paused",
+      detail: null,
+      kept: "Nothing is being saved",
+      action: null,
+    }),
+    claimShellPresence: vi.fn().mockResolvedValue(undefined),
     getRecentLogs: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
     clearLogs: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     getLogDir: vi.fn().mockResolvedValue({ status: "ok", data: "/mock/logs" }),
@@ -224,5 +249,15 @@ export const tauriCommandsMock = () => ({
       status: "ok",
       data: { verdict: "answers", tools: 6 },
     }),
+    getAgentAccess: vi.fn().mockResolvedValue({ status: "ok", data: MOCK_AGENT_ACCESS }),
+    setAgentAccessEnabled: vi.fn().mockImplementation(async (enabled: boolean) => ({
+      status: "ok",
+      data: { ...MOCK_AGENT_ACCESS, enabled },
+    })),
+    setAgentView: vi.fn().mockResolvedValue({ status: "ok", data: MOCK_AGENT_ACCESS }),
+    getAgentActivity: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: { recent: [], clientsThisWeek: [] } }),
+    clearAgentActivity: vi.fn().mockResolvedValue({ status: "ok", data: null }),
   },
 });

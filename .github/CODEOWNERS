@@ -2,3 +2,9 @@
 # See: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
 
 * @Claytonn
+
+# The locked design system (docs/DESIGN.md). `*` above already routes these to the owner; the
+# explicit lines keep the lock visible if the default rule ever changes.
+/apps/desktop/src/index.css @Claytonn
+/apps/desktop/design-tokens.manifest.json @Claytonn
+/docs/DESIGN.md @Claytonn

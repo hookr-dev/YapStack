@@ -73,9 +73,10 @@ async function launchOnAppleSilicon(
     disk.delete(v);
     return { status: "ok", data: null };
   });
-  const { useAppStore } = await import("./appStore");
+  const { useAppStore, COREML_SWITCH_FAILED } = await import("./appStore");
   return {
     useAppStore,
+    COREML_SWITCH_FAILED,
     commands: mocked,
     warning: toast.warning as unknown as ReturnType<typeof vi.fn>,
     disk,
@@ -120,9 +121,8 @@ describe("switching an int8 Mac to the CoreML model (ADR 0008)", () => {
   });
 
   it("a failed CoreML download stays on int8 and warns", async () => {
-    const { useAppStore, commands, warning, disk } = await launchOnAppleSilicon([
-      "TdtV3Int8",
-    ]);
+    const { useAppStore, commands, warning, disk, COREML_SWITCH_FAILED } =
+      await launchOnAppleSilicon(["TdtV3Int8"]);
     commands.downloadParakeetModel.mockResolvedValueOnce(
       failure("network unreachable"),
     );
@@ -137,9 +137,7 @@ describe("switching an int8 Mac to the CoreML model (ADR 0008)", () => {
     expect(commands.deleteParakeetModel).not.toHaveBeenCalled();
     expect(disk.has("TdtV3Int8")).toBe(true);
     expect(warning).toHaveBeenCalledTimes(1);
-    expect(warning.mock.calls[0][0]).toBe(
-      "Couldn't set up the Neural Engine model. Using the previous model.",
-    );
+    expect(warning.mock.calls[0][0]).toBe(COREML_SWITCH_FAILED);
     expect(warning.mock.calls[0][1]).toMatchObject({
       description: "network unreachable",
     });

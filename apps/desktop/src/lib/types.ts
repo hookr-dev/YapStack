@@ -379,6 +379,17 @@ async setOverlayIgnoreCursorEvents(label: string, ignore: boolean) : Promise<Res
     else return { status: "error", error: e  as any };
 }
 },
+async getShellPresence() : Promise<ShellPresence> {
+    return await TAURI_INVOKE("get_shell_presence");
+},
+/**
+ * Replaces the main window's leased claims. `generation` must increase on
+ * every call; the window renews the same set on a heartbeat while it is
+ * non-empty.
+ */
+async claimShellPresence(generation: number, claims: PresenceClaim[]) : Promise<void> {
+    await TAURI_INVOKE("claim_shell_presence", { generation, claims });
+},
 /**
  * Snapshot of recent entries from the in-memory ring buffer.
  * `limit` caps the number returned (default 500 = the full buffer).
@@ -829,6 +840,57 @@ async testAgentConnection(client: AgentClient) : Promise<Result<HandshakeVerdict
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async getAgentAccess() : Promise<Result<AgentAccess, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_access") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The master switch. Off by default; a running server notices within 2 s.
+ */
+async setAgentAccessEnabled(enabled: boolean) : Promise<Result<AgentAccess, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_agent_access_enabled", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sets the default view (`client` empty), or one app's own view. An app's
+ * `view` left empty makes it use the default again. A view has at least
+ * one kind: an app that should see nothing is disconnected instead.
+ */
+async setAgentView(client: AgentClient | null, view: AgentView | null) : Promise<Result<AgentAccess, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_agent_view", { client, view }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Recent requests from connected apps, without queries or content.
+ */
+async getAgentActivity() : Promise<Result<AgentActivity, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_activity") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clearAgentActivity() : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_agent_activity") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -843,11 +905,32 @@ async testAgentConnection(client: AgentClient) : Promise<Result<HandshakeVerdict
 /** user-defined types **/
 
 /**
+ * The switch and the views, as Settings → Agents shows them.
+ */
+export type AgentAccess = { enabled: boolean; defaultView: AgentView;
+/**
+ * Apps with their own view; every other app uses the default.
+ */
+clients: ClientView[] }
+export type AgentActivity = {
+/**
+ * Newest first.
+ */
+recent: AgentRequest[];
+/**
+ * Client ids with a request in the last 7 days, most recent first.
+ */
+clientsThisWeek: string[] }
+/**
  * An AI app YapStack writes setup text for. Its serde name is the
  * `--client` id the server keys this app's view on
  * (`yapstack_library::agents::KNOWN_CLIENTS`, plus "other").
  */
 export type AgentClient = "claude-code" | "claude-desktop" | "codex" | "cursor" | "vscode" | "windsurf" | "gemini-cli" | "other"
+/**
+ * One request, by name only: never a query or library text.
+ */
+export type AgentRequest = { at: string; client: string; kind: RequestKind; name: string; ok: boolean; results: number }
 /**
  * What Settings → Agents shows for one app.
  */
@@ -858,6 +941,18 @@ export type AgentSnippet = { kind: "ready"; serverPath: string; text: string } |
  * with it would break: the person moves the app to Applications first.
  */
 { kind: "moveToApplications"; serverPath: string }
+/**
+ * What one app may read. Mirrors `yapstack_library::View`.
+ */
+export type AgentView = { transcripts: boolean; notes: boolean; dictations: boolean;
+/**
+ * Dictations pasted or copied into another app.
+ */
+dictationsSentElsewhere: boolean;
+/**
+ * The words as heard, before clean-up.
+ */
+rawDictationText: boolean; hiddenFolders: string[] }
 /**
  * Fetched-audio cache footprint for the sync panel row ("Fetched audio: N MB — Clear").
  */
@@ -943,6 +1038,7 @@ export type CaptureEnergyDto = { mic_rms: number | null; system_rms: number | nu
 export type CaptureSourceDto = "MicOnly" | "SystemOnly" | "Mixed"
 export type CaptureStateDto = "Idle" | "Capturing" | "Error"
 export type CaptureStatusDto = { state: CaptureStateDto; mic_active: boolean; system_audio_active: boolean; error_message: string | null }
+export type ClientView = { client: AgentClient; view: AgentView }
 /**
  * Unified error type for all Tauri commands.
  *
@@ -1146,6 +1242,17 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
 /**
+ * The one thing the user can do about a `NeedsYou` state.
+ */
+export type PresenceAction = { kind: PresenceActionKind; label: string }
+export type PresenceActionKind = "retry_speech" | "open_audio_settings"
+export type PresenceClaim = "speech_loading" | "speech_failed"
+/**
+ * The four states the tray draws as four glyph shapes, in precedence order
+ * from highest: `NeedsYou` > `Capture` > `RewindOn` > `Idle`.
+ */
+export type PresenceState = "idle" | "rewind_on" | "capture" | "needs_you"
+/**
  * The workspace's sync capability levels as lane status shows them.
  */
 export type RelayCapabilityDto = {
@@ -1194,6 +1301,7 @@ normalizedUrl: string;
  * Advisory — the probe still succeeds ("update this app", never blocking, §0.3).
  */
 versionAdvisory: VersionAdvisory | null }
+export type RequestKind = "tool" | "prompt" | "resource"
 export type ResumeConfig = {
 /**
  * The index of the new part being recorded — equals the count of
@@ -1208,6 +1316,17 @@ part_index: number;
 offset_base_seconds: number }
 export type RingBufferInfoDto = { capacity_samples: number; samples_written: number; available_samples: number; capacity_seconds: number; available_seconds: number; sample_rate: number; channels: number }
 export type ScreenCapturePermissionDto = "Granted" | "NotDetermined" | "Unavailable"
+export type ShellPresence = {
+/**
+ * Increases by one on every emitted change. A window keeps the value
+ * with the highest `seq` it has seen, so a getter reply that races the
+ * event can't roll it back.
+ */
+seq: number; state: PresenceState; title: string; detail: string | null;
+/**
+ * Whether any audio is being saved, read from capture truth alone.
+ */
+kept: string; action: PresenceAction | null }
 /**
  * Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
  */

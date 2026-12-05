@@ -256,14 +256,16 @@ describe("SyncTab — on", () => {
     expect(within(sheet).getByText(/Approve it from here/)).toBeInTheDocument();
   });
 
-  it("shows the server host and account as quiet rows", () => {
+  it("shows the account as a quiet row and the server host under Advanced", async () => {
     setup({
       email: "user@example.com",
       status: makeStatus({ roster: [SELF], serverUrl: "https://relay.example.com" }),
     });
     render(<SyncTab />);
-    expect(screen.getByText("relay.example.com")).toBeInTheDocument();
     expect(screen.getByText("user@example.com")).toBeInTheDocument();
+    expect(screen.queryByText("relay.example.com")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    expect(screen.getByText("relay.example.com")).toBeInTheDocument();
   });
 
   it("an expired sign-in offers Sign in, which opens the wizard with the email locked", async () => {
