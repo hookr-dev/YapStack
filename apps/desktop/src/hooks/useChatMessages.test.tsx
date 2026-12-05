@@ -107,7 +107,7 @@ beforeEach(() => {
       ...s.settings,
       aiConfig: {
         providers: [
-          { id: "c", kind: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiKey: "sk-x" },
+          { id: "c", kind: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiKey: "sk-x", enabled: true },
         ],
         defaultModel: { kind: "openai", label: "OpenAI", model: "m" },
         usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },

@@ -66,9 +66,9 @@ describe("persist v35: providers and model references", () => {
       dictation: "inherit",
       insights: "inherit",
     });
-    expect(settings.aiConfig.providers.map((p) => [p.kind, p.label, p.apiKey])).toEqual([
-      ["openai", "OpenAI", "sk-live"],
-      ["custom", "Custom", ""],
+    expect(settings.aiConfig.providers.map((p) => [p.kind, p.label, p.apiKey, p.enabled])).toEqual([
+      ["openai", "OpenAI", "sk-live", true],
+      ["custom", "Custom", "", true],
     ]);
     expect(settings.dictation.slots.map((s) => s.model)).toEqual(["off", openai]);
     expect(settings.dictation.slots.every((s) => !("profileId" in s))).toBe(true);

@@ -30,7 +30,7 @@ const CONFIG: AIConfig = {
       kind: "openai",
       label: "OpenAI",
       baseUrl: "https://api.openai.com/v1",
-      apiKey: "sk-x",
+      apiKey: "sk-x", enabled: true,
       availableModels: ["gpt-5.4-mini", "gpt-5.4"],
     },
     {
@@ -38,7 +38,7 @@ const CONFIG: AIConfig = {
       kind: "custom",
       label: "Ollama",
       baseUrl: "http://localhost:11434/v1",
-      apiKey: "",
+      apiKey: "", enabled: true,
       availableModels: ["llama3.1:8b"],
     },
   ],
@@ -119,5 +119,26 @@ describe("ModelPicker", () => {
     expect(screen.getByRole("note")).toHaveTextContent("Needs a model on this device");
     expect(trigger).toHaveAccessibleName(/^Slot model: gpt-work, unavailable/);
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("shows a choice whose provider is off as Unavailable, and lists none of its models", async () => {
+    useAppStore.setState((s) => ({
+      settings: {
+        ...s.settings,
+        aiConfig: {
+          ...CONFIG,
+          providers: CONFIG.providers.map((p) => (p.id === "p-cloud" ? { ...p, enabled: false } : p)),
+        },
+      },
+    }));
+    render(
+      <ModelPicker ariaLabel="Slot model" modes="none" value={CONFIG.defaultModel} onChange={vi.fn()} />,
+    );
+    expect(screen.getByRole("button", { name: /^Slot model:/ })).toHaveTextContent(
+      "gpt-5.4-mini· Unavailable",
+    );
+    await open();
+    expect(screen.getByRole("note")).toHaveTextContent("OpenAI is off. Turn it on, or pick a model below.");
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["OffSet up", "llama3.1:8b"]);
   });
 });

@@ -90,14 +90,14 @@ const CLOUD: Provider = {
   kind: "openai",
   label: "OpenAI",
   baseUrl: "https://api.openai.com/v1",
-  apiKey: "sk-x",
+  apiKey: "sk-x", enabled: true,
 };
 const LOCAL: Provider = {
   id: "c-local",
   kind: "custom",
   label: "Ollama",
   baseUrl: "http://127.0.0.1:11434/v1",
-  apiKey: "",
+  apiKey: "", enabled: true,
 };
 const CHAT_DEFAULT: ModelRef = { kind: "openai", label: "OpenAI", model: "gpt-5-mini" };
 const ACTIONS_DEFAULT: ModelRef = { kind: "openai", label: "OpenAI", model: "gpt-5" };
