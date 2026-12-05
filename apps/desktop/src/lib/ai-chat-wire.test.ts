@@ -62,7 +62,7 @@ beforeEach(() => {
 });
 
 function provider(kind: AIProviderKind): Provider {
-  return { id: "p", kind, label: "Test", baseUrl: BASE_URL, apiKey: "sk-test" };
+  return { id: "p", kind, label: "Test", baseUrl: BASE_URL, apiKey: "sk-test", enabled: true };
 }
 
 const TOOLS: ChatCompletionTool[] = [
@@ -157,7 +157,13 @@ const ANSWER_STREAM = [
   { type: "response.completed", sequence_number: 4, response: { id: "resp_2", status: "completed" } },
 ];
 
-const CHAT_COMPLETIONS_KINDS: AIProviderKind[] = ["openrouter", "custom"];
+const CHAT_COMPLETIONS_KINDS: AIProviderKind[] = [
+  "openrouter",
+  "ollama",
+  "lmstudio",
+  "llamacpp",
+  "custom",
+];
 
 describe("chatWireApiFor", () => {
   it("sends OpenAI over the Responses API", () => {
