@@ -820,8 +820,10 @@ export interface DictationSearchResult {
  * Tokenises on whitespace, drops FTS5 special characters from each token,
  * appends `*` for prefix matching, and joins tokens with implicit AND.
  * Returns null if no usable token survives — callers should short-circuit.
+ * `crates/yapstack-library` applies the same rule; its
+ * `vectors/fts_match.json` is the contract both test against.
  */
-function toFts5Match(query: string): string | null {
+export function toFts5Match(query: string): string | null {
   const tokens = query
     .trim()
     .split(/\s+/)

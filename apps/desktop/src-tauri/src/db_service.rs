@@ -21,7 +21,7 @@
 //!
 //! The real invariant is therefore **serialization via WAL + `busy_timeout`**, not
 //! a single writer: SQLite permits one writer at a time on a WAL file and blocks
-//! the others until the lock frees. With `BUSY_TIMEOUT` = 10s, the worst-case
+//! the others until the lock frees. With `yapstack_schema::BUSY_TIMEOUT` = 10s, the worst-case
 //! observable stall for a contended write is ~10s before it would surface
 //! `SQLITE_BUSY`; in practice writes are sub-millisecond so overlap serializes
 //! transparently. (writer-writer `SQLITE_BUSY` is thus possible only if a peer
@@ -51,18 +51,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
 
 use rusqlite::types::{ToSqlOutput, Value as SqlValue, ValueRef};
 use rusqlite::{Connection, ToSql};
 use serde_json::Value as JsonValue;
 use tauri::State;
 use yapstack_common::write_turnstile::WriteTurnstile;
-
-/// How long a contended connection waits before giving up with `SQLITE_BUSY`.
-/// Matches the sync runtime's generous timeout so a brief writer/reader overlap
-/// serializes rather than erroring.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Number of reader connections. A small ring is plenty for a single-window
 /// desktop app; the writer is separate so reads never block behind a write lock.
@@ -112,13 +106,13 @@ impl ManagedConn {
                     Some(format!("cr-sqlite init on {}: {e}", path.display())),
                 )
             })?;
-            apply_pragmas(db.conn())?;
+            yapstack_schema::apply_pragmas(db.conn())?;
             Ok(Self { inner: db })
         }
         #[cfg(not(feature = "sync"))]
         {
             let conn = Connection::open(path)?;
-            apply_pragmas(&conn)?;
+            yapstack_schema::apply_pragmas(&conn)?;
             Ok(Self { inner: conn })
         }
     }
@@ -134,18 +128,6 @@ impl ManagedConn {
             &self.inner
         }
     }
-}
-
-/// Apply the pragmas the plugin's sqlx pool applied implicitly:
-/// - WAL journal mode (concurrent readers + a single writer),
-/// - `foreign_keys = ON` (sqlx default; the app relies on `ON DELETE CASCADE`),
-/// - a generous `busy_timeout`.
-fn apply_pragmas(conn: &Connection) -> rusqlite::Result<()> {
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-    // journal_mode returns a row, so use execute_batch which ignores it.
-    // foreign_keys must be set outside a transaction (no-op inside one).
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
-    Ok(())
 }
 
 /// The write path's affected-row signal — the only success-side answer a
@@ -492,7 +474,7 @@ fn value_ref_to_json(v: ValueRef<'_>) -> JsonValue {
 /// is logged and skipped rather than aborting startup; on a fresh DB all succeed.
 /// When the renderer's pre-v31 schema patches (or cutover) already created every
 /// object the failed migration declares in
-/// [`crate::db::Migration::schema_effects`], it is recorded instead, so it isn't
+/// [`yapstack_schema::Migration::schema_effects`], it is recorded instead, so it isn't
 /// retried and logged as an error on every boot.
 ///
 /// Returns the list of versions applied by this call (empty when already
@@ -510,39 +492,29 @@ fn value_ref_to_json(v: ValueRef<'_>) -> JsonValue {
 /// `col_version=1`. What you must know:
 ///   * Keep a sync-table schema migration to ONE `ALTER TABLE` statement so the
 ///     auto-wrap applies; split multi-step changes across migration versions.
-///   * An index on a sync table is a [`crate::db::MigrationKind::SyncIndex`]
+///   * An index on a sync table is a [`yapstack_schema::MigrationKind::SyncIndex`]
 ///     migration: only guarded `CREATE INDEX` (and re-created `DROP INDEX`)
 ///     statements, applied plainly (an index touches no rows or clocks); every
 ///     UNIQUE index is refused.
 ///     Any other `Plain` migration that names a sync table is refused, and one
 ///     touching only NON-sync tables is applied plainly.
-///   * A new synced table is a [`crate::db::MigrationKind::CreateSyncTable`]
+///   * A new synced table is a [`yapstack_schema::MigrationKind::CreateSyncTable`]
 ///     migration: its guarded CREATE TABLE and indexes, converted to a CRR before it
 ///     is recorded. One the run can't finish is reported to
 ///     [`SyncTableSetupFailures::process`] for sync lane status.
 ///   * On a non-CRR DB (fresh install before cutover, or the `no-sync` build) every
 ///     migration is applied plainly, exactly as before.
 pub fn run_migrations(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
-    run_migrations_list(conn, &crate::db::migrations())
+    run_migrations_list(conn, &yapstack_schema::migrations())
 }
 
-/// The tauri-plugin-sql (sqlx) bookkeeping table, created if missing.
-const SQLX_MIGRATIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS _sqlx_migrations (
-    version BIGINT PRIMARY KEY,
-    description TEXT NOT NULL,
-    installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    success BOOLEAN NOT NULL,
-    checksum BLOB NOT NULL,
-    execution_time BIGINT NOT NULL
-);";
-
-/// The tables whose [`crate::db::MigrationKind::CreateSyncTable`] migration the last
+/// The tables whose [`yapstack_schema::MigrationKind::CreateSyncTable`] migration the last
 /// migration run couldn't finish, for sync lane status (ADR 0006 §1). The writer's run
 /// fills [`SyncTableSetupFailures::process`] at open, the drain's boot heal resolves a
 /// table it converts, and `sync_status` reads it.
 #[derive(Debug, Default)]
 pub struct SyncTableSetupFailures {
-    migrations: Mutex<Vec<crate::db::Migration>>,
+    migrations: Mutex<Vec<yapstack_schema::Migration>>,
 }
 
 impl SyncTableSetupFailures {
@@ -558,7 +530,7 @@ impl SyncTableSetupFailures {
         &PROCESS
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<crate::db::Migration>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<yapstack_schema::Migration>> {
         self.migrations.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -567,7 +539,7 @@ impl SyncTableSetupFailures {
     }
 
     /// `m` (a `CreateSyncTable`) didn't finish.
-    pub(crate) fn add(&self, m: crate::db::Migration) {
+    pub(crate) fn add(&self, m: yapstack_schema::Migration) {
         let mut migrations = self.lock();
         if !migrations.iter().any(|f| f.version == m.version) {
             migrations.push(m);
@@ -596,9 +568,9 @@ impl SyncTableSetupFailures {
 }
 
 /// The table a `CreateSyncTable` migration creates.
-fn created_sync_table(m: &crate::db::Migration) -> Option<&'static str> {
+fn created_sync_table(m: &yapstack_schema::Migration) -> Option<&'static str> {
     match m.kind {
-        crate::db::MigrationKind::CreateSyncTable { table } => Some(table),
+        yapstack_schema::MigrationKind::CreateSyncTable { table } => Some(table),
         _ => None,
     }
 }
@@ -607,7 +579,7 @@ fn created_sync_table(m: &crate::db::Migration) -> Option<&'static str> {
 /// with a synthetic migration). See [`run_migrations`].
 pub fn run_migrations_list(
     conn: &Connection,
-    migrations: &[crate::db::Migration],
+    migrations: &[yapstack_schema::Migration],
 ) -> rusqlite::Result<Vec<i64>> {
     run_migrations_list_with(conn, migrations, SyncTableSetupFailures::process())
 }
@@ -616,11 +588,11 @@ pub fn run_migrations_list(
 /// to `failures` (replacing what an earlier run reported).
 fn run_migrations_list_with(
     conn: &Connection,
-    migrations: &[crate::db::Migration],
+    migrations: &[yapstack_schema::Migration],
     failures: &SyncTableSetupFailures,
 ) -> rusqlite::Result<Vec<i64>> {
     failures.clear();
-    conn.execute_batch(SQLX_MIGRATIONS_DDL)?;
+    conn.execute_batch(yapstack_schema::SQLX_MIGRATIONS_DDL)?;
 
     let applied: std::collections::HashSet<i64> = {
         let mut stmt = conn.prepare("SELECT version FROM _sqlx_migrations")?;
@@ -663,7 +635,7 @@ fn run_migrations_list_with(
 /// ([`recordable_effects`]) is present already (put there out of band), so it isn't
 /// retried and failed on every boot. False when it declares none, any is missing, or
 /// the probe or bookkeeping insert errors, leaving the migration unrecorded.
-fn record_if_schema_present(conn: &Connection, m: &crate::db::Migration) -> bool {
+fn record_if_schema_present(conn: &Connection, m: &yapstack_schema::Migration) -> bool {
     let effects = recordable_effects(m);
     !effects.is_empty()
         && schema_effects_present(conn, &effects).unwrap_or(false)
@@ -671,13 +643,13 @@ fn record_if_schema_present(conn: &Connection, m: &crate::db::Migration) -> bool
 }
 
 /// The objects whose presence lets a failed `m` be recorded: its declared
-/// [`crate::db::Migration::schema_effects`], or for a `CreateSyncTable` its table and every
+/// [`yapstack_schema::Migration::schema_effects`], or for a `CreateSyncTable` its table and every
 /// index its SQL creates. On a CRR DB the table must also be a CRR with current triggers
 /// ([`schema_effects_present`]), so a table the migration created but couldn't convert
 /// keeps it pending.
-fn recordable_effects(m: &crate::db::Migration) -> Vec<crate::db::SchemaObject> {
-    use crate::db::SchemaObject;
-    let crate::db::MigrationKind::CreateSyncTable { table } = m.kind else {
+fn recordable_effects(m: &yapstack_schema::Migration) -> Vec<yapstack_schema::SchemaObject> {
+    use yapstack_schema::SchemaObject;
+    let yapstack_schema::MigrationKind::CreateSyncTable { table } = m.kind else {
         return m.schema_effects.to_vec();
     };
     let indexes = sql_statements(m.sql)
@@ -701,9 +673,9 @@ fn recordable_effects(m: &crate::db::Migration) -> Vec<crate::db::SchemaObject> 
 /// it never records on a CRR DB.
 fn schema_effects_present(
     conn: &Connection,
-    effects: &[crate::db::SchemaObject],
+    effects: &[yapstack_schema::SchemaObject],
 ) -> rusqlite::Result<bool> {
-    use crate::db::SchemaObject;
+    use yapstack_schema::SchemaObject;
     // Plain sqlite_master probes rather than yapstack_sync::schema's `table_exists` /
     // `is_crr` / `column_exists`: those exist only with the `sync` feature and
     // return SyncError, and this runs in every build.
@@ -750,7 +722,7 @@ fn schema_effects_present(
 /// divergent history we must not re-check.
 fn record_migration(
     conn: &Connection,
-    m: &crate::db::Migration,
+    m: &yapstack_schema::Migration,
     elapsed_nanos: i64,
 ) -> rusqlite::Result<()> {
     let checksum: Vec<u8> = Vec::new();
@@ -766,16 +738,16 @@ fn record_migration(
 /// Apply one migration and record its bookkeeping. On a CRR-prepared DB a single
 /// `ALTER TABLE <sync_table>` is routed through cr-sqlite's alter-wrapping; every
 /// other migration is applied plainly in a transaction with its bookkeeping row.
-fn apply_migration(conn: &Connection, m: &crate::db::Migration) -> rusqlite::Result<()> {
+fn apply_migration(conn: &Connection, m: &yapstack_schema::Migration) -> rusqlite::Result<()> {
     let start = std::time::Instant::now();
 
-    if m.kind == crate::db::MigrationKind::SyncIndex {
+    if m.kind == yapstack_schema::MigrationKind::SyncIndex {
         // Validated the same way on CRR and non-CRR DBs, so a fresh DB can never
         // gain an index that cutover would then drop (I-NT2).
         validate_sync_index_migration(conn, m)?;
     }
 
-    if let crate::db::MigrationKind::CreateSyncTable { table } = m.kind {
+    if let yapstack_schema::MigrationKind::CreateSyncTable { table } = m.kind {
         // Validated the same way on every DB, so a never-synced DB can't gain a table a
         // CRR DB would refuse. Not CRR-prepared, it is applied plainly below and cutover
         // converts the table.
@@ -789,7 +761,7 @@ fn apply_migration(conn: &Connection, m: &crate::db::Migration) -> rusqlite::Res
     }
 
     #[cfg(feature = "sync")]
-    if m.kind == crate::db::MigrationKind::Plain {
+    if m.kind == yapstack_schema::MigrationKind::Plain {
         // On a CRR-prepared DB, sync-table schema changes MUST route through
         // cr-sqlite's alter wrapping or they silently desync the clock/pks shadow
         // tables. Enforce this (F3), don't merely document it.
@@ -841,7 +813,7 @@ fn apply_migration(conn: &Connection, m: &crate::db::Migration) -> rusqlite::Res
 #[cfg(feature = "sync")]
 fn apply_create_sync_table_on_crr(
     conn: &Connection,
-    m: &crate::db::Migration,
+    m: &yapstack_schema::Migration,
     table: &str,
     stmts: &[&str],
     start: std::time::Instant,
@@ -867,11 +839,11 @@ fn apply_create_sync_table_on_crr(
 
 /// The loud error for a SyncIndex or CreateSyncTable migration that breaks its kind's
 /// rules.
-fn migration_refusal(m: &crate::db::Migration, why: &str) -> rusqlite::Error {
+fn migration_refusal(m: &yapstack_schema::Migration, why: &str) -> rusqlite::Error {
     let kind = match m.kind {
-        crate::db::MigrationKind::Plain => "Plain",
-        crate::db::MigrationKind::SyncIndex => "SyncIndex",
-        crate::db::MigrationKind::CreateSyncTable { .. } => "CreateSyncTable",
+        yapstack_schema::MigrationKind::Plain => "Plain",
+        yapstack_schema::MigrationKind::SyncIndex => "SyncIndex",
+        yapstack_schema::MigrationKind::CreateSyncTable { .. } => "CreateSyncTable",
     };
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -891,7 +863,7 @@ fn sql_statements(sql: &str) -> impl Iterator<Item = &str> {
 /// The statements of a migration that is checked statement by statement. SQL comments
 /// are refused outright, so no statement can hide from the check, and so is a `;` inside
 /// quotes, which the split would cut a statement at.
-fn checked_statements(m: &crate::db::Migration) -> rusqlite::Result<Vec<&'static str>> {
+fn checked_statements(m: &yapstack_schema::Migration) -> rusqlite::Result<Vec<&'static str>> {
     if m.sql.contains("--") || m.sql.contains("/*") {
         return Err(migration_refusal(m, "SQL comments are not allowed"));
     }
@@ -918,7 +890,7 @@ fn checked_statements(m: &crate::db::Migration) -> rusqlite::Result<Vec<&'static
     Ok(sql_statements(m.sql).collect())
 }
 
-/// Check a [`crate::db::MigrationKind::SyncIndex`] migration before it runs (ADR
+/// Check a [`yapstack_schema::MigrationKind::SyncIndex`] migration before it runs (ADR
 /// 0006 §1). It restricts rather than parses. Each statement must be one of:
 ///   * `CREATE INDEX IF NOT EXISTS <name> ON <table>(…) [WHERE …]`;
 ///   * `DROP INDEX IF EXISTS <name>`, only when a later statement of the same
@@ -928,7 +900,7 @@ fn checked_statements(m: &crate::db::Migration) -> rusqlite::Result<Vec<&'static
 /// `<table>` is a bare sync-table name; the rest is [`validate_index_statements`].
 fn validate_sync_index_migration(
     conn: &Connection,
-    m: &crate::db::Migration,
+    m: &yapstack_schema::Migration,
 ) -> rusqlite::Result<()> {
     let stmts = checked_statements(m)?;
     validate_index_statements(conn, m, &stmts, |table| {
@@ -940,7 +912,7 @@ fn validate_sync_index_migration(
     })
 }
 
-/// Check a [`crate::db::MigrationKind::CreateSyncTable`] migration of `table` before it
+/// Check a [`yapstack_schema::MigrationKind::CreateSyncTable`] migration of `table` before it
 /// runs (ADR 0006 §1), returning its statements. Like [`validate_sync_index_migration`]
 /// it restricts rather than parses:
 ///   * `table` is a sync table added after cutover ([`creatable_sync_table`]);
@@ -953,7 +925,7 @@ fn validate_sync_index_migration(
 ///     re-created `DROP INDEX`), checked as [`validate_index_statements`] does.
 fn validate_create_sync_table_migration(
     conn: &Connection,
-    m: &crate::db::Migration,
+    m: &yapstack_schema::Migration,
     table: &str,
 ) -> rusqlite::Result<Vec<&'static str>> {
     if !creatable_sync_table(table) {
@@ -1028,7 +1000,7 @@ fn validate_create_sync_table_migration(
 /// Uniqueness on a synced table is app-layer (`uniqueness`).
 fn validate_index_statements(
     conn: &Connection,
-    m: &crate::db::Migration,
+    m: &yapstack_schema::Migration,
     statements: &[&str],
     on_table: impl Fn(&str) -> Result<(), String>,
 ) -> rusqlite::Result<()> {
@@ -1278,7 +1250,7 @@ fn mentions_sync_table(sql: &str) -> Option<String> {
 /// The loud error for an unsafe sync-table migration on a CRR DB (F3): names the
 /// offending migration, the table, and the one-ALTER-per-version rule.
 #[cfg(feature = "sync")]
-fn crr_unsafe_migration_err(m: &crate::db::Migration, table: &str) -> rusqlite::Error {
+fn crr_unsafe_migration_err(m: &yapstack_schema::Migration, table: &str) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
         Some(format!(
@@ -1490,7 +1462,10 @@ mod tests {
     /// Every migration version in list order. Read from the list rather than
     /// hardcoded so adding a migration needs no test edit.
     fn all_versions() -> Vec<i64> {
-        crate::db::migrations().iter().map(|m| m.version).collect()
+        yapstack_schema::migrations()
+            .iter()
+            .map(|m| m.version)
+            .collect()
     }
 
     /// What a pre-v31 DB applies on upgrade: every later migration, with v31
@@ -1795,19 +1770,19 @@ mod tests {
         assert!(yapstack_sync::schema::is_crr(conn, "segments").unwrap());
 
         // A synthetic v900 migration: a single ALTER on a synced table.
-        let alter = crate::db::Migration {
+        let alter = yapstack_schema::Migration {
             version: 900,
             description: "test: add column to a CRR sync table",
             sql: "ALTER TABLE segments ADD COLUMN a3_test_col TEXT",
-            kind: crate::db::MigrationKind::Plain,
+            kind: yapstack_schema::MigrationKind::Plain,
             schema_effects: &[],
         };
         // A synthetic v901 migration: touches a NON-sync table (applied plainly).
-        let plain = crate::db::Migration {
+        let plain = yapstack_schema::Migration {
             version: 901,
             description: "test: create a local (non-sync) table",
             sql: "CREATE TABLE a3_local (id TEXT PRIMARY KEY)",
-            kind: crate::db::MigrationKind::Plain,
+            kind: yapstack_schema::MigrationKind::Plain,
             schema_effects: &[],
         };
         let applied = run_migrations_list(conn, &[alter, plain]).unwrap();
@@ -1901,11 +1876,11 @@ mod tests {
         assert!(yapstack_sync::schema::is_crr(conn, "sessions").unwrap());
 
         // A multi-statement migration that touches a sync table: unsafe on a CRR DB.
-        let bad = crate::db::Migration {
+        let bad = yapstack_schema::Migration {
             version: 950,
             description: "test: unsafe multi-statement sync-table change",
             sql: "ALTER TABLE sessions ADD COLUMN f3_bad TEXT; CREATE INDEX ix_f3 ON sessions(f3_bad)",
-            kind: crate::db::MigrationKind::Plain,
+            kind: yapstack_schema::MigrationKind::Plain,
             schema_effects: &[],
         };
         // apply_migration surfaces the loud, named error.
@@ -1949,7 +1924,9 @@ mod tests {
         // A separate connection with an open read transaction pins a WAL snapshot so a
         // TRUNCATE checkpoint cannot reset the -wal (busy / frames remain).
         let blocker = Connection::open(&path).unwrap();
-        blocker.busy_timeout(Duration::from_millis(50)).unwrap();
+        blocker
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
         blocker.execute_batch("BEGIN").unwrap();
         let _pin: i64 = blocker
             .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
@@ -2120,19 +2097,19 @@ mod tests {
         synced_index_set(&conn)
     }
 
-    fn migrations_below(v: i64) -> Vec<crate::db::Migration> {
-        crate::db::migrations()
+    fn migrations_below(v: i64) -> Vec<yapstack_schema::Migration> {
+        yapstack_schema::migrations()
             .into_iter()
             .filter(|m| m.version < v)
             .collect()
     }
 
-    fn sync_index(version: i64, sql: &'static str) -> crate::db::Migration {
-        crate::db::Migration {
+    fn sync_index(version: i64, sql: &'static str) -> yapstack_schema::Migration {
+        yapstack_schema::Migration {
             version,
             description: "test: sync index",
             sql,
-            kind: crate::db::MigrationKind::SyncIndex,
+            kind: yapstack_schema::MigrationKind::SyncIndex,
             schema_effects: &[],
         }
     }
@@ -2291,7 +2268,7 @@ mod tests {
     /// Prepare a CRR DB the way cutover does: the given migrations, the db.ts
     /// out-of-band columns, then `crr_migrate`.
     #[cfg(feature = "sync")]
-    fn cut_over(conn: &Connection, migrations: &[crate::db::Migration]) {
+    fn cut_over(conn: &Connection, migrations: &[yapstack_schema::Migration]) {
         run_migrations_list(conn, migrations).unwrap();
         for (table, col, coldef) in yapstack_sync::schema::OUT_OF_BAND_ALTERS {
             if !yapstack_sync::schema::column_exists(conn, table, col).unwrap() {
@@ -2427,13 +2404,13 @@ mod tests {
         let (_dir, path) = temp_db();
         let db = yapstack_sync::CrsqlDb::open(&path).unwrap();
         let conn = db.conn();
-        cut_over(conn, &crate::db::migrations());
+        cut_over(conn, &yapstack_schema::migrations());
         let sql = "CREATE INDEX IF NOT EXISTS idx_title ON sessions(title)";
-        let plain = crate::db::Migration {
+        let plain = yapstack_schema::Migration {
             version: 980,
             description: "test: plain index on a sync table",
             sql,
-            kind: crate::db::MigrationKind::Plain,
+            kind: yapstack_schema::MigrationKind::Plain,
             schema_effects: &[],
         };
         assert!(
@@ -2524,11 +2501,11 @@ mod tests {
 
         // A failing migration that declares no schema effects is never recorded,
         // even when what it would create exists.
-        let undeclared = crate::db::Migration {
+        let undeclared = yapstack_schema::Migration {
             version: 940,
             description: "test: fails, declares nothing",
             sql: "CREATE TABLE tags (id TEXT PRIMARY KEY)",
-            kind: crate::db::MigrationKind::Plain,
+            kind: yapstack_schema::MigrationKind::Plain,
             schema_effects: &[],
         };
         assert!(run_migrations_list(&conn, &[undeclared])
@@ -2620,8 +2597,8 @@ mod tests {
         out
     }
 
-    fn render_effect(e: &crate::db::SchemaObject) -> String {
-        use crate::db::SchemaObject;
+    fn render_effect(e: &yapstack_schema::SchemaObject) -> String {
+        use yapstack_schema::SchemaObject;
         match *e {
             SchemaObject::Table(t) => format!("table:{t}"),
             SchemaObject::Column(t, c) => format!("column:{t}.{c}"),
@@ -2638,7 +2615,7 @@ mod tests {
     #[test]
     fn declared_schema_effects_equal_what_each_migration_creates() {
         let mut checked = 0;
-        for m in crate::db::migrations() {
+        for m in yapstack_schema::migrations() {
             if m.schema_effects.is_empty() {
                 continue;
             }
@@ -2674,10 +2651,10 @@ mod tests {
         let (_dir, path) = temp_db();
         let db = yapstack_sync::CrsqlDb::open(&path).unwrap();
         let conn = db.conn();
-        cut_over(conn, &crate::db::migrations());
+        cut_over(conn, &yapstack_schema::migrations());
         forget_versions(conn, &[11, 12, 13, 14]);
         for v in [11, 12, 14] {
-            let m = crate::db::migrations()
+            let m = yapstack_schema::migrations()
                 .into_iter()
                 .find(|m| m.version == v)
                 .unwrap();
@@ -2953,12 +2930,12 @@ mod tests {
         version: i64,
         table: &'static str,
         sql: &'static str,
-    ) -> crate::db::Migration {
-        crate::db::Migration {
+    ) -> yapstack_schema::Migration {
+        yapstack_schema::Migration {
             version,
             description: "test: create sync table",
             sql,
-            kind: crate::db::MigrationKind::CreateSyncTable { table },
+            kind: yapstack_schema::MigrationKind::CreateSyncTable { table },
             schema_effects: &[],
         }
     }
@@ -2988,7 +2965,7 @@ mod tests {
         let conn = open_managed(&path).unwrap();
         run_migrations(conn.conn()).unwrap();
         conn.conn().execute_batch("DROP TABLE shares;").unwrap();
-        cut_over(conn.conn(), &crate::db::migrations());
+        cut_over(conn.conn(), &yapstack_schema::migrations());
         assert!(!table_exists_for_test(conn.conn(), "shares"));
         assert!(foreign_keys_on(conn.conn()));
         (dir, conn)
@@ -2998,8 +2975,8 @@ mod tests {
     /// convert its table with current triggers, record, report nothing and leave
     /// `foreign_keys` as it was.
     #[cfg(feature = "sync")]
-    fn assert_creates_a_crr(conn: &Connection, m: crate::db::Migration) {
-        let crate::db::MigrationKind::CreateSyncTable { table } = m.kind else {
+    fn assert_creates_a_crr(conn: &Connection, m: yapstack_schema::Migration) {
+        let yapstack_schema::MigrationKind::CreateSyncTable { table } = m.kind else {
             panic!("v{} is not a CreateSyncTable", m.version);
         };
         let v = m.version;
@@ -3021,8 +2998,8 @@ mod tests {
     #[cfg(feature = "sync")]
     #[test]
     fn every_create_sync_table_migration_is_crr_compatible() {
-        for m in crate::db::migrations() {
-            let crate::db::MigrationKind::CreateSyncTable { table } = m.kind else {
+        for m in yapstack_schema::migrations() {
+            let yapstack_schema::MigrationKind::CreateSyncTable { table } = m.kind else {
                 continue;
             };
             assert!(
@@ -3115,7 +3092,7 @@ mod tests {
         assert!(!yapstack_sync::schema::is_crr(conn, "shares").unwrap());
         assert_eq!(synced_index_set(conn), fresh_index_set());
 
-        cut_over(conn, &crate::db::migrations());
+        cut_over(conn, &yapstack_schema::migrations());
         assert!(yapstack_sync::schema::is_crr(conn, "shares").unwrap());
         assert_crr_triggers_fresh(conn);
         assert_eq!(synced_index_set(conn), fresh_index_set());

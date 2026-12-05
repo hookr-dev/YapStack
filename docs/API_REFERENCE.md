@@ -838,7 +838,7 @@ this table is the contract summary.
 
 ## SQLite Schema (Frontend)
 
-Managed by the repo-owned command backend (`src-tauri/src/db_service.rs`, `src/lib/db-backend.ts`) with migrations in `src-tauri/src/db.rs`. Frontend types in `src/lib/db.ts`. When the `sync` feature is on and sync has been turned on, twelve of these tables are cr-sqlite CRRs (SYNC_SPEC §4.1).
+Managed by the repo-owned command backend (`src-tauri/src/db_service.rs`, `src/lib/db-backend.ts`) with migrations in `crates/yapstack-schema` (ADR 0014). Frontend types in `src/lib/db.ts`. When the `sync` feature is on and sync has been turned on, twelve of these tables are cr-sqlite CRRs (SYNC_SPEC §4.1).
 
 ### Tables
 

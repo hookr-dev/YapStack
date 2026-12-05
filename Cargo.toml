@@ -12,6 +12,8 @@ members = [
     "crates/yapstack-polish",
     "crates/yapstack-mobile-ffi",
     "tools/polish-eval",
+    "crates/yapstack-schema",
+    "crates/yapstack-library",
     "apps/desktop/src-tauri",
 ]
 

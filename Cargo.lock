@@ -8805,6 +8805,7 @@ dependencies = [
  "yapstack-common",
  "yapstack-crypto",
  "yapstack-polish",
+ "yapstack-schema",
  "yapstack-sync",
  "yapstack-transcription",
 ]
@@ -8824,6 +8825,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapstack-library"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "yapstack-schema",
+]
+
+[[package]]
 name = "yapstack-mobile-ffi"
 version = "0.1.0"
 dependencies = [
@@ -8837,6 +8851,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "yapstack-schema"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
