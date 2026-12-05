@@ -556,6 +556,36 @@ final class CaptureModel {
         reloadSaved()
     }
 
+    /// Creates a typed note and returns its id, or nil when the library couldn't take it.
+    func createTypedNote() -> LibraryEntry.ID? {
+        guard let library else {
+            problem = .libraryFailed
+            return nil
+        }
+        do {
+            let id = try library.createTypedNote()
+            reloadSaved()
+            return id
+        } catch {
+            problem = .libraryFailed
+            return nil
+        }
+    }
+
+    func rename(_ item: LibraryEntry, to title: String) {
+        do {
+            try library?.rename(sessionID: item.id, to: title)
+        } catch {
+            problem = .libraryFailed
+        }
+        reloadSaved()
+    }
+
+    /// Reads the library again after a write elsewhere, such as a saved note.
+    func reloadLibrary() {
+        reloadSaved()
+    }
+
     private func reloadSaved() {
         guard let library else { return }
         do {
