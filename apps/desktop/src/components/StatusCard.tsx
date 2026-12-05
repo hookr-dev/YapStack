@@ -6,6 +6,7 @@ import { PRESENCE_DOT } from "@/components/presence-dot";
 import { useCaptureLevelHistory } from "@/hooks/useCaptureLevels";
 import type { PresenceActionKind, ShellPresence } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
+import { rewindKeeping } from "@/lib/rewind-copy";
 import {
   BACKGROUND_CATCHING_UP,
   backgroundDownloading,
@@ -22,7 +23,8 @@ export type StatusCardDestination = "audio" | "diagnostics";
 const TRACE_LENGTH = 56;
 
 /// How a trace is inked: amber only while capture is in progress, neutral ink
-/// while Rewind listens, faint when the source isn't capturing.
+/// while Rewind listens (green is for the status dot alone), faint when the
+/// source isn't capturing.
 type TraceTone = "capture" | "live" | "off";
 
 /// The title-bar status card: one status line, a live trace per source, how
@@ -44,21 +46,7 @@ export function StatusCard({
             <NeedsYou presence={presence} onOpenSettings={onOpenSettings} />
           </div>
         ) : (
-          <div className="flex items-center gap-2 px-3.5 pt-3 pb-1">
-            <span
-              className={cn(
-                "size-2 shrink-0 rounded-full",
-                PRESENCE_DOT[presence.state],
-              )}
-              aria-hidden
-            />
-            <p className="min-w-0 truncate text-sm">
-              <span className="font-medium">{presence.title}</span>
-              {presence.detail && (
-                <span className="text-muted-foreground"> · {presence.detail}</span>
-              )}
-            </p>
-          </div>
+          <StatusLine presence={presence} />
         ))}
 
       <div className="space-y-3 px-3.5 pt-2.5 pb-3">
@@ -73,6 +61,36 @@ export function StatusCard({
       >
         {DIAGNOSTICS_LINK}
       </button>
+    </div>
+  );
+}
+
+/// The dot and the presence words. Ready also says what Rewind is keeping,
+/// at the length set in Settings.
+function StatusLine({ presence }: { presence: ShellPresence }) {
+  const bufferSeconds = useAppStore((s) => s.settings.bufferMaxSeconds);
+  return (
+    <div className="px-3.5 pt-3 pb-1">
+      <div className="flex items-center gap-2">
+        <span
+          className={cn(
+            "size-2 shrink-0 rounded-full",
+            PRESENCE_DOT[presence.state],
+          )}
+          aria-hidden
+        />
+        <p className="min-w-0 truncate text-sm">
+          <span className="font-medium">{presence.title}</span>
+          {presence.detail && (
+            <span className="text-muted-foreground"> · {presence.detail}</span>
+          )}
+        </p>
+      </div>
+      {presence.state === "rewind_on" && (
+        <p className="mt-0.5 pl-4 text-xs text-muted-foreground">
+          {rewindKeeping(bufferSeconds)}
+        </p>
+      )}
     </div>
   );
 }
