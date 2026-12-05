@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { RedactedText } from "@/components/RedactedText";
 import { YapStackIcon } from "@/components/YapStackIcon";
 import { BACKFILL_STEPS_SECONDS } from "@/lib/backfill";
+import { rewindKeeping } from "@/lib/rewind-copy";
 import { cn, formatElapsed, formatTime } from "@/lib/utils";
 import type { PresenceState, ShellPresence } from "@/lib/tauri";
 import type {
@@ -46,6 +47,8 @@ export interface TrayPanelViewProps {
   presence: ShellPresence | null;
   snapshot: TrayPanelSnapshot | null;
   rewindSeconds: number;
+  /** Rewind's set length in seconds, for what Ready means on hover. */
+  rewindCapacity: number;
   now: number;
   outcome: ItemOutcome | null;
   /** A paste fell back to copying because Accessibility is off. */
@@ -55,9 +58,11 @@ export interface TrayPanelViewProps {
   actions: TrayPanelActions;
 }
 
+/** The status dot: green while Rewind is on and nothing is wrong, amber
+ *  while capturing. */
 const DOT: Record<PresenceState, string> = {
   idle: "bg-muted-foreground/60",
-  rewind_on: "bg-listening",
+  rewind_on: "bg-ready",
   capture: "bg-capture",
   needs_you: "bg-destructive",
 };
@@ -103,6 +108,7 @@ export function TrayPanelView({
   presence,
   snapshot,
   rewindSeconds,
+  rewindCapacity,
   now,
   outcome,
   needsAccessibility,
@@ -208,7 +214,14 @@ export function TrayPanelView({
 
       <section aria-label="Status" className="shrink-0 px-3 pb-3">
         {presence && (
-          <div className="flex min-h-7 items-center gap-2">
+          <div
+            className="flex min-h-7 items-center gap-2"
+            title={
+              presence.state === "rewind_on" && rewindCapacity > 0
+                ? rewindKeeping(rewindCapacity)
+                : undefined
+            }
+          >
             <span
               aria-hidden
               data-state={presence.state}

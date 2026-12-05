@@ -24,6 +24,11 @@ pub const PRESENCE_EVENT: &str = "shell-presence";
 const CLAIM_TTL: Duration = Duration::from_secs(5);
 
 pub const TITLE_IDLE: &str = "Rewind paused";
+/// Rewind is on and nothing is wrong. Surfaces explain on hover or in the
+/// status card that Rewind is keeping the last few minutes.
+pub const TITLE_READY: &str = "Ready";
+/// Rewind is on while speech recognition is still setting up, so recording
+/// isn't ready yet.
 pub const TITLE_REWIND_ON: &str = "Rewind on";
 pub const TITLE_RECORDING: &str = "Recording";
 pub const TITLE_DICTATING: &str = "Dictating";
@@ -170,8 +175,10 @@ fn derive(truth: CaptureTruth, claims: &[PresenceClaim]) -> ShellPresence {
             TITLE_SPEECH_FAILED,
             Some(RETRY_SPEECH),
         )
-    } else if open {
+    } else if open && claims.contains(&PresenceClaim::SpeechLoading) {
         (PresenceState::RewindOn, TITLE_REWIND_ON, None)
+    } else if open {
+        (PresenceState::RewindOn, TITLE_READY, None)
     } else {
         (PresenceState::Idle, TITLE_IDLE, None)
     };
@@ -475,17 +482,27 @@ mod tests {
             session: Session::Saving,
             ..REWIND
         };
-        let cases: [(CaptureTruth, &[PresenceClaim], Title); 8] = [
+        let cases: [(CaptureTruth, &[PresenceClaim], Title); 10] = [
             (IDLE, &[], (PresenceState::Idle, TITLE_IDLE, None)),
             (
                 IDLE,
                 &[SpeechLoading],
                 (PresenceState::Idle, TITLE_IDLE, Some(DETAIL_SETTING_UP)),
             ),
+            (REWIND, &[], (PresenceState::RewindOn, TITLE_READY, None)),
             (
                 REWIND,
+                &[SpeechLoading],
+                (
+                    PresenceState::RewindOn,
+                    TITLE_REWIND_ON,
+                    Some(DETAIL_SETTING_UP),
+                ),
+            ),
+            (
+                saving,
                 &[],
-                (PresenceState::RewindOn, TITLE_REWIND_ON, None),
+                (PresenceState::RewindOn, TITLE_READY, Some(DETAIL_SAVING)),
             ),
             (
                 saving,

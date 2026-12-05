@@ -1,4 +1,5 @@
-import { act, render, screen, cleanup } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { act, render as rtlRender, screen, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -17,6 +18,10 @@ import { useAppStore } from "@/stores/appStore";
 import { SettingsPanel } from "./SettingsPanel";
 import { DIAGNOSTICS_LINK } from "./status-card-copy";
 import { StatusItem } from "./StatusItem";
+import { TooltipProvider } from "./ui/tooltip";
+
+/// The app mounts the title bar inside a TooltipProvider.
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: TooltipProvider });
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
@@ -85,37 +90,49 @@ describe("StatusItem chip", () => {
 
   it("follows presence edges and ignores an older seq", async () => {
     vi.mocked(commands.getShellPresence).mockResolvedValue(
-      PRESENCE_FIXTURES["Rewind on"],
+      PRESENCE_FIXTURES.Ready,
     );
     render(<StatusItem />);
-    await screen.findByText("Rewind on");
+    await screen.findByText("Ready");
 
     act(() => emitPresence(at(2, PRESENCE_FIXTURES.Dictating)));
     expect(screen.getByRole("button")).toHaveTextContent("Dictating");
     expect(document.querySelector("span[data-state]")).toHaveClass("bg-capture");
 
-    act(() => emitPresence(at(1, PRESENCE_FIXTURES["Rewind on"])));
+    act(() => emitPresence(at(1, PRESENCE_FIXTURES.Ready)));
     expect(screen.getByRole("button")).toHaveTextContent("Dictating");
   });
 
-  it("keeps Rewind on neutral, never amber", async () => {
+  it("shows Ready as a green dot, never amber", async () => {
     vi.mocked(commands.getShellPresence).mockResolvedValue(
-      PRESENCE_FIXTURES["Rewind on"],
+      PRESENCE_FIXTURES.Ready,
     );
     render(<StatusItem />);
-    await screen.findByText("Rewind on");
+    await screen.findByText("Ready");
     const dot = document.querySelector("span[data-state]");
-    expect(dot).toHaveClass("bg-listening");
+    expect(dot).toHaveClass("bg-ready");
     expect(dot).not.toHaveClass("bg-capture");
+  });
+});
+
+describe("StatusItem hover", () => {
+  it("says what Rewind is keeping when hovering Ready", async () => {
+    useAppStore.setState((s) => ({ settings: { ...s.settings, bufferMaxSeconds: 600 } }));
+    vi.mocked(commands.getShellPresence).mockResolvedValue(PRESENCE_FIXTURES.Ready);
+    render(<StatusItem />);
+    await userEvent.hover(await screen.findByRole("button", { name: /Ready/ }));
+    expect(
+      (await screen.findAllByText("Rewind is keeping the last 10 minutes")).length,
+    ).toBeGreaterThan(0);
   });
 });
 
 describe("StatusItem card", () => {
   it("opens the card with the same words as the chip", async () => {
-    const presence = PRESENCE_FIXTURES["Rewind on, saving"];
+    const presence = PRESENCE_FIXTURES["Ready, saving"];
     vi.mocked(commands.getShellPresence).mockResolvedValue(presence);
     render(<StatusItem />);
-    await userEvent.click(await screen.findByRole("button", { name: /Rewind on/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Ready/ }));
     const card = await screen.findByRole("dialog");
     expect(card).toHaveTextContent(presence.title);
     expect(card).toHaveTextContent(presence.kept);
@@ -123,10 +140,10 @@ describe("StatusItem card", () => {
 
   it("reaches the logs in two clicks: the chip, then Diagnostics…", async () => {
     vi.mocked(commands.getShellPresence).mockResolvedValue(
-      PRESENCE_FIXTURES["Rewind on"],
+      PRESENCE_FIXTURES.Ready,
     );
     render(<MainWindow />);
-    await userEvent.click(await screen.findByRole("button", { name: /Rewind on/ }));
+    await userEvent.click(await screen.findByRole("button", { name: /Ready/ }));
     await userEvent.click(screen.getByRole("button", { name: DIAGNOSTICS_LINK }));
 
     expect(await screen.findByText("capture started")).toBeInTheDocument();
@@ -139,10 +156,10 @@ describe("StatusItem card", () => {
 
   it("opens Diagnostics directly on ⌥-click, without the card", async () => {
     vi.mocked(commands.getShellPresence).mockResolvedValue(
-      PRESENCE_FIXTURES["Rewind on"],
+      PRESENCE_FIXTURES.Ready,
     );
     render(<MainWindow />);
-    const chip = await screen.findByRole("button", { name: /Rewind on/ });
+    const chip = await screen.findByRole("button", { name: /Ready/ });
     const user = userEvent.setup();
     await user.keyboard("{Alt>}");
     await user.click(chip);
