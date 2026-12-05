@@ -11,7 +11,8 @@ struct CompactFace: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            MicKey(state: state, mic: state.strip.mic, size: CGSize(width: 56, height: 56), cornerRadius: 28)
+            MicKey(state: state, mic: state.strip.mic, size: CGSize(width: 56, height: 56), cornerRadius: 28,
+                   glyphFont: .system(size: 25, weight: .medium), touchMargin: 0)
             VoiceLine(state: state)
                 .frame(maxWidth: .infinity)
             VStack(spacing: 6) {

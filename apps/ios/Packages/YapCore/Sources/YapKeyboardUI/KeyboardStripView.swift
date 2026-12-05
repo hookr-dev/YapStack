@@ -4,13 +4,29 @@ import YapCore
 
 /// The 40pt strip over either face. Its slots are fixed and only their content changes
 /// (`KeyboardStrip` decides it): the mark and the face key, the lane, recents or pause, the mic.
-/// 12pt clearance at both ends keeps the keys off the system glass's rounded corners.
+///
+/// One system for every item: a 44pt touch frame around a 32pt face, all on the strip's centre
+/// line, glyphs at 17pt regular (the system toolbar size). Touch frames start at the key grid's
+/// 6pt side inset, so every face sits a key gap further in: 12pt from the glass edge, which clears
+/// its rounded top corners. Neighbouring faces, and the lane's content, are 12pt apart.
 struct KeyboardStripView: View {
     let state: KeyboardState
     /// The compact face carries its own large mic, so the strip leaves that slot out.
     var showsMic = true
 
+    /// The touch frame of every strip item.
+    static let hitSize: CGFloat = 44
+    /// The visible face of every strip item: key faces, the mic, the lane's capsules and chips.
+    static let faceSize: CGFloat = 32
+    /// The keys' corner radius, shared by every strip face that isn't a capsule.
+    static let faceRadius: CGFloat = 8.5
+    static let glyphFont = Font.system(size: 17, weight: .regular)
+    /// The mic's face is wider than tall, so it reads as the strip's one key.
+    static let micFaceWidth: CGFloat = 44
+    /// From the glass edge to the outermost faces.
     static let cornerClearance: CGFloat = 12
+    /// From the glass edge to the outermost touch frames: the key grid's side inset.
+    static let edgeInset: CGFloat = cornerClearance - (hitSize - faceSize) / 2
 
     var body: some View {
         let strip = state.strip
@@ -18,31 +34,30 @@ struct KeyboardStripView: View {
             StripKey(systemImage: nil, label: "YapStack menu", isActive: state.panel == .menu) {
                 state.panel = state.panel == .menu ? nil : .menu
             } glyph: {
-                Image.yapStackMark.resizable().renderingMode(.template).scaledToFit().frame(height: 18)
+                // The artwork has margins: a 22pt frame draws the mark 17pt tall, a symbol's height.
+                Image.yapStackMark.resizable().renderingMode(.template).scaledToFit().frame(height: 22)
             }
+            // "Make the keyboard shorter", not the system's dismiss-keyboard glyph.
             StripKey(
-                systemImage: state.face == .typing ? "keyboard.chevron.compact.down" : "keyboard",
+                systemImage: state.face == .typing ? "rectangle.compress.vertical" : "keyboard",
                 label: state.face == .typing ? "Compact keyboard" : "Full keyboard"
             ) {
                 state.panel = nil
                 state.show(state.face == .typing ? .compact : .typing)
             }
             if !showsMic, state.showsGlobeKey {
-                GlobeKey(state: state, width: 36, height: 36)
-                    .frame(width: 44, height: 44)
+                GlobeKey(state: state, width: Self.faceSize, height: Self.faceSize)
+                    .frame(width: Self.hitSize, height: Self.hitSize)
             }
             StripLane(state: state, lane: strip.lane)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             companion(strip.companion)
-                .frame(width: 44)
+                .frame(width: Self.hitSize)
             if showsMic {
                 MicKey(state: state, mic: strip.mic)
             }
         }
-        // The mark's 44pt touch frame holds a 36pt face, so 8pt of padding puts it 12pt in; the
-        // mic's face fills its frame's width, so it takes the full 12pt.
-        .padding(.leading, Self.cornerClearance - 4)
-        .padding(.trailing, showsMic ? Self.cornerClearance : Self.cornerClearance - 4)
+        .padding(.horizontal, Self.edgeInset)
         .frame(height: KeyboardState.stripHeight)
     }
 
@@ -63,7 +78,7 @@ struct KeyboardStripView: View {
     }
 }
 
-/// A 36pt key face in a 44pt touch frame. Plain glyph at rest; the face shows when pressed or
+/// A 32pt key face in a 44pt touch frame. Plain glyph at rest; the face shows when pressed or
 /// when its panel is open.
 private struct StripKey<Glyph: View>: View {
     let systemImage: String?
@@ -77,15 +92,16 @@ private struct StripKey<Glyph: View>: View {
         Button(action: action) {
             Group {
                 if let systemImage {
-                    Image(systemName: systemImage).font(.system(size: 17, weight: .regular))
+                    Image(systemName: systemImage).font(KeyboardStripView.glyphFont)
                 } else {
                     glyph
                 }
             }
             .foregroundStyle(isEnabled ? KeyboardPalette.glyph : KeyboardPalette.tertiaryGlyph)
-            .frame(width: 36, height: 36)
-            .background(isActive ? KeyboardPalette.functionKey : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .frame(width: 44, height: 44)
+            .frame(width: KeyboardStripView.faceSize, height: KeyboardStripView.faceSize)
+            .background(isActive ? KeyboardPalette.functionKey : .clear,
+                        in: RoundedRectangle(cornerRadius: KeyboardStripView.faceRadius, style: .continuous))
+            .frame(width: KeyboardStripView.hitSize, height: KeyboardStripView.hitSize)
             .contentShape(.rect)
         }
         .buttonStyle(StripPress())
@@ -103,20 +119,25 @@ private struct StripPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: KeyboardStripView.faceRadius, style: .continuous)
                     .fill(configuration.isPressed ? KeyboardPalette.functionKey : .clear)
-                    .frame(width: 36, height: 36)
+                    .frame(width: KeyboardStripView.faceSize, height: KeyboardStripView.faceSize)
             )
     }
 }
 
 /// The one filled key: ink with the glyph knocked out, in both appearances. It never moves: the
-/// microphone becomes Stop, then a ring while YapStack opens or the phone transcribes.
+/// microphone becomes Stop, then a ring while YapStack opens or the phone transcribes. In the strip
+/// it is a key-shaped 44×32pt face (the keys' corner radius, not a capsule, so it reads as a key
+/// rather than as one of the lane's actions) inside a touch frame 6pt bigger on every side.
 struct MicKey: View {
     let state: KeyboardState
     let mic: KeyboardStrip.MicKey
-    var size = CGSize(width: 44, height: 36)
-    var cornerRadius: CGFloat = 8
+    var size = CGSize(width: KeyboardStripView.micFaceWidth, height: KeyboardStripView.faceSize)
+    var cornerRadius: CGFloat = KeyboardStripView.faceRadius
+    var glyphFont = KeyboardStripView.glyphFont
+    /// Touch area beyond the face on each side.
+    var touchMargin: CGFloat = (KeyboardStripView.hitSize - KeyboardStripView.faceSize) / 2
 
     var body: some View {
         Button(action: action) {
@@ -126,7 +147,7 @@ struct MicKey: View {
                 switch mic {
                 case .microphone:
                     Image(systemName: "mic.fill")
-                        .font(.system(size: size.height * 0.45, weight: .medium))
+                        .font(glyphFont)
                         .foregroundStyle(KeyboardPalette.onInk)
                 case .stop:
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -138,7 +159,8 @@ struct MicKey: View {
                 }
             }
             .frame(width: size.width, height: size.height)
-            .frame(minWidth: 44, minHeight: 44)
+            .padding(touchMargin)
+            .frame(minWidth: KeyboardStripView.hitSize, minHeight: KeyboardStripView.hitSize)
             .contentShape(.rect)
         }
         .buttonStyle(PressScaleStyle())
@@ -164,9 +186,10 @@ private struct LevelRing: View {
     let cornerRadius: CGFloat
 
     var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius + 3, style: .continuous)
+        // 2.5pt outside the face: the ring stays inside the strip and off the glass corner.
+        RoundedRectangle(cornerRadius: cornerRadius + 2.5, style: .continuous)
             .strokeBorder(KeyboardPalette.capture, lineWidth: 1.5 + 2 * level)
-            .padding(-3)
+            .padding(-2.5)
             .animation(.linear(duration: 0.08), value: level)
     }
 }
@@ -203,7 +226,8 @@ private struct StripLane: View {
             case .empty: Color.clear
             }
         }
-        .padding(.horizontal, 4)
+        // With the neighbours' 6pt touch margins, 12pt from the nearest face: the strip's one gap.
+        .padding(.horizontal, 6)
     }
 }
 
@@ -286,9 +310,9 @@ private struct CancelButton: View {
             }
             .foregroundStyle(armed ? KeyboardPalette.onInk : KeyboardPalette.glyph)
             .padding(.horizontal, armed ? 10 : 0)
-            .frame(minWidth: 30, minHeight: 30)
+            .frame(minWidth: KeyboardStripView.faceSize, minHeight: KeyboardStripView.faceSize)
             .background(armed ? KeyboardPalette.ink : KeyboardPalette.functionKey, in: .capsule)
-            .frame(minHeight: 44)
+            .frame(minHeight: KeyboardStripView.hitSize)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -385,9 +409,11 @@ extension KeyboardStrip.Warning {
     }
 }
 
-/// Three slots split by hairlines, as Apple's bar is. The typed word sits in quotes on the left;
-/// a correction in the middle gets a key face, the mark that it is the one Apple would apply.
-/// Suggestions swap instantly, with no crossfade.
+/// Three equal slots split by 24pt hairlines, as Apple's bar is. Text is 16pt, a point under
+/// Apple's, because these slots are half as wide (the lane sits between fixed keys); it shrinks to
+/// 70% before it truncates. The typed word sits in quotes on the left; a correction in the middle
+/// gets a key face, the mark that it is the one Apple would apply, and the hairlines beside that
+/// face step aside. Suggestions swap instantly, with no crossfade.
 private struct SuggestionRow: View {
     let state: KeyboardState
 
@@ -396,7 +422,9 @@ private struct SuggestionRow: View {
         HStack(spacing: 0) {
             ForEach(Array(suggestions.slots.enumerated()), id: \.offset) { index, slot in
                 if index > 0 {
-                    Rectangle().fill(KeyboardPalette.hairline).frame(width: 0.5, height: 22)
+                    Rectangle()
+                        .fill(suggestions.middleIsCorrection ? .clear : KeyboardPalette.hairline)
+                        .frame(width: 0.5, height: 24)
                 }
                 let marked = index == 1 && suggestions.middleIsCorrection
                 Button { state.onSuggestion(slot) } label: {
@@ -405,10 +433,13 @@ private struct SuggestionRow: View {
                         .foregroundStyle(KeyboardPalette.glyph)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
+                        .allowsTightening(true)
                         .padding(.horizontal, 4)
-                        .frame(maxWidth: .infinity, minHeight: 32)
-                        .background(marked ? KeyboardPalette.letterKey : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .frame(minHeight: 44)
+                        // minWidth 0 makes the three slots equal, whatever their words.
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: KeyboardStripView.faceSize)
+                        .background(marked ? KeyboardPalette.letterKey : .clear,
+                                    in: RoundedRectangle(cornerRadius: KeyboardStripView.faceRadius, style: .continuous))
+                        .frame(minHeight: KeyboardStripView.hitSize)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -437,10 +468,10 @@ struct CapsuleAction: ButtonStyle {
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 12)
-            .frame(height: 30)
+            .frame(height: KeyboardStripView.faceSize)
             .background(configuration.isPressed ? KeyboardPalette.pressedLetterKey : KeyboardPalette.letterKey, in: .capsule)
             .shadow(color: KeyboardPalette.keyShadow, radius: 0, x: 0, y: 1)
-            .frame(minHeight: 44)
+            .frame(minHeight: KeyboardStripView.hitSize)
             .contentShape(.capsule)
     }
 }
@@ -453,7 +484,7 @@ struct TextAction: ButtonStyle {
             .foregroundStyle(KeyboardPalette.secondaryGlyph)
             .opacity(configuration.isPressed ? 0.5 : 1)
             .padding(.horizontal, 8)
-            .frame(minHeight: 44)
+            .frame(minHeight: KeyboardStripView.hitSize)
             .contentShape(.rect)
     }
 }
