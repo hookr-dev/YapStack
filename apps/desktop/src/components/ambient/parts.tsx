@@ -3,8 +3,9 @@ import { Square } from "lucide-react";
 import { cn, formatTime } from "@/lib/utils";
 import type { PresenceActionKind, ShellPresence } from "@/lib/tauri";
 import type { Activity } from "./model";
+import type { DrawerActions } from "./drawer";
 
-export interface AmbientActions {
+export interface AmbientActions extends DrawerActions {
   stop: () => void;
   fix: (kind: PresenceActionKind) => void;
   open: () => void;

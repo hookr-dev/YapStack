@@ -1,6 +1,7 @@
 /**
  * Live insights — user-defined LLM extractions that run against the live
- * session transcript and render their output in the floating Insight overlay.
+ * session transcript and render their output in a drawer under the ambient
+ * notch or pill, or in a card the user tore off.
  *
  * An Insight has two orthogonal axes:
  *   - **Type** — *what* it extracts (its system prompt). Templates (Rolling
@@ -304,13 +305,13 @@ export function buildInsight(name: string): Insight {
   };
 }
 
-/** Whether the Insight overlay should be visible right now. The overlay must
+/** Whether live insights should show right now, docked or torn off. They
  *  ONLY show when the feature is on, a session is live, AND the Current Insight
  *  resolves to a slot that still exists. Checking `currentInsightId !== null`
  *  alone is not enough: an Insight deleted mid-session would leave a "zombie"
- *  overlay the engine can never feed — it gates off on the same missing
+ *  surface the engine can never feed — it gates off on the same missing
  *  condition. Keep this in lockstep with the engine gate in `useInsightEngine`. */
-export function shouldShowInsightOverlay(params: {
+export function shouldShowInsight(params: {
   enabled: boolean;
   liveTranscriptionActive: boolean;
   currentInsightId: string | null;

@@ -27,7 +27,6 @@ import { trackUpdateInstallStarted, trackUpdateInstallFailed } from "@/lib/analy
 
 export function GeneralTab() {
   const theme = useAppStore((s) => s.settings.theme);
-  const showRecordingIndicator = useAppStore((s) => s.settings.showRecordingIndicator);
   const analyticsEnabled = useAppStore((s) => s.settings.analyticsEnabled);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const clearAllSessions = useAppStore((s) => s.clearAllSessions);
@@ -140,25 +139,6 @@ export function GeneralTab() {
             </Button>
           ))}
         </div>
-      </div>
-
-      <Separator />
-
-      {/* Recording Indicator */}
-      <div className="flex items-center justify-between">
-        <div className="space-y-0.5">
-          <Label className="text-xs">Recording Indicator</Label>
-          <p className="text-2xs text-muted-foreground">
-            Show floating indicator when recording and app is not focused
-          </p>
-        </div>
-        <Switch
-          size="sm"
-          checked={showRecordingIndicator}
-          onCheckedChange={(checked) =>
-            updateSettings({ showRecordingIndicator: checked })
-          }
-        />
       </div>
 
       <Separator />

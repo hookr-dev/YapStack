@@ -8,16 +8,14 @@ import { useAppStore } from "@/stores/appStore";
 import type { ThemeMode } from "@/stores/appStore";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useDictation } from "@/hooks/useDictation";
-import { useRecordingIndicator } from "@/hooks/useRecordingIndicator";
 import { useInsightEngine } from "@/hooks/useInsightEngine";
-import { useInsightOverlayController } from "@/hooks/useInsightOverlayController";
+import { useInsightController } from "@/hooks/useInsightController";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { usePresenceClaims } from "@/hooks/usePresenceClaims";
 import { useTrayPanelFeed } from "@/hooks/useTrayPanelFeed";
 import { useAmbientFeed } from "@/hooks/useAmbientFeed";
 import { DictationPill } from "@/components/DictationPill";
-import { RecordingIndicator } from "@/components/RecordingIndicator";
-import { InsightOverlay } from "@/components/InsightOverlay";
+import { InsightCard } from "@/components/insight/InsightCard";
 import { QuitConfirmDialog } from "@/components/QuitConfirmDialog";
 import { FirstCloseNotice, type FirstCloseChoice } from "@/components/FirstCloseNotice";
 import { commands } from "@/lib/tauri";
@@ -70,9 +68,8 @@ function MainApp() {
   const theme = useAppStore((s) => s.settings.theme);
   useGlobalShortcuts();
   useDictation();
-  useRecordingIndicator();
   useInsightEngine();
-  useInsightOverlayController();
+  useInsightController();
   useUpdateCheck();
   usePresenceClaims();
   useTrayPanelFeed();
@@ -199,8 +196,7 @@ function MainApp() {
 
 function App() {
   if (windowType === WINDOWS.DICTATION) return <DictationPill />;
-  if (windowType === WINDOWS.RECORDING_INDICATOR) return <RecordingIndicator />;
-  if (windowType === WINDOWS.INSIGHT) return <InsightOverlay />;
+  if (windowType === WINDOWS.INSIGHT) return <InsightCard />;
   return <MainApp />;
 }
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AmbientDisplay, ShellPresence } from "@/lib/tauri";
 import type { AmbientFlash } from "@/lib/events";
 import {
+  DRAWER_BODY_MAX,
   INITIAL,
   GLANCE_HOLD_MS,
   NO_SIZE,
@@ -71,7 +72,7 @@ describe("reduce", () => {
 
   it("a flash collapses the card and expires only itself", () => {
     const flashed = reduce(state({ mode: "card" }), { type: "flash", flash: SAVED });
-    expect(flashed).toEqual({ mode: "collapsed", flash: SAVED });
+    expect(flashed).toEqual({ ...INITIAL, mode: "collapsed", flash: SAVED });
     const newer: AmbientFlash = { kind: "pasted" };
     const replaced = reduce(flashed, { type: "flash", flash: newer });
     expect(reduce(replaced, { type: "expire", flash: SAVED }).flash).toBe(newer);
@@ -267,5 +268,85 @@ describe("geometry", () => {
     expect(notchPath(191, 32, 6, 14)).toBe(
       "M0 0 Q6 0 6 6 L6 18 Q6 32 20 32 L171 32 Q185 32 185 18 L185 6 Q185 0 191 0Z",
     );
+  });
+});
+
+describe("the live insights drawer", () => {
+  const docked = (s: Partial<AmbientState>, display: AmbientDisplay = NOTCH, activity: Activity = RECORDING) =>
+    faceOf(activity, state(s), display, false, true);
+
+  it("hangs open under the wings while recording, and only while docked", () => {
+    expect(docked({})).toEqual({ kind: "drawer", parts: "recording", peek: false });
+    expect(faceOf(RECORDING, INITIAL, NOTCH, false, false).kind).toBe("wings");
+    // The same drawer on a pill above the taskbar or under a menu bar.
+    expect(docked({}, TASKBAR).kind).toBe("drawer");
+    expect(docked({}, MENU_BAR).kind).toBe("drawer");
+    // Not recording: no drawer, whatever is docked.
+    expect(docked({}, NOTCH, IDLE).kind).toBe("rest");
+    const blocked: Activity = { kind: "blocked", title: "Microphone unavailable", action: null };
+    expect(docked({}, NOTCH, blocked)).toEqual({ kind: "wings", parts: "blocked", lifted: false });
+  });
+
+  it("gives way to the card and to the dictation pill, and keeps its place over a flash", () => {
+    expect(docked({ mode: "card" })).toEqual({ kind: "card" });
+    expect(faceOf(RECORDING, INITIAL, TASKBAR, true, true)).toEqual({ kind: "hidden" });
+    expect(docked({ flash: { kind: "pasted" } }).kind).toBe("drawer");
+  });
+
+  it("folds into the wings, peeks on a glance, and a click on the peek pins it open", () => {
+    const folded = reduce(INITIAL, { type: "collapse" });
+    expect(folded.drawer).toBe("collapsed");
+    expect(docked(folded)).toEqual({ kind: "wings", parts: "recording", lifted: false });
+    const peeking = reduce(folded, { type: "dwell" });
+    expect(docked(peeking)).toEqual({ kind: "drawer", parts: "recording", peek: true });
+    // The pointer leaves: back into the wings.
+    expect(docked(reduce(peeking, { type: "dismiss" })).kind).toBe("wings");
+    const pinned = reduce(peeking, { type: "expand" });
+    expect(pinned).toMatchObject({ mode: "collapsed", drawer: "open" });
+    expect(docked(pinned)).toEqual({ kind: "drawer", parts: "recording", peek: false });
+    // A pinned drawer stays open when the pointer leaves.
+    expect(docked(reduce(reduce(pinned, { type: "dwell" }), { type: "dismiss" })).kind).toBe("drawer");
+  });
+
+  it("marks a new result only while folded and unseen, until a peek or expand", () => {
+    expect(reduce(INITIAL, { type: "result" }).unseen).toBe(false);
+    const folded = reduce(INITIAL, { type: "collapse" });
+    const marked = reduce(folded, { type: "result" });
+    expect(marked.unseen).toBe(true);
+    expect(reduce(marked, { type: "dwell" }).unseen).toBe(false);
+    expect(reduce(marked, { type: "expand" }).unseen).toBe(false);
+    // Arriving during a peek, it is seen.
+    expect(reduce(reduce(folded, { type: "dwell" }), { type: "result" }).unseen).toBe(false);
+  });
+
+  it("draws the level and shapes the drawer like an open card, 440 wide", () => {
+    const face = { kind: "drawer", parts: "recording", peek: false } as const;
+    expect(drawsLevels(face, RECORDING)).toBe(true);
+    const m = { wing: 40, row: 200, body: 180 };
+    expect(shapeOf(face, NOTCH, m, true)).toEqual({ w: 440, h: 32 + 180, rt: 16, rb: 22, o: 1 });
+    expect(shapeOf(face, TASKBAR, m, false)).toEqual({ w: 440, h: 32 + 180, rt: 0, rb: 8, o: 1 });
+    expect(padsOf(face, NOTCH)).toEqual({ near: 0, side: 24, far: 24 });
+  });
+
+  it("grows the notch's window once for the tallest drawer, pinned top-centre, and never back", () => {
+    // 14" MacBook Pro: a 224 × 38 notch, whose window is 524 × 190.
+    const notch = { kind: "notch", width: 224, height: 38 } as const;
+    const stage = fixedEnvelope(notch, NO_SIZE, { width: 224, height: 38 });
+    const room = fixedEnvelope(notch, stage, { width: 224, height: 38 }, true);
+    expect(room).toEqual({ width: 524, height: 38 + DRAWER_BODY_MAX + 24 + 8 });
+    // The tallest drawer the page lets grow fits it; the drawer's rect sits
+    // top-centre, where the card's does.
+    const face = { kind: "drawer", parts: "recording", peek: false } as const;
+    const tallest = shapeOf(face, notch, { wing: 60, row: 0, body: DRAWER_BODY_MAX }, true);
+    const need = envelopeOf(face, tallest, padsOf(face, notch));
+    expect(fixedEnvelope(notch, room, need, true)).toEqual(room);
+    expect(shapeRect(tallest, room, notch, 0)).toEqual({
+      x: (524 - 440) / 2,
+      y: 0,
+      width: 440,
+      height: 38 + DRAWER_BODY_MAX,
+    });
+    // Insights ending doesn't shrink it mid-use.
+    expect(fixedEnvelope(notch, room, { width: 224, height: 38 }, false)).toEqual(room);
   });
 });

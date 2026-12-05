@@ -10,10 +10,16 @@ export type Activity =
 
 export type Mode = "collapsed" | "glance" | "card";
 
+/** Whether a docked drawer hangs open or is folded into the wings. */
+export type Drawer = "open" | "collapsed";
+
 export interface AmbientState {
   mode: Mode;
   /** The event borrowing the surface, until its timer clears it. */
   flash: AmbientFlash | null;
+  drawer: Drawer;
+  /** A new result landed while the drawer was folded away. */
+  unseen: boolean;
 }
 
 export type AmbientEvent =
@@ -25,14 +31,25 @@ export type AmbientEvent =
   /** Something needs the user: open the card unasked. */
   | { type: "blocked" }
   | { type: "flash"; flash: AmbientFlash }
-  | { type: "expire"; flash: AmbientFlash };
+  | { type: "expire"; flash: AmbientFlash }
+  /** Open the drawer and keep it open. */
+  | { type: "expand" }
+  /** Fold the drawer into the wings. */
+  | { type: "collapse" }
+  /** The drawer's content changed. */
+  | { type: "result" };
 
-export const INITIAL: AmbientState = { mode: "collapsed", flash: null };
+export const INITIAL: AmbientState = {
+  mode: "collapsed",
+  flash: null,
+  drawer: "open",
+  unseen: false,
+};
 
 export function reduce(state: AmbientState, event: AmbientEvent): AmbientState {
   switch (event.type) {
     case "dwell":
-      return state.mode === "collapsed" ? { ...state, mode: "glance" } : state;
+      return state.mode === "collapsed" ? { ...state, mode: "glance", unseen: false } : state;
     case "dismiss":
       return state.mode === "collapsed" ? state : { ...state, mode: "collapsed" };
     case "click":
@@ -40,9 +57,17 @@ export function reduce(state: AmbientState, event: AmbientEvent): AmbientState {
     case "blocked":
       return { ...state, mode: "card" };
     case "flash":
-      return { mode: "collapsed", flash: event.flash };
+      return { ...state, mode: "collapsed", flash: event.flash };
     case "expire":
       return state.flash === event.flash ? { ...state, flash: null } : state;
+    case "expand":
+      return { ...state, mode: "collapsed", drawer: "open", unseen: false };
+    case "collapse":
+      return { ...state, mode: "collapsed", drawer: "collapsed" };
+    case "result":
+      return state.drawer === "collapsed" && state.mode !== "glance"
+        ? { ...state, unseen: true }
+        : state;
   }
 }
 
@@ -61,26 +86,39 @@ export function activityOf(
 /** The content a pair of wings (or the pill's two halves) carries. */
 export type Parts = Exclude<Activity["kind"], "idle"> | "rewind" | AmbientFlash["kind"];
 
-/** What the surface draws. `rest` is the bare hardware notch. */
+/** What the surface draws. `rest` is the bare hardware notch. A `drawer`
+ *  hangs content under the wings; `peek` is a folded drawer shown while the
+ *  pointer rests on it. */
 export type Face =
   | { kind: "hidden" }
   | { kind: "rest" }
   | { kind: "wings"; parts: Parts; lifted: boolean }
+  | { kind: "drawer"; parts: Parts; peek: boolean }
   | { kind: "card" };
+
+/** A face that opens below its top band. */
+export function opens(face: Face): face is Extract<Face, { kind: "drawer" | "card" }> {
+  return face.kind === "drawer" || face.kind === "card";
+}
 
 /**
  * The one table that picks what the surface draws. In precedence order:
- * making way for the dictation pill, the card, an event, live activity, a
- * glance, and then rest (a notch) or nothing (a pill).
+ * making way for the dictation pill, the card, a docked drawer while
+ * recording, an event, live activity, a glance, and then rest (a notch) or
+ * nothing (a pill). `docked` says a drawer has content to hang.
  */
 export function faceOf(
   activity: Activity,
-  { mode, flash }: AmbientState,
+  { mode, flash, drawer }: AmbientState,
   display: AmbientDisplay,
   yielded: boolean,
+  docked = false,
 ): Face {
   if (yielded) return { kind: "hidden" };
   if (mode === "card") return { kind: "card" };
+  if (docked && activity.kind === "recording" && (drawer === "open" || mode === "glance")) {
+    return { kind: "drawer", parts: activity.kind, peek: drawer !== "open" };
+  }
   if (flash) return { kind: "wings", parts: flash.kind, lifted: false };
   const lifted = mode === "glance";
   if (activity.kind !== "idle") return { kind: "wings", parts: activity.kind, lifted };
@@ -95,6 +133,7 @@ export function sharesDictationSpot(display: AmbientDisplay): boolean {
 
 /** Whether a face draws the live level, which then streams. */
 export function drawsLevels(face: Face, activity: Activity): boolean {
+  if (face.kind === "drawer") return true;
   if (face.kind === "card") return activity.kind === "recording" || activity.kind === "dictating";
   return face.kind === "wings" && (face.parts === "recording" || face.parts === "dictating");
 }
@@ -137,6 +176,10 @@ export interface Measured {
 
 export const NOTCH_CARD_WIDTH = 460;
 export const PILL_CARD_WIDTH = 380;
+export const DRAWER_WIDTH = 440;
+/** The tallest a drawer's body grows before it scrolls: its header and
+ *  about a dozen lines of text. */
+export const DRAWER_BODY_MAX = 280;
 export const PILL_HEIGHT = 32;
 /** The open shadow's reach, kept inside the window so it never clips. */
 const SHADOW_PAD = 24;
@@ -167,6 +210,8 @@ export function shapeOf(face: Face, display: AmbientDisplay, m: Measured, isMac:
       }
       case "card":
         return { w: NOTCH_CARD_WIDTH, h: height + m.body, rt: 16, rb: 22, o: 1 };
+      case "drawer":
+        return { w: DRAWER_WIDTH, h: height + m.body, rt: 16, rb: 22, o: 1 };
     }
   }
   const row = Math.ceil(m.row);
@@ -180,12 +225,14 @@ export function shapeOf(face: Face, display: AmbientDisplay, m: Measured, isMac:
         : { w: row, h: PILL_HEIGHT, rt: 0, rb: 16, o: 1 };
     case "card":
       return { w: PILL_CARD_WIDTH, h: PILL_HEIGHT + m.body, rt: 0, rb: isMac ? 18 : 8, o: 1 };
+    case "drawer":
+      return { w: DRAWER_WIDTH, h: PILL_HEIGHT + m.body, rt: 0, rb: isMac ? 18 : 8, o: 1 };
   }
 }
 
 export function padsOf(face: Face, display: AmbientDisplay): Pads {
   if (display.kind === "notch") {
-    return face.kind === "card"
+    return opens(face)
       ? { near: 0, side: SHADOW_PAD, far: SHADOW_PAD }
       : { near: 0, side: 0, far: 0 };
   }
@@ -230,18 +277,31 @@ const CARD_BODY_ROOM = 120;
  * The one window a notch surface draws every face in. A resize shows a
  * stale frame of the old layer, offset from the new one, so the window is
  * sized once for the open card and grows only if a face ever outgrows it.
- * It never shrinks while the display lasts; the area around the shape lets
- * the pointer through.
+ * While a drawer can hang (`drawerRoom`) it grows once more, before the
+ * drawer opens, to the tallest drawer; the frame stays pinned top-centre,
+ * so what it draws never moves. It never shrinks while the display lasts;
+ * the area around the shape lets the pointer through.
  */
-export function fixedEnvelope(display: Extract<AmbientDisplay, { kind: "notch" }>, current: Size, needs: Size): Size {
+export function fixedEnvelope(
+  display: Extract<AmbientDisplay, { kind: "notch" }>,
+  current: Size,
+  needs: Size,
+  drawerRoom = false,
+): Size {
   const card = transitionEnvelope(NO_SIZE, {
     width: NOTCH_CARD_WIDTH + 2 * SHADOW_PAD,
     height: Math.ceil(display.height + CARD_BODY_ROOM + SHADOW_PAD),
   });
+  const drawer = drawerRoom
+    ? transitionEnvelope(NO_SIZE, {
+        width: DRAWER_WIDTH + 2 * SHADOW_PAD,
+        height: Math.ceil(display.height + DRAWER_BODY_MAX + SHADOW_PAD),
+      })
+    : NO_SIZE;
   const grown = transitionEnvelope(NO_SIZE, needs);
   return {
-    width: Math.max(current.width, card.width, grown.width),
-    height: Math.max(current.height, card.height, grown.height),
+    width: Math.max(current.width, card.width, drawer.width, grown.width),
+    height: Math.max(current.height, card.height, drawer.height, grown.height),
   };
 }
 

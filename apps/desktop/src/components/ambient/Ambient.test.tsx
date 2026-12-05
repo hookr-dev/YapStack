@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tauriCommandsMock, tauriEventMock } from "@/test/tauri-mocks";
 import { emit, listen } from "@tauri-apps/api/event";
 import { commands, type AmbientDisplay, type ShellPresence } from "@/lib/tauri";
-import { EVENTS } from "@/lib/events";
+import { EVENTS, type InsightStateEvent } from "@/lib/events";
 import { Ambient, BLOCKED_CARD_MS, DWELL_MS, FLASH_MS, GRACE_MS } from "./Ambient";
-import { GLANCE_HOLD_MS } from "./model";
+import { DRAWER_BODY_MAX, GLANCE_HOLD_MS } from "./model";
+import { TEAR_DISTANCE } from "./drawer";
 
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
@@ -102,14 +103,14 @@ describe("Ambient", () => {
 
   it("grows live wings while recording and streams levels only then", async () => {
     await mount(NOTCH, { state: "capture", title: "Recording" });
-    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() - 65_000 } });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() - 65_000 }, insight: null });
     await endFades();
     expect(screen.getByText("1:05")).toBeInTheDocument();
     expect(screen.getAllByTestId("level-bar")).toHaveLength(4);
     // Two 40-pt wings beside the notch, and levels on, in the same window.
     expect(lastFit()).toEqual([...STAGE, true, atTop(191 + 80)]);
 
-    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: null });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: null, insight: null });
     await fire(EVENTS.SHELL_PRESENCE, presence({ seq: 2 }));
     await endFades();
     expect(screen.queryAllByTestId("level-bar")).toHaveLength(0);
@@ -242,7 +243,7 @@ describe("Ambient", () => {
 
   it("opens the live card on click and stops the recording from it", async () => {
     await mount(NOTCH, { state: "capture", title: "Recording", kept: "Saving to your recording" });
-    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() }, insight: null });
     act(() => screen.getByRole("status").click());
     await flush();
     expect(screen.getByText("Standup")).toBeInTheDocument();
@@ -256,7 +257,7 @@ describe("Ambient", () => {
 
   it("hides and reappears on the display the pointer settled on", async () => {
     await mount(NOTCH, { state: "capture", title: "Recording" });
-    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() }, insight: null });
     vi.mocked(commands.fitAmbient).mockClear();
     vi.mocked(commands.fitAmbient).mockResolvedValue({ status: "ok", data: MENU_BAR });
     await fire(EVENTS.AMBIENT_DISPLAY_CHANGED);
@@ -271,7 +272,7 @@ describe("Ambient", () => {
   it("refits after a move between two alike displays", async () => {
     platform.isMac = false;
     await mount(TASKBAR, { state: "capture", title: "Recording" });
-    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() }, insight: null });
     const shown = lastFit();
     vi.mocked(commands.fitAmbient).mockClear();
     await fire(EVENTS.AMBIENT_DISPLAY_CHANGED);
@@ -281,7 +282,7 @@ describe("Ambient", () => {
 
   it("holds a move while the card is open", async () => {
     await mount(NOTCH, { state: "capture", title: "Recording", kept: "Saving to your recording" });
-    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() }, insight: null });
     act(() => screen.getByRole("status").click());
     await flush();
     vi.mocked(commands.fitAmbient).mockClear();
@@ -302,7 +303,7 @@ describe("Ambient", () => {
   it("makes way for the dictation pill above the taskbar", async () => {
     platform.isMac = false;
     await mount(TASKBAR, { state: "capture", title: "Recording" });
-    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() }, insight: null });
     expect(lastFit()?.[0]).toBeGreaterThan(0);
     await fire(EVENTS.OVERLAY_PANEL_VISIBILITY, { label: "dictation", visible: true });
     await endFades();
@@ -312,18 +313,195 @@ describe("Ambient", () => {
     expect(screen.getAllByTestId("level-bar")).toHaveLength(4);
   });
 
-  it("lifts the pill when the pointer rests on it on Windows", async () => {
+  it("lifts the pill when Rust reports the pointer resting on it on Windows", async () => {
     platform.isMac = false;
     await mount(TASKBAR, { state: "capture", title: "Recording" });
-    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() }, insight: null });
     // A 32-pt pill, its 12-pt gap to the taskbar and a 24-pt shadow pad.
     expect(lastFit()?.[1]).toBe(68);
     vi.useFakeTimers();
-    fireEvent.pointerEnter(screen.getByRole("status"));
+    await fire(EVENTS.AMBIENT_HOVER, true);
     await tick(DWELL_MS);
     expect(lastFit()?.[1]).toBe(72);
-    fireEvent.pointerLeave(screen.getByRole("status"));
+    await fire(EVENTS.AMBIENT_HOVER, false);
     await tick(GLANCE_HOLD_MS);
     expect(lastFit()?.[1]).toBe(68);
+  });
+});
+
+describe("Ambient live insights drawer", () => {
+  const recording = { title: "Standup", startedAt: Date.now() };
+  const view = (p: Partial<InsightStateEvent> = {}): InsightStateEvent => ({
+    insightName: "Action items",
+    status: "idle",
+    content: "- Maya owns the copy pass",
+    html: "<ul><li>Maya owns the copy pass</li></ul>",
+    generatedAt: new Date(Date.now() - 20_000).toISOString(),
+    error: null,
+    currentInsightId: "i1",
+    slots: [
+      { id: "i1", name: "Action items" },
+      { id: "i2", name: "Summary" },
+    ],
+    hideText: false,
+    ...p,
+  });
+  /** The notch's window once a drawer can hang: the card's width, and room
+   *  for the tallest drawer, its shadow and overshoot. */
+  const ROOM = [524, 32 + DRAWER_BODY_MAX + 24 + 8] as const;
+
+  async function docked(display: AmbientDisplay = NOTCH, insight = view()) {
+    await mount(display, { state: "capture", title: "Recording" });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: recording, insight });
+    await endFades();
+  }
+
+  it("hangs open under the notch, in a window grown once and never shrunk", async () => {
+    await docked();
+    expect(screen.getByRole("button", { name: /Action items/ })).toBeInTheDocument();
+    expect(screen.getByText("Maya owns the copy pass")).toBeInTheDocument();
+    expect(screen.getByText("20 s ago")).toBeInTheDocument();
+    // The drawer's rect is all that takes the pointer: 440 wide, top-centre.
+    expect(lastFit()).toEqual([...ROOM, true, atTop(440, 32)]);
+
+    // Insights end: the wings stay in the same, grown window.
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: recording, insight: null });
+    await endFades();
+    expect(screen.queryByText("Maya owns the copy pass")).not.toBeInTheDocument();
+    expect(lastFit()).toEqual([...ROOM, true, atTop(191 + 80)]);
+    const sizes = vi
+      .mocked(commands.fitAmbient)
+      .mock.calls.filter(([width]) => width > 0)
+      .map(([width, height]) => String([width, height]));
+    expect(new Set(sizes)).toEqual(new Set([String(STAGE), String(ROOM)]));
+  });
+
+  it("keeps clicks on the drawer to itself, so they don't open the card", async () => {
+    await docked();
+    act(() => screen.getByText("Maya owns the copy pass").click());
+    await flush();
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+  });
+
+  it("folds into the wings, marks a new result, peeks on hover and pins on click", async () => {
+    await docked();
+    act(() => screen.getByRole("button", { name: "Collapse" }).click());
+    await flush();
+    await endFades();
+    expect(screen.queryByText("Maya owns the copy pass")).not.toBeInTheDocument();
+    expect(lastFit()?.[3]).toEqual(atTop(191 + 80));
+    expect(screen.queryByLabelText("New insight")).not.toBeInTheDocument();
+
+    await fire(EVENTS.AMBIENT_SNAPSHOT, {
+      session: recording,
+      insight: view({
+        content: "- Ship Thursday",
+        html: "<ul><li>Ship Thursday</li></ul>",
+        generatedAt: new Date().toISOString(),
+      }),
+    });
+    expect(screen.getByLabelText("New insight")).toBeInTheDocument();
+
+    vi.useFakeTimers();
+    await fire(EVENTS.AMBIENT_HOVER, true);
+    await tick(DWELL_MS);
+    expect(screen.getByText("Ship Thursday")).toBeInTheDocument();
+    expect(screen.queryByLabelText("New insight")).not.toBeInTheDocument();
+    act(() => screen.getByRole("status").click());
+    await flush();
+    await fire(EVENTS.AMBIENT_HOVER, false);
+    await tick(GLANCE_HOLD_MS);
+    await endFades();
+    expect(screen.getByText("Ship Thursday")).toBeInTheDocument();
+  });
+
+  it("a peek closes when the pointer leaves", async () => {
+    await docked();
+    act(() => screen.getByRole("button", { name: "Collapse" }).click());
+    await flush();
+    vi.useFakeTimers();
+    await fire(EVENTS.AMBIENT_HOVER, true);
+    await tick(DWELL_MS);
+    expect(screen.getByText("Maya owns the copy pass")).toBeInTheDocument();
+    await fire(EVENTS.AMBIENT_HOVER, false);
+    await tick(GLANCE_HOLD_MS);
+    await endFades();
+    expect(screen.queryByText("Maya owns the copy pass")).not.toBeInTheDocument();
+  });
+
+  it("breaks away from its button, or from a pull on the header", async () => {
+    await docked();
+    act(() => screen.getByRole("button", { name: "Break away" }).click());
+    await flush();
+    expect(emitted(EVENTS.INSIGHT_PLACE)).toEqual(["torn"]);
+
+    const header = screen.getByText("20 s ago").parentElement!;
+    fireEvent.pointerDown(header, { clientY: 40 });
+    fireEvent.pointerMove(header, { clientY: 40 + TEAR_DISTANCE - 1 });
+    expect(emitted(EVENTS.INSIGHT_PLACE)).toHaveLength(1);
+    fireEvent.pointerMove(header, { clientY: 40 + TEAR_DISTANCE });
+    expect(emitted(EVENTS.INSIGHT_PLACE)).toEqual(["torn", "torn"]);
+    // The click that ends the pull does nothing more.
+    fireEvent.pointerUp(header);
+    fireEvent.click(header);
+    await flush();
+    expect(emitted(EVENTS.INSIGHT_PLACE)).toHaveLength(2);
+  });
+
+  it("switches the insight or turns it off for this recording, from its header", async () => {
+    await docked();
+    act(() => screen.getByRole("button", { name: /Action items/ }).click());
+    await flush();
+    expect(screen.getByRole("option", { name: "Action items" })).toHaveAttribute("aria-selected", "true");
+    act(() => screen.getByRole("option", { name: "Summary" }).click());
+    await flush();
+    expect(emitted(EVENTS.INSIGHT_CHANGE_ACTIVE)).toEqual([{ insightId: "i2" }]);
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    act(() => screen.getByRole("button", { name: /Action items/ }).click());
+    await flush();
+    act(() => screen.getByRole("button", { name: "Off for this recording" }).click());
+    await flush();
+    expect(emitted(EVENTS.INSIGHT_HIDE_REQUEST)).toHaveLength(1);
+  });
+
+  it("says what failed in red, with one way to fix it", async () => {
+    await docked(NOTCH, view({ status: "error", error: "The provider turned down the key." }));
+    expect(screen.getByText("Couldn't update the insight.")).toHaveClass("text-hud-destructive");
+    act(() => screen.getByRole("button", { name: "Open Settings" }).click());
+    await flush();
+    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual(["settings"]);
+  });
+
+  it("dims the last result while the next is written, and hides text on request", async () => {
+    await docked(NOTCH, view({ status: "running" }));
+    expect(screen.getByText("Updating…")).toBeInTheDocument();
+    expect(screen.getByText("Maya owns the copy pass").closest(".ai-chat-markdown")).toHaveClass("opacity-50");
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: recording, insight: view({ hideText: true }) });
+    expect(screen.queryByText("Maya owns the copy pass")).not.toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Text hidden" })).toBeInTheDocument();
+  });
+
+  it("hangs upward above the taskbar, header next to the wings", async () => {
+    platform.isMac = false;
+    await docked(TASKBAR);
+    const drawer = document.querySelector("[data-drawer]")!;
+    expect(drawer).toHaveClass("flex-col-reverse");
+    expect(drawer.parentElement?.parentElement).toHaveClass("flex-col-reverse");
+    expect(screen.getByRole("button", { name: "Collapse" })).toBeInTheDocument();
+    // 440 wide, plus the shadow pads.
+    expect(lastFit()?.[0]).toBeGreaterThanOrEqual(440 + 48);
+  });
+
+  it("follows the pointer to another display with the drawer open", async () => {
+    await docked();
+    vi.mocked(commands.fitAmbient).mockClear();
+    vi.mocked(commands.fitAmbient).mockResolvedValue({ status: "ok", data: MENU_BAR });
+    await fire(EVENTS.AMBIENT_DISPLAY_CHANGED);
+    expect(vi.mocked(commands.fitAmbient).mock.calls[0]).toEqual([0, 0, false, null]);
+    await endFades();
+    // Reappears as a pill under the menu bar, drawer and all.
+    expect(screen.getByText("Maya owns the copy pass")).toBeInTheDocument();
+    expect(lastFit()?.[3]?.width).toBe(440);
   });
 });
