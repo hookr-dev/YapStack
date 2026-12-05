@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { ChevronRight, Info } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import {
   COREML_SWITCH_FAILED,
   useAppStore,
@@ -10,11 +10,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
 import { Separator } from "@/components/ui/separator";
 import { Notice } from "@/components/Notice";
 import { accelDisplayLabel } from "@/lib/accel";
@@ -24,6 +19,7 @@ import {
   usePreparingModel,
 } from "@/hooks/usePreparingModel";
 import { formatModelSize, recommendedModel } from "./speech-model";
+import { InfoSheet } from "./InfoSheet";
 import {
   DOWNLOAD_DISCLOSURE,
   DOWNLOAD_FAILED_TITLE,
@@ -314,32 +310,24 @@ function PrivacySheet({ syncEnabled }: { syncEnabled: boolean }) {
     : null;
 
   return (
-    <Popover>
-      <PopoverTrigger
-        aria-label={`About ${FLOW_TITLE.toLowerCase()}`}
-        className="rounded-full p-0.5 text-muted-foreground hover:text-foreground"
-      >
-        <Info className="size-3.5" aria-hidden />
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-80 space-y-3 text-xs">
-        <p className="leading-relaxed text-foreground">{SHEET_LEAD}</p>
-        <ul className="list-disc space-y-1.5 pl-4 leading-relaxed text-muted-foreground">
-          <li>{syncEnabled ? SHEET_SYNCED : SHEET_STAYS_LOCAL}</li>
-          <li>{SHEET_DOWNLOAD}</li>
-          <li>{SHEET_AI}</li>
-        </ul>
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 border-t pt-2.5 text-2xs">
-          <dt className="text-muted-foreground">Speech model</dt>
-          <dd className="text-foreground">{SPEECH_MODEL_NAME}</dd>
-          {runsOn && (
-            <>
-              <dt className="text-muted-foreground">Runs on</dt>
-              <dd className="text-foreground">{runsOn}</dd>
-            </>
-          )}
-        </dl>
-      </PopoverContent>
-    </Popover>
+    <InfoSheet label={`About ${FLOW_TITLE.toLowerCase()}`}>
+      <p className="leading-relaxed text-foreground">{SHEET_LEAD}</p>
+      <ul className="list-disc space-y-1.5 pl-4 leading-relaxed text-muted-foreground">
+        <li>{syncEnabled ? SHEET_SYNCED : SHEET_STAYS_LOCAL}</li>
+        <li>{SHEET_DOWNLOAD}</li>
+        <li>{SHEET_AI}</li>
+      </ul>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 border-t pt-2.5 text-2xs">
+        <dt className="text-muted-foreground">Speech model</dt>
+        <dd className="text-foreground">{SPEECH_MODEL_NAME}</dd>
+        {runsOn && (
+          <>
+            <dt className="text-muted-foreground">Runs on</dt>
+            <dd className="text-foreground">{runsOn}</dd>
+          </>
+        )}
+      </dl>
+    </InfoSheet>
   );
 }
 
