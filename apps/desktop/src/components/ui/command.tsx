@@ -34,7 +34,7 @@ function CommandDialog({
   return (
     <Dialog {...props}>
       <DialogPortal>
-        <DialogOverlay className="bg-black/50 backdrop-blur-[6px]" />
+        <DialogOverlay className="bg-overlay/50 backdrop-blur-[6px]" />
         <DialogPrimitive.Content
           data-slot="dialog-content"
           className="fixed left-[50%] top-[15%] z-50 grid w-full max-w-[640px] translate-x-[-50%] overflow-hidden rounded-xl border border-border/50 bg-popover p-0 shadow-2xl shadow-black/20 duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-[0.98] data-[state=open]:zoom-in-[0.98] data-[state=closed]:slide-out-to-top-[2%] data-[state=open]:slide-in-from-top-[2%]"

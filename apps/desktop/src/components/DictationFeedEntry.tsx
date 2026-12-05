@@ -77,7 +77,7 @@ export function DictationFeedEntry({
             {entry.ai_enabled === 1 && (
               <>
                 <span className="text-muted-foreground/40">·</span>
-                <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-2xs font-medium text-amber-600 dark:text-amber-400">
+                <span className="inline-flex items-center gap-0.5 rounded-full bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
                   <Bot className="h-2.5 w-2.5" />
                   AI
                 </span>
@@ -88,7 +88,7 @@ export function DictationFeedEntry({
                 <span className="text-muted-foreground/40">·</span>
                 <button
                   onClick={handleOpenNote}
-                  className="inline-flex items-center gap-0.5 rounded-full bg-blue-500/10 px-1.5 py-0.5 text-2xs font-medium text-blue-500 hover:bg-blue-500/20 transition-colors"
+                  className="inline-flex items-center gap-0.5 rounded-full bg-category-1/10 px-1.5 py-0.5 text-2xs font-medium text-category-1 hover:bg-category-1/20 transition-colors"
                 >
                   <FileText className="h-2.5 w-2.5" />
                   Note
@@ -111,7 +111,7 @@ export function DictationFeedEntry({
                     glyph.kind === "busy"
                       ? "text-muted-foreground"
                       : glyph.kind === "blocked"
-                        ? "text-amber-600 hover:bg-accent dark:text-amber-400"
+                        ? "text-foreground hover:bg-accent"
                         : playing
                           ? "text-primary hover:bg-accent hover:text-primary/80"
                           : "text-muted-foreground hover:bg-accent hover:text-foreground"
