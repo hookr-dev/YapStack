@@ -15,14 +15,14 @@ import type { DbChatMessage } from "@/lib/db";
 const {
   getChatMessagesMock,
   insertChatMessageMock,
-  getChatContextProfileIdMock,
-  resolveAndCreateClientMock,
+  getChatContextModelRefMock,
+  createAIClientMock,
   streamChatWithToolsMock,
 } = vi.hoisted(() => ({
   getChatMessagesMock: vi.fn(),
   insertChatMessageMock: vi.fn(),
-  getChatContextProfileIdMock: vi.fn(),
-  resolveAndCreateClientMock: vi.fn(),
+  getChatContextModelRefMock: vi.fn(),
+  createAIClientMock: vi.fn(),
   streamChatWithToolsMock: vi.fn(),
 }));
 
@@ -45,14 +45,14 @@ vi.mock("@/lib/db", async () => {
     ...actual,
     getChatMessages: getChatMessagesMock,
     insertChatMessage: insertChatMessageMock,
-    getChatContextProfileId: getChatContextProfileIdMock,
+    getChatContextModelRef: getChatContextModelRefMock,
   };
 });
 vi.mock("@/lib/ai", async () => {
   const actual = await vi.importActual<typeof import("@/lib/ai")>("@/lib/ai");
   return {
     ...actual,
-    resolveAndCreateClient: resolveAndCreateClientMock,
+    createAIClient: createAIClientMock,
     streamChatWithTools: streamChatWithToolsMock,
   };
 });
@@ -99,9 +99,21 @@ beforeEach(() => {
   vi.clearAllMocks();
   getChatMessagesMock.mockResolvedValue([]);
   insertChatMessageMock.mockResolvedValue(undefined);
-  getChatContextProfileIdMock.mockResolvedValue(null);
-  resolveAndCreateClientMock.mockReturnValue({ client: {}, model: "m" });
-  useAppStore.setState({ syncAppliedSeq: 0 });
+  getChatContextModelRefMock.mockResolvedValue(null);
+  createAIClientMock.mockReturnValue({});
+  useAppStore.setState((s) => ({
+    syncAppliedSeq: 0,
+    settings: {
+      ...s.settings,
+      aiConfig: {
+        providers: [
+          { id: "c", kind: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiKey: "sk-x", enabled: true },
+        ],
+        defaultModel: { kind: "openai", label: "OpenAI", model: "m" },
+        usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },
+      },
+    },
+  }));
 });
 
 // B2: chat_messages is synced, but the hook only read it on context change —

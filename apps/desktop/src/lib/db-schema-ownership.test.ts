@@ -32,7 +32,8 @@ describe("renderer schema ownership", () => {
     await db.createSession("s1", "MicOnly");
     await db.listSessionAudioParts("s1");
     await db.searchSegments("revenue");
-    await db.setChatContextProfileId("ctx", null);
+    await db.setChatContextModelRef("ctx", { kind: "openai", label: "OpenAI", model: "m" });
+    await db.backfillChatContextModelRefs({});
 
     const statements = [...executeMock.mock.calls, ...selectMock.mock.calls].map(
       ([q]) => q as string,

@@ -57,6 +57,7 @@ import type {
   EngineDescriptorDto,
   ParakeetModelInfoDto,
   SortformerModelInfoDto,
+  PolishStyleDto,
 } from "@/lib/tauri";
 import {
   createSession as dbCreateSession,
@@ -116,7 +117,7 @@ import {
   type LiveInsightResult,
   type LiveInsightStatus,
 } from "@/lib/insights";
-import type { AIConfig } from "@/lib/ai";
+import type { AIConfig, ModelRef, SlotModelChoice } from "@/lib/ai";
 import { normalizeSpeakerNames, type SpeakerKey } from "@/lib/speakers";
 import {
   DEFAULT_SYNC_SERVER_URL,
@@ -127,9 +128,12 @@ import {
   type SyncStatus,
 } from "@/lib/sync";
 import {
+  EMPTY_PROFILE_ERA_AI_CONFIG,
   migrateLegacyAISettings,
+  migrateProfilesToModelRefs,
   type LegacyAISettings,
   type LegacyDictationSlot,
+  type ProfileEraAIConfig,
 } from "@/lib/ai-config";
 import {
   trackSessionCreated,
@@ -154,12 +158,23 @@ export interface DictationSlot {
   id: string;
   name: string;
   enabled: boolean;
-  /** Profile to use for AI cleanup. null = no cleanup. */
-  profileId: string | null;
+  /** How much the on-device rules rewrite the text (docs/DICTATION_STYLES.md). */
+  style: DictationStyle;
+  /** The AI rewrite's model. "off" never sends dictated text to a model. */
+  model: SlotModelChoice;
   prompt: string;
   outputAction: DictationOutputAction;
   defaultBinding?: string;
 }
+
+/** A word or phrase dictation writes as `spelling`, also when the recognizer hears one of `soundsLike`. */
+export interface PersonalWord {
+  id: string;
+  spelling: string;
+  soundsLike: string[];
+}
+
+export type DictationStyle = PolishStyleDto;
 
 export type DictationActivationMode = "hold" | "toggle";
 
@@ -259,9 +274,10 @@ Rules:
 export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
   {
     id: "1",
-    name: "Raw Dictation",
+    name: "Dictate",
     enabled: true,
-    profileId: null,
+    style: "standard",
+    model: "off",
     prompt: "",
     outputAction: "paste",
     defaultBinding: "Control+Shift+D",
@@ -270,7 +286,8 @@ export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
     id: "2",
     name: "Clean & Focus",
     enabled: true,
-    profileId: null,
+    style: "standard",
+    model: "off",
     prompt: CLEAN_FOCUS_PROMPT,
     outputAction: "paste",
     defaultBinding: "Control+Shift+C",
@@ -279,7 +296,8 @@ export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
     id: "3",
     name: "Engineer",
     enabled: true,
-    profileId: null,
+    style: "standard",
+    model: "off",
     prompt: ENGINEER_PROMPT,
     outputAction: "paste",
     defaultBinding: "Control+Shift+X",
@@ -295,11 +313,11 @@ export const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
 /**
  * One-shot deep links into Settings. `"sync"` lands on the Sync tab; `"sync-setup"`
  * lands there AND opens the setup wizard (from first-run onboarding or the not-set-up
- * hero); `"ai-add-connection"` opens the AI connection editor; `"audio"` and
- * `"diagnostics"` land on the Audio and Advanced tabs.
+ * hero); `"ai"` lands on the AI page; `"audio"` and `"diagnostics"` land on the
+ * Audio and Advanced pages.
  */
 export type SettingsRequest =
-  | "ai-add-connection"
+  | "ai"
   | "sync"
   | "sync-setup"
   | "audio"
@@ -349,13 +367,20 @@ export interface Settings {
   bufferMaxSeconds: number;
   theme: ThemeMode;
   sidebarCollapsed: boolean;
-  /** AI Connection + Profile config (replaces the pre-refactor single-provider shape). */
+  /** AI providers and the default model choices. */
   aiConfig: AIConfig;
+  /**
+   * Profile id → model reference, written by the v35 migration and removed
+   * once the `chat_context_settings.model_ref` backfill has run. Keyless.
+   */
+  chatOverrideBackfill?: Record<string, ModelRef>;
   shortcutBindings: Record<string, string>;
   audioSaveLocation: string | null;
   audioExportFormat: "wav" | "mp3";
   mp3Bitrate: number;
   dictation: DictationSettings;
+  /** Words dictation always writes one way. Device-local; never sent to an AI provider. */
+  personalWords: PersonalWord[];
   /** Live insights — overlay-driven LLM extractions on a cadence trigger. */
   insights: InsightsSettings;
   showRecordingIndicator: boolean;
@@ -664,7 +689,7 @@ interface AppState {
   ) => void;
   /**
    * One-shot signal from anywhere in the app to land the user on a specific
-   * Settings location. Consumed by SettingsPanel + AITab + ConnectionsSection
+   * Settings location. Consumed by SettingsPanel and SyncTab
    * on mount, then cleared. `"sync"` (from the ambient sidebar glyph) opens the
    * Sync tab and is cleared by SettingsPanel itself. Single-value rather than a
    * queue — only the most recent intent matters. Cleared after consumption.
@@ -935,6 +960,7 @@ const defaultSettings: Settings = {
   audioExportFormat: "mp3",
   mp3Bitrate: 64,
   dictation: DEFAULT_DICTATION_SETTINGS,
+  personalWords: [],
   insights: DEFAULT_INSIGHTS_SETTINGS,
   showRecordingIndicator: true,
   analyticsEnabled: true,
@@ -3268,7 +3294,7 @@ function createAppStore() {
     }),
     {
       name: "yapstack-settings",
-      version: 33,
+      version: 36,
       partialize: (state) => ({
         settings: state.settings,
         // Non-secret sync handles only (server URL, enabled flag, cursor,
@@ -3382,7 +3408,7 @@ function createAppStore() {
         // (v8 originally backfilled state.settings.ai with DEFAULT_AI_SETTINGS.
         // After the Connection/Profile refactor the legacy `ai` field is no
         // longer read; v25 below populates `aiConfig` from whatever `ai`
-        // value exists, falling back to DEFAULT_AI_CONFIG when absent.
+        // value exists, falling back to an empty config when absent.
         // Pre-v8 users therefore start the new AI flow empty, which is the
         // greenfield default — they were on a years-old persisted state.)
         if (version < 9 && state.settings) {
@@ -3529,19 +3555,18 @@ function createAppStore() {
             | { slots?: LegacyDictationSlot[] }
             | undefined;
           if (legacy && dict?.slots) {
-            const { config, updatedSlots } = migrateLegacyAISettings(
+            const { config, slotProfileIds } = migrateLegacyAISettings(
               legacy,
               dict.slots,
             );
             old.aiConfig = config;
-            // Mutate each slot in place to add `profileId` while leaving the
-            // legacy `aiEnabled` field intact (consumers swap in Commit 6).
+            // Add `profileId` while leaving the legacy `aiEnabled` field intact.
             dict.slots = dict.slots.map((s, i) => ({
               ...s,
-              profileId: updatedSlots[i]?.profileId ?? null,
+              profileId: slotProfileIds[i] ?? null,
             }));
           } else if (!old.aiConfig) {
-            old.aiConfig = DEFAULT_AI_CONFIG;
+            old.aiConfig = structuredClone(EMPTY_PROFILE_ERA_AI_CONFIG);
           }
         }
         if (version < 26 && state.settings) {
@@ -3645,6 +3670,57 @@ function createAppStore() {
           if (old.selectedEngine !== "Parakeet") old.selectedEngine = "Parakeet";
           if (old.selectedParakeetVariant === "TdtV3")
             old.selectedParakeetVariant = "TdtV3Int8";
+        }
+        if (version < 35 && state.settings) {
+          // Providers and portable model references replace Connections,
+          // Profiles and Assignments (ADR 0012). Slots with no Profile become
+          // AI off; Insights with no Profile follow the default.
+          const old = state.settings as Record<string, unknown>;
+          const dict = old.dictation as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          const insights = old.insights as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          const slots = dict?.slots ?? [];
+          const insightSlots = insights?.slots ?? [];
+          const profileIdOf = (s: Record<string, unknown>) =>
+            typeof s.profileId === "string" ? s.profileId : null;
+          const migrated = migrateProfilesToModelRefs(
+            (old.aiConfig as ProfileEraAIConfig | undefined) ??
+              EMPTY_PROFILE_ERA_AI_CONFIG,
+            slots.map(profileIdOf),
+            insightSlots.map(profileIdOf),
+          );
+          old.aiConfig = migrated.config;
+          // Copies, not in-place edits: an earlier step may have seeded these
+          // slots from the module-level defaults by reference.
+          if (dict?.slots) {
+            dict.slots = slots.map(({ profileId: _, ...s }, i) => ({
+              ...s,
+              model: migrated.slotChoices[i],
+            }));
+          }
+          if (insights?.slots) {
+            insights.slots = insightSlots.map(({ profileId: _, ...s }, i) => ({
+              ...s,
+              model: migrated.insightChoices[i],
+            }));
+          }
+          if (Object.keys(migrated.chatOverrideRefs).length > 0) {
+            old.chatOverrideBackfill = migrated.chatOverrideRefs;
+          }
+        }
+        if (version < 36 && state.settings) {
+          // Dictation styles (docs/DICTATION_STYLES.md). Every existing slot
+          // becomes Verbatim, which keeps today's output; new installs start
+          // on Standard from the defaults.
+          const dict = state.settings.dictation as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          if (dict?.slots) {
+            dict.slots = dict.slots.map((slot) => ({ ...slot, style: "verbatim" }));
+          }
         }
         return state as unknown as { settings: Settings };
       },

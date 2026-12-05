@@ -28,7 +28,7 @@ import type { FileAttachment } from "@/lib/ai";
 import type { ActionDefinition } from "@/lib/ai-actions";
 import type { ContextSource } from "@/lib/ai-context";
 import { ContextPill } from "./ContextPill";
-import { ChatProfilePickerPill } from "./ChatProfilePickerPill";
+import { ChatModelPill } from "./ChatModelPill";
 import { useAppStore } from "@/stores/appStore";
 import { toast } from "sonner";
 
@@ -50,7 +50,7 @@ interface ChatInputBarProps {
   messagesExist: boolean;
   isExpanded: boolean;
   setIsExpanded: (value: boolean) => void;
-  /** Chat context key (used by the per-conversation Profile picker). */
+  /** Chat context key (used by the per-conversation model picker). */
   contextKey: string;
 }
 
@@ -227,7 +227,7 @@ export function ChatInputBar({
 
       {/* Context pills */}
       <div className="flex items-center gap-1.5 px-2 pb-2.5">
-        <ChatProfilePickerPill contextKey={contextKey} />
+        <ChatModelPill contextKey={contextKey} />
         <span className="text-muted-foreground/30 text-2xs select-none">|</span>
         {sources.map((source) => (
           <ContextPill
