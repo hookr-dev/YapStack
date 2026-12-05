@@ -3663,10 +3663,17 @@ function createAppStore() {
           if (old.selectedParakeetVariant === "TdtV3")
             old.selectedParakeetVariant = "TdtV3Int8";
         }
-        if (version < 35 && state.settings) {
+        const alreadyProviders =
+          state.settings !== undefined &&
+          Array.isArray(
+            (state.settings as { aiConfig?: { providers?: unknown } }).aiConfig?.providers,
+          );
+        if (version < 35 && state.settings && !alreadyProviders) {
           // Providers and portable model references replace Connections,
           // Profiles and Assignments (ADR 0012). Slots with no Profile become
-          // AI off; Insights with no Profile follow the default.
+          // AI off; Insights with no Profile follow the default. Skipped when
+          // the state already has providers: a persist version left below 35
+          // by a bad merge must not re-run this on migrated state.
           const old = state.settings as Record<string, unknown>;
           const dict = old.dictation as
             | { slots?: Array<Record<string, unknown>> }
