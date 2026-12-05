@@ -265,7 +265,7 @@ describe("geometry", () => {
 
   it("draws a notch whose ears meet the top edge and whose bottom is flat", () => {
     expect(notchPath(191, 32, 6, 14)).toBe(
-      "M0 0 L0 2 Q6 2 6 8 L6 18 Q6 32 20 32 L171 32 Q185 32 185 18 L185 8 Q185 2 191 2 L191 0Z",
+      "M0 0 Q6 0 6 6 L6 18 Q6 32 20 32 L171 32 Q185 32 185 18 L185 6 Q185 0 191 0Z",
     );
   });
 });
