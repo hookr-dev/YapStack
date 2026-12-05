@@ -1,6 +1,5 @@
 import type { ComponentProps } from "react";
-import type { PresenceState } from "@/lib/tauri";
-import { useShellPresence } from "@/hooks/useShellPresence";
+import type { ShellPresence } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import { rewindKeeping } from "@/lib/rewind-copy";
 import { cn } from "@/lib/utils";
@@ -9,19 +8,16 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-
-const DOT: Record<PresenceState, string> = {
-  idle: "bg-muted-foreground/60",
-  rewind_on: "bg-ready",
-  capture: "bg-capture",
-  needs_you: "bg-destructive",
-};
+import { PRESENCE_DOT } from "./presence-dot";
 
 /** Title-bar status: a dot plus the presence words from Rust. Green while
  *  Rewind is on and nothing is wrong, amber only while capture is in
  *  progress. Hovering Ready says what Rewind is keeping. */
-export function PresenceChip({ className, ...props }: ComponentProps<"button">) {
-  const presence = useShellPresence();
+export function PresenceChip({
+  presence,
+  className,
+  ...props
+}: ComponentProps<"button"> & { presence: ShellPresence | null }) {
   const bufferSeconds = useAppStore((s) => s.settings.bufferMaxSeconds);
   const emphasis =
     presence?.state === "capture" || presence?.state === "needs_you";
@@ -40,7 +36,7 @@ export function PresenceChip({ className, ...props }: ComponentProps<"button">) 
             data-state={presence.state}
             className={cn(
               "inline-block h-2 w-2 shrink-0 rounded-full transition-colors duration-(--duration-state) ease-(--ease-state)",
-              DOT[presence.state],
+              PRESENCE_DOT[presence.state],
             )}
             aria-hidden
           />
