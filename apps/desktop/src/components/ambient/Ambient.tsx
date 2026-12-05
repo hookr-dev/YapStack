@@ -21,6 +21,7 @@ import {
   listenEvent,
   type AmbientFlash,
   type AmbientSnapshot,
+  type InsightStateEvent,
 } from "@/lib/events";
 import { useShellPresence } from "@/hooks/useShellPresence";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
@@ -36,6 +37,7 @@ import {
   faceOf,
   fixedEnvelope,
   notchPath,
+  opens,
   padsOf,
   reduce,
   shapeOf,
@@ -50,6 +52,7 @@ import {
   type Size,
 } from "./model";
 import { CardBody, type AmbientActions } from "./parts";
+import { DrawerBody } from "./drawer";
 import { wingParts } from "./wings";
 import { SPRINGS, Spring } from "./spring";
 
@@ -128,12 +131,13 @@ function useRewindSeconds(active: boolean): number {
 }
 
 /** The ambient window: presence from Rust, the recording and events from
- *  the main window, and hover from Rust (macOS) or the page (Windows). It
+ *  the main window, and hover from Rust's hit test. It
  *  never loads the store or the database. */
 export function Ambient() {
   useOverlayStyles();
   const presence = useShellPresence();
   const [session, setSession] = useState<AmbientSnapshot["session"]>(null);
+  const [insight, setInsight] = useState<InsightStateEvent | null>(null);
   const [display, setDisplay] = useState<AmbientDisplay | null>(null);
   // Counts moves to another display, so even a move between two alike
   // displays remounts the surface.
@@ -171,7 +175,10 @@ export function Ambient() {
       timers.after("flash", FLASH_MS, () => dispatch({ type: "expire", flash: next }));
     };
     const unlisteners = [
-      listenEvent(EVENTS.AMBIENT_SNAPSHOT, (s) => setSession(s.session)),
+      listenEvent(EVENTS.AMBIENT_SNAPSHOT, (s) => {
+        setSession(s.session);
+        setInsight(s.insight);
+      }),
       listenEvent(EVENTS.AMBIENT_FLASH, flash),
       listenEvent(EVENTS.DICTATION_STATE, (e) => {
         if (e.state === "pasted") flash({ kind: "pasted" });
@@ -179,7 +186,7 @@ export function Ambient() {
       listenEvent(EVENTS.OVERLAY_PANEL_VISIBILITY, (v) => {
         if (v.label === WINDOWS.DICTATION) setDictationUp(v.visible);
       }),
-      ...(isMac ? [listenEvent(EVENTS.AMBIENT_HOVER, hover)] : []),
+      listenEvent(EVENTS.AMBIENT_HOVER, hover),
     ];
     void Promise.all(unlisteners).then(() => emitEvent(EVENTS.AMBIENT_REQUEST_SNAPSHOT));
     // Learn the display. The window starts hidden, and an empty fit keeps it so.
@@ -199,6 +206,18 @@ export function Ambient() {
     timers.after("blocked", BLOCKED_CARD_MS, () => dispatch({ type: "dismiss" }));
   }, [blocked, timers]);
 
+  // Live insights docked here: a drawer under the wings while recording.
+  // Docking (a new recording, or a card put back) opens it; a new result
+  // under a folded drawer marks the wings.
+  const docked = insight !== null;
+  useEffect(() => {
+    if (docked) dispatch({ type: "expand" });
+  }, [docked]);
+  const resultAt = insight?.generatedAt ?? null;
+  useEffect(() => {
+    if (resultAt) dispatch({ type: "result" });
+  }, [resultAt]);
+
   const actions = useMemo<AmbientActions>(
     () => ({
       stop: () => {
@@ -214,12 +233,17 @@ export function Ambient() {
         void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, "app");
       },
       installUpdate: () => void emitEvent(EVENTS.TRAY_PANEL_RUN, "install_update"),
+      collapse: () => dispatch({ type: "collapse" }),
+      tearOff: () => void emitEvent(EVENTS.INSIGHT_PLACE, "torn"),
+      pick: (insightId) => void emitEvent(EVENTS.INSIGHT_CHANGE_ACTIVE, { insightId }),
+      off: () => void emitEvent(EVENTS.INSIGHT_HIDE_REQUEST),
+      openSettings: () => void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, "settings"),
     }),
     [],
   );
 
   const face: Face = display
-    ? faceOf(activity, state, display, sharesDictationSpot(display) && dictationUp)
+    ? faceOf(activity, state, display, sharesDictationSpot(display) && dictationUp, docked)
     : { kind: "hidden" };
   const showsRewind =
     (face.kind === "wings" && face.parts === "rewind") ||
@@ -264,10 +288,13 @@ export function Ambient() {
       activity={activity}
       presence={presence}
       flash={state.flash}
+      insight={insight}
+      unseen={state.unseen}
       rewindSeconds={rewindSeconds}
       actions={actions}
-      onHover={hover}
-      onClick={() => dispatch({ type: "click" })}
+      onClick={() =>
+        dispatch(face.kind === "drawer" && face.peek ? { type: "expand" } : { type: "click" })
+      }
       onDisplay={onDisplay}
     />
   );
@@ -279,9 +306,12 @@ export interface AmbientSurfaceProps {
   activity: Activity;
   presence: ShellPresence | null;
   flash: AmbientFlash | null;
+  /** Docked live insights; while set, a notch's window keeps room for the
+   *  drawer. */
+  insight: InsightStateEvent | null;
+  unseen: boolean;
   rewindSeconds: number;
   actions: AmbientActions;
-  onHover: (inside: boolean) => void;
   onClick: () => void;
   /** The display the last fit read. */
   onDisplay: (display: AmbientDisplay) => void;
@@ -293,6 +323,8 @@ interface Layer {
   key: string;
   parts: Parts;
   card: boolean;
+  drawer: { insight: InsightStateEvent; peek: boolean } | null;
+  unseen: boolean;
   activity: Activity;
   presence: ShellPresence | null;
   flash: AmbientFlash | null;
@@ -314,9 +346,10 @@ export function AmbientSurface({
   activity,
   presence,
   flash,
+  insight,
+  unseen,
   rewindSeconds,
   actions,
-  onHover,
   onClick,
   onDisplay,
 }: AmbientSurfaceProps) {
@@ -366,12 +399,19 @@ export function AmbientSurface({
   useLayoutEffect(() => spring.set(spring.current), [spring]);
 
   const parts =
-    face.kind === "card" ? cardParts(activity) : face.kind === "wings" ? face.parts : null;
+    face.kind === "card"
+      ? cardParts(activity)
+      : face.kind === "wings" || face.kind === "drawer"
+        ? face.parts
+        : null;
+  const drawer = face.kind === "drawer" && insight ? { insight, peek: face.peek } : null;
   const layer: Layer | null = parts
     ? {
-        key: face.kind === "card" ? `card-${activity.kind}` : `wings-${parts}`,
+        key: face.kind === "wings" ? `wings-${parts}` : `${face.kind}-${activity.kind}`,
         parts,
         card: face.kind === "card",
+        drawer,
+        unseen,
         activity,
         presence,
         flash,
@@ -417,6 +457,7 @@ export function AmbientSurface({
   const lastTarget = useRef("");
   const lastFace = useRef<Face["kind"]>("hidden");
   const levels = drawsLevels(face, activity);
+  const drawerRoom = insight !== null;
 
   const sync = useCallback(() => {
     const content: Measured = {
@@ -427,7 +468,7 @@ export function AmbientSurface({
     const layerWidth = (s: Shape) => `${notch ? s.w - 2 * s.rt : s.w}px`;
     // The card's width doesn't depend on its body: set it first, so the
     // body is measured wrapped at the width it will show at.
-    if (layerRef.current && face.kind === "card") {
+    if (layerRef.current && opens(face)) {
       layerRef.current.style.width = layerWidth(shapeOf(face, display, content, isMac));
     }
     const measured = { ...content, body: bodyRef.current?.offsetHeight ?? 0 };
@@ -435,18 +476,21 @@ export function AmbientSurface({
     if (layerRef.current) layerRef.current.style.width = layerWidth(shape);
     const pads = padsOf(face, display);
     const rest = envelopeOf(face, shape, pads);
-    const target = JSON.stringify([shape, rest, levels]);
+    const target = JSON.stringify([shape, rest, levels, drawerRoom]);
     if (target === lastTarget.current) return;
     lastTarget.current = target;
 
     const from = lastFace.current;
     lastFace.current = face.kind;
-    const params =
-      face.kind === "card" ? SPRINGS.open : from === "card" ? SPRINGS.close : SPRINGS.lift;
+    const params = opens(face)
+      ? SPRINGS.open
+      : from === "card" || from === "drawer"
+        ? SPRINGS.close
+        : SPRINGS.lift;
     const gen = ++generation.current;
     const fixed = display.kind === "notch" && face.kind !== "hidden";
     const moving = fixed
-      ? fixedEnvelope(display, frame.current, rest)
+      ? fixedEnvelope(display, frame.current, rest, drawerRoom)
       : transitionEnvelope(frame.current, rest);
     const settled = fixed ? moving : rest;
     const at = (s: { w: number; h: number }, window: Size) =>
@@ -472,7 +516,7 @@ export function AmbientSurface({
         reducedMotion(),
       );
     });
-  }, [face, display, notch, levels, spring, fit]);
+  }, [face, display, notch, levels, drawerRoom, spring, fit]);
 
   useLayoutEffect(sync);
 
@@ -493,8 +537,6 @@ export function AmbientSurface({
     role: "status",
     "aria-label": "YapStack",
     onClick,
-    onPointerEnter: isMac ? undefined : () => onHover(true),
-    onPointerLeave: isMac ? undefined : () => onHover(false),
   } as const;
 
   const edge = top ? "top-0" : "bottom-0";
@@ -507,18 +549,26 @@ export function AmbientSurface({
       rewindSeconds: l.rewindSeconds,
       actions,
       inCard: l.card,
+      unseen: l.unseen,
     });
     const body = l.card ? (
       <div ref={live ? bodyRef : undefined}>
         <CardBody activity={l.activity} presence={l.presence} actions={actions} />
       </div>
+    ) : l.drawer ? (
+      <div ref={live ? bodyRef : undefined}>
+        <DrawerBody insight={l.drawer.insight} bottom={!top} peek={l.drawer.peek} actions={actions} />
+      </div>
     ) : null;
+    // Above a taskbar the drawer hangs upward: its body over the wings.
+    const order = l.drawer && !top ? "flex flex-col-reverse" : null;
     const props = live
       ? {
           ref: layerRef,
           className: cn(
             "absolute left-1/2 -translate-x-1/2 animate-morph-in motion-reduce:animate-morph-in-reduced",
             edge,
+            order,
           ),
         }
       : {
@@ -526,7 +576,7 @@ export function AmbientSurface({
           "aria-hidden": true,
           "data-outgoing": true,
           onAnimationEnd: onFaded,
-          className: cn("pointer-events-none absolute inset-x-0 animate-morph-out", edge),
+          className: cn("pointer-events-none absolute inset-x-0 animate-morph-out", edge, order),
         };
     if (notch) {
       return (

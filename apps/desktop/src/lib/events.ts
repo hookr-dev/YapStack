@@ -139,7 +139,6 @@ export type DictationStateEvent = {
 export const WINDOWS = {
   MAIN: "main",
   DICTATION: "dictation",
-  RECORDING_INDICATOR: "recording-indicator",
   INSIGHT: "insight",
   TRAY_PANEL: "tray-panel",
   AMBIENT: "ambient",
@@ -187,7 +186,7 @@ export const EVENTS = {
   TRAY_PANEL_RUN: "tray-panel:run",
   TRAY_PANEL_SET_HIDE_TEXT: "tray-panel:set-hide-text",
 
-  // Ambient notch or pill. Rust reports hover (macOS) and the pointer
+  // Ambient notch or pill. Rust reports hover and the pointer
   // settling on another display; main pushes snapshots and flashes, and
   // answers the window's snapshot request when it loads.
   AMBIENT_HOVER: "ambient:hover",
@@ -207,37 +206,40 @@ export const EVENTS = {
   // Dictation
   DICTATION_STATE: "dictation:state",
 
-  // Recording indicator
-  RECORDING_INDICATOR_ACTIVE: "recording-indicator:active",
-  RECORDING_INDICATOR_OPEN_MAIN: "recording-indicator:open-main",
-
-  // Insight overlay
+  // Live insights. Main owns the state and pushes it to the torn-off card
+  // (and, docked, to the ambient surface inside its snapshot); the surfaces
+  // send back the user's picks.
   INSIGHT_STATE: "insight:state",
+  /** Card → main: send the current state, as the card just loaded. */
+  INSIGHT_REQUEST_STATE: "insight:request-state",
   INSIGHT_HIDE_REQUEST: "insight:hide-request",
   INSIGHT_CHANGE_ACTIVE: "insight:change-active",
-  /** Main → overlay: whether the overlay window is currently shown. The
-   *  overlay gates its cursor-position poll on this so the hidden window
-   *  doesn't run Tauri IPC ~17×/sec while insights are off or no session is
-   *  live (its webview is created at startup and never unmounts). */
-  INSIGHT_VISIBILITY: "insight:visibility",
+  /** Surface → main: dock the insight in the ambient surface, or tear it
+   *  off into its own card. */
+  INSIGHT_PLACE: "insight:place",
 } as const;
 
-/** Payload for {@link EVENTS.INSIGHT_STATE}. Emitted by the main window's
- *  overlay controller whenever the Active Insight's runtime state changes.
- *  The overlay window listens and renders. */
+/** Where live insights show: hung from the ambient surface, or in a card of
+ *  their own the user tore off. */
+export type InsightPlacement = "docked" | "torn";
+
+/** Payload for {@link EVENTS.INSIGHT_STATE}: the Current Insight's runtime
+ *  state, projected by the main window for surfaces that don't load the
+ *  store. */
 export interface InsightStateEvent {
   insightName: string;
   status: "idle" | "running" | "error";
   content: string | null;
+  /** `content` as sanitized HTML, rendered in main so the surfaces don't
+   *  load the Markdown pipeline. */
+  html: string | null;
   generatedAt: string | null;
   error: string | null;
   /** Current Insight id (or `null` when no insight is running). Reflects
-   *  the runtime `currentInsightId` from the main window's store; used by
-   *  the overlay's in-header switcher to render the checked state. */
+   *  the runtime `currentInsightId` from the main window's store; the
+   *  in-header picker marks it. */
   currentInsightId: string | null;
-  /** All currently-enabled Insight slots — populated so the overlay's
-   *  in-header switcher has a list to render without needing direct
-   *  Zustand access. */
+  /** Every Insight slot, for the in-header picker. */
   slots: { id: string; name: string }[];
   /** Draw the result as neutral bars (the Hide text setting). */
   hideText: boolean;
@@ -284,6 +286,9 @@ export type TrayPanelAction = "start_rewind" | "install_update" | PresenceAction
  *  it is stopping. */
 export interface AmbientSnapshot {
   session: { title: string; startedAt: number | null } | null;
+  /** Live insights docked in the surface, or null while they are off or
+   *  torn off. */
+  insight: InsightStateEvent | null;
 }
 
 /** Payload for {@link EVENTS.AMBIENT_FLASH}: something that just happened,
@@ -298,10 +303,9 @@ export interface OverlayPanelVisibility {
   visible: boolean;
 }
 
-/** Payload for {@link EVENTS.INSIGHT_CHANGE_ACTIVE}. Emitted by the overlay
- *  when the user picks a different Insight (or "None") from the in-header
- *  switcher; the main-window controller listens and writes the change to
- *  Zustand. `null` disables the active assignment entirely. */
+/** Payload for {@link EVENTS.INSIGHT_CHANGE_ACTIVE}: the user picked another
+ *  Insight in a surface's header. Main writes it to the runtime Current
+ *  Insight only. */
 export interface InsightChangeActiveEvent {
   insightId: string | null;
 }
@@ -344,12 +348,11 @@ type EventPayloadMap = {
   [EVENTS.APP_CONFIRM_QUIT]: void;
   [EVENTS.APP_QUIT_CONFIRMED]: void;
   [EVENTS.DICTATION_STATE]: DictationStateEvent;
-  [EVENTS.RECORDING_INDICATOR_ACTIVE]: boolean;
-  [EVENTS.RECORDING_INDICATOR_OPEN_MAIN]: void;
   [EVENTS.INSIGHT_STATE]: InsightStateEvent;
+  [EVENTS.INSIGHT_REQUEST_STATE]: void;
   [EVENTS.INSIGHT_HIDE_REQUEST]: void;
   [EVENTS.INSIGHT_CHANGE_ACTIVE]: InsightChangeActiveEvent;
-  [EVENTS.INSIGHT_VISIBILITY]: boolean;
+  [EVENTS.INSIGHT_PLACE]: InsightPlacement;
 };
 
 type EventName = keyof EventPayloadMap;

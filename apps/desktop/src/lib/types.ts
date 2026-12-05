@@ -362,35 +362,6 @@ async hideOverlayPanel(label: string) : Promise<Result<null, CommandError>> {
     else return { status: "error", error: e  as any };
 }
 },
-/**
- * Global cursor position in physical pixels, in screen coordinate space.
- * Used by the Insight overlay to implement region-based click-through:
- * the JS polls this and toggles click-through based on whether the cursor
- * falls inside the overlay's header strip or its body.
- */
-async getCursorPosition() : Promise<Result<[number, number], CommandError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("get_cursor_position") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Toggle click-through (mouse-event pass-through) on an overlay window.
- * On macOS we *must* call `set_ignores_mouse_events` on the underlying
- * NSPanel — Tauri's JS `setIgnoreCursorEvents` routes through the
- * pre-conversion NSWindow handle and silently no-ops after
- * `tauri-nspanel` swaps in its panel subclass.
- */
-async setOverlayIgnoreCursorEvents(label: string, ignore: boolean) : Promise<Result<null, CommandError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("set_overlay_ignore_cursor_events", { label, ignore }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async getShellPresence() : Promise<ShellPresence> {
     return await TAURI_INVOKE("get_shell_presence");
 },
@@ -431,11 +402,10 @@ async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
  * A surface appears on the display under the pointer and stays there while
  * shown. An empty envelope hides it. `levels` says whether the fitted face
  * draws the live level, which streams only while it does. `hit` is the rect
- * the page draws in, in the window's top-left space: on macOS the window
- * takes clicks and reports hover only there, and a fit whose `hit` is
- * exactly a notch is the bare notch at rest; elsewhere the page tracks
- * hover itself. Returns the display this fit was placed for; when it is not
- * the one the page drew for, the window stays hidden.
+ * the page draws in, in the window's top-left space: the window takes
+ * clicks and reports hover only there, and a fit whose `hit` is exactly a
+ * notch is the bare notch at rest. Returns the display this fit was placed
+ * for; when it is not the one the page drew for, the window stays hidden.
  */
 async fitAmbient(width: number, height: number, levels: boolean, hit: WindowRect | null) : Promise<Result<AmbientDisplay, CommandError>> {
     try {

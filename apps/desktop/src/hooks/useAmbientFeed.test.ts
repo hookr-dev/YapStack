@@ -11,7 +11,8 @@ import {
 } from "@/test/tauri-mocks";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import type { DbSession } from "@/lib/db";
-import { EVENTS } from "@/lib/events";
+import { EVENTS, type AmbientSnapshot } from "@/lib/events";
+import { buildInsight } from "@/lib/insights";
 import { useAppStore } from "@/stores/appStore";
 import { useAmbientFeed } from "./useAmbientFeed";
 
@@ -55,11 +56,12 @@ describe("useAmbientFeed", () => {
   it("pushes the recording in progress, and again when the window asks", async () => {
     renderHook(() => useAmbientFeed());
     await act(async () => {});
-    expect(sent(EVENTS.AMBIENT_SNAPSHOT)).toEqual([{ session: null }]);
+    expect(sent(EVENTS.AMBIENT_SNAPSHOT)).toEqual([{ session: null, insight: null }]);
 
     act(() => useAppStore.setState({ activeSessionId: "s1", activeSessionStartTime: NOW }));
     expect(sent(EVENTS.AMBIENT_SNAPSHOT).slice(-1)[0]).toEqual({
       session: { title: "Standup", startedAt: NOW },
+      insight: null,
     });
     // A change the snapshot doesn't read sends nothing.
     act(() => useAppStore.setState({ isPlaying: true }));
@@ -70,7 +72,44 @@ describe("useAmbientFeed", () => {
 
     // Stopping ends the live wings before the save finishes.
     act(() => useAppStore.setState({ sessionStopping: true }));
-    expect(sent(EVENTS.AMBIENT_SNAPSHOT).slice(-1)[0]).toEqual({ session: null });
+    expect(sent(EVENTS.AMBIENT_SNAPSHOT).slice(-1)[0]).toEqual({ session: null, insight: null });
+  });
+
+  it("carries live insights while docked, and drops them once torn off", async () => {
+    const insights = {
+      enabled: true,
+      defaultInsightId: null,
+      slots: [{ ...buildInsight("Action items"), id: "i1" }],
+    };
+    useAppStore.setState((s) => ({
+      settings: { ...s.settings, insights, hideText: false },
+      liveTranscriptionActive: true,
+      currentInsightId: "i1",
+      insightPlacement: "docked",
+      liveInsightStatus: "idle",
+      liveInsightError: null,
+      liveInsightResult: {
+        insightId: "i1",
+        content: "- Ship it",
+        generatedAt: "2026-12-04T09:59:40Z",
+        segmentCountAtRun: 3,
+      },
+    }));
+    renderHook(() => useAmbientFeed());
+    await act(async () => {});
+    const last = () => sent(EVENTS.AMBIENT_SNAPSHOT).slice(-1)[0] as AmbientSnapshot;
+    expect(last().insight).toMatchObject({
+      insightName: "Action items",
+      content: "- Ship it",
+      currentInsightId: "i1",
+      slots: [{ id: "i1", name: "Action items" }],
+    });
+    expect(last().insight?.html).toContain("<li>");
+
+    act(() => useAppStore.setState({ insightPlacement: "torn" }));
+    expect(last().insight).toBeNull();
+    act(() => useAppStore.setState({ insightPlacement: "docked", liveTranscriptionActive: false }));
+    expect(last().insight).toBeNull();
   });
 
   it("flashes Saved when a stop finishes, with the recording's length", async () => {

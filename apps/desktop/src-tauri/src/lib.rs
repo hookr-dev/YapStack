@@ -17,8 +17,6 @@ const WINDOW_MAIN: &str = "main";
 #[cfg(target_os = "macos")]
 const WINDOW_DICTATION: &str = "dictation";
 #[cfg(target_os = "macos")]
-const WINDOW_RECORDING_INDICATOR: &str = "recording-indicator";
-#[cfg(target_os = "macos")]
 const WINDOW_INSIGHT: &str = "insight";
 
 use std::collections::HashSet;
@@ -358,8 +356,6 @@ pub fn run() {
             commands::set_autostart_enabled,
             commands::show_overlay_panel,
             commands::hide_overlay_panel,
-            commands::get_cursor_position,
-            commands::set_overlay_ignore_cursor_events,
             commands::presence::get_shell_presence,
             commands::presence::claim_shell_presence,
             commands::tray_panel::hide_tray_panel,
@@ -415,8 +411,6 @@ pub fn run() {
             commands::set_autostart_enabled,
             commands::show_overlay_panel,
             commands::hide_overlay_panel,
-            commands::get_cursor_position,
-            commands::set_overlay_ignore_cursor_events,
             commands::presence::get_shell_presence,
             commands::presence::claim_shell_presence,
             commands::tray_panel::hide_tray_panel,
@@ -1077,23 +1071,15 @@ pub fn run() {
 
             // Convert overlay windows to NSPanels for fullscreen visibility
             #[cfg(target_os = "macos")]
-            for label in [WINDOW_DICTATION, WINDOW_RECORDING_INDICATOR, WINDOW_INSIGHT] {
+            for label in [WINDOW_DICTATION, WINDOW_INSIGHT] {
                 if let Some(window) = app.get_webview_window(label) {
                     let panel = window
                         .to_panel::<OverlayPanel>()
                         .expect("failed to convert overlay window to panel");
                     panel.set_level(PanelLevel::MainMenu.value());
-                    // Base panel style: non-activating so clicking it never
-                    // steals focus from the app the user is working in. The
-                    // insight overlay is additionally user-resizable (its
-                    // tauri.conf entry sets `resizable: true`); without the
-                    // Resizable mask bit here, NSPanel conversion would silently
-                    // drop that. The dictation bubble and recording indicator
-                    // are intentionally fixed-size, so they keep the bare mask.
-                    let mut style = StyleMask::empty().nonactivating_panel();
-                    if label == WINDOW_INSIGHT {
-                        style = style.resizable();
-                    }
+                    // Non-activating, so clicking it never steals focus from
+                    // the app the user is working in.
+                    let style = StyleMask::empty().nonactivating_panel();
                     if let Err(e) = panel.set_style_mask(style.into()) {
                         tracing::error!(window = label, "failed to set panel style mask: {e}");
                     }

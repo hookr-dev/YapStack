@@ -564,6 +564,26 @@
   .ai-chat-markdown.markdown-overlay li {
     margin: 0.15rem 0;
   }
+  /* Insight text on the black ambient drawer and the torn-off card. */
+  .markdown-hud li::marker {
+    color: var(--hud-muted);
+  }
+  .markdown-hud code,
+  .markdown-hud pre {
+    background: color-mix(in oklch, var(--hud-foreground) 10%, transparent);
+  }
+  .markdown-hud blockquote,
+  .markdown-hud hr {
+    border-color: var(--hud-edge);
+    color: var(--hud-muted);
+  }
+  .markdown-hud ::selection {
+    background: color-mix(in oklch, var(--hud-foreground) 25%, transparent);
+  }
+  .hud-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in oklch, var(--hud-foreground) 22%, transparent) transparent;
+  }
 
   .keybind-display {
     font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
