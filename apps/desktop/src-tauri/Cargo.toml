@@ -149,6 +149,9 @@ libc = { version = "0.2", optional = true }
 
 [target."cfg(target_os = \"macos\")".dependencies]
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
+# Blocks for the ambient surface's pointer monitors. Already in the tree
+# through objc2-app-kit; same version so cargo deduplicates it.
+block2 = "0.6"
 # CoreAudio FFI for the dictation duck feature (system_volume module).
 # Same version pinned in yapstack-audio so cargo deduplicates the build.
 coreaudio-sys = { version = "0.2", default-features = false, features = ["core_audio"] }
