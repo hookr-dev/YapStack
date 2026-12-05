@@ -160,7 +160,7 @@ struct AIConnectView: View {
         switch kind {
         case .foundationModels:
             "Apple’s on-device model rewrites text on this iPhone. Nothing you dictate leaves it."
-        case .openai, .openrouter:
+        case .openai, .anthropic, .gemini, .openrouter:
             "Paste an API key. YapStack checks it by listing your models."
         case .custom:
             "Enter the address of a server that speaks the OpenAI API."

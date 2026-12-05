@@ -91,7 +91,7 @@ struct AIProvidersView: View {
             }
 
             Section {
-                ForEach(AIProviderKind.listOrder) { kind in
+                ForEach(AIProviderKind.allCases) { kind in
                     HStack(spacing: 12) {
                         ProviderMarkView(kind: kind)
                             .foregroundStyle(.inkSecondary)
