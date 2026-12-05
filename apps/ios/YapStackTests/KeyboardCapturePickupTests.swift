@@ -15,6 +15,7 @@ struct KeyboardCapturePickupTests {
     private func makeModel() -> CaptureModel {
         CaptureModel(
             directory: root.appending(path: "Recordings"),
+            databaseURL: root.appending(path: "yapstack.db"),
             speechInstaller: ModelInstaller(manifest: .parakeetTdtV3CoreML, parentDirectory: root.appending(path: "Models")),
             transcription: TranscriptionScheduler(loader: MissingModel())
         )

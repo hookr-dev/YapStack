@@ -15,6 +15,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 yapstack-audio = { path = "../../../crates/yapstack-audio" }
 yapstack-common = { path = "../../../crates/yapstack-common" }
+yapstack-polish = { path = "../../../crates/yapstack-polish" }
+yapstack-schema = { path = "../../../crates/yapstack-schema" }
 yapstack-transcription = { path = "../../../crates/yapstack-transcription" }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

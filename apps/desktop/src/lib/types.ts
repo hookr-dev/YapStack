@@ -279,6 +279,23 @@ async clipboardPaste(text: string, autoPaste: boolean) : Promise<Result<null, Co
     else return { status: "error", error: e  as any };
 }
 },
+async polishText(text: string, style: PolishStyleDto) : Promise<PolishedTextDto> {
+    return await TAURI_INVOKE("polish_text", { text, style });
+},
+/**
+ * Replaces the personal words every later dictation is polished with.
+ */
+async setPolishLexicon(words: PersonalWordDto[]) : Promise<void> {
+    await TAURI_INVOKE("set_polish_lexicon", { words });
+},
+/**
+ * Writes each personal word found in `text` in its saved spelling and
+ * leaves every other character as it was. Used on an AI rewrite, which
+ * never receives the personal words.
+ */
+async restorePolishSpellings(text: string) : Promise<string> {
+    return await TAURI_INVOKE("restore_polish_spellings", { text });
+},
 /**
  * Reduce the system output volume by `amount` (0.0..=1.0) of its current
  * level — i.e. land on `current * (1 - amount)`. Snapshots the prior
@@ -1082,6 +1099,16 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+export type PersonalWordDto = { spelling: string; soundsLike: string[] }
+/**
+ * A dictation slot's style. `docs/DICTATION_STYLES.md` defines each one.
+ */
+export type PolishStyleDto = "verbatim" | "standard" | "formal" | "casual"
+export type PolishedTextDto =
+/**
+ * Nothing worth delivering: empty, punctuation or only hesitations.
+ */
+{ kind: "nonActionable" } | { kind: "text"; text: string }
 /**
  * The workspace's sync capability levels as lane status shows them.
  */

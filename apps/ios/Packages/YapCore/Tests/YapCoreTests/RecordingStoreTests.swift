@@ -94,6 +94,28 @@ struct RecordingStoreTests {
         #expect(!RecordingState.transcribed(text: "hi").needsTranscript)
         #expect(!RecordingState.capturing.needsTranscript)
     }
+
+    @Test func removingAnEntryKeepsTheAudio() throws {
+        let recording = Recording(kind: .voiceNote, startedAt: Date(), duration: 3, state: .transcribed(text: "hi"))
+        try store.upsert(recording)
+        try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+        try Data([1, 2, 3]).write(to: store.audioURL(for: recording))
+
+        #expect(try store.removeEntry(recording.id).isEmpty)
+        #expect(try store.load().isEmpty)
+        #expect(store.audioURL(id: recording.id) == store.audioURL(for: recording))
+        #expect(FileManager.default.fileExists(atPath: store.audioURL(for: recording).path))
+    }
+
+    @Test func kindsAreKeptBySessionID() throws {
+        let kinds = RecordingKinds(directory: store.directory)
+        #expect(try kinds.load().isEmpty)
+        try kinds.set(.meeting, for: "a")
+        try kinds.set(.voiceNote, for: "b")
+        try kinds.remove("a")
+        try kinds.remove("missing")
+        #expect(try kinds.load() == ["b": .voiceNote])
+    }
 }
 
 struct RecordingJournalTests {

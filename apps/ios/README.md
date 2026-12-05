@@ -6,6 +6,8 @@ A capture app for meetings and voice notes. v1 records on the iPhone, transcribe
 
 ```bash
 brew install xcodegen
+scripts/build-ios-ffi.sh        # from the repo root; YapPolish's Rust library (the keyboard's)
+scripts/build-ios-ffi.sh full   # YapLibrary's (the app's)
 cd apps/ios
 xcodegen generate
 open YapStack.xcodeproj
@@ -14,7 +16,8 @@ open YapStack.xcodeproj
 xcodebuild -project YapStack.xcodeproj -scheme YapStack \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
 
-# App tests (App Intents against a fake router) plus the package tests, on the simulator
+# App tests (App Intents against a fake router) plus the package tests, including the
+# Swift/Rust polish parity tests, on the simulator
 xcodebuild -project YapStack.xcodeproj -scheme YapStack \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
 
@@ -48,6 +51,8 @@ Debug builds take launch arguments for screenshots and simulator runs:
 - `YapWidgets/`: the Live Activity (Dynamic Island and Lock Screen) and the Control Center controls. `Shared/CaptureIntents.swift` holds the App Intents both targets compile; the system runs them in the app.
 - `Packages/YapCore/`: Swift code shared by every target: the recording model, store and words-free journal, the keyboard's dictation exchange (`DictationExchange`: one writer per App Group file, plus Darwin signals and the level in Darwin notify state), the Live Activity's attributes, and `TranscriptionScheduler`. The scheduler owns the app's one speech model. It runs dictations before recordings waiting in the backlog, one job at a time. It unloads the model when no job is waiting and nothing keeps the model loaded, or on a memory warning when the model is idle.
 - `Packages/YapCore/Sources/YapSpeech/`: linked by the app only. Parakeet TDT v3 on CoreML through FluidAudio, pinned to the desktop's version and model revision (ADR 0008), and the installer that downloads the model after the user agrees and checks every file's SHA-256.
+- `Packages/YapPolish/`: dictation polish from `crates/yapstack-polish`, called through UniFFI. `scripts/build-ios-ffi.sh` writes its XCFramework and generated Swift bindings (both gitignored), so run it before `xcodegen generate` and again after the polish crate changes. Its parity tests run the crate's `tests/vectors.json` and the `docs/DICTATION_STYLES.md` examples through the bindings and expect the Rust output byte for byte.
+- `Packages/YapLibrary/`: the app's library, kept in the desktop's `yapstack.db` schema through the `full` build of `crates/yapstack-mobile-ffi` (migrations from `yapstack-schema`, reads and full-text search from `yapstack-library`). Linked by the app only. Recordings on their way to a transcript stay in the device-local `recordings.json`; a finished transcript moves into the database, and its audio stays a device-local file named by its id. Each launch moves any transcribed recording the index still holds, which is how the first launch imports the old index and how a move cut short finishes. Meeting or voice note isn't in the desktop's schema, so it stays device-local in `recording-kinds.json`. Its tests run the desktop's `fts_match.json` vectors and an import cut short and relaunched.
 - `YapStack/Theme.swift`: the palette is the system's monochrome label, fill and background colours plus one hue, capture amber (`Colors.xcassets`), which means a recording is in progress and nothing else. Red is for errors only, and there is no green.
 - `YapStack/Screens/SettingsView.swift`: Settings mirrors the desktop's settings pages. `Packages/YapCore/Sources/YapCore/Settings/` holds the search index (the desktop's keywords and ranking), the provider kinds, and `DictationSlot` with the desktop's default slots, which `Tests/Fixtures/dictation-slots.json` pins (see `Tests/Fixtures/README.md`).
 - `Packages/YapCore/Sources/YapCore/Level/`: the audio-to-level mapping, envelope and peak-bin waveform summary every level graphic shares. `Tests/Fixtures/level-vectors.json` holds the vectors each platform's helper must reproduce.
