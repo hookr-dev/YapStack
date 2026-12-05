@@ -8,8 +8,8 @@ struct AIConnectView: View {
     @Environment(AISettings.self) private var ai
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    let kind: AIProviderKind
 
+    @State private var kind: AIProviderKind
     @State private var key = ""
     @State private var address: String
     @State private var label = ""
@@ -23,9 +23,13 @@ struct AIConnectView: View {
     }
 
     init(kind: AIProviderKind) {
-        self.kind = kind
+        _kind = State(initialValue: kind)
         _address = State(initialValue: kind.defaultBaseURL)
         #if DEBUG
+        // `-connectKey <text>` types a key, for screenshots of the key-format note.
+        if let typed = UserDefaults.standard.string(forKey: "connectKey") {
+            _key = State(initialValue: typed)
+        }
         if let seeded = UserDefaults.standard.string(forKey: "connectFailure") {
             _failure = State(initialValue: Failure(summary: seeded, detail: nil))
         }
@@ -55,7 +59,7 @@ struct AIConnectView: View {
                 Text(intro)
                     .foregroundStyle(.ink)
                 if let keyURL = kind.keyURL.flatMap(URL.init(string:)) {
-                    Button("Get a key") { openURL(keyURL) }
+                    Button("Get a key from \(kind.name)") { openURL(keyURL) }
                 }
             }
 
@@ -79,12 +83,22 @@ struct AIConnectView: View {
 
             if !kind.isOnDevice {
                 Section {
-                    SecureField(kind.needsKey ? "sk-…" : "Leave blank if the server needs none", text: $key)
+                    SecureField(kind.keyPrefix.map { "\($0)…" } ?? "Leave blank if the server needs none", text: $key)
                         .textContentType(.password)
                 } header: {
                     Text(kind.needsKey ? "API key" : "API key (optional)")
                 } footer: {
-                    if kind.needsKey { Text("Kept in this iPhone’s Keychain. It never syncs or leaves this iPhone except to \(kind.name).") }
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let keyKind = mismatchedKeyKind {
+                            Text("This looks like \(article(keyKind.name)) \(keyKind.name) key.")
+                                .foregroundStyle(.ink)
+                            Button("Connect \(keyKind.name) instead") { switchKind(to: keyKind) }
+                                .font(.footnote.weight(.semibold))
+                        }
+                        if kind.needsKey {
+                            Text("Kept in this iPhone’s Keychain. It never syncs or leaves this iPhone except to \(kind.name).")
+                        }
+                    }
                 }
             }
 
@@ -129,6 +143,16 @@ struct AIConnectView: View {
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .navigationTitle(hasOtherAccount ? "Add another \(kind.name)" : "Connect \(kind.name)")
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    ProviderMarkView(kind: kind, size: 16)
+                    Text(hasOtherAccount ? "Add another \(kind.name)" : "Connect \(kind.name)")
+                        .font(.headline)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -150,8 +174,8 @@ struct AIConnectView: View {
         switch kind {
         case .foundationModels:
             "Apple’s on-device model rewrites text on this iPhone. Nothing you dictate leaves it."
-        case .openai, .openrouter:
-            "Paste an API key. YapStack checks it by listing your models."
+        case .openai, .anthropic, .gemini, .openrouter:
+            "Paste an API key from \(kind.name). YapStack checks it by listing your models."
         case .custom:
             "Enter the address of a server that speaks the OpenAI API."
         case .ollama, .lmstudio, .llamacpp:
@@ -167,6 +191,26 @@ struct AIConnectView: View {
         default: "Start llama-server with --host 0.0.0.0 so it answers your network."
         }
         return "YapStack looks for \(kind.name)\(port). \(reach)"
+    }
+
+    /// The cloud kind the typed key belongs to, when it isn't this sheet's. Connect never
+    /// switches on its own: the user picks "Connect … instead".
+    private var mismatchedKeyKind: AIProviderKind? {
+        guard kind.group == .cloud, let keyKind = AIProviderKind.kind(forKey: key),
+              keyKind != kind, keyKind.group == .cloud
+        else { return nil }
+        return keyKind
+    }
+
+    private func article(_ name: String) -> String {
+        name.first.map { "AEIOUaeiou".contains($0) } == true ? "an" : "a"
+    }
+
+    private func switchKind(to other: AIProviderKind) {
+        kind = other
+        address = other.defaultBaseURL
+        label = ""
+        failure = nil
     }
 
     private var canConnect: Bool {
@@ -220,8 +264,8 @@ struct UseItStep: View {
     init(provider: AIProvider, done: @escaping () -> Void) {
         self.provider = provider
         self.done = done
-        let models = provider.availableModels ?? []
-        let pick = provider.kind.recommendedModel.flatMap { models.contains($0) ? $0 : nil } ?? models.first
+        // The catalogue's default for the kind when listed, else the first model offered up front.
+        let pick = ModelCatalogue.catalogue(for: provider).defaultModel
         _choice = State(initialValue: pick.map {
             .model(ModelRef(kind: provider.kind, label: provider.label, model: $0))
         } ?? .off)
@@ -281,10 +325,18 @@ struct UseItStep: View {
 
     private var connectedText: String {
         if provider.kind.isOnDevice { return "Apple Intelligence is ready on this iPhone." }
-        let count = provider.availableModels?.count ?? 0
-        return count == 0
-            ? "\(provider.label) is connected but lists no models. Type a model id in the picker."
-            : "\(provider.label) is connected and lists \(count) model\(count == 1 ? "" : "s")."
+        let models = ModelCatalogue.catalogue(for: provider).models
+        let plural = { (n: Int) in n == 1 ? "" : "s" }
+        guard !models.isEmpty else {
+            return "\(provider.label) is connected but lists no models it can use for text. Type a model id in the picker."
+        }
+        let recommended = models.filter { $0.group == .recommended }.count
+        let rest = models.filter { !$0.group.isUpFront }.count
+        if recommended == 0 {
+            return "\(provider.label) is connected and lists \(models.count) model\(plural(models.count))."
+        }
+        return "\(provider.label) is connected. \(recommended) recommended model\(plural(recommended))"
+            + (rest > 0 ? ", and \(rest) more you can search." : ".")
     }
 
     private var resolution: ModelResolution {

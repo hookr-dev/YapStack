@@ -17,6 +17,10 @@ public struct AIProvider: Codable, Identifiable, Equatable, Sendable {
     public var checkedAt: Date?
     /// The last check's failure, in the words the status line shows.
     public var checkFailure: String?
+    /// Model ids the user added by hand. Always offered, listed or not.
+    public var customModels: [String]?
+    /// Model ids the user hid from every picker.
+    public var hiddenModels: [String]?
 
     public init(
         id: String = UUID().uuidString,
@@ -26,7 +30,9 @@ public struct AIProvider: Codable, Identifiable, Equatable, Sendable {
         enabled: Bool = true,
         availableModels: [String]? = nil,
         checkedAt: Date? = nil,
-        checkFailure: String? = nil
+        checkFailure: String? = nil,
+        customModels: [String]? = nil,
+        hiddenModels: [String]? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -36,10 +42,12 @@ public struct AIProvider: Codable, Identifiable, Equatable, Sendable {
         self.availableModels = availableModels
         self.checkedAt = checkedAt
         self.checkFailure = checkFailure
+        self.customModels = customModels
+        self.hiddenModels = hiddenModels
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, label, enabled, availableModels
+        case id, kind, label, enabled, availableModels, customModels, hiddenModels
         case baseURL = "baseUrl"
         case checkedAt = "fetchedAt"
         case checkFailure = "fetchError"
@@ -110,15 +118,20 @@ public struct AIConfig: Codable, Equatable, Sendable {
     /// The main default. Nil means AI isn't set up.
     public var defaultModel: ModelRef?
     public var usageDefaults: UsageDefaults
+    /// Starred models, the picker's first section. Portable references, so a favorite whose
+    /// provider is gone stays listed as Unavailable. Absent in config saved before favorites.
+    public var favorites: [ModelRef]?
 
     public init(
         providers: [AIProvider] = [],
         defaultModel: ModelRef? = nil,
-        usageDefaults: UsageDefaults = UsageDefaults()
+        usageDefaults: UsageDefaults = UsageDefaults(),
+        favorites: [ModelRef]? = nil
     ) {
         self.providers = providers
         self.defaultModel = defaultModel
         self.usageDefaults = usageDefaults
+        self.favorites = favorites
     }
 
     public static let empty = AIConfig()

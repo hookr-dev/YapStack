@@ -80,7 +80,7 @@ public final class AISettings {
             models = [OnDeviceModel.modelID]
         } else {
             do throws(ModelListError) {
-                models = try await client.listModels(baseURL: address, key: key)
+                models = try await client.listModels(kind: kind, baseURL: address, key: key)
             } catch {
                 throw .modelList(error)
             }
@@ -113,7 +113,7 @@ public final class AISettings {
         } else {
             let key = try? keys.key(for: id)
             do throws(ModelListError) {
-                models = try await client.listModels(baseURL: provider.baseURL, key: key)
+                models = try await client.listModels(kind: provider.kind, baseURL: provider.baseURL, key: key)
             } catch {
                 failure = error.summary(kind: provider.kind, baseURL: provider.baseURL)
             }
@@ -149,6 +149,7 @@ public final class AISettings {
         for usage in ModelUsage.allCases {
             config.usageDefaults[usage] = move(config.usageDefaults[usage])
         }
+        config.favorites = config.favorites?.map(move)
         for index in slots.indices {
             if case let .model(ref) = slots[index].model { slots[index].model = .model(move(ref)) }
         }
@@ -206,6 +207,24 @@ public final class AISettings {
             slots[index].model = .inherit
         }
         saveSlots()
+    }
+
+    // MARK: Favorites
+
+    public func isFavorite(_ ref: ModelRef) -> Bool {
+        config.favorites?.contains(ref) ?? false
+    }
+
+    /// Stars a model, or unstars it. Favorites never change what a feature runs.
+    public func toggleFavorite(_ ref: ModelRef) {
+        var favorites = config.favorites ?? []
+        if let index = favorites.firstIndex(of: ref) {
+            favorites.remove(at: index)
+        } else {
+            favorites.append(ref)
+        }
+        config.favorites = favorites
+        saveConfig()
     }
 
     // MARK: Slots

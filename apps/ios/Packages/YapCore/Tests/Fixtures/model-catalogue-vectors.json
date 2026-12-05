@@ -1,0 +1,592 @@
+{
+  "$comment": "Cases every platform's model catalogue must reproduce: the desktop (lib/model-catalogue.test.ts) and the iPhone (YapCore ModelCatalogueTests, from a verbatim copy). Each classify case lists the models a picker offers in order with their group (Older models newest first), the hidden ones, the ids left out as not text, and the default a new provider starts on. Each search case lists the matching ids, best first.",
+  "classify": [
+    {
+      "name": "OpenAI: curated first, a snapshot of a current model then older families newest first, non-text and Responses-only models left out",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-6.2-sol",
+        "gpt-6-luna",
+        "gpt-6.1-terra",
+        "gpt-6.2-astra",
+        "gpt-6.2-astra-pro",
+        "gpt-6-sol",
+        "gpt-6.1-sol",
+        "gpt-6-cyber",
+        "gpt-5.5",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.4",
+        "gpt-5.2",
+        "gpt-4o",
+        "gpt-4o-2024-08-06",
+        "gpt-4o-2024-11-20",
+        "gpt-4-0613",
+        "gpt-4",
+        "o3",
+        "gpt-4o-search-preview",
+        "gpt-5.3-codex",
+        "text-embedding-3-small",
+        "tts-1",
+        "whisper-1",
+        "dall-e-3",
+        "gpt-image-1",
+        "omni-moderation-latest",
+        "gpt-realtime",
+        "gpt-4o-audio-preview",
+        "gpt-4o-transcribe",
+        "o3-deep-research",
+        "davinci-002",
+        "gpt-3.5-turbo-instruct",
+        "gpt-6-luna-2026-11-20"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-6-luna",
+            "recommended"
+          ],
+          [
+            "gpt-6.1-terra",
+            "recommended"
+          ],
+          [
+            "gpt-6.2-sol",
+            "recommended"
+          ],
+          [
+            "gpt-6.2-astra",
+            "recommended"
+          ],
+          [
+            "gpt-6-cyber",
+            "more"
+          ],
+          [
+            "gpt-6-luna-2026-11-20",
+            "older"
+          ],
+          [
+            "gpt-6.1-sol",
+            "older"
+          ],
+          [
+            "gpt-6-sol",
+            "older"
+          ],
+          [
+            "gpt-5.5",
+            "older"
+          ],
+          [
+            "gpt-5.4-mini",
+            "older"
+          ],
+          [
+            "gpt-5.4",
+            "older"
+          ],
+          [
+            "gpt-5.4-mini-2026-03-17",
+            "older"
+          ],
+          [
+            "gpt-5.2",
+            "older"
+          ],
+          [
+            "o3",
+            "older"
+          ],
+          [
+            "gpt-4o",
+            "older"
+          ],
+          [
+            "gpt-4o-search-preview",
+            "older"
+          ],
+          [
+            "gpt-4o-2024-11-20",
+            "older"
+          ],
+          [
+            "gpt-4o-2024-08-06",
+            "older"
+          ],
+          [
+            "gpt-4",
+            "older"
+          ],
+          [
+            "gpt-4-0613",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [
+          "gpt-6.2-astra-pro",
+          "gpt-5.3-codex",
+          "text-embedding-3-small",
+          "tts-1",
+          "whisper-1",
+          "dall-e-3",
+          "gpt-image-1",
+          "omni-moderation-latest",
+          "gpt-realtime",
+          "gpt-4o-audio-preview",
+          "gpt-4o-transcribe",
+          "o3-deep-research",
+          "davinci-002",
+          "gpt-3.5-turbo-instruct"
+        ],
+        "default": "gpt-6-luna"
+      }
+    },
+    {
+      "name": "Never checked: the curated models stand in for the list",
+      "kind": "openai",
+      "availableModels": null,
+      "expect": {
+        "models": [
+          [
+            "gpt-6-luna",
+            "recommended"
+          ],
+          [
+            "gpt-6.1-terra",
+            "recommended"
+          ],
+          [
+            "gpt-6.2-sol",
+            "recommended"
+          ],
+          [
+            "gpt-6.2-astra",
+            "recommended"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "gpt-6-luna"
+      }
+    },
+    {
+      "name": "A local server: everything it lists is up front, embeddings left out",
+      "kind": "ollama",
+      "availableModels": [
+        "llama3.1:8b",
+        "qwen3:14b",
+        "nomic-embed-text:latest",
+        "mxbai-embed-large:latest",
+        "bge-m3:latest",
+        "gemma3:12b"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gemma3:12b",
+            "listed"
+          ],
+          [
+            "llama3.1:8b",
+            "listed"
+          ],
+          [
+            "qwen3:14b",
+            "listed"
+          ]
+        ],
+        "hidden": [],
+        "notText": [
+          "nomic-embed-text:latest",
+          "mxbai-embed-large:latest",
+          "bge-m3:latest"
+        ],
+        "default": "gemma3:12b"
+      }
+    },
+    {
+      "name": "Hand-added ids are offered up front; hidden ids leave the picker; an unlisted curated model is never offered",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "gpt-4.1"
+      ],
+      "customModels": [
+        "ft:gpt-6-luna:acme::abc"
+      ],
+      "hiddenModels": [
+        "gpt-6.1-terra"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-6-luna",
+            "recommended"
+          ],
+          [
+            "ft:gpt-6-luna:acme::abc",
+            "added"
+          ],
+          [
+            "gpt-4.1",
+            "older"
+          ]
+        ],
+        "hidden": [
+          [
+            "gpt-6.1-terra",
+            "recommended"
+          ]
+        ],
+        "notText": [],
+        "default": "gpt-6-luna"
+      }
+    },
+    {
+      "name": "OpenRouter: unknown current models go to More, older families newest first then unnamed snapshots, Batch API ids left out",
+      "kind": "openrouter",
+      "availableModels": [
+        "anthropic/claude-haiku-5.5",
+        "anthropic/claude-haiku-5.5:batch",
+        "openai/gpt-6-luna-pro",
+        "anthropic/claude-sonnet-4.5",
+        "openai/gpt-4o-2024-08-06",
+        "anthropic/claude-opus-5",
+        "google/gemini-2.5-flash-image",
+        "x-ai/grok-4",
+        "openai/text-embedding-3-small",
+        "mistralai/mistral-small-2603"
+      ],
+      "expect": {
+        "models": [
+          [
+            "anthropic/claude-haiku-5.5",
+            "recommended"
+          ],
+          [
+            "openai/gpt-6-luna-pro",
+            "more"
+          ],
+          [
+            "x-ai/grok-4",
+            "more"
+          ],
+          [
+            "anthropic/claude-opus-5",
+            "older"
+          ],
+          [
+            "anthropic/claude-sonnet-4.5",
+            "older"
+          ],
+          [
+            "openai/gpt-4o-2024-08-06",
+            "older"
+          ],
+          [
+            "mistralai/mistral-small-2603",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [
+          "anthropic/claude-haiku-5.5:batch",
+          "google/gemini-2.5-flash-image",
+          "openai/text-embedding-3-small"
+        ],
+        "default": "anthropic/claude-haiku-5.5"
+      }
+    },
+    {
+      "name": "Anthropic: curated first, older Claude families newest first",
+      "kind": "anthropic",
+      "availableModels": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5-2",
+        "claude-mythos-5-2",
+        "claude-fable-5-1",
+        "claude-fable-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-opus-4-8",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5-20251001",
+        "claude-opus-4-5-20251101"
+      ],
+      "expect": {
+        "models": [
+          [
+            "claude-haiku-5-5",
+            "recommended"
+          ],
+          [
+            "claude-sonnet-5-5",
+            "recommended"
+          ],
+          [
+            "claude-opus-5-5",
+            "recommended"
+          ],
+          [
+            "claude-fable-5-2",
+            "recommended"
+          ],
+          [
+            "claude-mythos-5-2",
+            "more"
+          ],
+          [
+            "claude-fable-5-1",
+            "older"
+          ],
+          [
+            "claude-fable-5",
+            "older"
+          ],
+          [
+            "claude-opus-5",
+            "older"
+          ],
+          [
+            "claude-sonnet-5",
+            "older"
+          ],
+          [
+            "claude-opus-4-8",
+            "older"
+          ],
+          [
+            "claude-opus-4-6",
+            "older"
+          ],
+          [
+            "claude-opus-4-5-20251101",
+            "older"
+          ],
+          [
+            "claude-sonnet-4-6",
+            "older"
+          ],
+          [
+            "claude-haiku-4-5-20251001",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "claude-haiku-5-5"
+      }
+    },
+    {
+      "name": "Gemini: curated first, previous generations as Older, speech, image, video, music, live and agent models left out",
+      "kind": "gemini",
+      "availableModels": [
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.1-pro-preview",
+        "gemini-3-flash-preview",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemma-4-31b-it",
+        "gemini-4-live",
+        "gemini-3.8-live-extended-thinking",
+        "gemini-3.8-flash-tts",
+        "gemini-3.5-transcribe",
+        "gemini-nano-banana-2.1",
+        "gemini-3.1-flash-image",
+        "gemini-omni-1.2-flash",
+        "lyria-3.5",
+        "genie-4",
+        "deep-research-preview-04-2026",
+        "antigravity-preview-09-2026",
+        "gemini-robotics-er-2-preview",
+        "gemini-decision-1",
+        "gemini-embedding-001",
+        "gemini-2.5-flash-native-audio-preview-12-2025",
+        "aqa"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gemini-4-hydrogen",
+            "recommended"
+          ],
+          [
+            "gemini-4-neon",
+            "recommended"
+          ],
+          [
+            "gemini-4-carbon",
+            "recommended"
+          ],
+          [
+            "gemma-4-31b-it",
+            "more"
+          ],
+          [
+            "gemini-4-argon",
+            "older"
+          ],
+          [
+            "gemini-3.8-flash",
+            "older"
+          ],
+          [
+            "gemini-3.6-flash",
+            "older"
+          ],
+          [
+            "gemini-3.5-flash-lite",
+            "older"
+          ],
+          [
+            "gemini-3.1-flash-lite",
+            "older"
+          ],
+          [
+            "gemini-3.1-pro-preview",
+            "older"
+          ],
+          [
+            "gemini-3-flash-preview",
+            "older"
+          ],
+          [
+            "gemini-2.5-flash",
+            "older"
+          ],
+          [
+            "gemini-2.5-pro",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [
+          "gemini-4-live",
+          "gemini-3.8-live-extended-thinking",
+          "gemini-3.8-flash-tts",
+          "gemini-3.5-transcribe",
+          "gemini-nano-banana-2.1",
+          "gemini-3.1-flash-image",
+          "gemini-omni-1.2-flash",
+          "lyria-3.5",
+          "genie-4",
+          "deep-research-preview-04-2026",
+          "antigravity-preview-09-2026",
+          "gemini-robotics-er-2-preview",
+          "gemini-decision-1",
+          "gemini-embedding-001",
+          "gemini-2.5-flash-native-audio-preview-12-2025",
+          "aqa"
+        ],
+        "default": "gemini-4-hydrogen"
+      }
+    }
+  ],
+  "search": {
+    "entries": [
+      {
+        "id": "gpt-5.4-mini",
+        "name": "GPT-5.4 mini",
+        "providerLabel": "OpenAI",
+        "group": "recommended",
+        "favorite": false
+      },
+      {
+        "id": "gpt-5.4",
+        "name": "GPT-5.4",
+        "providerLabel": "OpenAI",
+        "group": "recommended",
+        "favorite": false
+      },
+      {
+        "id": "gpt-5.4-nano",
+        "name": "GPT-5.4 nano",
+        "providerLabel": "OpenAI",
+        "group": "recommended",
+        "favorite": false
+      },
+      {
+        "id": "gpt-4o-mini",
+        "name": "gpt-4o-mini",
+        "providerLabel": "OpenAI",
+        "group": "older",
+        "favorite": false
+      },
+      {
+        "id": "llama3.1:8b",
+        "name": "llama3.1:8b",
+        "providerLabel": "Ollama",
+        "group": "listed",
+        "favorite": false
+      },
+      {
+        "id": "anthropic/claude-haiku-4.5",
+        "name": "Claude Haiku 4.5",
+        "providerLabel": "OpenRouter",
+        "group": "recommended",
+        "favorite": false
+      },
+      {
+        "id": "openai/gpt-5.4-mini",
+        "name": "GPT-5.4 mini",
+        "providerLabel": "OpenRouter",
+        "group": "recommended",
+        "favorite": true
+      }
+    ],
+    "cases": [
+      {
+        "query": "mini",
+        "expect": [
+          "openai/gpt-5.4-mini",
+          "gpt-5.4-mini",
+          "gpt-4o-mini"
+        ]
+      },
+      {
+        "query": "gpt-5.4",
+        "expect": [
+          "gpt-5.4",
+          "openai/gpt-5.4-mini",
+          "gpt-5.4-mini",
+          "gpt-5.4-nano"
+        ]
+      },
+      {
+        "query": "openrouter haiku",
+        "expect": [
+          "anthropic/claude-haiku-4.5"
+        ]
+      },
+      {
+        "query": "LLAMA",
+        "expect": [
+          "llama3.1:8b"
+        ]
+      },
+      {
+        "query": "claude 4.5",
+        "expect": [
+          "anthropic/claude-haiku-4.5"
+        ]
+      },
+      {
+        "query": "zzz",
+        "expect": []
+      }
+    ]
+  }
+}

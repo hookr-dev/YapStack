@@ -13,7 +13,7 @@ struct OpenAIClientTests {
         defer { server.stop() }
         server.route("/v1/models", .json(#"{"object":"list","data":[{"id":"gpt-5.4-mini"},{"id":"gpt-5.4"}]}"#))
 
-        let models = try await client.listModels(baseURL: server.baseURL + "/", key: " sk-test ")
+        let models = try await client.listModels(kind: .openai, baseURL: server.baseURL + "/", key: " sk-test ")
 
         #expect(models == ["gpt-5.4-mini", "gpt-5.4"])
         #expect(server.requests.map(\.path) == ["/v1/models"])
@@ -26,9 +26,54 @@ struct OpenAIClientTests {
         defer { server.stop() }
         server.route("/v1/models", .json(#"{"data":[{"id":"llama3.2"}]}"#))
 
-        _ = try await client.listModels(baseURL: server.baseURL, key: "")
+        _ = try await client.listModels(kind: .openai, baseURL: server.baseURL, key: "")
 
         #expect(server.requests.first?.headers["authorization"] == nil)
+    }
+
+    @Test func anthropicListsModelsWithItsOwnKeyHeaders() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json(#"{"data":[{"id":"claude-haiku-5-5"}]}"#))
+
+        let models = try await client.listModels(kind: .anthropic, baseURL: server.baseURL, key: " sk-ant-test ")
+
+        #expect(models == ["claude-haiku-5-5"])
+        let headers = try #require(server.requests.first).headers
+        #expect(headers["x-api-key"] == "sk-ant-test")
+        #expect(headers["anthropic-version"] == "2023-06-01")
+        #expect(headers["authorization"] == nil)
+    }
+
+    @Test func anthropicChatStillSendsTheKeyAsBearer() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/chat/completions", .json(#"{"choices":[{"message":{"content":"Done."}}]}"#))
+        let provider = AIProvider(kind: .anthropic, label: "Anthropic", baseURL: server.baseURL)
+
+        _ = try await client.complete(provider: provider, key: "sk-ant-test", model: "m", instructions: "i", text: "t")
+
+        let headers = try #require(server.requests.first).headers
+        #expect(headers["authorization"] == "Bearer sk-ant-test")
+        #expect(headers["x-api-key"] == nil)
+    }
+
+    @Test(arguments: [
+        (AIProviderKind.gemini, ["gemini-4-neon", "gemini-4-carbon"]),
+        (.openai, ["models/gemini-4-neon", "gemini-4-carbon"]),
+    ])
+    func onlyGeminiModelIdsLoseTheirModelsPrefix(kind: AIProviderKind, expected: [String]) async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json(#"{"data":[{"id":"models/gemini-4-neon"},{"id":"gemini-4-carbon"}]}"#))
+
+        let models = try await client.listModels(kind: kind, baseURL: server.baseURL, key: "AIzaTest")
+
+        #expect(models == expected)
+        #expect(server.requests.first?.headers["authorization"] == "Bearer AIzaTest")
     }
 
     @Test(arguments: [
@@ -44,7 +89,7 @@ struct OpenAIClientTests {
         server.route("/v1/models", .json("{}", status: status))
 
         await #expect(throws: ModelListError(failure, "HTTP \(status)")) {
-            try await client.listModels(baseURL: server.baseURL, key: nil)
+            try await client.listModels(kind: .openai, baseURL: server.baseURL, key: nil)
         }
     }
 
@@ -55,7 +100,7 @@ struct OpenAIClientTests {
         server.route("/v1/models", .json(#"{"hello":"world"}"#))
 
         do {
-            _ = try await client.listModels(baseURL: server.baseURL, key: nil)
+            _ = try await client.listModels(kind: .openai, baseURL: server.baseURL, key: nil)
             Issue.record("Expected a failure")
         } catch {
             #expect(error.failure == .notCompatible)
@@ -70,7 +115,7 @@ struct OpenAIClientTests {
         try await Task.sleep(for: .milliseconds(100))
 
         do {
-            _ = try await client.listModels(baseURL: address, key: nil)
+            _ = try await client.listModels(kind: .openai, baseURL: address, key: nil)
             Issue.record("Expected a failure")
         } catch {
             #expect(error.failure == .unreachable)
