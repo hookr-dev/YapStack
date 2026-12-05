@@ -1,21 +1,16 @@
-import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/appStore";
-import { testModel, type AIConfig, type ModelChoice, type ModelUsage } from "@/lib/ai";
+import type { AIConfig, ModelChoice, ModelUsage } from "@/lib/ai";
 import { resolveModel, type ModelRequest } from "@/lib/ai-config";
 import { LocalityBadge, ModelPicker } from "./ModelPicker";
+import { useModelTest } from "./useModelTest";
 
 const USAGE_ROWS: { usage: ModelUsage; label: string; usedBy: string }[] = [
   { usage: "actions", label: "AI actions & summaries", usedBy: "Summaries and chat-bar actions." },
   { usage: "dictation", label: "Dictation AI rewrite", usedBy: "Dictation slots set to Use default." },
   { usage: "insights", label: "Live insights", usedBy: "Insights set to Use default." },
 ];
-
-type TestState =
-  | { status: "running" }
-  | { status: "ok"; model: string }
-  | { status: "failed"; message: string };
 
 /** Settings → AI → Models: the main default and one optional default per usage. */
 export function ModelsSection() {
@@ -96,25 +91,10 @@ function ModelRow({
   request: ModelRequest;
   children: React.ReactNode;
 }) {
-  const [test, setTest] = useState<TestState | null>(null);
+  const { state: test, run } = useModelTest();
   const aiConfig = useAppStore((s) => s.settings.aiConfig);
   const resolved = resolveModel(aiConfig, request);
-
-  async function runTest() {
-    const resolution = resolveModel(useAppStore.getState().settings.aiConfig, request);
-    if (resolution.status === "off") return;
-    if (resolution.status === "unavailable") {
-      setTest({ status: "failed", message: resolution.message });
-      return;
-    }
-    setTest({ status: "running" });
-    const result = await testModel(resolution.provider, resolution.model);
-    setTest(
-      result.ok
-        ? { status: "ok", model: resolution.model }
-        : { status: "failed", message: result.error },
-    );
-  }
+  const runTest = () => run(useAppStore.getState().settings.aiConfig, request);
 
   return (
     <div className="space-y-1.5 px-3 py-2.5">
