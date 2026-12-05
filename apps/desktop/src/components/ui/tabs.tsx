@@ -30,7 +30,6 @@ const tabsListVariants = cva(
       variant: {
         default: "bg-muted",
         line: "gap-1 bg-transparent",
-        sidebar: "w-full flex-1 items-stretch justify-start gap-0.5 rounded-none bg-transparent p-0",
       },
     },
     defaultVariants: {
@@ -66,8 +65,6 @@ function TabsTrigger({
         "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:outline-ring text-foreground/60 hover:text-foreground dark:text-muted-foreground dark:hover:text-foreground relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium whitespace-nowrap transition-all group-data-[orientation=vertical]/tabs:w-full group-data-[orientation=vertical]/tabs:justify-start focus-visible:ring-[3px] focus-visible:outline-1 disabled:pointer-events-none disabled:opacity-50 group-data-[variant=default]/tabs-list:data-[state=active]:shadow-sm group-data-[variant=line]/tabs-list:data-[state=active]:shadow-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         "group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-[state=active]:bg-transparent dark:group-data-[variant=line]/tabs-list:data-[state=active]:border-transparent dark:group-data-[variant=line]/tabs-list:data-[state=active]:bg-transparent",
         "data-[state=active]:bg-background dark:data-[state=active]:text-foreground dark:data-[state=active]:border-input dark:data-[state=active]:bg-input/30 data-[state=active]:text-foreground",
-        "group-data-[variant=sidebar]/tabs-list:h-7 group-data-[variant=sidebar]/tabs-list:flex-none group-data-[variant=sidebar]/tabs-list:gap-2 group-data-[variant=sidebar]/tabs-list:rounded-sm group-data-[variant=sidebar]/tabs-list:px-2 group-data-[variant=sidebar]/tabs-list:text-body group-data-[variant=sidebar]/tabs-list:font-normal group-data-[variant=sidebar]/tabs-list:text-muted-foreground group-data-[variant=sidebar]/tabs-list:hover:bg-sidebar-accent/55 group-data-[variant=sidebar]/tabs-list:hover:text-foreground group-data-[variant=sidebar]/tabs-list:focus-visible:border-transparent group-data-[variant=sidebar]/tabs-list:focus-visible:outline-none group-data-[variant=sidebar]/tabs-list:[&_svg:not([class*='size-'])]:size-3.5",
-        "group-data-[variant=sidebar]/tabs-list:data-[state=active]:bg-sidebar-accent group-data-[variant=sidebar]/tabs-list:data-[state=active]:text-foreground group-data-[variant=sidebar]/tabs-list:data-[state=active]:shadow-none dark:group-data-[variant=sidebar]/tabs-list:data-[state=active]:border-transparent dark:group-data-[variant=sidebar]/tabs-list:data-[state=active]:bg-sidebar-accent",
         "after:bg-foreground after:absolute after:opacity-0 after:transition-opacity group-data-[orientation=horizontal]/tabs:after:inset-x-0 group-data-[orientation=horizontal]/tabs:after:bottom-[-5px] group-data-[orientation=horizontal]/tabs:after:h-0.5 group-data-[orientation=vertical]/tabs:after:inset-y-0 group-data-[orientation=vertical]/tabs:after:-right-1 group-data-[orientation=vertical]/tabs:after:w-0.5 group-data-[variant=line]/tabs-list:data-[state=active]:after:opacity-100",
         className
       )}

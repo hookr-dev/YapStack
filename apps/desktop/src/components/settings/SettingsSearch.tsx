@@ -78,7 +78,7 @@ export function SettingsSearch({
           value={query}
           onChange={(e) => change(e.target.value)}
           onKeyDown={onKeyDown}
-          className="peer h-6.5 w-full rounded-sm border border-input bg-background pr-8 pl-6.5 transition-colors duration-(--duration-state) ease-(--ease-state) placeholder:text-muted-foreground focus-visible:border-foreground/35 focus-visible:outline-none"
+          className="peer h-7 w-full rounded-md border border-input bg-background pr-8 pl-6.5 text-xs transition-colors duration-(--duration-state) ease-(--ease-state) placeholder:text-muted-foreground focus-visible:border-foreground/35 focus-visible:outline-none"
         />
         {!query && (
           <kbd className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 font-sans text-2xs text-muted-foreground peer-focus:hidden">
@@ -88,7 +88,7 @@ export function SettingsSearch({
       </div>
 
       {query && (
-        <div id={LISTBOX_ID} role="listbox" aria-label="Matching settings" className="mt-2.5 flex flex-col gap-0.5">
+        <div id={LISTBOX_ID} role="listbox" aria-label="Matching settings" className="-mx-2 mt-2 flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2 pb-2 text-xs">
           {results.map((entry) => (
             <div
               key={entry.id}
@@ -100,7 +100,7 @@ export function SettingsSearch({
               onMouseMove={() => setActive(results.indexOf(entry))}
               onClick={() => onPick(entry)}
               className={cn(
-                "cursor-default rounded-sm px-2 py-1.5 transition-colors duration-(--duration-state) ease-(--ease-state)",
+                "cursor-default rounded-md px-2 py-1.5 transition-colors duration-(--duration-state) ease-(--ease-state)",
                 entry === activeEntry && "bg-sidebar-accent",
               )}
             >

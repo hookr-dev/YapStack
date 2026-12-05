@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useAppStore, type SettingsRequest } from "@/stores/appStore";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import * as TabsPrimitive from "@radix-ui/react-tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
+import { Separator } from "@/components/ui/separator";
+import { SidebarHeader, SidebarSectionLabel } from "@/components/SidebarParts";
+import { sidebarRowClass } from "@/components/sidebar-row";
+import { cn } from "@/lib/utils";
 import {
   AudioLines,
   Bot,
@@ -51,8 +56,8 @@ interface SettingsPage {
   Body: ComponentType<{ openPage: (page: SettingsPageId) => void }>;
 }
 
-/// The everyday pages, then the maintenance pages pinned to the bottom of the
-/// nav. The groups have no headings; whitespace separates them.
+/// The everyday pages, then the maintenance pages in the nav's footer, where
+/// the app sidebar keeps its Settings row.
 const EVERYDAY_PAGES: SettingsPage[] = [
   { id: "general", label: "General", icon: Settings2, Body: GeneralTab },
   { id: "recording", label: "Recording", icon: Mic, Body: RecordingTab },
@@ -164,38 +169,42 @@ export function SettingsPanel() {
         orientation="vertical"
         className="flex min-h-0 flex-1 gap-0"
       >
-        <div className="flex w-50 shrink-0 flex-col border-r border-sidebar-border bg-sidebar px-2 pt-2.5 pb-2">
-          <SettingsSearch
-            query={query}
-            onQueryChange={setQuery}
-            onPick={pick}
-            pageLabel={pageLabel}
-          />
-          <TabsList
-            variant="sidebar"
-            aria-label="Settings pages"
-            hidden={query !== ""}
-            className="mt-2.5"
-          >
-            {EVERYDAY_PAGES.map((p) => (
-              <NavItem key={p.id} page={p} />
-            ))}
-            <div className="mt-auto pt-4" aria-hidden />
-            {MAINTENANCE_PAGES.map((p) => (
-              <NavItem key={p.id} page={p} />
-            ))}
-          </TabsList>
+        <div className="flex w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
+          <SidebarHeader />
+          <div className={cn("flex min-h-0 flex-col px-2 pt-2", query && "flex-1")}>
+            <SettingsSearch
+              query={query}
+              onQueryChange={setQuery}
+              onPick={pick}
+              pageLabel={pageLabel}
+            />
+          </div>
+          <div hidden={query !== ""} className="flex min-h-0 flex-1 flex-col">
+            <Separator className="my-1.5" />
+            <div className="py-1 pr-2 pl-4">
+              <SidebarSectionLabel>Settings</SidebarSectionLabel>
+            </div>
+            {/* One tab list for both runs, so the arrow keys walk every page. */}
+            <TabsPrimitive.List aria-label="Settings pages" className="flex min-h-0 flex-1 flex-col">
+              <ScrollArea className="min-h-0 flex-1 px-2">
+                <NavRows pages={EVERYDAY_PAGES} current={page} />
+              </ScrollArea>
+              <div className="border-t border-sidebar-border px-2 py-2">
+                <NavRows pages={MAINTENANCE_PAGES} current={page} />
+              </div>
+            </TabsPrimitive.List>
+          </div>
         </div>
 
         <OpenAdvancedFolds.Provider value={reveal?.inAdvanced ?? false}>
           {ALL_PAGES.map(({ id, label, icon: Icon, Body }) => (
             <TabsContent key={id} value={id} className="flex min-h-0 min-w-0 flex-col">
-              <h2 className="flex flex-none items-center gap-2 px-7 pt-4.5 pb-1 text-base font-semibold">
-                <Icon className="size-4 text-muted-foreground" aria-hidden />
-                {label}
-              </h2>
               <ScrollArea className="min-h-0 flex-1">
-                <div className="max-w-174 px-7 pt-1 pb-10 text-sm">
+                <div className="mx-auto w-full max-w-170 px-6 pt-6 pb-12">
+                  <h2 className="mb-5 flex items-center gap-2 px-1 text-base font-semibold">
+                    <Icon className="size-4 text-muted-foreground" aria-hidden />
+                    {label}
+                  </h2>
                   <Body openPage={openPage} />
                 </div>
               </ScrollArea>
@@ -207,12 +216,21 @@ export function SettingsPanel() {
   );
 }
 
-function NavItem({ page }: { page: SettingsPage }) {
-  const Icon = page.icon;
+/// The selected row's fill already marks keyboard focus as the arrow keys
+/// move it, so only an unselected row draws the focus ring.
+function NavRows({ pages, current }: { pages: SettingsPage[]; current: SettingsPageId }) {
   return (
-    <TabsTrigger value={page.id}>
-      <Icon aria-hidden />
-      {page.label}
-    </TabsTrigger>
+    <div className="flex flex-col gap-0.5">
+      {pages.map(({ id, label, icon: Icon }) => (
+        <TabsPrimitive.Trigger
+          key={id}
+          value={id}
+          className={sidebarRowClass(id === current, id === current && "focus-visible:ring-0")}
+        >
+          <Icon aria-hidden />
+          {label}
+        </TabsPrimitive.Trigger>
+      ))}
+    </div>
   );
 }
