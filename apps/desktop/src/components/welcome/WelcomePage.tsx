@@ -145,7 +145,7 @@ function ChecklistRow({
 }
 
 const MARK: Record<SetupRowStatus, ReactNode> = {
-  done: <Check className="size-3.5 text-success" aria-hidden />,
+  done: <Check className="size-3.5 text-foreground" aria-hidden />,
   working: <Loader2 className="size-3.5 animate-spin text-muted-foreground" aria-hidden />,
   open: <span className="size-3 rounded-full border border-muted-foreground/50" aria-hidden />,
   blocked: <CircleAlert className="size-3.5 text-destructive" aria-hidden />,
