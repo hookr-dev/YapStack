@@ -43,15 +43,19 @@ public struct Autocorrector: Sendable {
 
     /// - Parameters:
     ///   - before: the document text before the cursor, ending with `evidence.typed`.
-    ///   - rejected: lowercased words the user reverted or kept this session.
-    public func slots(for evidence: WordEvidence, before: String, rejected: Set<String> = []) -> SuggestionSlots {
+    ///   - rejected: lowercased words the user kept as typed this session.
+    ///   - autoApplies: false when the document isn't in English: suggestions only.
+    ///   - original: what was typed before `evidence.typed` was a correction, offered to put back.
+    public func slots(
+        for evidence: WordEvidence, before: String, rejected: Set<String> = [], autoApplies: Bool = true, original: String? = nil
+    ) -> SuggestionSlots {
         let typed = evidence.typed
         guard !typed.isEmpty else { return .empty }
         let lower = typed.lowercased()
         let known = evidence.isKnown || frequencies?.contains(lower) == true
         let candidates = known ? [] : rank(typed: lower, guesses: evidence.guesses)
-        let mayCorrect = !rejected.contains(lower) && Self.mayCorrect(typed: typed, before: before)
-        let autocorrection: String? = if !mayCorrect {
+        let mayApply = autoApplies && original == nil && !rejected.contains(lower) && Self.mayAutoApply(typed: typed, before: before)
+        let autocorrection: String? = if !mayApply {
             nil
         } else if let replacement = evidence.replacement {
             replacement
@@ -66,7 +70,8 @@ public struct Autocorrector: Sendable {
             typed: typed,
             corrections: [evidence.replacement, Self.contractions[lower]].compactMap { $0 } + candidates.map(\.word),
             completions: evidence.completions,
-            autocorrection: autocorrection
+            autocorrection: autocorrection,
+            original: original
         )
     }
 
@@ -93,30 +98,41 @@ public struct Autocorrector: Sendable {
             .sorted { ($0.score, $1.word) > ($1.score, $0.word) }
     }
 
-    /// Short words allow less: one cheap slip in a three-letter word is a third of it.
+    /// Short words allow only one slip (a neighbouring key, a swap, a doubled letter): any other
+    /// edit to a word of four letters or fewer is as likely slang or another language ("rn", "hola").
     static func allowedCost(length: Int) -> Double {
         switch length {
         case ..<2: 0
-        case 2...3: 1
-        case 4...6: 1.5
+        case 2...4: TypoCost.transposition
+        case 5...6: 1.5
         default: 2
         }
     }
 
     func isConfident(_ candidate: Candidate, typed: String) -> Bool {
-        guard candidate.cost <= Self.allowedCost(length: typed.count) else { return false }
+        // Until the list is loaded the ranking is the checker's alone: offer, don't apply.
+        guard frequencies != nil, candidate.cost <= Self.allowedCost(length: typed.count) else { return false }
         // A word the frequency list lacks came only from the system checker: take it on a single slip.
         return candidate.isListed || candidate.cost <= 1
     }
 
-    /// Never correct a capitalised word mid-sentence (a name), a lone letter, a word with digits, or
-    /// part of an address, handle, path or number.
-    static func mayCorrect(typed: String, before: String) -> Bool {
-        guard typed.count > 1 || typed == "i", !typed.contains(where: \.isNumber) else { return false }
+    /// Never replace by itself a capitalised word mid-sentence (a name), a lone letter, a word with
+    /// digits, accents or letters outside English (another language), a word with a letter typed
+    /// three times ("sooo"), or part of an address, handle, path or number.
+    static func mayAutoApply(typed: String, before: String) -> Bool {
+        guard typed.count > 1 || typed == "i",
+              typed.lowercased().allSatisfy({ ("a"..."z").contains($0) || $0 == "'" || $0 == "’" }),
+              !hasRepeatedRun(typed)
+        else { return false }
         let beforeWord = String(before.dropLast(typed.count))
         if let first = typed.first, first.isUppercase, !AutoCapitalization.startsSentence(beforeWord) { return false }
         let token = beforeWord.reversed().prefix(while: { !$0.isWhitespace })
         return !token.contains(where: { $0.isNumber || "@/:.#_\\-".contains($0) })
+    }
+
+    static func hasRepeatedRun(_ word: String) -> Bool {
+        let letters = Array(word.lowercased())
+        return letters.indices.dropFirst(2).contains { letters[$0] == letters[$0 - 1] && letters[$0] == letters[$0 - 2] }
     }
 
     /// Missing apostrophes Apple's keyboard restores, including "cant" and "wont", which are words
@@ -134,46 +150,90 @@ public struct Autocorrector: Sendable {
     ]
 }
 
-/// The pending correction space just applied, and the words the user turned down. Backspace right
-/// after a correction puts the typed word back and the word is never corrected again in this
-/// session; any other key or a cursor move makes the correction permanent.
+/// A correction space or punctuation made, followed until the user moves on. Like Apple's keyboard,
+/// the first backspace after it deletes the separator as usual, and then the left slot offers the
+/// word as typed; tapping it puts the word back. Each phase holds the document as the keyboard left
+/// it, and is dropped as soon as the document differs, so a correction is never undone anywhere
+/// else.
 public struct AutocorrectSession: Equatable, Sendable {
-    public struct Applied: Equatable, Sendable {
+    public struct Correction: Equatable, Sendable {
         public let typed: String
         public let corrected: String
         /// What followed: a space, punctuation or a newline.
         public let separator: String
+
+        public init(typed: String, corrected: String, separator: String) {
+            self.typed = typed
+            self.corrected = corrected
+            self.separator = separator
+        }
     }
 
-    public private(set) var lastApplied: Applied?
+    enum Phase: Equatable, Sendable {
+        case idle
+        /// The correction and its separator are in, the cursor after them.
+        case corrected(Correction, DocumentContext)
+        /// Backspace took the separator; the cursor is at the end of the corrected word.
+        case offeringOriginal(Correction, DocumentContext)
+    }
+
+    private(set) var phase: Phase = .idle
+    /// Lowercased words the user kept as typed: never corrected again this session.
     public private(set) var rejected: Set<String> = []
 
     public init() {}
 
-    /// What replacing the typed word does: how many characters to delete and what to insert before
-    /// the separator.
-    public mutating func apply(typed: String, corrected: String, separator: String) -> (deleteCount: Int, insert: String) {
-        lastApplied = Applied(typed: typed, corrected: corrected, separator: separator)
-        return (typed.count, corrected)
+    /// The correction and its separator are in; `context` is the document now.
+    public mutating func corrected(_ correction: Correction, now context: DocumentContext) {
+        phase = .corrected(correction, context)
     }
 
-    /// Any key but backspace, or a cursor move, keeps the correction.
+    /// Backspace took the document from `before` to `after`. Only a single backspace straight after a
+    /// correction, removing just its separator, offers the original; anything else moves on, so
+    /// holding delete never reverts.
+    public mutating func backspaced(from before: DocumentContext, to after: DocumentContext) {
+        guard case let .corrected(correction, snapshot) = phase, snapshot == before,
+              after.before == String(before.before.dropLast(correction.separator.count)), after.after == before.after
+        else {
+            phase = .idle
+            return
+        }
+        phase = .offeringOriginal(correction, after)
+    }
+
+    /// The document changed: keep following only if it is still exactly as the keyboard left it.
+    public mutating func observe(_ context: DocumentContext) {
+        switch phase {
+        case let .corrected(_, snapshot), let .offeringOriginal(_, snapshot):
+            if snapshot != context { phase = .idle }
+        case .idle:
+            break
+        }
+    }
+
+    /// Any other key moves on.
     public mutating func settle() {
-        lastApplied = nil
+        phase = .idle
     }
 
-    /// Backspace: if the text before the cursor still ends with the correction, put the typed word
-    /// back (with its separator, so typing carries on) and remember not to correct it again.
-    public mutating func revert(before: String) -> (deleteCount: Int, insert: String)? {
-        defer { lastApplied = nil }
-        guard let applied = lastApplied, before.hasSuffix(applied.corrected + applied.separator) else { return nil }
-        rejected.insert(applied.typed.lowercased())
-        return (applied.corrected.count + applied.separator.count, applied.typed + applied.separator)
+    /// The word as typed, to offer while the cursor is still at the end of its correction.
+    public func original(at context: DocumentContext) -> Correction? {
+        guard case let .offeringOriginal(correction, snapshot) = phase, snapshot == context else { return nil }
+        return correction
     }
 
-    /// The user tapped the word as typed.
-    public mutating func keep(_ typed: String) {
-        rejected.insert(typed.lowercased())
+    /// Tapping the offered original: put it back with a space, as picking any slot does.
+    public mutating func revert(at context: DocumentContext) -> WordEdit? {
+        defer { phase = .idle }
+        guard let correction = original(at: context) else { return nil }
+        return WordReplacement.plan(replacing: correction.corrected, with: correction.typed + " ", in: context)
+    }
+
+    /// The user chose their own spelling. Returns whether to teach it to the spell checker: only a
+    /// word the checker doesn't already know is worth remembering past this session.
+    public mutating func keep(_ word: String, isKnown: Bool) -> Bool {
+        rejected.insert(word.lowercased())
+        return !isKnown
     }
 
     /// The characters that end a word and apply a pending correction.

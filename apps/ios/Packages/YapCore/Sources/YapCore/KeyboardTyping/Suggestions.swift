@@ -2,17 +2,28 @@ import Foundation
 
 /// The three suggestion slots, arranged as Apple's bar does: the word as typed on the left, the
 /// best candidate in the middle, another on the right. When space would replace the typed word, the
-/// middle slot holds that correction and is marked.
+/// middle slot holds that correction and is marked. Straight after a correction, the left slot
+/// offers the word as it was typed instead.
 public struct SuggestionSlots: Equatable, Sendable {
     public struct Slot: Equatable, Sendable {
-        public let text: String
-        /// The word exactly as typed, shown in quotes.
-        public let isTyped: Bool
-
-        public init(text: String, isTyped: Bool = false) {
-            self.text = text
-            self.isTyped = isTyped
+        public enum Kind: Equatable, Sendable {
+            /// The word exactly as typed: keeps it.
+            case typed
+            /// What was typed before a correction replaced it: puts it back.
+            case original
+            case candidate
         }
+
+        public let text: String
+        public let kind: Kind
+
+        public init(text: String, kind: Kind = .candidate) {
+            self.text = text
+            self.kind = kind
+        }
+
+        /// Shown in quotes: the user's own spelling rather than a suggestion.
+        public var isTyped: Bool { kind != .candidate }
     }
 
     public let typed: String
@@ -30,17 +41,20 @@ public struct SuggestionSlots: Equatable, Sendable {
     ///   - corrections: spelling corrections, best first.
     ///   - completions: words that start with `typed`, best first.
     ///   - autocorrection: what space applies, if anything; it takes the middle slot.
+    ///   - original: what the user typed before `typed` was a correction; it takes the left slot.
     public static func arrange(
-        typed: String, corrections: [String], completions: [String], autocorrection: String? = nil
+        typed: String, corrections: [String], completions: [String], autocorrection: String? = nil, original: String? = nil
     ) -> SuggestionSlots {
         guard !typed.isEmpty else { return .empty }
         let correction = autocorrection.map { matchCase($0, to: typed) }.flatMap { $0 == typed ? nil : $0 }
         var seen: Set<String> = [typed.lowercased()]
+        if let original { seen.insert(original.lowercased()) }
         let others = ([correction].compactMap { $0 } + (corrections + completions).map { matchCase($0, to: typed) })
             .filter { seen.insert($0.lowercased()).inserted }
         let middle = others.first
         let right = others.dropFirst().first
-        let slots = [Slot(text: typed, isTyped: true)] + [middle, right].compactMap { $0.map { Slot(text: $0) } }
+        let left = original.map { Slot(text: $0, kind: .original) } ?? Slot(text: typed, kind: .typed)
+        let slots = [left] + [middle, right].compactMap { $0.map { Slot(text: $0) } }
         return SuggestionSlots(typed: typed, slots: slots, autocorrection: correction)
     }
 

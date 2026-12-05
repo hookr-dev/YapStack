@@ -443,10 +443,18 @@ private struct SuggestionRow: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(slot.isTyped ? "Keep \(slot.text)" : slot.text)
+                .accessibilityLabel(Self.accessibilityLabel(for: slot))
             }
         }
         .transaction { $0.animation = nil }
+    }
+
+    private static func accessibilityLabel(for slot: SuggestionSlots.Slot) -> String {
+        switch slot.kind {
+        case .typed: "Keep \(slot.text)"
+        case .original: "Undo correction, \(slot.text)"
+        case .candidate: slot.text
+        }
     }
 }
 
