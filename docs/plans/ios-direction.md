@@ -35,6 +35,8 @@ This companion to `docs/plans/ios-mobile.md` (in the `ios-mobile` worktree) does
 
 **Not for v1:** the keyboard (until G0.6), chat over transcripts, Rewind, templates, AI tool actions, iPad layouts, Android.
 
+**Scope change, 2026-12-04 (owner):** v1 now also includes dictation history, dictation slots with AI rewrites, AI chat over notes, notes editing, and, later in v1, sync with the desktop. Details and build order in §11.1.
+
 **Promise on the first screen:** "Record anywhere. Transcribed on this iPhone, saved to your computer." [copy] Plain, outcome first.
 
 **Pairing is part of the v1 story.** A capture device that can't reach the desktop library is half a product. Its prerequisites (§8, §13): snapshot bootstrap or relay compaction, the IO2 audio-format and IO3 config-sync rulings, and AGPL/App Store counsel before any external TestFlight.
@@ -343,6 +345,8 @@ The owner tested the M1 app and keyboard on a device and widened v1. Where this 
 - Zero network calls from the keyboard.
 
 ## 15. Deferred (and why)
+
+*2026-12-04: the keyboard, chat over transcripts (as AI chat over notes) and notes editing moved into v1 (§11.1). The items below that remain deferred are unchanged.*
 
 - **The keyboard and warm session** until G0.6 passes (O-2).
 - **Recognition inside the keyboard by default.** Never silent; only an explicit labelled choice.
