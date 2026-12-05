@@ -83,7 +83,7 @@ describe("StatusCard", () => {
   it("offers no action unless the state needs you", () => {
     render(
       <StatusCard
-        presence={PRESENCE_FIXTURES["Rewind on"]}
+        presence={PRESENCE_FIXTURES.Ready}
         onOpenSettings={vi.fn()}
       />,
     );
@@ -147,7 +147,7 @@ describe("StatusCard", () => {
     useAppStore.setState(state);
     render(
       <StatusCard
-        presence={PRESENCE_FIXTURES["Rewind on, saving"]}
+        presence={PRESENCE_FIXTURES["Ready, saving"]}
         onOpenSettings={vi.fn()}
       />,
     );
@@ -160,7 +160,7 @@ describe("StatusCard", () => {
     });
     render(
       <StatusCard
-        presence={PRESENCE_FIXTURES["Rewind on"]}
+        presence={PRESENCE_FIXTURES.Ready}
         onOpenSettings={vi.fn()}
       />,
     );
