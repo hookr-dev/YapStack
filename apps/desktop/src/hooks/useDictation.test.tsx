@@ -305,6 +305,30 @@ describe("where a dictation shows", () => {
     expect(pillStates()).toEqual(["recording"]);
   });
 
+  it("leaves the notch idle when the lid closes as recording turns to transcribing", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    setup();
+    await startRecording();
+    // Hold the notch's idle in flight, so the stop lands mid-handover.
+    let release = () => {};
+    vi.mocked(emitTo).mockImplementation(async (_to, name, payload) => {
+      if (name === EVENTS.AMBIENT_DICTATION && (payload as { state: string }).state === "idle") {
+        await new Promise<void>((resolve) => (release = resolve));
+      }
+    });
+    await act(async () => {
+      void handlers[EVENTS.SCREENS_CHANGED]({ notch: false });
+    });
+    act(() => {
+      window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+    });
+    await act(async () => release());
+    await waitFor(() => expect(pillStates()).toContain("transcribing"));
+    expect(toNotch().at(-1)).toBe("phase:idle");
+    expect(toNotch()).not.toContain("phase:transcribing");
+  });
+
   it("keeps a notch dictation in the notch while a notch is left", async () => {
     platform.isMac = true;
     pointerOn(NOTCH);
