@@ -28,12 +28,6 @@ public enum DictationOutputAction: String, Codable, Sendable {
     case newNote = "new-note"
 }
 
-/// The model a slot's AI rewrite uses. Only `off` exists on iPhone until providers can connect.
-public enum SlotModelChoice: String, Codable, Sendable {
-    /// Never sends dictated text to a model.
-    case off
-}
-
 /// A named way to dictate: its style, its optional AI rewrite and where the text goes.
 /// Ids, names and defaults match the desktop's `DictationSlot`.
 public struct DictationSlot: Codable, Identifiable, Equatable, Sendable {
@@ -41,7 +35,9 @@ public struct DictationSlot: Codable, Identifiable, Equatable, Sendable {
     public var name: String
     public var enabled: Bool
     public var style: DictationStyle
+    /// The AI rewrite's model. Off never sends dictated text to a model.
     public var model: SlotModelChoice
+    /// The AI rewrite's instructions. With none, the rewrite is skipped.
     public var prompt: String
     public var outputAction: DictationOutputAction
     /// The desktop keybind. The iPhone has no keybinds and keeps it only for parity.
@@ -61,4 +57,7 @@ public struct DictationSlot: Codable, Identifiable, Equatable, Sendable {
             prompt: engineerPrompt, outputAction: .paste, defaultBinding: "Control+Shift+X"
         ),
     ]
+
+    /// The shipped slots that come with instructions: the ones the "Use it" step offers to turn on.
+    public static let shippedAISlotIDs: Set<String> = Set(defaults.filter { !$0.prompt.isEmpty }.map(\.id))
 }

@@ -37,6 +37,10 @@ targets:
         UILaunchScreen: {}
         NSMicrophoneUsageDescription: YapStack records your voice to transcribe it on this iPhone.
         UIBackgroundModes: [audio]
+        # AI providers on the user's computer (Ollama, LM Studio, llama.cpp) answer on the local network.
+        NSLocalNetworkUsageDescription: YapStack reaches the AI server on your computer when you connect one.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         # Ask first: the Live Activity shows whenever the app holds the microphone.
         NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations:
