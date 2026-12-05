@@ -23,6 +23,7 @@ vi.mock("@/lib/tauri", () => tauriCommandsMock());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useAppStore.setState({ sessionStopping: false });
 });
 
 describe("RecordingBeacon", () => {
@@ -51,6 +52,28 @@ describe("RecordingBeacon", () => {
     render(<RecordingBeacon />);
     await userEvent.click(screen.getByText("Recording"));
     expect(openSession).toHaveBeenCalledWith("session-1");
+  });
+
+  it("marks a live recording with the capture color, never the error color", () => {
+    useAppStore.setState({
+      activeSessionId: "session-1",
+      activeSessionStartTime: Date.now(),
+    });
+    render(<RecordingBeacon />);
+    const beacon = screen.getByRole("button", { name: /Recording/ });
+    expect(beacon.className).toContain("bg-capture/10");
+    expect(beacon.innerHTML).not.toContain("destructive");
+  });
+
+  it("shows finalizing as a neutral state without the capture color", () => {
+    useAppStore.setState({
+      activeSessionId: "session-1",
+      activeSessionStartTime: Date.now(),
+      sessionStopping: true,
+    });
+    render(<RecordingBeacon />);
+    const beacon = screen.getByRole("button", { name: /Finalizing/ });
+    expect(beacon.outerHTML).not.toContain("capture");
   });
 
   it("displays elapsed time", () => {

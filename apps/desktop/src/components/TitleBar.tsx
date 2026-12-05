@@ -78,30 +78,27 @@ export function TitleBar() {
   let dotPulse = false;
 
   if (enginePhase === "downloading") {
-    dotColor = "bg-amber-500";
     const pct = modelDownloadProgress ?? 0;
     statusText = `Downloading model (${Math.round(pct)}%)`;
     dotPulse = true;
   } else if (enginePhase === "initializing") {
-    dotColor = "bg-amber-500";
     statusText = preparingModel ? PREPARING_MODEL_TITLE : "Loading engine...";
     dotPulse = true;
   } else if (enginePhase === "error") {
-    dotColor = "bg-red-500";
+    dotColor = "bg-destructive";
     statusText = engineError ?? "Error";
   } else if (enginePhase === "ready") {
     if (captureStatus?.state === "Capturing") {
-      dotColor = "bg-green-500";
+      dotColor = "bg-ready";
       statusText = "Listening";
     } else if (captureStatus?.state === "Error") {
-      dotColor = "bg-red-500";
+      dotColor = "bg-destructive";
       statusText = captureStatus.error_message ?? "Capture error";
     } else {
-      dotColor = "bg-amber-500";
+      dotColor = "bg-muted-foreground/60";
       statusText = "Engine ready";
     }
   } else {
-    dotColor = "bg-muted-foreground";
     statusText = "Setting up...";
     dotPulse = true;
   }

@@ -225,7 +225,7 @@ function Knob({
           onChange={(e) => onChange(Number(e.target.value))}
           className="h-6 w-14 px-1.5 text-[11px] text-right"
         />
-        <span className="w-8 text-[10px] text-muted-foreground/70">
+        <span className="w-8 text-2xs text-muted-foreground/70">
           {suffix}
         </span>
       </span>

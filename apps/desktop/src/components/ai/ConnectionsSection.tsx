@@ -343,7 +343,7 @@ function ConnectionRow({
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <span className="truncate text-xs font-medium">{connection.name}</span>
-          <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+          <Badge variant="secondary" className="px-1.5 py-0 text-2xs">
             {KIND_LABEL[connection.kind]}
           </Badge>
         </div>

@@ -224,7 +224,7 @@ function AudioStep({
                 {src.recommended && (
                   <Badge
                     variant="secondary"
-                    className="absolute -top-2 text-[9px] px-1.5 py-0"
+                    className="absolute -top-2 text-2xs px-1.5 py-0"
                   >
                     Recommended
                   </Badge>
@@ -233,7 +233,7 @@ function AudioStep({
                   className={`h-5 w-5 ${active ? "text-primary" : "text-muted-foreground"}`}
                 />
                 <span className="text-xs font-medium">{src.label}</span>
-                <span className="text-[10px] text-muted-foreground leading-tight">
+                <span className="text-2xs text-muted-foreground leading-tight">
                   {src.description}
                 </span>
               </button>
@@ -303,7 +303,7 @@ function AudioStep({
                 style={{ width: `${mic.level}%` }}
               />
             </div>
-            <p className="text-[10px] text-muted-foreground text-right">
+            <p className="text-2xs text-muted-foreground text-right">
               {mic.detected ? "Sound detected!" : "Listening..."}
             </p>
           </div>
@@ -581,7 +581,7 @@ function AIStep({
                       {m.recommended && (
                         <Badge
                           variant="secondary"
-                          className="text-[9px] px-1 py-0"
+                          className="text-2xs px-1 py-0"
                         >
                           Recommended
                         </Badge>
@@ -609,7 +609,7 @@ function AIStep({
           {testResult && (
             <Badge
               variant={testResult.ok ? "default" : "destructive"}
-              className="text-[10px] w-full justify-center"
+              className="text-2xs w-full justify-center"
             >
               {testResult.ok
                 ? "Connected successfully"
@@ -734,7 +734,7 @@ function KeybindCaptureInline({
 
   return (
     <div ref={containerRef} className="flex items-center gap-1">
-      <span className="inline-flex items-center justify-center rounded border-2 border-primary bg-primary/5 px-1.5 py-0.5 keybind-display text-[10px] min-w-[56px] animate-pulse text-primary">
+      <span className="inline-flex items-center justify-center rounded border-2 border-primary bg-primary/5 px-1.5 py-0.5 keybind-display text-2xs min-w-[56px] animate-pulse text-primary">
         {pendingDisplay ?? "Press keys..."}
       </span>
     </div>
@@ -800,7 +800,7 @@ function ReadyStep({ onFinish }: { onFinish: () => void }) {
               <span className="text-xs text-muted-foreground">{s.label}</span>
               <div className="flex items-center gap-1.5">
                 {isGlobal && (
-                  <span className="text-[9px] text-primary/60 font-medium uppercase tracking-wide">
+                  <span className="text-2xs text-primary/60 font-medium uppercase tracking-wide">
                     Global
                   </span>
                 )}
@@ -841,7 +841,7 @@ function ReadyStep({ onFinish }: { onFinish: () => void }) {
               <button
                 type="button"
                 onClick={() => setRecording(true)}
-                className="inline-flex items-center justify-center rounded border px-1.5 py-0.5 keybind-display text-[10px] min-w-[56px] hover:border-primary/50 transition-colors"
+                className="inline-flex items-center justify-center rounded border px-1.5 py-0.5 keybind-display text-2xs min-w-[56px] hover:border-primary/50 transition-colors"
               >
                 {defaultSlotBinding
                   ? formatGlobalShortcutDisplay(defaultSlotBinding)
@@ -983,7 +983,7 @@ export function OnboardingModal() {
   return (
     <Dialog open modal>
       <DialogPortal>
-        <DialogOverlay className="bg-black/60" />
+        <DialogOverlay className="bg-overlay/60" />
         <DialogPrimitive.Content
           className="fixed left-[50%] top-[50%] z-50 w-full max-w-md translate-x-[-50%] translate-y-[-50%] border bg-background p-6 shadow-lg sm:rounded-lg duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95 data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]"
           onPointerDownOutside={(e) => {

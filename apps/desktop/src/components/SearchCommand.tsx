@@ -42,11 +42,11 @@ import { ICON_MAP } from "@/lib/folder-constants";
 
 function TypeBadge({ type }: { type: "session" | "note" | "segment" | "folder" | "dictation" }) {
   const styles: Record<string, string> = {
-    session: "bg-blue-500/15 text-blue-600 dark:text-blue-400",
-    note: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-    segment: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+    session: "bg-category-1/15 text-category-1",
+    note: "bg-category-2/15 text-category-2",
+    segment: "bg-category-3/15 text-category-3",
     folder: "bg-muted text-muted-foreground",
-    dictation: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
+    dictation: "bg-category-4/15 text-category-4",
   };
   const labels: Record<string, string> = {
     session: "Session",
@@ -56,7 +56,7 @@ function TypeBadge({ type }: { type: "session" | "note" | "segment" | "folder" |
     dictation: "Dictation",
   };
   return (
-    <span className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${styles[type]}`}>
+    <span className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-2xs font-medium ${styles[type]}`}>
       {labels[type]}
     </span>
   );
@@ -64,7 +64,7 @@ function TypeBadge({ type }: { type: "session" | "note" | "segment" | "folder" |
 
 function FooterKey({ children }: { children: ReactNode }) {
   return (
-    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border/50 bg-muted/50 px-1 text-[10px] font-medium keybind-display">
+    <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-border/50 bg-muted/50 px-1 text-2xs font-medium keybind-display">
       {children}
     </kbd>
   );

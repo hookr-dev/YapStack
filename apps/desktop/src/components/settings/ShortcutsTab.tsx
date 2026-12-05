@@ -41,7 +41,7 @@ function ShortcutRow({
         <div className="flex items-center gap-1.5">
           <span className="text-xs font-medium">{shortcut.label}</span>
           {shortcut.isGlobal && (
-            <span className="inline-flex items-center gap-0.5 rounded bg-muted px-1 py-0.5 text-[9px] text-muted-foreground">
+            <span className="inline-flex items-center gap-0.5 rounded bg-muted px-1 py-0.5 text-2xs text-muted-foreground">
               <Globe className="h-2.5 w-2.5" />
               Global
             </span>
@@ -51,7 +51,7 @@ function ShortcutRow({
           {shortcut.description}
         </span>
         {conflict && (
-          <span className="text-[10px] text-destructive">
+          <span className="text-2xs text-destructive">
             Conflicts with: {conflict}
           </span>
         )}

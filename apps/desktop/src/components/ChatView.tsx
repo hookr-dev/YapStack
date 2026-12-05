@@ -778,7 +778,7 @@ export function ChatView({
       {userScrolled && isPlaying && (
         <button
           onClick={handleJumpToCurrent}
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-primary text-primary-foreground rounded-full shadow-md hover:bg-primary/90 transition-colors"
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-chat-bubble text-chat-bubble-foreground rounded-full shadow-md hover:bg-chat-bubble/90 transition-colors"
         >
           {scrollDirection === "up" ? (
             <ArrowUp className="h-3 w-3" />
