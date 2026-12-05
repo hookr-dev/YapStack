@@ -123,15 +123,12 @@ afterEach(() => {
 });
 
 describe("useDictation delivery", () => {
-  it("closes the pill on a paste and toasts it on the ambient surface", async () => {
+  it("closes the pill on a paste, and leaves the pasted words to say so", async () => {
     setup();
     await dictate("hello there");
-    await waitFor(() =>
-      expect(flashes()).toEqual([
-        { kind: "delivered", delivery: "pasted", aiFailed: false, pasteBlocked: false },
-      ]),
-    );
-    expect(commands.clipboardPaste).toHaveBeenCalledWith("hello there", true);
+    await waitFor(() => expect(commands.clipboardPaste).toHaveBeenCalledWith("hello there", true));
+    await waitFor(() => expect(pill("hide")).toBeGreaterThan(0));
+    expect(flashes()).toEqual([]);
     // Shown once to record, never again for the outcome; hidden for good.
     expect(pill("show")).toBe(1);
     expect(pill("hide")).toBeGreaterThan(0);

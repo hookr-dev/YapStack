@@ -94,9 +94,12 @@ async function emitBubbleState(state: BubbleState, slot: DictationSlot) {
 }
 
 /** Closes the pill and tells the delivery on the ambient surface, which
- *  shows it as a toast with the fix when something needs the user. */
+ *  shows it as a toast with the fix when something needs the user. A plain
+ *  paste gets no toast: the words appearing where the user is typing say it
+ *  already. A copy or a note lands out of sight, so those still say where. */
 async function announceDelivery(delivery: Delivery, aiFailed: boolean, pasteBlocked = false) {
   await hideBubble();
+  if (delivery === "pasted" && !aiFailed && !pasteBlocked) return;
   await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
     kind: "delivered",
     delivery,
