@@ -14,8 +14,8 @@ final class TypingSuggestions {
 
     /// Shortcut (lowercased) → phrase, from the user's text replacements.
     private static var replacements: [String: String] = [:]
-    /// Words the lexicon spells itself, such as contact names.
-    private static var names: [String] = []
+    /// Words the lexicon spells itself, such as contact names, keyed by their lowercase form.
+    private static var names: [String: String] = [:]
     private static var lexiconRequested = false
     /// Kept for the process, so a word the user turned down stays uncorrected until the keyboard
     /// is unloaded.
@@ -37,17 +37,17 @@ final class TypingSuggestions {
         }
     }
 
-    nonisolated private static func index(_ entries: [(String, String)]) -> ([String: String], [String]) {
+    nonisolated private static func index(_ entries: [(String, String)]) -> ([String: String], [String: String]) {
         var replacements: [String: String] = [:]
-        var names: Set<String> = []
+        var names: [String: String] = [:]
         for (input, text) in entries {
             if input.caseInsensitiveCompare(text) == .orderedSame {
-                if !text.contains(" ") { names.insert(text) }
+                if !text.contains(" ") { names[text.lowercased()] = text }
             } else {
                 replacements[input.lowercased()] = text
             }
         }
-        return (replacements, names.sorted())
+        return (replacements, names)
     }
 
     func release() {
@@ -61,12 +61,14 @@ final class TypingSuggestions {
         self.checker = checker
         let range = NSRange(location: 0, length: (word as NSString).length)
         let lower = word.lowercased()
-        let isName = Self.names.contains { $0.caseInsensitiveCompare(word) == .orderedSame }
+        let isName = Self.names[lower] != nil
         let isKnown = isName || word.count == 1 || checker.rangeOfMisspelledWord(
             in: word, range: range, startingAt: 0, wrap: false, language: Self.language
         ).location == NSNotFound
         let guesses = isKnown ? [] : checker.guesses(forWordRange: range, in: word, language: Self.language) ?? []
-        let nameCompletions = Self.names.lazy.filter { $0.count > word.count && $0.lowercased().hasPrefix(lower) }.prefix(2)
+        let nameCompletions = Self.names.lazy
+            .filter { $0.key.count > lower.count && $0.key.hasPrefix(lower) }
+            .map(\.value).sorted().prefix(2)
         let completions = Array(nameCompletions) + (checker.completions(forPartialWordRange: range, in: word, language: Self.language) ?? [])
         let evidence = WordEvidence(
             typed: word, isKnown: isKnown, guesses: guesses, completions: completions, replacement: Self.replacements[lower]

@@ -402,7 +402,10 @@ final class KeyTouchView: UIView {
         }
         if tracked.key == .delete { stopDeleteRepeat() }
         if state.press.alternates?.key == tracked.key { state.press.alternates = nil }
-        if tracked.trackpadX != nil { state.press.isTrackpad = false }
+        if tracked.trackpadX != nil {
+            state.press.isTrackpad = false
+            state.onTrackpadEnd()
+        }
         state.press.down.remove(tracked.key)
         if state.press.balloon == tracked.key { state.press.balloon = nil }
     }

@@ -152,10 +152,26 @@ struct SuggestionTests {
         #expect(SuggestionSlots.arrange(typed: "", corrections: [], completions: ["a"]).isEmpty)
     }
 
-    @Test func pickingASlotReplacesTheTypedWord() {
-        let applied = SuggestionSlots.application(of: .init(text: "the"), typed: "teh")
-        #expect(applied.deleteCount == 3)
-        #expect(applied.insert == "the ")
+    @Test func aWordIsReplacedWhileTheCursorEndsIt() {
+        let edit = WordReplacement.plan(replacing: "teh", with: "the ", in: .init(before: "I saw teh", after: " cat"))
+        #expect(edit == WordEdit(deleteCount: 3, insert: "the "))
+    }
+
+    @Test func nothingIsReplacedOnceTheCursorHasMovedToAnotherWord() {
+        // The trackpad moved the cursor to just after "hello" before the stale suggestion was used.
+        #expect(WordReplacement.plan(replacing: "teh", with: "the ", in: .init(before: "hello", after: " teh")) == nil)
+        #expect(WordReplacement.plan(replacing: "teh", with: "the ", in: .init(before: "hello ", after: "teh")) == nil)
+    }
+
+    @Test func nothingIsReplacedWithTheCursorInsideTheWord() {
+        #expect(WordReplacement.plan(replacing: "teh", with: "the ", in: .init(before: "teh", after: "h")) == nil)
+        #expect(WordReplacement.plan(replacing: "te", with: "the ", in: .init(before: "te", after: "h")) == nil)
+        #expect(WordReplacement.plan(replacing: "don", with: "done ", in: .init(before: "don", after: "'t")) == nil)
+    }
+
+    @Test func nothingIsReplacedOverASelection() {
+        let context = DocumentContext(before: "teh", after: "", selectedText: "quick brown")
+        #expect(WordReplacement.plan(replacing: "teh", with: "the ", in: context) == nil)
     }
 
     @Test func privateFieldsGetNoSuggestions() {

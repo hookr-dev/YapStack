@@ -276,6 +276,8 @@ public final class KeyboardState {
     @ObservationIgnored public var onKey: (KeyGrid.Key, String?) -> Void = { _, _ in }
     @ObservationIgnored public var onDelete: (DeleteRepeat.Unit) -> Void = { _ in }
     @ObservationIgnored public var onMoveCursor: (Int) -> Void = { _ in }
+    /// The space-bar trackpad was released: the cursor may now be in another word.
+    @ObservationIgnored public var onTrackpadEnd: () -> Void = {}
     @ObservationIgnored public var onSuggestion: (SuggestionSlots.Slot) -> Void = { _ in }
     @ObservationIgnored public var onRedo: () -> Void = {}
     @ObservationIgnored public var onInsertRescued: () -> Void = {}
