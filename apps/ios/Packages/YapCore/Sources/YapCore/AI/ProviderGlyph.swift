@@ -11,8 +11,8 @@ public extension AIProviderKind {
     /// Kinds with a bundled logo mark (the on-device model uses the system's symbol).
     var hasMark: Bool {
         switch self {
-        case .openai, .openrouter, .ollama, .lmstudio, .foundationModels: true
-        case .llamacpp, .custom: false
+        case .openai, .anthropic, .gemini, .openrouter, .ollama, .lmstudio, .foundationModels: true
+        case .llamacpp, .custom, .unknown: false
         }
     }
 }

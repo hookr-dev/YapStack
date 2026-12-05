@@ -121,6 +121,20 @@ struct ModelResolverTests {
             "gpt-gone is unavailable: no OpenAI provider named \"OpenAI (personal)\" is set up on this iPhone. Open Settings → AI to pick a model.")
     }
 
+    @Test func aKindThisBuildDoesntKnowIsUnavailableByItsName() {
+        let ref = ModelRef(kind: AIProviderKind(rawValue: "mistral"), label: "Mistral", model: "mistral-large")
+        let config = AIConfig(
+            providers: [AIProvider(kind: ref.kind, label: "Mistral", baseURL: "https://api.mistral.ai/v1")],
+            defaultModel: ref
+        )
+
+        #expect(ModelResolver.resolve(config, .chat(override: nil)) == .unavailable(.init(
+            source: .mainDefault, reason: .noProvider, ref: ref,
+            message: "mistral-large is unavailable: no mistral provider named \"Mistral\" is set up on this iPhone. Open Settings → AI to pick a model."
+        )))
+        #expect(!AIProviderKind.allCases.contains(ref.kind))
+    }
+
     @Test func choicesEncodeAsTheDesktopStoresThem() throws {
         let ref = ModelRef(kind: .openai, label: "OpenAI", model: "gpt-5.4-mini")
         let encoded = try JSONEncoder().encode([SlotModelChoice.off, .inherit, .model(ref)])

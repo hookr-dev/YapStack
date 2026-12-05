@@ -299,6 +299,200 @@
         ],
         "default": "anthropic/claude-haiku-5.5"
       }
+    },
+    {
+      "name": "Anthropic: curated first, older Claude families newest first",
+      "kind": "anthropic",
+      "availableModels": [
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-fable-5-2",
+        "claude-mythos-5-2",
+        "claude-fable-5-1",
+        "claude-fable-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-opus-4-8",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "claude-haiku-4-5-20251001",
+        "claude-opus-4-5-20251101"
+      ],
+      "expect": {
+        "models": [
+          [
+            "claude-haiku-5-5",
+            "recommended"
+          ],
+          [
+            "claude-sonnet-5-5",
+            "recommended"
+          ],
+          [
+            "claude-opus-5-5",
+            "recommended"
+          ],
+          [
+            "claude-fable-5-2",
+            "recommended"
+          ],
+          [
+            "claude-mythos-5-2",
+            "more"
+          ],
+          [
+            "claude-fable-5-1",
+            "older"
+          ],
+          [
+            "claude-fable-5",
+            "older"
+          ],
+          [
+            "claude-opus-5",
+            "older"
+          ],
+          [
+            "claude-sonnet-5",
+            "older"
+          ],
+          [
+            "claude-opus-4-8",
+            "older"
+          ],
+          [
+            "claude-opus-4-6",
+            "older"
+          ],
+          [
+            "claude-opus-4-5-20251101",
+            "older"
+          ],
+          [
+            "claude-sonnet-4-6",
+            "older"
+          ],
+          [
+            "claude-haiku-4-5-20251001",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "claude-haiku-5-5"
+      }
+    },
+    {
+      "name": "Gemini: curated first, previous generations as Older, speech, image, video, music, live and agent models left out",
+      "kind": "gemini",
+      "availableModels": [
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.1-pro-preview",
+        "gemini-3-flash-preview",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemma-4-31b-it",
+        "gemini-4-live",
+        "gemini-3.8-live-extended-thinking",
+        "gemini-3.8-flash-tts",
+        "gemini-3.5-transcribe",
+        "gemini-nano-banana-2.1",
+        "gemini-3.1-flash-image",
+        "gemini-omni-1.2-flash",
+        "lyria-3.5",
+        "genie-4",
+        "deep-research-preview-04-2026",
+        "antigravity-preview-09-2026",
+        "gemini-robotics-er-2-preview",
+        "gemini-decision-1",
+        "gemini-embedding-001",
+        "gemini-2.5-flash-native-audio-preview-12-2025",
+        "aqa"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gemini-4-hydrogen",
+            "recommended"
+          ],
+          [
+            "gemini-4-neon",
+            "recommended"
+          ],
+          [
+            "gemini-4-carbon",
+            "recommended"
+          ],
+          [
+            "gemma-4-31b-it",
+            "more"
+          ],
+          [
+            "gemini-4-argon",
+            "older"
+          ],
+          [
+            "gemini-3.8-flash",
+            "older"
+          ],
+          [
+            "gemini-3.6-flash",
+            "older"
+          ],
+          [
+            "gemini-3.5-flash-lite",
+            "older"
+          ],
+          [
+            "gemini-3.1-flash-lite",
+            "older"
+          ],
+          [
+            "gemini-3.1-pro-preview",
+            "older"
+          ],
+          [
+            "gemini-3-flash-preview",
+            "older"
+          ],
+          [
+            "gemini-2.5-flash",
+            "older"
+          ],
+          [
+            "gemini-2.5-pro",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [
+          "gemini-4-live",
+          "gemini-3.8-live-extended-thinking",
+          "gemini-3.8-flash-tts",
+          "gemini-3.5-transcribe",
+          "gemini-nano-banana-2.1",
+          "gemini-3.1-flash-image",
+          "gemini-omni-1.2-flash",
+          "lyria-3.5",
+          "genie-4",
+          "deep-research-preview-04-2026",
+          "antigravity-preview-09-2026",
+          "gemini-robotics-er-2-preview",
+          "gemini-decision-1",
+          "gemini-embedding-001",
+          "gemini-2.5-flash-native-audio-preview-12-2025",
+          "aqa"
+        ],
+        "default": "gemini-4-hydrogen"
+      }
     }
   ],
   "search": {

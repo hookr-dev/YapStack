@@ -60,6 +60,80 @@
         "-instruct$"
       ]
     },
+    "anthropic": {
+      "models": [
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Claude Haiku 5.5",
+          "isDefault": true
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5"
+        },
+        {
+          "id": "claude-opus-5-5",
+          "name": "Claude Opus 5.5"
+        },
+        {
+          "id": "claude-fable-5-2",
+          "name": "Claude Fable 5.2"
+        }
+      ],
+      "olderPatterns": [
+        "^claude-fable-5-1($|-)",
+        "^claude-fable-5($|-)",
+        "^claude-opus-5($|-)",
+        "^claude-sonnet-5($|-)",
+        "^claude-opus-4",
+        "^claude-sonnet-4",
+        "^claude-haiku-4",
+        "^claude-3"
+      ],
+      "notTextPatterns": []
+    },
+    "gemini": {
+      "models": [
+        {
+          "id": "gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen",
+          "isDefault": true
+        },
+        {
+          "id": "gemini-4-neon",
+          "name": "Gemini 4 Neon"
+        },
+        {
+          "id": "gemini-4-carbon",
+          "name": "Gemini 4 Carbon"
+        }
+      ],
+      "olderPatterns": [
+        "^gemini-4-argon($|-)",
+        "^gemini-3\\.8",
+        "^gemini-3\\.7",
+        "^gemini-3\\.6",
+        "^gemini-3\\.5",
+        "^gemini-3\\.1",
+        "^gemini-3($|-)",
+        "^gemini-2\\.5",
+        "^gemini-2($|\\.|-)",
+        "^gemini-1"
+      ],
+      "notTextPatterns": [
+        "-live($|-)",
+        "-tts($|-)",
+        "(^|-)nano-banana",
+        "^(veo|lyria|genie|imagen)-",
+        "^gemini-omni-",
+        "deep-research",
+        "^antigravity-",
+        "^gemini-robotics-",
+        "^gemini-decision-",
+        "^aqa$",
+        "-native-audio"
+      ]
+    },
     "openrouter": {
       "models": [
         {
@@ -148,10 +222,12 @@
       "https://openrouter.ai/docs/guides/routing/model-variants/overview (:batch is for the Batch API only)"
     ],
     "anthropic": [
-      "https://platform.claude.com/docs/en/about-claude/models/overview"
+      "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "https://platform.claude.com/docs/en/api/openai-sdk (Chat Completions compatibility)"
     ],
     "google": [
-      "https://aistudio.google.com/docs/models"
+      "https://aistudio.google.com/docs/models",
+      "https://aistudio.google.com/docs/openai (Chat Completions compatibility)"
     ]
   }
 }

@@ -33,6 +33,24 @@ jobs:
         # ProseMirror and React break at runtime when two versions are loaded.
         run: node scripts/check-lockfile-singletons.mjs
 
+      - name: Check the iPhone's model catalogue matches the desktop's
+        # The iPhone ships copies of the desktop's catalogue and its vectors; a drifted copy
+        # names models differently on the two.
+        run: |
+          status=0
+          while read -r desktop ios; do
+            if [ ! -f "$desktop" ]; then
+              echo "Skipping $ios: $desktop is not on this branch."
+            elif ! cmp "$desktop" "$ios"; then
+              echo "::error file=$ios::$ios differs from $desktop. Copy the desktop file over it."
+              status=1
+            fi
+          done <<'EOF'
+          apps/desktop/src/lib/model-catalogue.json apps/ios/Packages/YapCore/Sources/YapCore/Resources/model-catalogue.json
+          apps/desktop/src/lib/model-catalogue-vectors.json apps/ios/Packages/YapCore/Tests/Fixtures/model-catalogue-vectors.json
+          EOF
+          exit $status
+
   rust:
     name: Rust (macos-latest)
     runs-on: macos-latest
