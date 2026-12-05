@@ -78,7 +78,7 @@ public struct OpenAICompatibleClient: Sendable {
     public static let listTimeout: TimeInterval = 10
     public static let completionTimeout: TimeInterval = 60
 
-    private let session: URLSession
+    let session: URLSession
 
     public init(session: URLSession = .shared) {
         self.session = session
@@ -169,7 +169,7 @@ public struct OpenAICompatibleClient: Sendable {
         return content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func endpoint(_ baseURL: String, _ path: String) -> URL? {
+    func endpoint(_ baseURL: String, _ path: String) -> URL? {
         var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         guard let url = URL(string: "\(base)/\(path)"), url.scheme == "http" || url.scheme == "https", url.host() != nil
@@ -177,7 +177,7 @@ public struct OpenAICompatibleClient: Sendable {
         return url
     }
 
-    private func authorize(_ request: inout URLRequest, key: String?) {
+    func authorize(_ request: inout URLRequest, key: String?) {
         guard let key = key?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return }
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     }

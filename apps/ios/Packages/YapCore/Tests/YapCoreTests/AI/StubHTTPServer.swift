@@ -14,10 +14,25 @@ final class StubHTTPServer: @unchecked Sendable {
     struct Response: Sendable {
         var status: Int
         var body: String
+        /// Server-sent events, sent one at a time. Events after the first wait for `release()`
+        /// when the server was told to hold them.
+        var events: [String]? = nil
 
         static func json(_ body: String, status: Int = 200) -> Response {
             Response(status: status, body: body)
         }
+
+        static func eventStream(_ events: [String]) -> Response {
+            Response(status: 200, body: "", events: events)
+        }
+    }
+
+    /// When set, a streamed response sends its first event, then waits for `release()`.
+    var holdsAfterFirstEvent = false
+    private let held = DispatchSemaphore(value: 0)
+
+    func release() {
+        held.signal()
     }
 
     private let listener: NWListener
@@ -95,10 +110,26 @@ final class StubHTTPServer: @unchecked Sendable {
             received.append(request)
             return routes[request.path] ?? Response(status: 404, body: #"{"error":"not found"}"#)
         }
+        if let events = response.events {
+            stream(events, on: connection)
+            return
+        }
         let body = Data(response.body.utf8)
         var head = "HTTP/1.1 \(response.status) Stub\r\n"
         head += "Content-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         connection.send(content: Data(head.utf8) + body, completion: .contentProcessed { _ in connection.cancel() })
+    }
+
+    private func stream(_ events: [String], on connection: NWConnection) {
+        let head = "HTTP/1.1 200 Stub\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+        let frames = events.map { Data("data: \($0)\n\n".utf8) }
+        connection.send(content: Data(head.utf8) + (frames.first ?? Data()), completion: .contentProcessed { _ in })
+        let hold = holdsAfterFirstEvent
+        DispatchQueue.global().async { [held] in
+            if hold { held.wait() }
+            let rest = frames.dropFirst().reduce(Data(), +)
+            connection.send(content: rest, completion: .contentProcessed { _ in connection.cancel() })
+        }
     }
 
     /// A whole request once the head and `Content-Length` bytes of body have arrived.

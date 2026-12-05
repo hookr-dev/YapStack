@@ -158,6 +158,7 @@ private struct SavedSessionDetail: View {
     @State private var draftFailed = false
     @State private var tab = Tab.transcript
     @State private var exporting: MarkdownFile?
+    @State private var chatting = false
     let item: LibraryEntry
 
     private struct Transcript: Sendable {
@@ -211,6 +212,12 @@ private struct SavedSessionDetail: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
+                if model.library != nil {
+                    Button("Chat", systemImage: "bubble.left.and.text.bubble.right") {
+                        draft?.flush()
+                        chatting = true
+                    }
+                }
                 if let library = model.library {
                     ShareLink(item: SessionMarkdown(sessionID: item.id, title: item.title, library: library), preview: SharePreview(item.title)) {
                         Label("Share", systemImage: "square.and.arrow.up")
@@ -242,6 +249,16 @@ private struct SavedSessionDetail: View {
             contentType: .markdownText,
             defaultFilename: LibraryStore.exportFileName(title: item.title)
         ) { _ in }
+        .sheet(isPresented: $chatting) {
+            if let library = model.library {
+                ChatSheet(item: item, library: library)
+                    .presentationDetents([.large])
+                    .presentationBackground(.canvas)
+            }
+        }
+        #if DEBUG
+        .task { if UserDefaults.standard.bool(forKey: "openChat") { chatting = true } }
+        #endif
         .confirmationDialog(item.deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button(item.deleteButton, role: .destructive) {
                 model.delete(item)
