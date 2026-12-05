@@ -30,20 +30,22 @@ describe("BackfillDropdown", () => {
     expect(startFromEarlierTooltip(272)).toBe("Start from earlier · 4:32 available");
   });
 
-  it("says how far back each choice starts, shortest first", async () => {
+  it("shows short choices, shortest first, each named in full for screen readers", async () => {
     const onBackfill = renderDropdown(272);
     await userEvent.click(screen.getByRole("button", { name: START_FROM_EARLIER }));
 
-    const items = screen.getAllByRole("menuitem").map((el) => el.textContent);
-    expect(items).toEqual([
+    const items = screen.getAllByRole("menuitem");
+    expect(items.map((el) => el.textContent)).toEqual([
+      "30 sec ago",
+      "1 min ago",
+      "2 min ago",
+      "Earliest4:32",
+    ]);
+    expect(items.map((el) => el.getAttribute("aria-label"))).toEqual([
       startFromStep(30),
       startFromStep(60),
       startFromStep(120),
       START_FROM_FULL,
-    ]);
-    expect(items.slice(0, 2)).toEqual([
-      "Start from 30 seconds ago",
-      "Start from 1 minute ago",
     ]);
 
     await userEvent.click(screen.getByRole("menuitem", { name: START_FROM_FULL }));

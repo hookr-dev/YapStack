@@ -17,6 +17,13 @@ export const startFromStep = (seconds: number) =>
     ? `Start from ${seconds} seconds ago`
     : `Start from ${seconds / 60} minute${seconds === 60 ? "" : "s"} ago`;
 
+/// The menu's visible labels, read under its "Start from" heading. The full
+/// sentences above stay as each item's accessible name.
+export const START_FROM_HEADING = "Start from";
+export const START_FROM_EARLIEST = "Earliest";
+export const stepLabel = (seconds: number) =>
+  seconds < 60 ? `${seconds} sec ago` : `${seconds / 60} min ago`;
+
 export const REWIND_DEFINITION = (minutes: number) =>
   `Rewind keeps the last ${minutes} minute${minutes === 1 ? "" : "s"} of sound in memory, so a recording can start from before you pressed record. Nothing is saved or transcribed until you start a recording. Quit or pause Rewind and it's gone.`;
 export const REWIND_SHORTCUT_DEFINITION =

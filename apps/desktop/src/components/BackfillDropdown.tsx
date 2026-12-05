@@ -15,9 +15,13 @@ import { Rewind } from "lucide-react";
 import {
   BACKFILL_STEPS_SECONDS,
   START_FROM_EARLIER,
+  START_FROM_EARLIEST,
   START_FROM_FULL,
+  START_FROM_HEADING,
+  formatClock,
   startFromEarlierTooltip,
   startFromStep,
+  stepLabel,
 } from "@/lib/backfill";
 
 export function BackfillDropdown({
@@ -46,7 +50,10 @@ export function BackfillDropdown({
         </TooltipTrigger>
         <TooltipContent>{startFromEarlierTooltip(availableSeconds)}</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="start">
+      <DropdownMenuContent align="start" aria-label={START_FROM_EARLIER}>
+        <div aria-hidden className="px-2 pt-1 pb-0.5 text-2xs text-muted-foreground">
+          {START_FROM_HEADING}
+        </div>
         <BackfillMenuItems availableSeconds={availableSeconds} onBackfill={onBackfill} />
       </DropdownMenuContent>
     </DropdownMenu>
@@ -65,13 +72,16 @@ export function BackfillMenuItems({
   return (
     <>
       {steps.map((d) => (
-        <DropdownMenuItem key={d} onClick={() => onBackfill(d)}>
-          {startFromStep(d)}
+        <DropdownMenuItem key={d} aria-label={startFromStep(d)} onClick={() => onBackfill(d)}>
+          {stepLabel(d)}
         </DropdownMenuItem>
       ))}
       {steps.length > 0 && <DropdownMenuSeparator />}
-      <DropdownMenuItem onClick={() => onBackfill(availableSeconds)}>
-        {START_FROM_FULL}
+      <DropdownMenuItem aria-label={START_FROM_FULL} onClick={() => onBackfill(availableSeconds)}>
+        {START_FROM_EARLIEST}
+        <span className="ml-auto pl-4 tabular-nums text-muted-foreground">
+          {formatClock(availableSeconds)}
+        </span>
       </DropdownMenuItem>
     </>
   );
