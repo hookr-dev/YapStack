@@ -247,6 +247,48 @@
       "why": "Tailwind binding for --note-accent-foreground.",
       "decision": "#186"
     },
+    "--color-hud": {
+      "values": {
+        "@theme inline": "var(--hud)"
+      },
+      "why": "Tailwind binding for --hud.",
+      "decision": "#228"
+    },
+    "--color-hud-foreground": {
+      "values": {
+        "@theme inline": "var(--hud-foreground)"
+      },
+      "why": "Tailwind binding for --hud-foreground.",
+      "decision": "#228"
+    },
+    "--color-hud-muted": {
+      "values": {
+        "@theme inline": "var(--hud-muted)"
+      },
+      "why": "Tailwind binding for --hud-muted.",
+      "decision": "#228"
+    },
+    "--color-hud-edge": {
+      "values": {
+        "@theme inline": "var(--hud-edge)"
+      },
+      "why": "Tailwind binding for --hud-edge.",
+      "decision": "#228"
+    },
+    "--color-hud-capture": {
+      "values": {
+        "@theme inline": "var(--hud-capture)"
+      },
+      "why": "Tailwind binding for --hud-capture.",
+      "decision": "#228"
+    },
+    "--color-hud-destructive": {
+      "values": {
+        "@theme inline": "var(--hud-destructive)"
+      },
+      "why": "Tailwind binding for --hud-destructive.",
+      "decision": "#228"
+    },
     "--color-border": {
       "values": {
         "@theme inline": "var(--border)"
@@ -372,6 +414,13 @@
       },
       "why": "The one looping animation on presence surfaces (bubble ring, floating indicator, sidebar beacon, recording dots): stepped so it repaints a few times per cycle, and timed off --duration-state so Reduce Motion stops it.",
       "decision": "#209"
+    },
+    "--animate-stroke-draw": {
+      "values": {
+        "@theme inline": "stroke-draw 300ms 60ms cubic-bezier(0.2, 0.8, 0.2, 1) both"
+      },
+      "why": "Draws a check or cross stroke in on the pill's outcome states (path with stroke-dasharray 16).",
+      "decision": "#228"
     },
     "--radius": {
       "values": {
@@ -746,6 +795,63 @@
       "why": "Easing paired with --duration-state.",
       "decision": "#186"
     },
+    "--duration-spring": {
+      "values": {
+        ":root": "500ms",
+        "@media (prefers-reduced-motion: reduce) > :root": "0ms"
+      },
+      "why": "Duration of the pill's size spring; 0ms under Reduce Motion.",
+      "decision": "#228"
+    },
+    "--ease-spring": {
+      "values": {
+        ":root": "linear(0, 0.093, 0.278, 0.472, 0.64, 0.769, 0.862, 0.923, 0.962, 0.984, 0.997, 1.002, 1.004, 1.005, 1.004, 1.003, 1.002, 1.001, 1.001, 1.001, 1)"
+      },
+      "why": "A slightly underdamped spring (response 0.32 s, damping 0.86) sampled for CSS, for shapes whose size follows their content.",
+      "decision": "#228"
+    },
+    "--hud": {
+      "values": {
+        ":root": "oklch(0.235 0.004 60 / 80%)"
+      },
+      "why": "Fill of the floating heads-up surfaces (the dictation pill, and later the ambient pill and insights): dark in both themes so it reads over any app, at 80% for the vibrancy behind it. Warm hue 60 like the app's dark neutrals, not the cool 286 first proposed.",
+      "decision": "#228; owner ruling 3 (2026-12-04): floating surfaces stay dark in both themes on warm hue 60"
+    },
+    "--hud-foreground": {
+      "values": {
+        ":root": "oklch(1 0 0 / 92%)"
+      },
+      "why": "Text and icons on --hud: white at 92%.",
+      "decision": "#228; owner ruling 3 (2026-12-04)"
+    },
+    "--hud-muted": {
+      "values": {
+        ":root": "oklch(1 0 0 / 55%)"
+      },
+      "why": "Secondary text on --hud: white at 55%.",
+      "decision": "#228; owner ruling 3 (2026-12-04)"
+    },
+    "--hud-edge": {
+      "values": {
+        ":root": "oklch(1 0 0 / 8%)"
+      },
+      "why": "Hairline edge of a --hud surface: white at 8%.",
+      "decision": "#228; owner ruling 3 (2026-12-04)"
+    },
+    "--hud-capture": {
+      "values": {
+        ":root": "oklch(0.78 0.14 65)"
+      },
+      "why": "Capture amber on --hud. Equals the dark --capture, because the hud is dark in both themes and the light --capture would be too dim on it.",
+      "decision": "#228; owner ruling 3 (2026-12-04)"
+    },
+    "--hud-destructive": {
+      "values": {
+        ":root": "oklch(0.704 0.191 22.216)"
+      },
+      "why": "Error and cancel red on --hud. Equals the dark --destructive for the same reason as --hud-capture.",
+      "decision": "#228; owner ruling 3 (2026-12-04)"
+    },
     "--tt-color-highlight-yellow": {
       "values": {
         ":root": "#fef3a3",
@@ -788,7 +894,13 @@
     }
   },
   "singleTheme": {
-    "--overlay": "A scrim dims whatever is behind it, so it is the same warm charcoal in both themes."
+    "--overlay": "A scrim dims whatever is behind it, so it is the same warm charcoal in both themes.",
+    "--hud": "Floating surfaces stay dark in both themes so they read over any app (owner ruling 3).",
+    "--hud-foreground": "Ink on the always-dark hud.",
+    "--hud-muted": "Secondary ink on the always-dark hud.",
+    "--hud-edge": "Edge of the always-dark hud.",
+    "--hud-capture": "Capture amber on the always-dark hud.",
+    "--hud-destructive": "Error red on the always-dark hud."
   },
   "literalAllowList": [
     {

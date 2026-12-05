@@ -471,7 +471,7 @@ Startup also runs `db::ensure_runtime_schema()` *before* the command backend ser
 - **Speaker labels (`lib/speakers.ts`)**: `resolveSpeakerLabel(seg, speakers, audience)` is the one source of speaker labels for AI context, search snippets, insights, export and transcript headers. Self → "You" (model) / "Me" (human); a named speaker → its name; a cluster → "Speaker N"; else "Other" / "Them". Only the undiarized mic channel is the user by default; a diarized mic cluster is not. `speaker_key_override` (per segment) and `is_self_override` (per speaker) win over the automatic values.
 - **Global features**: `SearchCommand` (Cmd+K fuzzy search via `cmdk`), drag-and-drop sessions into folders via `@dnd-kit`.
 - **AI Chat**: `AIContextProvider` wraps `FloatingChatBar` to provide context-dependent AI chat. `FloatingChatBar` delegates chat logic to the `useChatMessages` hook and input UI to `ChatInputBar` (with `ContextPill` and `ModelPickerPill` sub-components in `components/chat/`). Factory functions in `ai-context.ts` assemble sources/tools/prompts for session vs. multi-session (folder) contexts. `resolveListContext()` centralizes context resolution for non-session views (all, pinned, folder, dictation). `ListContextBar` renders the floating chat bar for list-level contexts. See [AI Chat & Tool Calling](#ai-chat--tool-calling) below.
-- **Dictation**: `DictationBubble` renders in a separate Tauri window. `YapStackIcon` provides a reusable SVG mask-based icon component. See [Dictation](#dictation) below.
+- **Dictation**: `DictationPill` renders in a separate Tauri window. `YapStackIcon` provides a reusable SVG mask-based icon component. See [Dictation](#dictation) below.
 - **Recording Indicator**: `RecordingIndicator` renders in a separate transparent always-on-top window (56×120). Shows a pulsing YapStack icon with drag handle when recording and main window is unfocused. Clicking the icon opens the main window to the active session. Controlled by `useRecordingIndicator` hook (uses `commands.showOverlayPanel("recording-indicator")` / `hideOverlayPanel`). Toggleable via `showRecordingIndicator` setting.
 - **System Tray**: Icon, tooltip and menu follow the Rust-derived shell presence (`commands/presence.rs`). Four glyph shapes in `icons/tray/` (mark only, hollow dot for Rewind on, solid dot for capture, exclamation for needs you): monochrome templates on macOS, coloured on Windows; `scripts/generate-tray-icons.py` regenerates them. Menu: Open YapStack → presence words → Turn Rewind On / Pause Rewind (disabled while recording or saving) → Start Recording + Start from Earlier submenu → Stop Recording → Quit. Events dispatched via Tauri `emit`/`listen` to `useTrayEvents` hook.
 - **Close-to-minimize**: Main window `closeRequested` event is intercepted — window hides instead of closing. Cmd+Q still exits (OS-level). Tray "Quit" calls `app.exit(0)`.
@@ -925,14 +925,14 @@ Pressing **Escape** while a Dictation is in any non-idle phase (`recording`, `tr
 - **What still happens**: the Sidecar's currently-in-flight Chunk transcribe is allowed to finish; its result is discarded by the cancel reducer (no per-request abort IPC). Capture itself is app-wide and stays running, so the next Dictation can start immediately.
 - **Scope**: a regular Session and a Dictation cannot run concurrently (`LiveTranscriptionState` is single-occupancy on the Rust side), so cancel cannot affect a Session's stream. Pressing Escape during a Session does nothing dictation-related — the hotkey isn't registered.
 
-### Dictation Bubble Window
+### Dictation Pill Window
 
 Separate Tauri window (`?window=dictation`) configured as:
-- 220×64px, transparent, no decorations, no shadow, always-on-top, skip taskbar, no focus steal
-- Positioned at bottom-center of screen during dictation
-- `DictationBubble` component shows state-dependent visuals: red ring (recording), blue (transcribing), purple (processing), green (done), yellow pulsing (no-input), grey (cancelled)
+- 360×80px, transparent, no decorations, no shadow, always-on-top, skip taskbar, no focus steal
+- Positioned at bottom-center of screen while a dictation runs and briefly after it ends
+- `DictationPill` is a 32px dark capsule (the `--hud` tokens, the same in both themes) with the slot's name in a small tab on top. While dictating it shows an amber dot, live mic level bars from the `audio-level` event and the elapsed time; then a spinner, a check with the outcome, or a red xmark with the shortcut to try again. Its width follows its content on the `--ease-spring` curve, which Reduce Motion turns off
 - `showBubble()` uses `commands.showOverlayPanel("dictation")`, `hideBubble()` uses `commands.hideOverlayPanel("dictation")` — platform-agnostic (macOS: NSPanel, others: WebviewWindow)
-- `App.tsx` routes to `DictationBubble` when `?window=dictation` is detected, avoiding hook violations
+- `App.tsx` routes to `DictationPill` when `?window=dictation` is detected, avoiding hook violations
 
 ### Backend Command
 
