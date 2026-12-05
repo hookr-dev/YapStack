@@ -166,7 +166,7 @@ function ConnectStep({
     setStatus({ phase: "connecting" });
     let models: string[];
     try {
-      models = await fetchModelList(baseUrl, apiKey);
+      models = await fetchModelList(kind, baseUrl, apiKey);
     } catch (e) {
       if (mounted.current) {
         setStatus({ phase: "failed", ...describeModelListError(e, kind, baseUrl) });
