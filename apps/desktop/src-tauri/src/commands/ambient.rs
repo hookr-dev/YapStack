@@ -1097,6 +1097,33 @@ mod tests {
     }
 
     #[test]
+    fn a_dictation_stays_in_the_notch_when_the_external_display_becomes_main() {
+        let targets = desk();
+        let mut placement = Placement::default();
+        choose(&mut placement, &targets, 0, 0.0, 0.0);
+        assert_eq!(choose(&mut placement, &targets, 0, 271.0, 32.0), (0, true));
+        // The external display becomes main: AppKit lists it first, at the
+        // origin, and the laptop moves to its left.
+        let [laptop, external] = desk();
+        let rearranged = [
+            Target {
+                frame: bounds(0.0, 0.0, 2560.0, 1440.0),
+                ..external
+            },
+            Target {
+                frame: bounds(-1512.0, 0.0, 1512.0, 982.0),
+                ..laptop
+            },
+        ];
+        // Transcribing with the pointer on the external display: the wings
+        // stay on the laptop, at its new place.
+        assert_eq!(
+            choose(&mut placement, &rearranged, 0, 300.0, 32.0),
+            (1, true)
+        );
+    }
+
+    #[test]
     fn without_a_notch_home_is_under_the_pointer() {
         let [_, external] = desk();
         let left = Target {
