@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { tauriEventMock, tauriCommandsMock } from "@/test/tauri-mocks";
@@ -19,7 +19,7 @@ const fire = (event: string, payload?: unknown) =>
 const presence = (p: Partial<PanelPresence> = {}): PanelPresence => ({
   seq: 1,
   state: "rewind_on",
-  title: "Rewind on",
+  title: "Ready",
   detail: null,
     ...p,
 });
@@ -65,7 +65,7 @@ async function openPanel(s?: Partial<TrayPanelSnapshot>, p?: Partial<PanelPresen
     },
   });
   render(<TrayPanel />);
-  await screen.findByText(p?.title ?? "Rewind on");
+  await screen.findByText(p?.title ?? "Ready");
   fire(EVENTS.TRAY_PANEL_OPENED);
   fire(EVENTS.TRAY_PANEL_SNAPSHOT, snapshot(s));
 }
@@ -90,6 +90,19 @@ describe("TrayPanel", () => {
     expect(screen.queryByText("Starting…")).not.toBeInTheDocument();
     expect(screen.getByText("Move the review to Thursday")).toBeInTheDocument();
     expect(screen.getByText("Weekly sync")).toBeInTheDocument();
+  });
+
+  it("shows Ready as a green dot that says what Rewind is keeping", async () => {
+    await openPanel();
+    const status = screen.getByRole("region", { name: "Status" });
+    const dot = status.querySelector("span[data-state]");
+    expect(dot).toHaveClass("bg-ready");
+    await waitFor(() =>
+      expect(dot?.parentElement).toHaveAttribute(
+        "title",
+        "Rewind is keeping the last 5 minutes",
+      ),
+    );
   });
 
   it("records in the background without opening the main window", async () => {
