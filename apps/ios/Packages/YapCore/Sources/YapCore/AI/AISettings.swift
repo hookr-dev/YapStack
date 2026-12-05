@@ -80,7 +80,7 @@ public final class AISettings {
             models = [OnDeviceModel.modelID]
         } else {
             do throws(ModelListError) {
-                models = try await client.listModels(baseURL: address, key: key)
+                models = try await client.listModels(kind: kind, baseURL: address, key: key)
             } catch {
                 throw .modelList(error)
             }
@@ -113,7 +113,7 @@ public final class AISettings {
         } else {
             let key = try? keys.key(for: id)
             do throws(ModelListError) {
-                models = try await client.listModels(baseURL: provider.baseURL, key: key)
+                models = try await client.listModels(kind: provider.kind, baseURL: provider.baseURL, key: key)
             } catch {
                 failure = error.summary(kind: provider.kind, baseURL: provider.baseURL)
             }
