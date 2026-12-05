@@ -299,11 +299,19 @@ export type ModelResolution =
 export const NOT_SET_UP_MESSAGE =
   "No AI model is set up. Open Settings → AI to choose a default model.";
 
+/**
+ * A kind's name, or the raw kind when this build doesn't know it: a reference
+ * synced from a newer build or another platform still reads Unavailable.
+ */
+function kindName(kind: string): string {
+  return (PROVIDER_KINDS as Partial<Record<string, { name: string }>>)[kind]?.name ?? kind;
+}
+
 /** Why a reference can't run on this device, in the words every surface shows. */
 export function unavailableMessage(ref: ModelRef): string {
   const model = ref.model || "This choice";
   const why = ref.label
-    ? `no ${PROVIDER_KINDS[ref.kind].name} provider named "${ref.label}" is set up on this computer`
+    ? `no ${kindName(ref.kind)} provider named "${ref.label}" is set up on this computer`
     : "its provider was removed";
   return `${model} is unavailable: ${why}. Open Settings → AI to pick a model.`;
 }

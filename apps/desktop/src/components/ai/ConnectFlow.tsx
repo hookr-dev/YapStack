@@ -225,11 +225,19 @@ function ConnectStep({
     : another
       ? `Add another ${info.name} ${noun}`
       : `Connect ${info.name}`;
-  // A key that plainly belongs to another cloud provider. Connect says so and
-  // offers to switch; it never sends the key somewhere the user didn't pick.
+  // A key that plainly belongs to another cloud provider: its prefix is longer
+  // than this kind's, so a bare "sk-" key (OpenAI, DeepSeek and others) never
+  // counts. Connect says so and offers to switch; it never sends the key
+  // somewhere the user didn't pick.
   const keyKind = kindForKey(apiKey);
   const otherKind =
-    !existing && info.group === "cloud" && keyKind && keyKind !== kind ? keyKind : undefined;
+    !existing &&
+    info.group === "cloud" &&
+    keyKind &&
+    keyKind !== kind &&
+    (PROVIDER_KINDS[keyKind].keyPrefix?.length ?? 0) > (info.keyPrefix?.length ?? 0)
+      ? keyKind
+      : undefined;
 
   const description = info.needsKey
     ? `Paste an API key from ${info.name}. YapStack checks it by listing your models.`

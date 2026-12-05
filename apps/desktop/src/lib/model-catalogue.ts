@@ -101,7 +101,8 @@ function sortOlder(kind: AIProviderKind, models: CatalogueModel[], upFront: Read
 
 /** The catalogue's name for a model, or its id. */
 export function modelDisplayName(kind: AIProviderKind, id: string): string {
-  return KINDS[kind].models.find((m) => m.id === id)?.name ?? id;
+  // A kind this build doesn't know (synced from elsewhere) has no catalogue.
+  return (KINDS as Partial<Record<string, KindData>>)[kind]?.models.find((m) => m.id === id)?.name ?? id;
 }
 
 const byId = (a: CatalogueModel, b: CatalogueModel) =>

@@ -425,7 +425,9 @@ export async function fetchModelList(
   baseUrl: string,
   apiKey?: string,
 ): Promise<string[]> {
-  const url = baseUrl.trim().replace(/\/$/, "") + "/models";
+  // Anthropic pages its model list, 20 to a page unless asked for more.
+  const url =
+    baseUrl.trim().replace(/\/$/, "") + (kind === "anthropic" ? "/models?limit=1000" : "/models");
   const key = apiKey?.trim();
   // Anthropic's model list is its own API, which takes the key in x-api-key.
   // Chat goes through its OpenAI-compatible endpoint, which takes Bearer.
@@ -450,6 +452,10 @@ export async function fetchModelList(
   }
   if (res.status === 401 || res.status === 403) {
     throw new ModelListError("key-rejected", `HTTP ${res.status}`);
+  }
+  // Gemini answers a bad key with 400 INVALID_ARGUMENT, not 401.
+  if (res.status === 400 && kind === "gemini" && /api key/i.test(await res.text().catch(() => ""))) {
+    throw new ModelListError("key-rejected", "HTTP 400");
   }
   if (res.status === 404) throw new ModelListError("not-compatible", "HTTP 404");
   if (!res.ok) throw new ModelListError("other", `HTTP ${res.status}`);

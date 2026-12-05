@@ -138,10 +138,16 @@ describe("Providers list", () => {
     const anthropic = screen.getByRole("dialog", { name: "Connect Anthropic" });
     expect(within(anthropic).getByLabelText("API key")).toHaveValue("sk-ant-api03-k");
     expect(within(anthropic).queryByRole("status")).not.toBeInTheDocument();
+    // A bare "sk-" key could be OpenAI's or another lab's, so it never prompts a switch.
+    await userEvent.clear(within(anthropic).getByLabelText("API key"));
+    await userEvent.type(within(anthropic).getByLabelText("API key"), "sk-proj-k");
+    expect(within(anthropic).queryByRole("status")).not.toBeInTheDocument();
+    await userEvent.clear(within(anthropic).getByLabelText("API key"));
+    await userEvent.type(within(anthropic).getByLabelText("API key"), "sk-ant-api03-k");
     await userEvent.click(within(anthropic).getByRole("button", { name: "Connect" }));
 
     expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.anthropic.com/v1/models",
+      "https://api.anthropic.com/v1/models?limit=1000",
       expect.objectContaining({ headers: { "x-api-key": "sk-ant-api03-k", "anthropic-version": "2023-06-01" } }),
     );
     const useIt = await screen.findByRole("dialog", { name: "Use Anthropic" });
