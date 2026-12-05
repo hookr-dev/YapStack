@@ -43,7 +43,9 @@ import { formatRelativeTime } from "@/lib/utils";
 import { useProviderCheck } from "@/hooks/useProviderCheck";
 import type { ConnectRequest } from "./ConnectFlow";
 import { LocalityBadge } from "./ModelPicker";
-import { PROVIDER_KIND_ICONS } from "./providerKindIcons";
+import { ProviderModelsDialog } from "./ProviderModels";
+import { catalogueFor } from "@/lib/model-catalogue";
+import { ProviderMark } from "./ProviderMark";
 
 /** Rows for kinds with nothing configured: local servers, then cloud, then custom. */
 const KIND_ORDER: AIProviderKind[] = ["ollama", "lmstudio", "llamacpp", "openai", "openrouter", "custom"];
@@ -114,6 +116,7 @@ function renameProvider(provider: Provider, label: string) {
   const move = <T extends Parameters<typeof moveChoice>[0]>(c: T) => moveChoice(c, provider, next);
   updateSettings({
     aiConfig: {
+      ...config,
       providers: config.providers.map((p) => (p.id === provider.id ? next : p)),
       defaultModel: move(config.defaultModel),
       usageDefaults: {
@@ -121,6 +124,7 @@ function renameProvider(provider: Provider, label: string) {
         dictation: move(config.usageDefaults.dictation),
         insights: move(config.usageDefaults.insights),
       },
+      favorites: config.favorites?.map(move),
     },
     dictation: {
       ...settings.dictation,
@@ -147,6 +151,7 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
   const providers = useAppStore((s) => s.settings.aiConfig.providers);
   const { check, checkingId } = useProviderCheck();
   const [renaming, setRenaming] = useState<Provider | null>(null);
+  const [managing, setManaging] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ provider: Provider; affected: string[] } | null>(null);
 
   return (
@@ -162,6 +167,7 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
               checking={checkingId === row.provider.id}
               onToggle={(enabled) => updateProvider(row.provider.id, { enabled })}
               onTest={() => void check(row.provider.id)}
+              onModels={() => setManaging(row.provider.id)}
               onRename={() => setRenaming(row.provider)}
               onUpdate={() => onConnect({ kind: row.provider.kind, provider: row.provider })}
               onAddAnother={() => onConnect({ kind: row.provider.kind })}
@@ -172,6 +178,8 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
           ),
         )}
       </ul>
+
+      {managing && <ProviderModelsDialog providerId={managing} onClose={() => setManaging(null)} />}
 
       {renaming && (
         <RenameDialog
@@ -241,10 +249,9 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
 
 function KindRow({ kind, onConnect }: { kind: AIProviderKind; onConnect: () => void }) {
   const info = PROVIDER_KINDS[kind];
-  const Icon = PROVIDER_KIND_ICONS[kind];
   return (
     <li className="flex items-center gap-3 px-3 py-2.5">
-      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <ProviderMark kind={kind} className="size-4 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium">{info.name}</div>
         <div className="text-[11px] text-muted-foreground">
@@ -288,8 +295,9 @@ function ProviderStatus({ provider, checking }: { provider: Provider; checking: 
       </span>
     );
   }
-  const count = provider.availableModels?.length;
-  if (count === undefined) return <span>Not checked yet</span>;
+  if (provider.availableModels === undefined) return <span>Not checked yet</span>;
+  // Models the pickers offer: text models, less any the user hid.
+  const count = catalogueFor(provider).models.length;
   const checked = provider.fetchedAt
     ? ` · checked ${formatRelativeTime(provider.fetchedAt).toLowerCase()}`
     : "";
@@ -306,6 +314,7 @@ function ProviderRow({
   checking,
   onToggle,
   onTest,
+  onModels,
   onRename,
   onUpdate,
   onAddAnother,
@@ -315,19 +324,20 @@ function ProviderRow({
   checking: boolean;
   onToggle: (enabled: boolean) => void;
   onTest: () => void;
+  onModels: () => void;
   onRename: () => void;
   onUpdate: () => void;
   onAddAnother: () => void;
   onRemove: () => void;
 }) {
   const info = PROVIDER_KINDS[provider.kind];
-  const Icon = PROVIDER_KIND_ICONS[provider.kind];
   const noun = info.needsKey ? "account" : "server";
   return (
     <li className="flex items-center gap-3 px-3 py-2.5">
-      <Icon
-        className={`size-4 shrink-0 ${provider.enabled ? "text-foreground" : "text-muted-foreground/60"}`}
-        aria-hidden
+      <ProviderMark
+        kind={provider.kind}
+        label={provider.label}
+        className={`size-4 ${provider.enabled ? "text-foreground" : "text-muted-foreground/60"}`}
       />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-1.5">
@@ -365,6 +375,7 @@ function ProviderRow({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuItem onSelect={onModels}>Models…</DropdownMenuItem>
           <DropdownMenuItem onSelect={onTest} disabled={checking}>
             Test
           </DropdownMenuItem>
