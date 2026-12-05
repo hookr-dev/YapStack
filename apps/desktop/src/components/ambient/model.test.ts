@@ -39,6 +39,7 @@ const presence = (p: Partial<ShellPresence>): ShellPresence => ({
 const IDLE: Activity = { kind: "idle", rewindOn: true };
 const RECORDING: Activity = { kind: "recording", startedAt: 1000, title: "Standup" };
 const SAVED: AmbientFlash = { kind: "saved", title: "Standup", seconds: 90 };
+const PASTED: AmbientFlash = { kind: "delivered", delivery: "pasted", aiFailed: false, pasteBlocked: false };
 const state = (s: Partial<AmbientState>): AmbientState => ({ ...INITIAL, ...s });
 
 describe("activityOf", () => {
@@ -73,7 +74,7 @@ describe("reduce", () => {
   it("a flash collapses the card and expires only itself", () => {
     const flashed = reduce(state({ mode: "card" }), { type: "flash", flash: SAVED });
     expect(flashed).toEqual({ ...INITIAL, mode: "collapsed", flash: SAVED });
-    const newer: AmbientFlash = { kind: "pasted" };
+    const newer: AmbientFlash = PASTED;
     const replaced = reduce(flashed, { type: "flash", flash: newer });
     expect(reduce(replaced, { type: "expire", flash: SAVED }).flash).toBe(newer);
     expect(reduce(replaced, { type: "expire", flash: newer }).flash).toBeNull();
@@ -116,9 +117,9 @@ describe("faceOf", () => {
     [
       "Pasted under the menu bar",
       IDLE,
-      state({ flash: { kind: "pasted" } }),
+      state({ flash: PASTED }),
       MENU_BAR,
-      { kind: "wings", parts: "pasted", lifted: false },
+      { kind: "wings", parts: "delivered", lifted: false },
     ],
   ] as const)("%s", (_, activity, s, display, face) => {
     expect(faceOf(activity, s, display, false)).toEqual(face);
@@ -290,7 +291,7 @@ describe("the live insights drawer", () => {
   it("gives way to the card and to the dictation pill, and keeps its place over a flash", () => {
     expect(docked({ mode: "card" })).toEqual({ kind: "card" });
     expect(faceOf(RECORDING, INITIAL, TASKBAR, true, true)).toEqual({ kind: "hidden" });
-    expect(docked({ flash: { kind: "pasted" } }).kind).toBe("drawer");
+    expect(docked({ flash: PASTED }).kind).toBe("drawer");
   });
 
   it("folds into the wings, peeks on a glance, and a click on the peek pins it open", () => {

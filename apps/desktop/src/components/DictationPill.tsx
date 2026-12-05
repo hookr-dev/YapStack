@@ -3,20 +3,18 @@ import { X } from "lucide-react";
 import { EVENTS, listenEvent, type BubbleState, type DictationStateEvent } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { LevelBars } from "@/components/LevelBars";
-import { formatTime, isMac } from "@/lib/utils";
+import { formatTime } from "@/lib/utils";
 
-type Glyph = "live" | "spinner" | "check" | "xmark" | "none";
+type Glyph = "live" | "spinner" | "xmark" | "none";
 
 /** Everything the pill shows for one dictation state. `retry` adds the
- *  slot's shortcut as the way to try again. */
+ *  slot's shortcut as the way to try again. A delivered dictation closes the
+ *  pill; the ambient surface says where the words went. */
 const STATES: Record<BubbleState, { glyph: Glyph; text?: string; note?: string; retry?: boolean }> = {
   recording: { glyph: "live" },
   "no-input": { glyph: "live", note: "No sound from the mic" },
   transcribing: { glyph: "spinner", text: "Transcribing" },
   processing: { glyph: "spinner", text: "Processing" },
-  pasted: { glyph: "check", text: "Pasted" },
-  copied: { glyph: "check", text: "Copied", note: `paste with ${isMac ? "⌘V" : "Ctrl+V"}` },
-  "note-created": { glyph: "check", text: "Saved as a note" },
   "no-speech": { glyph: "xmark", text: "Didn't catch that", retry: true },
   error: { glyph: "xmark", text: "Dictation failed", retry: true },
   cancelled: { glyph: "none", note: "Cancelled" },
@@ -46,18 +44,6 @@ function Spinner() {
   );
 }
 
-function Check() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      className="size-3.5 shrink-0 fill-none stroke-current [stroke-linecap:round] [stroke-linejoin:round] [stroke-width:1.8]"
-      aria-hidden
-    >
-      <path d="M3.5 8.5l3 3 6-7" className="animate-stroke-draw [stroke-dasharray:16]" />
-    </svg>
-  );
-}
-
 function Glyph({ glyph }: { glyph: Glyph }) {
   switch (glyph) {
     case "live":
@@ -69,8 +55,6 @@ function Glyph({ glyph }: { glyph: Glyph }) {
       );
     case "spinner":
       return <Spinner />;
-    case "check":
-      return <Check />;
     case "xmark":
       return <X className="size-3.5 shrink-0 text-hud-destructive" strokeWidth={2} aria-hidden />;
     case "none":
