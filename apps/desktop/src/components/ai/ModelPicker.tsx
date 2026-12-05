@@ -452,7 +452,7 @@ function RailButton({
           )}
         </button>
       </TooltipTrigger>
-      <TooltipContent side="right">{alert ? `${label}. Needs attention.` : label}</TooltipContent>
+      <TooltipContent side="right">{alert ? `${label} · Needs attention` : label}</TooltipContent>
     </Tooltip>
   );
 }

@@ -74,14 +74,17 @@ const SHORT_DATE = /-(\d{4})$/;
 
 /**
  * Where an older model sorts, newest first. The kind's `olderPatterns` are
- * listed newest family first, so the family's index comes first (a snapshot
- * of a current model, which matches no family, sorts before them all). Within
- * a family: the plain id, then full-dated snapshots newest first, then the
- * old four-digit snapshots highest first. Ties keep the provider's order.
+ * listed newest family first, so the family's index comes first. A dated
+ * snapshot of a model offered up front sorts before every family; anything
+ * else no family names sorts after them all. Within a family: the plain id,
+ * then full-dated snapshots newest first, then four-digit snapshots highest
+ * first. Ties keep the provider's order.
  */
-function olderSortKey(kind: AIProviderKind, id: string): [number, number, number] {
+function olderSortKey(kind: AIProviderKind, id: string, upFront: ReadonlySet<string>): [number, number, number] {
+  const rules = RULES[kind].older;
   const base = id.replace(SNAPSHOT, "");
-  const family = RULES[kind].older.findIndex((re) => re.test(base));
+  const index = rules.findIndex((re) => re.test(base));
+  const family = index >= 0 ? index : upFront.has(base) ? -1 : rules.length;
   const full = FULL_DATE.exec(id);
   if (full) return [family, 1, -Number(full[1]! + full[2]! + full[3]!)];
   const short = SHORT_DATE.exec(id);
@@ -89,9 +92,9 @@ function olderSortKey(kind: AIProviderKind, id: string): [number, number, number
   return [family, 0, 0];
 }
 
-function sortOlder(kind: AIProviderKind, models: CatalogueModel[]): CatalogueModel[] {
+function sortOlder(kind: AIProviderKind, models: CatalogueModel[], upFront: ReadonlySet<string>): CatalogueModel[] {
   return models
-    .map((m, index) => ({ m, index, key: olderSortKey(kind, m.id) }))
+    .map((m, index) => ({ m, index, key: olderSortKey(kind, m.id, upFront) }))
     .sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.index - b.index)
     .map((r) => r.m);
 }
@@ -147,7 +150,7 @@ export function catalogueFor(
     ...upFront,
     ...rest.listed.sort(byId),
     ...rest.more.sort(byId),
-    ...sortOlder(kind, rest.older),
+    ...sortOlder(kind, rest.older, new Set([...upFront.map((m) => m.id), ...rest.listed.map((m) => m.id)])),
   ];
   return {
     models: ordered.filter((m) => !hiddenIds.has(m.id)),

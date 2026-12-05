@@ -2,7 +2,7 @@
   "$comment": "Cases every platform's model catalogue must reproduce: the desktop (lib/model-catalogue.test.ts) and the iPhone (YapCore ModelCatalogueTests, from a verbatim copy). Each classify case lists the models a picker offers in order with their group (Older models newest first), the hidden ones, the ids left out as not text, and the default a new provider starts on. Each search case lists the matching ids, best first.",
   "classify": [
     {
-      "name": "OpenAI: curated first, older families folded newest first, non-text and Responses-only models left out",
+      "name": "OpenAI: curated first, a snapshot of a current model then older families newest first, non-text and Responses-only models left out",
       "kind": "openai",
       "availableModels": [
         "gpt-6.2-sol",
@@ -37,7 +37,8 @@
         "gpt-4o-transcribe",
         "o3-deep-research",
         "davinci-002",
-        "gpt-3.5-turbo-instruct"
+        "gpt-3.5-turbo-instruct",
+        "gpt-6-luna-2026-11-20"
       ],
       "expect": {
         "models": [
@@ -60,6 +61,10 @@
           [
             "gpt-6-cyber",
             "more"
+          ],
+          [
+            "gpt-6-luna-2026-11-20",
+            "older"
           ],
           [
             "gpt-6.1-sol",
@@ -241,7 +246,7 @@
       }
     },
     {
-      "name": "OpenRouter: unknown current models go to More, older families newest first, Batch API ids left out",
+      "name": "OpenRouter: unknown current models go to More, older families newest first then unnamed snapshots, Batch API ids left out",
       "kind": "openrouter",
       "availableModels": [
         "anthropic/claude-haiku-5.5",
@@ -252,7 +257,8 @@
         "anthropic/claude-opus-5",
         "google/gemini-2.5-flash-image",
         "x-ai/grok-4",
-        "openai/text-embedding-3-small"
+        "openai/text-embedding-3-small",
+        "mistralai/mistral-small-2603"
       ],
       "expect": {
         "models": [
@@ -278,6 +284,10 @@
           ],
           [
             "openai/gpt-4o-2024-08-06",
+            "older"
+          ],
+          [
+            "mistralai/mistral-small-2603",
             "older"
           ]
         ],
