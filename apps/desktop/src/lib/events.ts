@@ -113,9 +113,10 @@ export type LiveTranscriptionPressureEvent = {
   variant: string | null;
 };
 
+/** What the dictation pill shows. A delivered dictation closes the pill and
+ *  tells its outcome on the ambient surface instead ({@link DeliveryFlash}). */
 export type BubbleState =
   | "recording" | "transcribing" | "processing"
-  | "pasted" | "copied" | "note-created"
   | "no-speech" | "no-input" | "error" | "cancelled";
 
 /** Payload for {@link EVENTS.AUDIO_LEVEL}: one source's smoothed level
@@ -194,6 +195,7 @@ export const EVENTS = {
   AMBIENT_SNAPSHOT: "ambient:snapshot",
   AMBIENT_REQUEST_SNAPSHOT: "ambient:request-snapshot",
   AMBIENT_FLASH: "ambient:flash",
+  AMBIENT_DELIVERY_ACTION: "ambient:delivery-action",
 
   /** Rust → every window: an overlay panel was shown or hidden. */
   OVERLAY_PANEL_VISIBILITY: "overlay-panel:visibility",
@@ -295,8 +297,25 @@ export interface AmbientSnapshot {
  *  shown on the ambient surface for a moment. */
 export type AmbientFlash =
   | { kind: "saved"; title: string; seconds: number }
-  | { kind: "pasted" }
+  | DeliveryFlash
   | { kind: "update" };
+
+/** Where a dictation's text went. */
+export type Delivery = "pasted" | "copied" | "note-created";
+
+/** A dictation was delivered. `aiFailed`: its AI rewrite didn't run, so the
+ *  words went out as spoken. `pasteBlocked`: paste lacked the permission, so
+ *  the text was copied instead. */
+export interface DeliveryFlash {
+  kind: "delivered";
+  delivery: Delivery;
+  aiFailed: boolean;
+  pasteBlocked: boolean;
+}
+
+/** Payload for {@link EVENTS.AMBIENT_DELIVERY_ACTION}: the fix a delivery
+ *  toast offered and the user pressed. Main carries it out. */
+export type DeliveryAction = "ai-settings" | "paste-permission";
 
 export interface OverlayPanelVisibility {
   label: string;
@@ -344,6 +363,7 @@ type EventPayloadMap = {
   [EVENTS.AMBIENT_SNAPSHOT]: AmbientSnapshot;
   [EVENTS.AMBIENT_REQUEST_SNAPSHOT]: void;
   [EVENTS.AMBIENT_FLASH]: AmbientFlash;
+  [EVENTS.AMBIENT_DELIVERY_ACTION]: DeliveryAction;
   [EVENTS.OVERLAY_PANEL_VISIBILITY]: OverlayPanelVisibility;
   [EVENTS.APP_CONFIRM_QUIT]: void;
   [EVENTS.APP_QUIT_CONFIRMED]: void;
