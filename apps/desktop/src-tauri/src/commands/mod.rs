@@ -8,6 +8,7 @@ pub mod export;
 pub mod live_transcription;
 pub mod logs;
 pub mod permissions;
+pub mod pointer_display;
 pub mod presence;
 pub mod silero_vad;
 pub mod system_volume;
@@ -141,11 +142,15 @@ struct OverlayVisibility<'a> {
 }
 
 /// Records that an overlay was shown or hidden: the dictation overlay draws
-/// the live level while it is shown, and surfaces that share its spot on
-/// screen make way for it.
+/// the live level while it is shown, surfaces that share its spot on screen
+/// make way for it, and the recording indicator and Insight overlay follow
+/// the pointer between displays while shown.
 fn set_overlay_visible(app: &tauri::AppHandle, label: &str, visible: bool) {
     if label == "dictation" {
         audio_level::set_surface_visible(app, audio_level::LevelSurface::DictationOverlay, visible);
+    }
+    if let Some(follower) = pointer_display::Follower::from_label(label) {
+        pointer_display::set_following(app, follower, visible);
     }
     let _ = tauri::Emitter::emit(
         app,
@@ -167,6 +172,7 @@ pub async fn show_overlay_panel(
         let app_clone = app.clone();
         app.run_on_main_thread(move || {
             use tauri_nspanel::ManagerExt;
+            pointer_display::carry_to_pointer(&app_clone, &label);
             if let Ok(panel) = app_clone.get_webview_panel(&label) {
                 panel.show();
             }
@@ -177,6 +183,7 @@ pub async fn show_overlay_panel(
     }
     #[cfg(not(target_os = "macos"))]
     {
+        pointer_display::carry_to_pointer(&app, &label);
         if let Some(window) = app.get_webview_window(&label) {
             window.set_always_on_top(true).ok();
             window.show().map_err(|e| error::CommandError::Internal {

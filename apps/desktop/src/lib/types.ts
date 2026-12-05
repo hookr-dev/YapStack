@@ -427,12 +427,15 @@ async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
 },
 /**
  * Places the ambient window as a `width` × `height` envelope in logical
- * points, hung from the primary display's notch, menu bar or taskbar, and
- * shows it. An empty envelope hides it. `levels` says whether the fitted
- * face draws the live level, which streams only while it does. `hit` is
- * the rect the page draws in, in the window's top-left space: on macOS the
- * window takes clicks and reports hover only there; elsewhere the page
- * tracks hover itself. Returns the display as read for this fit.
+ * points, hung from a display's notch, menu bar or taskbar, and shows it.
+ * A surface appears on the display under the pointer and stays there while
+ * shown. An empty envelope hides it. `levels` says whether the fitted face
+ * draws the live level, which streams only while it does. `hit` is the rect
+ * the page draws in, in the window's top-left space: on macOS the window
+ * takes clicks and reports hover only there, and a fit whose `hit` is
+ * exactly a notch is the bare notch at rest; elsewhere the page tracks
+ * hover itself. Returns the display this fit was placed for; when it is not
+ * the one the page drew for, the window stays hidden.
  */
 async fitAmbient(width: number, height: number, levels: boolean, hit: WindowRect | null) : Promise<Result<AmbientDisplay, CommandError>> {
     try {
@@ -889,7 +892,7 @@ async writeTextFile(path: string, contents: string) : Promise<Result<null, Comma
  */
 export type AmbientAnchor = "top" | "bottom"
 /**
- * What the primary display offers the ambient surface.
+ * What a display offers the ambient surface.
  */
 export type AmbientDisplay =
 /**

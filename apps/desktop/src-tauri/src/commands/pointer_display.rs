@@ -1,0 +1,534 @@
+//! The display under the mouse pointer: capture indicators show on it, and
+//! while one is shown it follows the pointer to another display once the
+//! pointer has settled there.
+//!
+//! Geometry is read where it is consistent: AppKit points on macOS, where
+//! Tauri's physical coordinates overlap across displays of different scales,
+//! and physical pixels elsewhere.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Manager};
+
+use super::tray_panel::Bounds;
+
+/// How often the pointer is read while a follower is shown.
+const POLL: Duration = Duration::from_millis(250);
+/// How long the pointer stays on a new display before followers move, so
+/// crossing a screen edge briefly doesn't drag them along.
+const SETTLE: Duration = Duration::from_millis(300);
+/// Gaps this close count as centred: seeded positions are rounded.
+const CENTRED: f64 = 2.0;
+
+/// A display: its frame, the part not under a menu bar, dock or taskbar,
+/// and its scale (1 in AppKit points).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Screen {
+    pub frame: Bounds,
+    pub visible: Bounds,
+    pub scale: f64,
+}
+
+/// The display containing (`x`, `y`), or the nearest one when the point
+/// falls in a gap between displays. `None` without displays.
+pub fn display_containing(
+    frames: impl IntoIterator<Item = Bounds>,
+    x: f64,
+    y: f64,
+) -> Option<usize> {
+    let distance = |b: &Bounds| {
+        let dx = (b.x - x).max(x - b.right()).max(0.0);
+        let dy = (b.y - y).max(y - b.bottom()).max(0.0);
+        dx * dx + dy * dy
+    };
+    frames
+        .into_iter()
+        .enumerate()
+        .map(|(i, b)| (if b.contains(x, y) { -1.0 } else { distance(&b) }, i))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, i)| i)
+}
+
+/// One axis of [`carry`]: keeps the gap to the nearer edge, or the centre.
+fn carry_axis(pos: f64, size: f64, from: (f64, f64), to: (f64, f64), ratio: f64) -> f64 {
+    let before = pos - from.0;
+    let after = from.0 + from.1 - (pos + size);
+    let size = size * ratio;
+    if (before - after).abs() <= CENTRED {
+        to.0 + (to.1 - size) / 2.0
+    } else if before < after {
+        to.0 + before * ratio
+    } else {
+        to.0 + to.1 - size - after * ratio
+    }
+}
+
+/// Where a `window` on `from` lands on `to`: on each axis it keeps its gap
+/// to the frame edge it sits nearer, or stays centred, scaled to the new
+/// display's density. A window clear of the old display's menu bar, dock or
+/// taskbar is kept clear of the new one's; any window stays on screen.
+pub fn carry(window: Bounds, from: Screen, to: Screen) -> (f64, f64) {
+    let ratio = to.scale / from.scale;
+    let x = carry_axis(
+        window.x,
+        window.width,
+        (from.frame.x, from.frame.width),
+        (to.frame.x, to.frame.width),
+        ratio,
+    );
+    let y = carry_axis(
+        window.y,
+        window.height,
+        (from.frame.y, from.frame.height),
+        (to.frame.y, to.frame.height),
+        ratio,
+    );
+    let visible = from.visible;
+    let clear = window.x >= visible.x
+        && window.y >= visible.y
+        && window.right() <= visible.right()
+        && window.bottom() <= visible.bottom();
+    let area = if clear { to.visible } else { to.frame };
+    let (width, height) = (window.width * ratio, window.height * ratio);
+    (
+        x.min(area.right() - width).max(area.x),
+        y.min(area.bottom() - height).max(area.y),
+    )
+}
+
+/// Reports a value once it has held, unchanged, for [`SETTLE`], and again
+/// each time a new one holds. The first value counts too: the pointer may
+/// have left a display between a show and the first reading.
+#[derive(Debug)]
+pub struct Settle<T> {
+    current: Option<T>,
+    pending: Option<(T, Instant)>,
+}
+
+impl<T> Default for Settle<T> {
+    fn default() -> Self {
+        Self {
+            current: None,
+            pending: None,
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> Settle<T> {
+    pub fn observe(&mut self, value: T, now: Instant) -> Option<T> {
+        if self.current == Some(value) {
+            self.pending = None;
+            return None;
+        }
+        match self.pending {
+            Some((pending, since)) if pending == value => {
+                if now.duration_since(since) < SETTLE {
+                    return None;
+                }
+                self.current = Some(value);
+                self.pending = None;
+                Some(value)
+            }
+            _ => {
+                self.pending = Some((value, now));
+                None
+            }
+        }
+    }
+}
+
+/// A surface that follows the pointer between displays while shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follower {
+    Ambient,
+    RecordingIndicator,
+    Insight,
+}
+
+impl Follower {
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "recording-indicator" => Some(Self::RecordingIndicator),
+            "insight" => Some(Self::Insight),
+            _ => None,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ambient => super::ambient::WINDOW_AMBIENT,
+            Self::RecordingIndicator => "recording-indicator",
+            Self::Insight => "insight",
+        }
+    }
+}
+
+#[derive(Default)]
+struct FollowState {
+    shown: Vec<Follower>,
+    polling: bool,
+    settle: Settle<Bounds>,
+}
+
+/// The shown followers and the pointer watch that runs while there are any.
+#[derive(Default)]
+pub struct Following(Mutex<FollowState>);
+
+/// Records whether `follower` is shown, and starts watching the pointer
+/// when the first follower shows. The watch ends by itself once none is.
+pub fn set_following(app: &AppHandle, follower: Follower, shown: bool) {
+    let state = app.state::<Following>();
+    let Ok(mut s) = state.0.lock() else {
+        return;
+    };
+    s.shown.retain(|f| *f != follower);
+    if shown {
+        s.shown.push(follower);
+    }
+    if s.shown.is_empty() || s.polling {
+        return;
+    }
+    s.settle = Settle::default();
+    let handle = app.clone();
+    s.polling = std::thread::Builder::new()
+        .name("pointer-display".into())
+        .spawn(move || watch(handle))
+        .is_ok();
+}
+
+fn watch(app: AppHandle) {
+    loop {
+        std::thread::sleep(POLL);
+        {
+            let state = app.state::<Following>();
+            let Ok(mut s) = state.0.lock() else {
+                return;
+            };
+            if s.shown.is_empty() {
+                s.polling = false;
+                return;
+            }
+        }
+        // AppKit's screens are read on the main thread.
+        #[cfg(target_os = "macos")]
+        {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || tick(&handle));
+        }
+        #[cfg(not(target_os = "macos"))]
+        tick(&app);
+    }
+}
+
+/// Moves the shown followers once the pointer has settled on a new display.
+fn tick(app: &AppHandle) {
+    let Some((screens, cursor)) = read(app) else {
+        return;
+    };
+    let Some(to) =
+        display_containing(screens.iter().map(|s| s.frame), cursor.0, cursor.1).map(|i| screens[i])
+    else {
+        return;
+    };
+    let shown = {
+        let state = app.state::<Following>();
+        let Ok(mut s) = state.0.lock() else {
+            return;
+        };
+        if s.settle.observe(to.frame, Instant::now()).is_none() {
+            return;
+        }
+        s.shown.clone()
+    };
+    for follower in shown {
+        match follower {
+            Follower::Ambient => super::ambient::follow(app, to.frame),
+            _ => carry_window(app, follower.label(), &screens, to, cursor),
+        }
+    }
+}
+
+/// Moves the overlay `label` onto the display under the pointer, keeping
+/// its place relative to the display's edges. Called on the main thread on
+/// macOS, before the overlay shows.
+pub fn carry_to_pointer(app: &AppHandle, label: &str) {
+    let Some((screens, cursor)) = read(app) else {
+        return;
+    };
+    if let Some(i) = display_containing(screens.iter().map(|s| s.frame), cursor.0, cursor.1) {
+        carry_window(app, label, &screens, screens[i], cursor);
+    }
+}
+
+/// Moves the window `label` onto `to`, unless it is already there or the
+/// pointer is on it (hovering it or dragging it).
+fn carry_window(app: &AppHandle, label: &str, screens: &[Screen], to: Screen, cursor: (f64, f64)) {
+    let Some(window) = window_bounds(app, label) else {
+        return;
+    };
+    if window.contains(cursor.0, cursor.1) {
+        return;
+    }
+    let (cx, cy) = window.center();
+    let Some(from) =
+        display_containing(screens.iter().map(|s| s.frame), cx, cy).map(|i| screens[i])
+    else {
+        return;
+    };
+    if from.frame == to.frame {
+        return;
+    }
+    let (x, y) = carry(window, from, to);
+    move_window(app, label, x, y);
+}
+
+/// An AppKit rect (bottom-left origin, global points) as [`Bounds`]. The
+/// carry rules are symmetric, so the flipped axis needs no conversion.
+#[cfg(target_os = "macos")]
+pub fn appkit_bounds(rect: tauri_nspanel::objc2_foundation::NSRect) -> Bounds {
+    Bounds {
+        x: rect.origin.x,
+        y: rect.origin.y,
+        width: rect.size.width,
+        height: rect.size.height,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn read(_: &AppHandle) -> Option<(Vec<Screen>, (f64, f64))> {
+    use tauri_nspanel::objc2_app_kit::{NSEvent, NSScreen};
+    use tauri_nspanel::objc2_foundation::MainThreadMarker;
+    let mtm = MainThreadMarker::new()?;
+    let screens = NSScreen::screens(mtm)
+        .iter()
+        .map(|screen| Screen {
+            frame: appkit_bounds(screen.frame()),
+            visible: appkit_bounds(screen.visibleFrame()),
+            scale: 1.0,
+        })
+        .collect();
+    let mouse = NSEvent::mouseLocation();
+    Some((screens, (mouse.x, mouse.y)))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read(app: &AppHandle) -> Option<(Vec<Screen>, (f64, f64))> {
+    use tauri::{PhysicalPosition, PhysicalSize};
+    let rect = |position: PhysicalPosition<i32>, size: PhysicalSize<u32>| Bounds {
+        x: position.x.into(),
+        y: position.y.into(),
+        width: size.width.into(),
+        height: size.height.into(),
+    };
+    let screens = app
+        .available_monitors()
+        .ok()?
+        .iter()
+        .map(|monitor| {
+            let work = monitor.work_area();
+            Screen {
+                frame: rect(*monitor.position(), *monitor.size()),
+                visible: rect(work.position, work.size),
+                scale: monitor.scale_factor(),
+            }
+        })
+        .collect();
+    let cursor = app.cursor_position().ok()?;
+    Some((screens, (cursor.x, cursor.y)))
+}
+
+#[cfg(target_os = "macos")]
+fn window_bounds(app: &AppHandle, label: &str) -> Option<Bounds> {
+    use tauri_nspanel::ManagerExt;
+    let panel = app.get_webview_panel(label).ok()?;
+    Some(appkit_bounds(panel.as_panel().frame()))
+}
+
+#[cfg(target_os = "macos")]
+fn move_window(app: &AppHandle, label: &str, x: f64, y: f64) {
+    use tauri_nspanel::objc2_foundation::NSPoint;
+    use tauri_nspanel::ManagerExt;
+    if let Ok(panel) = app.get_webview_panel(label) {
+        panel.as_panel().setFrameOrigin(NSPoint::new(x, y));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn window_bounds(app: &AppHandle, label: &str) -> Option<Bounds> {
+    let window = app.get_webview_window(label)?;
+    let position = window.outer_position().ok()?;
+    let size = window.outer_size().ok()?;
+    Some(Bounds {
+        x: position.x.into(),
+        y: position.y.into(),
+        width: size.width.into(),
+        height: size.height.into(),
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn move_window(app: &AppHandle, label: &str, x: f64, y: f64) {
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.set_position(tauri::PhysicalPosition::new(
+            x.round() as i32,
+            y.round() as i32,
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(x: f64, y: f64, width: f64, height: f64) -> Bounds {
+        Bounds {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    // A 1512×982 laptop with a 2560×1440 display to its right, tops aligned.
+    const LAPTOP: Bounds = Bounds {
+        x: 0.0,
+        y: 0.0,
+        width: 1512.0,
+        height: 982.0,
+    };
+    const EXTERNAL: Bounds = Bounds {
+        x: 1512.0,
+        y: 0.0,
+        width: 2560.0,
+        height: 1440.0,
+    };
+
+    #[test]
+    fn picks_the_display_under_the_pointer() {
+        let frames = [LAPTOP, EXTERNAL];
+        assert_eq!(display_containing(frames, 700.0, 500.0), Some(0));
+        assert_eq!(display_containing(frames, 1512.0, 10.0), Some(1));
+        assert_eq!(display_containing(frames, 4000.0, 1400.0), Some(1));
+        // A display left of the main one has negative coordinates.
+        let left = bounds(-1920.0, 200.0, 1920.0, 1080.0);
+        assert_eq!(display_containing([LAPTOP, left], -5.0, 900.0), Some(1));
+    }
+
+    #[test]
+    fn a_pointer_between_displays_takes_the_nearest() {
+        // Below the shorter laptop, beside the taller external display.
+        assert_eq!(
+            display_containing([LAPTOP, EXTERNAL], 1400.0, 1200.0),
+            Some(1)
+        );
+        assert_eq!(
+            display_containing([LAPTOP, EXTERNAL], 200.0, 990.0),
+            Some(0)
+        );
+        assert_eq!(display_containing([], 0.0, 0.0), None);
+    }
+
+    /// A display whose visible frame is the whole frame.
+    fn bare(frame: Bounds) -> Screen {
+        Screen {
+            frame,
+            visible: frame,
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn carries_a_middle_right_indicator_to_the_middle_right() {
+        // 56×120 at 12 pt from the right edge, centred vertically.
+        let window = bounds(1512.0 - 56.0 - 12.0, (982.0 - 120.0) / 2.0, 56.0, 120.0);
+        let to = Screen {
+            visible: bounds(1512.0, 25.0, 2560.0, 1415.0),
+            ..bare(EXTERNAL)
+        };
+        assert_eq!(
+            carry(window, bare(LAPTOP), to),
+            (1512.0 + 2560.0 - 56.0 - 12.0, (1440.0 - 120.0) / 2.0)
+        );
+    }
+
+    #[test]
+    fn carries_a_top_centre_overlay_to_the_top_centre() {
+        let window = bounds((1512.0 - 480.0) / 2.0, 56.0, 480.0, 300.0);
+        assert_eq!(
+            carry(window, bare(LAPTOP), bare(EXTERNAL)),
+            (1512.0 + (2560.0 - 480.0) / 2.0, 56.0)
+        );
+    }
+
+    #[test]
+    fn a_moved_window_keeps_its_gaps_to_the_nearer_edges() {
+        // Dragged near the top-left corner.
+        let window = bounds(40.0, 100.0, 56.0, 120.0);
+        assert_eq!(carry(window, bare(LAPTOP), bare(EXTERNAL)), (1552.0, 100.0));
+        // Dragged near the bottom-right corner.
+        let window = bounds(1400.0, 800.0, 56.0, 120.0);
+        assert_eq!(
+            carry(window, bare(LAPTOP), bare(EXTERNAL)),
+            (1512.0 + 2560.0 - 56.0 - 56.0, 1440.0 - 120.0 - 62.0)
+        );
+    }
+
+    #[test]
+    fn keeps_a_carried_window_clear_of_the_bars_it_was_clear_of() {
+        // 30 pt down, under the laptop's 24 pt menu bar; the external
+        // display's menu bar is 40 pt.
+        let from = Screen {
+            visible: bounds(0.0, 24.0, 1512.0, 958.0),
+            ..bare(LAPTOP)
+        };
+        let to = Screen {
+            visible: bounds(1512.0, 40.0, 2560.0, 1400.0),
+            ..bare(EXTERNAL)
+        };
+        let window = bounds(40.0, 30.0, 56.0, 120.0);
+        assert_eq!(carry(window, from, to), (1552.0, 40.0));
+        // A window over the menu bar may sit over the next one too.
+        let window = bounds(40.0, 4.0, 56.0, 120.0);
+        assert_eq!(carry(window, from, to), (1552.0, 4.0));
+    }
+
+    #[test]
+    fn keeps_a_carried_window_on_screen() {
+        // Bigger than its new display: pinned top-left.
+        let window = bounds(0.0, 0.0, 1512.0, 982.0);
+        let small = bounds(5000.0, 0.0, 800.0, 600.0);
+        assert_eq!(carry(window, bare(LAPTOP), bare(small)), (5000.0, 0.0));
+    }
+
+    #[test]
+    fn scales_gaps_between_displays_of_different_density() {
+        // 100% to 150%, physical pixels: a 12 px gap becomes 18 px and the
+        // 56 px window 84 px.
+        let from = bare(bounds(0.0, 0.0, 1920.0, 1080.0));
+        let to = Screen {
+            scale: 1.5,
+            ..bare(bounds(1920.0, 0.0, 3840.0, 2160.0))
+        };
+        let window = bounds(1920.0 - 56.0 - 12.0, 480.0, 56.0, 120.0);
+        let (x, y) = carry(window, from, to);
+        assert_eq!(x, 1920.0 + 3840.0 - 84.0 - 18.0);
+        assert_eq!(y, (2160.0 - 180.0) / 2.0);
+    }
+
+    #[test]
+    fn settles_on_a_display_only_after_the_pointer_stays() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut settle = Settle::default();
+        assert_eq!(settle.observe(LAPTOP, at(0)), None);
+        assert_eq!(settle.observe(LAPTOP, at(300)), Some(LAPTOP));
+        // Crossing onto the external display and back doesn't count.
+        assert_eq!(settle.observe(EXTERNAL, at(500)), None);
+        assert_eq!(settle.observe(LAPTOP, at(750)), None);
+        assert_eq!(settle.observe(EXTERNAL, at(1000)), None);
+        assert_eq!(settle.observe(EXTERNAL, at(1250)), None);
+        assert_eq!(settle.observe(EXTERNAL, at(1300)), Some(EXTERNAL));
+        assert_eq!(settle.observe(EXTERNAL, at(1550)), None);
+    }
+}
