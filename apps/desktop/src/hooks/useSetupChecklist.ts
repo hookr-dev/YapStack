@@ -13,9 +13,17 @@ const PLATFORM: Platform = isMac ? "macos" : isWindows ? "windows" : "other";
 /// caller's in-memory mic test result.
 export function useSetupChecklist(micHeard = false): SetupRow[] {
   const enginePhase = useAppStore((s) => s.enginePhase);
-  const micActive = useAppStore((s) => s.captureStatus?.mic_active ?? false);
-  const systemActive = useAppStore((s) => s.captureStatus?.system_audio_active ?? false);
+  const micPermission = useAppStore((s) => s.osPermissions?.microphone ?? "Unavailable");
+  const accessibility = useAppStore((s) => s.osPermissions?.accessibility ?? "Unavailable");
+  const automation = useAppStore((s) => s.osPermissions?.automation ?? "Unavailable");
+  const systemAudio = useAppStore((s) => s.screenCapturePermission ?? "Unavailable");
   const captureSource = useAppStore((s) => s.settings.captureSource);
+  const pastes = useAppStore(
+    (s) =>
+      s.settings.dictation.enabled &&
+      s.settings.dictation.slots.some((slot) => (slot.outputAction ?? "paste") === "paste"),
+  );
+  const pasteBlocked = useAppStore((s) => s.pasteBlocked);
   const hasDictated = useAppStore((s) => s.dictationHistory.length > 0);
   const aiConnected = useAppStore((s) => s.settings.aiConfig.providers.some((p) => p.enabled));
   const syncEnabled = useAppStore((s) => s.syncConfig.syncEnabled);
@@ -25,14 +33,31 @@ export function useSetupChecklist(micHeard = false): SetupRow[] {
       deriveSetupChecklist({
         platform: PLATFORM,
         enginePhase,
-        micPermission: micActive ? "Granted" : "Unavailable",
+        micPermission,
         micHeard,
         captureSource,
-        systemAudio: systemActive ? "Granted" : "Unavailable",
+        systemAudio,
         hasDictated,
+        pastes,
+        accessibility,
+        automation,
+        pasteBlocked,
         aiConnected,
         syncEnabled,
       }),
-    [enginePhase, micActive, micHeard, captureSource, systemActive, hasDictated, aiConnected, syncEnabled],
+    [
+      enginePhase,
+      micPermission,
+      micHeard,
+      captureSource,
+      systemAudio,
+      hasDictated,
+      pastes,
+      accessibility,
+      automation,
+      pasteBlocked,
+      aiConnected,
+      syncEnabled,
+    ],
   );
 }
