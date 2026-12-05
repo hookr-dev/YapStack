@@ -20,20 +20,28 @@ export const PRESENCE_FIXTURES: Record<string, ShellPresence> = {
     kept: "Nothing is being saved",
     action: null,
   },
-  "Rewind on": {
+  Ready: {
     seq: 1,
     state: "rewind_on",
-    title: "Rewind on",
+    title: "Ready",
     detail: null,
     kept: "Keeping recent sound in memory · nothing saved",
     action: null,
   },
-  "Rewind on, saving": {
+  "Ready, saving": {
+    seq: 1,
+    state: "rewind_on",
+    title: "Ready",
+    detail: "Saving…",
+    kept: "Finishing your recording",
+    action: null,
+  },
+  "Rewind on, setting up": {
     seq: 1,
     state: "rewind_on",
     title: "Rewind on",
-    detail: "Saving…",
-    kept: "Finishing your recording",
+    detail: "Setting up…",
+    kept: "Keeping recent sound in memory · nothing saved",
     action: null,
   },
   Recording: {
