@@ -45,6 +45,7 @@
   --color-hud-edge: var(--hud-edge);
   --color-hud-capture: var(--hud-capture);
   --color-hud-destructive: var(--hud-destructive);
+  --color-hud-ready: var(--hud-ready);
   --color-notch: var(--notch);
   --color-border: var(--border);
   --color-input: var(--input);
@@ -189,6 +190,7 @@
   --hud-edge: oklch(1 0 0 / 8%);
   --hud-capture: oklch(0.78 0.14 65);
   --hud-destructive: oklch(0.704 0.191 22.216);
+  --hud-ready: oklch(0.74 0.12 150);
   /* The ambient notch is opaque true black in every state and frame, so it
      fuses with the camera housing. */
   --notch: oklch(0 0 0);

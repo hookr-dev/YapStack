@@ -289,6 +289,13 @@
       "why": "Tailwind binding for --hud-destructive.",
       "decision": "#228"
     },
+    "--color-hud-ready": {
+      "values": {
+        "@theme inline": "var(--hud-ready)"
+      },
+      "why": "Tailwind binding for --hud-ready.",
+      "decision": "owner ruling 2026-12-04: green Ready dot restored"
+    },
     "--color-notch": {
       "values": {
         "@theme inline": "var(--notch)"
@@ -880,6 +887,13 @@
       "why": "Error and cancel red on --hud. Equals the dark --destructive for the same reason as --hud-capture.",
       "decision": "#228; owner ruling 3 (2026-12-04)"
     },
+    "--hud-ready": {
+      "values": {
+        ":root": "oklch(0.74 0.12 150)"
+      },
+      "why": "Ready green on --hud: the Rewind glyph on the notch and pill while Rewind is on and nothing is wrong. Equals the dark --ready, because the hud is dark in both themes. 7.6:1 on opaque --hud, 9.6:1 on the --notch black, and 4.0:1 on --hud composited over white, so it passes 3:1 as a non-text glyph over any window.",
+      "decision": "owner ruling 2026-12-04: green Ready dot restored"
+    },
     "--notch": {
       "values": {
         ":root": "oklch(0 0 0)"
@@ -936,6 +950,7 @@
     "--hud-edge": "Edge of the always-dark hud.",
     "--hud-capture": "Capture amber on the always-dark hud.",
     "--hud-destructive": "Error red on the always-dark hud.",
+    "--hud-ready": "Ready green on the always-dark hud.",
     "--notch": "Matches the hardware camera housing, which is black whatever the theme."
   },
   "literalAllowList": [
