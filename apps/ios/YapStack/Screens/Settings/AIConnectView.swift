@@ -176,7 +176,7 @@ struct AIConnectView: View {
             "Apple’s on-device model rewrites text on this iPhone. Nothing you dictate leaves it."
         case .openai, .anthropic, .gemini, .openrouter:
             "Paste an API key from \(kind.name). YapStack checks it by listing your models."
-        case .custom:
+        case .custom, .unknown:
             "Enter the address of a server that speaks the OpenAI API."
         case .ollama, .lmstudio, .llamacpp:
             "Use \(kind.name) on your computer from this iPhone, over your Wi-Fi."

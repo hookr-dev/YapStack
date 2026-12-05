@@ -55,7 +55,7 @@ public enum ModelResolver {
         case let .choice(picked, pickedRef):
             (source, ref) = (picked, pickedRef)
         }
-        guard let provider = config.providers.named(by: ref) else {
+        guard !ref.kind.isUnknown, let provider = config.providers.named(by: ref) else {
             return .unavailable(.init(
                 source: source, reason: .noProvider, ref: ref, message: unavailableMessage(ref, device: device)
             ))

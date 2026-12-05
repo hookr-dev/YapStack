@@ -128,7 +128,7 @@ struct AIProvidersView: View {
         #if DEBUG
         .task {
             // `-connectKind <kind>` opens Connect, for screenshots.
-            connecting = UserDefaults.standard.string(forKey: "connectKind").flatMap(AIProviderKind.init)
+            connecting = AIProviderKind.allCases.first { $0.rawValue == UserDefaults.standard.string(forKey: "connectKind") }
         }
         #endif
     }
