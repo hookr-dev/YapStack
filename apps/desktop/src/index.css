@@ -28,6 +28,7 @@
   --color-destructive: var(--destructive);
   --color-capture: var(--capture);
   --color-listening: var(--listening);
+  --color-ready: var(--ready);
   --color-record: var(--record);
   --color-category-1: var(--category-1);
   --color-category-2: var(--category-2);
@@ -76,6 +77,8 @@
   --destructive: oklch(0.577 0.245 27.325);
   --capture: oklch(0.64 0.15 65);
   --listening: oklch(0.30 0.010 65);
+  /* On and healthy: the Ready status dot only (owner ruling 2026-12-04). */
+  --ready: oklch(0.52 0.11 150);
   --record: oklch(0.51 0.20 27);
   /* Categories (speakers, search result kinds): four hues that are neither
      amber (capture) nor red (error, Record). */
@@ -137,6 +140,7 @@
   --destructive: oklch(0.704 0.191 22.216);
   --capture: oklch(0.78 0.14 65);
   --listening: oklch(0.88 0.004 60);
+  --ready: oklch(0.74 0.12 150);
   --record: oklch(0.704 0.191 22.216);
   --category-1: oklch(0.78 0.09 255);
   --category-2: oklch(0.78 0.09 150);
