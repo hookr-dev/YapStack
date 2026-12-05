@@ -89,7 +89,7 @@ struct AIConnectView: View {
                     Text(kind.needsKey ? "API key" : "API key (optional)")
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
-                        if let keyKind = mismatchedKeyKind {
+                        if let keyKind = AIProviderKind.kind(forKey: key, moreSpecificThan: kind) {
                             Text("This looks like \(article(keyKind.name)) \(keyKind.name) key.")
                                 .foregroundStyle(.ink)
                             Button("Connect \(keyKind.name) instead") { switchKind(to: keyKind) }
@@ -191,15 +191,6 @@ struct AIConnectView: View {
         default: "Start llama-server with --host 0.0.0.0 so it answers your network."
         }
         return "YapStack looks for \(kind.name)\(port). \(reach)"
-    }
-
-    /// The cloud kind the typed key belongs to, when it isn't this sheet's. Connect never
-    /// switches on its own: the user picks "Connect … instead".
-    private var mismatchedKeyKind: AIProviderKind? {
-        guard kind.group == .cloud, let keyKind = AIProviderKind.kind(forKey: key),
-              keyKind != kind, keyKind.group == .cloud
-        else { return nil }
-        return keyKind
     }
 
     private func article(_ name: String) -> String {

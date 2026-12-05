@@ -38,4 +38,15 @@ struct ProviderKindTests {
     func aKeyNamesItsKindByTheLongestPrefix(key: String, kind: AIProviderKind?) {
         #expect(AIProviderKind.kind(forKey: key) == kind)
     }
+
+    @Test(arguments: [
+        (AIProviderKind.openai, "sk-ant-api03-abc", AIProviderKind?.some(.anthropic)),
+        (.anthropic, "sk-proj-abc", nil),
+        (.gemini, "sk-abc", nil),
+        (.gemini, "sk-or-v1-abc", .openrouter),
+        (.openrouter, "sk-or-v1-abc", nil),
+    ])
+    func connectSuggestsAnotherKindOnlyForAMoreSpecificKey(sheet: AIProviderKind, key: String, suggested: AIProviderKind?) {
+        #expect(AIProviderKind.kind(forKey: key, moreSpecificThan: sheet) == suggested)
+    }
 }

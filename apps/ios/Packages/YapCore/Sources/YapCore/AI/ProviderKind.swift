@@ -108,6 +108,16 @@ public enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Sendabl
             .filter { $0.keyPrefix.map(trimmed.hasPrefix) ?? false }
             .max { $0.keyPrefix!.count < $1.keyPrefix!.count }
     }
+
+    /// The cloud kind a key belongs to when its prefix says more than `kind`'s does, or nil. A
+    /// bare "sk-" key is the shape of many providers' keys, so under Anthropic, Gemini or
+    /// OpenRouter it says nothing; an "sk-ant-" key under OpenAI does.
+    public static func kind(forKey key: String, moreSpecificThan kind: AIProviderKind) -> AIProviderKind? {
+        guard kind.group == .cloud, let keyKind = Self.kind(forKey: key), keyKind != kind, keyKind.group == .cloud,
+              (keyKind.keyPrefix?.count ?? 0) > (kind.keyPrefix?.count ?? 0)
+        else { return nil }
+        return keyKind
+    }
 }
 
 public extension AIProviderKind {
