@@ -181,3 +181,51 @@ struct LibraryStoreTests {
         #expect(try library.items().isEmpty)
     }
 }
+
+/// Typed notes and notes edited on the iPhone, saved in the desktop editor's HTML.
+struct LibraryNotesTests {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "notes-\(UUID().uuidString)")
+
+    func launch() throws -> LibraryStore {
+        try LibraryStore(
+            databaseURL: directory.appending(path: "Library/yapstack.db"),
+            recordings: RecordingStore(directory: directory.appending(path: "Recordings"))
+        )
+    }
+
+    @Test func aTypedNoteIsListedWithItsPenAndTitle() throws {
+        let library = try launch()
+        let id = try library.createTypedNote()
+        let items = try library.items()
+        #expect(items.map(\.id) == [id])
+        #expect(items[0].isTypedNote)
+        #expect(items[0].title == "Untitled Note")
+        #expect(items[0].duration == nil)
+        try library.rename(sessionID: id, to: "Groceries")
+        #expect(try library.items()[0].title == "Groceries")
+    }
+
+    @Test func notesSaveFromMarkdownAndSurviveARelaunch() throws {
+        let id = try launch().createTypedNote()
+        let markdown = "## Plan\n\n- [ ] Ship **Friday**\n- [x] Book the room"
+        #expect(try launch().saveNotes(markdown, sessionID: id, keepingPreviousVersion: true))
+        #expect(try !launch().saveNotes(markdown, sessionID: id, keepingPreviousVersion: true))
+        #expect(try launch().notes(of: id) == markdown)
+        #expect(try launch().search("friday").map(\.sessionId) == [id])
+    }
+
+    @Test func exportIsOneMarkdownDocument() throws {
+        let library = try launch()
+        let recording = Recording(
+            kind: .voiceNote, startedAt: Date(timeIntervalSince1970: 1_796_396_400), duration: 12,
+            state: .transcribed(text: "Pick up the prints before six.")
+        )
+        try library.save(recording)
+        try library.saveNotes("- [ ] Prints", sessionID: recording.sessionID, keepingPreviousVersion: false)
+        let markdown = try library.exportMarkdown(of: recording.sessionID, title: "Errands")
+        #expect(markdown.hasPrefix("# Errands\n\n- [ ] Prints\n\n## Transcript\n\n**"))
+        #expect(markdown.hasSuffix(":** Pick up the prints before six.\n"))
+        #expect(LibraryStore.exportFileName(title: "Q4: plan/budget?") == "Q4 planbudget.md")
+        #expect(LibraryStore.exportFileName(title: " / ") == "Untitled.md")
+    }
+}

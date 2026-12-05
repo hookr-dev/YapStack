@@ -2,7 +2,10 @@
 //! device-specific (audio paths, device ids) goes into these synced tables: a
 //! recording's audio stays a device-local file named by its session id.
 
+use std::collections::HashMap;
+
 use rusqlite::{params, OptionalExtension};
+use yapstack_library::markdown::markdown_to_note_html;
 
 use crate::library::{LibraryDatabase, LibraryError};
 
@@ -95,6 +98,81 @@ impl LibraryDatabase {
             )?,
         };
         Ok(())
+    }
+
+    /// Creates a typed note: a session with no recording, as the desktop's
+    /// New note does. Returns its id.
+    pub fn create_typed_note(&self, title: String) -> Result<String, LibraryError> {
+        let conn = self.writer.lock().map_err(poisoned)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.execute(
+            "INSERT INTO sessions (id, title, source, status, session_type) \
+             VALUES (?1, ?2, 'MicOnly', 'completed', 'manual')",
+            params![id, title],
+        )?;
+        Ok(id)
+    }
+
+    /// Renames the session, as the desktop's title edit does.
+    pub fn rename_session(&self, session_id: String, title: String) -> Result<(), LibraryError> {
+        let conn = self.writer.lock().map_err(poisoned)?;
+        conn.execute(
+            "UPDATE sessions SET title = ?1, updated_at = datetime('now') WHERE id = ?2",
+            params![title, session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Converts `markdown` to the desktop editor's HTML, resolving `[seg:ID]`
+    /// references against the session's segments, and saves it as the note.
+    /// Writes nothing and returns false when the stored note already holds
+    /// that HTML. With `keep_previous_version`, the note it replaces is kept
+    /// in `note_versions` first, as the desktop does before an AI rewrite.
+    pub fn save_note_markdown(
+        &self,
+        session_id: String,
+        markdown: String,
+        keep_previous_version: bool,
+    ) -> Result<bool, LibraryError> {
+        let mut conn = self.writer.lock().map_err(poisoned)?;
+        let tx = conn.transaction()?;
+        let offsets: HashMap<String, f64> = {
+            let mut stmt =
+                tx.prepare("SELECT id, audio_offset_seconds FROM segments WHERE session_id = ?1")?;
+            let rows = stmt.query_map([&session_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let html = markdown_to_note_html(&markdown, &|id| offsets.get(id).copied());
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT id, content FROM notes WHERE session_id = ?1",
+                [&session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match existing {
+            Some((_, content)) if content == html => return Ok(false),
+            Some((note_id, content)) => {
+                if keep_previous_version && !content.is_empty() {
+                    tx.execute(
+                        "INSERT INTO note_versions (id, note_id, content) VALUES (?1, ?2, ?3)",
+                        params![uuid::Uuid::new_v4().to_string(), note_id, content],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE notes SET content = ?1, updated_at = datetime('now') WHERE id = ?2",
+                    params![html, note_id],
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO notes (id, session_id, content) VALUES (?1, ?2, ?3)",
+                    params![uuid::Uuid::new_v4().to_string(), session_id, html],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Pins or unpins the session, as the desktop's pin toggle does.
@@ -358,5 +436,139 @@ mod tests {
         assert!(db
             .insert_recorded_session(recording("a", "T", DEC_4_2026_14H, "one"))
             .unwrap());
+    }
+
+    fn note_row(db: &LibraryDatabase, session: &str) -> (String, i64) {
+        let conn = db.writer.lock().unwrap();
+        let content: String = conn
+            .query_row(
+                "SELECT content FROM notes WHERE session_id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let versions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM note_versions", [], |r| r.get(0))
+            .unwrap();
+        (content, versions)
+    }
+
+    #[test]
+    fn a_typed_note_is_a_manual_session() {
+        let (_dir, db) = open_temp();
+        let id = db.create_typed_note("Untitled Note".into()).unwrap();
+        assert!(uuid::Uuid::parse_str(&id).is_ok());
+        let rows = db.sessions().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "Untitled Note");
+        assert!(rows[0].note_only);
+        let (source, status): (String, String) = db
+            .writer
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT source, status FROM sessions WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((source.as_str(), status.as_str()), ("MicOnly", "completed"));
+
+        db.rename_session(id.clone(), "Groceries".into()).unwrap();
+        assert_eq!(db.sessions().unwrap()[0].title, "Groceries");
+    }
+
+    #[test]
+    fn markdown_notes_save_as_desktop_html_and_read_back() {
+        let (_dir, db) = open_temp();
+        let id = db.create_typed_note("Plan".into()).unwrap();
+        let md = "## Plan\n\n- [x] Ship **Friday**\n- [ ] Tell [Sam](mailto:sam@example.com)";
+        assert!(db.save_note_markdown(id.clone(), md.into(), true).unwrap());
+        let (html, versions) = note_row(&db, &id);
+        assert!(
+            html.starts_with("<h2>Plan</h2><ul data-type=\"taskList\">"),
+            "{html}"
+        );
+        // A new note has nothing to keep.
+        assert_eq!(versions, 0);
+        assert_eq!(db.note_markdown(id.clone()).unwrap().as_deref(), Some(md));
+        assert_eq!(db.search("friday".into()).unwrap()[0].session_id, id);
+    }
+
+    #[test]
+    fn unchanged_markdown_writes_nothing() {
+        let (_dir, db) = open_temp();
+        let id = db.create_typed_note("T".into()).unwrap();
+        assert!(db
+            .save_note_markdown(id.clone(), "One *two*".into(), false)
+            .unwrap());
+        let stamp = |db: &LibraryDatabase| -> String {
+            db.writer
+                .lock()
+                .unwrap()
+                .query_row("SELECT updated_at FROM notes", [], |r| r.get(0))
+                .unwrap()
+        };
+        db.writer
+            .lock()
+            .unwrap()
+            .execute("UPDATE notes SET updated_at = '2000-01-01 00:00:00'", [])
+            .unwrap();
+        assert!(!db
+            .save_note_markdown(id.clone(), "One *two*".into(), true)
+            .unwrap());
+        assert_eq!(stamp(&db), "2000-01-01 00:00:00");
+        assert_eq!(note_row(&db, &id).1, 0);
+    }
+
+    #[test]
+    fn the_replaced_note_is_kept_as_a_version_when_asked() {
+        let (_dir, db) = open_temp();
+        db.insert_recorded_session(recording("a", "T", DEC_4_2026_14H, "words"))
+            .unwrap();
+        let desktop = "<p>From the <u>desktop</u></p>";
+        db.upsert_note("a".into(), desktop.into()).unwrap();
+        assert!(db
+            .save_note_markdown("a".into(), "From the phone".into(), true)
+            .unwrap());
+        assert!(db
+            .save_note_markdown("a".into(), "From the phone, again".into(), false)
+            .unwrap());
+        let (html, versions) = note_row(&db, "a");
+        assert_eq!(html, "<p>From the phone, again</p>");
+        assert_eq!(versions, 1);
+        let kept: String = db
+            .writer
+            .lock()
+            .unwrap()
+            .query_row("SELECT content FROM note_versions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, desktop);
+    }
+
+    #[test]
+    fn references_resolve_against_the_sessions_segments() {
+        let (_dir, db) = open_temp();
+        db.insert_recorded_session(recording("a", "T", DEC_4_2026_14H, "words"))
+            .unwrap();
+        db.save_note_markdown(
+            "a".into(),
+            "See [seg:a-seg] and [seg:elsewhere]".into(),
+            false,
+        )
+        .unwrap();
+        let (html, _) = note_row(&db, "a");
+        assert!(
+            html.contains("data-segment-id=\"a-seg\" data-timestamp=\"0:00\""),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-segment-id=\"elsewhere\" data-timestamp=\"\""),
+            "{html}"
+        );
+        assert_eq!(
+            db.note_markdown("a".into()).unwrap().as_deref(),
+            Some("See [seg:a-seg] and [seg:elsewhere]")
+        );
     }
 }

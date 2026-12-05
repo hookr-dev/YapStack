@@ -76,14 +76,14 @@ struct LibraryList: View {
         }
         #endif
         .confirmationDialog(
-            "Delete this recording?",
+            pendingDelete?.deleteTitle ?? "",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
             titleVisibility: .visible,
             presenting: pendingDelete
         ) { item in
-            Button("Delete Recording", role: .destructive) { model.delete(item) }
-        } message: { _ in
-            Text("The audio and transcript will be deleted from this iPhone.")
+            Button(item.deleteButton, role: .destructive) { model.delete(item) }
+        } message: { item in
+            Text(item.deleteMessage)
         }
     }
 
@@ -177,7 +177,7 @@ struct LibraryList: View {
         Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = item }
     }
 
-    /// The transcript when there is one; otherwise the saved audio.
+    /// A saved session as Markdown; a recording not saved yet as its transcript, or its audio.
     @ViewBuilder
     private func shareLink(_ item: LibraryEntry) -> some View {
         if let recording = item.pendingRecording {
@@ -187,7 +187,7 @@ struct LibraryList: View {
                 ShareLink(item: model.store.audioURL(for: recording)) { Label("Share", systemImage: "square.and.arrow.up") }
             }
         } else if let library = model.library {
-            ShareLink(item: TranscriptExport(sessionID: item.id, library: library), preview: SharePreview(item.title)) {
+            ShareLink(item: SessionMarkdown(sessionID: item.id, title: item.title, library: library), preview: SharePreview(item.title)) {
                 Label("Share", systemImage: "square.and.arrow.up")
             }
         }
