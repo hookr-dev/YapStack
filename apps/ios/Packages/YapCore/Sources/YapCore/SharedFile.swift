@@ -1,7 +1,6 @@
 import Foundation
 
 /// One JSON value in a file that a single process writes atomically and other processes read.
-/// A missing or unreadable file reads as nil.
 public struct SharedFile<Value: Codable & Sendable>: Sendable {
     public let url: URL
 
@@ -9,9 +8,32 @@ public struct SharedFile<Value: Codable & Sendable>: Sendable {
         self.url = url
     }
 
+    public enum Contents {
+        case absent
+        case value(Value)
+        /// The file is there but couldn't be read or decoded. A writer must not save over it.
+        case unreadable(any Error)
+    }
+
+    public func load() -> Contents {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return .absent
+        } catch {
+            return .unreadable(error)
+        }
+        do {
+            return .value(try JSONDecoder.shared.decode(Value.self, from: data))
+        } catch {
+            return .unreadable(error)
+        }
+    }
+
+    /// The value, or nil when the file is missing or unreadable.
     public func read() -> Value? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder.shared.decode(Value.self, from: data)
+        if case let .value(value) = load() { value } else { nil }
     }
 
     public func write(_ value: Value) throws {
