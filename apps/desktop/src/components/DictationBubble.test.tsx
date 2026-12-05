@@ -59,4 +59,18 @@ describe("DictationBubble", () => {
     act(() => emitDictation({ state: "recording", slotName: "Raw Dictation" }));
     expect(screen.getByText("Raw Dictation")).toBeInTheDocument();
   });
+
+  it.each([
+    ["pasted-raw", "AI failed · pasted as spoken"],
+    ["copied-raw", "AI failed · copied as spoken"],
+    ["note-created-raw", "AI failed · saved as spoken"],
+  ] as const)("tells the user when %s text went out without its AI rewrite", async (state, label) => {
+    vi.mocked(commands.getShellPresence).mockResolvedValue(
+      PRESENCE_FIXTURES.Dictating,
+    );
+    render(<DictationBubble />);
+    await screen.findByText("Dictating");
+    act(() => emitDictation({ state }));
+    expect(screen.getByText(label)).toHaveClass("text-destructive");
+  });
 });

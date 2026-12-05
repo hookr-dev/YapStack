@@ -494,6 +494,22 @@
     }
   }
 
+  /* A settings row that search just landed on. The tint reaches past the row
+     with box-shadow so the layout never shifts. */
+  [data-setting-id] {
+    border-radius: var(--radius-sm);
+    transition:
+      background-color var(--duration-state) var(--ease-state),
+      box-shadow var(--duration-state) var(--ease-state);
+  }
+  [data-setting-revealed] {
+    --reveal-tint: color-mix(in oklab, var(--ring) 14%, transparent);
+    background-color: var(--reveal-tint);
+    box-shadow:
+      0 0 0 6px var(--reveal-tint),
+      0 0 0 7px color-mix(in oklab, var(--ring) 30%, transparent);
+  }
+
   /* FloatingChatBar collapsible animations */
   [data-slot="collapsible-content"] {
     overflow: hidden;

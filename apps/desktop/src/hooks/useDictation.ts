@@ -6,7 +6,8 @@ import { register as registerGlobalShortcut, unregister as unregisterGlobalShort
 import { useAppStore } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { EVENTS, WINDOWS, listenEvent, emitEvent, type BubbleState } from "@/lib/events";
-import { resolveAndCreateClient, markdownToBasicHtml } from "@/lib/ai";
+import { createAIClient, markdownToBasicHtml, describeAIRequestError } from "@/lib/ai";
+import { resolveModel } from "@/lib/ai-config";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
 import { trackDictationStarted, trackDictationCompleted, trackDictationFailed, trackDictationCancelled } from "@/lib/analytics";
@@ -19,6 +20,16 @@ const CANCEL_DISPLAY_MS = 450;
 // How long to wait after stopLiveTranscription for the part to be finalized
 // (session-part-ready) so we can delete it on cancel. Past this we give up.
 const CANCEL_WAV_GRACE_MS = 1500;
+// Held longer than a plain failure so the user can read it after the paste lands.
+const AI_FAILED_DISPLAY_MS = 3000;
+
+type DeliveredState = "pasted" | "copied" | "note-created";
+
+const RAW_DELIVERY: Record<DeliveredState, { bubble: BubbleState; kept: string }> = {
+  pasted: { bubble: "pasted-raw", kept: "Your words were pasted as spoken." },
+  copied: { bubble: "copied-raw", kept: "Your words were copied as spoken." },
+  "note-created": { bubble: "note-created-raw", kept: "Your note was saved as spoken." },
+};
 
 const BUBBLE_WIDTH = 220;
 const BUBBLE_HEIGHT = 96;
@@ -28,20 +39,6 @@ const ENERGY_SILENCE_THRESHOLD = 0.005;
 const SILENT_POLLS_FOR_NO_INPUT = 6;
 const ENERGY_POLL_MS = 500;
 const ENERGY_WINDOW_SECS = 0.5;
-
-const NON_ACTIONABLE_PATTERNS = new Set([
-  "thank you", "thanks for watching", "thanks for listening",
-  "bye", "the end", "subscribe", "like and subscribe",
-  "please subscribe", "see you next time",
-  "you", "yeah", "yes", "no", "okay", "oh", "hmm", "uh", "um", "so", "right",
-  "...",
-]);
-
-function isNonActionable(text: string): boolean {
-  const normalized = text.trim().toLowerCase().replace(/[.,!?;:]+$/, "");
-  if (!normalized) return true;
-  return NON_ACTIONABLE_PATTERNS.has(normalized);
-}
 
 async function showBubble() {
   try {
@@ -107,6 +104,13 @@ async function focusMainWindow() {
   } catch {
     // Graceful degradation
   }
+}
+
+function openAISettings() {
+  const store = useAppStore.getState();
+  store.setSettingsRequest("ai");
+  store.navigateTo("settings");
+  focusMainWindow();
 }
 
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
@@ -246,7 +250,7 @@ export function useDictation() {
 
       trackDictationStarted({
         slot_id: slot.id,
-        ai_enabled: slot.profileId !== null ? 1 : 0,
+        ai_enabled: slot.model !== "off" ? 1 : 0,
         has_prompt: slot.prompt ? 1 : 0,
         output_action: slot.outputAction ?? "paste",
       });
@@ -435,10 +439,11 @@ export function useDictation() {
         }
         if (phase() === "cancelling") return;
 
-        let text = accumulatedTextRef.current.trim();
-        const inputText = text; // Capture raw transcription before AI
+        const inputText = accumulatedTextRef.current.trim();
+        const polished = await commands.polishText(inputText, slot.style);
+        if (phase() === "cancelling") return;
 
-        if (isNonActionable(text)) {
+        if (polished.kind === "nonActionable") {
           stateRef.current = "done";
           emitBubbleState("no-speech");
           setTimeout(() => {
@@ -448,39 +453,47 @@ export function useDictation() {
           return;
         }
 
-        // AI processing — gated on the slot having a Profile assigned and a
-        // prompt to apply. resolveAndCreateClient throws when the Profile
-        // can't be resolved (deleted, points at a deleted Connection, etc.);
-        // we catch and fall through to the raw transcription so the user
-        // always gets *something* delivered, with the error logged. This
-        // matches the prior behaviour where a misconfigured provider quietly
-        // delivered raw text rather than failing the dictation outright.
-        if (slot.profileId !== null && slot.prompt) {
+        // The AI rewrite runs on the polished text when the slot isn't off
+        // and has a prompt to apply. On any failure, an unavailable model
+        // included, the polished text is still delivered and the failure is
+        // surfaced after delivery. Never retried through another model or
+        // provider.
+        let text = polished.text;
+        let aiFailureReason: string | null = null;
+        const rewriteModel = resolveModel(s.settings.aiConfig, {
+          usage: "dictation",
+          choice: slot.model,
+        });
+        if (rewriteModel.status !== "off" && slot.prompt) {
           stateRef.current = "processing";
           emitBubbleState("processing", slot.name);
 
-          try {
-            const { client, model } = resolveAndCreateClient(
-              s.settings.aiConfig,
-              slot.profileId,
-            );
-            const response = await client.chat.completions.create(
-              {
-                model,
-                messages: [
-                  { role: "system", content: slot.prompt },
-                  { role: "user", content: text },
-                ],
-              },
-              { signal: abort.signal },
-            );
-            const processed = response.choices[0]?.message?.content;
-            if (processed) {
-              text = processed.trim();
+          if (rewriteModel.status === "unavailable") {
+            aiFailureReason = rewriteModel.message;
+          } else {
+            try {
+              const client = createAIClient(rewriteModel.provider);
+              const response = await client.chat.completions.create(
+                {
+                  model: rewriteModel.model,
+                  messages: [
+                    { role: "system", content: slot.prompt },
+                    { role: "user", content: text },
+                  ],
+                },
+                { signal: abort.signal },
+              );
+              const processed = response.choices[0]?.message?.content;
+              if (processed?.trim()) {
+                text = await commands.restorePolishSpellings(processed.trim());
+              } else {
+                aiFailureReason = "The model returned no text.";
+              }
+            } catch (aiErr) {
+              if (abort.signal.aborted) return;
+              console.error("AI rewrite failed, delivering polished text:", aiErr);
+              aiFailureReason = describeAIRequestError(aiErr);
             }
-          } catch (aiErr) {
-            if (abort.signal.aborted) return;
-            console.error("AI processing failed, using raw text:", aiErr);
           }
         }
 
@@ -489,7 +502,7 @@ export function useDictation() {
         // Output based on slot action
         const action = slot.outputAction ?? "paste";
 
-        let resultState: BubbleState;
+        let resultState: DeliveredState | "error";
         let noteSessionId: string | null = null;
 
         if (action === "new-note") {
@@ -527,11 +540,14 @@ export function useDictation() {
 
         if (phase() === "cancelling") return;
 
+        const aiRewritten =
+          slot.model !== "off" && !!slot.prompt && aiFailureReason === null;
+
         trackDictationCompleted({
           slot_id: slotIdRef.current,
           duration_ms: Date.now() - startTimeRef.current,
           transcription_length: text.length,
-          ai_processed: slot.profileId !== null && slot.prompt ? 1 : 0,
+          ai_processed: aiRewritten ? 1 : 0,
           output_action: action,
         });
 
@@ -550,8 +566,8 @@ export function useDictation() {
             slot_name: slot.name,
             input_text: inputText,
             output_text: text,
-            ai_enabled: slot.profileId !== null && slot.prompt ? 1 : 0,
-            ai_prompt: slot.profileId !== null ? slot.prompt : null,
+            ai_enabled: aiRewritten ? 1 : 0,
+            ai_prompt: slot.model !== "off" ? slot.prompt : null,
             output_action: action,
             wav_file_path: wavInfoRef.current?.path ?? null,
             wav_duration_seconds: wavInfoRef.current?.duration ?? null,
@@ -571,6 +587,19 @@ export function useDictation() {
             hideBubble();
             setIdle();
           }, 1200);
+        } else if (aiFailureReason !== null) {
+          const raw = RAW_DELIVERY[resultState];
+          emitBubbleState(raw.bubble);
+          await showBubble();
+          toast.error("AI rewrite didn't run", {
+            description: `${slot.name}: ${aiFailureReason} ${raw.kept}`,
+            duration: 10_000,
+            action: { label: "Open AI settings", onClick: openAISettings },
+          });
+          setTimeout(() => {
+            hideBubble();
+            setIdle();
+          }, AI_FAILED_DISPLAY_MS);
         } else {
           // Success: hide immediately. Paste path already hid the bubble
           // pre-paste for focus transfer; copy/note paths hide it here.

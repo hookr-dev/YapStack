@@ -7,6 +7,7 @@ pub mod export;
 pub mod live_transcription;
 pub mod logs;
 pub mod permissions;
+pub mod polish;
 pub mod presence;
 pub mod silero_vad;
 pub mod system_volume;

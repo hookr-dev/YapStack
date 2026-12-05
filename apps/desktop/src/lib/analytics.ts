@@ -63,7 +63,7 @@ export function trackAppLaunched(props: {
   dictation_enabled: number;
   dictation_slot_count: number;
   theme: string;
-  /** Number of AI Connections the user has configured (0 = no AI set up). */
+  /** Number of AI providers configured (0 = no AI set up). The name predates providers. */
   ai_connection_count: number;
 }): void {
   track("app_launched", props);

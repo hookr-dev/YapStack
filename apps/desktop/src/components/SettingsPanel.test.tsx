@@ -1,6 +1,6 @@
-import { render, screen, cleanup, within } from "@testing-library/react";
+import { render, screen, cleanup, within, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import {
   tauriCoreMock,
   tauriEventMock,
@@ -15,7 +15,8 @@ import {
 } from "@/test/tauri-mocks";
 import { useAppStore } from "@/stores/appStore";
 import { buildInsight } from "@/lib/insights";
-import { SettingsPanel } from "./SettingsPanel";
+import { SettingsPanel, type SettingsPageId } from "./SettingsPanel";
+import { SETTINGS_INDEX } from "./settings/settings-index";
 import {
   ANALYTICS_DEFAULT,
   ANALYTICS_SUMMARY,
@@ -49,55 +50,81 @@ type Page =
   | "Dictation"
   | "Live insights"
   | "Sync"
+  | "Agents"
   | "Shortcuts"
   | "Advanced"
   | "About";
 
-/// Every control in the settings inventory before the regroup, and where it
-/// lives now. `fold` marks rows behind the page's Advanced fold.
-const INVENTORY: { control: string; page: Page; find: string | RegExp; fold?: boolean }[] = [
-  { control: "Theme: light", page: "General", find: "Light" },
-  { control: "Theme: dark", page: "General", find: "Dark" },
-  { control: "Theme: system", page: "General", find: "Match system" },
-  { control: "Launch at login", page: "General", find: "Launch at login" },
-  { control: "Analytics", page: "General", find: "Share anonymous usage analytics" },
-  { control: "Recording indicator", page: "General", find: "Recording indicator", fold: true },
-  { control: "Check for updates", page: "About", find: "Check for updates" },
-  { control: "Version", page: "About", find: "Version 1.2.3" },
-  { control: "Replay onboarding", page: "About", find: "Show the welcome" },
+const PAGE_ID: Record<Page, SettingsPageId> = {
+  General: "general",
+  Recording: "recording",
+  Transcription: "transcription",
+  AI: "ai",
+  Dictation: "dictation",
+  "Live insights": "insights",
+  Sync: "sync",
+  Agents: "agents",
+  Shortcuts: "shortcuts",
+  Advanced: "advanced",
+  About: "about",
+};
+
+/// Every control in the settings inventory before the regroup, where it lives
+/// now, and the search index row that finds it. `fold` marks rows behind a
+/// fold.
+const INVENTORY: {
+  control: string;
+  page: Page;
+  find: string | RegExp;
+  fold?: boolean;
+  setting?: string;
+}[] = [
+  { control: "Theme: light", page: "General", find: "Light", setting: "theme" },
+  { control: "Theme: dark", page: "General", find: "Dark", setting: "theme" },
+  { control: "Theme: system", page: "General", find: "Match system", setting: "theme" },
+  { control: "Launch at login", page: "General", find: "Launch at login", setting: "launch-at-login" },
+  { control: "Analytics", page: "General", find: "Share anonymous usage analytics", setting: "analytics" },
+  { control: "Recording indicator", page: "General", find: "Recording indicator", fold: true, setting: "recording-indicator" },
+  { control: "Check for updates", page: "About", find: "Check for updates", setting: "updates" },
+  { control: "Version", page: "About", find: "Version 1.2.3", setting: "updates" },
+  { control: "Replay onboarding", page: "About", find: "Show the welcome", setting: "welcome" },
   { control: "Footer", page: "About", find: "hookr.dev" },
-  { control: "Clear all sessions", page: "Advanced", find: "Clear all sessions" },
-  { control: "Capture source", page: "Recording", find: "Capture source" },
-  { control: "Input device", page: "Recording", find: "Input device" },
-  { control: "Buffer size", page: "Recording", find: "10m" },
-  { control: "Export format", page: "Recording", find: "WAV", fold: true },
-  { control: "MP3 quality", page: "Recording", find: "64 kbps", fold: true },
-  { control: "Save location", page: "Recording", find: "Save location", fold: true },
-  { control: "Mic gain", page: "Recording", find: "Mic volume boost", fold: true },
-  { control: "System gain", page: "Recording", find: "Computer sound volume boost", fold: true },
-  { control: "Languages", page: "Transcription", find: /European languages/ },
-  { control: "How your words get here", page: "Transcription", find: "How your words get here" },
-  { control: "AI connections", page: "AI", find: "Connections" },
-  { control: "Dictation switch", page: "Dictation", find: "Voice Dictation" },
-  { control: "Activation mode", page: "Dictation", find: "Activation Mode" },
-  { control: "Lower volume", page: "Dictation", find: "Lower volume while dictating" },
-  { control: "Reduce volume by", page: "Dictation", find: "Reduce volume by", fold: true },
-  { control: "Add dictation slot", page: "Dictation", find: "Add Slot" },
-  { control: "Insights switch", page: "Live insights", find: /Surface AI commentary/ },
-  { control: "Default insight", page: "Live insights", find: "Default Insight" },
-  { control: "Insight type", page: "Live insights", find: "Type" },
-  { control: "Insight cadence preset", page: "Live insights", find: "How often" },
-  { control: "Insight threshold", page: "Live insights", find: "Threshold", fold: true },
-  { control: "Insight settle", page: "Live insights", find: "Settle", fold: true },
-  { control: "Insight min gap", page: "Live insights", find: "Min gap", fold: true },
-  { control: "Insight max wait", page: "Live insights", find: "Max wait", fold: true },
-  { control: "Add insight", page: "Live insights", find: "Add Insight" },
-  { control: "Sync", page: "Sync", find: "Your notes on every device" },
-  { control: "Shortcuts", page: "Shortcuts", find: "Search" },
-  { control: "Diagnostics", page: "Advanced", find: "Copy debug info" },
-  { control: "Logs", page: "Advanced", find: "Logs" },
-  { control: "Speech details", page: "Advanced", find: "Speech details" },
+  { control: "Clear all sessions", page: "Advanced", find: "Clear all sessions", setting: "clear-all-sessions" },
+  { control: "Capture source", page: "Recording", find: "Capture source", setting: "capture-source" },
+  { control: "Input device", page: "Recording", find: "Input device", setting: "input-device" },
+  { control: "Buffer size", page: "Recording", find: "10m", setting: "buffer-size" },
+  { control: "Export format", page: "Recording", find: "WAV", fold: true, setting: "audio-format" },
+  { control: "MP3 quality", page: "Recording", find: "64 kbps", fold: true, setting: "audio-quality" },
+  { control: "Save location", page: "Recording", find: "Save location", fold: true, setting: "save-location" },
+  { control: "Mic gain", page: "Recording", find: "Mic volume boost", fold: true, setting: "mic-boost" },
+  { control: "System gain", page: "Recording", find: "Computer sound volume boost", fold: true, setting: "system-boost" },
+  { control: "Languages", page: "Transcription", find: /European languages/, setting: "languages" },
+  { control: "How your words get here", page: "Transcription", find: "How your words get here", setting: "speech-flow" },
+  { control: "AI providers", page: "AI", find: "Providers", setting: "providers" },
+  { control: "Dictation switch", page: "Dictation", find: "Voice Dictation", setting: "dictation" },
+  { control: "Activation mode", page: "Dictation", find: "Activation Mode", setting: "activation-mode" },
+  { control: "Lower volume", page: "Dictation", find: "Lower volume while dictating", setting: "lower-volume" },
+  { control: "Reduce volume by", page: "Dictation", find: "Reduce volume by", fold: true, setting: "duck-amount" },
+  { control: "Add dictation slot", page: "Dictation", find: "Add Slot", setting: "dictation-slots" },
+  { control: "Insights switch", page: "Live insights", find: /Surface AI commentary/, setting: "insights" },
+  { control: "Default insight", page: "Live insights", find: "Default Insight", setting: "default-insight" },
+  { control: "Insight type", page: "Live insights", find: "Type", setting: "insight-list" },
+  { control: "Insight cadence preset", page: "Live insights", find: "How often", setting: "insight-list" },
+  { control: "Insight threshold", page: "Live insights", find: "Threshold", fold: true, setting: "insight-list" },
+  { control: "Insight settle", page: "Live insights", find: "Settle", fold: true, setting: "insight-list" },
+  { control: "Insight min gap", page: "Live insights", find: "Min gap", fold: true, setting: "insight-list" },
+  { control: "Insight max wait", page: "Live insights", find: "Max wait", fold: true, setting: "insight-list" },
+  { control: "Add insight", page: "Live insights", find: "Add Insight", setting: "insight-list" },
+  { control: "Sync", page: "Sync", find: "Your notes on every device", setting: "sync" },
+  { control: "Shortcuts", page: "Shortcuts", find: "Search", setting: "shortcut-command-palette" },
+  { control: "Diagnostics", page: "Advanced", find: "Copy debug info", setting: "diagnostics" },
+  { control: "Logs", page: "Advanced", find: "Logs", setting: "logs" },
+  { control: "Speech details", page: "Advanced", find: "Speech details", setting: "speech-details" },
 ];
+
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -130,6 +157,21 @@ async function openFold() {
   await userEvent.click(within(activePanel()).getByRole("button", { name: "Advanced" }));
 }
 
+const CONTROL_ROLES = [
+  "button",
+  "switch",
+  "combobox",
+  "slider",
+  "textbox",
+  "checkbox",
+  "radio",
+  "spinbutton",
+] as const;
+
+function rowOf(el: Element): string | null {
+  return el.closest("[data-setting-id]")?.getAttribute("data-setting-id") ?? null;
+}
+
 describe("SettingsPanel", () => {
   it.each(INVENTORY)("$control is still reachable on $page", async ({ page, find, fold }) => {
     render(<SettingsPanel />);
@@ -140,6 +182,56 @@ describe("SettingsPanel", () => {
     }
     expect((await within(activePanel()).findAllByText(find)).length).toBeGreaterThan(0);
   });
+
+  it.each(INVENTORY.filter((c) => c.setting))(
+    "search finds $control through its $setting row",
+    async ({ page, find, fold, setting }) => {
+      const entry = SETTINGS_INDEX.find((e) => e.id === setting);
+      expect(entry?.page).toBe(PAGE_ID[page]);
+      if (entry?.inAdvanced) expect(fold).toBe(true);
+
+      render(<SettingsPanel />);
+      await openPage(page);
+      if (fold) await openFold();
+      const found = await within(activePanel()).findAllByText(find);
+      expect(found.map(rowOf)).toContain(setting);
+    },
+  );
+
+  // Adding a control without an index row fails here, so the index can't rot.
+  it.each(Object.keys(PAGE_ID) as Page[])(
+    "every control on %s sits in a row the search index knows",
+    async (page) => {
+      render(<SettingsPanel />);
+      await openPage(page);
+      const pageId = PAGE_ID[page];
+      const rows = SETTINGS_INDEX.filter((e) => e.page === pageId);
+      // Some pages render their rows after an async load.
+      await waitFor(() => {
+        const mounted = rows.filter((e) =>
+          activePanel().querySelector(`[data-setting-id="${e.id}"]`),
+        );
+        expect(mounted.length).toBeGreaterThan(0);
+      });
+      for (const fold of within(activePanel()).queryAllByRole("button", { name: "Advanced" })) {
+        if (fold.getAttribute("aria-expanded") === "false") await userEvent.click(fold);
+      }
+
+      const missing = rows
+        .filter((e) => !activePanel().querySelector(`[data-setting-id="${e.id}"]`))
+        .map((e) => e.id);
+      expect(missing, "index rows with nothing mounted").toEqual([]);
+
+      const known = new Set(rows.map((e) => e.id));
+      const unindexed = CONTROL_ROLES.flatMap((role) =>
+        within(activePanel()).queryAllByRole(role),
+      )
+        .filter((el) => el.textContent !== "Advanced")
+        .filter((el) => !known.has(rowOf(el) ?? ""))
+        .map((el) => el.getAttribute("aria-label") ?? el.textContent ?? el.outerHTML);
+      expect(unindexed, "controls outside any indexed row").toEqual([]);
+    },
+  );
 
   it("opens each page's Advanced fold closed on every visit", async () => {
     render(<SettingsPanel />);
@@ -178,5 +270,75 @@ describe("SettingsPanel", () => {
     useAppStore.setState({ settingsRequest: "audio" });
     render(<SettingsPanel />);
     expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
+  });
+});
+
+describe("settings search", () => {
+  const search = () => screen.getByRole("combobox", { name: "Search settings" });
+  const results = () =>
+    within(screen.getByRole("listbox", { name: "Matching settings" }))
+      .getAllByRole("option")
+      .map((o) => o.firstChild?.textContent);
+  const row = (id: string) => activePanel().querySelector(`[data-setting-id="${id}"]`);
+
+  it("finds the speech engine by its old name on Transcription and Advanced", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "parakeet");
+    expect(results()).toEqual(["How your words get here", "Speech details"]);
+
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: "Transcription" })).toHaveAttribute("aria-selected", "true");
+    expect(row("speech-flow")).toHaveAttribute("data-setting-revealed");
+    expect(search()).toHaveValue("");
+  });
+
+  it("opens the Recording fold and focuses the row for kbps", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "kbps");
+    await userEvent.click(screen.getByRole("option", { name: /Saved audio quality/ }));
+
+    expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
+    expect(within(activePanel()).getByRole("button", { name: "Advanced" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(row("audio-quality")).toHaveAttribute("data-setting-revealed");
+    expect(row("audio-quality")).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it("opens the fold only for that visit", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "reduce volume{Enter}");
+    expect(row("duck-amount")).toBeInTheDocument();
+
+    await openPage("General");
+    await openPage("Dictation");
+    expect(row("duck-amount")).not.toBeInTheDocument();
+  });
+
+  it("moves through results with the arrow keys", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "gain");
+    expect(results()).toEqual(["Mic volume boost", "Computer sound volume boost"]);
+
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(row("system-boost")).toHaveAttribute("data-setting-revealed");
+  });
+
+  it("focuses the search field with the find shortcut", () => {
+    render(<SettingsPanel />);
+    fireEvent.keyDown(window, { key: "f", metaKey: true, ctrlKey: true });
+    expect(search()).toHaveFocus();
+  });
+
+  it("Escape clears the query and brings back the pages", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "zzz");
+    expect(screen.getByText("No matching settings")).toBeInTheDocument();
+    expect(screen.queryByRole("tablist", { name: "Settings pages" })).not.toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+    expect(search()).toHaveValue("");
+    expect(screen.getByRole("tablist", { name: "Settings pages" })).toBeInTheDocument();
   });
 });

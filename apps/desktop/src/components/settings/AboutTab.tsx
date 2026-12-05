@@ -133,7 +133,7 @@ function UpdatesRow() {
   };
 
   return (
-    <div className="space-y-2">
+    <div data-setting-id="updates" className="space-y-2">
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
           <Label className="text-xs">YapStack</Label>
@@ -214,7 +214,7 @@ function UpdatesRow() {
 function WelcomeRow() {
   const updateSettings = useAppStore((s) => s.updateSettings);
   return (
-    <div className="flex items-center justify-between">
+    <div data-setting-id="welcome" className="flex items-center justify-between">
       <div className="space-y-0.5">
         <Label className="text-xs">Welcome</Label>
         <p className="text-2xs text-muted-foreground">
@@ -243,7 +243,7 @@ function WhatLeaves({ onOpenGeneral }: { onOpenGeneral: () => void }) {
   const analyticsEnabled = useAppStore((s) => s.settings.analyticsEnabled);
 
   return (
-    <section aria-labelledby="what-leaves-heading" className="space-y-3">
+    <section data-setting-id="what-leaves" aria-labelledby="what-leaves-heading" className="space-y-3">
       <h3 id="what-leaves-heading" className="text-xs font-medium text-muted-foreground">
         {LEAVES_TITLE}
       </h3>

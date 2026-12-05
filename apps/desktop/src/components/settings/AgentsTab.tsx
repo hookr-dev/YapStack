@@ -79,7 +79,7 @@ export function AgentsTab() {
 
   return (
     <>
-      <section aria-labelledby="agents-switch-label" className="space-y-3">
+      <section data-setting-id="agent-access" aria-labelledby="agents-switch-label" className="space-y-3">
         <div className="flex items-start justify-between gap-4">
           <div className="space-y-1.5">
             <Label
@@ -123,7 +123,7 @@ export function AgentsTab() {
 
       <Separator />
 
-      <section aria-labelledby="agents-view-heading" className="space-y-3">
+      <section data-setting-id="agent-view" aria-labelledby="agents-view-heading" className="space-y-3">
         <h3 id="agents-view-heading" className={sectionHeading}>
           What apps can read by default
         </h3>
@@ -135,7 +135,7 @@ export function AgentsTab() {
 
       <Separator />
 
-      <section aria-labelledby="agents-setup-heading" className="space-y-3">
+      <section data-setting-id="agent-setup" aria-labelledby="agents-setup-heading" className="space-y-3">
         <h3 id="agents-setup-heading" className={sectionHeading}>
           Set up an app
         </h3>
@@ -197,7 +197,7 @@ export function AgentsTab() {
 
       <Separator />
 
-      <section aria-labelledby="agents-activity-heading" className="space-y-3">
+      <section data-setting-id="agent-activity" aria-labelledby="agents-activity-heading" className="space-y-3">
         <div className="flex items-center justify-between">
           <h3 id="agents-activity-heading" className={sectionHeading}>
             Recent activity

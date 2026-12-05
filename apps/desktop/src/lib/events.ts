@@ -115,6 +115,7 @@ export type LiveTranscriptionPressureEvent = {
 export type BubbleState =
   | "recording" | "transcribing" | "processing"
   | "pasted" | "copied" | "note-created"
+  | "pasted-raw" | "copied-raw" | "note-created-raw"
   | "no-speech" | "no-input" | "error" | "cancelled";
 
 export type DictationStateEvent = {
