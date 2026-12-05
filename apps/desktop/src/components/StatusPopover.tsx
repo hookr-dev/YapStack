@@ -39,7 +39,7 @@ import { toast } from "sonner";
 type Tone = "listening" | "working" | "error" | "idle";
 
 const DOT_BG: Record<Tone, string> = {
-  listening: "bg-listening",
+  listening: "bg-ready",
   working: "bg-muted-foreground animate-pulse",
   error: "bg-destructive",
   idle: "bg-muted-foreground/60",
