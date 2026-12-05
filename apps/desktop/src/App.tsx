@@ -14,7 +14,7 @@ import { useInsightOverlayController } from "@/hooks/useInsightOverlayController
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { usePresenceClaims } from "@/hooks/usePresenceClaims";
 import { useTrayPanelFeed } from "@/hooks/useTrayPanelFeed";
-import { DictationBubble } from "@/components/DictationBubble";
+import { DictationPill } from "@/components/DictationPill";
 import { RecordingIndicator } from "@/components/RecordingIndicator";
 import { InsightOverlay } from "@/components/InsightOverlay";
 import { QuitConfirmDialog } from "@/components/QuitConfirmDialog";
@@ -196,7 +196,7 @@ function MainApp() {
 }
 
 function App() {
-  if (windowType === WINDOWS.DICTATION) return <DictationBubble />;
+  if (windowType === WINDOWS.DICTATION) return <DictationPill />;
   if (windowType === WINDOWS.RECORDING_INDICATOR) return <RecordingIndicator />;
   if (windowType === WINDOWS.INSIGHT) return <InsightOverlay />;
   return <MainApp />;

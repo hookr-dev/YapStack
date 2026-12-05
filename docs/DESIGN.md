@@ -74,6 +74,12 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--category-3` | `oklch(0.47 0.12 10)` | `oklch(0.78 0.09 10)` | Category hue 3, rose | Search "Transcript" badge, speaker 2 | Error meaning (use `destructive`) |
 | `--category-4` | `oklch(0.47 0.08 200)` | `oklch(0.78 0.07 200)` | Category hue 4, teal | Search "Dictation" badge, speaker 1 | Status meaning |
 | `--overlay` | `oklch(0.16 0.003 60)` | — | Scrim behind dialogs, sheets and the command palette, the same in both themes. **Unruled:** the recommended option, pending the owner's ruling | `bg-overlay/50` to `/80` on dialog, sheet, alert-dialog and command-palette scrims | Surfaces, fills, text |
+| `--hud` | `oklch(0.235 0.004 60 / 80%)` | — | Floating heads-up surface, dark in both themes on warm hue 60 (owner ruling 3) | The dictation pill and other surfaces that float over other apps | Surfaces inside the main window |
+| `--hud-foreground` | `oklch(1 0 0 / 92%)` | — | Ink on `hud` | Text and icons on hud surfaces | Elsewhere |
+| `--hud-muted` | `oklch(1 0 0 / 55%)` | — | Secondary ink on `hud` | Secondary text, idle icons on hud surfaces | Elsewhere |
+| `--hud-edge` | `oklch(1 0 0 / 8%)` | — | Hairline on `hud` | The edge of a hud surface | Elsewhere |
+| `--hud-capture` | `oklch(0.78 0.14 65)` | — | Capture amber on `hud` | The capture dot and ring on hud surfaces | Anything but capture |
+| `--hud-destructive` | `oklch(0.704 0.191 22.216)` | — | Error red on `hud` | Failed state and cancel on hud surfaces | Anything but errors |
 | `--chart-1` | `oklch(0.68 0.15 65)` | `oklch(0.78 0.14 65)` | Chart series 1 (amber) | Charts only. No consumers on `main` | Anything that is not a data series |
 | `--chart-2` | `oklch(0.62 0.10 200)` | `oklch(0.70 0.10 200)` | Chart series 2 (teal) | Charts only. No consumers | As above |
 | `--chart-3` | `oklch(0.60 0.13 20)` | `oklch(0.68 0.13 20)` | Chart series 3 (brick) | Charts only. No consumers | As above |
@@ -223,7 +229,7 @@ Which token family each surface uses:
 | Command palette | `popover`, `border`, `bg-overlay/50` scrim, `category-*` result badges, plus the allow-listed selected-row wash and amber highlight literals |
 | Settings | `card`, `muted`, `input`, `ring`, shadcn primitives; sync warnings neutral `Alert` + icon, failures `destructive` |
 | Dialogs, sheets | `background`, `border`, `overlay` scrims |
-| Dictation bubble (overlay window) | `background` capsule; `capture`, `muted-foreground`, `foreground`, `destructive` state rings |
+| Dictation pill (overlay window) | `hud` capsule with `hud-edge`, `hud-foreground`, `hud-muted`; `hud-capture` while recording, `hud-destructive` for Failed |
 | Recording indicator (overlay window) | `capture` ring and icon |
 | Insight overlay (overlay window) | `card` at 75% (translucent), `muted`, `.ai-chat-markdown.markdown-overlay` |
 | Status popover | `popover`, status dot `ready`, level meter `listening`, `destructive` for lag; warnings `foreground` |
