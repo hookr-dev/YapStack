@@ -89,7 +89,7 @@ export function TitleBar() {
     statusText = engineError ?? "Error";
   } else if (enginePhase === "ready") {
     if (captureStatus?.state === "Capturing") {
-      dotColor = "bg-listening";
+      dotColor = "bg-ready";
       statusText = "Listening";
     } else if (captureStatus?.state === "Error") {
       dotColor = "bg-destructive";
