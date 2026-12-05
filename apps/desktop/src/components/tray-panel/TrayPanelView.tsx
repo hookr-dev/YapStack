@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { LevelBars } from "@/components/LevelBars";
 import { RedactedText } from "@/components/RedactedText";
+import { rewindKeeping } from "@/lib/rewind-copy";
 import { cn, formatElapsed } from "@/lib/utils";
 import type { PresenceState, ShellPresence } from "@/lib/tauri";
 import type {
@@ -53,6 +54,8 @@ export interface TrayPanelViewProps {
   snapshot: TrayPanelSnapshot | null;
   rewindSeconds: number;
   waveform: RewindWaveform | null;
+  /** Rewind's set length in seconds, for what Ready means on hover. */
+  rewindCapacity: number;
   now: number;
   outcome: ItemOutcome | null;
   /** A paste fell back to copying because Accessibility is off. */
@@ -67,10 +70,11 @@ export interface TrayPanelViewProps {
 const RECENT_IDLE = 4;
 const RECENT_LIVE = 3;
 
-/** The status dot: hollow while Rewind listens, amber while capturing. */
+/** The status dot: green while Rewind is on and nothing is wrong, amber
+ *  while capturing. */
 const DOT: Record<Exclude<PresenceState, "needs_you">, string> = {
   idle: "bg-muted-foreground/60",
-  rewind_on: "shadow-[inset_0_0_0_1.5px_var(--listening)]",
+  rewind_on: "bg-ready",
   capture: "bg-capture",
 };
 
@@ -144,6 +148,7 @@ export function TrayPanelView({
   snapshot,
   rewindSeconds,
   waveform,
+  rewindCapacity,
   now,
   outcome,
   needsAccessibility,
@@ -277,7 +282,14 @@ export function TrayPanelView({
       )}
     >
       <section aria-label="Status" className="shrink-0 px-3 pt-2.5">
-        <div className="flex min-h-[22px] items-center gap-2">
+        <div
+          className="flex min-h-[22px] items-center gap-2"
+          title={
+            presence?.state === "rewind_on" && rewindCapacity > 0
+              ? rewindKeeping(rewindCapacity)
+              : undefined
+          }
+        >
           {needsYou ? (
             <MicOff aria-hidden className="size-3.5 shrink-0 text-destructive" />
           ) : (
