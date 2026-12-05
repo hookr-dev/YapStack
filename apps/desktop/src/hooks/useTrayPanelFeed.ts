@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAppStore } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { parseDbTimestampMs } from "@/lib/db";
+import { pressUpdatePill, updatePillLabel } from "@/hooks/useUpdateCheck";
 import {
   EVENTS,
   WINDOWS,
@@ -32,6 +33,8 @@ const INPUTS = [
   "captureStatus",
   "updateAvailable",
   "updateDismissedVersion",
+  "updateReady",
+  "updateAfterRecording",
   "settings",
 ] as const satisfies readonly (keyof StoreState)[];
 
@@ -69,6 +72,8 @@ export function projectTrayPanel(s: StoreState, now: number): TrayPanelSnapshot 
     ? s.sessions.find((x) => x.id === s.activeSessionId)
     : undefined;
 
+  const updateLabel = updatePillLabel(s);
+
   return {
     theme: s.settings.theme,
     hideText: s.settings.hideText,
@@ -87,10 +92,7 @@ export function projectTrayPanel(s: StoreState, now: number): TrayPanelSnapshot 
       : null,
     latest,
     recent,
-    updateVersion:
-      s.updateAvailable && s.updateAvailable.version !== s.updateDismissedVersion
-        ? s.updateAvailable.version
-        : null,
+    update: updateLabel ? { label: updateLabel, queued: s.updateAfterRecording } : null,
   };
 }
 
@@ -140,6 +142,7 @@ export function useTrayPanelFeed() {
       listenEvent(EVENTS.TRAY_PANEL_RUN, (action) => {
         const { settings, autoSetup } = useAppStore.getState();
         if (action === "retry_speech") void autoSetup({ retry: true });
+        else if (action === "install_update") pressUpdatePill();
         else if (action === "open_audio_settings") openMain("settings");
         else {
           void commands.startCapture(

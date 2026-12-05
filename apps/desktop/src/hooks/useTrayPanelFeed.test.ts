@@ -93,6 +93,8 @@ beforeEach(() => {
     },
     updateAvailable: null,
     updateDismissedVersion: null,
+    updateReady: false,
+    updateAfterRecording: false,
   });
 });
 
@@ -146,11 +148,20 @@ describe("projectTrayPanel", () => {
     expect(project().canRecord).toBe(false);
   });
 
-  it("offers an update until the user dismisses that version", () => {
+  it("offers a downloaded update until the user dismisses that version", () => {
     useAppStore.setState({ updateAvailable: { version: "2.0.0", body: undefined } });
-    expect(project().updateVersion).toBe("2.0.0");
+    expect(project().update).toBeNull();
+    useAppStore.setState({ updateReady: true });
+    expect(project().update).toEqual({ label: "Update ready · Restart", queued: false });
+    useAppStore.setState({ activeSessionId: "s1" });
+    expect(project().update?.label).toBe("Restart after this recording");
+    useAppStore.setState({ updateAfterRecording: true });
+    expect(project().update).toEqual({
+      label: "Restarts after this recording · Cancel",
+      queued: true,
+    });
     useAppStore.setState({ updateDismissedVersion: "2.0.0" });
-    expect(project().updateVersion).toBeNull();
+    expect(project().update).toBeNull();
   });
 });
 

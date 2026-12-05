@@ -1,106 +1,40 @@
-import { useState } from "react";
 import { useAppStore } from "@/stores/appStore";
-import { downloadAndInstallUpdate } from "@/lib/updater";
-import { trackUpdateInstallStarted, trackUpdateInstallFailed } from "@/lib/analytics";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
-import { Download, X, Loader2 } from "lucide-react";
+import { pressUpdatePill, updatePillLabel } from "@/hooks/useUpdateCheck";
+import { Check, RotateCw, X } from "lucide-react";
 
+/** The sidebar's update pill, shown once an update has downloaded. */
 export function UpdateBanner() {
-  const updateAvailable = useAppStore((s) => s.updateAvailable);
-  const updateDismissedVersion = useAppStore((s) => s.updateDismissedVersion);
+  const label = useAppStore(updatePillLabel);
+  const queued = useAppStore((s) => s.updateAfterRecording);
   const dismissUpdate = useAppStore((s) => s.dismissUpdate);
-  const isRecording = useAppStore((s) => s.liveTranscriptionActive);
 
-  const [installing, setInstalling] = useState(false);
-  const [showRecordingWarning, setShowRecordingWarning] = useState(false);
-
-  if (!updateAvailable || updateDismissedVersion === updateAvailable.version) {
-    return null;
-  }
-
-  const doInstall = async () => {
-    setInstalling(true);
-    trackUpdateInstallStarted({ version: updateAvailable.version });
-    try {
-      await downloadAndInstallUpdate();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      trackUpdateInstallFailed({ version: updateAvailable.version, error: msg });
-      setInstalling(false);
-    }
-  };
-
-  const handleClick = () => {
-    if (installing) return;
-    if (isRecording) {
-      setShowRecordingWarning(true);
-      return;
-    }
-    doInstall();
-  };
+  if (!label) return null;
 
   return (
-    <>
-      <div
-        role="button"
-        tabIndex={0}
-        className="group relative mb-1 flex cursor-pointer items-center gap-2 rounded-md bg-emerald-500/10 px-2 py-1.5 text-xs text-emerald-400 transition-colors hover:bg-emerald-500/20"
-        onClick={handleClick}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") handleClick(); }}
+    <div className="group relative mb-1 flex items-center rounded-full border border-primary/25 text-xs text-foreground transition-colors hover:bg-sidebar-accent/50">
+      <button
+        type="button"
+        title="The update has downloaded. Restarting installs it."
+        className="flex min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left"
+        onClick={pressUpdatePill}
       >
-        {installing ? (
-          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+        {queued ? (
+          <Check className="h-3.5 w-3.5 shrink-0" />
         ) : (
-          <Download className="h-3.5 w-3.5 shrink-0" />
+          <RotateCw className="h-3.5 w-3.5 shrink-0" />
         )}
-        <span className="min-w-0 truncate">
-          {installing ? "Installing..." : `v${updateAvailable.version} available`}
-        </span>
-        {!installing && (
-          <button
-            className="ml-auto shrink-0 rounded p-0.5 opacity-0 transition-opacity hover:bg-emerald-500/20 group-hover:opacity-100"
-            onClick={(e) => {
-              e.stopPropagation();
-              dismissUpdate();
-            }}
-            aria-label="Dismiss update"
-          >
-            <X className="h-3 w-3" />
-          </button>
-        )}
-      </div>
-
-      <AlertDialog open={showRecordingWarning} onOpenChange={setShowRecordingWarning}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Recording in progress</AlertDialogTitle>
-            <AlertDialogDescription>
-              A recording session is currently active. Installing the update will
-              restart the app and stop the recording. Do you want to continue?
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setShowRecordingWarning(false);
-                doInstall();
-              }}
-            >
-              Install Anyway
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </>
+        <span className="min-w-0 truncate">{label}</span>
+      </button>
+      {!queued && (
+        <button
+          type="button"
+          className="mr-1 shrink-0 rounded-full p-1 text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+          onClick={dismissUpdate}
+          aria-label="Dismiss update"
+        >
+          <X className="h-3 w-3" />
+        </button>
+      )}
+    </div>
   );
 }
