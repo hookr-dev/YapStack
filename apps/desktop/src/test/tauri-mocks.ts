@@ -208,6 +208,13 @@ export const tauriCommandsMock = () => ({
     hideOverlayPanel: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: null }),
+    getShellPresence: vi.fn().mockResolvedValue({
+      seq: 0,
+      state: "idle",
+      title: "Rewind paused",
+      detail: null,
+    }),
+    claimShellPresence: vi.fn().mockResolvedValue(undefined),
     getRecentLogs: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
     clearLogs: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     getLogDir: vi.fn().mockResolvedValue({ status: "ok", data: "/mock/logs" }),

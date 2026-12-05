@@ -8,7 +8,7 @@ const stateConfig: Record<
   { label: string; ringColor: string; textColor: string; animate?: string }
 > = {
   recording: {
-    label: "Listening",
+    label: "Dictating",
     ringColor: "ring-capture",
     textColor: "text-foreground",
     animate: "animate-pulse",

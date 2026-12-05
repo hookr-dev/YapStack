@@ -45,6 +45,7 @@ use yapstack_transcription::ModelManager;
 //   4. ModelManagerState
 //   5. TrayState
 use commands::audio::{AudioManagerState, BufferStatusDto, CaptureStatusDto, RingBufferInfoDto};
+use commands::presence::{PresenceState, ShellPresence};
 
 #[cfg(target_os = "macos")]
 tauri_nspanel::tauri_panel! {
@@ -81,18 +82,29 @@ fn buffer_display_changed(
     info_changed(&prev.mic, &curr.mic) || info_changed(&prev.system, &curr.system)
 }
 
+/// Tray strings. The tooltip is `TRAY_TOOLTIP_PREFIX` plus the presence words.
+const TRAY_TOOLTIP_PREFIX: &str = "YapStack · ";
+const TRAY_OPEN: &str = "Open YapStack";
+const TRAY_QUIT: &str = "Quit YapStack";
+const TRAY_REWIND_ON: &str = "Turn Rewind On";
+const TRAY_REWIND_PAUSE: &str = "Pause Rewind";
+const TRAY_START_RECORDING: &str = "Start Recording";
+const TRAY_STOP_RECORDING: &str = "Stop Recording";
+const TRAY_START_FROM_EARLIER: &str = "Start from Earlier";
+const TRAY_EARLIER_ITEMS: [(&str, &str); 5] = [
+    ("new_session_bf_30", "30 Seconds Ago"),
+    ("new_session_bf_60", "1 Minute Ago"),
+    ("new_session_bf_120", "2 Minutes Ago"),
+    ("new_session_bf_300", "5 Minutes Ago"),
+    ("new_session_bf_all", "As Far Back as Possible"),
+];
+
 fn build_tray_menu(
     app: &AppHandle,
+    status_text: &str,
     is_capturing: bool,
     is_recording: bool,
 ) -> tauri::Result<Menu<tauri::Wry>> {
-    let status_text = if is_recording {
-        "Status: Recording"
-    } else if is_capturing {
-        "Status: Listening"
-    } else {
-        "Status: Idle"
-    };
     let status = MenuItemBuilder::with_id("status", status_text)
         .enabled(false)
         .build(app)?;
@@ -100,71 +112,79 @@ fn build_tray_menu(
     let sep1 = PredefinedMenuItem::separator(app)?;
 
     let can_start_session = is_capturing && !is_recording;
-    let new_session = MenuItemBuilder::with_id("new_session", "New Session")
+    let new_session = MenuItemBuilder::with_id("new_session", TRAY_START_RECORDING)
         .enabled(can_start_session)
         .build(app)?;
 
-    let backfill_submenu =
-        SubmenuBuilder::with_id(app, "backfill_submenu", "New Session with Rewind")
-            .enabled(can_start_session)
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_30", "30 Seconds")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_60", "1 Minute")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_120", "2 Minutes")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_300", "5 Minutes")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .item(
-                &MenuItemBuilder::with_id("new_session_bf_all", "All Available")
-                    .enabled(can_start_session)
-                    .build(app)?,
-            )
-            .build()?;
+    let mut earlier = SubmenuBuilder::with_id(app, "backfill_submenu", TRAY_START_FROM_EARLIER)
+        .enabled(can_start_session);
+    for (id, label) in TRAY_EARLIER_ITEMS {
+        earlier = earlier.item(
+            &MenuItemBuilder::with_id(id, label)
+                .enabled(can_start_session)
+                .build(app)?,
+        );
+    }
+    let backfill_submenu = earlier.build()?;
 
     let sep2 = PredefinedMenuItem::separator(app)?;
 
-    let open = MenuItemBuilder::with_id("open", "Open YapStack").build(app)?;
+    let open = MenuItemBuilder::with_id("open", TRAY_OPEN).build(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItemBuilder::with_id("quit", "Quit YapStack").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", TRAY_QUIT).build(app)?;
 
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open, &sep1, &status];
 
-    let listen_toggle = if is_capturing {
-        MenuItemBuilder::with_id("stop_capture", "Stop Listening")
+    let rewind_toggle = if is_capturing {
+        MenuItemBuilder::with_id("stop_capture", TRAY_REWIND_PAUSE)
             .enabled(!is_recording)
             .build(app)?
     } else {
-        MenuItemBuilder::with_id("start_capture", "Start Listening").build(app)?
+        MenuItemBuilder::with_id("start_capture", TRAY_REWIND_ON).build(app)?
     };
-    items.push(&listen_toggle);
+    items.push(&rewind_toggle);
 
     items.push(&sep2 as &dyn tauri::menu::IsMenuItem<tauri::Wry>);
     items.push(&new_session);
     items.push(&backfill_submenu);
 
-    // Conditionally add "Stop Session" only when recording
     let stop_session;
     if is_recording {
-        stop_session = MenuItemBuilder::with_id("stop_session", "Stop Session").build(app)?;
+        stop_session = MenuItemBuilder::with_id("stop_session", TRAY_STOP_RECORDING).build(app)?;
         items.push(&stop_session);
     }
 
     items.extend([&sep3 as &dyn tauri::menu::IsMenuItem<tauri::Wry>, &quit]);
 
     Menu::with_items(app, &items)
+}
+
+/// One glyph shape per presence state, so a monochrome macOS template still
+/// carries the state. Off macOS the coloured icon stays visible on a dark
+/// taskbar.
+fn tray_icon(state: PresenceState) -> tauri::Result<tauri::image::Image<'static>> {
+    #[cfg(target_os = "macos")]
+    let bytes: &'static [u8] = match state {
+        PresenceState::Idle => include_bytes!("../icons/tray/macos-idle.png"),
+        PresenceState::RewindOn => include_bytes!("../icons/tray/macos-rewind-on.png"),
+        PresenceState::Capture => include_bytes!("../icons/tray/macos-capture.png"),
+        PresenceState::NeedsYou => include_bytes!("../icons/tray/macos-needs-you.png"),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let bytes: &'static [u8] = match state {
+        PresenceState::Idle => include_bytes!("../icons/tray/windows-idle.png"),
+        PresenceState::RewindOn => include_bytes!("../icons/tray/windows-rewind-on.png"),
+        PresenceState::Capture => include_bytes!("../icons/tray/windows-capture.png"),
+        PresenceState::NeedsYou => include_bytes!("../icons/tray/windows-needs-you.png"),
+    };
+    tauri::image::Image::from_bytes(bytes)
+}
+
+fn presence_words(presence: &ShellPresence) -> String {
+    match presence.detail {
+        Some(detail) => format!("{} · {detail}", presence.title),
+        None => presence.title.to_string(),
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -190,17 +210,35 @@ pub type TrustedAudioDirs = Arc<StdMutex<HashSet<PathBuf>>>;
 /// without re-resolving `app_config_dir` every time.
 pub type DbPath = Arc<PathBuf>;
 
-fn update_tray_menu(app: &AppHandle, is_capturing: bool, is_recording: bool) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let tray_state = app.state::<TrayState>();
-        let tray_guard = tray_state.lock().await;
-        if let Some(tray) = tray_guard.as_ref() {
-            if let Ok(menu) = build_tray_menu(&app, is_capturing, is_recording) {
-                let _ = tray.set_menu(Some(menu));
-            }
-        }
-    });
+/// Redraws the tray. Called only from the capture poll loop, so tray
+/// updates apply in presence order.
+async fn sync_tray(
+    app: &AppHandle,
+    presence: &ShellPresence,
+    presence_changed: bool,
+    is_capturing: bool,
+    is_recording: bool,
+) {
+    let tray_state = app.state::<TrayState>();
+    let tray_guard = tray_state.lock().await;
+    let Some(tray) = tray_guard.as_ref() else {
+        return;
+    };
+    let words = presence_words(presence);
+    if let Ok(menu) = build_tray_menu(app, &words, is_capturing, is_recording) {
+        let _ = tray.set_menu(Some(menu));
+    }
+    if !presence_changed {
+        return;
+    }
+    let _ = tray.set_tooltip(Some(format!("{TRAY_TOOLTIP_PREFIX}{words}")));
+    if let Ok(icon) = tray_icon(presence.state) {
+        // `set_icon` clears the template flag on macOS, so set both at once.
+        #[cfg(target_os = "macos")]
+        let _ = tray.set_icon_with_as_template(Some(icon), true);
+        #[cfg(not(target_os = "macos"))]
+        let _ = tray.set_icon(Some(icon));
+    }
 }
 
 pub(crate) fn is_allowed_audio_path(audio_base_dir: &Path, abs_path: &Path) -> bool {
@@ -320,6 +358,8 @@ pub fn run() {
             commands::hide_overlay_panel,
             commands::get_cursor_position,
             commands::set_overlay_ignore_cursor_events,
+            commands::presence::get_shell_presence,
+            commands::presence::claim_shell_presence,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
@@ -370,6 +410,8 @@ pub fn run() {
             commands::hide_overlay_panel,
             commands::get_cursor_position,
             commands::set_overlay_ignore_cursor_events,
+            commands::presence::get_shell_presence,
+            commands::presence::claim_shell_presence,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
@@ -610,6 +652,7 @@ pub fn run() {
         })
         .manage(Arc::new(Mutex::new(AudioManager::new())) as commands::audio::AudioManagerState)
         .manage(Arc::new(Mutex::new(None::<TrayIcon>)) as TrayState)
+        .manage(Arc::new(commands::presence::PresenceHub::new()) as commands::presence::PresenceHubState)
         .manage(
             Arc::new(Mutex::new(commands::live_transcription::LiveTranscriptionSlots::new()))
                 as commands::live_transcription::LiveTranscriptionState,
@@ -833,29 +876,19 @@ pub fn run() {
                 }
             }
 
-            let menu = build_tray_menu(app.handle(), false, false)?;
+            let presence = app
+                .state::<commands::presence::PresenceHubState>()
+                .current();
+            let words = presence_words(&presence);
+            let menu = build_tray_menu(app.handle(), &words, false, false)?;
 
-            // macOS uses a monochrome template glyph tinted by the system;
-            // `icon_as_template` is a no-op elsewhere, and the black glyph
-            // vanishes on the dark Win10/11 taskbar. Off macOS, fall back to
-            // the bundled colored window icon so the tray stays visible — the
-            // tray is the only re-entry point after close-to-tray.
-            #[cfg(target_os = "macos")]
-            let tray_builder = TrayIconBuilder::new()
-                .icon(tauri::image::Image::from_bytes(include_bytes!(
-                    "../icons/tray-icon.png"
-                ))?)
-                .icon_as_template(true);
-            #[cfg(not(target_os = "macos"))]
-            let tray_builder = {
-                let mut b = TrayIconBuilder::new();
-                if let Some(icon) = app.default_window_icon() {
-                    b = b.icon(icon.clone());
-                }
-                b
-            };
-
-            let tray = tray_builder
+            // `icon_as_template` is a no-op off macOS, where the coloured
+            // icon keeps the tray visible on a dark taskbar — the tray is the
+            // only re-entry point after close-to-tray.
+            let tray = TrayIconBuilder::new()
+                .icon(tray_icon(presence.state)?)
+                .icon_as_template(cfg!(target_os = "macos"))
+                .tooltip(format!("{TRAY_TOOLTIP_PREFIX}{words}"))
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "start_capture" => {
@@ -863,13 +896,10 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             let state = app.state::<commands::audio::AudioManagerState>();
                             let mut manager = state.lock().await;
-                            if manager
-                                .start_capture(yapstack_common::types::CaptureSource::MicOnly, None)
-                                .is_ok()
-                            {
-                                drop(manager);
-                                update_tray_menu(&app, true, false);
-                            }
+                            let _ = manager
+                                .start_capture(yapstack_common::types::CaptureSource::MicOnly, None);
+                            drop(manager);
+                            commands::presence::signal_edge(&app);
                         });
                     }
                     "stop_capture" => {
@@ -877,10 +907,9 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             let state = app.state::<commands::audio::AudioManagerState>();
                             let mut manager = state.lock().await;
-                            if manager.stop_all().is_ok() {
-                                drop(manager);
-                                update_tray_menu(&app, false, false);
-                            }
+                            let _ = manager.stop_all();
+                            drop(manager);
+                            commands::presence::signal_edge(&app);
                         });
                     }
                     "new_session" => {
@@ -948,23 +977,30 @@ pub fn run() {
                 app.state::<ShutdownSignal>().subscribe(),
             );
 
-            // Spawn background event emitter for capture status + buffer info + tray updates
-            // Only emits when values actually change to avoid flooding the webview.
+            // Background emitter for capture status, buffer info, presence
+            // and the tray. Wakes every 500 ms, and at once on a presence
+            // edge, so a dictation shorter than one poll still flips the
+            // icon. Only emits when values change.
             let audio_state = app.state::<AudioManagerState>().inner().clone();
             let live_state = app
                 .state::<commands::live_transcription::LiveTranscriptionState>()
                 .inner()
                 .clone();
+            let presence = app
+                .state::<commands::presence::PresenceHubState>()
+                .inner()
+                .clone();
             let handle = app.handle().clone();
             let mut shutdown_rx = app.state::<ShutdownSignal>().subscribe();
             tauri::async_runtime::spawn(async move {
+                use commands::presence::{CaptureTruth, Mic, Session, PRESENCE_EVENT};
                 let mut prev_status: Option<CaptureStatusDto> = None;
                 let mut prev_buffer: Option<BufferStatusDto> = None;
-                let mut prev_capturing: Option<bool> = None;
-                let mut prev_recording: Option<bool> = None;
+                let mut prev_menu: Option<(bool, bool)> = None;
                 loop {
                     let should_stop = tokio::select! {
                         _ = tokio::time::sleep(Duration::from_millis(500)) => false,
+                        _ = presence.edge() => false,
                         _ = shutdown_rx.changed() => true,
                     };
                     if should_stop {
@@ -978,18 +1014,16 @@ pub fn run() {
                     };
                     drop(manager);
 
-                    let is_capturing =
-                        matches!(status.state, commands::audio::CaptureStateDto::Capturing);
-                    let is_recording = {
-                        let guard = live_state.lock().await;
-                        // Tray "recording" indicator reflects the session
-                        // slot only — dictation is short-lived and shouldn't
-                        // flip the menu state.
-                        guard
-                            .session
-                            .runtime()
-                            .is_some_and(|r| r.controller.is_running())
+                    let mic = match status.state {
+                        commands::audio::CaptureStateDto::Idle => Mic::Closed,
+                        commands::audio::CaptureStateDto::Capturing => Mic::Open,
+                        commands::audio::CaptureStateDto::Error => Mic::Failed,
                     };
+                    let truth = CaptureTruth::read(mic, &*live_state.lock().await);
+                    let changed = presence.update(truth);
+                    if let Some(p) = &changed {
+                        let _ = handle.emit(PRESENCE_EVENT, p);
+                    }
 
                     if prev_status.as_ref() != Some(&status) {
                         let _ = handle.emit("capture-status", &status);
@@ -1002,11 +1036,14 @@ pub fn run() {
                         let _ = handle.emit("buffer-info", &buffer_info);
                         prev_buffer = Some(buffer_info);
                     }
-                    if prev_capturing != Some(is_capturing) || prev_recording != Some(is_recording)
-                    {
-                        update_tray_menu(&handle, is_capturing, is_recording);
-                        prev_capturing = Some(is_capturing);
-                        prev_recording = Some(is_recording);
+
+                    // Saving still blocks starting a session or pausing
+                    // Rewind, so the menu treats it as recording.
+                    let menu = (mic == Mic::Open, truth.session != Session::None);
+                    if changed.is_some() || prev_menu != Some(menu) {
+                        let current = changed.unwrap_or_else(|| presence.current());
+                        sync_tray(&handle, &current, changed.is_some(), menu.0, menu.1).await;
+                        prev_menu = Some(menu);
                     }
                 }
             });

@@ -684,6 +684,14 @@ Generic ducking surface — the commands know nothing about dictation; callers d
 
 Platform-specific: macOS uses `tauri-nspanel` `ManagerExt::get_webview_panel()` on the main thread, non-macOS falls back to `WebviewWindow` show/hide. Returns `Ok(())` even if window not found (no-op).
 
+### Presence Commands (`commands/presence.rs`)
+| Command | Args | Returns |
+|---------|------|---------|
+| `get_shell_presence` | — | `ShellPresence` |
+| `claim_shell_presence` | `generation: u64, claims: PresenceClaim[]` | `()` |
+
+`ShellPresence` is `{ seq, state, title, detail }`, where `state` is `idle`, `rewind_on`, `capture` or `needs_you` (precedence `needs_you` > `capture` > `rewind_on` > `idle`) and `title`/`detail` are the words every surface shows. Rust derives it from capture truth: the audio manager status plus the session and dictation runtime slots. The main window holds the speech-engine phase (`speech_loading`, `speech_failed`) as a leased claim, renewed every 1.5 s and dropped 5 s after the last renewal; a claim with a generation no newer than the last one accepted is ignored, and an empty set releases the lease. Live capture always outranks a claim. Every change is emitted as the `shell-presence` event with a `seq` that increases by one; windows listen first, then call the getter, and keep the highest `seq`.
+
 ### Autostart Commands (`commands/mod.rs`)
 | Command | Args | Returns |
 |---------|------|---------|
