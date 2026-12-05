@@ -45,7 +45,7 @@ const endFades = async () => {
 const presence = (p: Partial<ShellPresence> = {}): ShellPresence => ({
   seq: 1,
   state: "rewind_on",
-  title: "Rewind on",
+  title: "Ready",
   detail: null,
   kept: "Keeping recent sound in memory · nothing saved",
   action: null,
@@ -188,6 +188,8 @@ describe("Ambient", () => {
     expect(screen.queryByLabelText("Rewind")).not.toBeInTheDocument();
     await tick(1);
     expect(screen.getByLabelText("Rewind")).toBeInTheDocument();
+    // Ready: the glyph takes the status dot's green on the hud.
+    expect(screen.getByLabelText("Rewind")).toHaveClass("text-hud-ready");
 
     // Past the glance's minimum hold, a leave closes after the grace.
     await tick(GLANCE_HOLD_MS);

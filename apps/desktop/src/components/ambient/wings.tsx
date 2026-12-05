@@ -25,7 +25,8 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
     case "rewind": {
       const on = activity.kind !== "idle" || activity.rewindOn;
       return [
-        <History aria-label="Rewind" className={cn(GLYPH, "text-hud-muted")} />,
+        // Ready green while Rewind is on, the status dot's colour on hud.
+        <History aria-label="Rewind" className={cn(GLYPH, on ? "text-hud-ready" : "text-hud-muted")} />,
         <span className="tabular-nums text-hud-muted">
           {on ? formatTime(rewindSeconds) : "Off"}
         </span>,

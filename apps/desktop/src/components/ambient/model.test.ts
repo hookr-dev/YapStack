@@ -28,7 +28,7 @@ const TASKBAR: AmbientDisplay = { kind: "pill", anchor: "bottom" };
 const presence = (p: Partial<ShellPresence>): ShellPresence => ({
   seq: 1,
   state: "rewind_on",
-  title: "Rewind on",
+  title: "Ready",
   detail: null,
   kept: "",
   action: null,
