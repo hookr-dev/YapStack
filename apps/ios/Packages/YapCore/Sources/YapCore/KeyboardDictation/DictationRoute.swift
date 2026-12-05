@@ -84,6 +84,11 @@ public enum KeyboardPreference {
     public static let microphoneGranted = "microphoneGranted"
     /// The keyboard's face, "typing" or "compact", written by the keyboard itself.
     public static let keyboardFace = "keyboardFace"
+    /// Words the keyboard taught its spell checker when the user kept them as typed.
+    public static let learnedWords = "keyboardLearnedWords"
+    /// Set by the app to have the keyboard forget `learnedWords` the next time it opens: the
+    /// keyboard's spell checker keeps its words in the keyboard's own container.
+    public static let forgetLearnedWords = "keyboardForgetLearnedWords"
 
     /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.
     public static var shared: UserDefaults? { UserDefaults(suiteName: AppGroup.identifier) }

@@ -6,6 +6,9 @@ struct KeyboardSettings: View {
     @AppStorage(DictationSessionLength.storageKey) private var sessionLength = DictationSessionLength.default
     @AppStorage(KeyboardPreference.dictatesInKeyboard, store: KeyboardPreference.shared)
     private var dictatesInKeyboard = KeyboardPreference.dictatesInKeyboardDefault
+    @AppStorage(KeyboardPreference.forgetLearnedWords, store: KeyboardPreference.shared)
+    private var forgetLearnedWords = false
+    @State private var confirmsReset = false
 
     var body: some View {
         List {
@@ -23,6 +26,18 @@ struct KeyboardSettings: View {
                 Toggle("Dictate in the keyboard", isOn: $dictatesInKeyboard)
             } footer: {
                 Text("When the microphone isn't ready, the keyboard records and transcribes by itself with Apple's speech recognition, on this iPhone, instead of opening YapStack. If it can't finish, the recording appears in your library.")
+            }
+
+            Section {
+                Button("Reset Keyboard Dictionary", role: .destructive) { confirmsReset = true }
+                    .disabled(forgetLearnedWords)
+                    .confirmationDialog("Forget the words the keyboard learned?", isPresented: $confirmsReset, titleVisibility: .visible) {
+                        Button("Reset Dictionary", role: .destructive) { forgetLearnedWords = true }
+                    }
+            } footer: {
+                Text(forgetLearnedWords
+                    ? "The keyboard forgets them the next time it opens."
+                    : "Words you kept by tapping them in quotes are never corrected. Resetting lets autocorrect fix them again.")
             }
         }
     }
