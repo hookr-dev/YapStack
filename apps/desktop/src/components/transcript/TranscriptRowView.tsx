@@ -12,10 +12,10 @@ import {
 import type { TranscriptRow } from "@/components/transcript/rows";
 
 const SPEAKER_COLORS = [
-  "bg-teal-500/10 text-teal-700 dark:text-teal-300 border-teal-500/30",
-  "bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30",
-  "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30",
-  "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
+  "bg-category-4/10 text-category-4 border-category-4/30",
+  "bg-category-3/10 text-category-3 border-category-3/30",
+  "bg-category-1/10 text-category-1 border-category-1/30",
+  "bg-category-2/10 text-category-2 border-category-2/30",
 ] as const;
 
 function speakerColor(speakerId: number): string {
