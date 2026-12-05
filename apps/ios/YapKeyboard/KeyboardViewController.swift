@@ -25,7 +25,13 @@ final class KeyboardViewController: UIInputViewController {
     /// True while a tap is being routed, so a second tap can't start another.
     private var isRouting = false
 
-    private static let faceKey = "face"
+    private let suggestions = TypingSuggestions()
+    private var heightConstraint: NSLayoutConstraint?
+    /// When the last space was typed, for the double-space period.
+    private var lastSpace: Date?
+    private let memory = MemoryFootprint()
+    /// Set while `viewWillAppear` restores the face, so that height change never animates.
+    private var appliesLayoutInstantly = false
     private static let holdOffKey = "inKeyboardFailureHoldOff"
     /// How long a warm session has to confirm a request before the keyboard says it isn't running.
     private static let acknowledgementWindow: Duration = .milliseconds(300)
@@ -37,7 +43,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         state.inputModeController = self
-        state.face = UserDefaults.standard.string(forKey: Self.faceKey).flatMap(KeyboardFace.init) ?? .dictation
+        state.face = Self.storedFace
         wireActions()
 
         let host = UIHostingController(rootView: YapKeyboardView(state: state))
@@ -49,12 +55,16 @@ final class KeyboardViewController: UIInputViewController {
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
         view.addSubview(host.view)
+        let height = view.heightAnchor.constraint(equalToConstant: state.height)
+        // Below required, so the system's own sizing pass never fights it.
+        height.priority = .required - 1
+        heightConstraint = height
         NSLayoutConstraint.activate([
             host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             host.view.topAnchor.constraint(equalTo: view.topAnchor),
             host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            view.heightAnchor.constraint(equalToConstant: YapKeyboardView.height),
+            height,
         ])
         host.didMove(toParent: self)
 
@@ -63,7 +73,7 @@ final class KeyboardViewController: UIInputViewController {
                 Task { @MainActor in self?.syncSession() }
             },
             DarwinNotificationObserver(name: DictationSignal.resultPosted) { [weak self] in
-                Task { @MainActor in self?.collectResult() }
+                Task { @MainActor in self?.collectResult(rescue: false) }
             },
         ]
     }
@@ -74,6 +84,18 @@ final class KeyboardViewController: UIInputViewController {
     /// the proxy until `viewDidAppear` or the first document callback; until then the globe key shows.
     private var documentConnected = false
 
+    /// The stored face is set here without animation, so the host never sees two heights in one
+    /// appearance.
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        appliesLayoutInstantly = true
+        state.panel = nil
+        state.face = Self.storedFace
+        appliesLayoutInstantly = false
+        heightConstraint?.constant = state.height
+        memory.sample("appear")
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         connectDocument()
@@ -81,6 +103,7 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        memory.sample("disappear")
         stopLevel()
         // The microphone never outlives the keyboard on screen; the audio waits for the app.
         ownDictation?.abandon()
@@ -94,8 +117,19 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
+        if view.bounds.width > 0, view.bounds.width != state.width {
+            state.width = view.bounds.width
+            heightConstraint?.constant = state.height
+        }
         guard documentConnected else { return }
         state.showsGlobeKey = needsInputModeSwitchKey
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        state.suggestions = .empty
+        suggestions.release()
+        memory.sample("memory warning")
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
@@ -120,14 +154,16 @@ final class KeyboardViewController: UIInputViewController {
         syncWithDocument()
         guard firstRead else { return }
         exchange = hasFullAccess ? DictationExchange() : nil
-        if exchange == nil {
-            state.phase = .failed(.needsFullAccess)
-        } else if state.phase == .failed(.needsFullAccess) {
-            state.phase = .idle
-        }
+        state.warning = exchange == nil ? .fullAccess : nil
+        if case .numbersAndPunctuation = textDocumentProxy.keyboardType { state.layer = .numbers }
+        suggestions.loadLexicon(from: self)
         loadRecent()
         syncSession()
-        collectResult()
+        // A result waiting now finished while the keyboard was away. Coming back from YapStack
+        // after it opened to dictate, it goes in as before; otherwise the keyboard may be in
+        // another app, so it waits in the strip for a tap rather than landing in whatever field
+        // is open.
+        collectResult(rescue: state.phase != .opening)
         Task { state.dictatesHere = await inKeyboardReadiness().blocker == nil }
     }
 
@@ -138,20 +174,106 @@ final class KeyboardViewController: UIInputViewController {
         default: .unspecified
         }
         state.returnKeyTitle = Self.returnKeyTitle(for: textDocumentProxy.returnKeyType)
-        guard state.shift != .locked else { return }
-        state.shift = shouldAutoCapitalize ? .once : .off
+        refreshTyping()
     }
 
-    private var shouldAutoCapitalize: Bool {
+    // MARK: Typing
+
+    /// After every keystroke and document change: the auto-capital and the suggestions.
+    private func refreshTyping() {
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        state.shift.autoCapitalize(AutoCapitalization.shouldCapitalize(mode: autocapitalization, before: before))
+        state.suggestions = suggestionPolicy.allowsSuggestions ? suggestions.slots(before: before) : .empty
+    }
+
+    private var autocapitalization: AutoCapitalization.Mode {
         switch textDocumentProxy.autocapitalizationType ?? .sentences {
-        case .none: return false
-        case .allCharacters, .words: return true
-        default:
-            let before = textDocumentProxy.documentContextBeforeInput ?? ""
-            let trimmed = before.trimmingCharacters(in: .whitespaces)
-            return trimmed.isEmpty || before.hasSuffix("\n")
-                || (before.hasSuffix(" ") && [".", "!", "?"].contains(trimmed.last.map(String.init) ?? ""))
+        case .none: .none
+        case .words: .words
+        case .allCharacters: .allCharacters
+        default: .sentences
         }
+    }
+
+    private var suggestionPolicy: SuggestionPolicy {
+        let proxy = textDocumentProxy
+        let content = proxy.textContentType ?? nil
+        let privateContent: [UITextContentType] = [.password, .newPassword, .oneTimeCode, .URL, .emailAddress, .username]
+        return SuggestionPolicy(
+            isSecure: proxy.isSecureTextEntry == true || content == .password || content == .newPassword,
+            isURLOrEmail: proxy.keyboardType == .URL || proxy.keyboardType == .emailAddress
+                || content.map { privateContent.contains($0) && $0 != .oneTimeCode } == true,
+            isOneTimeCode: content == .oneTimeCode,
+            autocorrectionDisabled: proxy.autocorrectionType == .no
+        )
+    }
+
+    private func type(_ key: KeyGrid.Key, alternate: String?) {
+        switch key {
+        case let .character(character):
+            state.typed()
+            let text = alternate ?? state.displayed(character)
+            textDocumentProxy.insertText(text)
+            state.shift.typedCharacter()
+            state.layer = TypingRules.layer(after: text, on: state.layer)
+            lastSpace = nil
+        case .space:
+            state.typed()
+            let before = textDocumentProxy.documentContextBeforeInput ?? ""
+            if TypingRules.doubleSpaceMakesPeriod(before: before, sinceLastSpace: lastSpace.map { Date().timeIntervalSince($0) }) {
+                textDocumentProxy.deleteBackward()
+                textDocumentProxy.insertText(". ")
+                lastSpace = nil
+            } else {
+                textDocumentProxy.insertText(" ")
+                lastSpace = Date()
+            }
+            state.layer = TypingRules.layer(after: " ", on: state.layer)
+        case .return:
+            state.typed()
+            textDocumentProxy.insertText("\n")
+            lastSpace = nil
+        case .shift:
+            state.shift.tap(at: Date())
+            return
+        case let .layer(target):
+            state.layer = target
+            return
+        case .delete:
+            delete(.character)
+            return
+        case .globe:
+            advanceToNextInputMode()
+            return
+        }
+        refreshTyping()
+    }
+
+    private func delete(_ unit: DeleteRepeat.Unit) {
+        state.typed()
+        lastSpace = nil
+        switch unit {
+        case .character:
+            textDocumentProxy.deleteBackward()
+        case .word:
+            let count = TypingRules.wordDeletionLength(before: textDocumentProxy.documentContextBeforeInput ?? "")
+            for _ in 0..<max(count, 1) { textDocumentProxy.deleteBackward() }
+        }
+        refreshTyping()
+    }
+
+    /// The typed word stays as typed with a space after it; any other slot replaces it.
+    private func pick(_ slot: SuggestionSlots.Slot) {
+        let typed = state.suggestions.typed
+        if slot.isTyped {
+            textDocumentProxy.insertText(" ")
+        } else {
+            let applied = SuggestionSlots.application(of: slot, typed: typed)
+            for _ in 0..<applied.deleteCount { textDocumentProxy.deleteBackward() }
+            textDocumentProxy.insertText(applied.insert)
+        }
+        lastSpace = nil
+        refreshTyping()
     }
 
     private static func returnKeyTitle(for type: UIReturnKeyType?) -> String? {
@@ -177,16 +299,55 @@ final class KeyboardViewController: UIInputViewController {
         state.onUndo = { [weak self] in self?.undo() }
         state.onInsertRecent = { [weak self] item in self?.insert(item.text) }
         state.onFailureAction = { [weak self] action in self?.perform(action) }
-        state.onText = { [weak self] text in
-            UIDevice.current.playInputClick()
-            self?.textDocumentProxy.insertText(text)
+        state.onKey = { [weak self] key, alternate in self?.type(key, alternate: alternate) }
+        state.onDelete = { [weak self] unit in self?.delete(unit) }
+        state.onMoveCursor = { [weak self] offset in self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset) }
+        state.onSuggestion = { [weak self] slot in self?.pick(slot) }
+        state.onRedo = { [weak self] in self?.redo() }
+        state.onInsertRescued = { [weak self] in
+            guard let self, let rescued = state.rescued else { return }
+            state.rescued = nil
+            insert(rescued.text)
         }
-        state.onDeleteBackward = { [weak self] in
-            UIDevice.current.playInputClick()
-            self?.textDocumentProxy.deleteBackward()
+        state.onOpenApp = { [weak self] in
+            guard let self, let url = URL(string: "\(DictationRequest.scheme)://") else { return }
+            state.panel = nil
+            HostAppOpener.open(url, from: self)
         }
-        state.onKeyClick = { UIDevice.current.playInputClick() }
-        state.onFaceChange = { face in UserDefaults.standard.set(face.rawValue, forKey: Self.faceKey) }
+        state.onOpenSettings = { [weak self] in
+            guard let self, let url = URL(string: UIApplication.openSettingsURLString) else { return }
+            HostAppOpener.open(url, from: self)
+        }
+        state.onPause = { DarwinNotificationObserver.post(DictationSignal.pauseToggleRequested) }
+        state.onFaceChange = { face in Self.storedFace = face }
+        state.onLayoutChange = { [weak self] in self?.animateHeight() }
+    }
+
+    // MARK: Face
+
+    /// The face lives in the App Group, so it follows the keyboard into every app; without Full
+    /// Access the App Group is unreachable and the keyboard's own defaults hold it.
+    private static var storedFace: KeyboardFace {
+        get {
+            let stored = KeyboardPreference.shared?.string(forKey: KeyboardPreference.keyboardFace)
+                ?? UserDefaults.standard.string(forKey: KeyboardPreference.keyboardFace)
+            return stored.flatMap(KeyboardFace.init) ?? .typing
+        }
+        set {
+            KeyboardPreference.shared?.set(newValue.rawValue, forKey: KeyboardPreference.keyboardFace)
+            UserDefaults.standard.set(newValue.rawValue, forKey: KeyboardPreference.keyboardFace)
+        }
+    }
+
+    /// A face or panel change moves the keyboard's height through its constraint, over 0.25s.
+    private func animateHeight() {
+        guard let heightConstraint, heightConstraint.constant != state.height else { return }
+        heightConstraint.constant = state.height
+        guard view.window != nil, !appliesLayoutInstantly else { return }
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) {
+            self.view.superview?.layoutIfNeeded()
+            self.view.layoutIfNeeded()
+        }
     }
 
     // MARK: Route table
@@ -195,7 +356,8 @@ final class KeyboardViewController: UIInputViewController {
         // A tap means the keyboard is on screen, so the document is connected.
         if !documentConnected { connectDocument() }
         guard let exchange else {
-            state.phase = .failed(.needsFullAccess)
+            state.warning = .fullAccess
+            state.play(.failed)
             return
         }
         guard acknowledgement == nil, ownDictation == nil, !isRouting else { return }
@@ -250,8 +412,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func dictateHere() {
+        suggestions.release()
+        memory.sample("dictation start")
         guard let inbox = SealedAudioInbox.keyboardCaptures() else {
-            state.phase = .failed(.needsFullAccess)
+            state.warning = .fullAccess
             return
         }
         let dictation = InKeyboardDictation(inbox: inbox)
@@ -272,6 +436,7 @@ final class KeyboardViewController: UIInputViewController {
         state.phase = .starting
         Task { @MainActor in
             let outcome = await dictation.run(in: view)
+            memory.sample("dictation end")
             ownDictation = nil
             finishHere(outcome)
         }
@@ -333,8 +498,6 @@ final class KeyboardViewController: UIInputViewController {
         case .openApp:
             if let url = URL(string: "\(DictationRequest.scheme)://") { HostAppOpener.open(url, from: self) }
             state.phase = .idle
-        case .openSettings:
-            if let url = URL(string: UIApplication.openSettingsURLString) { HostAppOpener.open(url, from: self) }
         case .retry:
             state.phase = .idle
             dictate()
@@ -402,7 +565,8 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func collectResult() {
+    /// `rescue` holds the text in the strip instead of inserting it.
+    private func collectResult(rescue: Bool) {
         guard
             let exchange,
             let pending = exchange.pendingRequest.read(),
@@ -412,7 +576,12 @@ final class KeyboardViewController: UIInputViewController {
         stopLevel()
         switch result.outcome {
         case let .transcribed(text):
-            insert(text)
+            if rescue {
+                state.phase = .idle
+                state.rescued = RescuedDictation(text: text)
+            } else {
+                insert(text)
+            }
             loadRecent()
         case let .failed(failure):
             state.phase = .failed(.dictation(failure))
@@ -424,8 +593,12 @@ final class KeyboardViewController: UIInputViewController {
     private func insert(_ text: String) {
         textDocumentProxy.insertText(text)
         state.phase = .inserted(text: text)
-        dismissReceipt(after: .seconds(5))
+        dismissReceipt(after: Self.receiptDuration)
+        refreshTyping()
     }
+
+    /// How long "N words · Undo" stays when nothing is typed.
+    private static let receiptDuration: Duration = .seconds(6)
 
     /// Deletes only what this keyboard inserted: if the text before the cursor no longer ends with
     /// it, the user has edited or moved, and the text stays.
@@ -438,7 +611,14 @@ final class KeyboardViewController: UIInputViewController {
         }
         for _ in text { textDocumentProxy.deleteBackward() }
         state.play(.undone)
-        state.phase = .idle
+        state.phase = .undone(text: text)
+        dismissReceipt(after: Self.receiptDuration)
+        refreshTyping()
+    }
+
+    private func redo() {
+        guard case let .undone(text) = state.phase else { return }
+        insert(text)
     }
 
     private func dismissReceipt(after delay: Duration) {
@@ -447,7 +627,7 @@ final class KeyboardViewController: UIInputViewController {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
             switch state.phase {
-            case .inserted, .kept: state.phase = .idle
+            case .inserted, .undone, .kept: state.phase = .idle
             default: break
             }
         }

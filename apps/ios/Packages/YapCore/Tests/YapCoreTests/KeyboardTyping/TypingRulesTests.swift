@@ -1,0 +1,239 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import YapCore
+
+struct ShiftLatchTests {
+    let start = Date(timeIntervalSinceReferenceDate: 0)
+
+    @Test func aTapShiftsOneLetter() {
+        var shift = ShiftLatch()
+        shift.tap(at: start)
+        #expect(shift.state == .once)
+        shift.typedCharacter()
+        #expect(shift.state == .off)
+    }
+
+    @Test func aDoubleTapLocksCapsUntilTapped() {
+        var shift = ShiftLatch()
+        shift.tap(at: start)
+        shift.tap(at: start.addingTimeInterval(0.2))
+        #expect(shift.state == .locked)
+        shift.typedCharacter()
+        shift.typedCharacter()
+        #expect(shift.state == .locked)
+        shift.tap(at: start.addingTimeInterval(5))
+        #expect(shift.state == .off)
+    }
+
+    @Test func twoSlowTapsToggleTwice() {
+        var shift = ShiftLatch()
+        shift.tap(at: start)
+        shift.tap(at: start.addingTimeInterval(1))
+        #expect(shift.state == .off)
+    }
+
+    @Test func aDoubleTapFromAnAutoCapitalLocks() {
+        var shift = ShiftLatch()
+        shift.autoCapitalize(true)
+        shift.tap(at: start)
+        #expect(shift.state == .off)
+        shift.tap(at: start.addingTimeInterval(0.2))
+        #expect(shift.state == .locked)
+    }
+
+    @Test func autoCapitalsNeverBreakCapsLock() {
+        var shift = ShiftLatch(.locked)
+        shift.autoCapitalize(false)
+        #expect(shift.state == .locked)
+        var plain = ShiftLatch()
+        plain.autoCapitalize(true)
+        #expect(plain.state == .once)
+        plain.autoCapitalize(false)
+        #expect(plain.state == .off)
+    }
+}
+
+struct AutoCapitalizationTests {
+    @Test func sentencesCapitalizeAtTheStartAndAfterEndPunctuation() {
+        let yes = ["", "Hello. ", "Really? ", "Wow! ", "Line\n", "He said \"hi.\" ", "  ", "Done.\n  "]
+        let no = ["Hello", "Hello ", "Hello, ", "e.g", "3.5", "Hi.there"]
+        for text in yes { #expect(AutoCapitalization.shouldCapitalize(mode: .sentences, before: text), "\(text)") }
+        for text in no { #expect(!AutoCapitalization.shouldCapitalize(mode: .sentences, before: text), "\(text)") }
+    }
+
+    @Test func otherModes() {
+        #expect(!AutoCapitalization.shouldCapitalize(mode: .none, before: ""))
+        #expect(AutoCapitalization.shouldCapitalize(mode: .allCharacters, before: "ABC"))
+        #expect(AutoCapitalization.shouldCapitalize(mode: .words, before: "New "))
+        #expect(!AutoCapitalization.shouldCapitalize(mode: .words, before: "New"))
+    }
+}
+
+struct TypingRulesTests {
+    @Test func aQuickDoubleSpaceAfterAWordTypesAPeriod() {
+        #expect(TypingRules.doubleSpaceMakesPeriod(before: "Hello ", sinceLastSpace: 0.2))
+        #expect(TypingRules.doubleSpaceMakesPeriod(before: "it's 42 ", sinceLastSpace: 0.2))
+        #expect(TypingRules.doubleSpaceMakesPeriod(before: "(see this) ", sinceLastSpace: 0.2))
+    }
+
+    @Test func noPeriodWhenSlowOrAfterPunctuationOrSpace() {
+        #expect(!TypingRules.doubleSpaceMakesPeriod(before: "Hello ", sinceLastSpace: 1))
+        #expect(!TypingRules.doubleSpaceMakesPeriod(before: "Hello ", sinceLastSpace: nil))
+        #expect(!TypingRules.doubleSpaceMakesPeriod(before: "Hello. ", sinceLastSpace: 0.2))
+        #expect(!TypingRules.doubleSpaceMakesPeriod(before: "Hello  ", sinceLastSpace: 0.2))
+        #expect(!TypingRules.doubleSpaceMakesPeriod(before: " ", sinceLastSpace: 0.2))
+        #expect(!TypingRules.doubleSpaceMakesPeriod(before: "Hello", sinceLastSpace: 0.2))
+    }
+
+    @Test func numberLayersReturnToLettersAfterSpace() {
+        #expect(TypingRules.layer(after: " ", on: .numbers) == .letters)
+        #expect(TypingRules.layer(after: " ", on: .symbols) == .letters)
+        #expect(TypingRules.layer(after: "'", on: .numbers) == .letters)
+        #expect(TypingRules.layer(after: "4", on: .numbers) == .numbers)
+        #expect(TypingRules.layer(after: "#", on: .symbols) == .symbols)
+        #expect(TypingRules.layer(after: "a", on: .letters) == .letters)
+    }
+
+    @Test func wordDeletionTakesTheWordAndTheSpaceAfterIt() {
+        #expect(TypingRules.wordDeletionLength(before: "hello world") == 5)
+        #expect(TypingRules.wordDeletionLength(before: "hello world ") == 6)
+        #expect(TypingRules.wordDeletionLength(before: "it's") == 4)
+        #expect(TypingRules.wordDeletionLength(before: "wait...") == 3)
+        #expect(TypingRules.wordDeletionLength(before: "line\n") == 1)
+        #expect(TypingRules.wordDeletionLength(before: "") == 0)
+    }
+
+    @Test func deleteRepeatWaitsThenRepeatsCharactersThenWords() {
+        #expect(DeleteRepeat.step(0) == .init(delay: 0, unit: .character))
+        #expect(DeleteRepeat.step(1) == .init(delay: 0.5, unit: .character))
+        #expect(DeleteRepeat.step(2) == .init(delay: 0.1, unit: .character))
+        #expect(DeleteRepeat.step(DeleteRepeat.characterRepeats) == .init(delay: 0.1, unit: .character))
+        #expect(DeleteRepeat.step(DeleteRepeat.characterRepeats + 1).unit == .word)
+        #expect(DeleteRepeat.step(100) == .init(delay: DeleteRepeat.wordInterval, unit: .word))
+    }
+}
+
+struct SuggestionTests {
+    @Test func theCurrentWordIsTheRunBeforeTheCursor() {
+        #expect(SuggestionSlots.currentWord(before: "Sure, tha") == "tha")
+        #expect(SuggestionSlots.currentWord(before: "Sure, ") == "")
+        #expect(SuggestionSlots.currentWord(before: "don't") == "don't")
+        #expect(SuggestionSlots.currentWord(before: "") == "")
+    }
+
+    @Test func aMisspellingPutsTheCorrectionInTheMarkedMiddle() {
+        let slots = SuggestionSlots.arrange(typed: "teh", isMisspelled: true, guesses: ["the", "tech"], completions: [])
+        #expect(slots.slots.map(\.text) == ["teh", "the", "tech"])
+        #expect(slots.slots[0].isTyped)
+        #expect(slots.middleIsCorrection)
+    }
+
+    @Test func aKnownPrefixOffersCompletionsUnmarked() {
+        let slots = SuggestionSlots.arrange(typed: "hel", isMisspelled: false, guesses: [], completions: ["hello", "help", "held"])
+        #expect(slots.slots.map(\.text) == ["hel", "hello", "help"])
+        #expect(!slots.middleIsCorrection)
+    }
+
+    @Test func aTextReplacementWinsTheMiddle() {
+        let slots = SuggestionSlots.arrange(typed: "omw", isMisspelled: true, guesses: ["now"], completions: [], replacement: "On my way!")
+        #expect(slots.slots[1].text == "On my way!")
+        #expect(slots.middleIsCorrection)
+    }
+
+    @Test func suggestionsFollowTheTypedCase() {
+        let capital = SuggestionSlots.arrange(typed: "Teh", isMisspelled: true, guesses: ["the"], completions: [])
+        #expect(capital.slots[1].text == "The")
+        let shouting = SuggestionSlots.arrange(typed: "TEH", isMisspelled: true, guesses: ["the"], completions: [])
+        #expect(shouting.slots[1].text == "THE")
+    }
+
+    @Test func duplicatesAndTheTypedWordAreDropped() {
+        let slots = SuggestionSlots.arrange(typed: "the", isMisspelled: false, guesses: [], completions: ["the", "then", "then", "there"])
+        #expect(slots.slots.map(\.text) == ["the", "then", "there"])
+    }
+
+    @Test func nothingTypedShowsNothing() {
+        #expect(SuggestionSlots.arrange(typed: "", isMisspelled: false, guesses: [], completions: ["a"]).isEmpty)
+    }
+
+    @Test func pickingASlotReplacesTheTypedWord() {
+        let applied = SuggestionSlots.application(of: .init(text: "the"), typed: "teh")
+        #expect(applied.deleteCount == 3)
+        #expect(applied.insert == "the ")
+    }
+
+    @Test func privateFieldsGetNoSuggestions() {
+        #expect(SuggestionPolicy().allowsSuggestions)
+        #expect(!SuggestionPolicy(isSecure: true).allowsSuggestions)
+        #expect(!SuggestionPolicy(isURLOrEmail: true).allowsSuggestions)
+        #expect(!SuggestionPolicy(isOneTimeCode: true).allowsSuggestions)
+        #expect(!SuggestionPolicy(autocorrectionDisabled: true).allowsSuggestions)
+    }
+
+    @Test func alternatesStartWithTheKeyAndFollowItsCase() {
+        #expect(KeyAlternates.alternates(for: "e")?.first == "e")
+        #expect(KeyAlternates.alternates(for: "E")?.contains("É") == true)
+        #expect(KeyAlternates.alternates(for: "q") == nil)
+        #expect(KeyAlternates.alternates(for: "$")?.contains("€") == true)
+    }
+}
+
+struct KeyGridTests {
+    @Test func appleMetricsOnARegularPhone() {
+        let grid = KeyGrid(width: 402, layer: .letters, showsGlobe: false)
+        #expect(grid.metrics == .regular)
+        #expect(grid.height == 212)
+        let q = grid.slot(for: .character("q"))!
+        #expect(q.frame.height == 43)
+        #expect(abs(q.frame.width - 33.6) < 0.1)
+        let a = grid.slot(for: .character("a"))!
+        #expect(a.frame.minY - q.frame.minY == 54)
+    }
+
+    @Test func narrowHostsGetSmallerKeys() {
+        let grid = KeyGrid(width: 375, layer: .letters, showsGlobe: false)
+        #expect(grid.metrics == .narrow)
+        #expect(grid.slot(for: .space)!.frame.height == 38)
+    }
+
+    @Test func hitFramesTileTheGridWithNoDeadGaps() {
+        for layer in [TypingRules.Layer.letters, .numbers, .symbols] {
+            for globe in [false, true] {
+                let grid = KeyGrid(width: 402, layer: layer, showsGlobe: globe)
+                var y: CGFloat = 0.5
+                while y < grid.height {
+                    var x: CGFloat = 0.5
+                    while x < grid.width {
+                        let hits = grid.slots.filter { $0.hitFrame.contains(CGPoint(x: x, y: y)) }
+                        #expect(hits.count == 1, "\(layer) \(x),\(y)")
+                        x += 3
+                    }
+                    y += 3
+                }
+            }
+        }
+    }
+
+    @Test func aTouchInAGapGoesToTheNearerKey() {
+        let grid = KeyGrid(width: 402, layer: .letters, showsGlobe: false)
+        let q = grid.slot(for: .character("q"))!.frame
+        let w = grid.slot(for: .character("w"))!.frame
+        #expect(grid.slot(at: CGPoint(x: q.maxX + 1, y: q.midY))?.key == .character("q"))
+        #expect(grid.slot(at: CGPoint(x: w.minX - 1, y: q.midY))?.key == .character("w"))
+        // Off the grid entirely: the nearest key still types.
+        #expect(grid.slot(at: CGPoint(x: -10, y: -10))?.key == .character("q"))
+    }
+
+    @Test func theBottomRowMatchesTheLayerAndGlobe() {
+        let letters = KeyGrid(width: 402, layer: .letters, showsGlobe: true)
+        #expect(letters.slot(for: .layer(.numbers)) != nil)
+        #expect(letters.slot(for: .globe) != nil)
+        #expect(letters.slot(for: .shift) != nil)
+        let numbers = KeyGrid(width: 402, layer: .numbers, showsGlobe: false)
+        #expect(numbers.slot(for: .layer(.letters)) != nil)
+        #expect(numbers.slot(for: .layer(.symbols)) != nil)
+        #expect(numbers.slot(for: .globe) == nil)
+        #expect(numbers.slot(for: .shift) == nil)
+    }
+}

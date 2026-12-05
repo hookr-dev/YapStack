@@ -2,30 +2,21 @@
 import SwiftUI
 import YapCore
 
-/// The last day's dictations, newest first. One tap inserts again through the same single
-/// insert path as a fresh dictation.
+/// The last day's dictations, newest first, in place of the keys while the strip stays. One tap
+/// inserts again through the same single insert path as a fresh dictation.
 struct RecentPanel: View {
     let state: KeyboardState
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "clock").font(.footnote.weight(.semibold))
-                Text("\(Text("Recent dictations").fontWeight(.semibold)) \(Text("· tap one to insert it").foregroundStyle(KeyboardPalette.secondaryGlyph))")
-                    .font(.footnote)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                Button("Done") { state.phase = .idle }
-                    .buttonStyle(TextAction())
-            }
-            .foregroundStyle(KeyboardPalette.glyph)
-            .padding(.leading, 16)
-            .padding(.trailing, 8)
-            .frame(height: KeyboardBar.height)
+            PanelHeader(title: "Recent dictations", detail: "tap one to insert it") { state.panel = nil }
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(state.recent, id: \.self) { item in
-                        Button { state.onInsertRecent(item) } label: {
+                        Button {
+                            state.panel = nil
+                            state.onInsertRecent(item)
+                        } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.text)
                                     .font(.body)
@@ -52,6 +43,97 @@ struct RecentPanel: View {
     }
 }
 
+/// The mark's menu, in place of the keys: the dictation session and a way into the app.
+struct MenuPanel: View {
+    let state: KeyboardState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PanelHeader(title: "YapStack", detail: nil) { state.panel = nil }
+            VStack(spacing: 0) {
+                row {
+                    switch state.availability {
+                    case let .ready(until):
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Dictation session on").font(.body).foregroundStyle(KeyboardPalette.glyph)
+                            Group {
+                                if let until {
+                                    TimelineView(.explicit(MinuteCountdown.timeline(until: until, now: Date()))) { context in
+                                        Text("The microphone stays ready for \(MinuteCountdown.text(until: until, now: context.date))")
+                                    }
+                                } else {
+                                    Text("The microphone stays ready until you end it")
+                                }
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(KeyboardPalette.secondaryGlyph)
+                        }
+                        Spacer(minLength: 8)
+                        Button("End", action: state.onEndSession)
+                            .buttonStyle(CapsuleAction())
+                            .accessibilityLabel("End dictation session")
+                            .accessibilityHint("Releases the microphone")
+                    case .cold:
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(state.dictatesHere ? "Dictates on this iPhone" : "Dictation opens YapStack once")
+                                .font(.body).foregroundStyle(KeyboardPalette.glyph)
+                            Text(state.dictatesHere ? "Apple speech recognition, in the keyboard" : "or start a session from Control Center")
+                                .font(.footnote).foregroundStyle(KeyboardPalette.secondaryGlyph)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                Rectangle().fill(KeyboardPalette.hairline).frame(height: 0.33).padding(.horizontal, 16)
+                row {
+                    Text(state.face == .typing ? "Compact keyboard" : "Full keyboard")
+                        .font(.body).foregroundStyle(KeyboardPalette.glyph)
+                    Spacer(minLength: 8)
+                    Button("Use") {
+                        state.panel = nil
+                        state.show(state.face == .typing ? .compact : .typing)
+                    }
+                    .buttonStyle(CapsuleAction())
+                }
+                Rectangle().fill(KeyboardPalette.hairline).frame(height: 0.33).padding(.horizontal, 16)
+                row {
+                    Text("Open YapStack").font(.body).foregroundStyle(KeyboardPalette.glyph)
+                    Spacer(minLength: 8)
+                    Button("Open", action: state.onOpenApp)
+                        .buttonStyle(CapsuleAction())
+                }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func row<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 8, content: content)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 52)
+    }
+}
+
+private struct PanelHeader: View {
+    let title: String
+    let detail: String?
+    let done: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("\(Text(title).fontWeight(.semibold))\(Text(detail.map { " · \($0)" } ?? "").foregroundStyle(KeyboardPalette.secondaryGlyph))")
+                .font(.footnote)
+                .foregroundStyle(KeyboardPalette.glyph)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button("Done", action: done)
+                .buttonStyle(TextAction())
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+        .frame(height: 36)
+    }
+}
+
 /// The next-keyboard key. Touches go to the controller's `handleInputModeList(from:with:)`, so a
 /// tap switches keyboards and a long press shows the system list.
 struct GlobeKey: View {
@@ -64,8 +146,7 @@ struct GlobeKey: View {
             .font(.system(size: 18))
             .foregroundStyle(KeyboardPalette.glyph)
             .frame(width: width, height: height)
-            .background(KeyboardPalette.functionKey, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-            .shadow(color: KeyboardPalette.keyShadow, radius: 0, x: 0, y: 1)
+            .background(KeyboardPalette.letterKey, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
             .overlay(InputModeListTarget(controller: state.inputModeController))
             .accessibilityElement()
             .accessibilityLabel("Next keyboard")
