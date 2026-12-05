@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
 
@@ -59,6 +59,31 @@ describe("DictationTab on a Mac", () => {
     expect(within(header).getAllByText(/./, { selector: "kbd" }).map((k) => k.textContent)).toEqual(["⌃", "⇧", "D"]);
 
     await userEvent.click(header);
+    expect(screen.getByRole("button", { name: "Change shortcut, ⌃⇧D" })).toBeInTheDocument();
+  });
+
+  it("records ⌃ as Control, not ⌘", async () => {
+    const updateSettings = vi.fn((patch: Record<string, unknown>) =>
+      useAppStore.setState((st) => ({ settings: { ...st.settings, ...patch } })),
+    );
+    useAppStore.setState({
+      settings: {
+        ...useAppStore.getState().settings,
+        shortcutBindings: {},
+        dictation: {
+          enabled: true,
+          activationMode: "hold",
+          slots: [{ id: "2", name: "Notes", enabled: true, style: "standard", model: "off", prompt: "", outputAction: "paste" }],
+        },
+      },
+      updateSettings: updateSettings as never,
+    });
+    render(<DictationTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Edit Notes" }));
+    await userEvent.click(screen.getByRole("button", { name: "Set shortcut" }));
+    fireEvent.keyDown(window, { key: "d", code: "KeyD", ctrlKey: true, shiftKey: true });
+    fireEvent.keyUp(window, { key: "Control", code: "ControlLeft" });
+    expect(useAppStore.getState().settings.shortcutBindings).toEqual({ "global.dictation-2": "Control+Shift+D" });
     expect(screen.getByRole("button", { name: "Change shortcut, ⌃⇧D" })).toBeInTheDocument();
   });
 });

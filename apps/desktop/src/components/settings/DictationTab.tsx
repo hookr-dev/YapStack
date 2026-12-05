@@ -33,6 +33,16 @@ import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobal
 import { cn, formatGlobalShortcutDisplay, globalShortcutKeys } from "@/lib/utils";
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { Label } from "@/components/ui/label";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { PersonalWordsSection } from "./PersonalWordsSection";
 import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
 
@@ -119,6 +129,7 @@ function KeybindCaptureInline({
   useEffect(() => {
     shortcutCaptureActive.current = true;
     suspendGlobalShortcuts();
+    containerRef.current?.focus();
 
     function onKeyDown(e: KeyboardEvent) {
       if (e.repeat) return;
@@ -185,6 +196,7 @@ function KeybindCaptureInline({
     <div
       ref={containerRef}
       role="status"
+      tabIndex={-1}
       className={cn(FIELD, "min-w-24 justify-center border-ring text-muted-foreground ring-[3px] ring-ring/50")}
     >
       {pendingDisplay ?? "Press keys..."}
@@ -263,13 +275,13 @@ const OUTPUT_SHORT: Record<DictationOutputAction, string> = {
 
 /// Grows with its text from three lines up to its max height, then scrolls.
 function PromptField({
+  id,
   value,
   onChange,
-  ariaLabel,
 }: {
+  id: string;
   value: string;
   onChange: (value: string) => void;
-  ariaLabel: string;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -281,12 +293,12 @@ function PromptField({
   return (
     <Textarea
       ref={ref}
-      aria-label={ariaLabel}
+      id={id}
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder="Tell the AI how to rewrite what you said, e.g. “Turn this into a short, friendly reply.”"
       rows={3}
-      className="mt-2 max-h-32 min-h-0 resize-none overflow-y-auto rounded-sm bg-card px-2 py-1.5 text-xs/5 shadow-none focus-visible:border-foreground/35 focus-visible:ring-0"
+      className="mt-1 max-h-32 min-h-0 resize-none overflow-y-auto rounded-sm bg-card px-2 py-1.5 text-xs/5 shadow-none focus-visible:border-foreground/35 focus-visible:ring-0"
     />
   );
 }
@@ -295,7 +307,9 @@ function SlotItem({
   slot,
   binding,
   open,
+  live,
   autoFocusName,
+  onNameFocused,
   onToggle,
   onUpdate,
   onKeybindCapture,
@@ -304,7 +318,10 @@ function SlotItem({
   slot: DictationSlot;
   binding: string;
   open: boolean;
+  /** This slot is dictating right now. */
+  live: boolean;
   autoFocusName: boolean;
+  onNameFocused: () => void;
   onToggle: (id: string) => void;
   onUpdate: (id: string, updates: Partial<DictationSlot>) => void;
   onKeybindCapture: (slotId: string, binding: string) => void;
@@ -319,7 +336,18 @@ function SlotItem({
   const ids = useId();
   const panelId = `${ids}-panel`;
   const nameId = `${ids}-name`;
+  const promptId = `${ids}-prompt`;
+  const deleteHintId = `${ids}-delete-hint`;
   const itemRef = useRef<HTMLDivElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const nameBeforeEdit = useRef(slot.name);
+
+  useEffect(() => {
+    if (!open || !autoFocusName) return;
+    nameRef.current?.focus();
+    nameRef.current?.select();
+    onNameFocused();
+  }, [open, autoFocusName, onNameFocused]);
 
   useEffect(() => {
     if (open) itemRef.current?.scrollIntoView?.({ block: "nearest" });
@@ -370,12 +398,19 @@ function SlotItem({
             className="py-2"
             control={
               <Input
+                ref={nameRef}
                 id={nameId}
                 density="compact"
                 value={slot.name}
-                autoFocus={autoFocusName}
-                onFocus={(e) => autoFocusName && e.currentTarget.select()}
+                onFocus={() => {
+                  nameBeforeEdit.current = slot.name;
+                }}
                 onChange={(e) => onUpdate(slot.id, { name: e.target.value })}
+                onBlur={(e) => {
+                  const trimmed = e.currentTarget.value.trim();
+                  const next = trimmed || nameBeforeEdit.current.trim() || "Untitled slot";
+                  if (next !== slot.name) onUpdate(slot.id, { name: next });
+                }}
                 className="w-48"
               />
             }
@@ -419,9 +454,12 @@ function SlotItem({
             }
           />
           {slot.model !== "off" && (
-            <div className="-mt-2 pb-2">
+            <div className="-mt-1 pb-2">
+              <Label htmlFor={promptId} className="text-xs/4 font-normal text-muted-foreground">
+                Instructions
+              </Label>
               <PromptField
-                ariaLabel={`AI instructions for ${name}`}
+                id={promptId}
                 value={slot.prompt}
                 onChange={(prompt) => onUpdate(slot.id, { prompt })}
               />
@@ -449,11 +487,23 @@ function SlotItem({
               </Select>
             }
           />
-          <div className="pt-1">
-            <Button variant="inline-destructive" size="compact" className="-ml-0.5 px-0" onClick={() => onDelete(slot.id)}>
+          <div className="flex items-center gap-3 pt-1 pb-2">
+            <Button
+              variant="inline-destructive"
+              size="compact"
+              className="-ml-0.5 px-0"
+              disabled={live}
+              aria-describedby={live ? deleteHintId : undefined}
+              onClick={() => onDelete(slot.id)}
+            >
               <Trash2 />
               Delete slot
             </Button>
+            {live && (
+              <SettingDescription className="mt-0">
+                <span id={deleteHintId}>You can delete this slot once its dictation ends.</span>
+              </SettingDescription>
+            )}
           </div>
         </div>
       )}
@@ -470,6 +520,10 @@ export function DictationTab() {
   const [openSlotId, setOpenSlotId] = useState<string | null>(null);
   const [newSlotId, setNewSlotId] = useState<string | null>(null);
   const [focusAfterDelete, setFocusAfterDelete] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const deletedFromDialog = useRef(false);
+  const liveSlotId = useAppStore((s) => s.dictationSlotId);
+  const clearNewSlot = useCallback(() => setNewSlotId(null), []);
   const slotsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -568,29 +622,32 @@ export function DictationTab() {
     trackDictationSlotCreated();
   };
 
-  const handleDeleteSlot = (id: string) => {
-    const keybindKey = `global.dictation-${id}`;
-    const index = dictation.slots.findIndex((s) => s.id === id);
-    const slot = dictation.slots[index];
-    const hasKeybind = !!slot && !!bindingFor(slot);
-
-    if (hasKeybind && !window.confirm("This slot has a shortcut assigned. Delete it?")) {
-      return;
-    }
-
-    const newSlots = dictation.slots.filter((s) => s.id !== id);
-    const newOverrides = { ...shortcutBindings };
-    delete newOverrides[keybindKey];
-
+  const deleteSlot = (id: string) => {
+    const state = useAppStore.getState();
+    if (state.dictationSlotId === id) return;
+    const { dictation: current, shortcutBindings: bindings } = state.settings;
+    const index = current.slots.findIndex((s) => s.id === id);
+    if (index === -1) return;
+    const overrides = { ...bindings };
+    delete overrides[`global.dictation-${id}`];
     updateSettings({
-      dictation: { ...dictation, slots: newSlots },
-      shortcutBindings: newOverrides,
+      dictation: { ...current, slots: current.slots.filter((s) => s.id !== id) },
+      shortcutBindings: overrides,
     });
-    const next = dictation.slots[index + 1] ?? dictation.slots[index - 1];
+    const next = current.slots[index + 1] ?? current.slots[index - 1];
     setOpenSlotId(null);
     setFocusAfterDelete(next?.id ?? "");
     trackDictationSlotDeleted();
   };
+
+  const handleDeleteSlot = (id: string) => {
+    const slot = dictation.slots.find((s) => s.id === id);
+    if (!slot || liveSlotId === id) return;
+    if (bindingFor(slot)) setConfirmDeleteId(id);
+    else deleteSlot(id);
+  };
+
+  const confirmDeleteSlot = dictation.slots.find((s) => s.id === confirmDeleteId);
 
   return (
     <>
@@ -701,7 +758,9 @@ export function DictationTab() {
                     slot={slot}
                     binding={bindingFor(slot)}
                     open={openSlotId === slot.id}
+                    live={liveSlotId === slot.id}
                     autoFocusName={newSlotId === slot.id}
+                    onNameFocused={clearNewSlot}
                     onToggle={(id) => {
                       setNewSlotId(null);
                       setOpenSlotId((current) => (current === id ? null : id));
@@ -714,6 +773,43 @@ export function DictationTab() {
               )}
             </SettingsSection>
           </div>
+
+          <AlertDialog
+            open={confirmDeleteSlot !== undefined}
+            onOpenChange={(open) => {
+              if (!open) setConfirmDeleteId(null);
+            }}
+          >
+            <AlertDialogContent
+              onCloseAutoFocus={(e) => {
+                // The deleted slot's button is gone; deleteSlot already moved focus.
+                if (deletedFromDialog.current) e.preventDefault();
+                deletedFromDialog.current = false;
+              }}
+            >
+              <AlertDialogHeader>
+                <AlertDialogTitle>Delete “{confirmDeleteSlot?.name.trim() || "Untitled slot"}”?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Its shortcut,{" "}
+                  {confirmDeleteSlot && formatGlobalShortcutDisplay(bindingFor(confirmDeleteSlot))}, stops
+                  working.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction
+                  className="bg-destructive text-white hover:bg-destructive/90"
+                  onClick={() => {
+                    if (!confirmDeleteId) return;
+                    deletedFromDialog.current = true;
+                    deleteSlot(confirmDeleteId);
+                  }}
+                >
+                  Delete slot
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
 
           <PersonalWordsSection />
         </>

@@ -336,7 +336,7 @@ describe("DictationTab", () => {
         within(editor).getByRole("button", { name: /^Change shortcut/ }),
         within(editor).getByRole("radiogroup", { name: "Style for Reply" }),
         within(editor).getByRole("button", { name: /^AI rewrite model for Reply/ }),
-        within(editor).getByRole("textbox", { name: "AI instructions for Reply" }),
+        within(editor).getByRole("textbox", { name: "Instructions" }),
         within(editor).getByRole("combobox", { name: "Output for Reply" }),
         within(editor).getByRole("button", { name: "Delete slot" }),
       ];
@@ -355,6 +355,29 @@ describe("DictationTab", () => {
       const name = screen.getByRole("textbox", { name: "Name" });
       expect(name).toHaveValue("Slot 2");
       expect(name).toHaveFocus();
+      await userEvent.keyboard("Email");
+      expect(slots()[1]!.name).toBe("Email");
+
+      // Selected once on add; focusing it again keeps the text.
+      await userEvent.tab();
+      await userEvent.click(name);
+      await userEvent.keyboard(" drafts");
+      expect(slots()[1]!.name).toBe("Email drafts");
+    });
+
+    it("restores the name when it is left empty", async () => {
+      setupSlots([TEST_SLOT]);
+      render(<DictationTab />);
+      await userEvent.click(screen.getByRole("button", { name: "Edit Test Dictation" }));
+      const name = screen.getByRole("textbox", { name: "Name" });
+      await userEvent.clear(name);
+      expect(slots()[0]!.name).toBe("");
+      await userEvent.tab();
+      expect(slots()[0]!.name).toBe("Test Dictation");
+
+      await userEvent.type(name, "  ");
+      await userEvent.tab();
+      expect(slots()[0]!.name).toBe("Test Dictation");
     });
 
     it("renames a slot, and the list follows", async () => {
@@ -369,28 +392,47 @@ describe("DictationTab", () => {
       expect(screen.getByRole("button", { name: "Edit Email" })).toHaveAttribute("aria-expanded", "true");
     });
 
-    it("deletes a slot and its shortcut, and moves focus to the next slot", async () => {
+    it("asks before deleting a slot with a shortcut, and deletes only on confirm", async () => {
       setupSlots([TEST_SLOT, AI_SLOT], { [`global.dictation-${TEST_SLOT.id}`]: "Alt+D" });
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      // Tauri's dialog plugin swaps window.confirm for an async one; a sync check on it always passes.
+      const confirm = vi.spyOn(window, "confirm").mockImplementation(() => Promise.resolve(false) as never);
       render(<DictationTab />);
       await userEvent.click(screen.getByRole("button", { name: "Edit Test Dictation" }));
       await userEvent.click(screen.getByRole("button", { name: "Delete slot" }));
 
-      expect(confirm).toHaveBeenCalled();
+      const dialog = screen.getByRole("alertdialog", { name: "Delete “Test Dictation”?" });
+      expect(slots()).toHaveLength(2);
+      expect(confirm).not.toHaveBeenCalled();
+
+      await userEvent.click(within(dialog).getByRole("button", { name: "Delete slot" }));
       expect(slots().map((s) => s.id)).toEqual([AI_SLOT.id]);
       expect(useAppStore.getState().settings.shortcutBindings).toEqual({});
+      expect(screen.queryByRole("alertdialog")).toBeNull();
       expect(screen.getByRole("button", { name: "Edit Reply" })).toHaveFocus();
       confirm.mockRestore();
     });
 
-    it("keeps a slot with a shortcut when the delete is not confirmed", async () => {
+    it("keeps the slot when the delete is cancelled", async () => {
       setupSlots([AI_SLOT]);
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       render(<DictationTab />);
       await userEvent.click(screen.getByRole("button", { name: "Edit Reply" }));
       await userEvent.click(screen.getByRole("button", { name: "Delete slot" }));
+      await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
       expect(slots()).toHaveLength(1);
-      confirm.mockRestore();
+    });
+
+    it("won't delete the slot that is dictating right now", async () => {
+      setupSlots([TEST_SLOT]);
+      useAppStore.setState({ dictationSlotId: TEST_SLOT.id });
+      render(<DictationTab />);
+      await userEvent.click(screen.getByRole("button", { name: "Edit Test Dictation" }));
+      const del = screen.getByRole("button", { name: "Delete slot" });
+      expect(del).toBeDisabled();
+      expect(del).toHaveAccessibleDescription("You can delete this slot once its dictation ends.");
+      await userEvent.click(del);
+      expect(slots()).toHaveLength(1);
+      useAppStore.setState({ dictationSlotId: null });
     });
 
     it("deletes the last slot and offers to add one", async () => {
@@ -408,6 +450,7 @@ describe("DictationTab", () => {
       render(<DictationTab />);
       await userEvent.click(await openShortcutRecorder());
       expect(screen.getByRole("status")).toHaveTextContent("Press keys...");
+      expect(screen.getByRole("status")).toHaveFocus();
       fireEvent.keyDown(window, { key: "k", code: "KeyK", altKey: true });
       fireEvent.keyUp(window, { key: "Alt", code: "AltLeft", altKey: false });
 
@@ -430,11 +473,11 @@ describe("DictationTab", () => {
       setupSlots([TEST_SLOT, AI_SLOT]);
       render(<DictationTab />);
       await userEvent.click(screen.getByRole("button", { name: "Edit Test Dictation" }));
-      expect(screen.queryByRole("textbox", { name: /AI instructions/ })).toBeNull();
+      expect(screen.queryByRole("textbox", { name: "Instructions" })).toBeNull();
       expect(screen.getByText("Off. Dictated text is never sent to a model.")).toBeInTheDocument();
 
       await userEvent.click(screen.getByRole("button", { name: "Edit Reply" }));
-      const prompt = screen.getByRole("textbox", { name: "AI instructions for Reply" });
+      const prompt = screen.getByRole("textbox", { name: "Instructions" });
       expect(prompt).toHaveValue(AI_SLOT.prompt);
       await userEvent.clear(prompt);
       expect(slots()[1]!.prompt).toBe("");
@@ -448,9 +491,10 @@ describe("DictationTab", () => {
       setupSlots([TEST_SLOT]);
       render(<DictationTab />);
       await userEvent.click(screen.getByRole("button", { name: "Edit Test Dictation" }));
-      // Radix Select scrolls the picked option into view; jsdom has no scrollIntoView.
-      const scroll = vi.fn();
-      Element.prototype.scrollIntoView = scroll;
+      // Radix Select scrolls the picked option into view. jsdom has no scrollIntoView, so
+      // give it one to spy on.
+      Element.prototype.scrollIntoView = () => {};
+      const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
       const output = screen.getByRole("combobox", { name: "Output for Test Dictation" });
       expect(output).toHaveTextContent("Paste");
       output.focus();
@@ -458,7 +502,27 @@ describe("DictationTab", () => {
       await userEvent.click(await screen.findByRole("option", { name: "New note" }));
       expect(slots()[0]!.outputAction).toBe("new-note");
       expect(screen.getByRole("button", { name: "Edit Test Dictation" })).toHaveTextContent("Standard · New note");
+      scroll.mockRestore();
       delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    });
+
+    it("ignores a key pressed without Ctrl or Alt, Tab included, but takes a lone function key", async () => {
+      setupSlots([TEST_SLOT]);
+      render(<DictationTab />);
+      await userEvent.click(await openShortcutRecorder());
+
+      for (const [key, code] of [["Tab", "Tab"], ["a", "KeyA"], ["A", "KeyA"]] as const) {
+        fireEvent.keyDown(window, { key, code, shiftKey: key === "A" });
+        fireEvent.keyUp(window, { key, code });
+      }
+      expect(screen.getByRole("status")).toHaveTextContent("Press keys...");
+      expect(useAppStore.getState().settings.shortcutBindings).toEqual({});
+
+      fireEvent.keyDown(window, { key: "F5", code: "F5" });
+      fireEvent.keyUp(window, { key: "F5", code: "F5" });
+      expect(useAppStore.getState().settings.shortcutBindings).toEqual({
+        [`global.dictation-${TEST_SLOT.id}`]: "F5",
+      });
     });
   });
 });

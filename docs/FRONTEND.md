@@ -117,6 +117,17 @@ All 25 shadcn-style primitives live under [`apps/desktop/src/components/ui/`](..
 
 **Adding a new primitive:** prefer `npx shadcn add <name>` so the wrapper inherits the project's token conventions. Hand-rolling is fine for app-specific composites (e.g. `ContextPill` and `ChatModelPill` under `components/chat/`, `ModelPicker` under `components/ai/`) — those don't belong in `ui/`.
 
+### Settings slot cards
+
+Per-item config cards in Live insights follow this layout. The **canonical implementation is `InsightCard` in [`InsightCard.tsx`](../apps/desktop/src/components/insights/InsightCard.tsx)**. Dictation slots no longer use it: they follow [Settings item lists](#settings-item-lists) below.
+
+- **Card:** `rounded-lg border p-3 space-y-2`.
+- **Row 1 — identity:** `flex items-center justify-between gap-2` → a compact name `<input>` (`h-6 text-xs font-medium rounded border border-border bg-transparent px-2 max-w-[160px]`) on the left, a `Trash2` delete button (`h-3 w-3`, muted → `hover:text-destructive`) on the right.
+- **Row 2 — controls:** `flex items-center justify-between gap-3`. Each control is its own group — `flex items-center gap-1.5 shrink-0` — with an `text-[11px] text-muted-foreground` label followed by a compact control (`Select` triggers are `!h-6 … text-[11px] px-2 py-0`; the AI model is `<ModelPicker>` from `components/ai/`, the one picker used wherever a model is chosen). **Use `justify-between` to spread the groups edge-to-edge — do not left-pack with `flex-wrap`/`gap-x-*`.** This even distribution is the signature of the pattern.
+- **Body — freeform:** a full-width `textarea` (`w-full rounded-md border bg-muted/50 px-2.5 py-1.5 text-xs resize-none`), shown always or conditionally.
+
+Tab chrome around the cards also matches: a master `Switch` header row (`flex items-center justify-between`), `Separator`s between sections, a `text-xs text-muted-foreground` section label above the card list, and a full-width outline `Button` (`Plus` icon) to add a new card.
+
 ### Settings item lists
 
 A settings page that holds a list of configurable things (dictation slots, `SlotItem` in [`DictationTab.tsx`](../apps/desktop/src/components/settings/DictationTab.tsx)) shows them as a compact list inside one `SettingsSection` card, one item per row with a hairline between:

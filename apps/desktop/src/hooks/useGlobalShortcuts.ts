@@ -3,90 +3,47 @@ import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAppStore } from "@/stores/appStore";
 import type { DictationSlot } from "@/stores/appStore";
-import { SHORTCUTS, SHORTCUT_MAP, getBinding, shortcutCaptureActive, CODE_TO_KEY } from "@/lib/shortcuts";
+import {
+  SHORTCUTS,
+  SHORTCUT_MAP,
+  getBinding,
+  normalizeGlobalShortcut,
+  shortcutCaptureActive,
+} from "@/lib/shortcuts";
 import { trackShortcutUsed } from "@/lib/analytics";
 import { toast } from "sonner";
 
-/**
- * Build a map from Tauri global-shortcut binding → shortcut ID.
- * Only includes global shortcuts from the static SHORTCUTS array.
- */
-function buildGlobalBindingMap(
-  overrides: Record<string, string>,
-  slots: DictationSlot[],
-): { bindingMap: Map<string, string>; dictationSlotMap: Map<string, string> } {
-  const bindingMap = new Map<string, string>();
-  const dictationSlotMap = new Map<string, string>(); // shortcut ID → slot ID
+/** One registered global shortcut: its normalized binding, its shortcut id, and its slot for dictation. */
+type GlobalBinding = { binding: string; id: string; slotId?: string };
 
-  // Static global shortcuts (non-dictation)
+/**
+ * Every global shortcut to register, keyed by the normalized binding so the
+ * crate's event string finds it. Serialized, so the registration effect
+ * re-runs only when a binding changes, not on every slot edit.
+ */
+function serializeGlobalBindings(overrides: Record<string, string>, slots: DictationSlot[]): string {
+  const bindings = new Map<string, GlobalBinding>();
+
   for (const shortcut of SHORTCUTS) {
     if (!shortcut.isGlobal) continue;
     const binding = getBinding(shortcut.id, overrides);
-    if (binding) bindingMap.set(normalizeEventShortcut(binding), shortcut.id);
+    if (binding) {
+      const normalized = normalizeGlobalShortcut(binding);
+      bindings.set(normalized, { binding: normalized, id: shortcut.id });
+    }
   }
 
-  // Dynamic dictation slot shortcuts
   for (const slot of slots) {
     if (!slot.enabled) continue;
     const shortcutId = `global.dictation-${slot.id}`;
     const binding = overrides[shortcutId] ?? slot.defaultBinding;
     if (binding) {
-      bindingMap.set(normalizeEventShortcut(binding), shortcutId);
-      dictationSlotMap.set(shortcutId, slot.id);
+      const normalized = normalizeGlobalShortcut(binding);
+      bindings.set(normalized, { binding: normalized, id: shortcutId, slotId: slot.id });
     }
   }
 
-  return { bindingMap, dictationSlotMap };
-}
-
-/**
- * The Tauri global-hotkey Rust crate's `HotKey::into_string()` produces a
- * canonical format that differs from the registration string:
- *   Registered:  "CommandOrControl+Shift+N"
- *   Event gives: "shift+super+KeyN"  (macOS)
- *
- * This function normalizes both formats to a single canonical form so that
- * the binding map lookup always succeeds.
- */
-const MODIFIER_ORDER: Record<string, number> = {
-  CommandOrControl: 0,
-  Shift: 1,
-  Alt: 2,
-};
-
-function normalizeEventShortcut(canonical: string): string {
-  const parts = canonical.split("+");
-  const modifiers: string[] = [];
-  let key = "";
-
-  for (const part of parts) {
-    const lower = part.toLowerCase();
-    if (lower === "super" || lower === "control" || lower === "commandorcontrol") {
-      if (!modifiers.includes("CommandOrControl")) {
-        modifiers.push("CommandOrControl");
-      }
-    } else if (lower === "shift") {
-      if (!modifiers.includes("Shift")) modifiers.push("Shift");
-    } else if (lower === "alt") {
-      if (!modifiers.includes("Alt")) modifiers.push("Alt");
-    } else {
-      // Key code — strip "Key" prefix for letters, map specials
-      if (part.startsWith("Key") && part.length === 4) {
-        key = part.charAt(3).toUpperCase();
-      } else if (part.startsWith("Digit") && part.length === 6) {
-        key = part.charAt(5);
-      } else if (CODE_TO_KEY[part]) {
-        key = CODE_TO_KEY[part];
-      } else if (part.startsWith("F") && /^F\d{1,2}$/.test(part)) {
-        key = part; // F1-F12
-      } else {
-        key = part; // fallback: use as-is
-      }
-    }
-  }
-
-  modifiers.sort((a, b) => (MODIFIER_ORDER[a] ?? 99) - (MODIFIER_ORDER[b] ?? 99));
-  return [...modifiers, key].join("+");
+  return JSON.stringify([...bindings.values()]);
 }
 
 async function focusWindow() {
@@ -125,8 +82,9 @@ export function resumeGlobalShortcuts() {
 
 /** Registers and manages global OS-level keyboard shortcuts via Tauri plugin. Mounted in App.tsx. */
 export function useGlobalShortcuts() {
-  const overrides = useAppStore((s) => s.settings.shortcutBindings);
-  const slots = useAppStore((s) => s.settings.dictation.slots);
+  const serializedBindings = useAppStore((s) =>
+    serializeGlobalBindings(s.settings.shortcutBindings, s.settings.dictation.slots),
+  );
 
   // Clear toggle state when dictation goes idle (handles error/completion paths)
   useEffect(() => {
@@ -147,7 +105,11 @@ export function useGlobalShortcuts() {
 
       if (cancelled || shortcutCaptureActive.current) return;
 
-      const { bindingMap, dictationSlotMap } = buildGlobalBindingMap(overrides, slots);
+      const entries = JSON.parse(serializedBindings) as GlobalBinding[];
+      const bindingMap = new Map(entries.map((e) => [e.binding, e.id]));
+      const dictationSlotMap = new Map(
+        entries.flatMap((e) => (e.slotId ? [[e.id, e.slotId] as const] : [])),
+      );
       const bindings = Array.from(bindingMap.keys());
 
       if (bindings.length === 0) return;
@@ -155,7 +117,7 @@ export function useGlobalShortcuts() {
       const handler = (event: { shortcut: string; state: string }) => {
         if (shortcutCaptureActive.current) return;
 
-        const normalized = normalizeEventShortcut(event.shortcut);
+        const normalized = normalizeGlobalShortcut(event.shortcut);
         const id = bindingMap.get(normalized);
 
         console.debug(
@@ -248,6 +210,7 @@ export function useGlobalShortcuts() {
       // blocking all subsequent shortcuts (Win32 RegisterHotKey is exclusive).
       const failed: { binding: string; id: string }[] = [];
       for (const binding of bindings) {
+        if (cancelled) return;
         try {
           await register([binding], handler);
         } catch (e) {
@@ -280,5 +243,5 @@ export function useGlobalShortcuts() {
       reregisterFn = null;
       unregisterAll().catch(() => {});
     };
-  }, [overrides, slots]);
+  }, [serializedBindings]);
 }

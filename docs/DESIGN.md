@@ -193,6 +193,7 @@ One base radius, `--radius: 0.625rem` (10px, on `:root`, the same in both themes
 ### Cards / Containers
 - **Card:** `bg-card`, `rounded-xl`, border, `shadow-sm`, 24px vertical padding.
 - **Settings section:** `rounded-lg border bg-card px-4` with hairlines between rows; see [`FRONTEND.md`](./FRONTEND.md).
+- **Settings slot card** (Live insights): `rounded-lg border p-3`; see [`FRONTEND.md`](./FRONTEND.md).
 
 ### Floating layers
 - **Popover / dropdown / select / context menu:** `bg-popover`, `rounded-lg` (menus) or `rounded-md`, `border-border/50`, `shadow-lg`, items `rounded-sm` with `accent` focus. Enter and exit with `tw-animate-css` fade and zoom-95.

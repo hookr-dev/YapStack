@@ -454,7 +454,9 @@ interface AppState {
   // events fire through `onLiveSegment`, which would fail the segments FK.
   // Track the dictation id so `onLiveSegment` can skip DB persistence for it.
   dictationSessionId: string | null;
-  setDictationSessionId: (id: string | null) => void;
+  /** The slot the live dictation runs, so Settings can refuse to delete it. */
+  dictationSlotId: string | null;
+  setLiveDictation: (live: { sessionId: string; slotId: string } | null) => void;
   activeSessionSegments: DbSegment[];
   activeSessionStartTime: number | null;
   /** Parts of the active session, hydrated on resume so the player and
@@ -1157,6 +1159,7 @@ function createAppStore() {
       sessionFolderMap: {},
       activeSessionId: null,
       dictationSessionId: null,
+      dictationSlotId: null,
       activeSessionSegments: [],
       activeSessionStartTime: null,
       activeSessionParts: [],
@@ -1220,7 +1223,8 @@ function createAppStore() {
       setCaptureStatus: (status) => set({ captureStatus: status }),
       setBufferInfo: (info) => set({ bufferInfo: info }),
       setModelDownloadProgress: (p) => set({ modelDownloadProgress: p }),
-      setDictationSessionId: (id) => set({ dictationSessionId: id }),
+      setLiveDictation: (live) =>
+        set({ dictationSessionId: live?.sessionId ?? null, dictationSlotId: live?.slotId ?? null }),
       setLivePhase: (phase) => {
         const active = phase === "Running";
         set({ livePhase: phase, liveTranscriptionActive: active });
