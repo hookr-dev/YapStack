@@ -36,7 +36,7 @@ struct SettingsView: View {
         Section {
             row(.keyboard, value: sessionLength.title)
             row(.dictation, value: "\(ai.slots.count) slots")
-            row(.ai, value: ai.config.defaultModel.map { displayName($0.model) } ?? "Off")
+            row(.ai, value: ai.config.defaultModel.map(displayName) ?? "Off")
         }
         Section {
             row(.sync, value: "Not yet")

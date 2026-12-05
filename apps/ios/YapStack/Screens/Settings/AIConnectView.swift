@@ -220,8 +220,8 @@ struct UseItStep: View {
     init(provider: AIProvider, done: @escaping () -> Void) {
         self.provider = provider
         self.done = done
-        let models = provider.availableModels ?? []
-        let pick = provider.kind.recommendedModel.flatMap { models.contains($0) ? $0 : nil } ?? models.first
+        // The catalogue's default for the kind when listed, else the first model offered up front.
+        let pick = ModelCatalogue.catalogue(for: provider).defaultModel
         _choice = State(initialValue: pick.map {
             .model(ModelRef(kind: provider.kind, label: provider.label, model: $0))
         } ?? .off)
@@ -281,10 +281,18 @@ struct UseItStep: View {
 
     private var connectedText: String {
         if provider.kind.isOnDevice { return "Apple Intelligence is ready on this iPhone." }
-        let count = provider.availableModels?.count ?? 0
-        return count == 0
-            ? "\(provider.label) is connected but lists no models. Type a model id in the picker."
-            : "\(provider.label) is connected and lists \(count) model\(count == 1 ? "" : "s")."
+        let models = ModelCatalogue.catalogue(for: provider).models
+        let plural = { (n: Int) in n == 1 ? "" : "s" }
+        guard !models.isEmpty else {
+            return "\(provider.label) is connected but lists no models it can use for text. Type a model id in the picker."
+        }
+        let recommended = models.filter { $0.group == .recommended }.count
+        let rest = models.filter { !$0.group.isUpFront }.count
+        if recommended == 0 {
+            return "\(provider.label) is connected and lists \(models.count) model\(plural(models.count))."
+        }
+        return "\(provider.label) is connected. \(recommended) recommended model\(plural(recommended))"
+            + (rest > 0 ? ", and \(rest) more you can search." : ".")
     }
 
     private var resolution: ModelResolution {

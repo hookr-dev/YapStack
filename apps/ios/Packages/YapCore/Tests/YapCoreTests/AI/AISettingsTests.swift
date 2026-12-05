@@ -110,6 +110,8 @@ struct AISettingsTests {
         let otherRef = ModelRef(kind: .openrouter, label: "OpenAI", model: "router")
         ai.seed(AIConfig(providers: [provider, other], defaultModel: ref, usageDefaults: UsageDefaults(dictation: .model(otherRef))))
         ai.setSlotModel("2", .model(ref))
+        ai.toggleFavorite(ref)
+        ai.toggleFavorite(otherRef)
 
         #expect(ai.rename("p", to: "OpenAI (work)"))
 
@@ -117,6 +119,27 @@ struct AISettingsTests {
         #expect(ai.config.defaultModel == moved)
         #expect(ai.slot("2")?.model == .model(moved))
         #expect(ai.config.usageDefaults.dictation == .model(otherRef), "A reference of another kind stays")
+        #expect(ai.config.favorites == [moved, otherRef])
+    }
+
+    @Test func favoritesToggleAndNeverChangeAChoice() {
+        let ai = settings()
+        let provider = AIProvider(id: "p", kind: .openai, label: "OpenAI", baseURL: "https://api.openai.com/v1")
+        let ref = ModelRef(kind: .openai, label: "OpenAI", model: "gpt-5.4")
+        ai.seed(AIConfig(providers: [provider]))
+        ai.toggleFavorite(ref)
+        #expect(ai.isFavorite(ref))
+        #expect(ai.config.defaultModel == nil)
+        ai.toggleFavorite(ref)
+        #expect(!ai.isFavorite(ref))
+    }
+
+    @Test func configSavedBeforeFavoritesStillDecodes() throws {
+        let json = #"{"providers":[{"id":"p","kind":"openai","label":"OpenAI","baseUrl":"https://api.openai.com/v1","enabled":true}],"defaultModel":null,"usageDefaults":{"actions":"inherit","dictation":"inherit","insights":"inherit"}}"#
+        let config = try JSONDecoder().decode(AIConfig.self, from: Data(json.utf8))
+        #expect(config.favorites == nil)
+        #expect(config.providers[0].hiddenModels == nil)
+        #expect(config.providers[0].customModels == nil)
     }
 
     @Test func removeKeepsChoicesUnavailableAndDeletesTheKey() throws {

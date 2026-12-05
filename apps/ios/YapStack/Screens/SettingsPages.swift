@@ -127,7 +127,7 @@ struct DictationSettings: View {
         case (.off, _): "Off"
         case (_, .unavailable): "Unavailable"
         case (.inherit, _): "Follows default"
-        case let (.model(ref), _): displayName(ref.model)
+        case let (.model(ref), _): displayName(ref)
         }
     }
 }

@@ -66,16 +66,6 @@ public enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Sendabl
         default: nil
         }
     }
-
-    /// The model the "Use it" step preselects when the catalogue lists it (the desktop's picks).
-    public var recommendedModel: String? {
-        switch self {
-        case .openai: "gpt-5.4-mini"
-        case .openrouter: "anthropic/claude-haiku-4.5"
-        case .foundationModels: OnDeviceModel.modelID
-        default: nil
-        }
-    }
 }
 
 public extension AIProviderKind {
