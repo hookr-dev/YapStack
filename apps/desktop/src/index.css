@@ -55,8 +55,8 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --text-2xs: 11px;
-  --text-body: 13px;
-  --text-body--line-height: 17px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
 }
 
 :root {
@@ -508,11 +508,6 @@
     --reveal-tint: color-mix(in oklch, var(--foreground) 8%, transparent);
     background-color: var(--reveal-tint);
     box-shadow: 0 0 0 6px var(--reveal-tint);
-  }
-
-  /* Focus rings inside this subtree are neutral, so amber means capture. */
-  [data-focus="neutral"] {
-    --ring: color-mix(in oklch, var(--foreground) 40%, transparent);
   }
 
   /* FloatingChatBar collapsible animations */

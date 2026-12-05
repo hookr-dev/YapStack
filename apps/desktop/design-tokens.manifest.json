@@ -361,17 +361,17 @@
     },
     "--text-body": {
       "values": {
-        "@theme inline": "13px"
+        "@theme inline": "14px"
       },
-      "why": "Settings row text size, between text-xs and text-sm.",
-      "decision": "#230"
+      "why": "Settings row text. 14px so settings rows are readable; it was 13px.",
+      "decision": "#230; owner ruling 8 (2026-12-04): settings rows are readable at 14px"
     },
     "--text-body--line-height": {
       "values": {
-        "@theme inline": "17px"
+        "@theme inline": "20px"
       },
-      "why": "Line height paired with --text-body.",
-      "decision": "#230"
+      "why": "Line height paired with --text-body: 20px for 14px text, as text-sm.",
+      "decision": "#230; owner ruling 8 (2026-12-04)"
     },
     "--radius": {
       "values": {
@@ -614,11 +614,10 @@
     "--ring": {
       "values": {
         ":root": "oklch(0.50 0.012 65)",
-        ".dark": "oklch(0.70 0.004 60)",
-        "@layer components > [data-focus=\"neutral\"]": "color-mix(in oklch, var(--foreground) 40%, transparent)"
+        ".dark": "oklch(0.70 0.004 60)"
       },
-      "why": "Focus rings are neutral ink in both themes (owner ruling 2). On this branch the Settings subtree also sets a neutral ring under [data-focus=\"neutral\"].",
-      "decision": "#186; owner ruling 2 (2026-12-04); #230 Settings override"
+      "why": "Focus rings are neutral across the whole app so amber means capture only. Light oklch(0.50 0.012 65) is 5.5:1 on the page (the old amber was 2.7:1, below the 3:1 non-text minimum); dark oklch(0.70 0.004 60) is 7.3:1. No surface overrides it, so Settings no longer sets its own ring.",
+      "decision": "#186; owner ruling 2 (2026-12-04): focus rings are neutral everywhere"
     },
     "--chart-1": {
       "values": {
