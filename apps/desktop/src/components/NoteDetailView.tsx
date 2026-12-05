@@ -443,7 +443,7 @@ function AudioFetchBar({
     // cadence — no user action, so no Retry affordance.
     return (
       <div className={barCls}>
-        <AlertTriangle className="h-4 w-4 text-amber-500" />
+        <AlertTriangle className="h-4 w-4 text-foreground" />
         <span className="text-xs">{AUTH_EXPIRED_FETCH_COPY}</span>
       </div>
     );
@@ -455,7 +455,7 @@ function AudioFetchBar({
     // clears the slot (cancel) and re-prepares a fresh download.
     return (
       <div className={barCls}>
-        <AlertTriangle className="h-4 w-4 text-amber-500" />
+        <AlertTriangle className="h-4 w-4 text-destructive" />
         <span className="min-w-0 flex-1 truncate text-xs">Audio failed verification</span>
         <Button variant="ghost" size="icon-xs" onClick={onRetry} aria-label="Retry fetch" title="Retry">
           <RefreshCw className="h-4 w-4" />
@@ -476,7 +476,7 @@ function AudioFetchBar({
         : track.message;
   return (
     <div className={barCls}>
-      <AlertTriangle className="h-4 w-4 text-amber-500" />
+      <AlertTriangle className="h-4 w-4 text-foreground" />
       <span className="min-w-0 flex-1 truncate text-xs" title={message}>{message}</span>
       <Button variant="ghost" size="icon-xs" onClick={onRetry} aria-label="Retry fetch" title="Retry">
         <RefreshCw className="h-4 w-4" />

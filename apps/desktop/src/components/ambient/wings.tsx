@@ -103,7 +103,7 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
             e.stopPropagation();
             actions.installUpdate();
           }}
-          className="-mx-1.5 rounded-[6px] px-1.5 py-0.5 text-hud-foreground outline-none hover:bg-white/12 focus-visible:ring-2 focus-visible:ring-hud-foreground/50"
+          className="-mx-1.5 rounded-[6px] px-1.5 py-0.5 text-hud-foreground outline-none hover:bg-hud-foreground/12 focus-visible:ring-2 focus-visible:ring-hud-foreground/50"
         >
           Restart
         </button>,

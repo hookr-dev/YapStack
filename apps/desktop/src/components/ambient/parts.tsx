@@ -54,7 +54,7 @@ function GhostButton({ className, ...props }: ComponentProps<"button">) {
       type="button"
       data-act
       className={cn(
-        "inline-flex h-[26px] items-center rounded-[6px] bg-white/10 px-[11px] text-[13px] font-medium text-hud-foreground outline-none transition-colors duration-[120ms] hover:bg-white/16 focus-visible:ring-2 focus-visible:ring-hud-foreground/50",
+        "inline-flex h-[26px] items-center rounded-[6px] bg-hud-foreground/10 px-[11px] text-[13px] font-medium text-hud-foreground outline-none transition-colors duration-[120ms] hover:bg-hud-foreground/16 focus-visible:ring-2 focus-visible:ring-hud-foreground/50",
         className,
       )}
       {...props}
