@@ -8841,8 +8841,15 @@ dependencies = [
 name = "yapstack-mobile-ffi"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "rusqlite",
+ "tempfile",
+ "thiserror 2.0.21",
  "uniffi",
+ "uuid",
+ "yapstack-library",
  "yapstack-polish",
+ "yapstack-schema",
 ]
 
 [[package]]

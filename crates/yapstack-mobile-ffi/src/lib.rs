@@ -6,3 +6,8 @@ uniffi::setup_scaffolding!();
 
 #[cfg(feature = "polish")]
 mod polish;
+
+#[cfg(feature = "full")]
+mod library;
+#[cfg(feature = "full")]
+mod write;
