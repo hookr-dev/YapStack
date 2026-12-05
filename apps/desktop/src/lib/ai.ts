@@ -11,6 +11,14 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionTool,
 } from "openai/resources/chat/completions";
+import type {
+  FunctionTool,
+  ResponseFunctionToolCall,
+  ResponseInputItem,
+  ResponseOutputItem,
+  ResponseOutputMessage,
+  ResponseReasoningItem,
+} from "openai/resources/responses/responses";
 import { marked } from "marked";
 import DOMPurify from "dompurify";
 import type { DbSegment } from "./db";
@@ -496,18 +504,48 @@ export async function* streamChat(
 
 // ----- Streaming with Tool Calls -----
 
+/**
+ * The wire API a chat request with tools goes over. OpenAI's current models
+ * only call tools through the Responses API: GPT-6.1 Terra requires it, and
+ * GPT-6 Luna allows tools on Chat Completions only with reasoning turned off.
+ * Every other kind (OpenRouter, local servers, custom servers) speaks Chat
+ * Completions.
+ */
+export type ChatWireApi = "chat_completions" | "responses";
+
+export function chatWireApiFor(kind: AIProviderKind): ChatWireApi {
+  return kind === "openai" ? "responses" : "chat_completions";
+}
+
+/**
+ * A message in the chat tool loop. Chat Completions is the loop's message
+ * model on every wire API. A Responses round's assistant message also keeps
+ * the exact output items that round returned (reasoning included), so the
+ * next round replays them verbatim next to the tool results, as the
+ * Responses API asks for reasoning models.
+ */
+export type ChatRequestMessage = ChatCompletionMessageParam & {
+  responsesOutput?: ResponseInputItem[];
+};
+
 export type StreamEvent =
   | { type: "token"; content: string }
-  | { type: "tool_calls"; calls: ToolCallResult[] }
+  | { type: "tool_calls"; calls: ToolCallResult[]; responsesOutput?: ResponseInputItem[] }
   | { type: "done" };
 
 export async function* streamChatWithTools(
   client: OpenAI,
   model: string,
-  messages: ChatCompletionMessageParam[],
+  messages: ChatRequestMessage[],
   tools: ChatCompletionTool[],
+  api: ChatWireApi,
   signal?: AbortSignal,
 ): AsyncGenerator<StreamEvent> {
+  if (api === "responses") {
+    yield* streamResponsesWithTools(client, model, messages, tools, signal);
+    return;
+  }
+
   const stream = await client.chat.completions.create(
     {
       model,
@@ -553,32 +591,164 @@ export async function* streamChatWithTools(
     }
   }
 
-  // Emit accumulated tool calls. If a parse fails we still emit the call so
-  // the orchestrator can produce a tool-error result back to the model
-  // (every tool_call must have a matching tool_result, otherwise
-  // the next turn errors out).
-  if (toolCallMap.size > 0) {
-    const calls: ToolCallResult[] = [];
-    for (const [, tc] of toolCallMap) {
-      try {
-        const parsed = JSON.parse(tc.arguments) as Record<string, unknown>;
-        calls.push({ id: tc.id, name: tc.name, arguments: parsed });
-      } catch (e) {
-        console.warn(
-          `[ai] tool ${tc.name} returned malformed JSON arguments: ${
-            e instanceof Error ? e.message : String(e)
-          }`,
-        );
-        calls.push({
-          id: tc.id,
-          name: tc.name,
-          arguments: { __parseError: tc.arguments },
-        });
+  const calls = parseToolCalls([...toolCallMap.values()]);
+  if (calls.length > 0) {
+    yield { type: "tool_calls", calls };
+  }
+
+  yield { type: "done" };
+}
+
+/**
+ * Parse streamed tool calls. If a parse fails we still emit the call so the
+ * orchestrator can produce a tool-error result back to the model (every
+ * tool call must have a matching result, otherwise the next turn errors out).
+ */
+function parseToolCalls(
+  raw: { id: string; name: string; arguments: string }[],
+): ToolCallResult[] {
+  return raw.map((tc) => {
+    try {
+      const parsed = JSON.parse(tc.arguments) as Record<string, unknown>;
+      return { id: tc.id, name: tc.name, arguments: parsed };
+    } catch (e) {
+      console.warn(
+        `[ai] tool ${tc.name} returned malformed JSON arguments: ${
+          e instanceof Error ? e.message : String(e)
+        }`,
+      );
+      return { id: tc.id, name: tc.name, arguments: { __parseError: tc.arguments } };
+    }
+  });
+}
+
+function messageText(content: ChatCompletionMessageParam["content"]): string {
+  if (content == null) return "";
+  if (typeof content === "string") return content;
+  return content
+    .map((part) => ("text" in part ? part.text : ""))
+    .join("");
+}
+
+/** Translate the loop's Chat Completions messages into Responses input items. */
+export function toResponsesInput(messages: ChatRequestMessage[]): ResponseInputItem[] {
+  const items: ResponseInputItem[] = [];
+  for (const m of messages) {
+    switch (m.role) {
+      case "system":
+      case "developer":
+      case "user":
+        items.push({ role: m.role, content: messageText(m.content) });
+        break;
+      case "assistant": {
+        if (m.responsesOutput) {
+          items.push(...m.responsesOutput);
+          break;
+        }
+        const text = messageText(m.content);
+        if (text) items.push({ role: "assistant", content: text });
+        for (const tc of m.tool_calls ?? []) {
+          if (tc.type !== "function") continue;
+          items.push({
+            type: "function_call",
+            call_id: tc.id,
+            name: tc.function.name,
+            arguments: tc.function.arguments,
+          });
+        }
+        break;
       }
+      case "tool":
+        items.push({
+          type: "function_call_output",
+          call_id: m.tool_call_id,
+          output: messageText(m.content),
+        });
+        break;
+      case "function":
+        // Legacy role; the chat loop never produces it.
+        break;
     }
-    if (calls.length > 0) {
-      yield { type: "tool_calls", calls };
+  }
+  return items;
+}
+
+/** Translate Chat Completions tool definitions into Responses function tools. */
+export function toResponsesTools(tools: ChatCompletionTool[]): FunctionTool[] {
+  return tools.flatMap((t) =>
+    t.type === "function"
+      ? [
+          {
+            type: "function" as const,
+            name: t.function.name,
+            description: t.function.description ?? null,
+            parameters: t.function.parameters ?? null,
+            // Our schemas are written for Chat Completions, which is
+            // non-strict by default. Keep that meaning on Responses.
+            strict: t.function.strict ?? false,
+          },
+        ]
+      : [],
+  );
+}
+
+async function* streamResponsesWithTools(
+  client: OpenAI,
+  model: string,
+  messages: ChatRequestMessage[],
+  tools: ChatCompletionTool[],
+  signal?: AbortSignal,
+): AsyncGenerator<StreamEvent> {
+  const responsesTools = toResponsesTools(tools);
+  const stream = await client.responses.create(
+    {
+      model,
+      input: toResponsesInput(messages),
+      tools: responsesTools.length > 0 ? responsesTools : undefined,
+      tool_choice: responsesTools.length > 0 ? "auto" : undefined,
+      // Nothing is kept on OpenAI's side between rounds. The loop replays the
+      // full history, with reasoning carried as encrypted content.
+      store: false,
+      include: ["reasoning.encrypted_content"],
+      stream: true,
+    },
+    { signal },
+  );
+
+  // Finished output items, by their position in the response.
+  const output: ResponseOutputItem[] = [];
+
+  for await (const event of stream) {
+    switch (event.type) {
+      case "response.output_text.delta":
+        if (event.delta) yield { type: "token", content: event.delta };
+        break;
+      case "response.output_item.done":
+        output[event.output_index] = event.item;
+        break;
+      case "response.failed":
+        throw new Error(
+          event.response.error?.message ?? "The AI server couldn't finish the response.",
+        );
+      case "error":
+        throw new Error(event.message);
     }
+  }
+
+  const finished = output.filter((item) => item !== undefined);
+  const calls = parseToolCalls(
+    finished.flatMap((item) =>
+      item.type === "function_call"
+        ? [{ id: item.call_id, name: item.name, arguments: item.arguments }]
+        : [],
+    ),
+  );
+  if (calls.length > 0) {
+    const responsesOutput = finished.filter(
+      (item): item is ResponseReasoningItem | ResponseOutputMessage | ResponseFunctionToolCall =>
+        item.type === "reasoning" || item.type === "message" || item.type === "function_call",
+    );
+    yield { type: "tool_calls", calls, responsesOutput };
   }
 
   yield { type: "done" };
