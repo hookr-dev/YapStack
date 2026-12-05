@@ -19,7 +19,7 @@ export function useProviderCheck() {
     setCheckingId(providerId);
     let patch: Partial<Provider>;
     try {
-      const models = await fetchModelList(provider.baseUrl, provider.apiKey);
+      const models = await fetchModelList(provider.kind, provider.baseUrl, provider.apiKey);
       patch = { availableModels: models, fetchError: undefined };
     } catch (e) {
       patch = { fetchError: describeModelListError(e, provider.kind, provider.baseUrl).summary };

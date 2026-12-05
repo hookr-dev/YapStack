@@ -350,8 +350,8 @@ function AIStep({
         <h2 className="text-lg font-semibold">Connect an AI provider</h2>
       </div>
       <p className="text-sm text-muted-foreground mb-4">
-        AI powers chat, summaries and dictation AI rewrite. Use a server on this
-        computer to keep everything local, or a cloud account.
+        AI powers chat, summaries and dictation AI rewrite. Paste a key from a
+        cloud provider, or use a server on this computer to keep everything local.
       </p>
 
       <div className="-mx-1 max-h-[22rem] overflow-y-auto px-1">

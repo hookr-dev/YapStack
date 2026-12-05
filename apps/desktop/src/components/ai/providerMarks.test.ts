@@ -15,6 +15,8 @@ describe("provider glyphs", () => {
       p("f", "custom", "Media server"),
       p("g", "lmstudio", "LM Studio"),
       p("h", "openrouter", "OpenRouter"),
+      p("i", "anthropic", "Anthropic"),
+      p("j", "gemini", "Google Gemini"),
     ]);
     expect(Object.fromEntries(glyphs)).toEqual({
       a: { mark: "openai" },
@@ -25,6 +27,8 @@ describe("provider glyphs", () => {
       f: { monogram: "M2" },
       g: { mark: "lmstudio" },
       h: { mark: "openrouter" },
+      i: { mark: "anthropic" },
+      j: { mark: "gemini" },
     });
     const keys = [...glyphs.values()].map((g) => JSON.stringify(g));
     expect(new Set(keys).size).toBe(keys.length);

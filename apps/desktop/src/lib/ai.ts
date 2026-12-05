@@ -63,40 +63,126 @@ export function chatContextKey(ctx: ChatContext): string {
 
 export type AIProviderKind =
   | "openai"
+  | "anthropic"
+  | "gemini"
   | "openrouter"
   | "ollama"
   | "lmstudio"
   | "llamacpp"
   | "custom";
 
+/**
+ * Where a kind's requests go, which is how Connect groups the kinds: a cloud
+ * account, a server on this computer, or any address the user types.
+ */
+export type ProviderGroup = "cloud" | "local" | "custom";
+
 export interface ProviderKindInfo {
   /** What the kind is called in the UI, and its first account's label. */
   name: string;
+  group: ProviderGroup;
+  /** The line under the name in the Connect gallery. */
+  tagline: string;
   /** Where Connect looks first. Custom has none: the user types an address. */
   defaultBaseUrl: string;
   /** Cloud kinds need a key; local servers and custom servers usually don't. */
   needsKey: boolean;
   keyUrl?: string;
+  /** How the kind's API keys start: the key field's placeholder, and how Connect spots a key pasted under the wrong provider. */
+  keyPrefix?: string;
 }
 
+/** Every kind, in the order Connect offers them. */
 export const PROVIDER_KINDS: Record<AIProviderKind, ProviderKindInfo> = {
   openai: {
     name: "OpenAI",
+    group: "cloud",
+    tagline: "GPT models",
     defaultBaseUrl: "https://api.openai.com/v1",
     needsKey: true,
     keyUrl: "https://platform.openai.com/api-keys",
+    keyPrefix: "sk-",
+  },
+  anthropic: {
+    name: "Anthropic",
+    group: "cloud",
+    tagline: "Claude models",
+    defaultBaseUrl: "https://api.anthropic.com/v1",
+    needsKey: true,
+    keyUrl: "https://platform.claude.com/settings/keys",
+    keyPrefix: "sk-ant-",
+  },
+  gemini: {
+    name: "Google Gemini",
+    group: "cloud",
+    tagline: "Gemini models",
+    defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    needsKey: true,
+    keyUrl: "https://aistudio.google.com/apikey",
+    keyPrefix: "AIza",
   },
   openrouter: {
     name: "OpenRouter",
+    group: "cloud",
+    tagline: "Many models, one key",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     needsKey: true,
     keyUrl: "https://openrouter.ai/settings/keys",
+    keyPrefix: "sk-or-",
   },
-  ollama: { name: "Ollama", defaultBaseUrl: "http://127.0.0.1:11434/v1", needsKey: false },
-  lmstudio: { name: "LM Studio", defaultBaseUrl: "http://127.0.0.1:1234/v1", needsKey: false },
-  llamacpp: { name: "llama.cpp", defaultBaseUrl: "http://127.0.0.1:8080/v1", needsKey: false },
-  custom: { name: "Custom server", defaultBaseUrl: "", needsKey: false },
+  ollama: {
+    name: "Ollama",
+    group: "local",
+    tagline: "Runs models on this computer",
+    defaultBaseUrl: "http://127.0.0.1:11434/v1",
+    needsKey: false,
+  },
+  lmstudio: {
+    name: "LM Studio",
+    group: "local",
+    tagline: "Runs models on this computer",
+    defaultBaseUrl: "http://127.0.0.1:1234/v1",
+    needsKey: false,
+  },
+  llamacpp: {
+    name: "llama.cpp",
+    group: "local",
+    tagline: "Runs models on this computer",
+    defaultBaseUrl: "http://127.0.0.1:8080/v1",
+    needsKey: false,
+  },
+  custom: {
+    name: "Custom server",
+    group: "custom",
+    tagline: "Any address that speaks the OpenAI API, such as Groq, Mistral or vLLM",
+    defaultBaseUrl: "",
+    needsKey: false,
+  },
 };
+
+/** The kinds in `group`, in Connect's order. */
+export function kindsIn(group: ProviderGroup): AIProviderKind[] {
+  return (Object.keys(PROVIDER_KINDS) as AIProviderKind[]).filter(
+    (kind) => PROVIDER_KINDS[kind].group === group,
+  );
+}
+
+/**
+ * The cloud kind a pasted key belongs to, by its prefix, or undefined. The
+ * longest matching prefix wins, so an Anthropic key ("sk-ant-…") never reads
+ * as an OpenAI one ("sk-…").
+ */
+export function kindForKey(key: string): AIProviderKind | undefined {
+  const trimmed = key.trim();
+  let best: { kind: AIProviderKind; length: number } | undefined;
+  for (const [kind, info] of Object.entries(PROVIDER_KINDS) as [AIProviderKind, ProviderKindInfo][]) {
+    const prefix = info.keyPrefix;
+    if (prefix && trimmed.startsWith(prefix) && prefix.length > (best?.length ?? 0)) {
+      best = { kind, length: prefix.length };
+    }
+  }
+  return best?.kind;
+}
 
 /**
  * One configured AI backend on this device: a cloud account or a local
@@ -331,18 +417,31 @@ const MODEL_LIST_TIMEOUT_MS = 10_000;
  * validates a provider and how Test checks it. Failures throw a
  * `ModelListError` carrying the class Connect shows.
  *
- * The key goes in `Authorization: Bearer` when there is one. OpenAI needs it;
- * local servers ignore it.
+ * The key goes in `Authorization: Bearer` when there is one, except for
+ * Anthropic. Cloud kinds need it; local servers ignore it.
  */
-export async function fetchModelList(baseUrl: string, apiKey?: string): Promise<string[]> {
-  const url = baseUrl.trim().replace(/\/$/, "") + "/models";
+export async function fetchModelList(
+  kind: AIProviderKind,
+  baseUrl: string,
+  apiKey?: string,
+): Promise<string[]> {
+  // Anthropic pages its model list, 20 to a page unless asked for more.
+  const url =
+    baseUrl.trim().replace(/\/$/, "") + (kind === "anthropic" ? "/models?limit=1000" : "/models");
   const key = apiKey?.trim();
+  // Anthropic's model list is its own API, which takes the key in x-api-key.
+  // Chat goes through its OpenAI-compatible endpoint, which takes Bearer.
+  const headers: Record<string, string> | undefined = !key
+    ? undefined
+    : kind === "anthropic"
+      ? { "x-api-key": key, "anthropic-version": "2023-06-01" }
+      : { Authorization: `Bearer ${key}` };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), MODEL_LIST_TIMEOUT_MS);
   let res: Response;
   try {
     res = await tauriFetch(url, {
-      headers: key ? { Authorization: `Bearer ${key}` } : undefined,
+      headers,
       signal: controller.signal,
     });
   } catch (e) {
@@ -353,6 +452,10 @@ export async function fetchModelList(baseUrl: string, apiKey?: string): Promise<
   }
   if (res.status === 401 || res.status === 403) {
     throw new ModelListError("key-rejected", `HTTP ${res.status}`);
+  }
+  // Gemini answers a bad key with 400 INVALID_ARGUMENT, not 401.
+  if (res.status === 400 && kind === "gemini" && /api key/i.test(await res.text().catch(() => ""))) {
+    throw new ModelListError("key-rejected", "HTTP 400");
   }
   if (res.status === 404) throw new ModelListError("not-compatible", "HTTP 404");
   if (!res.ok) throw new ModelListError("other", `HTTP ${res.status}`);
@@ -365,8 +468,10 @@ export async function fetchModelList(baseUrl: string, apiKey?: string): Promise<
   if (!Array.isArray(json.data)) {
     throw new ModelListError("not-compatible", "The response has no model list");
   }
+  // Gemini lists "models/gemini-…"; chat takes the bare id.
+  const bare = (id: string) => (kind === "gemini" ? id.replace(/^models\//, "") : id);
   return json.data
-    .map((m) => (typeof m.id === "string" ? m.id : null))
+    .map((m) => (typeof m.id === "string" ? bare(m.id) : null))
     .filter((id): id is string => !!id);
 }
 
@@ -397,7 +502,7 @@ export function describeModelListError(
       return {
         failure,
         summary:
-          kind === "ollama" || kind === "lmstudio" || kind === "llamacpp"
+          PROVIDER_KINDS[kind].group === "local"
             ? `Can't reach ${host}. Is ${PROVIDER_KINDS[kind].name} running?`
             : `Can't reach ${host}. Check the address and your connection.`,
       };

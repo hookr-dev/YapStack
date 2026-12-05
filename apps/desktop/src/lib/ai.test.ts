@@ -30,6 +30,8 @@ import {
   formatSegmentSpeaker,
   markdownToBasicHtml,
   fetchModelList,
+  kindForKey,
+  streamChatWithTools,
   describeModelListError,
   ModelListError,
   isVisibleSegment,
@@ -356,18 +358,57 @@ describe("fetchModelList", () => {
 
   it("lists string ids from <address>/models", async () => {
     mockFetch.mockResolvedValue(ok({ data: [{ id: "a" }, { id: 42 }, { notId: "x" }, { id: "b" }] }));
-    await expect(fetchModelList("http://127.0.0.1:8080/v1/")).resolves.toEqual(["a", "b"]);
+    await expect(fetchModelList("llamacpp", "http://127.0.0.1:8080/v1/")).resolves.toEqual(["a", "b"]);
     expect(mockFetch.mock.calls[0]![0]).toBe("http://127.0.0.1:8080/v1/models");
   });
 
   it("sends the key as a bearer token, and no header for a blank key", async () => {
     mockFetch.mockResolvedValue(ok({ data: [] }));
-    await fetchModelList("https://api.openai.com/v1", "sk-test-key");
+    await fetchModelList("openai", "https://api.openai.com/v1", "sk-test-key");
     expect(mockFetch.mock.calls[0]![1]).toMatchObject({
       headers: { Authorization: "Bearer sk-test-key" },
     });
-    await fetchModelList("http://x/v1", "   ");
+    await fetchModelList("custom", "http://x/v1", "   ");
     expect(mockFetch.mock.calls[1]![1]).toMatchObject({ headers: undefined });
+  });
+
+  it("sends an Anthropic key the way Anthropic's model list takes it, asking for every page", async () => {
+    mockFetch.mockResolvedValue(ok({ data: [{ id: "claude-haiku-5-5" }] }));
+    await fetchModelList("anthropic", "https://api.anthropic.com/v1", "sk-ant-key");
+    expect(mockFetch.mock.calls[0]![0]).toBe("https://api.anthropic.com/v1/models?limit=1000");
+    expect(mockFetch.mock.calls[0]![1]).toMatchObject({
+      headers: { "x-api-key": "sk-ant-key", "anthropic-version": "2023-06-01" },
+    });
+  });
+
+  it("lists Gemini models by the bare id chat takes, and leaves other kinds' ids alone", async () => {
+    mockFetch.mockResolvedValue(ok({ data: [{ id: "models/gemini-4-neon" }, { id: "gemini-4-carbon" }] }));
+    await expect(fetchModelList("gemini", "https://g/v1beta/openai", "AIza-k")).resolves.toEqual([
+      "gemini-4-neon",
+      "gemini-4-carbon",
+    ]);
+    await expect(fetchModelList("custom", "http://x/v1")).resolves.toEqual([
+      "models/gemini-4-neon",
+      "gemini-4-carbon",
+    ]);
+  });
+
+  it("reads Gemini's 400 for a bad key as a rejected key, and any other 400 as a failure", async () => {
+    const bad = (body: string) =>
+      ({ ok: false, status: 400, text: async () => body }) as unknown as Response;
+    mockFetch.mockResolvedValue(
+      bad('{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}'),
+    );
+    const rejected = await fetchModelList("gemini", "https://g/v1beta/openai", "AIza-bad").catch((e: unknown) => e);
+    expect((rejected as ModelListError).failure).toBe("key-rejected");
+
+    mockFetch.mockResolvedValue(bad('{"error":{"message":"Bad request"}}'));
+    const other = await fetchModelList("gemini", "https://g/v1beta/openai", "AIza-k").catch((e: unknown) => e);
+    expect((other as ModelListError).failure).toBe("other");
+
+    mockFetch.mockResolvedValue(bad("Please pass a valid API key"));
+    const custom = await fetchModelList("custom", "http://x/v1").catch((e: unknown) => e);
+    expect((custom as ModelListError).failure).toBe("other");
   });
 
   it.each([
@@ -390,9 +431,51 @@ describe("fetchModelList", () => {
     ["other", () => mockFetch.mockResolvedValue({ ok: false, status: 500 } as Response)],
   ])("classifies a %s failure", async (failure, arrange) => {
     arrange();
-    const err = await fetchModelList("http://x/v1").catch((e: unknown) => e);
+    const err = await fetchModelList("custom", "http://x/v1").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ModelListError);
     expect((err as ModelListError).failure).toBe(failure);
+  });
+});
+
+describe("streamChatWithTools", () => {
+  // Anthropic's OpenAI-compatible endpoint rejects some Chat Completions
+  // fields (temperature below 1, top_p, non-strict response_format, forced
+  // tool_choice), so a new field must be checked against it before it ships.
+  it("sends Anthropic only the fields its compatible endpoint accepts", async () => {
+    const OpenAIActual = (await vi.importActual<typeof import("openai")>("openai")).default;
+    const mockFetch = vi.mocked(tauriFetch);
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue(
+      new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } }),
+    );
+    const client = new OpenAIActual({
+      apiKey: "sk-ant-k",
+      baseURL: "https://api.anthropic.com/v1",
+      dangerouslyAllowBrowser: true,
+      fetch: tauriFetch,
+    });
+    const tool = { type: "function" as const, function: { name: "t", parameters: { type: "object" } } };
+    const events = [];
+    for await (const e of streamChatWithTools(client, "claude-haiku-5-5", [{ role: "user", content: "hi" }], [tool])) {
+      events.push(e);
+    }
+    expect(events).toEqual([{ type: "done" }]);
+    const body = JSON.parse(String(mockFetch.mock.calls[0]![1]!.body)) as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(["messages", "model", "stream", "tool_choice", "tools"]);
+    expect(body.tool_choice).toBe("auto");
+  });
+});
+
+describe("kindForKey", () => {
+  it.each([
+    ["sk-proj-abc", "openai"],
+    ["sk-ant-api03-abc", "anthropic"],
+    ["sk-or-v1-abc", "openrouter"],
+    ["  AIzaSyAbc ", "gemini"],
+    ["gsk_abc", undefined],
+    ["", undefined],
+  ] as const)("reads %s as %s", (key, kind) => {
+    expect(kindForKey(key)).toBe(kind);
   });
 });
 
