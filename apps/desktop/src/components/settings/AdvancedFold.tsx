@@ -25,18 +25,18 @@ export function AdvancedFold({
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className={cn("group/fold border-t pt-4", className)}
+      className={cn("group/fold mt-6.5", className)}
     >
-      <CollapsibleTrigger className="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground transition-colors duration-(--duration-state) ease-(--ease-state) hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">
-        Advanced
+      <CollapsibleTrigger className="-ml-0.5 inline-flex items-center gap-1 rounded-sm py-0.75 pr-1.5 pl-0.5 font-medium text-muted-foreground outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
         <ChevronRight
-          className="size-3.5 transition-transform duration-(--duration-state) ease-(--ease-state) group-data-[state=open]/fold:rotate-90"
+          className="size-3 transition-transform duration-(--duration-state) ease-(--ease-state) group-data-[state=open]/fold:rotate-90"
           aria-hidden
         />
+        Advanced
       </CollapsibleTrigger>
       {/* The bleed leaves room for a revealed row's highlight inside the
           content's overflow clip. */}
-      <CollapsibleContent className="-mx-2 -mb-2 space-y-5 px-2 pt-4 pb-2">
+      <CollapsibleContent className="-mx-2 -mb-2 px-2 pt-0.5 pb-2">
         {children}
       </CollapsibleContent>
     </Collapsible>

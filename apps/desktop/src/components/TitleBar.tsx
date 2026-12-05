@@ -9,7 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { formatShortcutDisplay, isMac } from "@/lib/utils";
 import { getBinding } from "@/lib/shortcuts";
-import { Search, PanelLeftClose, PanelLeftOpen, Plus, PenLine, Minus, Square, X, Loader2 } from "lucide-react";
+import { ArrowLeft, Search, PanelLeftClose, PanelLeftOpen, Plus, PenLine, Minus, Square, X, Loader2 } from "lucide-react";
 import { SearchCommand } from "@/components/SearchCommand";
 import { BackfillDropdown } from "@/components/BackfillDropdown";
 import { StatusItem } from "@/components/StatusItem";
@@ -17,6 +17,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export function TitleBar() {
   const sidebarCollapsed = useAppStore((s) => s.settings.sidebarCollapsed);
+  const inSettings = useAppStore((s) => s.currentView === "settings");
+  const navigateTo = useAppStore((s) => s.navigateTo);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
 
   const createManualNote = useAppStore((s) => s.createManualNote);
@@ -50,66 +52,85 @@ export function TitleBar() {
         {/* Traffic light padding (macOS only) */}
         {isMac && <div className="w-[78px] shrink-0" data-tauri-drag-region />}
 
-        {/* Sidebar toggle */}
-        <Tooltip>
-          <TooltipTrigger asChild>
+        {inSettings ? (
+          <>
             <Button
               variant="ghost"
               size="icon-xs"
-              onClick={toggleSidebar}
+              onClick={() => navigateTo("note-list")}
+              aria-label="Back to notes"
               className="shrink-0 text-muted-foreground"
             >
-              {sidebarCollapsed ? (
-                <PanelLeftOpen className="h-3.5 w-3.5" />
-              ) : (
-                <PanelLeftClose className="h-3.5 w-3.5" />
-              )}
+              <ArrowLeft className="size-3.75" />
             </Button>
-          </TooltipTrigger>
-          <TooltipContent>{sidebarCollapsed ? "Show sidebar" : "Hide sidebar"} ({formatShortcutDisplay(getBinding("toggle-sidebar", shortcutBindings))})</TooltipContent>
-        </Tooltip>
-
-        {sidebarCollapsed && (
+            <span className="ml-1.5 text-body font-semibold" data-tauri-drag-region>
+              Settings
+            </span>
+          </>
+        ) : (
           <>
-            <div className="mx-1.5 h-4 w-px bg-border" />
+            {/* Sidebar toggle */}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  disabled={!canCreate}
-                  onClick={() => handleNew()}
-                  className="text-muted-foreground"
+                  onClick={toggleSidebar}
+                  className="shrink-0 text-muted-foreground"
                 >
-                  {creatingSession ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {sidebarCollapsed ? (
+                    <PanelLeftOpen className="h-3.5 w-3.5" />
                   ) : (
-                    <Plus className="h-3.5 w-3.5" />
+                    <PanelLeftClose className="h-3.5 w-3.5" />
                   )}
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>
-                {creatingSession ? "Starting session…" : "New session"}
-              </TooltipContent>
+              <TooltipContent>{sidebarCollapsed ? "Show sidebar" : "Hide sidebar"} ({formatShortcutDisplay(getBinding("toggle-sidebar", shortcutBindings))})</TooltipContent>
             </Tooltip>
-            <BackfillDropdown
-              availableSeconds={availableSeconds}
-              canCreate={canCreate}
-              onBackfill={handleNew}
-            />
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => createManualNote()}
-                  className="text-muted-foreground"
-                >
-                  <PenLine className="h-3.5 w-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>New note ({formatShortcutDisplay(getBinding("new-note", shortcutBindings))})</TooltipContent>
-            </Tooltip>
+
+            {sidebarCollapsed && (
+              <>
+                <div className="mx-1.5 h-4 w-px bg-border" />
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      disabled={!canCreate}
+                      onClick={() => handleNew()}
+                      className="text-muted-foreground"
+                    >
+                      {creatingSession ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Plus className="h-3.5 w-3.5" />
+                      )}
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {creatingSession ? "Starting session…" : "New session"}
+                  </TooltipContent>
+                </Tooltip>
+                <BackfillDropdown
+                  availableSeconds={availableSeconds}
+                  canCreate={canCreate}
+                  onBackfill={handleNew}
+                />
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => createManualNote()}
+                      className="text-muted-foreground"
+                    >
+                      <PenLine className="h-3.5 w-3.5" />
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>New note ({formatShortcutDisplay(getBinding("new-note", shortcutBindings))})</TooltipContent>
+                </Tooltip>
+              </>
+            )}
           </>
         )}
 

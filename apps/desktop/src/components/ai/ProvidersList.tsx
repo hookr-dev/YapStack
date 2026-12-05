@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Loader2, MoreHorizontal } from "lucide-react";
+import { CircleX, Loader2, MoreHorizontal } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -41,11 +41,11 @@ import { choiceUsesProvider, moveChoice } from "@/lib/ai-config";
 import { moveChatContextModelRefs } from "@/lib/db";
 import { formatRelativeTime } from "@/lib/utils";
 import { useProviderCheck } from "@/hooks/useProviderCheck";
+import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import type { ConnectRequest } from "./ConnectFlow";
 import { LocalityBadge } from "./ModelPicker";
-import { PROVIDER_KIND_ICONS } from "./providerKindIcons";
 
-/** Rows for kinds with nothing configured: local servers, then cloud, then custom. */
+/** Order of the Connect rows: local servers, then cloud, then custom. */
 const KIND_ORDER: AIProviderKind[] = ["ollama", "lmstudio", "llamacpp", "openai", "openrouter", "custom"];
 
 const USAGE_LABELS = {
@@ -54,25 +54,18 @@ const USAGE_LABELS = {
   insights: "Live insights",
 } as const;
 
-type Row = { type: "provider"; provider: Provider } | { type: "kind"; kind: AIProviderKind };
-
 /**
- * Every supported kind, configured or not: providers that are on first, then
- * each kind in `KIND_ORDER` as its providers that are off, or one Connect row
- * when it has none.
+ * Configured providers, those that are on first, then those that are off in
+ * `KIND_ORDER`; and each kind in `KIND_ORDER` that has none, to connect.
  */
-function listRows(providers: Provider[]): Row[] {
-  const rows: Row[] = providers
-    .filter((p) => p.enabled)
-    .map((provider) => ({ type: "provider", provider }));
-  for (const kind of KIND_ORDER) {
-    const ofKind = providers.filter((p) => p.kind === kind);
-    if (ofKind.length === 0) rows.push({ type: "kind", kind });
-    for (const provider of ofKind) {
-      if (!provider.enabled) rows.push({ type: "provider", provider });
-    }
-  }
-  return rows;
+function listRows(providers: Provider[]): { configured: Provider[]; unconnected: AIProviderKind[] } {
+  return {
+    configured: [
+      ...providers.filter((p) => p.enabled),
+      ...KIND_ORDER.flatMap((kind) => providers.filter((p) => p.kind === kind && !p.enabled)),
+    ],
+    unconnected: KIND_ORDER.filter((kind) => !providers.some((p) => p.kind === kind)),
+  };
 }
 
 /** Choices on this device that name `provider`, for the Remove confirmation. */
@@ -139,7 +132,7 @@ function renameProvider(provider: Provider, label: string) {
 }
 
 /**
- * The Providers list: one row per configured provider and one Connect row per
+ * The Providers list: one row per configured provider, then a Connect row per
  * kind with none. Connecting is the host's job (`onConnect`), so Settings can
  * open a dialog and onboarding can show the flow inline.
  */
@@ -149,29 +142,36 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
   const [renaming, setRenaming] = useState<Provider | null>(null);
   const [removing, setRemoving] = useState<{ provider: Provider; affected: string[] } | null>(null);
 
+  const { configured, unconnected } = listRows(providers);
+
   return (
     <>
-      <ul className="divide-y divide-border rounded-md border border-border bg-card">
-        {listRows(providers).map((row) =>
-          row.type === "kind" ? (
-            <KindRow key={row.kind} kind={row.kind} onConnect={() => onConnect({ kind: row.kind })} />
-          ) : (
+      {configured.length > 0 && (
+        <ul>
+          {configured.map((provider) => (
             <ProviderRow
-              key={row.provider.id}
-              provider={row.provider}
-              checking={checkingId === row.provider.id}
-              onToggle={(enabled) => updateProvider(row.provider.id, { enabled })}
-              onTest={() => void check(row.provider.id)}
-              onRename={() => setRenaming(row.provider)}
-              onUpdate={() => onConnect({ kind: row.provider.kind, provider: row.provider })}
-              onAddAnother={() => onConnect({ kind: row.provider.kind })}
-              onRemove={() =>
-                setRemoving({ provider: row.provider, affected: choicesUsing(row.provider) })
-              }
+              key={provider.id}
+              provider={provider}
+              checking={checkingId === provider.id}
+              onToggle={(enabled) => updateProvider(provider.id, { enabled })}
+              onTest={() => void check(provider.id)}
+              onRename={() => setRenaming(provider)}
+              onUpdate={() => onConnect({ kind: provider.kind, provider })}
+              onAddAnother={() => onConnect({ kind: provider.kind })}
+              onRemove={() => setRemoving({ provider, affected: choicesUsing(provider) })}
             />
-          ),
-        )}
-      </ul>
+          ))}
+        </ul>
+      )}
+      {unconnected.length > 0 && (
+        <SettingsSection title="Connect a provider">
+          <ul>
+            {unconnected.map((kind) => (
+              <KindRow key={kind} kind={kind} onConnect={() => onConnect({ kind })} />
+            ))}
+          </ul>
+        </SettingsSection>
+      )}
 
       {renaming && (
         <RenameDialog
@@ -241,29 +241,28 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
 
 function KindRow({ kind, onConnect }: { kind: AIProviderKind; onConnect: () => void }) {
   const info = PROVIDER_KINDS[kind];
-  const Icon = PROVIDER_KIND_ICONS[kind];
   return (
-    <li className="flex items-center gap-3 px-3 py-2.5">
-      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-      <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium">{info.name}</div>
-        <div className="text-[11px] text-muted-foreground">
-          {kind === "custom" ? (
+    <li>
+      <SettingRow
+        label={info.name}
+        description={
+          kind === "custom" ? (
             "Any server that speaks the OpenAI API"
           ) : (
             <LocalityBadge provider={{ baseUrl: info.defaultBaseUrl, label: info.name }} />
-          )}
-        </div>
-      </div>
-      <Button
-        size="sm"
-        variant="outline"
-        className="h-7 shrink-0 text-xs"
-        onClick={onConnect}
-        aria-label={`Connect ${info.name}`}
-      >
-        Connect
-      </Button>
+          )
+        }
+        control={
+          <Button
+            size="compact"
+            variant="secondary"
+            onClick={onConnect}
+            aria-label={`Connect ${info.name}`}
+          >
+            Connect
+          </Button>
+        }
+      />
     </li>
   );
 }
@@ -278,16 +277,6 @@ function ProviderStatus({ provider, checking }: { provider: Provider; checking: 
     );
   }
   if (!provider.enabled) return <span>Off</span>;
-  if (provider.fetchError) {
-    return (
-      <span className="inline-flex min-w-0 items-center gap-1 text-destructive">
-        <AlertTriangle className="size-3 shrink-0" />
-        <span className="truncate" title={provider.fetchError}>
-          {provider.fetchError}
-        </span>
-      </span>
-    );
-  }
   const count = provider.availableModels?.length;
   if (count === undefined) return <span>Not checked yet</span>;
   const checked = provider.fetchedAt
@@ -295,7 +284,7 @@ function ProviderStatus({ provider, checking }: { provider: Provider; checking: 
     : "";
   return (
     <span className="truncate">
-      Connected · {count} model{count === 1 ? "" : "s"}
+      Connected · <span className="tabular-nums">{count}</span> model{count === 1 ? "" : "s"}
       {checked}
     </span>
   );
@@ -321,64 +310,82 @@ function ProviderRow({
   onRemove: () => void;
 }) {
   const info = PROVIDER_KINDS[provider.kind];
-  const Icon = PROVIDER_KIND_ICONS[provider.kind];
   const noun = info.needsKey ? "account" : "server";
+  const failure = provider.enabled && !checking ? provider.fetchError : undefined;
   return (
-    <li className="flex items-center gap-3 px-3 py-2.5">
-      <Icon
-        className={`size-4 shrink-0 ${provider.enabled ? "text-foreground" : "text-muted-foreground/60"}`}
-        aria-hidden
-      />
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-baseline gap-1.5">
-          <span className="truncate text-xs font-medium">{provider.label}</span>
-          {provider.label !== info.name && (
-            <span className="shrink-0 text-[11px] text-muted-foreground">{info.name}</span>
-          )}
-        </div>
-        <div
-          role="status"
-          aria-label={`${provider.label} status`}
-          className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground"
-        >
-          <LocalityBadge provider={provider} />
-          <span aria-hidden className="text-muted-foreground/50">
-            ·
+    <li>
+      <SettingRow
+        label={
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="truncate">{provider.label}</span>
+            {provider.label !== info.name && (
+              <span className="shrink-0 text-muted-foreground">{info.name}</span>
+            )}
           </span>
-          <ProviderStatus provider={provider} checking={checking} />
-        </div>
-      </div>
-      <Switch
-        checked={provider.enabled}
-        onCheckedChange={onToggle}
-        aria-label={`Use ${provider.label}`}
+        }
+        description={
+          <div role="status" aria-label={`${provider.label} status`}>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <LocalityBadge provider={provider} />
+              {!failure && (
+                <>
+                  <span aria-hidden className="text-muted-foreground/50">
+                    ·
+                  </span>
+                  <ProviderStatus provider={provider} checking={checking} />
+                </>
+              )}
+            </div>
+            {failure && (
+              <p className="mt-0.5 flex items-start gap-1 text-destructive">
+                <CircleX className="mt-px size-3 shrink-0" aria-hidden />
+                {failure}
+              </p>
+            )}
+          </div>
+        }
+        control={
+          <>
+            {failure && info.needsKey && (
+              <Button size="compact" variant="secondary" onClick={onUpdate}>
+                Change key…
+              </Button>
+            )}
+            <Switch
+              size="md"
+              checked={provider.enabled}
+              onCheckedChange={onToggle}
+              aria-label={`Use ${provider.label}`}
+            />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label={`${provider.label} options`}
+                >
+                  <MoreHorizontal className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onSelect={onTest} disabled={checking}>
+                  Test
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={onRename}>Rename…</DropdownMenuItem>
+                <DropdownMenuItem onSelect={onUpdate}>
+                  {info.needsKey ? "Change key…" : "Change address…"}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={onAddAnother}>Add another {noun}…</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={onRemove}>
+                  Remove…
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        }
       />
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-muted-foreground hover:text-foreground"
-            aria-label={`${provider.label} options`}
-          >
-            <MoreHorizontal className="size-3.5" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-52">
-          <DropdownMenuItem onSelect={onTest} disabled={checking}>
-            Test
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={onRename}>Rename…</DropdownMenuItem>
-          <DropdownMenuItem onSelect={onUpdate}>
-            {info.needsKey ? "Change key…" : "Change address…"}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={onAddAnother}>Add another {noun}…</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={onRemove}>
-            Remove…
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
     </li>
   );
 }
