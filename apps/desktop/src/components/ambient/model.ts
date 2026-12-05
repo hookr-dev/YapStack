@@ -1,12 +1,23 @@
 import type { AmbientDisplay, PresenceAction, ShellPresence, WindowRect } from "@/lib/tauri";
-import type { AmbientFlash, AmbientSnapshot } from "@/lib/events";
+import type { AmbientFlash, AmbientSnapshot, DictationPhase } from "@/lib/events";
 
-/** What the microphone is doing, as the ambient surface tells it. */
+/** What the microphone is doing, as the ambient surface tells it. A
+ *  dictation shown in the notch is `dictating` while it records and
+ *  `finishing` while its words are transcribed or rewritten. */
 export type Activity =
   | { kind: "idle"; rewindOn: boolean }
   | { kind: "recording"; startedAt: number | null; title: string }
-  | { kind: "dictating" }
+  | { kind: "dictating"; startedAt: number; slotName: string | null }
+  | { kind: "finishing"; step: "transcribing" | "processing"; slotName: string | null }
   | { kind: "blocked"; title: string; action: PresenceAction | null };
+
+/** A dictation shown in the notch, as main last reported it. */
+export interface LiveDictation {
+  phase: Exclude<DictationPhase, "idle">;
+  slotName: string | null;
+  /** When it started recording. */
+  startedAt: number;
+}
 
 export type Mode = "collapsed" | "glance" | "card";
 
@@ -71,16 +82,44 @@ export function reduce(state: AmbientState, event: AmbientEvent): AmbientState {
   }
 }
 
+/**
+ * What the surface tells, in precedence order: a blocked mic, a dictation
+ * shown in the notch (the user is holding its key right now, so it shows
+ * over a recording that runs on underneath), a recording, then idle.
+ * Capture that main hasn't given the surface reads as idle with the mic
+ * open: a dictation in the floating pill, or one whose runtime is still
+ * stopping after it ended. The surface shows nothing for those.
+ */
 export function activityOf(
   presence: ShellPresence | null,
   session: AmbientSnapshot["session"],
+  dictation: LiveDictation | null = null,
 ): Activity {
   if (presence?.state === "needs_you") {
     return { kind: "blocked", title: presence.title, action: presence.action };
   }
+  if (dictation) {
+    return dictation.phase === "recording"
+      ? { kind: "dictating", startedAt: dictation.startedAt, slotName: dictation.slotName }
+      : { kind: "finishing", step: dictation.phase, slotName: dictation.slotName };
+  }
   if (session) return { kind: "recording", ...session };
-  if (presence?.state === "capture") return { kind: "dictating" };
-  return { kind: "idle", rewindOn: presence?.state === "rewind_on" };
+  const open = presence?.state === "rewind_on" || presence?.state === "capture";
+  return { kind: "idle", rewindOn: open };
+}
+
+/** The live dictation after main reports `phase`. It keeps its start while
+ *  it carries on: a repeated `recording` (sound back after a no-sound toast)
+ *  or a step past recording. */
+export function nextDictation(
+  prev: LiveDictation | null,
+  phase: DictationPhase,
+  slotName: string | null,
+  now: number,
+): LiveDictation | null {
+  if (phase === "idle") return null;
+  const carriesOn = prev !== null && (phase !== "recording" || prev.phase === "recording");
+  return { phase, slotName, startedAt: carriesOn ? prev.startedAt : now };
 }
 
 /** The content a pair of wings (or the pill's two halves) carries. */
@@ -131,6 +170,14 @@ export function sharesDictationSpot(display: AmbientDisplay): boolean {
   return display.kind === "pill" && display.anchor === "bottom";
 }
 
+/** The slot name a notch hangs in its bottom hat: through a dictation's
+ *  wings, its toasts while it records included, and not in the card. */
+export function hatOf(face: Face, activity: Activity, display: AmbientDisplay): string | null {
+  if (display.kind !== "notch" || face.kind !== "wings") return null;
+  if (activity.kind !== "dictating" && activity.kind !== "finishing") return null;
+  return activity.slotName || null;
+}
+
 /** Whether a face draws the live level, which then streams. */
 export function drawsLevels(face: Face, activity: Activity): boolean {
   if (face.kind === "drawer") return true;
@@ -147,14 +194,25 @@ export function cardParts(activity: Activity): Parts {
 
 /** One springable shape. A notch uses both radii (concave ear on top,
  *  convex corner below); a pill uses `rb` as its corner radius. `o` fades a
- *  pill in and out; a notch stays opaque. */
+ *  pill in and out; a notch stays opaque. `hw` × `hh` is a notch's bottom
+ *  hat, a tab hung centred below it (0 × 0 without one). */
 export type Shape = {
   w: number;
   h: number;
   rt: number;
   rb: number;
   o: number;
+  hw: number;
+  hh: number;
 };
+
+/** The bottom hat's height, the dictation pill's name tab turned over. */
+export const HAT_HEIGHT = 18;
+
+/** How tall a shape is with its hat. */
+export function fullHeight(s: { h: number; hh?: number }): number {
+  return s.h + (s.hh ?? 0);
+}
 
 /** Transparent room around the shape, as `near` (the anchored side, which
  *  also holds the gap to the menu bar or taskbar), `side` and `far`. */
@@ -172,6 +230,8 @@ export interface Measured {
   row: number;
   /** The card's body below its top band. */
   body: number;
+  /** The notch's bottom hat, padding included; 0 without one. */
+  hat?: number;
 }
 
 export const NOTCH_CARD_WIDTH = 460;
@@ -195,38 +255,41 @@ export function wingWidth(content: number): number {
   return Math.max(WING_MIN, Math.ceil(content) + WING_INSET);
 }
 
+const NO_HAT = { hw: 0, hh: 0 } as const;
+
 export function shapeOf(face: Face, display: AmbientDisplay, m: Measured, isMac: boolean): Shape {
   if (display.kind === "notch") {
     const { width, height } = display;
     switch (face.kind) {
       case "hidden":
       case "rest":
-        return { w: width, h: height, rt: 6, rb: 14, o: 1 };
+        return { w: width, h: height, rt: 6, rb: 14, o: 1, ...NO_HAT };
       case "wings": {
         const w = width + 2 * wingWidth(m.wing);
+        const hat = m.hat ? { hw: Math.ceil(m.hat), hh: HAT_HEIGHT } : NO_HAT;
         return face.lifted
-          ? { w: w + 16, h: Math.max(38, height + 4), rt: 8, rb: 16, o: 1 }
-          : { w, h: height, rt: 6, rb: 14, o: 1 };
+          ? { w: w + 16, h: Math.max(38, height + 4), rt: 8, rb: 16, o: 1, ...hat }
+          : { w, h: height, rt: 6, rb: 14, o: 1, ...hat };
       }
       case "card":
-        return { w: NOTCH_CARD_WIDTH, h: height + m.body, rt: 16, rb: 22, o: 1 };
+        return { w: NOTCH_CARD_WIDTH, h: height + m.body, rt: 16, rb: 22, o: 1, ...NO_HAT };
       case "drawer":
-        return { w: DRAWER_WIDTH, h: height + m.body, rt: 16, rb: 22, o: 1 };
+        return { w: DRAWER_WIDTH, h: height + m.body, rt: 16, rb: 22, o: 1, ...NO_HAT };
     }
   }
   const row = Math.ceil(m.row);
   switch (face.kind) {
     case "hidden":
     case "rest":
-      return { w: Math.max(60, Math.round(row * 0.6)), h: 28, rt: 0, rb: 14, o: 0 };
+      return { w: Math.max(60, Math.round(row * 0.6)), h: 28, rt: 0, rb: 14, o: 0, ...NO_HAT };
     case "wings":
       return face.lifted
-        ? { w: row + 10, h: 36, rt: 0, rb: 18, o: 1 }
-        : { w: row, h: PILL_HEIGHT, rt: 0, rb: 16, o: 1 };
+        ? { w: row + 10, h: 36, rt: 0, rb: 18, o: 1, ...NO_HAT }
+        : { w: row, h: PILL_HEIGHT, rt: 0, rb: 16, o: 1, ...NO_HAT };
     case "card":
-      return { w: PILL_CARD_WIDTH, h: PILL_HEIGHT + m.body, rt: 0, rb: isMac ? 18 : 8, o: 1 };
+      return { w: PILL_CARD_WIDTH, h: PILL_HEIGHT + m.body, rt: 0, rb: isMac ? 18 : 8, o: 1, ...NO_HAT };
     case "drawer":
-      return { w: DRAWER_WIDTH, h: PILL_HEIGHT + m.body, rt: 0, rb: isMac ? 18 : 8, o: 1 };
+      return { w: DRAWER_WIDTH, h: PILL_HEIGHT + m.body, rt: 0, rb: isMac ? 18 : 8, o: 1, ...NO_HAT };
   }
 }
 
@@ -252,7 +315,7 @@ export function envelopeOf(face: Face, shape: Shape, pads: Pads): Size {
   if (face.kind === "hidden") return NO_SIZE;
   return {
     width: Math.ceil(shape.w + 2 * pads.side),
-    height: Math.ceil(shape.h + pads.near + pads.far),
+    height: Math.ceil(fullHeight(shape) + pads.near + pads.far),
   };
 }
 
@@ -308,18 +371,19 @@ export function fixedEnvelope(
 /** Where a `w` × `h` shape sits in a `window`-sized frame: centred, against
  *  the anchored edge less its `near` pad. Null for a hidden window. */
 export function shapeRect(
-  shape: { w: number; h: number },
+  shape: { w: number; h: number; hh?: number },
   window: Size,
   display: AmbientDisplay,
   near: number,
 ): WindowRect | null {
   if (window.width === 0) return null;
   const top = display.kind === "notch" || display.anchor === "top";
+  const height = fullHeight(shape);
   return {
     x: (window.width - shape.w) / 2,
-    y: top ? near : window.height - near - shape.h,
+    y: top ? near : window.height - near - height,
     width: shape.w,
-    height: shape.h,
+    height,
   };
 }
 
@@ -334,21 +398,54 @@ export function closeDelay(now: number, glancedAt: number | null, grace: number)
   return Math.max(grace, glancedAt + GLANCE_HOLD_MS - now);
 }
 
+/** The bottom hat's corners: the name tab's radius below, and a small
+ *  concave fillet where it leaves the notch, so the two read as one shape. */
+const HAT_RADIUS = 10;
+const HAT_FILLET = 4;
+
 /**
  * The notch outline: a concave ear of radius `rt` flaring into the bezel at
  * each top corner, straight sides, and convex bottom corners of radius `rb`.
- * The top `bleed` runs the full width so the shape fuses with the bezel.
+ * The top `bleed` runs the full width so the shape fuses with the bezel. A
+ * `hw` × `hh` hat hangs centred from the bottom edge.
  */
-export function notchPath(w: number, h: number, rt: number, rb: number, bleed = 2): string {
+export function notchPath(
+  w: number,
+  h: number,
+  rt: number,
+  rb: number,
+  bleed = 2,
+  hw = 0,
+  hh = 0,
+): string {
   const r = Math.max(0, Math.min(rb, (w - 2 * rt) / 2, h - rt - bleed));
   const y0 = bleed;
   const f = (n: number) => +n.toFixed(2);
+  const hat: string[] = [];
+  if (hw >= 1 && hh >= 1) {
+    const x0 = (w - hw) / 2;
+    const x1 = x0 + hw;
+    const fl = Math.max(0, Math.min(HAT_FILLET, hh / 2, x0 - rt - r));
+    const hr = Math.max(0, Math.min(HAT_RADIUS, hh - fl, hw / 2));
+    const b = h + hh;
+    hat.push(
+      `L${f(x0 - fl)} ${f(h)}`,
+      `Q${f(x0)} ${f(h)} ${f(x0)} ${f(h + fl)}`,
+      `L${f(x0)} ${f(b - hr)}`,
+      `Q${f(x0)} ${f(b)} ${f(x0 + hr)} ${f(b)}`,
+      `L${f(x1 - hr)} ${f(b)}`,
+      `Q${f(x1)} ${f(b)} ${f(x1)} ${f(b - hr)}`,
+      `L${f(x1)} ${f(h + fl)}`,
+      `Q${f(x1)} ${f(h)} ${f(x1 + fl)} ${f(h)}`,
+    );
+  }
   return [
     `M0 0`,
     `L0 ${f(y0)}`,
     `Q${f(rt)} ${f(y0)} ${f(rt)} ${f(y0 + rt)}`,
     `L${f(rt)} ${f(h - r)}`,
     `Q${f(rt)} ${f(h)} ${f(rt + r)} ${f(h)}`,
+    ...hat,
     `L${f(w - rt - r)} ${f(h)}`,
     `Q${f(w - rt)} ${f(h)} ${f(w - rt)} ${f(h - r)}`,
     `L${f(w - rt)} ${f(y0 + rt)}`,

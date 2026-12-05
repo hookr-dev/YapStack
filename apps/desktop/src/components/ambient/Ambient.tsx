@@ -36,6 +36,9 @@ import {
   envelopeOf,
   faceOf,
   fixedEnvelope,
+  fullHeight,
+  hatOf,
+  nextDictation,
   notchPath,
   opens,
   padsOf,
@@ -46,6 +49,7 @@ import {
   transitionEnvelope,
   type Activity,
   type Face,
+  type LiveDictation,
   type Measured,
   type Parts,
   type Shape,
@@ -77,7 +81,13 @@ const sameRect = (a: WindowRect | null, b: WindowRect | null) =>
   a === b ||
   (!!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
 const sameShape = (a: Shape, b: Shape) =>
-  a.w === b.w && a.h === b.h && a.rt === b.rt && a.rb === b.rb && a.o === b.o;
+  a.w === b.w &&
+  a.h === b.h &&
+  a.rt === b.rt &&
+  a.rb === b.rb &&
+  a.o === b.o &&
+  a.hw === b.hw &&
+  a.hh === b.hh;
 const sameDisplay = (a: AmbientDisplay | null, b: AmbientDisplay) =>
   JSON.stringify(a) === JSON.stringify(b);
 
@@ -135,9 +145,9 @@ function useRewindSeconds(active: boolean): number {
   return seconds;
 }
 
-/** The ambient window: presence from Rust, the recording and events from
- *  the main window, and hover from Rust's hit test. It
- *  never loads the store or the database. */
+/** The ambient window: presence from Rust, the recording, a dictation shown
+ *  in the notch and events from the main window, and hover from Rust's hit
+ *  test. It never loads the store or the database. */
 export function Ambient() {
   useOverlayStyles();
   const presence = useShellPresence();
@@ -148,9 +158,10 @@ export function Ambient() {
   // displays remounts the surface.
   const [moves, setMoves] = useState(0);
   const [dictationUp, setDictationUp] = useState(false);
+  const [dictation, setDictation] = useState<LiveDictation | null>(null);
   const [state, dispatch] = useReducer(reduce, INITIAL);
   const timers = useTimers();
-  const activity = activityOf(presence, session);
+  const activity = activityOf(presence, session, dictation);
 
   // When the open glance opened. It holds a moment even if the pointer
   // leaves at once, so a brush past the notch doesn't flick it.
@@ -178,6 +189,13 @@ export function Ambient() {
     },
     [timers],
   );
+  /** Takes the surface back from the flash on it, before its time. */
+  const endFlash = useCallback(() => {
+    const done = flashing.current?.flash;
+    flashing.current = null;
+    timers.clear("flash");
+    if (done) dispatch({ type: "expire", flash: done });
+  }, [timers]);
 
   const hover = useCallback(
     (inside: boolean) => {
@@ -216,6 +234,12 @@ export function Ambient() {
       listenEvent(EVENTS.OVERLAY_PANEL_VISIBILITY, (v) => {
         if (v.label === WINDOWS.DICTATION) setDictationUp(v.visible);
       }),
+      listenEvent(EVENTS.AMBIENT_DICTATION, ({ state: phase, slotName }) => {
+        setDictation((prev) => nextDictation(prev, phase, slotName ?? null, Date.now()));
+        // The user is dictating right now: what they are doing outranks a
+        // toast about what just happened, a no-sound one included.
+        if (phase !== "idle") endFlash();
+      }),
       listenEvent(EVENTS.AMBIENT_HOVER, hover),
     ];
     void Promise.all(unlisteners).then(() => emitEvent(EVENTS.AMBIENT_REQUEST_SNAPSHOT));
@@ -226,7 +250,7 @@ export function Ambient() {
     return () => {
       for (const unlisten of unlisteners) void unlisten.then((fn) => fn());
     };
-  }, [runFlash, hover]);
+  }, [runFlash, hover, endFlash]);
 
   // A blocked mic opens the card once, then leaves a red wing until fixed.
   const blocked = activity.kind === "blocked";
@@ -266,10 +290,7 @@ export function Ambient() {
       // The toast has done its job once its fix is under way.
       deliveryAction: (action) => {
         void emitEvent(EVENTS.AMBIENT_DELIVERY_ACTION, action);
-        const done = flashing.current?.flash;
-        flashing.current = null;
-        timers.clear("flash");
-        if (done) dispatch({ type: "expire", flash: done });
+        endFlash();
       },
       collapse: () => dispatch({ type: "collapse" }),
       tearOff: () => void emitEvent(EVENTS.INSIGHT_PLACE, "torn"),
@@ -277,7 +298,7 @@ export function Ambient() {
       off: () => void emitEvent(EVENTS.INSIGHT_HIDE_REQUEST),
       openSettings: () => void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, "settings"),
     }),
-    [timers],
+    [endFlash],
   );
 
   const face: Face = display
@@ -288,8 +309,9 @@ export function Ambient() {
     (face.kind === "card" && activity.kind === "idle");
   const rewindSeconds = useRewindSeconds(showsRewind);
   // The pointer settled on another display: hide, learn the display, and
-  // let a fresh surface appear there. An open card holds it until it closes.
-  const card = face.kind === "card";
+  // let a fresh surface appear there. An open card holds it until it closes,
+  // and so does a dictation, which stays in the notch it started in.
+  const card = face.kind === "card" || dictation !== null;
   const moveDue = useRef(false);
   useEffect(() => {
     const move = () => {
@@ -358,6 +380,13 @@ export interface AmbientSurfaceProps {
   onDisplay: (display: AmbientDisplay) => void;
 }
 
+function hatAt(face: Face, activity: Activity, display: AmbientDisplay): Layer["hat"] {
+  const name = hatOf(face, activity, display);
+  if (!name) return null;
+  const band = shapeOf(face, display, { wing: 0, row: 0, body: 0 }, isMac).h;
+  return { name, top: band };
+}
+
 /** What a content layer draws. The outgoing one keeps the values it had
  *  when it appeared, so it can fade out after its face is gone. */
 interface Layer {
@@ -370,6 +399,9 @@ interface Layer {
   presence: ShellPresence | null;
   flash: AmbientFlash | null;
   rewindSeconds: number;
+  /** The slot name in a notch's bottom hat, and where the hat hangs: from
+   *  the bottom of the face's band. */
+  hat: { name: string; top: number } | null;
 }
 
 /**
@@ -403,6 +435,7 @@ export function AmbientSurface({
   const leadRef = useRef<HTMLSpanElement>(null);
   const trailRef = useRef<HTMLSpanElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
+  const hatRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const spring = useMemo(() => {
@@ -411,14 +444,14 @@ export function AmbientSurface({
       const el = shapeRef.current;
       if (!el) return;
       el.style.width = `${v.w}px`;
-      el.style.height = `${v.h}px`;
+      el.style.height = `${notch ? fullHeight(v) : v.h}px`;
       if (!notch) {
         el.style.borderRadius = `${v.rb}px`;
         el.style.opacity = String(Math.min(1, Math.max(0, v.o)));
         return;
       }
-      svgRef.current?.setAttribute("viewBox", `0 0 ${v.w} ${v.h}`);
-      pathRef.current?.setAttribute("d", notchPath(v.w, v.h, v.rt, v.rb));
+      svgRef.current?.setAttribute("viewBox", `0 0 ${v.w} ${fullHeight(v)}`);
+      pathRef.current?.setAttribute("d", notchPath(v.w, v.h, v.rt, v.rb, 2, v.hw, v.hh));
       if (clipRef.current) {
         clipRef.current.style.left = `${v.rt}px`;
         clipRef.current.style.width = `${Math.max(0, v.w - 2 * v.rt)}px`;
@@ -457,6 +490,7 @@ export function AmbientSurface({
         presence,
         flash,
         rewindSeconds,
+        hat: hatAt(face, activity, display),
       }
     : null;
   // The layer on screen and the one fading out. A changed layer keeps the
@@ -505,6 +539,7 @@ export function AmbientSurface({
       wing: Math.max(leadRef.current?.offsetWidth ?? 0, trailRef.current?.offsetWidth ?? 0),
       row: rowRef.current?.offsetWidth ?? 0,
       body: 0,
+      hat: hatRef.current?.offsetWidth ?? 0,
     };
     const layerWidth = (s: Shape) => `${notch ? s.w - 2 * s.rt : s.w}px`;
     // The card's width doesn't depend on its body: set it first, so the
@@ -543,7 +578,7 @@ export function AmbientSurface({
     // While it moves, the shape may be anywhere between where it is and
     // where it is going.
     const now = spring.current;
-    const sweep = { w: Math.max(now.w, shape.w), h: Math.max(now.h, shape.h) };
+    const sweep = { w: Math.max(now.w, shape.w), h: Math.max(fullHeight(now), fullHeight(shape)) };
     void fit(moving, levels, at(sweep, moving)).then(() => {
       if (gen !== generation.current) return;
       spring.to(
@@ -564,7 +599,7 @@ export function AmbientSurface({
   // Content can change width without a new face (a timer gaining a digit).
   useEffect(() => {
     const observer = new ResizeObserver(() => sync());
-    for (const el of [leadRef.current, trailRef.current, rowRef.current, bodyRef.current]) {
+    for (const el of [leadRef.current, trailRef.current, rowRef.current, bodyRef.current, hatRef.current]) {
       if (el) observer.observe(el);
     }
     return () => observer.disconnect();
@@ -633,6 +668,17 @@ export function AmbientSurface({
               {trail}
             </span>
           </div>
+          {l.hat && (
+            // The dictation pill's name tab, turned over to hang below the
+            // notch; the notch's path draws its black.
+            <div
+              ref={live ? hatRef : undefined}
+              style={{ top: l.hat.top }}
+              className="absolute left-1/2 flex h-[18px] w-max max-w-48 -translate-x-1/2 items-center px-2.5 text-2xs font-medium text-hud-muted"
+            >
+              <span className="truncate">{l.hat.name}</span>
+            </div>
+          )}
           {body}
         </div>
       );

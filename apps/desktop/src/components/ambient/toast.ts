@@ -1,4 +1,4 @@
-import type { AmbientFlash, DeliveryAction, DeliveryFlash } from "@/lib/events";
+import type { AmbientFlash, DeliveryAction, DeliveryFlash, DictationIssueFlash } from "@/lib/events";
 
 /** How long an event borrows the surface. */
 export const FLASH_MS = 2500;
@@ -10,6 +10,7 @@ export const RESUME_MIN_MS = 1200;
 
 /** Whether a flash asks the user to do something. */
 export function needsAttention(flash: AmbientFlash): boolean {
+  if (flash.kind === "dictation-issue") return flash.issue !== "no-input";
   return flash.kind === "delivered" && (flash.aiFailed || flash.pasteBlocked);
 }
 
@@ -72,4 +73,25 @@ export function pauseCountdown(c: Countdown, now: number): Countdown {
 export function resumeCountdown(c: Countdown, now: number): Countdown {
   if (c.since !== null) return c;
   return { left: Math.max(c.left, RESUME_MIN_MS), since: now };
+}
+
+/** What a dictation issue toast says: a title on the leading wing and the
+ *  way to try again on the trailing one. No sound from the mic comes while
+ *  the dictation still records, so it has nothing to retry. */
+export interface IssueToast {
+  title: string;
+  detail: string | null;
+}
+
+const ISSUE_TITLES = {
+  "no-input": "No sound from the mic",
+  "no-speech": "Didn't catch that",
+  error: "Dictation failed",
+} as const;
+
+export function issueToast({ issue, retry }: DictationIssueFlash): IssueToast {
+  return {
+    title: ISSUE_TITLES[issue],
+    detail: retry ? `${retry.hold ? "hold" : "press"} ${retry.keys} to try again` : null,
+  };
 }
