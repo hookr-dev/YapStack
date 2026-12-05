@@ -75,24 +75,23 @@ export function InsightsTab() {
 
   return (
     <>
-      <SettingRow
-        id="insights"
-        label="Live insights"
-        htmlFor="settings-insights"
-        description="AI commentary on the live transcript while you record."
-        control={
-          <Switch
-            id="settings-insights"
-            size="md"
-            checked={insights.enabled}
-            onCheckedChange={handleToggleEnabled}
-          />
-        }
-      />
-
-      {insights.enabled && (
-        <>
-          {/* Default Insight picker — drives session-start auto-load only. */}
+      <SettingsSection>
+        <SettingRow
+          id="insights"
+          label="Live insights"
+          htmlFor="settings-insights"
+          description="AI commentary on the live transcript while you record."
+          control={
+            <Switch
+              id="settings-insights"
+              size="md"
+              checked={insights.enabled}
+              onCheckedChange={handleToggleEnabled}
+            />
+          }
+        />
+        {/* Default Insight picker — drives session-start auto-load only. */}
+        {insights.enabled && (
           <SettingRow
             id="default-insight"
             label="Default insight"
@@ -116,8 +115,12 @@ export function InsightsTab() {
               </Select>
             }
           />
+        )}
+      </SettingsSection>
 
-          <div data-setting-id="insight-list" className="mt-9">
+      {insights.enabled && (
+        <>
+          <div data-setting-id="insight-list" className="mt-8">
             <SettingsSection
               className="first:mt-0"
               title="Insights"
@@ -136,8 +139,8 @@ export function InsightsTab() {
               }
             >
               {hasSlots ? (
-                insights.slots.map((insight, index) => (
-                  <div key={insight.id} className={index > 0 ? "mt-4" : undefined}>
+                insights.slots.map((insight) => (
+                  <div key={insight.id}>
                     <InsightCard
                       insight={insight}
                       onUpdate={handleSlotUpdate}

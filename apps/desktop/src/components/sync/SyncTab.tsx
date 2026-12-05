@@ -166,26 +166,28 @@ export function SyncTab() {
     isCommandNotFound(syncStatus.lastError, "sync_status")
   ) {
     return (
-      <SettingRow
-        id="sync"
-        label="Sync"
-        aside={
-          <Badge variant="outline" className="ml-1 text-2xs">
-            Not in this build
-          </Badge>
-        }
-        description={
-          <>
-            This copy of YapStack was built without the optional sync feature, so
-            there is nothing to set up here — everything you record stays on this
-            device. Official releases include sync. To build it yourself, compile
-            with{" "}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono">--features sync</code>{" "}
-            and point it at your own server: see{" "}
-            <span className="font-medium text-foreground">docs/self-hosting.md</span>.
-          </>
-        }
-      />
+      <SettingsSection>
+        <SettingRow
+          id="sync"
+          label="Sync"
+          aside={
+            <Badge variant="outline" className="ml-1 text-2xs">
+              Not in this build
+            </Badge>
+          }
+          description={
+            <>
+              This copy of YapStack was built without the optional sync feature, so
+              there is nothing to set up here — everything you record stays on this
+              device. Official releases include sync. To build it yourself, compile
+              with{" "}
+              <code className="rounded bg-muted px-1 py-0.5 font-mono">--features sync</code>{" "}
+              and point it at your own server: see{" "}
+              <span className="font-medium text-foreground">docs/self-hosting.md</span>.
+            </>
+          }
+        />
+      </SettingsSection>
     );
   }
 
@@ -262,14 +264,16 @@ export function SyncTab() {
 
   return (
     <>
-      <SettingRow
-        id="sync"
-        label="Sync"
-        description="Your notes and recordings, the same on every device."
-        control={<StatusBadge display={display} />}
-      >
-        <SyncStatusLine status={status} display={display} />
-      </SettingRow>
+      <SettingsSection>
+        <SettingRow
+          id="sync"
+          label="Sync"
+          description="Your notes and recordings, the same on every device."
+          control={<StatusBadge display={display} />}
+        >
+          <SyncStatusLine status={status} display={display} />
+        </SettingRow>
+      </SettingsSection>
 
       <div className="flex flex-col gap-2 py-2 empty:hidden">
         {/* Pinned verbatim connection error (never auto-routed, must-preserve). The drain

@@ -35,10 +35,12 @@ import { SettingRow, SettingsSection } from "./SettingRow";
 export function AboutTab({ onOpenGeneral }: { onOpenGeneral: () => void }) {
   return (
     <>
-      <UpdatesRow />
-      <WelcomeRow />
+      <SettingsSection>
+        <UpdatesRow />
+        <WelcomeRow />
+      </SettingsSection>
       <WhatLeaves onOpenGeneral={onOpenGeneral} />
-      <p className="mt-7.5 text-xs/4 text-muted-foreground">
+      <p className="mt-8 px-1 text-xs/4 text-muted-foreground">
         ✨ by{" "}
         <a
           href="https://hookr.dev"
@@ -131,7 +133,7 @@ function UpdatesRow() {
   };
 
   return (
-    <div data-setting-id="updates" className="pt-1 pb-2">
+    <div data-setting-id="updates" className="py-3">
       <div className="flex items-center gap-3">
         <span className="flex size-9 flex-none items-center justify-center" aria-hidden>
           <span

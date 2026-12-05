@@ -25,7 +25,7 @@ export function AdvancedFold({
     <Collapsible
       open={open}
       onOpenChange={setOpen}
-      className={cn("group/fold mt-9", className)}
+      className={cn("group/fold mt-8", className)}
     >
       <CollapsibleTrigger className="-ml-0.5 inline-flex items-center gap-1 rounded-sm py-0.75 pr-1.5 pl-0.5 font-medium text-muted-foreground outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
         <ChevronRight
