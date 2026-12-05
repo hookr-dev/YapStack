@@ -42,6 +42,14 @@ function availableSeconds(buffer: BufferStatusDto): number {
   );
 }
 
+/** The Rewind length set in Settings, as the buffers report it. */
+function capacitySeconds(buffer: BufferStatusDto): number {
+  return Math.max(
+    buffer.mic?.capacity_seconds ?? 0,
+    buffer.system?.capacity_seconds ?? 0,
+  );
+}
+
 /** The menu bar / tray panel window. Presence comes from Rust; everything
  *  else comes from the main window as snapshots, so this webview never
  *  loads the store or the database. */
@@ -52,6 +60,7 @@ export function TrayPanel() {
   const [opens, setOpens] = useState(0);
   const [open, setOpen] = useState(false);
   const [rewindSeconds, setRewindSeconds] = useState(0);
+  const [rewindCapacity, setRewindCapacity] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [outcome, setOutcome] = useState<ItemOutcome | null>(null);
   const [needsAccessibility, setNeedsAccessibility] = useState(false);
@@ -81,7 +90,9 @@ export function TrayPanel() {
     if (!open) return;
     let active = true;
     const take = (buffer: BufferStatusDto) => {
-      if (active) setRewindSeconds(availableSeconds(buffer));
+      if (!active) return;
+      setRewindSeconds(availableSeconds(buffer));
+      setRewindCapacity(capacitySeconds(buffer));
     };
     const unlisten = listenEvent(EVENTS.BUFFER_INFO, take);
     void commands.getBufferInfo().then((r) => {
@@ -149,6 +160,7 @@ export function TrayPanel() {
         presence={presence}
         snapshot={snapshot}
         rewindSeconds={rewindSeconds}
+        rewindCapacity={rewindCapacity}
         now={now}
         outcome={outcome}
         needsAccessibility={needsAccessibility}

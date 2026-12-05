@@ -170,6 +170,13 @@
       "why": "Tailwind binding for --listening.",
       "decision": "#186"
     },
+    "--color-ready": {
+      "values": {
+        "@theme inline": "var(--ready)"
+      },
+      "why": "Tailwind binding for --ready (bg-ready).",
+      "decision": "owner ruling 2026-12-04: green Ready dot restored"
+    },
     "--color-record": {
       "values": {
         "@theme inline": "var(--record)"
@@ -499,8 +506,16 @@
         ":root": "oklch(0.30 0.010 65)",
         ".dark": "oklch(0.88 0.004 60)"
       },
-      "why": "Passive always-on buffer (Rewind on, nothing recording): a quiet neutral ink dot instead of green.",
+      "why": "Passive always-on buffer drawn as a signal: the status card's live traces, Rewind's fill bar and the Diagnostics level meter. Neutral ink. The healthy status dot itself is --ready (owner ruling 2026-12-04).",
       "decision": "#186"
+    },
+    "--ready": {
+      "values": {
+        ":root": "oklch(0.52 0.11 150)",
+        ".dark": "oklch(0.74 0.12 150)"
+      },
+      "why": "On and healthy (Ready: Rewind on, nothing recording, nothing wrong). Only the status dot and its matching glyph on every surface that shows Rewind's status. Never warnings, buttons, text, fills or outcomes. The hue of the deleted --success, which passes 3:1 as a non-text dot: light 4.79:1 on --background and 5.01:1 on --card; dark 8.83:1 on --background and 8.24:1 on --card.",
+      "decision": "owner ruling 2026-12-04: green Ready dot restored (narrows ruling 6)"
     },
     "--record": {
       "values": {
@@ -876,6 +891,18 @@
       "background": "--background",
       "min": 3,
       "why": "Focus indicators are non-text UI: 3:1 against the page (owner ruling 2)."
+    },
+    {
+      "foreground": "--ready",
+      "background": "--background",
+      "min": 3,
+      "why": "The Ready dot is non-text UI: 3:1 against the page (owner ruling 2026-12-04)."
+    },
+    {
+      "foreground": "--ready",
+      "background": "--card",
+      "min": 3,
+      "why": "The Ready dot inside the status card and popovers: 3:1."
     },
     {
       "foreground": "--category-1",
