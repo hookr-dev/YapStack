@@ -564,7 +564,7 @@
   }
   .markdown-hud code,
   .markdown-hud pre {
-    background: oklch(1 0 0 / 10%);
+    background: color-mix(in oklch, var(--hud-foreground) 10%, transparent);
   }
   .markdown-hud blockquote,
   .markdown-hud hr {
@@ -572,11 +572,11 @@
     color: var(--hud-muted);
   }
   .markdown-hud ::selection {
-    background: oklch(1 0 0 / 25%);
+    background: color-mix(in oklch, var(--hud-foreground) 25%, transparent);
   }
   .hud-scroll {
     scrollbar-width: thin;
-    scrollbar-color: oklch(1 0 0 / 22%) transparent;
+    scrollbar-color: color-mix(in oklch, var(--hud-foreground) 22%, transparent) transparent;
   }
 
   .keybind-display {
