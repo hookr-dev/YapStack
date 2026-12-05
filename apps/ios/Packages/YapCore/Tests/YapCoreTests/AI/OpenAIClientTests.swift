@@ -35,11 +35,12 @@ struct OpenAIClientTests {
         let server = try StubHTTPServer()
         try await server.start()
         defer { server.stop() }
-        server.route("/v1/models", .json(#"{"data":[{"id":"claude-haiku-5-5"}]}"#))
+        server.route("/v1/models?limit=1000", .json(#"{"data":[{"id":"claude-haiku-5-5"}]}"#))
 
         let models = try await client.listModels(kind: .anthropic, baseURL: server.baseURL, key: " sk-ant-test ")
 
         #expect(models == ["claude-haiku-5-5"])
+        #expect(server.requests.map(\.path) == ["/v1/models?limit=1000"])
         let headers = try #require(server.requests.first).headers
         #expect(headers["x-api-key"] == "sk-ant-test")
         #expect(headers["anthropic-version"] == "2023-06-01")
@@ -90,6 +91,25 @@ struct OpenAIClientTests {
 
         await #expect(throws: ModelListError(failure, "HTTP \(status)")) {
             try await client.listModels(kind: .openai, baseURL: server.baseURL, key: nil)
+        }
+    }
+
+    static let geminiBadKey =
+        #"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}"#
+
+    @Test(arguments: [
+        (AIProviderKind.gemini, geminiBadKey, ModelListError.Failure.keyRejected),
+        (.gemini, #"{"error":{"code":400,"message":"Bad request","status":"INVALID_ARGUMENT"}}"#, .other),
+        (.openai, geminiBadKey, .other),
+    ])
+    func onlyGeminisBadKey400IsAKeyRejection(kind: AIProviderKind, body: String, failure: ModelListError.Failure) async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json(body, status: 400))
+
+        await #expect(throws: ModelListError(failure, "HTTP 400")) {
+            try await client.listModels(kind: kind, baseURL: server.baseURL, key: "AIzaBad")
         }
     }
 

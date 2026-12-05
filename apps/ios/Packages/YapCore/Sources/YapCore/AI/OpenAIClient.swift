@@ -88,7 +88,8 @@ public struct OpenAICompatibleClient: Sendable {
     /// Refresh checks it. The key goes in `Authorization: Bearer` when there is one, except for
     /// Anthropic.
     public func listModels(kind: AIProviderKind, baseURL: String, key: String?) async throws(ModelListError) -> [String] {
-        guard let url = endpoint(baseURL, "models") else {
+        // Anthropic pages its list at 20 models.
+        guard let url = endpoint(baseURL, kind == .anthropic ? "models?limit=1000" : "models") else {
             throw ModelListError(.notCompatible, "The address isn't a URL")
         }
         var request = URLRequest(url: url, timeoutInterval: Self.listTimeout)
@@ -113,6 +114,11 @@ public struct OpenAICompatibleClient: Sendable {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { throw ModelListError(.keyRejected, "HTTP \(status)") }
+        // Gemini answers a bad key with 400 INVALID_ARGUMENT, not 401.
+        if status == 400, kind == .gemini,
+           String(decoding: data, as: UTF8.self).range(of: "api key", options: .caseInsensitive) != nil {
+            throw ModelListError(.keyRejected, "HTTP 400")
+        }
         if status == 404 { throw ModelListError(.notCompatible, "HTTP 404") }
         guard (200..<300).contains(status) else { throw ModelListError(.other, "HTTP \(status)") }
         struct List: Decodable {

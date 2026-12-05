@@ -7,15 +7,45 @@ public enum ProviderGroup: CaseIterable, Sendable {
 
 /// The AI providers YapStack connects to. The raw values are the desktop's `AIProviderKind`
 /// (`PROVIDER_KINDS`), so a model reference means the same kind on both, plus one iPhone kind:
-/// Apple's on-device model, which never sends text off this iPhone. Cases are declared in the
-/// order Connect offers them.
-public enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Sendable {
-    case foundationModels = "foundation-models"
+/// Apple's on-device model, which never sends text off this iPhone.
+public enum AIProviderKind: Hashable, Codable, CaseIterable, RawRepresentable, Identifiable, Sendable {
+    case foundationModels
     case openai, anthropic, gemini, openrouter
     case ollama, lmstudio, llamacpp
     case custom
+    /// A kind this build doesn't know: another device's, or a later build's. Choices sync, so
+    /// it is kept and written back as read, and resolves Unavailable. Connect never offers it.
+    case unknown(String)
+
+    /// The known kinds, in the order Connect offers them.
+    public static let allCases: [AIProviderKind] = [
+        .foundationModels, .openai, .anthropic, .gemini, .openrouter, .ollama, .lmstudio, .llamacpp, .custom,
+    ]
+
+    public init(rawValue: String) {
+        self = Self.allCases.first { $0.rawValue == rawValue } ?? .unknown(rawValue)
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .foundationModels: "foundation-models"
+        case .openai: "openai"
+        case .anthropic: "anthropic"
+        case .gemini: "gemini"
+        case .openrouter: "openrouter"
+        case .ollama: "ollama"
+        case .lmstudio: "lmstudio"
+        case .llamacpp: "llamacpp"
+        case .custom: "custom"
+        case let .unknown(raw): raw
+        }
+    }
 
     public var id: String { rawValue }
+
+    public var isUnknown: Bool {
+        if case .unknown = self { true } else { false }
+    }
 
     /// One row of the kinds table. The values equal the desktop's `PROVIDER_KINDS`, except
     /// that local servers have only a port here: the iPhone reaches them at the computer's
@@ -75,6 +105,8 @@ public enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Sendabl
                 name: "Custom server", group: .custom,
                 tagline: "Any address that speaks the OpenAI API, such as Groq, Mistral or vLLM"
             )
+        case let .unknown(raw):
+            Info(name: raw, group: .custom, tagline: "")
         }
     }
 
@@ -107,6 +139,16 @@ public enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Sendabl
         return allCases
             .filter { $0.keyPrefix.map(trimmed.hasPrefix) ?? false }
             .max { $0.keyPrefix!.count < $1.keyPrefix!.count }
+    }
+
+    /// The cloud kind a key belongs to when its prefix says more than `kind`'s does, or nil. A
+    /// bare "sk-" key is the shape of many providers' keys, so under Anthropic, Gemini or
+    /// OpenRouter it says nothing; an "sk-ant-" key under OpenAI does.
+    public static func kind(forKey key: String, moreSpecificThan kind: AIProviderKind) -> AIProviderKind? {
+        guard kind.group == .cloud, let keyKind = Self.kind(forKey: key), keyKind != kind, keyKind.group == .cloud,
+              (keyKind.keyPrefix?.count ?? 0) > (kind.keyPrefix?.count ?? 0)
+        else { return nil }
+        return keyKind
     }
 }
 

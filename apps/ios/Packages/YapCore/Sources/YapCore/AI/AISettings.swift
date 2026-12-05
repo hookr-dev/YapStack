@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// The AI settings and the dictation slots on this iPhone, and every change to them. Only the
 /// app writes them. Both files sit in the App Group so the keyboard can read them, and keys sit
@@ -9,6 +10,8 @@ public final class AISettings {
     public private(set) var config: AIConfig
     public private(set) var slots: [DictationSlot]
 
+    /// Nil when there is no file, or when the file couldn't be read: then changes stay in memory
+    /// and never overwrite what's there.
     @ObservationIgnored private let configFile: SharedFile<AIConfig>?
     @ObservationIgnored private let slotsFile: SharedFile<[DictationSlot]>?
     @ObservationIgnored public let keys: any ProviderKeyStore
@@ -25,14 +28,26 @@ public final class AISettings {
         rewriter: TextRewriter? = nil,
         onDeviceReason: @escaping @Sendable () -> String? = { OnDeviceModel.unavailableReason() }
     ) {
-        self.configFile = configFile
-        self.slotsFile = slotsFile
+        (config, self.configFile) = Self.open(configFile, orElse: .empty)
+        (slots, self.slotsFile) = Self.open(slotsFile, orElse: DictationSlot.defaults)
         self.keys = keys
         self.client = client
         self.rewriter = rewriter ?? TextRewriter(keys: keys, client: client)
         self.onDeviceReason = onDeviceReason
-        config = configFile?.read() ?? .empty
-        slots = slotsFile?.read() ?? DictationSlot.defaults
+    }
+
+    /// The file's value and the file to save to. An unreadable file gives the defaults and no
+    /// file to save to, so it is never replaced by them.
+    private static func open<Value>(_ file: SharedFile<Value>?, orElse defaults: Value) -> (Value, SharedFile<Value>?) {
+        switch file?.load() {
+        case nil, .absent: return (defaults, file)
+        case let .value(value): return (value, file)
+        case let .unreadable(error):
+            Logger(subsystem: "dev.yapstack.app", category: "ai-settings").error(
+                "Not saving over unreadable \(file!.url.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)"
+            )
+            return (defaults, nil)
+        }
     }
 
     /// The files in the App Group container, or nil when the container isn't available.

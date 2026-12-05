@@ -12,7 +12,7 @@ public extension AIProviderKind {
     var hasMark: Bool {
         switch self {
         case .openai, .anthropic, .gemini, .openrouter, .ollama, .lmstudio, .foundationModels: true
-        case .llamacpp, .custom: false
+        case .llamacpp, .custom, .unknown: false
         }
     }
 }
