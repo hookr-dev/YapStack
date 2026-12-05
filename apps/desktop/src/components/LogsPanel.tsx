@@ -35,9 +35,9 @@ const LEVEL_STYLES: Record<LogEntry["level"], LevelStyle> = {
     message: "text-destructive/90",
   },
   WARN: {
-    row: "bg-yellow-500/[0.07]",
-    level: "text-yellow-500",
-    message: "text-yellow-200",
+    row: "bg-muted/60",
+    level: "font-semibold text-foreground",
+    message: "text-foreground",
   },
   INFO: {
     row: "",

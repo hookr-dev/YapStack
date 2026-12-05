@@ -44,7 +44,7 @@ export type SyncDisplayState =
   | "unreachable"
   | "error";
 
-export type SyncDisplayTone = "muted" | "active" | "amber" | "destructive";
+export type SyncDisplayTone = "muted" | "active" | "attention" | "destructive";
 
 /** Icon key from the single agreed lucide map (plan §3). Tone disambiguates the
  *  two `cloud-alert` uses (amber auth-expired vs destructive error). */
@@ -131,7 +131,7 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     return {
       state: "waiting-approval",
       label: "Waiting for approval",
-      tone: "amber",
+      tone: "attention",
       icon: "device-alert",
       motion: false,
       tooltip: "Waiting for approval from one of your other devices",
@@ -146,7 +146,7 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     return {
       state: "approval-needed",
       label,
-      tone: "amber",
+      tone: "attention",
       icon: "device-alert",
       motion: false,
       tooltip:
@@ -185,7 +185,7 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     return {
       state: "unreachable",
       label: "Can't reach relay",
-      tone: "amber",
+      tone: "attention",
       icon: "cloud-off",
       motion: false,
       tooltip: serverUrl ? `Can't reach ${hostOf(serverUrl)}` : "Can't reach relay",
@@ -197,7 +197,7 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     return {
       state: "auth-expired",
       label: "Sign in again to sync",
-      tone: "amber",
+      tone: "attention",
       icon: "cloud-alert",
       motion: false,
       tooltip: "Sign in again to sync",
@@ -276,7 +276,7 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     return {
       state: "quarantined",
       label,
-      tone: "amber",
+      tone: "attention",
       icon: "cloud-alert",
       motion: false,
       tooltip: label,
