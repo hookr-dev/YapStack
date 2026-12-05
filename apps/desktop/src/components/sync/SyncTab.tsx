@@ -68,7 +68,7 @@ const IDLE_POLL_MS = 5000;
  *    the {@link SyncSetupWizard}. Nothing to configure on the page itself. A device
  *    that left setup half-done sees the same hero as "Continue setup".
  *  - ON: the status under the heading, then your devices as tiles (a requesting device
- *    is amber with Review; "Add a device" opens a short guide), then the audio rows,
+ *    is highlighted with Review; "Add a device" opens a short guide), then the audio rows,
  *    then Server and Account as quiet rows. Warnings sit directly under the heading.
  *
  * One `deriveSyncDisplay` derivation feeds the badge, the status line and the sidebar
@@ -204,7 +204,7 @@ export function SyncTab() {
     if (midway && syncStatus?.removed) {
       return (
         <>
-          <div className="flex flex-col items-center rounded-xl border bg-gradient-to-b from-amber-500/[0.08] to-transparent px-6 py-8 text-center">
+          <div className="flex flex-col items-center rounded-xl border bg-gradient-to-b from-muted to-transparent px-6 py-8 text-center">
             <DevicesIllustration className="mb-5" />
             <h3 className="mb-1 text-base font-semibold">This device was removed</h3>
             <p className="mb-5 max-w-sm text-xs text-muted-foreground">
@@ -285,8 +285,8 @@ export function SyncTab() {
       )}
 
       {authExpired && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3">
-          <div className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
+        <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/40 p-3">
+          <div className="flex items-center gap-2 text-xs text-foreground">
             <ShieldAlert className="h-4 w-4 shrink-0" />
             Your sign-in expired. Sign in again to keep syncing.
           </div>
@@ -297,7 +297,7 @@ export function SyncTab() {
       )}
 
       {status.removed && (
-        <Alert className="border-amber-500/40 bg-amber-500/5 text-amber-700 dark:text-amber-400">
+        <Alert>
           <ShieldAlert className="h-4 w-4" />
           <AlertTitle>This device was removed</AlertTitle>
           <AlertDescription className="flex items-center justify-between gap-3 text-xs">
@@ -312,7 +312,7 @@ export function SyncTab() {
         </Alert>
       )}
       {status.versionAdvisory && (
-        <Alert className="border-amber-500/40 bg-amber-500/5 text-amber-700 dark:text-amber-400">
+        <Alert>
           <ShieldAlert className="h-4 w-4" />
           <AlertTitle>A newer YapStack is available for this relay</AlertTitle>
           <AlertDescription className="text-xs">{status.versionAdvisory.raw}</AlertDescription>
@@ -323,7 +323,7 @@ export function SyncTab() {
         onRemove={status.removed ? undefined : handleRemoveDevice}
       />
       {(status.syncTableSetupFailures?.length ?? 0) > 0 && (
-        <Alert className="border-amber-500/40 bg-amber-500/5 text-amber-700 dark:text-amber-400">
+        <Alert>
           <ShieldAlert className="h-4 w-4" />
           <AlertTitle>Part of this device's sync setup didn't finish</AlertTitle>
           <AlertDescription className="text-xs">
@@ -602,10 +602,9 @@ function SyncCapabilityNoticeRow({
 }) {
   const notice = status.capabilityNotice;
   if (!notice) return null;
-  const amber = "border-amber-500/40 bg-amber-500/5 text-amber-700 dark:text-amber-400";
   if (notice.kind === "update-required") {
     return (
-      <Alert className={amber}>
+      <Alert>
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Update YapStack to keep syncing</AlertTitle>
         <AlertDescription className="text-xs">
@@ -617,7 +616,7 @@ function SyncCapabilityNoticeRow({
   }
   if (notice.kind === "another-device-needs-update") {
     return (
-      <Alert className={amber}>
+      <Alert>
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Another device needs you to update YapStack</AlertTitle>
         <AlertDescription className="text-xs">
@@ -629,7 +628,7 @@ function SyncCapabilityNoticeRow({
   }
   if (notice.kind === "relay-needs-update") {
     return (
-      <Alert className={amber}>
+      <Alert>
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Your sync server needs an update</AlertTitle>
         <AlertDescription className="text-xs">
@@ -640,7 +639,7 @@ function SyncCapabilityNoticeRow({
     );
   }
   return (
-    <Alert className={amber}>
+    <Alert>
       <ShieldAlert className="h-4 w-4" />
       <AlertTitle>Waiting for other devices to update</AlertTitle>
       <AlertDescription className="space-y-2 text-xs">
@@ -673,7 +672,7 @@ function SyncCapabilityNoticeRow({
   );
 }
 
-/** A requesting device: amber, with the Review button that opens the ceremony. */
+/** A requesting device: neutral, with the Review button that opens the ceremony. */
 function PendingDeviceTile({
   device,
   status,
@@ -683,13 +682,13 @@ function PendingDeviceTile({
 }) {
   const { Icon } = platformLook(device.platform);
   return (
-    <TileShell className="border-amber-500/40 bg-amber-500/5">
-      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
+    <TileShell className="bg-muted/40">
+      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-accent text-foreground">
         <Icon className="h-4 w-4" />
       </span>
       <div className="min-w-0 space-y-0.5">
         <p className="truncate text-xs font-medium">{device.label ?? "New device"}</p>
-        <p className="text-2xs text-amber-700 dark:text-amber-300">Wants to join</p>
+        <p className="text-2xs text-foreground">Wants to join</p>
       </div>
       <DeviceApprovalDialog
         device={device}
@@ -785,8 +784,8 @@ function SyncStatusLine({ status, display }: { status: SyncStatus; display: Sync
       <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
     ) : display.state === "error" ? (
       <AlertTriangle className="h-3.5 w-3.5 text-destructive" />
-    ) : display.tone === "amber" ? (
-      <ShieldAlert className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+    ) : display.tone === "attention" ? (
+      <ShieldAlert className="h-3.5 w-3.5 text-foreground" />
     ) : (
       <ShieldCheck className="h-3.5 w-3.5 text-primary" />
     );
@@ -798,8 +797,8 @@ function SyncStatusLine({ status, display }: { status: SyncStatus; display: Sync
         className={`flex items-center gap-1.5 text-xs ${
           display.tone === "destructive"
             ? "text-destructive"
-            : display.tone === "amber"
-              ? "text-amber-600 dark:text-amber-400"
+            : display.tone === "attention"
+              ? "text-foreground"
               : "text-muted-foreground"
         }`}
       >
@@ -815,11 +814,11 @@ function StatusBadge({ display }: { display: SyncDisplay }) {
   if (display.tone === "destructive") {
     return <Badge variant="destructive" className={cls}>{display.label}</Badge>;
   }
-  if (display.tone === "amber") {
+  if (display.tone === "attention") {
     return (
       <Badge
         variant="outline"
-        className={`${cls} border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400`}
+        className={`${cls} border-foreground/30 text-foreground`}
       >
         {display.label}
       </Badge>
@@ -883,11 +882,11 @@ function AudioBackupRow({ status, onRetried }: { status: SyncStatus; onRetried: 
     audio.state === "uploading" ? (
       <Loader2 className="h-3 w-3 animate-spin text-primary" />
     ) : audio.state === "failed" ? (
-      <AlertTriangle className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+      <AlertTriangle className="h-3 w-3 text-destructive" />
     ) : audio.state === "incomplete" ? (
       // Lighter than `failed`: nothing needs the user — the walk lost a race with the
       // boot write-lock and retries by itself next launch.
-      <ShieldAlert className="h-3 w-3 text-amber-600/80 dark:text-amber-400/80" />
+      <ShieldAlert className="h-3 w-3 text-muted-foreground" />
     ) : (
       <ShieldCheck className="h-3 w-3 text-primary" />
     );
@@ -898,7 +897,7 @@ function AudioBackupRow({ status, onRetried }: { status: SyncStatus; onRetried: 
         <Label className="text-xs">Audio backup</Label>
         <p
           className={`flex items-center gap-1.5 text-2xs ${
-            audio.state === "failed" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground"
+            audio.state === "failed" ? "text-destructive" : "text-muted-foreground"
           }`}
         >
           {icon}
