@@ -26,7 +26,8 @@ const TEST_SLOT = {
   id: "test-slot-1",
   name: "Test Dictation",
   enabled: true,
-  profileId: null,
+  style: "standard" as const,
+  model: "off" as const,
   prompt: "",
   outputAction: "paste" as const,
 };
@@ -225,5 +226,22 @@ describe("DictationTab", () => {
     // Should still be in recording mode
     expect(screen.getByText("Press keys...")).toBeInTheDocument();
     expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows the style and AI rewrite on every slot, and changes the style", async () => {
+    setupDictationEnabled();
+    const updateSettings = vi.fn();
+    useAppStore.setState({ updateSettings });
+    render(<DictationTab />);
+
+    const group = screen.getByRole("radiogroup", { name: "Style for Test Dictation" });
+    expect(screen.getByRole("radio", { name: "Standard" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("button", { name: /AI rewrite model for Test Dictation: Off/ })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("radio", { name: "Formal" }));
+    expect(updateSettings.mock.calls[0][0].dictation.slots[0].style).toBe("formal");
+
+    fireEvent.keyDown(group, { key: "ArrowLeft" });
+    expect(updateSettings.mock.calls[1][0].dictation.slots[0].style).toBe("verbatim");
   });
 });

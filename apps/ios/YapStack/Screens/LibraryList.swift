@@ -24,35 +24,52 @@ enum LibraryFilter: CaseIterable, Hashable {
         }
     }
 
-    func includes(_ recording: Recording) -> Bool {
+    /// A session from elsewhere has no kind, so it shows under All only.
+    func includes(_ item: LibraryEntry) -> Bool {
         switch self {
         case .all: true
-        case .meetings: recording.kind == .meeting
-        case .voiceNotes: recording.kind == .voiceNote
+        case .meetings: item.kind == .meeting
+        case .voiceNotes: item.kind == .voiceNote
         }
     }
 }
 
-/// One library, as on the desktop: Pinned first, then Today, Yesterday and dated days.
+/// One library, as on the desktop: recordings still waiting for a transcript, then Pinned, then
+/// Today, Yesterday and dated days. Search runs the desktop's full-text search over the library.
 struct LibraryList: View {
     @Environment(CaptureModel.self) private var model
     @Binding var filter: LibraryFilter
-    let open: (Recording.ID) -> Void
+    let open: (LibraryEntry.ID) -> Void
     @State private var query = ""
-    @State private var pendingDelete: Recording?
+    /// Nil until the current query's search returns.
+    @State private var results: [(item: LibraryEntry, snippet: String?)]?
+    @State private var pendingDelete: LibraryEntry?
+
+    private var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
-        let saved = model.recordings.filter { $0.state != .capturing }
-        let sections = LibrarySections().sections(of: saved.filter(filter.includes), matching: query)
+        let items = model.items
         // Search stays attached in both states: attached late, iOS moves the field to the bottom bar.
         Group {
-            if saved.isEmpty {
+            if items.isEmpty {
                 EmptyLibrary()
             } else {
-                list(saved: saved, sections: sections)
+                list(items: items)
             }
         }
         .searchable(text: $query, placement: .navigationBarDrawer, prompt: "Search recordings")
+        .task(id: SearchKey(query: query, items: items)) {
+            guard isSearching else {
+                results = nil
+                return
+            }
+            // Typing settles before the search runs.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let found = await model.search(query)
+            guard !Task.isCancelled else { return }
+            results = found
+        }
         #if DEBUG
         .task {
             if let seeded = UserDefaults.standard.string(forKey: "libraryQuery") { query = seeded }
@@ -63,15 +80,20 @@ struct LibraryList: View {
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
             titleVisibility: .visible,
             presenting: pendingDelete
-        ) { recording in
-            Button("Delete Recording", role: .destructive) { model.delete(recording) }
+        ) { item in
+            Button("Delete Recording", role: .destructive) { model.delete(item) }
         } message: { _ in
             Text("The audio and transcript will be deleted from this iPhone.")
         }
     }
 
-    private func list(saved: [Recording], sections: [LibrarySection]) -> some View {
-        List {
+    private func list(items: [LibraryEntry]) -> some View {
+        let sections: [LibrarySection] = if isSearching {
+            searchSections
+        } else {
+            LibrarySections().sections(of: items.filter(filter.includes))
+        }
+        return List {
             Picker("Show", selection: $filter) {
                 ForEach(LibraryFilter.allCases, id: \.self) { Text($0.title).tag($0) }
             }
@@ -79,7 +101,8 @@ struct LibraryList: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 0, trailing: 16))
             .listRowSeparator(.hidden)
 
-            if model.speechModel != .ready, saved.contains(where: { $0.state == .transcriptionFailed(.speechModelMissing) }) {
+            if model.speechModel != .ready,
+               items.contains(where: { $0.pendingRecording?.state == .transcriptionFailed(.speechModelMissing) }) {
                 SpeechModelRow()
                     .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 4, trailing: 16))
                     .listRowSeparator(.hidden)
@@ -87,21 +110,21 @@ struct LibraryList: View {
 
             ForEach(sections) { section in
                 Section {
-                    ForEach(section.recordings) { recording in
-                        NavigationLink(value: recording.id) {
-                            LibraryRow(recording: recording)
+                    ForEach(section.items) { item in
+                        NavigationLink(value: item.id) {
+                            LibraryRow(item: item, snippet: snippets[item.id])
                         }
                         .listRowInsets(EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 16))
-                        .swipeActions(edge: .leading) { pinButton(recording) }
+                        .swipeActions(edge: .leading) { pinButton(item) }
                         .swipeActions(edge: .trailing) {
-                            deleteButton(recording)
-                            shareLink(recording)
+                            deleteButton(item)
+                            shareLink(item)
                         }
                         .contextMenu {
-                            Button("Open", systemImage: "arrow.up.forward.square") { open(recording.id) }
-                            pinButton(recording)
+                            Button("Open", systemImage: "arrow.up.forward.square") { open(item.id) }
+                            pinButton(item)
                             Divider()
-                            deleteButton(recording)
+                            deleteButton(item)
                         }
                     }
                     .listSectionSeparator(.hidden)
@@ -118,39 +141,63 @@ struct LibraryList: View {
         .scrollContentBackground(.hidden)
         .overlay {
             if sections.isEmpty {
-                if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                if !isSearching {
                     Text(filter.emptyTitle)
                         .font(.subheadline)
                         .foregroundStyle(.inkSecondary)
-                } else {
+                } else if results != nil {
                     ContentUnavailableView.search(text: query)
                 }
             }
         }
     }
 
-    private func pinButton(_ recording: Recording) -> some View {
+    /// Matches in rank order, under one header, filtered like the list.
+    private var searchSections: [LibrarySection] {
+        let found = (results ?? []).map(\.item).filter(filter.includes)
+        guard !found.isEmpty else { return [] }
+        return [LibrarySection(id: .results, title: "Results", items: found)]
+    }
+
+    private var snippets: [LibraryEntry.ID: String] {
+        guard isSearching, let results else { return [:] }
+        return Dictionary(results.compactMap { r in r.snippet.map { (r.item.id, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func pinButton(_ item: LibraryEntry) -> some View {
         Button(
-            recording.isPinned ? "Unpin" : "Pin",
-            systemImage: recording.isPinned ? "pin.slash" : "pin"
+            item.isPinned ? "Unpin" : "Pin",
+            systemImage: item.isPinned ? "pin.slash" : "pin"
         ) {
-            model.setPinned(!recording.isPinned, recording)
+            model.setPinned(!item.isPinned, item)
         }
     }
 
-    private func deleteButton(_ recording: Recording) -> some View {
-        Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = recording }
+    private func deleteButton(_ item: LibraryEntry) -> some View {
+        Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = item }
     }
 
     /// The transcript when there is one; otherwise the saved audio.
     @ViewBuilder
-    private func shareLink(_ recording: Recording) -> some View {
-        if case .transcribed(let text) = recording.state {
-            ShareLink(item: text) { Label("Share", systemImage: "square.and.arrow.up") }
-        } else {
-            ShareLink(item: model.store.audioURL(for: recording)) { Label("Share", systemImage: "square.and.arrow.up") }
+    private func shareLink(_ item: LibraryEntry) -> some View {
+        if let recording = item.pendingRecording {
+            if case .transcribed(let text) = recording.state {
+                ShareLink(item: text) { Label("Share", systemImage: "square.and.arrow.up") }
+            } else {
+                ShareLink(item: model.store.audioURL(for: recording)) { Label("Share", systemImage: "square.and.arrow.up") }
+            }
+        } else if let library = model.library {
+            ShareLink(item: TranscriptExport(sessionID: item.id, library: library), preview: SharePreview(item.title)) {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
         }
     }
+}
+
+/// Reruns the search when the query or the library changes.
+private struct SearchKey: Equatable {
+    let query: String
+    let items: [LibraryEntry]
 }
 
 /// The explainer lives here only: the first thing a new user reads.

@@ -1,6 +1,8 @@
 import Foundation
 
-/// Recordings on disk: one JSON index plus one audio file per recording, newest first.
+/// Recordings on disk: one JSON index plus one audio file per recording, newest first. The index
+/// holds recordings on their way to a transcript; a transcribed one moves to the library database
+/// and its audio stays here, named by its id.
 public struct RecordingStore: Sendable {
     public let directory: URL
 
@@ -12,6 +14,10 @@ public struct RecordingStore: Sendable {
 
     public func audioURL(for recording: Recording) -> URL {
         directory.appending(path: recording.audioFileName, directoryHint: .notDirectory)
+    }
+
+    public func audioURL(id: UUID) -> URL {
+        directory.appending(path: "\(id.uuidString).caf", directoryHint: .notDirectory)
     }
 
     public func load() throws -> [Recording] {
@@ -40,6 +46,15 @@ public struct RecordingStore: Sendable {
             try FileManager.default.removeItem(at: audio)
         }
         return recordings
+    }
+
+    /// Drops the recording from the index and keeps its audio.
+    @discardableResult
+    public func removeEntry(_ id: Recording.ID) throws -> [Recording] {
+        let recordings = try load()
+        let remaining = recordings.filter { $0.id != id }
+        if remaining.count != recordings.count { try write(remaining) }
+        return remaining
     }
 
     /// Settles recordings a previous run left mid-flight and returns them: `capturing` becomes

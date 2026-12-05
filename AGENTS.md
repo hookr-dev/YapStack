@@ -108,7 +108,7 @@ Agent should respect these without being asked.
 - Committing locally on a non-`main` branch.
 
 ### Ask first
-- **Database schema migrations** (`apps/desktop/src-tauri/src/db.rs` versioned migrations, frontend `getDb()` runtime patches). Schema bumps require an [ADR](docs/adr/) and a migration plan.
+- **Database schema migrations** (`crates/yapstack-schema` versioned migrations, frontend `getDb()` runtime patches). Schema bumps require an [ADR](docs/adr/) and a migration plan.
 - **Sidecar IPC protocol changes** (`crates/yapstack-common/src/types.rs` `SidecarRequest`/`SidecarResponse`). Forward/backward compatibility matters across mismatched sidecar/host versions.
 - **Tauri command surface changes** (add/remove/rename in `apps/desktop/src-tauri/src/commands/`). These regenerate TS bindings via specta.
 - **Dependency upgrades** beyond patch level. Especially `tauri`, `parakeet-rs`, `ort`, `react`.

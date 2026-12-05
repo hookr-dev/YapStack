@@ -30,6 +30,7 @@ struct YapStackApp: App {
         let transcription = TranscriptionScheduler(loader: FluidAudioModelLoader(installer: installer))
         let model = CaptureModel(
             directory: .applicationSupportDirectory.appending(path: "Recordings", directoryHint: .isDirectory),
+            databaseURL: .applicationSupportDirectory.appending(path: "yapstack.db", directoryHint: .notDirectory),
             speechInstaller: installer,
             transcription: transcription
         )
