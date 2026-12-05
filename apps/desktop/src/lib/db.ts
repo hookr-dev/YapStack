@@ -43,7 +43,7 @@ export const RECORDING_STALE_THRESHOLD_MINUTES = 3;
  * Parse a SQLite `datetime('now')`-shaped timestamp (`YYYY-MM-DD HH:MM:SS`, UTC,
  * no zone suffix) into epoch millis. Returns `NaN` for an unparseable value.
  */
-function parseDbTimestampMs(ts: string): number {
+export function parseDbTimestampMs(ts: string): number {
   // SQLite emits space-separated UTC with no zone; normalize to ISO-8601 Z.
   return Date.parse(ts.replace(" ", "T") + "Z");
 }

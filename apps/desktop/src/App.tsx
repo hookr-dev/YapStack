@@ -11,6 +11,7 @@ import { useInsightEngine } from "@/hooks/useInsightEngine";
 import { useInsightOverlayController } from "@/hooks/useInsightOverlayController";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
 import { usePresenceClaims } from "@/hooks/usePresenceClaims";
+import { useTrayPanelFeed } from "@/hooks/useTrayPanelFeed";
 import { DictationBubble } from "@/components/DictationBubble";
 import { RecordingIndicator } from "@/components/RecordingIndicator";
 import { InsightOverlay } from "@/components/InsightOverlay";
@@ -52,6 +53,7 @@ function MainApp() {
   useInsightOverlayController();
   useUpdateCheck();
   usePresenceClaims();
+  useTrayPanelFeed();
 
   // Apply theme on mount and when setting changes
   useEffect(() => {

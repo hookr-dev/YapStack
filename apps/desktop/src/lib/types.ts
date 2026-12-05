@@ -390,6 +390,9 @@ async getShellPresence() : Promise<ShellPresence> {
 async claimShellPresence(generation: number, claims: PresenceClaim[]) : Promise<void> {
     await TAURI_INVOKE("claim_shell_presence", { generation, claims });
 },
+async hideTrayPanel() : Promise<void> {
+    await TAURI_INVOKE("hide_tray_panel");
+},
 /**
  * Snapshot of recent entries from the in-memory ring buffer.
  * `limit` caps the number returned (default 500 = the full buffer).

@@ -21,6 +21,7 @@ export const tauriCoreMock = () => ({
 export const tauriEventMock = () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
   emit: vi.fn(),
+  emitTo: vi.fn(),
 });
 
 export const tauriWindowMock = () => ({
@@ -175,6 +176,7 @@ export const tauriCommandsMock = () => ({
       },
     }),
     clipboardPaste: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+    hideTrayPanel: vi.fn().mockResolvedValue(undefined),
     applyVolumeDuck: vi.fn().mockResolvedValue(undefined),
     restoreVolume: vi.fn().mockResolvedValue(undefined),
     checkScreenCapturePermission: vi

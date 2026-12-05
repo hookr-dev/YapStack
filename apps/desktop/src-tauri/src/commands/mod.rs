@@ -11,6 +11,7 @@ pub mod silero_vad;
 pub mod system_volume;
 pub mod transcription;
 pub mod transcription_scheduler;
+pub mod tray_panel;
 
 use serde::Serialize;
 use specta::Type;
