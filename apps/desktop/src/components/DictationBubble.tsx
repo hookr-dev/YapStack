@@ -2,13 +2,14 @@ import { useEffect, useState } from "react";
 import { YapStackIcon } from "@/components/YapStackIcon";
 import { EVENTS, listenEvent, type BubbleState } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
+import { useShellPresence } from "@/hooks/useShellPresence";
 
 const stateConfig: Record<
   BubbleState,
-  { label: string; ringColor: string; textColor: string; animate?: string }
+  { label?: string; ringColor: string; textColor: string; animate?: string }
 > = {
+  // Labelled with the slot's name, else the presence words.
   recording: {
-    label: "Dictating",
     ringColor: "ring-capture",
     textColor: "text-foreground",
     animate: "animate-pulse",
@@ -66,6 +67,7 @@ const stateConfig: Record<
 export function DictationBubble() {
   const [state, setState] = useState<BubbleState>("recording");
   const [slotName, setSlotName] = useState<string>("");
+  const presence = useShellPresence();
   useOverlayStyles();
 
   useEffect(() => {
@@ -82,7 +84,8 @@ export function DictationBubble() {
   }, []);
 
   const config = stateConfig[state];
-  const label = state === "recording" && slotName ? slotName : config.label;
+  const label =
+    state === "recording" ? slotName || presence?.title : config.label;
 
   return (
     <div className="flex h-screen w-screen items-center justify-center bg-transparent">

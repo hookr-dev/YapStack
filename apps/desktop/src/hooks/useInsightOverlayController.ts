@@ -26,6 +26,7 @@ export function useInsightOverlayController() {
   const liveInsightStatus = useAppStore((s) => s.liveInsightStatus);
   const liveInsightError = useAppStore((s) => s.liveInsightError);
   const setCurrentInsightId = useAppStore((s) => s.setCurrentInsightId);
+  const hideText = useAppStore((s) => s.settings.hideText);
 
   // Stable string key of the slot ids + names. Used as an emit-effect dep so
   // prompt-textarea keystrokes (which mutate the slots array) don't re-fire the
@@ -169,6 +170,7 @@ export function useInsightOverlayController() {
           error: liveInsightError,
           currentInsightId: state.currentInsightId,
           slots: overlaySlots,
+          hideText,
         });
         log.debug(
           `overlay: emitted state — status=${liveInsightStatus} hasContent=${!!liveInsightResult?.content} hasError=${!!liveInsightError}`,
@@ -188,5 +190,6 @@ export function useInsightOverlayController() {
     liveInsightError,
     currentInsightId,
     slotsKey,
+    hideText,
   ]);
 }

@@ -15,6 +15,7 @@ import { commands } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
 import { log } from "@/lib/logger";
 import { InsightSwitcher } from "@/components/InsightSwitcher";
+import { RedactedText } from "@/components/RedactedText";
 
 const EMPTY: InsightStateEvent = {
   insightName: "",
@@ -24,6 +25,7 @@ const EMPTY: InsightStateEvent = {
   error: null,
   currentInsightId: null,
   slots: [],
+  hideText: false,
 };
 
 /** Height (logical px) of the interactive header strip. The rest of the
@@ -368,6 +370,9 @@ function Body({ state }: { state: InsightStateEvent }) {
         Waiting for the first result…
       </div>
     );
+  }
+  if (state.hideText) {
+    return <RedactedText text={state.content} words={80} />;
   }
   // markdownToBasicHtml runs the output through DOMPurify before returning,
   // so the HTML payload is already safe to inject. The `markdown-overlay`

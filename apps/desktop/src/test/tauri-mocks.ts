@@ -36,12 +36,14 @@ export const tauriWindowMock = () => ({
     hide: vi.fn().mockResolvedValue(undefined),
     show: vi.fn().mockResolvedValue(undefined),
     setFocus: vi.fn().mockResolvedValue(undefined),
+    isVisible: vi.fn().mockResolvedValue(false),
   }),
 });
 
 export const tauriDpiMock = () => ({
   PhysicalPosition: vi.fn(),
   PhysicalSize: vi.fn(),
+  LogicalSize: vi.fn(),
 });
 
 export const tauriWebviewWindowMock = () => ({
@@ -177,6 +179,7 @@ export const tauriCommandsMock = () => ({
     }),
     clipboardPaste: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     hideTrayPanel: vi.fn().mockResolvedValue(undefined),
+    pasteFromPanel: vi.fn().mockResolvedValue({ status: "ok", data: "pasted" }),
     applyVolumeDuck: vi.fn().mockResolvedValue(undefined),
     restoreVolume: vi.fn().mockResolvedValue(undefined),
     checkScreenCapturePermission: vi
@@ -215,6 +218,8 @@ export const tauriCommandsMock = () => ({
       state: "idle",
       title: "Rewind paused",
       detail: null,
+      kept: "Nothing is being saved",
+      action: null,
     }),
     claimShellPresence: vi.fn().mockResolvedValue(undefined),
     getRecentLogs: vi.fn().mockResolvedValue({ status: "ok", data: [] }),

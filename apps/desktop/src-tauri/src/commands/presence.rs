@@ -36,6 +36,13 @@ pub const TITLE_MIC_UNAVAILABLE: &str = "Microphone unavailable";
 pub const TITLE_SPEECH_FAILED: &str = "Speech recognition didn't load";
 pub const DETAIL_SAVING: &str = "Saving…";
 pub const DETAIL_SETTING_UP: &str = "Setting up…";
+pub const KEPT_NOTHING: &str = "Nothing is being saved";
+pub const KEPT_IN_MEMORY: &str = "Keeping recent sound in memory · nothing saved";
+pub const KEPT_RECORDING: &str = "Saving to your recording";
+pub const KEPT_FINISHING: &str = "Finishing your recording";
+pub const KEPT_DICTATION: &str = "Saving this dictation";
+pub const ACTION_RETRY: &str = "Retry";
+pub const ACTION_OPEN_SETTINGS: &str = "Open settings";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -64,7 +71,33 @@ pub struct ShellPresence {
     pub state: PresenceState,
     pub title: &'static str,
     pub detail: Option<&'static str>,
+    /// Whether any audio is being saved, read from capture truth alone.
+    pub kept: &'static str,
+    pub action: Option<PresenceAction>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceActionKind {
+    RetrySpeech,
+    OpenAudioSettings,
+}
+
+/// The one thing the user can do about a `NeedsYou` state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub struct PresenceAction {
+    pub kind: PresenceActionKind,
+    pub label: &'static str,
+}
+
+const RETRY_SPEECH: PresenceAction = PresenceAction {
+    kind: PresenceActionKind::RetrySpeech,
+    label: ACTION_RETRY,
+};
+const OPEN_AUDIO_SETTINGS: PresenceAction = PresenceAction {
+    kind: PresenceActionKind::OpenAudioSettings,
+    label: ACTION_OPEN_SETTINGS,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mic {
@@ -105,24 +138,49 @@ impl CaptureTruth {
     }
 }
 
-type Words = (PresenceState, &'static str, Option<&'static str>);
-
-fn derive(truth: CaptureTruth, claims: &[PresenceClaim]) -> Words {
+/// Mic truth only, so a claim can never make this line say audio is saved
+/// when it isn't, or the reverse.
+fn kept(truth: CaptureTruth) -> &'static str {
     let open = truth.mic == Mic::Open;
-    let (state, title) = if truth.mic == Mic::Failed {
-        (PresenceState::NeedsYou, TITLE_MIC_UNAVAILABLE)
+    if truth.session == Session::Saving {
+        KEPT_FINISHING
     } else if open && truth.session == Session::Recording {
-        (PresenceState::Capture, TITLE_RECORDING)
+        KEPT_RECORDING
     } else if open && truth.dictating {
-        (PresenceState::Capture, TITLE_DICTATING)
-    } else if claims.contains(&PresenceClaim::SpeechFailed) {
-        (PresenceState::NeedsYou, TITLE_SPEECH_FAILED)
-    } else if open && claims.contains(&PresenceClaim::SpeechLoading) {
-        (PresenceState::RewindOn, TITLE_REWIND_ON)
+        KEPT_DICTATION
     } else if open {
-        (PresenceState::RewindOn, TITLE_READY)
+        KEPT_IN_MEMORY
     } else {
-        (PresenceState::Idle, TITLE_IDLE)
+        KEPT_NOTHING
+    }
+}
+
+/// The presence for this truth and these claims, with `seq` left at 0 for
+/// the ledger to number.
+fn derive(truth: CaptureTruth, claims: &[PresenceClaim]) -> ShellPresence {
+    let open = truth.mic == Mic::Open;
+    let (state, title, action) = if truth.mic == Mic::Failed {
+        (
+            PresenceState::NeedsYou,
+            TITLE_MIC_UNAVAILABLE,
+            Some(OPEN_AUDIO_SETTINGS),
+        )
+    } else if open && truth.session == Session::Recording {
+        (PresenceState::Capture, TITLE_RECORDING, None)
+    } else if open && truth.dictating {
+        (PresenceState::Capture, TITLE_DICTATING, None)
+    } else if claims.contains(&PresenceClaim::SpeechFailed) {
+        (
+            PresenceState::NeedsYou,
+            TITLE_SPEECH_FAILED,
+            Some(RETRY_SPEECH),
+        )
+    } else if open && claims.contains(&PresenceClaim::SpeechLoading) {
+        (PresenceState::RewindOn, TITLE_REWIND_ON, None)
+    } else if open {
+        (PresenceState::RewindOn, TITLE_READY, None)
+    } else {
+        (PresenceState::Idle, TITLE_IDLE, None)
     };
     let detail = if state == PresenceState::NeedsYou {
         None
@@ -133,7 +191,14 @@ fn derive(truth: CaptureTruth, claims: &[PresenceClaim]) -> Words {
     } else {
         None
     };
-    (state, title, detail)
+    ShellPresence {
+        seq: 0,
+        state,
+        title,
+        detail,
+        kept: kept(truth),
+        action,
+    }
 }
 
 struct Lease {
@@ -157,6 +222,8 @@ impl Ledger {
                 state: PresenceState::Idle,
                 title: TITLE_IDLE,
                 detail: None,
+                kept: KEPT_NOTHING,
+                action: None,
             },
         }
     }
@@ -180,16 +247,16 @@ impl Ledger {
             Some(lease) if now < lease.expires_at => lease.claims.as_slice(),
             _ => &[],
         };
-        let (state, title, detail) = derive(truth, claims);
-        let current = self.current;
-        if (state, title, detail) == (current.state, current.title, current.detail) {
+        let next = ShellPresence {
+            seq: self.current.seq,
+            ..derive(truth, claims)
+        };
+        if next == self.current {
             return None;
         }
         self.current = ShellPresence {
-            seq: current.seq + 1,
-            state,
-            title,
-            detail,
+            seq: next.seq + 1,
+            ..next
         };
         Some(self.current)
     }
@@ -284,8 +351,87 @@ mod tests {
         ..IDLE
     };
 
+    type Title = (PresenceState, &'static str, Option<&'static str>);
+
     fn state(truth: CaptureTruth, claims: &[PresenceClaim]) -> PresenceState {
-        derive(truth, claims).0
+        derive(truth, claims).state
+    }
+
+    #[test]
+    fn kept_follows_mic_truth_and_ignores_claims() {
+        use PresenceClaim::*;
+        let recording = CaptureTruth {
+            session: Session::Recording,
+            ..REWIND
+        };
+        let cases: [(CaptureTruth, &[PresenceClaim], &str); 8] = [
+            (IDLE, &[], KEPT_NOTHING),
+            (REWIND, &[], KEPT_IN_MEMORY),
+            (REWIND, &[SpeechFailed], KEPT_IN_MEMORY),
+            (recording, &[], KEPT_RECORDING),
+            (
+                CaptureTruth {
+                    dictating: true,
+                    ..REWIND
+                },
+                &[],
+                KEPT_DICTATION,
+            ),
+            (
+                CaptureTruth {
+                    session: Session::Saving,
+                    ..IDLE
+                },
+                &[],
+                KEPT_FINISHING,
+            ),
+            // A failed mic saves nothing, even mid-recording.
+            (
+                CaptureTruth {
+                    mic: Mic::Failed,
+                    ..recording
+                },
+                &[],
+                KEPT_NOTHING,
+            ),
+            (
+                CaptureTruth {
+                    session: Session::Recording,
+                    ..IDLE
+                },
+                &[SpeechLoading],
+                KEPT_NOTHING,
+            ),
+        ];
+        for (truth, claims, want) in cases {
+            assert_eq!(derive(truth, claims).kept, want, "{truth:?} {claims:?}");
+        }
+    }
+
+    #[test]
+    fn only_needs_you_carries_an_action() {
+        use PresenceClaim::*;
+        let mic_failed = CaptureTruth {
+            mic: Mic::Failed,
+            ..IDLE
+        };
+        assert_eq!(derive(mic_failed, &[]).action, Some(OPEN_AUDIO_SETTINGS));
+        assert_eq!(derive(REWIND, &[SpeechFailed]).action, Some(RETRY_SPEECH));
+        for (truth, claims) in [
+            (IDLE, &[][..]),
+            (REWIND, &[SpeechLoading][..]),
+            (
+                CaptureTruth {
+                    session: Session::Recording,
+                    ..REWIND
+                },
+                &[SpeechFailed][..],
+            ),
+        ] {
+            let words = derive(truth, claims);
+            assert_ne!(words.state, PresenceState::NeedsYou);
+            assert_eq!(words.action, None, "{truth:?} {claims:?}");
+        }
     }
 
     #[test]
@@ -336,7 +482,7 @@ mod tests {
             session: Session::Saving,
             ..REWIND
         };
-        let cases: [(CaptureTruth, &[PresenceClaim], Words); 10] = [
+        let cases: [(CaptureTruth, &[PresenceClaim], Title); 10] = [
             (IDLE, &[], (PresenceState::Idle, TITLE_IDLE, None)),
             (
                 IDLE,
@@ -398,7 +544,8 @@ mod tests {
             ),
         ];
         for (truth, claims, want) in cases {
-            assert_eq!(derive(truth, claims), want, "{truth:?} {claims:?}");
+            let w = derive(truth, claims);
+            assert_eq!((w.state, w.title, w.detail), want, "{truth:?} {claims:?}");
         }
     }
 
