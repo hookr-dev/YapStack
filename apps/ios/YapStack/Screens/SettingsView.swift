@@ -1,55 +1,124 @@
 import SwiftUI
 import YapCore
 
+/// The pages of the desktop's settings sidebar, as a grouped list. Search matches the
+/// desktop's words for each row, so "parakeet" or "api key" lands where it would there.
 struct SettingsView: View {
     @Environment(CaptureModel.self) private var model
-    @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @AppStorage(DictationSessionLength.storageKey) private var sessionLength = DictationSessionLength.default
+    @State private var query = ""
 
     var body: some View {
         List {
-            Section("Speech recognition") {
-                if model.speechModel == .ready {
-                    LabeledContent("Transcribes", value: "On this iPhone")
-                    LabeledContent("Model", value: model.speechInstaller.manifest.name)
-                } else {
-                    SpeechModelRow()
-                        .padding(.vertical, 4)
-                }
-            }
-
-            Section {
-                Picker("Keep microphone ready", selection: $sessionLength) {
-                    ForEach(DictationSessionLength.allCases, id: \.self) { length in
-                        Text(length.title).tag(length)
-                    }
-                }
-            } header: {
-                Text("Keyboard")
-            } footer: {
-                Text(sessionLengthFooter)
-            }
-
-            Section {
-                Toggle("Haptics", isOn: $hapticsEnabled)
-            } footer: {
-                Text("Taps you feel when recording starts, pauses, stops or needs attention.")
-            }
-
-            Section("Help") {
-                NavigationLink("Recording log") {
-                    RecordingLogView()
-                }
+            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                pages
+            } else {
+                results
             }
         }
         .navigationTitle("Settings")
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search settings")
+        #if DEBUG
+        .task {
+            if let seeded = UserDefaults.standard.string(forKey: "settingsSearch") { query = seeded }
+        }
+        #endif
     }
 
-    private var sessionLengthFooter: String {
-        let base = "Once you start dictating from the keyboard, it dictates in any app without opening YapStack for this long. YapStack holds the microphone, with a Live Activity showing, and keeps nothing until you tap the mic."
-        return sessionLength == .untilEnded
-            ? base + " iOS ends it after 8 hours."
-            : base + " Each dictation starts the time again."
+    @ViewBuilder
+    private var pages: some View {
+        Section {
+            row(.general)
+            row(.recording)
+            row(.speechRecognition, value: model.speechModel == .ready ? "Ready" : "Not set up")
+        }
+        Section {
+            row(.keyboard, value: sessionLength.title)
+            row(.dictation, value: "\(DictationSlot.defaults.count) slots")
+            row(.ai, value: "Off")
+        }
+        Section {
+            row(.sync, value: "Not yet")
+            row(.about)
+        }
+    }
+
+    @ViewBuilder
+    private var results: some View {
+        let hits = SettingsIndex.search(query)
+        if hits.isEmpty {
+            ContentUnavailableView.search(text: query)
+                .listRowBackground(Color.clear)
+        } else {
+            Section {
+                ForEach(hits) { entry in
+                    NavigationLink {
+                        SettingsPageView(page: entry.page)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.title)
+                                .foregroundStyle(.ink)
+                            Text(entry.page.title)
+                                .font(.subheadline)
+                                .foregroundStyle(.inkSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ page: SettingsPage, value: String? = nil) -> some View {
+        NavigationLink {
+            SettingsPageView(page: page)
+        } label: {
+            LabeledContent {
+                if let value { Text(value) }
+            } label: {
+                Label {
+                    Text(page.title)
+                } icon: {
+                    Image(systemName: page.symbol)
+                        .foregroundStyle(.ink)
+                }
+            }
+        }
+    }
+}
+
+extension SettingsPage {
+    var symbol: String {
+        switch self {
+        case .general: "gearshape"
+        case .recording: "mic"
+        case .speechRecognition: "waveform"
+        case .keyboard: "keyboard"
+        case .dictation: "text.cursor"
+        case .ai: "sparkles"
+        case .sync: "arrow.triangle.2.circlepath"
+        case .about: "info.circle"
+        }
+    }
+}
+
+struct SettingsPageView: View {
+    let page: SettingsPage
+
+    var body: some View {
+        Group {
+            switch page {
+            case .general: GeneralSettings()
+            case .recording: RecordingSettings()
+            case .speechRecognition: SpeechRecognitionSettings()
+            case .keyboard: KeyboardSettings()
+            case .dictation: DictationSettings()
+            case .ai: AISettings()
+            case .sync: SyncSettings()
+            case .about: AboutSettings()
+            }
+        }
+        .navigationTitle(page.title)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

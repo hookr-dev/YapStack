@@ -1,0 +1,16 @@
+# Fixtures
+
+- `level-vectors.json`: the level vectors every platform's level helper must reproduce.
+- `dictation-slots.json`: the desktop's default dictation slots (`DEFAULT_DICTATION_SLOTS` in `apps/desktop/src/stores/appStore.ts`). Prompts are stored as SHA-256 hashes to keep the file small. `DictationSlotTests` checks `DictationSlot.defaults` against it.
+
+## Regenerating `dictation-slots.json`
+
+When the desktop's default slots change, export them again from a checkout with the desktop's dependencies installed:
+
+```bash
+cd apps/desktop
+YAPSTACK_SLOT_FIXTURE="$PWD/../ios/Packages/YapCore/Tests/Fixtures/dictation-slots.json" \
+  pnpm exec vitest run --dir ../ios/Packages/YapCore/Tests/Fixtures
+```
+
+`export-dictation-slots.test.ts` only runs this way; the desktop's own test run never collects it. Add `YAPSTACK_SLOT_PROMPTS=<path>` to also write the full prompts, then copy any changed prompt into `Sources/YapCore/Settings/DictationSlotPrompts.swift` and run `swift test`.
