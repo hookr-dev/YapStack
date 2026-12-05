@@ -193,8 +193,7 @@ describe("OnboardingModal AI step", () => {
     await userEvent.click(screen.getByRole("button", { name: "Connect Ollama" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Is Ollama running?");
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-    const list = screen.getByRole("list");
-    expect(within(list).getByRole("button", { name: "Connect Ollama" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect Ollama" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Skip — set up AI later" }));
 
     const { aiConfig, dictation } = useAppStore.getState().settings;

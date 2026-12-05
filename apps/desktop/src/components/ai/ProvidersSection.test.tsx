@@ -81,17 +81,71 @@ beforeEach(() => {
 });
 
 describe("Providers list", () => {
-  it("shows every kind, with Connect on the ones that have no provider", () => {
+  it("lists the connected providers, then offers every other kind grouped by where text goes", () => {
     render(<ProvidersSection />);
-    for (const name of ["Ollama", "LM Studio", "llama.cpp", "OpenRouter", "Custom server"]) {
-      expect(screen.getByRole("button", { name: `Connect ${name}` })).toBeInTheDocument();
-    }
-    expect(screen.queryByRole("button", { name: "Connect OpenAI" })).not.toBeInTheDocument();
-    expect(screen.getAllByText("On this computer")).toHaveLength(3);
-    expect(screen.getByText("Sent to OpenRouter")).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Work status" })).toHaveTextContent(
       "Sent to Work·Connected · 1 model",
     );
+    const groups = Object.fromEntries(
+      screen.getAllByRole("region").map((g) => [
+        within(g).getByRole("heading").textContent,
+        within(g).getAllByRole("button", { name: /^Connect / }).map((b) => b.getAttribute("aria-label")),
+      ]),
+    );
+    expect(groups).toEqual({
+      Cloud: ["Connect Anthropic", "Connect Google Gemini", "Connect OpenRouter"],
+      "On this computer": ["Connect Ollama", "Connect LM Studio", "Connect llama.cpp"],
+      Other: ["Connect Custom server"],
+    });
+  });
+
+  it("looks for each local server at its default address and says which are running", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url.startsWith("http://127.0.0.1:1234/")
+        ? listed(["qwen3-8b", "nomic-embed-text"])
+        : Promise.reject(new Error("Connection refused")),
+    );
+    render(<ProvidersSection />);
+    const local = screen.getByRole("region", { name: "On this computer" });
+    await waitFor(() => expect(local).toHaveTextContent("LM StudioRunning · 1 model"));
+    expect(local).toHaveTextContent("OllamaNot running");
+    expect(within(local).getAllByRole("listitem")[0]).toHaveTextContent("LM Studio");
+    expect(fetchMock.mock.calls.map((c) => c[0]).sort()).toEqual([
+      "http://127.0.0.1:11434/v1/models",
+      "http://127.0.0.1:1234/v1/models",
+      "http://127.0.0.1:8080/v1/models",
+    ]);
+  });
+
+  it("links each cloud provider's key page, and offers to switch when a pasted key is another provider's", async () => {
+    seed({ ...CONFIG, providers: [], defaultModel: null });
+    fetchMock.mockImplementation(async (url: string) =>
+      url.startsWith("https://api.anthropic.com/")
+        ? listed(["claude-haiku-5-5", "claude-sonnet-5-5"])
+        : Promise.reject(new Error("Connection refused")),
+    );
+    render(<ProvidersSection />);
+    await userEvent.click(screen.getByRole("button", { name: "Connect OpenAI" }));
+    const dialog = screen.getByRole("dialog", { name: "Connect OpenAI" });
+    expect(within(dialog).getByRole("link", { name: /Get a key from OpenAI/ })).toHaveAttribute(
+      "href",
+      "https://platform.openai.com/api-keys",
+    );
+    await userEvent.type(within(dialog).getByLabelText("API key"), "sk-ant-api03-k");
+    expect(within(dialog).getByRole("status")).toHaveTextContent("This looks like an Anthropic key.");
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Connect Anthropic instead" }));
+    const anthropic = screen.getByRole("dialog", { name: "Connect Anthropic" });
+    expect(within(anthropic).getByLabelText("API key")).toHaveValue("sk-ant-api03-k");
+    expect(within(anthropic).queryByRole("status")).not.toBeInTheDocument();
+    await userEvent.click(within(anthropic).getByRole("button", { name: "Connect" }));
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.anthropic.com/v1/models",
+      expect.objectContaining({ headers: { "x-api-key": "sk-ant-api03-k", "anthropic-version": "2023-06-01" } }),
+    );
+    const useIt = await screen.findByRole("dialog", { name: "Use Anthropic" });
+    expect(within(useIt).getByRole("button", { name: /^Default model: Claude Haiku 5\.5/ })).toBeInTheDocument();
   });
 
   it("connects a cloud provider by listing its models, then sets the default model", async () => {
@@ -106,7 +160,7 @@ describe("Providers list", () => {
     await userEvent.type(within(dialog).getByLabelText("API key"), "sk-or");
     await userEvent.click(connect);
 
-    expect(fetchMock.mock.calls[0]![0]).toBe("https://openrouter.ai/api/v1/models");
+    expect(fetchMock).toHaveBeenCalledWith("https://openrouter.ai/api/v1/models", expect.anything());
     const useIt = await screen.findByRole("dialog", { name: "Use OpenRouter" });
     expect(useIt).toHaveTextContent("OpenRouter is connected. 2 recommended models.");
     expect(within(useIt).getByRole("button", { name: /^Default model: Claude Haiku 5\.5/ }))

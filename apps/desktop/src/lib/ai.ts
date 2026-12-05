@@ -124,7 +124,7 @@ export const PROVIDER_KINDS: Record<AIProviderKind, ProviderKindInfo> = {
   openrouter: {
     name: "OpenRouter",
     group: "cloud",
-    tagline: "Models from many labs, one key",
+    tagline: "Many models, one key",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     needsKey: true,
     keyUrl: "https://openrouter.ai/settings/keys",
