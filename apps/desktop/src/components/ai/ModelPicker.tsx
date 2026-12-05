@@ -33,7 +33,9 @@ import {
   type ProviderCatalogue,
 } from "@/lib/model-catalogue";
 import { cn } from "@/lib/utils";
-import { PROVIDER_KIND_ICONS } from "./providerKindIcons";
+import { GlyphView, ProviderMark } from "./ProviderMark";
+import { providerGlyphs } from "./providerMarks";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ProviderModelsDialog } from "./ProviderModels";
 import { toggleFavorite } from "./modelPreferences";
 
@@ -74,7 +76,6 @@ export function ModelPicker(props: ModelPickerProps) {
     value === "inherit" ? inheritTarget : value === "off" ? null : value;
   const shownProvider = shown ? findProvider(providers, shown) : undefined;
   const unavailable = shown !== null && !shownProvider?.enabled;
-  const Icon = shown ? PROVIDER_KIND_ICONS[shown.kind] : null;
 
   let label: string;
   if (value === "off") label = "Off";
@@ -117,7 +118,7 @@ export function ModelPicker(props: ModelPickerProps) {
             {unavailable ? (
               <AlertTriangle className="size-3 shrink-0" />
             ) : (
-              Icon && <Icon className="size-3 shrink-0 text-muted-foreground" />
+              shown && <ProviderMark kind={shown.kind} label={shown.label} className="text-muted-foreground" />
             )}
             <span className="truncate">{label}</span>
             {unavailable && <span className="shrink-0">· Unavailable</span>}
@@ -231,6 +232,7 @@ function ModelPickerPanel({
     () => new Map(providers.map((p) => [p.id, catalogueFor(p)])),
     [providers],
   );
+  const glyphs = useMemo(() => providerGlyphs(providers), [providers]);
 
   const stored = typeof value === "object" && value !== null ? value : null;
   const current = value === "inherit" ? inheritTarget : stored;
@@ -269,6 +271,7 @@ function ModelPickerPanel({
         key={`${provider.id}::${model.id}`}
         value={`${provider.id}::${model.id}`}
         kind={provider.kind}
+        providerLabel={provider.label}
         name={model.name}
         id={model.id}
         selected={isSelected(ref)}
@@ -314,34 +317,32 @@ function ModelPickerPanel({
 
   return (
     <div className="flex h-full text-popover-foreground">
-      <nav
-        aria-label="Favorites and providers"
-        className="flex w-10 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-border py-1.5"
-      >
-        <RailButton label="Favorites" active={query === "" && tab === FAVORITES} onClick={() => showTab(FAVORITES)}>
-          <Star className="size-3.5" />
-        </RailButton>
-        {providers.map((p) => {
-          const Icon = PROVIDER_KIND_ICONS[p.kind];
-          const status = !p.enabled ? "off" : p.fetchError ? "last check failed" : providerLocality(p);
-          return (
+      <TooltipProvider delayDuration={300}>
+        <nav
+          aria-label="Favorites and providers"
+          className="flex w-10 shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-border py-1.5"
+        >
+          <RailButton label="Favorites" active={query === "" && tab === FAVORITES} onClick={() => showTab(FAVORITES)}>
+            <Star className="size-4" />
+          </RailButton>
+          {providers.map((p) => (
             <RailButton
               key={p.id}
-              label={`${p.label}, ${status}`}
+              label={`${p.label} · ${railStatus(p)}`}
               active={query === "" && tab === p.id}
               dimmed={!p.enabled}
               alert={p.enabled && !!p.fetchError}
               onClick={() => showTab(p.id)}
             >
-              <Icon className="size-3.5" />
+              <GlyphView glyph={glyphs.get(p.id)!} className="size-4" />
             </RailButton>
-          );
-        })}
-        <div className="flex-1" />
-        <RailButton label="Manage providers" onClick={openSettings}>
-          <Settings2 className="size-3.5" />
-        </RailButton>
-      </nav>
+          ))}
+          <div className="flex-1" />
+          <RailButton label="Manage providers" onClick={openSettings}>
+            <Settings2 className="size-4" />
+          </RailButton>
+        </nav>
+      </TooltipProvider>
 
       <CommandPrimitive shouldFilter={false} loop className="flex min-w-0 flex-1 flex-col">
         <div className="flex shrink-0 items-center gap-2 border-b border-border px-2.5">
@@ -404,6 +405,13 @@ function ModelPickerPanel({
   );
 }
 
+/** A provider's state in the words its rail tooltip shows: "Connected", "Off", or the last check's failure. */
+function railStatus(p: Provider): string {
+  if (!p.enabled) return "Off";
+  if (p.fetchError) return p.fetchError;
+  return p.availableModels === undefined ? "Not checked yet" : "Connected";
+}
+
 function RailButton({
   label,
   active = false,
@@ -420,22 +428,32 @@ function RailButton({
   children: ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      title={label}
-      aria-label={label}
-      aria-pressed={active}
-      onClick={onClick}
-      className={cn(
-        "relative flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors",
-        "hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        active && "bg-accent text-foreground",
-        dimmed && "opacity-50",
-      )}
-    >
-      {children}
-      {alert && <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-destructive" />}
-    </button>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={alert ? `${label}, needs attention` : label}
+          aria-pressed={active}
+          onClick={onClick}
+          className={cn(
+            "relative flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors",
+            "hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            active && "bg-accent text-foreground",
+            dimmed && "opacity-50",
+          )}
+        >
+          {children}
+          {alert && (
+            <span
+              role="img"
+              aria-label="needs attention"
+              className="absolute top-0.5 right-0.5 size-2 rounded-full bg-destructive ring-2 ring-popover"
+            />
+          )}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="right">{alert ? `${label}. Needs attention.` : label}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -471,6 +489,7 @@ function FavoritesPane({ favorites, row }: { favorites: FavoriteEntry[]; row: Ro
             key={`${ref.kind}:${ref.label}::${ref.model}`}
             value={`${ref.kind}:${ref.label}::${ref.model}`}
             kind={ref.kind}
+            providerLabel={ref.label}
             name={model.name}
             id={ref.model}
             selected={false}
@@ -651,7 +670,6 @@ function SearchResults({
         <p className="px-2 py-3 text-xs text-muted-foreground">No models match.</p>
       )}
       {custom.map((provider) => {
-        const Icon = PROVIDER_KIND_ICONS[provider.kind];
         return (
           <CommandPrimitive.Item
             key={`${provider.id}::__custom__`}
@@ -659,7 +677,7 @@ function SearchResults({
             onSelect={() => onSelect({ kind: provider.kind, label: provider.label, model: query })}
             className={ITEM}
           >
-            <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+            <ProviderMark kind={provider.kind} label={provider.label} className="text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate text-muted-foreground">
               Use <span className="text-foreground">&ldquo;{query}&rdquo;</span> on {provider.label}
             </span>
@@ -673,6 +691,8 @@ function SearchResults({
 interface RowProps {
   value: string;
   kind: AIProviderKind;
+  /** The provider's account label, so two accounts of one kind draw differently. */
+  providerLabel: string;
   name: string;
   id: string;
   selected: boolean;
@@ -692,6 +712,7 @@ interface RowProps {
 function ModelRow({
   value,
   kind,
+  providerLabel,
   name,
   id,
   selected,
@@ -702,7 +723,6 @@ function ModelRow({
   onSelect,
   onToggleFavorite,
 }: RowProps) {
-  const Icon = PROVIDER_KIND_ICONS[kind];
   // Named for what it picks; the star inside it is a mouse shortcut with its own label.
   const accessibleName = `${name}${name !== id ? ` (${id})` : ""}${badge ? `, ${badge.text}` : ""}`;
   return (
@@ -714,7 +734,7 @@ function ModelRow({
       aria-label={accessibleName}
       className={ITEM}
     >
-      <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+      <ProviderMark kind={kind} label={providerLabel} className="text-muted-foreground" />
       <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
         <span className="truncate">{name}</span>
         {name !== id && <span className="truncate text-[11px] text-muted-foreground">{id}</span>}

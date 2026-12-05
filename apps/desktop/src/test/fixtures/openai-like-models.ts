@@ -1,6 +1,8 @@
 /** An OpenAI-shaped `/models` list for the gallery: current chat models, dated
  *  snapshots, older families and every non-text model the API also returns. */
 export const OPENAI_LIKE_MODELS: string[] = [
+  "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-cyber",
+  "gpt-5.6-cyber", "gpt-5.5", "gpt-5.5-pro",
   "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.4-pro", "gpt-5.4-2026-03-05", "gpt-5.4-mini-2026-03-17",
   "gpt-5.4-nano-2026-03-17", "gpt-5.4-codex", "gpt-5.4-chat-latest",
   "gpt-5.3-codex", "gpt-5.2", "gpt-5.2-2025-12-11", "gpt-5.2-pro", "gpt-5.2-chat-latest", "gpt-5.2-codex",

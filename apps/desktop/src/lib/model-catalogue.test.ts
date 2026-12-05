@@ -51,8 +51,17 @@ describe("an OpenAI-sized list", () => {
 
   it("offers a handful up front and folds the rest", () => {
     expect(OPENAI_LIKE_MODELS.length).toBeGreaterThanOrEqual(100);
-    expect(upFront.map((m) => m.name)).toEqual(["GPT-5.4 mini", "GPT-5.4", "GPT-5.4 nano"]);
+    expect(upFront.map((m) => m.name)).toEqual(["GPT-6 Luna", "GPT-6.1 Terra", "GPT-6.2 Sol", "GPT-6.2 Astra"]);
     expect(catalogue.models.filter((m) => m.group === "older").length).toBeGreaterThan(30);
+  });
+
+  it("lists Older models newest first, not alphabetically", () => {
+    const older = catalogue.models.filter((m) => m.group === "older").map((m) => m.id);
+    expect(older.slice(0, 3)).toEqual(["gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra"]);
+    expect(older.indexOf("gpt-5.4")).toBeLessThan(older.indexOf("gpt-4o"));
+    expect(older.indexOf("gpt-4o-2024-11-20")).toBeLessThan(older.indexOf("gpt-4o-2024-08-06"));
+    expect(older[older.length - 1]).toBe("gpt-3.5-turbo-0125");
+    expect(older).not.toEqual([...older].sort());
   });
 
   it("never offers a model that can't write text", () => {
@@ -74,9 +83,9 @@ describe("an OpenAI-sized list", () => {
 
 describe("names and text filtering", () => {
   it("names curated models and leaves others as their id", () => {
-    expect(modelDisplayName("openai", "gpt-5.4-mini")).toBe("GPT-5.4 mini");
+    expect(modelDisplayName("openai", "gpt-6-luna")).toBe("GPT-6 Luna");
     expect(modelDisplayName("openai", "gpt-9")).toBe("gpt-9");
-    expect(modelDisplayName("openrouter", "anthropic/claude-haiku-4.5")).toBe("Claude Haiku 4.5");
+    expect(modelDisplayName("openrouter", "anthropic/claude-haiku-5.5")).toBe("Claude Haiku 5.5");
   });
 
   it("filters non-text models for every kind, and kind rules only for their kind", () => {
@@ -85,5 +94,10 @@ describe("names and text filtering", () => {
     expect(isTextModel("openai", "gpt-5.4-pro")).toBe(false);
     expect(isTextModel("openrouter", "google/gemini-2.5-pro")).toBe(true);
     expect(isTextModel("custom", "my-search-model")).toBe(true);
+    // Search models answer on Chat Completions, so they are offered (folded), not left out.
+    expect(isTextModel("openai", "gpt-4o-search-preview")).toBe(true);
+    // OpenRouter serves -pro variants on its chat endpoint; its :batch ids are Batch API only.
+    expect(isTextModel("openrouter", "openai/gpt-6-luna-pro")).toBe(true);
+    expect(isTextModel("openrouter", "openai/gpt-6-luna:batch")).toBe(false);
   });
 });

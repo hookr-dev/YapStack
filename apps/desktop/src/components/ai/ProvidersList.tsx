@@ -45,7 +45,7 @@ import type { ConnectRequest } from "./ConnectFlow";
 import { LocalityBadge } from "./ModelPicker";
 import { ProviderModelsDialog } from "./ProviderModels";
 import { catalogueFor } from "@/lib/model-catalogue";
-import { PROVIDER_KIND_ICONS } from "./providerKindIcons";
+import { ProviderMark } from "./ProviderMark";
 
 /** Rows for kinds with nothing configured: local servers, then cloud, then custom. */
 const KIND_ORDER: AIProviderKind[] = ["ollama", "lmstudio", "llamacpp", "openai", "openrouter", "custom"];
@@ -249,10 +249,9 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
 
 function KindRow({ kind, onConnect }: { kind: AIProviderKind; onConnect: () => void }) {
   const info = PROVIDER_KINDS[kind];
-  const Icon = PROVIDER_KIND_ICONS[kind];
   return (
     <li className="flex items-center gap-3 px-3 py-2.5">
-      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <ProviderMark kind={kind} className="size-4 text-muted-foreground" />
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium">{info.name}</div>
         <div className="text-[11px] text-muted-foreground">
@@ -332,13 +331,13 @@ function ProviderRow({
   onRemove: () => void;
 }) {
   const info = PROVIDER_KINDS[provider.kind];
-  const Icon = PROVIDER_KIND_ICONS[provider.kind];
   const noun = info.needsKey ? "account" : "server";
   return (
     <li className="flex items-center gap-3 px-3 py-2.5">
-      <Icon
-        className={`size-4 shrink-0 ${provider.enabled ? "text-foreground" : "text-muted-foreground/60"}`}
-        aria-hidden
+      <ProviderMark
+        kind={provider.kind}
+        label={provider.label}
+        className={`size-4 ${provider.enabled ? "text-foreground" : "text-muted-foreground/60"}`}
       />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-1.5">

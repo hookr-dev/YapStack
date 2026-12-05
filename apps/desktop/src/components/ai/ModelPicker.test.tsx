@@ -24,7 +24,7 @@ vi.mock("@/lib/tauri", () => tauriCommandsMock());
 import { useAppStore } from "@/stores/appStore";
 import { ModelPicker } from "./ModelPicker";
 
-const MINI: ModelRef = { kind: "openai", label: "OpenAI", model: "gpt-5.4-mini" };
+const MINI: ModelRef = { kind: "openai", label: "OpenAI", model: "gpt-6-luna" };
 const LLAMA: ModelRef = { kind: "ollama", label: "Ollama", model: "llama3.1:8b" };
 
 const CONFIG: AIConfig = {
@@ -72,23 +72,26 @@ const optionNames = (list: HTMLElement) =>
 describe("ModelPicker", () => {
   it("opens on the current provider with its recommended models up front, and folds the rest", async () => {
     render(<ModelPicker ariaLabel="Slot model" modes="none" value={MINI} onChange={vi.fn()} />);
-    expect(trigger()).toHaveTextContent("GPT-5.4 mini");
+    expect(trigger()).toHaveTextContent("GPT-6 Luna");
     const list = await open();
-    expect(screen.getByRole("button", { name: /^OpenAI, Sent to OpenAI/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "OpenAI · Connected" })).toHaveAttribute("aria-pressed", "true");
     expect(within(list).getByText("Sent to OpenAI")).toBeInTheDocument();
     expect(optionNames(list)).toEqual([
-      "GPT-5.4 mini (gpt-5.4-mini)",
-      "GPT-5.4 (gpt-5.4)",
-      "GPT-5.4 nano (gpt-5.4-nano)",
+      "GPT-6 Luna (gpt-6-luna)",
+      "GPT-6.1 Terra (gpt-6.1-terra)",
+      "GPT-6.2 Sol (gpt-6.2-sol)",
+      "GPT-6.2 Astra (gpt-6.2-astra)",
+      expect.stringMatching(/^More models\d+$/),
       expect.stringMatching(/^Older models\d+$/),
     ]);
 
     await userEvent.click(within(list).getByRole("option", { name: /^Older models/ }));
     const older = optionNames(list);
-    expect(older).toContain("gpt-4o-2024-08-06");
-    expect(older).toContain("gpt-5.2");
+    // Newest first: a 5.x family before 4o, a later snapshot before an earlier one.
+    expect(older.indexOf("gpt-5.2")).toBeLessThan(older.indexOf("gpt-4o-2024-08-06"));
+    expect(older.indexOf("gpt-4o-2024-11-20")).toBeLessThan(older.indexOf("gpt-4o-2024-08-06"));
     // Never offered: models that can't write text here.
-    for (const id of ["text-embedding-3-small", "tts-1", "whisper-1", "dall-e-3", "omni-moderation-latest", "gpt-5.4-codex"]) {
+    for (const id of ["text-embedding-3-small", "tts-1", "whisper-1", "dall-e-3", "omni-moderation-latest", "gpt-5.4-codex", "gpt-5.5-pro"]) {
       expect(older).not.toContain(id);
     }
   });
@@ -116,22 +119,22 @@ describe("ModelPicker", () => {
     const onChange = vi.fn();
     const { unmount } = render(<ModelPicker ariaLabel="Slot model" modes="none" value={MINI} onChange={onChange} />);
     await open();
-    await userEvent.click(screen.getByRole("button", { name: "Add GPT-5.4 to favorites" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add GPT-6.2 Sol to favorites" }));
     expect(onChange).not.toHaveBeenCalled();
-    expect(useAppStore.getState().settings.aiConfig.favorites).toEqual([{ ...MINI, model: "gpt-5.4" }]);
+    expect(useAppStore.getState().settings.aiConfig.favorites).toEqual([{ ...MINI, model: "gpt-6.2-sol" }]);
     unmount();
 
     render(<ModelPicker ariaLabel="Slot model" modes="none" value={MINI} onChange={onChange} />);
     const list = await open();
     expect(screen.getByRole("button", { name: "Favorites" })).toHaveAttribute("aria-pressed", "true");
-    expect(optionNames(list)).toEqual(["GPT-5.4 (gpt-5.4)"]);
-    await userEvent.click(within(list).getByRole("option", { name: "GPT-5.4 (gpt-5.4)" }));
-    expect(onChange).toHaveBeenCalledWith({ ...MINI, model: "gpt-5.4" });
+    expect(optionNames(list)).toEqual(["GPT-6.2 Sol (gpt-6.2-sol)"]);
+    await userEvent.click(within(list).getByRole("option", { name: "GPT-6.2 Sol (gpt-6.2-sol)" }));
+    expect(onChange).toHaveBeenCalledWith({ ...MINI, model: "gpt-6.2-sol" });
   });
 
   it("keeps a favorite whose provider is off, as Unavailable and not pickable", async () => {
     seed({
-      favorites: [LLAMA, { ...MINI, model: "gpt-5.4" }],
+      favorites: [LLAMA, { ...MINI, model: "gpt-6.2-sol" }],
       providers: CONFIG.providers.map((p) => (p.id === "p-local" ? { ...p, enabled: false } : p)),
     });
     const onChange = vi.fn();
@@ -156,7 +159,7 @@ describe("ModelPicker", () => {
     );
     expect(trigger()).toHaveTextContent("Off");
     await open();
-    expect(screen.getByRole("option", { name: /Use default \(GPT-5.4 mini\)/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Use default \(GPT-6 Luna\)/ })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("option", { name: /Off — no AI rewrite/ }));
     expect(onChange).toHaveBeenCalledWith("off");
     unmount();
@@ -181,26 +184,40 @@ describe("ModelPicker", () => {
   it("shows a choice whose provider is off as Unavailable, with a way to set it up", async () => {
     seed({ providers: CONFIG.providers.map((p) => (p.id === "p-cloud" ? { ...p, enabled: false } : p)) });
     render(<ModelPicker ariaLabel="Slot model" modes="none" value={MINI} onChange={vi.fn()} />);
-    expect(trigger()).toHaveTextContent("GPT-5.4 mini· Unavailable");
+    expect(trigger()).toHaveTextContent("GPT-6 Luna· Unavailable");
     const list = await open();
     expect(screen.getByRole("note")).toHaveTextContent("OpenAI is off. Turn it on, or pick a model below.");
     expect(optionNames(list)).toEqual(["OpenAI is offSet up OpenAI"]);
   });
 
   it("keeps a stored model the provider doesn't list in view, marked Not listed", async () => {
-    const custom: ModelRef = { ...MINI, model: "ft:gpt-5.4-mini:acme" };
+    const custom: ModelRef = { ...MINI, model: "ft:gpt-6-luna:acme" };
     render(<ModelPicker ariaLabel="Slot model" modes="none" value={custom} onChange={vi.fn()} />);
     expect(trigger()).not.toHaveTextContent("Unavailable");
     const list = await open();
-    expect(optionNames(list)[0]).toBe("ft:gpt-5.4-mini:acme, Not listed");
+    expect(optionNames(list)[0]).toBe("ft:gpt-6-luna:acme, Not listed");
   });
 
   it("leaves hidden models out of the list and out of search", async () => {
-    seed({ providers: CONFIG.providers.map((p) => (p.id === "p-cloud" ? { ...p, hiddenModels: ["gpt-5.4-nano"] } : p)) });
+    seed({ providers: CONFIG.providers.map((p) => (p.id === "p-cloud" ? { ...p, hiddenModels: ["gpt-6.1-terra"] } : p)) });
     render(<ModelPicker ariaLabel="Slot model" modes="none" value={MINI} onChange={vi.fn()} />);
     const list = await open();
-    expect(optionNames(list)).not.toContain("GPT-5.4 nano (gpt-5.4-nano)");
-    await userEvent.keyboard("nano");
-    expect(within(screen.getByRole("listbox")).queryByRole("option", { name: /GPT-5.4 nano/ })).toBeNull();
+    expect(optionNames(list)).not.toContain("GPT-6.1 Terra (gpt-6.1-terra)");
+    await userEvent.keyboard("terra");
+    expect(within(screen.getByRole("listbox")).queryByRole("option", { name: /GPT-6.1 Terra/ })).toBeNull();
+  });
+
+  it("says what the rail's red dot means, in words", async () => {
+    seed({
+      providers: CONFIG.providers.map((p) =>
+        p.id === "p-local" ? { ...p, fetchError: "Can't reach localhost:11434. Is Ollama running?" } : p,
+      ),
+    });
+    render(<ModelPicker ariaLabel="Slot model" modes="none" value={MINI} onChange={vi.fn()} />);
+    await open();
+    const ollama = screen.getByRole("button", {
+      name: "Ollama · Can't reach localhost:11434. Is Ollama running?, needs attention",
+    });
+    expect(within(ollama).getByRole("img", { name: "needs attention" })).toHaveClass("bg-destructive");
   });
 });

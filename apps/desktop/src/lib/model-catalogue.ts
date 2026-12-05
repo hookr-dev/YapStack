@@ -69,6 +69,33 @@ function isOlder(kind: AIProviderKind, id: string): boolean {
   return SNAPSHOT.test(id) || RULES[kind].older.some((re) => re.test(id));
 }
 
+const FULL_DATE = /-(\d{4})-(\d{2})-(\d{2})$/;
+const SHORT_DATE = /-(\d{4})$/;
+
+/**
+ * Where an older model sorts, newest first. The kind's `olderPatterns` are
+ * listed newest family first, so the family's index comes first (a snapshot
+ * of a current model, which matches no family, sorts before them all). Within
+ * a family: the plain id, then full-dated snapshots newest first, then the
+ * old four-digit snapshots highest first. Ties keep the provider's order.
+ */
+function olderSortKey(kind: AIProviderKind, id: string): [number, number, number] {
+  const base = id.replace(SNAPSHOT, "");
+  const family = RULES[kind].older.findIndex((re) => re.test(base));
+  const full = FULL_DATE.exec(id);
+  if (full) return [family, 1, -Number(full[1]! + full[2]! + full[3]!)];
+  const short = SHORT_DATE.exec(id);
+  if (short) return [family, 2, -Number(short[1]!)];
+  return [family, 0, 0];
+}
+
+function sortOlder(kind: AIProviderKind, models: CatalogueModel[]): CatalogueModel[] {
+  return models
+    .map((m, index) => ({ m, index, key: olderSortKey(kind, m.id) }))
+    .sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.index - b.index)
+    .map((r) => r.m);
+}
+
 /** The catalogue's name for a model, or its id. */
 export function modelDisplayName(kind: AIProviderKind, id: string): string {
   return KINDS[kind].models.find((m) => m.id === id)?.name ?? id;
@@ -120,7 +147,7 @@ export function catalogueFor(
     ...upFront,
     ...rest.listed.sort(byId),
     ...rest.more.sort(byId),
-    ...rest.older.sort(byId),
+    ...sortOlder(kind, rest.older),
   ];
   return {
     models: ordered.filter((m) => !hiddenIds.has(m.id)),

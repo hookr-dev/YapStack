@@ -29,6 +29,7 @@ import {
 } from "@/lib/ai";
 import { LocalityBadge, ModelPicker } from "./ModelPicker";
 import { useModelTest } from "./useModelTest";
+import { ProviderMark } from "./ProviderMark";
 
 /**
  * What a Connect starts from: a kind to add a provider of, or a saved
@@ -283,7 +284,10 @@ function ConnectStep({
       }}
     >
       <div className="space-y-1">
-        <Title className="text-sm font-semibold">{title}</Title>
+        <Title className="flex items-center gap-2 text-sm font-semibold">
+          <ProviderMark kind={kind} label={existing?.label} className="size-4" />
+          {title}
+        </Title>
         <Description className="text-xs text-muted-foreground">{description}</Description>
         {baseUrl.trim() !== "" && (
           <LocalityBadge provider={{ baseUrl, label: trimmedLabel || info.name }} />
@@ -418,7 +422,10 @@ function UseItStep({
   return (
     <div className="flex flex-col gap-4">
       <div className="space-y-1">
-        <Title className="text-sm font-semibold">Use {provider.label}</Title>
+        <Title className="flex items-center gap-2 text-sm font-semibold">
+          <ProviderMark kind={provider.kind} label={provider.label} className="size-4" />
+          Use {provider.label}
+        </Title>
         <Description className="text-xs text-muted-foreground">{describeCatalogue(provider)}</Description>
       </div>
       <div className="space-y-1.5">
