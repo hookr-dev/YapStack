@@ -228,6 +228,7 @@ Which token family each surface uses:
 | Dialogs, sheets | `background`, `border`, `overlay` scrims |
 | Dictation pill (overlay window) | `hud` capsule with `hud-edge`, `hud-foreground`, `hud-muted`; `hud-capture` while recording, `hud-destructive` for Failed |
 | Ambient notch and pill (overlay window) | `notch` (the notch shape), `hud` family (the pill and wings), hover fills `hud-foreground/10` to `/16` |
+| Live insights (notch drawer and torn-off card) | drawer: `notch` (it is part of the notch); torn-off card: `hud` (owner ruling 4); both `hud-foreground`, `hud-muted`, `hud-edge`, hovers `hud-foreground/10`; `.markdown-hud` mixes `hud-foreground` |
 | Recording indicator (overlay window) | `capture` ring and icon |
 | Insight overlay (overlay window) | `card` at 75% (translucent), `muted`, `.ai-chat-markdown.markdown-overlay` |
 | Status popover | `popover`, `listening`, `destructive` for lag; warnings `foreground` |
