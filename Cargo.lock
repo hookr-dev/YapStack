@@ -8368,6 +8368,7 @@ name = "yapstack-desktop"
 version = "1.0.0-alpha.13"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "chrono",
  "coreaudio-sys",
  "data-encoding",

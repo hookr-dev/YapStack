@@ -25,6 +25,8 @@ pub const AUDIO_LEVEL_EVENT: &str = "audio-level";
 pub enum LevelSurface {
     DictationOverlay,
     TrayPanel,
+    /// The ambient notch or pill, while its face draws live levels.
+    Ambient,
 }
 
 impl LevelSurface {
@@ -32,6 +34,7 @@ impl LevelSurface {
         match self {
             Self::DictationOverlay => 1,
             Self::TrayPanel => 2,
+            Self::Ambient => 4,
         }
     }
 }

@@ -80,6 +80,8 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--hud-edge` | `oklch(1 0 0 / 8%)` | — | Hairline on `hud` | The edge of a hud surface | Elsewhere |
 | `--hud-capture` | `oklch(0.78 0.14 65)` | — | Capture amber on `hud` | The capture dot and ring on hud surfaces | Anything but capture |
 | `--hud-destructive` | `oklch(0.704 0.191 22.216)` | — | Error red on `hud` | Failed state and cancel on hud surfaces | Anything but errors |
+| `--hud-ready` | `oklch(0.74 0.12 150)` | — | Ready green on `hud` (owner ruling 2026-12-04) | The Rewind glyph on the notch and pill while Rewind is on and healthy | Text, buttons, warnings, any other state |
+| `--notch` | `oklch(0 0 0)` | — | The ambient notch: opaque true black so it fuses with the camera housing | The notch shape only | The torn-off insight card, pills or any other floating surface (they use `hud`, owner ruling 4) |
 | `--chart-1` | `oklch(0.68 0.15 65)` | `oklch(0.78 0.14 65)` | Chart series 1 (amber) | Charts only. No consumers on `main` | Anything that is not a data series |
 | `--chart-2` | `oklch(0.62 0.10 200)` | `oklch(0.70 0.10 200)` | Chart series 2 (teal) | Charts only. No consumers | As above |
 | `--chart-3` | `oklch(0.60 0.13 20)` | `oklch(0.68 0.13 20)` | Chart series 3 (brick) | Charts only. No consumers | As above |
@@ -230,6 +232,7 @@ Which token family each surface uses:
 | Settings | `card`, `muted`, `input`, `ring`, shadcn primitives; sync warnings neutral `Alert` + icon, failures `destructive` |
 | Dialogs, sheets | `background`, `border`, `overlay` scrims |
 | Dictation pill (overlay window) | `hud` capsule with `hud-edge`, `hud-foreground`, `hud-muted`; `hud-capture` while recording, `hud-destructive` for Failed |
+| Ambient notch and pill (overlay window) | `notch` (the notch shape), `hud` family (the pill and wings), Rewind glyph `hud-ready` while Ready, hover fills `hud-foreground/10` to `/16` |
 | Recording indicator (overlay window) | `capture` ring and icon |
 | Insight overlay (overlay window) | `card` at 75% (translucent), `muted`, `.ai-chat-markdown.markdown-overlay` |
 | Status popover | `popover`, status dot `ready`, level meter `listening`, `destructive` for lag; warnings `foreground` |

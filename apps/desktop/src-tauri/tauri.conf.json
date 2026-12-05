@@ -105,6 +105,25 @@
           "state": "active",
           "radius": 12
         }
+      },
+      {
+        "label": "ambient",
+        "title": "YapStack",
+        "url": "ambient.html",
+        "width": 200,
+        "height": 32,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "visibleOnAllWorkspaces": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false,
+        "shadow": false,
+        "contentProtected": true,
+        "backgroundThrottling": "disabled"
       }
     ],
     "security": {
