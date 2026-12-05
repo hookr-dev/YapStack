@@ -26,23 +26,29 @@ The design system is locked: [`DESIGN.md`](./DESIGN.md) gives every token's ligh
 | Primary | `--primary`, `--primary-foreground` |
 | Secondary / muted / accent | `--secondary`, `--secondary-foreground`, `--muted`, `--muted-foreground`, `--accent`, `--accent-foreground` |
 | Destructive | `--destructive` |
-| Status | `--capture`, `--listening`, `--success` |
+| Status | `--capture`, `--listening` |
 | Record | `--record` |
 | Chat and transcript bubbles | `--chat-bubble`, `--chat-bubble-foreground` |
 | Note editor accent | `--note-accent`, `--note-accent-foreground` |
+| Categories (speakers, result kinds) | `--category-1` … `--category-4` |
+| Scrim | `--overlay` |
 | Form | `--border`, `--input`, `--ring` |
 | Charts | `--chart-1` … `--chart-5` |
 | Sidebar | `--sidebar`, `--sidebar-foreground`, `--sidebar-primary`, `--sidebar-primary-foreground`, `--sidebar-accent`, `--sidebar-accent-foreground`, `--sidebar-border`, `--sidebar-ring` |
 
 ### Color rules
 
-- **Primary is ink.** `--primary` is near-black in light and near-white in dark. Primary buttons look the same in both themes and carry no hue.
-- **Amber means capture in progress.** `capture` is for a recording session or an active dictation: dots, rings and tints on presence surfaces. Never use amber for warnings, badges or emphasis. The other ambers are the dark-mode chat bubble and note editor accent below.
-- **Red means error, or Record.** `destructive` is for failures and destructive actions. `record` is the red of the Record action: the session header's recording timer and stop pill. It is its own token so the Record control can be tuned without touching errors. No other live-recording surface uses red.
-- **Chat and transcript bubbles keep their own colour.** `chat-bubble` and `chat-bubble-foreground` fill the user's messages in the AI chat and the mic ("you") bubbles in the transcript, with their highlight rings: ink in light, amber in dark. The transcript's "Processing prior audio" dot and "Jump to current" button use it too. They don't follow `primary`.
+- **Primary is ink.** `--primary` is near-black in light and near-white in dark. Primary buttons, the switch, slider, progress and tooltip look the same in both themes and carry no hue (owner ruling 1, 2026-12-04: dark-theme controls stay near-white).
+- **Amber means capture in progress.** `capture` is for a recording session or an active dictation: dots, rings and tints on presence surfaces. Never use amber for warnings, badges, categories, focus or emphasis. The other ambers are the dark-mode chat bubble and note editor accent below.
+- **Red means error, or Record.** `destructive` is for failures and destructive actions. `record` is the red of the Record action: the session header's recording timer and stop pill, and Resume recording in the audio player (owner ruling 5). The session list's live dot stays `capture`. It is its own token so the Record control can be tuned without touching errors. No other live-recording surface uses red.
+- **Chat and transcript bubbles keep their own colour.** `chat-bubble` and `chat-bubble-foreground` fill the user's messages in the AI chat and the mic ("you") bubbles in the transcript, with their highlight rings: ink in light, amber in dark. The transcript's "Processing prior audio" dot, the "Jump to current" button and the chat context pills use it too (owner ruling 1). They don't follow `primary`.
 - **The note editor keeps its own accent.** `note-accent` and `note-accent-foreground` colour links and checked task-list checkboxes in the note editor (and the checkbox hover border): ink in light, amber in dark. They don't follow `primary`.
 - **Passive listening is quiet.** When the always-on buffer is capturing (Rewind on) and nothing is recording, use `listening`, a neutral ink dot with no pulse. Working states (loading, transcribing, saving) use `muted-foreground`, optionally with `animate-pulse` or a spinner.
-- **Success is brief.** `success` is for short outcomes such as Pasted or Copied. It is not a resting state.
+- **No success hue.** Brief outcomes such as Pasted or Copied are ink (`foreground`). The `success` token was deleted (owner ruling 6): it had no lasting consumer.
+- **Warnings are ink with an icon.** A warning is `foreground` text with an `AlertTriangle` or `ShieldAlert` on a neutral surface (the default `Alert`, or `bg-muted/40`). A failure is `destructive`. There is no warning hue (owner ruling 7).
+- **Categories use the category set.** Speakers and search-result kinds use `category-1` … `category-4` (blue, green, rose, teal) as text or a `/10`–`/15` tint with a `/30` border. None is amber (owner ruling 7).
+- **Focus is neutral.** `--ring` is neutral ink in both themes and no surface overrides it (owner ruling 2).
+- **Scrims use `overlay`.** Dialog, sheet and palette scrims are `bg-overlay/<alpha>`, warm charcoal in both themes. This is the recommended option; the owner has not ruled on it yet.
 - Color is never the only signal. Status text sits next to the dot or ring, and amber or green text on a light surface fails contrast, so labels stay `text-foreground` or `text-muted-foreground` beside an amber dot. `record` is dark enough in light (about 4.5:1 on its own 15% tint) to be used as text.
 - No inline `rgba()` glows or `border-white/[…]` on overlays. Use `border-border` and the shadow scale.
 

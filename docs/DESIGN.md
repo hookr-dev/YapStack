@@ -1,11 +1,11 @@
 ---
 name: YapStack desktop
-description: Warm paper and ink with one amber accent; the locked design system of the desktop app as main ships it.
+description: Warm paper and ink, amber only for capture; the locked design system of the desktop app.
 ---
 
 # Design System: YapStack desktop
 
-This file describes the desktop app's design system **as `main` ships it** (baseline `80f6a6d`), not as any open PR intends it. It is the locked baseline: a token is added, changed or removed only through [Changing the system](#changing-the-system), with a written reason and the owner's review.
+This file describes the desktop app's design system as this branch ships it: the baseline locked from `main` at `80f6a6d`, plus every change recorded in the token manifest with its reason (each entry's `decision` names the PR or owner ruling). A token is added, changed or removed only through [Changing the system](#changing-the-system), with a written reason and the owner's review. The owner's rulings of 2026-12-04 are summarised in [Owner rulings](#owner-rulings-2026-12-04).
 
 Three files hold the system, and a test keeps them in step:
 
@@ -21,13 +21,14 @@ For the Tailwind mechanics (`@theme inline`, the `dark` variant, the shadcn inve
 
 **Creative North Star: "Paper and ink, one amber lamp"**
 
-The app is a quiet, warm-neutral workspace for long sessions of reading transcripts and writing notes. Light mode is warm paper (hue 65, low chroma) with near-black warm ink; dark mode is a warm charcoal (hue 60, almost no chroma) with off-white ink. A single saturated hue, amber (`oklch(0.78 0.14 65)` in dark, `oklch(0.68 0.15 65)` in light), carries focus and, in dark mode, primary actions. Red is reserved for errors and destructive actions.
+The app is a quiet, warm-neutral workspace for long sessions of reading transcripts and writing notes. Light mode is warm paper (hue 65, low chroma) with near-black warm ink; dark mode is a warm charcoal (hue 60, almost no chroma) with off-white ink. Controls are ink in both themes: near-black in light, near-white in dark. Amber (`oklch(0.64 0.15 65)` light, `oklch(0.78 0.14 65)` dark) means one thing, capture in progress, plus the two surfaces that kept their old amber in dark (the user's chat bubble and the note editor accent). Red means an error, a destructive action, or the Record control.
 
 Density is high and calm: most UI text is 12px, controls are 24 to 36px tall, surfaces separate by tone and a hairline border rather than by shadow. Motion is short and functional (150 to 200ms fades and slides); live states pulse.
 
 **Key Characteristics:**
 - Warm neutrals only: every neutral token sits at hue 60 to 65 with chroma at or below 0.014.
-- One accent hue (amber, hue 65). Red only for destructive and error.
+- Ink controls. Amber only for capture; red only for error, destructive and Record.
+- Neutral focus rings everywhere.
 - Tone and hairlines for structure; shadows only on floating layers.
 - The system font stack at small sizes; weight, not size, carries most hierarchy.
 - Every colour is a token with a light value and a dark value.
@@ -48,7 +49,7 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--card-foreground` | `oklch(0.22 0.010 65)` | `oklch(0.96 0.003 60)` | Ink on `card` | Text on cards | Text on other surfaces |
 | `--popover` | `oklch(0.985 0.006 65)` | `oklch(0.20 0.003 60)` | Floating layer surface | Popovers, dropdown and context menus, select content, command palette | In-flow content |
 | `--popover-foreground` | `oklch(0.22 0.010 65)` | `oklch(0.96 0.003 60)` | Ink on `popover` | Text in floating layers | Text on other surfaces |
-| `--primary` | `oklch(0.22 0.010 65)` | `oklch(0.78 0.14 65)` | Primary action: ink in light, amber in dark | Default buttons, checked switch, slider range, progress, tooltip fill, links and checked task boxes in the editor, chat user bubble, selection and drop-target tints (`/5` to `/30`) | Recording or status meaning (it is ink in light mode); warnings; large decorative fills |
+| `--primary` | `oklch(0.22 0.010 65)` | `oklch(0.93 0.004 60)` | Primary action: ink in both themes (near-black / near-white) | Default buttons, checked switch, slider range, progress, tooltip fill, selection and drop-target tints (`/5` to `/30`) | Capture, recording or status meaning; warnings; the user's chat bubble or note accent (they have their own tokens) |
 | `--primary-foreground` | `oklch(0.98 0.006 65)` | `oklch(0.18 0.003 60)` | Ink on `primary` | Labels and icons on primary fills | Text on any other fill |
 | `--secondary` | `oklch(0.93 0.012 65)` | `oklch(0.24 0.003 60)` | Low-emphasis filled control | Secondary buttons and badges | Page or card backgrounds |
 | `--secondary-foreground` | `oklch(0.22 0.010 65)` | `oklch(0.96 0.003 60)` | Ink on `secondary` | Labels on secondary fills | Text on other surfaces |
@@ -59,7 +60,19 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--destructive` | `oklch(0.577 0.245 27.325)` | `oklch(0.704 0.191 22.216)` | Error and destructive action | Destructive buttons, delete hover (`inline-destructive`), invalid-field rings, error text and notices | Recording, live or "on air" states; decoration; warnings |
 | `--border` | `oklch(0.87 0.012 65)` | `oklch(0.30 0.004 60 / 60%)` | Hairline | Default border on every element (`* { border-border }`), separators, blockquote rules, scrollbar thumb | Text |
 | `--input` | `oklch(0.88 0.010 65)` | `oklch(0.30 0.004 60 / 70%)` | Form control stroke and dark fill | Input, select and textarea borders; unchecked switch track; dark outline-button fill (`bg-input/30`) | Non-form borders |
-| `--ring` | `oklch(0.68 0.15 65)` | `oklch(0.78 0.14 65)` | Focus indicator (amber) | `focus-visible` rings and borders, default outline (`outline-ring/50`) | Selection, status, decoration |
+| `--ring` | `oklch(0.50 0.012 65)` | `oklch(0.70 0.004 60)` | Focus indicator, neutral ink (owner ruling 2) | `focus-visible` rings and borders, default outline (`outline-ring/50`) | Selection, status, decoration; an amber or per-surface ring |
+| `--capture` | `oklch(0.64 0.15 65)` | `oklch(0.78 0.14 65)` | Capture in progress (amber) | Recording and dictation dots, rings and tints: the sidebar beacon, the floating recording indicator, the dictation bubble's recording ring, the note and session-list live dots | Warnings, badges, categories, emphasis, focus; text on a light surface (it fails contrast, so labels stay `foreground` beside an amber dot) |
+| `--listening` | `oklch(0.30 0.010 65)` | `oklch(0.88 0.004 60)` | Passive listening (Rewind on, nothing recording) | The quiet title-bar and status dot | Pulsing; anything that means "recording" |
+| `--record` | `oklch(0.51 0.20 27)` | `oklch(0.704 0.191 22.216)` | The Record control (red) | The session header's recording timer and stop pill, Resume recording in the audio player (owner ruling 5) | Errors (use `destructive`); other live-recording surfaces (they use `capture`) |
+| `--chat-bubble` | `oklch(0.22 0.010 65)` | `oklch(0.78 0.14 65)` | The user's voice in chat and transcript: ink in light, amber in dark | The user's AI chat bubbles, the transcript's mic ("you") bubbles and their highlight rings, the chat context pills (owner ruling 1), the "processing prior audio" dot | Anything that is not the user's own message or the chat context |
+| `--chat-bubble-foreground` | `oklch(0.98 0.006 65)` | `oklch(0.18 0.003 60)` | Ink on `chat-bubble` | Text in the user's bubbles | Elsewhere |
+| `--note-accent` | `oklch(0.22 0.010 65)` | `oklch(0.78 0.14 65)` | Note editor accent: ink in light, amber in dark | Editor links, checked task boxes and their hover border | Outside the note editor |
+| `--note-accent-foreground` | `oklch(0.98 0.006 65)` | `oklch(0.18 0.003 60)` | Ink on `note-accent` | The task-box checkmark | Elsewhere |
+| `--category-1` | `oklch(0.47 0.11 255)` | `oklch(0.78 0.09 255)` | Category hue 1, blue (owner ruling 7) | Search "Session" badge, speaker 3, the dictation feed's note link; as text, or as a `/10` to `/15` tint with `/30` border | Status or warning meaning; anything that is not a category |
+| `--category-2` | `oklch(0.47 0.10 150)` | `oklch(0.78 0.09 150)` | Category hue 2, green | Search "Note" badge, speaker 4 | Success or status meaning |
+| `--category-3` | `oklch(0.47 0.12 10)` | `oklch(0.78 0.09 10)` | Category hue 3, rose | Search "Transcript" badge, speaker 2 | Error meaning (use `destructive`) |
+| `--category-4` | `oklch(0.47 0.08 200)` | `oklch(0.78 0.07 200)` | Category hue 4, teal | Search "Dictation" badge, speaker 1 | Status meaning |
+| `--overlay` | `oklch(0.16 0.003 60)` | — | Scrim behind dialogs, sheets and the command palette, the same in both themes. **Unruled:** the recommended option, pending the owner's ruling | `bg-overlay/50` to `/80` on dialog, sheet, alert-dialog and command-palette scrims | Surfaces, fills, text |
 | `--chart-1` | `oklch(0.68 0.15 65)` | `oklch(0.78 0.14 65)` | Chart series 1 (amber) | Charts only. No consumers on `main` | Anything that is not a data series |
 | `--chart-2` | `oklch(0.62 0.10 200)` | `oklch(0.70 0.10 200)` | Chart series 2 (teal) | Charts only. No consumers | As above |
 | `--chart-3` | `oklch(0.60 0.13 20)` | `oklch(0.68 0.13 20)` | Chart series 3 (brick) | Charts only. No consumers | As above |
@@ -67,12 +80,12 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--chart-5` | `oklch(0.50 0.012 65)` | `oklch(0.68 0.004 60)` | Chart series 5 (neutral) | Charts only. No consumers | As above |
 | `--sidebar` | `oklch(0.945 0.012 65)` | `oklch(0.18 0.003 60)` | Sidebar surface, one step off the page | The app sidebar | Other panels |
 | `--sidebar-foreground` | `oklch(0.22 0.010 65)` | `oklch(0.96 0.003 60)` | Ink on `sidebar` | Sidebar text | Elsewhere |
-| `--sidebar-primary` | `oklch(0.22 0.010 65)` | `oklch(0.78 0.14 65)` | shadcn sidebar primary. No consumers | Nothing yet (inert) | Adopting it without a manifest decision |
+| `--sidebar-primary` | `oklch(0.22 0.010 65)` | `oklch(0.93 0.004 60)` | shadcn sidebar primary, follows `--primary`. No consumers | Nothing yet (inert) | Adopting it without a manifest decision |
 | `--sidebar-primary-foreground` | `oklch(0.98 0.006 65)` | `oklch(0.18 0.003 60)` | Ink on `sidebar-primary`. No consumers | Nothing yet (inert) | As above |
 | `--sidebar-accent` | `oklch(0.91 0.014 65)` | `oklch(0.26 0.004 60)` | Selected and hovered sidebar row | Sidebar rows, folder items | Outside the sidebar |
 | `--sidebar-accent-foreground` | `oklch(0.22 0.010 65)` | `oklch(0.96 0.003 60)` | Ink on `sidebar-accent` | Selected sidebar row text | Elsewhere |
 | `--sidebar-border` | `oklch(0.87 0.012 65)` | `oklch(0.30 0.004 60 / 60%)` | Sidebar hairline | Sidebar edges and dividers | Elsewhere |
-| `--sidebar-ring` | `oklch(0.68 0.15 65)` | `oklch(0.78 0.14 65)` | Sidebar focus ring. No consumers | Nothing yet (inert) | As above |
+| `--sidebar-ring` | `oklch(0.50 0.012 65)` | `oklch(0.70 0.004 60)` | Sidebar focus ring, same neutral as `--ring`. No consumers | Nothing yet (inert) | As above |
 | `--tt-color-highlight-yellow` | `#fef3a3` | `#6b5a1c` | Editor highlight mark | Note editor `<mark>` (default highlight) | UI chrome, status |
 | `--tt-color-highlight-green` | `#d4f5dd` | `#1f5536` | Editor highlight mark | Note editor highlight picker | UI chrome, success state |
 | `--tt-color-highlight-blue` | `#d4ebff` | `#1f3f66` | Editor highlight mark | Note editor highlight picker | UI chrome, info state |
@@ -82,7 +95,15 @@ The test checks every row's light and dark values against `index.css`. "No consu
 The highlight palette is hex because TipTap stores the variable reference in the document; in light mode the tints are pastel, in dark mode saturated darks so inherited ink stays readable.
 
 ### Primary
-- **Ink / Amber** (`--primary`): ink in light, amber in dark. On `main` the same token carries the primary button, the checked switch, the tooltip fill, editor links and the chat user bubble, so in dark mode all of them are amber.
+- **Ink** (`--primary`): near-black in light, near-white in dark (owner ruling 1). Primary buttons, the checked switch, slider, progress and tooltip carry no hue and look the same in both themes.
+
+### Status
+- **Capture Amber** (`--capture`): capture in progress, nothing else.
+- **Record Red** (`--record`): the Record control. **Error Red** (`--destructive`): failures and destructive actions.
+- **Listening Ink** (`--listening`): the passive always-on buffer, a quiet dot.
+
+### Categories
+- **Category set** (`--category-1` to `--category-4`: blue, green, rose, teal): speakers and search-result kinds. None is amber, so a category never reads as capture (owner ruling 7).
 
 ### Neutral
 - **Warm Paper** (`--background`, `--card`, `--popover`, `--muted`, `--secondary`, `--accent`, `--sidebar`): five light steps between L 0.91 and 0.985 at hue 65; in dark, charcoal steps between L 0.16 and 0.26 at hue 60.
@@ -90,17 +111,20 @@ The highlight palette is hex because TipTap stores the variable reference in the
 - **Hairline** (`--border`, `--input`): L 0.87 to 0.88 in light; L 0.30 at 60 to 70% alpha in dark.
 
 ### Named Rules
-**The One Lamp Rule.** Amber (hue 65, chroma 0.14 to 0.15) is the only saturated hue in the token set besides red. It reaches the UI through `--primary` (dark), `--ring`, and `--chart-1`. New code does not write an amber palette class; it uses one of those tokens, or proposes a new token.
+**The Amber Means Capture Rule.** Amber marks capture in progress (`--capture`) and nothing else, apart from the two surfaces that kept their dark-mode amber (`--chat-bubble`, `--note-accent`). Not warnings, not badges, not focus, not emphasis.
 
-**The Red Means Wrong Rule.** `--destructive` marks an error or an action that destroys data. It does not mark recording or liveness.
+**The Warnings Are Ink Rule.** A warning is neutral ink with an icon (`AlertTriangle`, `ShieldAlert`) on a neutral surface (`muted`, the default `Alert`). If it is a failure, it is `destructive`. There is no warning hue (owner ruling 7).
+
+**The One Focus Ring Rule.** Every focus ring is `--ring`, a neutral ink. No surface overrides it (owner ruling 2).
+
+**The Red Means Wrong, Or Record Rule.** `--destructive` marks an error or an action that destroys data. `--record` is the Record control (the session header's timer and stop pill, Resume recording). No other recording or live surface is red.
 
 **The Token Or Nothing Rule.** No colour value outside a `:root`, `.dark` or `@theme` block of `index.css`, and no hex, `rgb()`, `oklch()` or Tailwind palette class (`amber-500`, `white/10`) in new component code. A missing colour is a missing token: propose it.
 
-### Pre-existing exceptions on `main`
-These are baseline debt, recorded so nobody copies them. They are not part of the system and new code must not extend them.
+### Pre-existing exceptions
+These are debt, recorded so nobody copies them. They are not part of the system and new code must not extend them.
 
-- **Palette classes in components** (about 100 uses): the recording beacon, session header pill and title-bar dot use `amber-500`; the recording indicator, session-list live dot and audio player "resume recording" use `red-500`; the status popover and dictation bubble use green/yellow/red/blue/zinc rings and glows (`shadow-[0_0_12px_rgba(…)]`); the update banner uses `emerald`; sync settings, the sync wizard and note warnings use `amber` for warnings; search result badges, transcript speaker chips and the logs panel use per-category palettes; the Windows close button hovers `bg-red-500 text-white`.
-- **Overlays**: shadcn dialog, sheet and alert-dialog scrims are `bg-black/80` and `bg-black/50`; the command palette scrim is `bg-black/50` with a 6px blur.
+- **Palette classes left in components:** the update banner (`emerald`), the sync wizard's "Connected" check (`emerald`), the logs panel's INFO level (`sky`), the Parakeet model section and the status popover each have one, the insight overlay header tint (`bg-black/15`), and the Windows close button's `bg-red-500 text-white` hover (the platform convention).
 - **Literals in `index.css`** (allow-listed in the manifest): the command palette's selected-row wash (`oklch(0.205 0.004 60 / 8%)` light, `oklch(0.96 0.003 60 / 10%)` dark) and its amber search highlight (`oklch(0.88 0.14 65 / 50%)` light, `oklch(0.72 0.15 65 / 35%)` dark).
 
 ## Typography
@@ -112,11 +136,11 @@ These are baseline debt, recorded so nobody copies them. They are not part of th
 **Character:** native and compact. Hierarchy comes from weight (`font-medium` is the workhorse, `font-semibold` for headings) and ink level (`foreground` vs `muted-foreground`), rarely from size.
 
 ### Hierarchy
-On `main` there are no custom type tokens; components use Tailwind's default scale.
+Tailwind's default scale plus one token, `--text-2xs` (11px), the floor.
 - **Title** (600, `text-lg` 18/28): dialog and view titles.
 - **Body** (400 to 500, `text-sm` 14/20): buttons, inputs, select items, settings rows.
 - **UI text** (400 to 500, `text-xs` 12/16): the dominant size, about 260 uses: lists, menus, metadata, badges.
-- **Micro** (`text-[11px]`, `text-[10px]`, `text-[9px]`): about 190 arbitrary uses for compact labels, the inline button size and the editor's segment-ref pill (10px). These sit outside the scale; see Known gaps.
+- **Floor** (`text-2xs`, 11px): the smallest size, for badges, kbd hints, tabular meta and the editor's segment-ref pill. Nothing renders below 11px; carry hierarchy with ink and weight instead.
 - **Editor** (`.tiptap-editor`): h1 1.5rem/700, h2 1.25rem/600, h3 1.1rem/500, h4 1rem/500, paragraphs at line-height 1.65.
 - **Chat markdown** (`.ai-chat-markdown`): headings demoted to 0.875 / 0.8125 / 0.75rem at 600, paragraphs at 1.6.
 
@@ -173,32 +197,32 @@ One base radius, `--radius: 0.625rem` (10px, on `:root`, the same in both themes
 ### Floating layers
 - **Popover / dropdown / select / context menu:** `bg-popover`, `rounded-lg` (menus) or `rounded-md`, `border-border/50`, `shadow-lg`, items `rounded-sm` with `accent` focus. Enter and exit with `tw-animate-css` fade and zoom-95.
 - **Tooltip:** `bg-primary text-primary-foreground`, `text-xs`, `rounded-md`.
-- **Dialog:** `bg-background`, `shadow-lg`, `rounded-lg` from the `sm` breakpoint, over a `bg-black/80` scrim.
+- **Dialog:** `bg-background`, `shadow-lg`, `rounded-lg` from the `sm` breakpoint, over a `bg-overlay/80` scrim (sheets `/80`, alert dialogs and the command palette `/50`, the setup and sync wizards `/60`).
 
 ### Signature: live and recording indicators
-The sidebar recording beacon (amber, pulsing with a ping dot), the session header pill (amber), the always-on-top recording indicator (red ring with glow) and the dictation bubble (`bg-background` capsule, per-state ring colour) are the app's signature status surfaces. On `main` all of them use palette classes, not tokens (see Pre-existing exceptions).
+The sidebar recording beacon (`capture`, pulsing with a ping dot), the floating recording indicator (`capture` ring), the session header's timer and stop pill (`record`), and the dictation bubble (`bg-background` capsule; `capture` ring while recording, `muted-foreground` while working, `foreground` for Pasted, Copied and Note Created, `destructive` for Failed) are the app's signature status surfaces. Labels beside an amber dot stay `foreground` or `muted-foreground`.
 
 ### Motion
-No motion tokens exist on `main`. In use: Tailwind `transition-colors`/`transition-all` (150ms default), `tw-animate-css` `animate-in`/`animate-out` for Radix layers (200ms on dialogs), `.view-enter` (150ms ease-out fade and 4px rise), the chat collapsible (200ms open, 150ms close), onboarding slides (200ms ease-out, 24px), the editor checkbox (120ms), and `animate-pulse`, `animate-ping` and `animate-spin` for live and loading states. Nothing honours `prefers-reduced-motion` on `main`.
+`--duration-state` (200ms) and `--ease-state` (`cubic-bezier(0.32, 0.72, 0, 1)`) drive state changes and `.view-enter`; under `prefers-reduced-motion: reduce` the duration is 0ms. Also in use: Tailwind `transition-colors`/`transition-all` (150ms default), `tw-animate-css` `animate-in`/`animate-out` for Radix layers (200ms on dialogs) the chat collapsible (200ms open, 150ms close), onboarding slides (200ms ease-out, 24px), the editor checkbox (120ms), and `animate-pulse`, `animate-ping` and `animate-spin` for live and loading states.
 
 ## Surfaces
 
-Which token family each surface uses on `main`:
+Which token family each surface uses:
 
 | Surface | Tokens |
 | --- | --- |
-| Main window shell, title bar | `background`, `foreground`, `muted-foreground`, `border`; status dot is palette (amber/red/green) |
-| Sidebar, folders, session list | `sidebar`, `sidebar-foreground`, `sidebar-accent(-foreground)`, `sidebar-border`; recording beacon and live dot are palette |
-| Session view, transcript | `background`, `foreground`, `muted-foreground`, `accent`; speaker chips are palette |
-| Note editor | `.tiptap-editor` on `primary` (links, checked boxes), `muted` (code), `border`, `ring`, `--tt-color-highlight-*` |
-| AI chat | `primary` (user bubble, context pill tints), `muted`, `.ai-chat-markdown` on `background` and `border` |
-| Command palette | `popover`, `border`, plus the allow-listed selected-row wash and amber highlight literals |
-| Settings | `card`, `muted`, `input`, `ring`, shadcn primitives; sync warnings are palette amber |
-| Dialogs, sheets | `background`, `border`, `black` scrims (palette) |
-| Dictation bubble (overlay window) | `background` capsule, palette state rings and glows |
-| Recording indicator (overlay window) | palette red |
+| Main window shell, title bar | `background`, `foreground`, `muted-foreground`, `border`; status dot `capture` / `listening` / `destructive` |
+| Sidebar, folders, session list | `sidebar`, `sidebar-foreground`, `sidebar-accent(-foreground)`, `sidebar-border`; recording beacon and live dot `capture` |
+| Session view, transcript | `background`, `foreground`, `muted-foreground`, `accent`; mic bubbles `chat-bubble`; speaker chips `category-*`; header timer `record`; Resume recording `record` |
+| Note editor | `.tiptap-editor` on `note-accent` (links, checked boxes), `muted` (code), `border`, `ring`, `--tt-color-highlight-*`; warnings `foreground` + icon, failures `destructive` |
+| AI chat | `chat-bubble` (user bubble, context pills), `muted`, `.ai-chat-markdown` on `background` and `border` |
+| Command palette | `popover`, `border`, `bg-overlay/50` scrim, `category-*` result badges, plus the allow-listed selected-row wash and amber highlight literals |
+| Settings | `card`, `muted`, `input`, `ring`, shadcn primitives; sync warnings neutral `Alert` + icon, failures `destructive` |
+| Dialogs, sheets | `background`, `border`, `overlay` scrims |
+| Dictation bubble (overlay window) | `background` capsule; `capture`, `muted-foreground`, `foreground`, `destructive` state rings |
+| Recording indicator (overlay window) | `capture` ring and icon |
 | Insight overlay (overlay window) | `card` at 75% (translucent), `muted`, `.ai-chat-markdown.markdown-overlay` |
-| Status popover | `popover`, palette green/yellow/red status |
+| Status popover | `popover`, `listening`, `destructive` for lag; warnings `foreground` |
 
 ## Do's and Don'ts
 
@@ -210,21 +234,36 @@ Which token family each surface uses on `main`:
 
 ### Don't:
 - **Don't** write a colour literal or Tailwind palette class in a component; the existing ones are debt, not precedent.
-- **Don't** use `--destructive` or red for recording; don't use `--primary` to mean "live" (it is ink in light mode).
+- **Don't** use amber for anything but capture: not warnings, badges, categories or focus.
+- **Don't** use `--destructive` for recording (Record is `--record`); don't use `--primary` to mean "live" (it is ink).
 - **Don't** add arbitrary values (`rounded-[7px]`, `text-[13px]`, `duration-[120ms]`, `shadow-[…]`) where a scale step exists.
 - **Don't** add a parallel palette (a second neutral hue, a white-alpha ramp) for one surface.
 - **Don't** change a token value without a manifest entry, a why and the owner's review.
 
-## Known gaps on `main`
+## Known gaps
 
-Recorded, not fixed by the lock. Each fix is a token or component change and goes through Changing the system.
+Recorded, not yet fixed. Each fix is a token or component change and goes through Changing the system.
 
-- **Light focus ring contrast:** `--ring` light (`oklch(0.68 0.15 65)`) is 2.74:1 on `--background`, below the 3:1 non-text minimum; the default outline at 50% alpha is lower still. Dark is 9.4:1.
 - **Light destructive text:** `--destructive` on `--background` is 4.36:1 in light, below 4.5:1 for small error text (6.7:1 in dark). The manifest floors it at 3:1 (non-text) until this is decided.
 - **Contrast for translucent tokens** (`--border`, `--input` in dark) is not checked: the test only measures opaque `oklch()` pairs. TODO: composite alpha over the surface before measuring if those pairs need a floor.
-- **Type below the scale:** about 190 arbitrary `text-[9px]`/`[10px]`/`[11px]` uses.
-- **No reduced-motion handling.**
+- **Type below the scale:** `text-2xs` (11px) is the floor, but `text-[11px]` arbitrary uses remain.
+- **Command palette highlight** is still amber (an allow-listed literal); it is emphasis, not capture, and is the next candidate for a neutral token.
 - **Inert tokens:** `--chart-1` to `--chart-5`, `--sidebar-primary(-foreground)` and `--sidebar-ring` have no consumers.
+
+## Owner rulings (2026-12-04)
+
+The owner ruled on the design-audit questions. Each ruling is recorded in the `decision` field of the tokens it touched.
+
+1. **Dark-theme controls stay near-white.** `--primary` is ink in both themes. Chat context pills use `--chat-bubble`.
+2. **Focus rings are neutral across the whole app.** `--ring` and `--sidebar-ring` are neutral ink; no surface overrides them.
+3. **Floating surfaces (pills, insights) stay dark in both themes, on warm hue 60, not cool 286.** They use the `--hud` tokens (added with the dictation pill).
+4. **The torn-off insight card uses `--hud`,** not the notch black.
+5. **Resume recording uses `--record`.** The session list's live dot stays `--capture`.
+6. **`--success` is deleted.** It had no lasting consumer; brief outcomes (Pasted, Copied) are ink.
+7. **No amber for warnings.** Warnings are neutral ink with an icon, or `destructive` for failures. Speakers and badges use the `--category-*` set.
+8. **Settings rows are readable at 14px** (`--text-body`, added with the settings refresh).
+
+**Not ruled:** the dialog scrim. `--overlay` (warm charcoal at each scrim's alpha) is the recommended option, applied pending a ruling.
 
 ## Changing the system
 

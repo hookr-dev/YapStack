@@ -411,7 +411,7 @@ export function StatusPopover() {
                 <span className="font-medium">{selectedEngine}</span>
                 <span className="text-muted-foreground">{modelLabel}</span>
                 {selectedEngine === "Parakeet" && diarizationEnabled && (
-                  <span className="text-amber-600 dark:text-amber-400">+ Diarization</span>
+                  <span className="text-foreground">+ Diarization</span>
                 )}
               </div>
               {loadedEngineInfo?.accel && (
@@ -535,7 +535,7 @@ export function StatusPopover() {
                       <span
                         className={`font-mono tabular-nums ${
                           (liveStatus?.lag_seconds ?? 0) > 5
-                            ? "text-amber-600 dark:text-amber-400"
+                            ? "text-destructive"
                             : ""
                         }`}
                       >
@@ -546,10 +546,10 @@ export function StatusPopover() {
                     </div>
                     {(liveStatus?.live_drain_backlog_chunks ?? 0) > 0 && (
                       <div className="col-span-2 flex items-center justify-between">
-                        <span className="text-amber-700 dark:text-amber-400">
+                        <span className="text-foreground">
                           Live drain backlog
                         </span>
-                        <span className="font-mono tabular-nums text-amber-700 dark:text-amber-400">
+                        <span className="font-mono tabular-nums text-foreground">
                           {liveStatus?.live_drain_backlog_chunks ?? 0}× ·{" "}
                           {(
                             liveStatus?.live_drain_backlog_seconds ?? 0

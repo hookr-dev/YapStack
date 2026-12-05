@@ -156,6 +156,90 @@
       "why": "baseline on main",
       "decision": "main @ 80f6a6d"
     },
+    "--color-capture": {
+      "values": {
+        "@theme inline": "var(--capture)"
+      },
+      "why": "Tailwind binding for --capture.",
+      "decision": "#186"
+    },
+    "--color-listening": {
+      "values": {
+        "@theme inline": "var(--listening)"
+      },
+      "why": "Tailwind binding for --listening.",
+      "decision": "#186"
+    },
+    "--color-record": {
+      "values": {
+        "@theme inline": "var(--record)"
+      },
+      "why": "Tailwind binding for --record.",
+      "decision": "#186"
+    },
+    "--color-category-1": {
+      "values": {
+        "@theme inline": "var(--category-1)"
+      },
+      "why": "Tailwind binding for --category-1.",
+      "decision": "#186"
+    },
+    "--color-category-2": {
+      "values": {
+        "@theme inline": "var(--category-2)"
+      },
+      "why": "Tailwind binding for --category-2.",
+      "decision": "#186"
+    },
+    "--color-category-3": {
+      "values": {
+        "@theme inline": "var(--category-3)"
+      },
+      "why": "Tailwind binding for --category-3.",
+      "decision": "#186"
+    },
+    "--color-category-4": {
+      "values": {
+        "@theme inline": "var(--category-4)"
+      },
+      "why": "Tailwind binding for --category-4.",
+      "decision": "#186"
+    },
+    "--color-overlay": {
+      "values": {
+        "@theme inline": "var(--overlay)"
+      },
+      "why": "Tailwind binding for --overlay (opaque, so bg-overlay/60 applies the scrim alpha).",
+      "decision": "#186; recommendation, owner ruling pending"
+    },
+    "--color-chat-bubble": {
+      "values": {
+        "@theme inline": "var(--chat-bubble)"
+      },
+      "why": "Tailwind binding for --chat-bubble.",
+      "decision": "#186"
+    },
+    "--color-chat-bubble-foreground": {
+      "values": {
+        "@theme inline": "var(--chat-bubble-foreground)"
+      },
+      "why": "Tailwind binding for --chat-bubble-foreground.",
+      "decision": "#186"
+    },
+    "--color-note-accent": {
+      "values": {
+        "@theme inline": "var(--note-accent)"
+      },
+      "why": "Tailwind binding for --note-accent.",
+      "decision": "#186"
+    },
+    "--color-note-accent-foreground": {
+      "values": {
+        "@theme inline": "var(--note-accent-foreground)"
+      },
+      "why": "Tailwind binding for --note-accent-foreground.",
+      "decision": "#186"
+    },
     "--color-border": {
       "values": {
         "@theme inline": "var(--border)"
@@ -268,6 +352,13 @@
       "why": "baseline on main",
       "decision": "main @ 80f6a6d"
     },
+    "--text-2xs": {
+      "values": {
+        "@theme inline": "11px"
+      },
+      "why": "11px type floor: nothing renders below 11px. Replaces text-[9px] and text-[10px].",
+      "decision": "#186"
+    },
     "--radius": {
       "values": {
         ":root": "0.625rem"
@@ -326,10 +417,10 @@
     "--primary": {
       "values": {
         ":root": "oklch(0.22 0.010 65)",
-        ".dark": "oklch(0.78 0.14 65)"
+        ".dark": "oklch(0.93 0.004 60)"
       },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      "why": "Dark primary is ink (near-white), not amber, so primary buttons, the switch, slider, progress and tooltip carry no hue and amber can mean capture alone. Light is unchanged.",
+      "decision": "#186; owner ruling 1 (2026-12-04): dark-theme controls stay near-white"
     },
     "--primary-foreground": {
       "values": {
@@ -395,6 +486,101 @@
       "why": "baseline on main",
       "decision": "main @ 80f6a6d"
     },
+    "--capture": {
+      "values": {
+        ":root": "oklch(0.64 0.15 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      },
+      "why": "Amber means capture in progress: recording and dictation dots, rings and tints on presence surfaces, and the session list's live dot. Split from --primary so primary can be ink.",
+      "decision": "#186; owner ruling 5 (2026-12-04) keeps the list's live dot amber"
+    },
+    "--listening": {
+      "values": {
+        ":root": "oklch(0.30 0.010 65)",
+        ".dark": "oklch(0.88 0.004 60)"
+      },
+      "why": "Passive always-on buffer (Rewind on, nothing recording): a quiet neutral ink dot instead of green.",
+      "decision": "#186"
+    },
+    "--record": {
+      "values": {
+        ":root": "oklch(0.51 0.20 27)",
+        ".dark": "oklch(0.704 0.191 22.216)"
+      },
+      "why": "The red of the Record action: the session header's recording timer and stop pill, and Resume recording in the audio player. Its own token so Record can be tuned without touching errors. Light is about 4.5:1 on its own 15% tint, so it can be text.",
+      "decision": "#186; owner ruling 5 (2026-12-04): Resume recording uses the record red"
+    },
+    "--category-1": {
+      "values": {
+        ":root": "oklch(0.47 0.11 255)",
+        ".dark": "oklch(0.78 0.09 255)"
+      },
+      "why": "Category hue 1 (blue, 255): search badge for sessions, speaker 3, the dictation feed's note link. Categories replace the amber/emerald/blue/teal/rose palette classes so no category is amber. Light L 0.47 keeps 11px text at 4.5:1 on its own 15% tint.",
+      "decision": "#186; owner ruling 7 (2026-12-04): speaker and badge colours get a non-amber category set"
+    },
+    "--category-2": {
+      "values": {
+        ":root": "oklch(0.47 0.10 150)",
+        ".dark": "oklch(0.78 0.09 150)"
+      },
+      "why": "Category hue 2 (green, 150): search badge for notes, speaker 4.",
+      "decision": "#186; owner ruling 7 (2026-12-04)"
+    },
+    "--category-3": {
+      "values": {
+        ":root": "oklch(0.47 0.12 10)",
+        ".dark": "oklch(0.78 0.09 10)"
+      },
+      "why": "Category hue 3 (rose, 10): search badge for transcript lines, speaker 2.",
+      "decision": "#186; owner ruling 7 (2026-12-04)"
+    },
+    "--category-4": {
+      "values": {
+        ":root": "oklch(0.47 0.08 200)",
+        ".dark": "oklch(0.78 0.07 200)"
+      },
+      "why": "Category hue 4 (teal, 200): search badge for dictations, speaker 1.",
+      "decision": "#186; owner ruling 7 (2026-12-04)"
+    },
+    "--overlay": {
+      "values": {
+        ":root": "oklch(0.16 0.003 60)"
+      },
+      "why": "One scrim colour for dialogs, sheets, alert dialogs and the command palette instead of bg-black/50 to /80 palette classes: warm charcoal (the dark background) used at each scrim's existing alpha. NOT RULED by the owner: this is the recommended option, pending a ruling.",
+      "decision": "#186; recommendation, owner ruling pending"
+    },
+    "--chat-bubble": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      },
+      "why": "Keeps the user's chat bubbles, the transcript's mic bubbles and the chat context pills in their old colours (ink in light, amber in dark) after --primary went ink in dark.",
+      "decision": "#186; owner ruling 1 (2026-12-04): chat context pills use the chat-bubble token"
+    },
+    "--chat-bubble-foreground": {
+      "values": {
+        ":root": "oklch(0.98 0.006 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      },
+      "why": "Ink on --chat-bubble.",
+      "decision": "#186"
+    },
+    "--note-accent": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      },
+      "why": "Keeps the note editor's links and checked task boxes in their old colours (ink in light, amber in dark) after --primary went ink in dark.",
+      "decision": "#186"
+    },
+    "--note-accent-foreground": {
+      "values": {
+        ":root": "oklch(0.98 0.006 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      },
+      "why": "Ink on --note-accent (the checkmark).",
+      "decision": "#186"
+    },
     "--border": {
       "values": {
         ":root": "oklch(0.87 0.012 65)",
@@ -413,11 +599,11 @@
     },
     "--ring": {
       "values": {
-        ":root": "oklch(0.68 0.15 65)",
-        ".dark": "oklch(0.78 0.14 65)"
+        ":root": "oklch(0.50 0.012 65)",
+        ".dark": "oklch(0.70 0.004 60)"
       },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      "why": "Focus rings are neutral across the whole app so amber means capture only. Light oklch(0.50 0.012 65) is 5.5:1 on the page (the old amber was 2.7:1, below the 3:1 non-text minimum); dark oklch(0.70 0.004 60) is 7.3:1.",
+      "decision": "#186; owner ruling 2 (2026-12-04): focus rings are neutral everywhere"
     },
     "--chart-1": {
       "values": {
@@ -478,10 +664,10 @@
     "--sidebar-primary": {
       "values": {
         ":root": "oklch(0.22 0.010 65)",
-        ".dark": "oklch(0.78 0.14 65)"
+        ".dark": "oklch(0.93 0.004 60)"
       },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      "why": "Follows --primary: ink in dark as well as light. No consumers yet.",
+      "decision": "#186; owner ruling 1 (2026-12-04)"
     },
     "--sidebar-primary-foreground": {
       "values": {
@@ -517,11 +703,26 @@
     },
     "--sidebar-ring": {
       "values": {
-        ":root": "oklch(0.68 0.15 65)",
-        ".dark": "oklch(0.78 0.14 65)"
+        ":root": "oklch(0.50 0.012 65)",
+        ".dark": "oklch(0.70 0.004 60)"
       },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      "why": "Same neutral focus ring as --ring, for the sidebar. No consumers yet.",
+      "decision": "#186; owner ruling 2 (2026-12-04)"
+    },
+    "--duration-state": {
+      "values": {
+        ":root": "200ms",
+        "@media (prefers-reduced-motion: reduce) > :root": "0ms"
+      },
+      "why": "One state-change duration (200ms) so label, ring and view transitions match; 0ms under prefers-reduced-motion so anything on the token stops animating.",
+      "decision": "#186"
+    },
+    "--ease-state": {
+      "values": {
+        ":root": "cubic-bezier(0.32, 0.72, 0, 1)"
+      },
+      "why": "Easing paired with --duration-state.",
+      "decision": "#186"
     },
     "--tt-color-highlight-yellow": {
       "values": {
@@ -564,7 +765,9 @@
       "decision": "main @ 80f6a6d"
     }
   },
-  "singleTheme": {},
+  "singleTheme": {
+    "--overlay": "A scrim dims whatever is behind it, so it is the same warm charcoal in both themes."
+  },
   "literalAllowList": [
     {
       "selector": "[cmdk-item][aria-selected=\"true\"]",
@@ -667,6 +870,48 @@
       "background": "--background",
       "min": 3,
       "why": "Destructive icons and borders are non-text UI: 3:1. Light destructive text is 4.36:1, a known gap in docs/DESIGN.md."
+    },
+    {
+      "foreground": "--ring",
+      "background": "--background",
+      "min": 3,
+      "why": "Focus indicators are non-text UI: 3:1 against the page (owner ruling 2)."
+    },
+    {
+      "foreground": "--category-1",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Category colours are used as badge and speaker text."
+    },
+    {
+      "foreground": "--category-2",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Category colours are used as badge and speaker text."
+    },
+    {
+      "foreground": "--category-3",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Category colours are used as badge and speaker text."
+    },
+    {
+      "foreground": "--category-4",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Category colours are used as badge and speaker text."
+    },
+    {
+      "foreground": "--chat-bubble-foreground",
+      "background": "--chat-bubble",
+      "min": 4.5,
+      "why": "Text in the user's chat bubble."
+    },
+    {
+      "foreground": "--note-accent",
+      "background": "--background",
+      "min": 3,
+      "why": "Editor links and checked boxes against the page."
     }
   ]
 }

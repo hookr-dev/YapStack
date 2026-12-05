@@ -27,18 +27,18 @@ const stateConfig: Record<
   },
   pasted: {
     label: "Pasted",
-    ringColor: "ring-success",
-    textColor: "text-success",
+    ringColor: "ring-foreground/60",
+    textColor: "text-foreground",
   },
   copied: {
     label: "Copied",
-    ringColor: "ring-success",
-    textColor: "text-success",
+    ringColor: "ring-foreground/60",
+    textColor: "text-foreground",
   },
   "note-created": {
     label: "Note Created",
-    ringColor: "ring-success",
-    textColor: "text-success",
+    ringColor: "ring-foreground/60",
+    textColor: "text-foreground",
   },
   "no-speech": {
     label: "No Speech",
