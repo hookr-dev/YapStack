@@ -797,10 +797,10 @@
     },
     "--hud": {
       "values": {
-        ":root": "oklch(0.235 0.004 286 / 80%)"
+        ":root": "oklch(0.235 0.004 60 / 80%)"
       },
-      "why": "Fill of the floating heads-up surfaces (the dictation pill): dark in both themes so it reads over any app, at 80% for the vibrancy behind it.",
-      "decision": "#228"
+      "why": "Fill of the floating heads-up surfaces (the dictation pill, and later the ambient pill and insights): dark in both themes so it reads over any app, at 80% for the vibrancy behind it. Warm hue 60 like the app's dark neutrals, not the cool 286 first proposed.",
+      "decision": "#228; owner ruling 3 (2026-12-04): floating surfaces stay dark in both themes on warm hue 60"
     },
     "--hud-foreground": {
       "values": {

@@ -147,8 +147,9 @@
   --ease-spring: linear(0, 0.093, 0.278, 0.472, 0.64, 0.769, 0.862, 0.923, 0.962, 0.984, 0.997, 1.002, 1.004, 1.005, 1.004, 1.003, 1.002, 1.001, 1.001, 1.001, 1);
 
   /* Heads-up surfaces that float over other apps (the dictation pill). Dark
-     in both themes so they read over any window, so .dark leaves them. */
-  --hud: oklch(0.235 0.004 286 / 80%);
+     in both themes so they read over any window, so .dark leaves them. Warm
+     hue 60, the app's own dark neutral, not a cool grey. */
+  --hud: oklch(0.235 0.004 60 / 80%);
   --hud-foreground: oklch(1 0 0 / 92%);
   --hud-muted: oklch(1 0 0 / 55%);
   --hud-edge: oklch(1 0 0 / 8%);

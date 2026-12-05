@@ -73,7 +73,7 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--category-3` | `oklch(0.47 0.12 10)` | `oklch(0.78 0.09 10)` | Category hue 3, rose | Search "Transcript" badge, speaker 2 | Error meaning (use `destructive`) |
 | `--category-4` | `oklch(0.47 0.08 200)` | `oklch(0.78 0.07 200)` | Category hue 4, teal | Search "Dictation" badge, speaker 1 | Status meaning |
 | `--overlay` | `oklch(0.16 0.003 60)` | — | Scrim behind dialogs, sheets and the command palette, the same in both themes. **Unruled:** the recommended option, pending the owner's ruling | `bg-overlay/50` to `/80` on dialog, sheet, alert-dialog and command-palette scrims | Surfaces, fills, text |
-| `--hud` | `oklch(0.235 0.004 286 / 80%)` | — | Floating heads-up surface, dark in both themes | The dictation pill and other surfaces that float over other apps | Surfaces inside the main window |
+| `--hud` | `oklch(0.235 0.004 60 / 80%)` | — | Floating heads-up surface, dark in both themes on warm hue 60 (owner ruling 3) | The dictation pill and other surfaces that float over other apps | Surfaces inside the main window |
 | `--hud-foreground` | `oklch(1 0 0 / 92%)` | — | Ink on `hud` | Text and icons on hud surfaces | Elsewhere |
 | `--hud-muted` | `oklch(1 0 0 / 55%)` | — | Secondary ink on `hud` | Secondary text, idle icons on hud surfaces | Elsewhere |
 | `--hud-edge` | `oklch(1 0 0 / 8%)` | — | Hairline on `hud` | The edge of a hud surface | Elsewhere |
