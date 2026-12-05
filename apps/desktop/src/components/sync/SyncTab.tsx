@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AdvancedFold } from "@/components/settings/AdvancedFold";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -49,6 +48,7 @@ import {
 import type { AudioCacheStats, DeviceRosterEntry, SyncStatus } from "@/lib/sync";
 import { formatRelativeTime } from "@/lib/utils";
 import { deriveSyncDisplay, type SyncDisplay } from "@/lib/syncDisplay";
+import { AdvancedFold } from "@/components/settings/AdvancedFold";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import { DevicesIllustration } from "./DevicesIllustration";
 import { SyncSetupWizard, type WizardStart } from "./SyncSetupWizard";
@@ -234,7 +234,7 @@ export function SyncTab() {
           <Button size="compact" onClick={() => openWizard("auto")}>
             {waiting ? "Continue setup" : midway ? "Turn on sync" : "Set up sync"}
           </Button>
-          <p className="mt-4 flex items-center gap-1.5 text-2xs/3.5 text-muted-foreground">
+          <p className="mt-4 flex items-center gap-1.5 text-xs/4 text-muted-foreground">
             <ShieldCheck className="size-3" />
             End-to-end encrypted · Self-hosted
           </p>
@@ -298,7 +298,7 @@ export function SyncTab() {
           <Alert className="text-body">
             <ShieldAlert className="h-4 w-4" />
             <AlertTitle>This device was removed</AlertTitle>
-            <AlertDescription className="flex items-center justify-between gap-3 text-2xs/3.5">
+            <AlertDescription className="flex items-center justify-between gap-3 text-xs/4">
               <span>
                 Another device removed this one from the account. Sign out; to rejoin, sign
                 in again and approve it from another device.
@@ -313,7 +313,7 @@ export function SyncTab() {
           <Alert className="text-body">
             <ShieldAlert className="h-4 w-4" />
             <AlertTitle>A newer YapStack is available for this relay</AlertTitle>
-            <AlertDescription className="text-2xs/3.5">{status.versionAdvisory.raw}</AlertDescription>
+            <AlertDescription className="text-xs/4">{status.versionAdvisory.raw}</AlertDescription>
           </Alert>
         )}
         <SyncCapabilityNoticeRow
@@ -324,7 +324,7 @@ export function SyncTab() {
           <Alert className="text-body">
             <ShieldAlert className="h-4 w-4" />
             <AlertTitle>Part of this device's sync setup didn't finish</AlertTitle>
-            <AlertDescription className="text-2xs/3.5">
+            <AlertDescription className="text-xs/4">
               YapStack couldn't prepare a new kind of synced data on this device. Changes of that
               kind from your other devices are kept and will apply once it finishes. Restart
               YapStack to try again.
@@ -350,13 +350,10 @@ export function SyncTab() {
         ))}
       </SettingsSection>
 
-      <SettingsSection>
-        <AudioBackupRow status={status} onRetried={() => void refreshSyncStatus()} />
-        <DownloadedAudioRow />
-
+      <SettingsSection title="On this device">
         <SettingRow
           label="Sync on this device"
-          description="Stop syncing here without signing out. Turn it back on any time."
+          description="Pause syncing here without signing out."
           control={
             <AlertDialog>
               <AlertDialogTrigger asChild>
@@ -382,7 +379,11 @@ export function SyncTab() {
             </AlertDialog>
           }
         />
+        <AudioBackupRow status={status} onRetried={() => void refreshSyncStatus()} />
+        <DownloadedAudioRow />
+      </SettingsSection>
 
+      <SettingsSection title="Account">
         <SettingRow
           label="Account"
           description={status.email}
@@ -577,7 +578,7 @@ function SyncCapabilityNoticeRow({
       <Alert className="text-body">
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Update YapStack to keep syncing</AlertTitle>
-        <AlertDescription className="text-2xs/3.5">
+        <AlertDescription className="text-xs/4">
           Your account now holds changes this version can't apply, so syncing is paused on
           this device. Your local notes are untouched. Update to resume.
         </AlertDescription>
@@ -589,7 +590,7 @@ function SyncCapabilityNoticeRow({
       <Alert className="text-body">
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Another device needs you to update YapStack</AlertTitle>
-        <AlertDescription className="text-2xs/3.5">
+        <AlertDescription className="text-xs/4">
           Sync still works here. Another device is waiting for this one to run a newer
           version before it can share some changes.
         </AlertDescription>
@@ -601,7 +602,7 @@ function SyncCapabilityNoticeRow({
       <Alert className="text-body">
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Your sync server needs an update</AlertTitle>
-        <AlertDescription className="text-2xs/3.5">
+        <AlertDescription className="text-xs/4">
           Changes made on this device are waiting until the sync server is updated. Changes
           from your other devices still arrive.
         </AlertDescription>
@@ -612,7 +613,7 @@ function SyncCapabilityNoticeRow({
     <Alert className="text-body">
       <ShieldAlert className="h-4 w-4" />
       <AlertTitle>Waiting for other devices to update</AlertTitle>
-      <AlertDescription className="space-y-2 text-2xs/3.5">
+      <AlertDescription className="space-y-2 text-xs/4">
         <p>
           Some changes on this device need every device you've used in the last 30 days to
           run a newer YapStack. They'll send once these update. Changes from your other
@@ -754,7 +755,7 @@ function SyncStatusLine({ status, display }: { status: SyncStatus; display: Sync
     <div className="mt-1.5 space-y-1.5">
       {showBar && <Progress value={pct} className="h-1.5" />}
       <div
-        className={`flex items-center gap-1.5 text-2xs/3.5 ${
+        className={`flex items-center gap-1.5 text-xs/4 ${
           display.tone === "destructive"
             ? "text-destructive"
             : display.tone === "attention"
@@ -890,7 +891,7 @@ function UnreadableChangesWarning({ status, onRetried }: { status: SyncStatus; o
     <Alert variant="destructive" className="text-body">
       <AlertTriangle className="h-4 w-4" />
       <AlertTitle>{n === 1 ? "1 change couldn't be read" : `${n} changes couldn't be read`}</AlertTitle>
-      <AlertDescription className="space-y-2 text-2xs/3.5">
+      <AlertDescription className="space-y-2 text-xs/4">
         <p>
           {n === 1 ? "A change" : "Some changes"} from your other devices couldn't be
           decrypted here. That usually means a device's key hasn't caught up yet — or,

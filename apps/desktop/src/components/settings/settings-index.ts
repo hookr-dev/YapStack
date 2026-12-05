@@ -53,7 +53,6 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     page: "general",
     title: "Recording indicator",
     keywords: ["floating indicator", "overlay", "recording badge"],
-    inAdvanced: true,
   },
   {
     id: "capture-source",
@@ -70,42 +69,39 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "buffer-size",
     page: "recording",
-    title: "Buffer size",
-    keywords: ["rewind", "backfill", "pre-roll", "retroactive", "history", "minutes", "memory"],
+    title: "Rewind length",
+    keywords: ["buffer size", "rewind", "backfill", "pre-roll", "retroactive", "history", "minutes", "memory"],
   },
   {
     id: "audio-format",
     page: "recording",
     title: "Saved audio format",
     keywords: ["mp3", "wav", "export", "file format", "compression"],
-    inAdvanced: true,
   },
   {
     id: "audio-quality",
     page: "recording",
     title: "Saved audio quality",
     keywords: ["mp3", "kbps", "bitrate", "file size", "compression"],
-    inAdvanced: true,
   },
   {
     id: "save-location",
     page: "recording",
-    title: "Save location",
-    keywords: ["folder", "directory", "path", "where recordings go"],
-    inAdvanced: true,
+    title: "Saved audio location",
+    keywords: ["save location", "folder", "directory", "path", "where recordings go"],
   },
   {
     id: "mic-boost",
     page: "recording",
-    title: "Mic volume boost",
-    keywords: ["gain", "mic gain", "loud", "quiet", "microphone volume"],
+    title: "Microphone boost",
+    keywords: ["gain", "mic gain", "mic volume boost", "loud", "quiet", "microphone volume"],
     inAdvanced: true,
   },
   {
     id: "system-boost",
     page: "recording",
-    title: "Computer sound volume boost",
-    keywords: ["gain", "system gain", "system audio", "loud", "quiet"],
+    title: "Computer sound boost",
+    keywords: ["gain", "system gain", "system audio", "volume boost", "loud", "quiet"],
     inAdvanced: true,
   },
   {
@@ -158,13 +154,13 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "dictation",
     page: "dictation",
-    title: "Voice Dictation",
+    title: "Voice dictation",
     keywords: ["dictate", "voice typing", "speech to text", "push to talk"],
   },
   {
     id: "activation-mode",
     page: "dictation",
-    title: "Activation Mode",
+    title: "Activation mode",
     keywords: ["hold", "toggle", "push to talk", "press to start"],
   },
   {
@@ -176,7 +172,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "dictation-slots",
     page: "dictation",
-    title: "Dictation Slots",
+    title: "Dictation slots",
     keywords: [
       "slot",
       "shortcut",
@@ -189,6 +185,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
       "prompt",
       "output",
       "paste",
+      "clipboard",
       "ai rewrite",
       "model",
       "profile",
@@ -205,7 +202,6 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     page: "dictation",
     title: "Reduce volume by",
     keywords: ["duck", "ducking", "percentage", "volume"],
-    inAdvanced: true,
   },
   {
     id: "insights",
@@ -216,7 +212,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "default-insight",
     page: "insights",
-    title: "Default Insight",
+    title: "Default insight",
     keywords: ["auto-load", "auto start", "session start"],
   },
   {
@@ -266,8 +262,8 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "agent-view",
     page: "agents",
-    title: "What apps can read by default",
-    keywords: ["folders", "hide folder", "dictations", "notes", "permissions"],
+    title: "What apps can read",
+    keywords: ["by default", "folders", "hide folder", "dictations", "notes", "permissions"],
   },
   {
     id: "agent-setup",
@@ -284,7 +280,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "shortcuts",
     page: "shortcuts",
-    title: "Keyboard Shortcuts",
+    title: "Keyboard shortcuts",
     keywords: ["shortcut", "keybind", "hotkey", "key binding", "reset all", "dictation shortcut"],
   },
   ...SHORTCUTS.map(
@@ -299,7 +295,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     id: "diagnostics",
     page: "advanced",
     title: "Diagnostics",
-    keywords: ["copy debug info", "debug", "accelerator", "engine", "metrics", "lag", "troubleshoot", "support"],
+    keywords: ["copy debug info", "debug info", "debug", "accelerator", "engine", "metrics", "lag", "troubleshoot", "support"],
   },
   {
     id: "logs",
@@ -328,8 +324,8 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "welcome",
     page: "about",
-    title: "Show the welcome",
-    keywords: ["onboarding", "setup guide", "tour", "replay", "checklist", "get started"],
+    title: "Setup guide",
+    keywords: ["show the welcome", "welcome", "onboarding", "tour", "replay", "checklist", "get started"],
   },
   {
     id: "what-leaves",

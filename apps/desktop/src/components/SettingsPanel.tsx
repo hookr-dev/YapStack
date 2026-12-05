@@ -190,12 +190,12 @@ export function SettingsPanel() {
         <OpenAdvancedFolds.Provider value={reveal?.inAdvanced ?? false}>
           {ALL_PAGES.map(({ id, label, icon: Icon, Body }) => (
             <TabsContent key={id} value={id} className="flex min-h-0 min-w-0 flex-col">
-              <h2 className="flex flex-none items-center gap-2 px-7 pt-4.5 pb-0.5 font-semibold">
-                <Icon className="size-3.75 text-muted-foreground" aria-hidden />
+              <h2 className="flex flex-none items-center gap-2 px-7 pt-4.5 pb-1 text-base font-semibold">
+                <Icon className="size-4 text-muted-foreground" aria-hidden />
                 {label}
               </h2>
               <ScrollArea className="min-h-0 flex-1">
-                <div className="max-w-174 px-7 pt-1 pb-10">
+                <div className="max-w-174 px-7 pt-1 pb-10 text-sm">
                   <Body openPage={openPage} />
                 </div>
               </ScrollArea>

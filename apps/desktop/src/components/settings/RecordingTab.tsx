@@ -62,11 +62,12 @@ export function RecordingTab() {
 
   return (
     <>
-      <SettingsSection title="Sources">
+      <SettingsSection title="Capture">
         <SettingRow
           id="capture-source"
           label="Capture source"
           htmlFor="settings-capture-source"
+          description="What YapStack listens to when you record."
           control={
             <Select
               value={captureSource}
@@ -78,9 +79,9 @@ export function RecordingTab() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="MicOnly">Microphone Only</SelectItem>
-                <SelectItem value="SystemOnly">System Only</SelectItem>
-                <SelectItem value="Mixed">Mixed</SelectItem>
+                <SelectItem value="MicOnly">Microphone only</SelectItem>
+                <SelectItem value="SystemOnly">Computer sound only</SelectItem>
+                <SelectItem value="Mixed">Microphone and computer sound</SelectItem>
               </SelectContent>
             </Select>
           }
@@ -104,7 +105,7 @@ export function RecordingTab() {
                     follow-the-OS-default, which Radix can't express as an
                     empty item value. Without this row there's no way back
                     to Default after picking a concrete device. */}
-                <SelectItem value="__default">System Default</SelectItem>
+                <SelectItem value="__default">System default</SelectItem>
                 {inputDevices.map((device) => (
                   <SelectItem
                     key={device.id ?? device.name}
@@ -118,16 +119,13 @@ export function RecordingTab() {
             </Select>
           }
         />
-      </SettingsSection>
-
-      <SettingsSection title="Rewind">
         <SettingRow
           id="buffer-size"
-          label="Buffer size"
-          description="Maximum audio history kept in memory for rewind"
+          label="Rewind length"
+          description="How far back a recording can start, kept in memory."
           control={
             <SegmentedControl
-              aria-label="Buffer size"
+              aria-label="Rewind length"
               value={String(bufferMaxSeconds)}
               onValueChange={(v) => updateSettings({ bufferMaxSeconds: Number(v) })}
               options={BUFFER_OPTIONS}
@@ -136,95 +134,97 @@ export function RecordingTab() {
         />
       </SettingsSection>
 
-      <AdvancedFold>
-        <SettingsSection footer="Volume boosts apply to the next recording">
+      <SettingsSection title="Saved audio">
+        <SettingRow
+          id="audio-format"
+          label="Format"
+          description={
+            audioExportFormat === "mp3"
+              ? "Compressed, much smaller files."
+              : "Uncompressed and lossless, larger files."
+          }
+          control={
+            <SegmentedControl
+              aria-label="Saved audio format"
+              value={audioExportFormat}
+              onValueChange={(v) => updateSettings({ audioExportFormat: v })}
+              options={FORMAT_OPTIONS}
+            />
+          }
+        />
+
+        {audioExportFormat === "mp3" && (
           <SettingRow
-            id="audio-format"
-            label="Saved audio format"
+            id="audio-quality"
+            label="Quality"
+            htmlFor="settings-audio-quality"
             description={
-              audioExportFormat === "mp3"
-                ? "Compressed — significantly smaller files"
-                : "Uncompressed — larger files, lossless quality"
+              mp3Bitrate <= 16
+                ? "Smallest files, audible artifacts."
+                : mp3Bitrate <= 32
+                  ? "Small files, less clear."
+                  : mp3Bitrate <= 64
+                    ? "Best for speech, small files."
+                    : mp3Bitrate <= 128
+                      ? "Balanced quality and size."
+                      : "Higher quality, larger files."
             }
             control={
-              <SegmentedControl
-                aria-label="Saved audio format"
-                value={audioExportFormat}
-                onValueChange={(v) => updateSettings({ audioExportFormat: v })}
-                options={FORMAT_OPTIONS}
-              />
+              <Select
+                value={String(mp3Bitrate)}
+                onValueChange={(v) => updateSettings({ mp3Bitrate: Number(v) })}
+              >
+                <SelectTrigger id="settings-audio-quality" size="xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {BITRATE_OPTIONS.map(({ kbps, label }) => (
+                    <SelectItem key={kbps} value={String(kbps)}>
+                      {label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             }
           />
+        )}
 
-          {audioExportFormat === "mp3" && (
-            <SettingRow
-              id="audio-quality"
-              label="Saved audio quality"
-              htmlFor="settings-audio-quality"
-              description={
-                mp3Bitrate <= 16
-                  ? "Very low — smallest files, noticeable artifacts"
-                  : mp3Bitrate <= 32
-                    ? "Minimum — small files, reduced clarity"
-                    : mp3Bitrate <= 64
-                      ? "Best for speech — small files"
-                      : mp3Bitrate <= 128
-                        ? "Balanced quality and file size"
-                        : "Higher quality — larger files"
-              }
-              control={
-                <Select
-                  value={String(mp3Bitrate)}
-                  onValueChange={(v) => updateSettings({ mp3Bitrate: Number(v) })}
-                >
-                  <SelectTrigger id="settings-audio-quality" size="xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {BITRATE_OPTIONS.map(({ kbps, label }) => (
-                      <SelectItem key={kbps} value={String(kbps)}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              }
-            />
-          )}
-
-          <SettingRow
-            id="save-location"
-            label="Save location"
-            control={
-              <>
-                <Button variant="quiet" size="compact" onClick={handleOpenFolder}>
-                  Open folder
-                </Button>
-                <Button variant="secondary" size="compact" onClick={handlePickFolder}>
-                  Change
-                </Button>
-              </>
-            }
-          >
-            <SettingDescription className="truncate font-mono">
-              {audioSaveLocation ?? "Default (App Data)"}
-            </SettingDescription>
-            {audioSaveLocation && (
-              <Button
-                variant="inline"
-                size="inline"
-                className="mt-1"
-                onClick={() => updateSettings({ audioSaveLocation: null })}
-              >
-                <RotateCcw />
-                Reset to default
+        <SettingRow
+          id="save-location"
+          label="Location"
+          control={
+            <>
+              <Button variant="quiet" size="compact" onClick={handleOpenFolder}>
+                Open folder
               </Button>
-            )}
-          </SettingRow>
+              <Button variant="secondary" size="compact" onClick={handlePickFolder}>
+                Change
+              </Button>
+            </>
+          }
+        >
+          <SettingDescription className="truncate font-mono">
+            {audioSaveLocation ?? "Default (app data folder)"}
+          </SettingDescription>
+          {audioSaveLocation && (
+            <Button
+              variant="inline"
+              size="inline"
+              className="mt-1"
+              onClick={() => updateSettings({ audioSaveLocation: null })}
+            >
+              <RotateCcw />
+              Reset to default
+            </Button>
+          )}
+        </SettingRow>
+      </SettingsSection>
 
+      <AdvancedFold>
+        <SettingsSection footer="Boosts apply from the next recording.">
           <SettingRow
             id="mic-boost"
-            label="Mic volume boost"
+            label="Microphone boost"
             control={
               <BoostControl
                 value={mixConfig.mic_gain}
@@ -236,7 +236,7 @@ export function RecordingTab() {
           />
           <SettingRow
             id="system-boost"
-            label="Computer sound volume boost"
+            label="Computer sound boost"
             control={
               <BoostControl
                 value={mixConfig.system_gain}

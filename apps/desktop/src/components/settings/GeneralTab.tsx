@@ -4,7 +4,6 @@ import type { ThemeMode } from "@/stores/appStore";
 import { invoke } from "@tauri-apps/api/core";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
-import { AdvancedFold } from "./AdvancedFold";
 import { InfoSheet } from "./InfoSheet";
 import { SettingRow, SettingsSection } from "./SettingRow";
 import {
@@ -42,32 +41,48 @@ export function GeneralTab() {
 
   return (
     <>
-      <SettingRow
-        id="theme"
-        label="Theme"
-        control={
-          <SegmentedControl
-            aria-label="Theme"
-            value={theme}
-            onValueChange={(value) => updateSettings({ theme: value })}
-            options={THEME_OPTIONS}
-          />
-        }
-      />
-      <SettingRow
-        id="launch-at-login"
-        label="Launch at login"
-        htmlFor="settings-launch-at-login"
-        description="Automatically start YapStack when you log in"
-        control={
-          <Switch
-            id="settings-launch-at-login"
-            size="md"
-            checked={autostart}
-            onCheckedChange={handleToggleAutostart}
-          />
-        }
-      />
+      <SettingsSection>
+        <SettingRow
+          id="theme"
+          label="Theme"
+          control={
+            <SegmentedControl
+              aria-label="Theme"
+              value={theme}
+              onValueChange={(value) => updateSettings({ theme: value })}
+              options={THEME_OPTIONS}
+            />
+          }
+        />
+        <SettingRow
+          id="launch-at-login"
+          label="Launch at login"
+          htmlFor="settings-launch-at-login"
+          description="Start YapStack when you log in to this computer."
+          control={
+            <Switch
+              id="settings-launch-at-login"
+              size="md"
+              checked={autostart}
+              onCheckedChange={handleToggleAutostart}
+            />
+          }
+        />
+        <SettingRow
+          id="recording-indicator"
+          label="Recording indicator"
+          htmlFor="settings-recording-indicator"
+          description="A small floating badge while you record with YapStack in the background."
+          control={
+            <Switch
+              id="settings-recording-indicator"
+              size="md"
+              checked={showRecordingIndicator}
+              onCheckedChange={(checked) => updateSettings({ showRecordingIndicator: checked })}
+            />
+          }
+        />
+      </SettingsSection>
 
       <SettingsSection title="Privacy">
         <SettingRow
@@ -91,23 +106,6 @@ export function GeneralTab() {
           }
         />
       </SettingsSection>
-
-      <AdvancedFold>
-        <SettingRow
-          id="recording-indicator"
-          label="Recording indicator"
-          htmlFor="settings-recording-indicator"
-          description="Show floating indicator when recording and app is not focused"
-          control={
-            <Switch
-              id="settings-recording-indicator"
-              size="md"
-              checked={showRecordingIndicator}
-              onCheckedChange={(checked) => updateSettings({ showRecordingIndicator: checked })}
-            />
-          }
-        />
-      </AdvancedFold>
     </>
   );
 }

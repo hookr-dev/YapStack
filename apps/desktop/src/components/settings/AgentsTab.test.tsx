@@ -22,7 +22,7 @@ vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
 vi.mock("@tauri-apps/plugin-sql", () => tauriSqlMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
 
-const SWITCH = "Let AI apps on this computer read my YapStack library";
+const SWITCH = "Let AI apps read my library";
 
 describe("AgentsTab", () => {
   beforeEach(() => {
