@@ -1,0 +1,924 @@
+{
+  "$comment": "Every CSS custom property declared in apps/desktop/src/index.css, with its value in each block, why it exists and the decision it came from. src/design-tokens.test.ts fails when index.css and this file disagree. To add, change or remove a token, update this file in the same PR with a `why` and a `decision` (PR number or owner decision) and get the owner's review. See docs/DESIGN.md, section Changing the system.",
+  "baseline": "origin/main @ 80f6a6d",
+  "tokens": {
+    "--radius-sm": {
+      "values": {
+        "@theme inline": "calc(var(--radius) - 4px)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--radius-md": {
+      "values": {
+        "@theme inline": "calc(var(--radius) - 2px)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--radius-lg": {
+      "values": {
+        "@theme inline": "var(--radius)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--radius-xl": {
+      "values": {
+        "@theme inline": "calc(var(--radius) + 4px)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--radius-2xl": {
+      "values": {
+        "@theme inline": "calc(var(--radius) + 8px)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--radius-3xl": {
+      "values": {
+        "@theme inline": "calc(var(--radius) + 12px)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--radius-4xl": {
+      "values": {
+        "@theme inline": "calc(var(--radius) + 16px)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-background": {
+      "values": {
+        "@theme inline": "var(--background)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-foreground": {
+      "values": {
+        "@theme inline": "var(--foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-card": {
+      "values": {
+        "@theme inline": "var(--card)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-card-foreground": {
+      "values": {
+        "@theme inline": "var(--card-foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-popover": {
+      "values": {
+        "@theme inline": "var(--popover)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-popover-foreground": {
+      "values": {
+        "@theme inline": "var(--popover-foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-primary": {
+      "values": {
+        "@theme inline": "var(--primary)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-primary-foreground": {
+      "values": {
+        "@theme inline": "var(--primary-foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-secondary": {
+      "values": {
+        "@theme inline": "var(--secondary)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-secondary-foreground": {
+      "values": {
+        "@theme inline": "var(--secondary-foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-muted": {
+      "values": {
+        "@theme inline": "var(--muted)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-muted-foreground": {
+      "values": {
+        "@theme inline": "var(--muted-foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-accent": {
+      "values": {
+        "@theme inline": "var(--accent)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-accent-foreground": {
+      "values": {
+        "@theme inline": "var(--accent-foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-destructive": {
+      "values": {
+        "@theme inline": "var(--destructive)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-capture": {
+      "values": {
+        "@theme inline": "var(--capture)"
+      },
+      "why": "Tailwind binding for --capture.",
+      "decision": "#186"
+    },
+    "--color-listening": {
+      "values": {
+        "@theme inline": "var(--listening)"
+      },
+      "why": "Tailwind binding for --listening.",
+      "decision": "#186"
+    },
+    "--color-record": {
+      "values": {
+        "@theme inline": "var(--record)"
+      },
+      "why": "Tailwind binding for --record.",
+      "decision": "#186"
+    },
+    "--color-category-1": {
+      "values": {
+        "@theme inline": "var(--category-1)"
+      },
+      "why": "Tailwind binding for --category-1.",
+      "decision": "#186"
+    },
+    "--color-category-2": {
+      "values": {
+        "@theme inline": "var(--category-2)"
+      },
+      "why": "Tailwind binding for --category-2.",
+      "decision": "#186"
+    },
+    "--color-category-3": {
+      "values": {
+        "@theme inline": "var(--category-3)"
+      },
+      "why": "Tailwind binding for --category-3.",
+      "decision": "#186"
+    },
+    "--color-category-4": {
+      "values": {
+        "@theme inline": "var(--category-4)"
+      },
+      "why": "Tailwind binding for --category-4.",
+      "decision": "#186"
+    },
+    "--color-overlay": {
+      "values": {
+        "@theme inline": "var(--overlay)"
+      },
+      "why": "Tailwind binding for --overlay (opaque, so bg-overlay/60 applies the scrim alpha).",
+      "decision": "#186; recommendation, owner ruling pending"
+    },
+    "--color-chat-bubble": {
+      "values": {
+        "@theme inline": "var(--chat-bubble)"
+      },
+      "why": "Tailwind binding for --chat-bubble.",
+      "decision": "#186"
+    },
+    "--color-chat-bubble-foreground": {
+      "values": {
+        "@theme inline": "var(--chat-bubble-foreground)"
+      },
+      "why": "Tailwind binding for --chat-bubble-foreground.",
+      "decision": "#186"
+    },
+    "--color-note-accent": {
+      "values": {
+        "@theme inline": "var(--note-accent)"
+      },
+      "why": "Tailwind binding for --note-accent.",
+      "decision": "#186"
+    },
+    "--color-note-accent-foreground": {
+      "values": {
+        "@theme inline": "var(--note-accent-foreground)"
+      },
+      "why": "Tailwind binding for --note-accent-foreground.",
+      "decision": "#186"
+    },
+    "--color-border": {
+      "values": {
+        "@theme inline": "var(--border)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-input": {
+      "values": {
+        "@theme inline": "var(--input)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-ring": {
+      "values": {
+        "@theme inline": "var(--ring)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-chart-1": {
+      "values": {
+        "@theme inline": "var(--chart-1)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-chart-2": {
+      "values": {
+        "@theme inline": "var(--chart-2)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-chart-3": {
+      "values": {
+        "@theme inline": "var(--chart-3)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-chart-4": {
+      "values": {
+        "@theme inline": "var(--chart-4)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-chart-5": {
+      "values": {
+        "@theme inline": "var(--chart-5)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-sidebar": {
+      "values": {
+        "@theme inline": "var(--sidebar)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-sidebar-foreground": {
+      "values": {
+        "@theme inline": "var(--sidebar-foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-sidebar-primary": {
+      "values": {
+        "@theme inline": "var(--sidebar-primary)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-sidebar-primary-foreground": {
+      "values": {
+        "@theme inline": "var(--sidebar-primary-foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-sidebar-accent": {
+      "values": {
+        "@theme inline": "var(--sidebar-accent)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-sidebar-accent-foreground": {
+      "values": {
+        "@theme inline": "var(--sidebar-accent-foreground)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-sidebar-border": {
+      "values": {
+        "@theme inline": "var(--sidebar-border)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--color-sidebar-ring": {
+      "values": {
+        "@theme inline": "var(--sidebar-ring)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--text-2xs": {
+      "values": {
+        "@theme inline": "11px"
+      },
+      "why": "11px type floor: nothing renders below 11px. Replaces text-[9px] and text-[10px].",
+      "decision": "#186"
+    },
+    "--radius": {
+      "values": {
+        ":root": "0.625rem"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--background": {
+      "values": {
+        ":root": "oklch(0.97 0.008 65)",
+        ".dark": "oklch(0.16 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--card": {
+      "values": {
+        ":root": "oklch(0.985 0.006 65)",
+        ".dark": "oklch(0.20 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--card-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--popover": {
+      "values": {
+        ":root": "oklch(0.985 0.006 65)",
+        ".dark": "oklch(0.20 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--popover-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--primary": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.93 0.004 60)"
+      },
+      "why": "Dark primary is ink (near-white), not amber, so primary buttons, the switch, slider, progress and tooltip carry no hue and amber can mean capture alone. Light is unchanged.",
+      "decision": "#186; owner ruling 1 (2026-12-04): dark-theme controls stay near-white"
+    },
+    "--primary-foreground": {
+      "values": {
+        ":root": "oklch(0.98 0.006 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--secondary": {
+      "values": {
+        ":root": "oklch(0.93 0.012 65)",
+        ".dark": "oklch(0.24 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--secondary-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--muted": {
+      "values": {
+        ":root": "oklch(0.94 0.010 65)",
+        ".dark": "oklch(0.24 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--muted-foreground": {
+      "values": {
+        ":root": "oklch(0.50 0.012 65)",
+        ".dark": "oklch(0.68 0.004 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--accent": {
+      "values": {
+        ":root": "oklch(0.91 0.014 65)",
+        ".dark": "oklch(0.26 0.004 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--accent-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--destructive": {
+      "values": {
+        ":root": "oklch(0.577 0.245 27.325)",
+        ".dark": "oklch(0.704 0.191 22.216)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--capture": {
+      "values": {
+        ":root": "oklch(0.64 0.15 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      },
+      "why": "Amber means capture in progress: recording and dictation dots, rings and tints on presence surfaces, and the session list's live dot. Split from --primary so primary can be ink.",
+      "decision": "#186; owner ruling 5 (2026-12-04) keeps the list's live dot amber"
+    },
+    "--listening": {
+      "values": {
+        ":root": "oklch(0.30 0.010 65)",
+        ".dark": "oklch(0.88 0.004 60)"
+      },
+      "why": "Passive always-on buffer (Rewind on, nothing recording): a quiet neutral ink dot instead of green.",
+      "decision": "#186"
+    },
+    "--record": {
+      "values": {
+        ":root": "oklch(0.51 0.20 27)",
+        ".dark": "oklch(0.704 0.191 22.216)"
+      },
+      "why": "The red of the Record action: the session header's recording timer and stop pill, and Resume recording in the audio player. Its own token so Record can be tuned without touching errors. Light is about 4.5:1 on its own 15% tint, so it can be text.",
+      "decision": "#186; owner ruling 5 (2026-12-04): Resume recording uses the record red"
+    },
+    "--category-1": {
+      "values": {
+        ":root": "oklch(0.47 0.11 255)",
+        ".dark": "oklch(0.78 0.09 255)"
+      },
+      "why": "Category hue 1 (blue, 255): search badge for sessions, speaker 3, the dictation feed's note link. Categories replace the amber/emerald/blue/teal/rose palette classes so no category is amber. Light L 0.47 keeps 11px text at 4.5:1 on its own 15% tint.",
+      "decision": "#186; owner ruling 7 (2026-12-04): speaker and badge colours get a non-amber category set"
+    },
+    "--category-2": {
+      "values": {
+        ":root": "oklch(0.47 0.10 150)",
+        ".dark": "oklch(0.78 0.09 150)"
+      },
+      "why": "Category hue 2 (green, 150): search badge for notes, speaker 4.",
+      "decision": "#186; owner ruling 7 (2026-12-04)"
+    },
+    "--category-3": {
+      "values": {
+        ":root": "oklch(0.47 0.12 10)",
+        ".dark": "oklch(0.78 0.09 10)"
+      },
+      "why": "Category hue 3 (rose, 10): search badge for transcript lines, speaker 2.",
+      "decision": "#186; owner ruling 7 (2026-12-04)"
+    },
+    "--category-4": {
+      "values": {
+        ":root": "oklch(0.47 0.08 200)",
+        ".dark": "oklch(0.78 0.07 200)"
+      },
+      "why": "Category hue 4 (teal, 200): search badge for dictations, speaker 1.",
+      "decision": "#186; owner ruling 7 (2026-12-04)"
+    },
+    "--overlay": {
+      "values": {
+        ":root": "oklch(0.16 0.003 60)"
+      },
+      "why": "One scrim colour for dialogs, sheets, alert dialogs and the command palette instead of bg-black/50 to /80 palette classes: warm charcoal (the dark background) used at each scrim's existing alpha. NOT RULED by the owner: this is the recommended option, pending a ruling.",
+      "decision": "#186; recommendation, owner ruling pending"
+    },
+    "--chat-bubble": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      },
+      "why": "Keeps the user's chat bubbles, the transcript's mic bubbles and the chat context pills in their old colours (ink in light, amber in dark) after --primary went ink in dark.",
+      "decision": "#186; owner ruling 1 (2026-12-04): chat context pills use the chat-bubble token"
+    },
+    "--chat-bubble-foreground": {
+      "values": {
+        ":root": "oklch(0.98 0.006 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      },
+      "why": "Ink on --chat-bubble.",
+      "decision": "#186"
+    },
+    "--note-accent": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      },
+      "why": "Keeps the note editor's links and checked task boxes in their old colours (ink in light, amber in dark) after --primary went ink in dark.",
+      "decision": "#186"
+    },
+    "--note-accent-foreground": {
+      "values": {
+        ":root": "oklch(0.98 0.006 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      },
+      "why": "Ink on --note-accent (the checkmark).",
+      "decision": "#186"
+    },
+    "--border": {
+      "values": {
+        ":root": "oklch(0.87 0.012 65)",
+        ".dark": "oklch(0.30 0.004 60 / 60%)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--input": {
+      "values": {
+        ":root": "oklch(0.88 0.010 65)",
+        ".dark": "oklch(0.30 0.004 60 / 70%)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--ring": {
+      "values": {
+        ":root": "oklch(0.50 0.012 65)",
+        ".dark": "oklch(0.70 0.004 60)"
+      },
+      "why": "Focus rings are neutral across the whole app so amber means capture only. Light oklch(0.50 0.012 65) is 5.5:1 on the page (the old amber was 2.7:1, below the 3:1 non-text minimum); dark oklch(0.70 0.004 60) is 7.3:1.",
+      "decision": "#186; owner ruling 2 (2026-12-04): focus rings are neutral everywhere"
+    },
+    "--chart-1": {
+      "values": {
+        ":root": "oklch(0.68 0.15 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--chart-2": {
+      "values": {
+        ":root": "oklch(0.62 0.10 200)",
+        ".dark": "oklch(0.70 0.10 200)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--chart-3": {
+      "values": {
+        ":root": "oklch(0.60 0.13 20)",
+        ".dark": "oklch(0.68 0.13 20)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--chart-4": {
+      "values": {
+        ":root": "oklch(0.62 0.08 150)",
+        ".dark": "oklch(0.68 0.08 150)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--chart-5": {
+      "values": {
+        ":root": "oklch(0.50 0.012 65)",
+        ".dark": "oklch(0.68 0.004 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--sidebar": {
+      "values": {
+        ":root": "oklch(0.945 0.012 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--sidebar-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--sidebar-primary": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.93 0.004 60)"
+      },
+      "why": "Follows --primary: ink in dark as well as light. No consumers yet.",
+      "decision": "#186; owner ruling 1 (2026-12-04)"
+    },
+    "--sidebar-primary-foreground": {
+      "values": {
+        ":root": "oklch(0.98 0.006 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--sidebar-accent": {
+      "values": {
+        ":root": "oklch(0.91 0.014 65)",
+        ".dark": "oklch(0.26 0.004 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--sidebar-accent-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--sidebar-border": {
+      "values": {
+        ":root": "oklch(0.87 0.012 65)",
+        ".dark": "oklch(0.30 0.004 60 / 60%)"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--sidebar-ring": {
+      "values": {
+        ":root": "oklch(0.50 0.012 65)",
+        ".dark": "oklch(0.70 0.004 60)"
+      },
+      "why": "Same neutral focus ring as --ring, for the sidebar. No consumers yet.",
+      "decision": "#186; owner ruling 2 (2026-12-04)"
+    },
+    "--duration-state": {
+      "values": {
+        ":root": "200ms",
+        "@media (prefers-reduced-motion: reduce) > :root": "0ms"
+      },
+      "why": "One state-change duration (200ms) so label, ring and view transitions match; 0ms under prefers-reduced-motion so anything on the token stops animating.",
+      "decision": "#186"
+    },
+    "--ease-state": {
+      "values": {
+        ":root": "cubic-bezier(0.32, 0.72, 0, 1)"
+      },
+      "why": "Easing paired with --duration-state.",
+      "decision": "#186"
+    },
+    "--tt-color-highlight-yellow": {
+      "values": {
+        ":root": "#fef3a3",
+        ".dark": "#6b5a1c"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--tt-color-highlight-green": {
+      "values": {
+        ":root": "#d4f5dd",
+        ".dark": "#1f5536"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--tt-color-highlight-blue": {
+      "values": {
+        ":root": "#d4ebff",
+        ".dark": "#1f3f66"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--tt-color-highlight-purple": {
+      "values": {
+        ":root": "#ecd9ff",
+        ".dark": "#4a2a6e"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--tt-color-highlight-red": {
+      "values": {
+        ":root": "#ffd6d4",
+        ".dark": "#6b2a26"
+      },
+      "why": "baseline on main",
+      "decision": "main @ 80f6a6d"
+    },
+    "--reveal-tint": {
+      "values": {
+        "@layer components > [data-setting-revealed]": "color-mix(in oklab, var(--ring) 14%, transparent)"
+      },
+      "why": "Local to [data-setting-revealed]: the tint a settings row gets when search lands on it, reached past the row with box-shadow so layout never shifts. Derived from --ring, so it follows the focus colour.",
+      "decision": "#225"
+    }
+  },
+  "singleTheme": {
+    "--overlay": "A scrim dims whatever is behind it, so it is the same warm charcoal in both themes."
+  },
+  "literalAllowList": [
+    {
+      "selector": "[cmdk-item][aria-selected=\"true\"]",
+      "property": "background",
+      "value": "oklch(0.205 0.004 60 / 8%)",
+      "why": "baseline on main: light ink wash for the selected command palette row",
+      "decision": "main @ 80f6a6d"
+    },
+    {
+      "selector": ".dark [cmdk-item][aria-selected=\"true\"]",
+      "property": "background",
+      "value": "oklch(0.96 0.003 60 / 10%)",
+      "why": "baseline on main: dark paper wash for the selected command palette row",
+      "decision": "main @ 80f6a6d"
+    },
+    {
+      "selector": ".command-highlight",
+      "property": "background",
+      "value": "oklch(0.88 0.14 65 / 50%)",
+      "why": "baseline on main: light amber search-match highlight in the command palette",
+      "decision": "main @ 80f6a6d"
+    },
+    {
+      "selector": ".dark .command-highlight",
+      "property": "background",
+      "value": "oklch(0.72 0.15 65 / 35%)",
+      "why": "baseline on main: dark amber search-match highlight in the command palette",
+      "decision": "main @ 80f6a6d"
+    }
+  ],
+  "contrast": [
+    {
+      "foreground": "--foreground",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Body text on a surface: WCAG AA 4.5:1 in both themes."
+    },
+    {
+      "foreground": "--card-foreground",
+      "background": "--card",
+      "min": 4.5,
+      "why": "Body text on a surface: WCAG AA 4.5:1 in both themes."
+    },
+    {
+      "foreground": "--popover-foreground",
+      "background": "--popover",
+      "min": 4.5,
+      "why": "Body text on a surface: WCAG AA 4.5:1 in both themes."
+    },
+    {
+      "foreground": "--muted-foreground",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Secondary text is still text: 4.5:1 on the page."
+    },
+    {
+      "foreground": "--muted-foreground",
+      "background": "--card",
+      "min": 4.5,
+      "why": "Secondary text inside cards and popovers: 4.5:1."
+    },
+    {
+      "foreground": "--muted-foreground",
+      "background": "--muted",
+      "min": 4.5,
+      "why": "Secondary text on muted fills (inputs, chips): 4.5:1."
+    },
+    {
+      "foreground": "--primary-foreground",
+      "background": "--primary",
+      "min": 4.5,
+      "why": "Label on a primary button: 4.5:1."
+    },
+    {
+      "foreground": "--secondary-foreground",
+      "background": "--secondary",
+      "min": 4.5,
+      "why": "Label on a secondary button: 4.5:1."
+    },
+    {
+      "foreground": "--accent-foreground",
+      "background": "--accent",
+      "min": 4.5,
+      "why": "Text on a hovered or selected row: 4.5:1."
+    },
+    {
+      "foreground": "--sidebar-foreground",
+      "background": "--sidebar",
+      "min": 4.5,
+      "why": "Sidebar text: 4.5:1."
+    },
+    {
+      "foreground": "--sidebar-accent-foreground",
+      "background": "--sidebar-accent",
+      "min": 4.5,
+      "why": "Selected sidebar row text: 4.5:1."
+    },
+    {
+      "foreground": "--destructive",
+      "background": "--background",
+      "min": 3,
+      "why": "Destructive icons and borders are non-text UI: 3:1. Light destructive text is 4.36:1, a known gap in docs/DESIGN.md."
+    },
+    {
+      "foreground": "--ring",
+      "background": "--background",
+      "min": 3,
+      "why": "Focus indicators are non-text UI: 3:1 against the page (owner ruling 2)."
+    },
+    {
+      "foreground": "--category-1",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Category colours are used as badge and speaker text."
+    },
+    {
+      "foreground": "--category-2",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Category colours are used as badge and speaker text."
+    },
+    {
+      "foreground": "--category-3",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Category colours are used as badge and speaker text."
+    },
+    {
+      "foreground": "--category-4",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Category colours are used as badge and speaker text."
+    },
+    {
+      "foreground": "--chat-bubble-foreground",
+      "background": "--chat-bubble",
+      "min": 4.5,
+      "why": "Text in the user's chat bubble."
+    },
+    {
+      "foreground": "--note-accent",
+      "background": "--background",
+      "min": 3,
+      "why": "Editor links and checked boxes against the page."
+    }
+  ]
+}

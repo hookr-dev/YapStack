@@ -42,11 +42,11 @@ import { ICON_MAP } from "@/lib/folder-constants";
 
 function TypeBadge({ type }: { type: "session" | "note" | "segment" | "folder" | "dictation" }) {
   const styles: Record<string, string> = {
-    session: "bg-blue-500/15 text-blue-600 dark:text-blue-400",
-    note: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-    segment: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+    session: "bg-category-1/15 text-category-1",
+    note: "bg-category-2/15 text-category-2",
+    segment: "bg-category-3/15 text-category-3",
     folder: "bg-muted text-muted-foreground",
-    dictation: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
+    dictation: "bg-category-4/15 text-category-4",
   };
   const labels: Record<string, string> = {
     session: "Session",
