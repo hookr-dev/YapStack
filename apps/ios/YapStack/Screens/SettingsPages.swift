@@ -190,6 +190,26 @@ struct SyncSettings: View {
     }
 }
 
+/// The licences of code and data adapted from other projects, from the bundled
+/// THIRD_PARTY_NOTICES.md.
+struct AcknowledgementsView: View {
+    private let notices = Bundle.main.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "md")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+
+    var body: some View {
+        ScrollView {
+            Text(notices)
+                .font(.footnote.monospaced())
+                .foregroundStyle(.ink)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+        }
+        .navigationTitle("Acknowledgements")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct AboutSettings: View {
     var body: some View {
         List {
@@ -203,6 +223,9 @@ struct AboutSettings: View {
 
             Section {
                 LabeledContent("Version", value: Self.version)
+                NavigationLink("Acknowledgements") {
+                    AcknowledgementsView()
+                }
             }
         }
     }

@@ -63,13 +63,11 @@ public struct SuggestionSlots: Equatable, Sendable {
     /// The word the cursor is at the end of: letters, digits and apostrophes back to the last
     /// separator. Empty after a space or punctuation.
     public static func currentWord(before: String) -> String {
-        let word = before.reversed().prefix(while: { $0.isLetter || $0.isNumber || $0 == "'" || $0 == "’" })
-        return String(word.reversed())
+        String(before.reversed().prefix(while: isWordCharacter).reversed())
     }
 
-    /// What picking `slot` does: delete the typed word and insert the slot's text and a space.
-    public static func application(of slot: Slot, typed: String) -> (deleteCount: Int, insert: String) {
-        (typed.count, slot.text + " ")
+    static func isWordCharacter(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber || character == "'" || character == "’"
     }
 }
 

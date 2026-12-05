@@ -183,7 +183,8 @@ final class KeyboardViewController: UIInputViewController {
     private func refreshTyping() {
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         state.shift.autoCapitalize(AutoCapitalization.shouldCapitalize(mode: autocapitalization, before: before))
-        state.suggestions = suggestionPolicy.allowsSuggestions ? suggestions.slots(before: before) : .empty
+        // In-keyboard dictation holds the microphone; the spell checker stays released until it ends.
+        state.suggestions = suggestionPolicy.allowsSuggestions && ownDictation == nil ? suggestions.slots(before: before) : .empty
     }
 
     private var autocapitalization: AutoCapitalization.Mode {
@@ -262,18 +263,27 @@ final class KeyboardViewController: UIInputViewController {
         refreshTyping()
     }
 
-    /// The typed word stays as typed with a space after it; any other slot replaces it.
+    /// The typed word stays as typed with a space after it; any other slot replaces it. Nothing is
+    /// touched if the cursor has left the word the suggestions were made for.
     private func pick(_ slot: SuggestionSlots.Slot) {
-        let typed = state.suggestions.typed
-        if slot.isTyped {
-            textDocumentProxy.insertText(" ")
-        } else {
-            let applied = SuggestionSlots.application(of: slot, typed: typed)
-            for _ in 0..<applied.deleteCount { textDocumentProxy.deleteBackward() }
-            textDocumentProxy.insertText(applied.insert)
+        if let edit = WordReplacement.plan(replacing: state.suggestions.typed, with: slot.text + " ", in: documentContext) {
+            apply(edit)
         }
         lastSpace = nil
         refreshTyping()
+    }
+
+    private var documentContext: DocumentContext {
+        DocumentContext(
+            before: textDocumentProxy.documentContextBeforeInput ?? "",
+            after: textDocumentProxy.documentContextAfterInput ?? "",
+            selectedText: textDocumentProxy.selectedText ?? ""
+        )
+    }
+
+    private func apply(_ edit: WordEdit) {
+        for _ in 0..<edit.deleteCount { textDocumentProxy.deleteBackward() }
+        textDocumentProxy.insertText(edit.insert)
     }
 
     private static func returnKeyTitle(for type: UIReturnKeyType?) -> String? {
@@ -302,6 +312,7 @@ final class KeyboardViewController: UIInputViewController {
         state.onKey = { [weak self] key, alternate in self?.type(key, alternate: alternate) }
         state.onDelete = { [weak self] unit in self?.delete(unit) }
         state.onMoveCursor = { [weak self] offset in self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset) }
+        state.onTrackpadEnd = { [weak self] in self?.refreshTyping() }
         state.onSuggestion = { [weak self] slot in self?.pick(slot) }
         state.onRedo = { [weak self] in self?.redo() }
         state.onInsertRescued = { [weak self] in
