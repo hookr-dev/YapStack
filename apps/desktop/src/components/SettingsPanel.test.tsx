@@ -15,6 +15,12 @@ import {
 } from "@/test/tauri-mocks";
 import { useAppStore } from "@/stores/appStore";
 import { buildInsight } from "@/lib/insights";
+import {
+  REWIND_DEFINITION,
+  REWIND_SHEET_DICTATION,
+  REWIND_SHEET_MIC_DOT,
+  REWIND_SHEET_PAUSE,
+} from "@/lib/backfill";
 import { SettingsPanel } from "./SettingsPanel";
 import {
   ANALYTICS_DEFAULT,
@@ -69,7 +75,7 @@ const INVENTORY: { control: string; page: Page; find: string | RegExp; fold?: bo
   { control: "Clear all sessions", page: "Advanced", find: "Clear all sessions" },
   { control: "Capture source", page: "Recording", find: "Capture source" },
   { control: "Input device", page: "Recording", find: "Input device" },
-  { control: "Buffer size", page: "Recording", find: "10m" },
+  { control: "Buffer size", page: "Recording", find: "10 min" },
   { control: "Export format", page: "Recording", find: "WAV", fold: true },
   { control: "MP3 quality", page: "Recording", find: "64 kbps", fold: true },
   { control: "Save location", page: "Recording", find: "Save location", fold: true },
@@ -178,5 +184,20 @@ describe("SettingsPanel", () => {
     useAppStore.setState({ settingsRequest: "audio" });
     render(<SettingsPanel />);
     expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("explains Rewind in Recording, at the length the person chose", async () => {
+    render(<SettingsPanel />);
+    await openPage("Recording");
+    expect(screen.getByText(REWIND_DEFINITION(5))).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "10 min" }));
+    expect(useAppStore.getState().settings.bufferMaxSeconds).toBe(600);
+    expect(screen.getByText(REWIND_DEFINITION(10))).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "About Rewind" }));
+    for (const line of [REWIND_SHEET_MIC_DOT, REWIND_SHEET_PAUSE, REWIND_SHEET_DICTATION]) {
+      expect(await screen.findByText(line)).toBeInTheDocument();
+    }
   });
 });

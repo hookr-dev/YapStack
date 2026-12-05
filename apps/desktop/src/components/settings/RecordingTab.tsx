@@ -16,6 +16,14 @@ import { revealAudioFile } from "@/lib/reveal-file";
 import { appDataDir } from "@tauri-apps/api/path";
 import type { CaptureSourceDto } from "@/lib/tauri";
 import { AdvancedFold } from "./AdvancedFold";
+import { InfoSheet } from "./InfoSheet";
+import {
+  REWIND_DEFINITION,
+  REWIND_SHEET_DICTATION,
+  REWIND_SHEET_LEAD,
+  REWIND_SHEET_MIC_DOT,
+  REWIND_SHEET_PAUSE,
+} from "@/lib/backfill";
 
 export function RecordingTab() {
   const captureSource = useAppStore((s) => s.settings.captureSource);
@@ -106,28 +114,45 @@ export function RecordingTab() {
         </div>
       </div>
 
-      {/* Buffer Size */}
-      <div className="space-y-2">
-        <Label className="text-xs text-muted-foreground">Buffer size</Label>
-        <div className="flex gap-1.5">
-          {[60, 120, 300, 600].map((d) => (
-            <Button
-              key={d}
-              size="sm"
-              variant={
-                bufferMaxSeconds === d ? "default" : "outline"
-              }
-              className="flex-1 text-xs"
-              onClick={() => updateSettings({ bufferMaxSeconds: d })}
-            >
-              {`${d / 60}m`}
-            </Button>
-          ))}
+      <Separator />
+
+      <section aria-labelledby="rewind-heading" className="space-y-3">
+        <div className="flex items-center gap-1">
+          <h3 id="rewind-heading" className="text-xs font-medium">
+            Rewind
+          </h3>
+          <InfoSheet label="About Rewind">
+            <p className="leading-relaxed text-foreground">{REWIND_SHEET_LEAD}</p>
+            <ul className="list-disc space-y-1.5 pl-4 leading-relaxed text-muted-foreground">
+              <li>{REWIND_SHEET_MIC_DOT}</li>
+              <li>{REWIND_SHEET_PAUSE}</li>
+              <li>{REWIND_SHEET_DICTATION}</li>
+            </ul>
+          </InfoSheet>
         </div>
-        <p className="text-2xs text-muted-foreground/60">
-          Maximum audio history kept in memory for rewind
+        <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">
+          {REWIND_DEFINITION(bufferMaxSeconds / 60)}
         </p>
-      </div>
+        <div className="space-y-2">
+          <Label id="rewind-length-label" className="text-xs text-muted-foreground">
+            Keep the last
+          </Label>
+          <div role="group" aria-labelledby="rewind-length-label" className="flex gap-1.5">
+            {[60, 120, 300, 600].map((d) => (
+              <Button
+                key={d}
+                size="sm"
+                variant={bufferMaxSeconds === d ? "default" : "outline"}
+                aria-pressed={bufferMaxSeconds === d}
+                className="flex-1 text-xs"
+                onClick={() => updateSettings({ bufferMaxSeconds: d })}
+              >
+                {`${d / 60} min`}
+              </Button>
+            ))}
+          </div>
+        </div>
+      </section>
 
       <AdvancedFold>
         <div className="space-y-2">

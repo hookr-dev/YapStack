@@ -1,3 +1,5 @@
+import { REWIND_SHORTCUT_DEFINITION } from "@/lib/backfill";
+
 export type ShortcutCategory = "Recording" | "Navigation" | "Editor" | "General" | "Dictation";
 
 export interface ShortcutDefinition {
@@ -35,7 +37,7 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "global.new-session-backfill",
     label: "New Session (Rewind)",
-    description: "Start session with full buffer rewind",
+    description: REWIND_SHORTCUT_DEFINITION,
     category: "Recording",
     defaultBinding: "CommandOrControl+Alt+R",
     isGlobal: true,
