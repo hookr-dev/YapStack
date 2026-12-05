@@ -76,10 +76,14 @@ struct AIProvidersView: View {
                         NavigationLink {
                             ProviderDetailView(id: provider.id)
                         } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(provider.label)
-                                    .foregroundStyle(.ink)
-                                ProviderStatusLine(provider: provider)
+                            HStack(spacing: 12) {
+                                ProviderMarkView(kind: provider.kind, label: provider.label)
+                                    .foregroundStyle(provider.enabled ? .ink : .inkTertiary)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(provider.label)
+                                        .foregroundStyle(.ink)
+                                    ProviderStatusLine(provider: provider)
+                                }
                             }
                         }
                     }
@@ -89,6 +93,8 @@ struct AIProvidersView: View {
             Section {
                 ForEach(AIProviderKind.listOrder) { kind in
                     HStack(spacing: 12) {
+                        ProviderMarkView(kind: kind)
+                            .foregroundStyle(.inkSecondary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(kind.name)
                                 .foregroundStyle(.ink)

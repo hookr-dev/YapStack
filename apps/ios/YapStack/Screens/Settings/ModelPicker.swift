@@ -233,7 +233,8 @@ struct ModelPickerList: View {
                 foldedGroup("Older models", older, ref)
             }
         } header: {
-            HStack {
+            HStack(spacing: 6) {
+                ProviderMarkView(kind: provider.kind, label: provider.label, size: 13)
                 Text(provider.label)
                 Spacer()
                 Text(provider.locality)
@@ -263,7 +264,7 @@ struct ModelPickerList: View {
     private func modelRow(_ ref: ModelRef, detail: String? = nil) -> some View {
         let name = displayName(ref)
         let subtitle = [name == ref.model ? nil : ref.model, detail].compactMap { $0 }.joined(separator: " · ")
-        return option(name, detail: subtitle.isEmpty ? nil : subtitle, favorite: ai.isFavorite(ref), selected: choice == .model(ref)) {
+        return option(name, detail: subtitle.isEmpty ? nil : subtitle, mark: ref, favorite: ai.isFavorite(ref), selected: choice == .model(ref)) {
             choice = .model(ref)
         }
         .swipeActions { favoriteButton(ref) }
@@ -283,6 +284,7 @@ struct ModelPickerList: View {
     private func option(
         _ title: String,
         detail: String? = nil,
+        mark: ModelRef? = nil,
         favorite: Bool = false,
         selected: Bool,
         select: @escaping () -> Void
@@ -291,7 +293,11 @@ struct ModelPickerList: View {
             select()
             dismiss()
         } label: {
-            HStack {
+            HStack(spacing: 10) {
+                if let mark {
+                    ProviderMarkView(kind: mark.kind, label: mark.label, size: 16)
+                        .foregroundStyle(.inkSecondary)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .foregroundStyle(.ink)
@@ -329,4 +335,63 @@ func displayName(_ model: String) -> String {
 func displayName(_ ref: ModelRef) -> String {
     let name = ModelCatalogue.displayName(kind: ref.kind, id: ref.model)
     return name == ref.model ? displayName(ref.model) : name
+}
+
+
+/// A provider's logo mark (a template image from the asset catalogue, tinted like the text
+/// around it) or its monogram tile. The same glyph the desktop draws for that provider.
+struct ProviderMarkView: View {
+    @Environment(AISettings.self) private var ai
+    let kind: AIProviderKind
+    var label: String?
+    var size: CGFloat = 18
+
+    var body: some View {
+        GlyphView(glyph: ProviderGlyphs.glyph(kind: kind, label: label, providers: ai.config.providers), size: size)
+            .accessibilityHidden(true)
+    }
+}
+
+struct GlyphView: View {
+    let glyph: ProviderGlyph
+    var size: CGFloat = 18
+
+    var body: some View {
+        switch glyph {
+        case let .mark(kind):
+            if kind == .foundationModels {
+                Image(systemName: "apple.intelligence")
+                    .font(.system(size: size * 0.85))
+                    .frame(width: size, height: size)
+            } else {
+                Image(Self.assetName(kind))
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+            }
+        case let .monogram(text):
+            // A key-shaped tile: a rounded square with a heavier bottom edge.
+            Text(text)
+                .font(.system(size: size * 0.6, weight: .semibold))
+                .minimumScaleFactor(0.6)
+                .lineLimit(1)
+                .padding(.horizontal, 2)
+                .frame(minWidth: size, minHeight: size)
+                .overlay(RoundedRectangle(cornerRadius: size * 0.22).strokeBorder(lineWidth: 1))
+                .overlay(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: 1).frame(height: 1.5).padding(.horizontal, size * 0.12)
+                }
+        }
+    }
+
+    static func assetName(_ kind: AIProviderKind) -> String {
+        switch kind {
+        case .openai: "ProviderMarkOpenAI"
+        case .openrouter: "ProviderMarkOpenRouter"
+        case .ollama: "ProviderMarkOllama"
+        case .lmstudio: "ProviderMarkLMStudio"
+        default: ""
+        }
+    }
 }

@@ -158,12 +158,48 @@ public enum ModelCatalogue {
         let byID: (CatalogueModel, CatalogueModel) -> Bool = {
             $0.id.compare($1.id, options: [.numeric, .caseInsensitive]) == .orderedAscending
         }
-        let ordered = upFront + listed.sorted(by: byID) + more.sorted(by: byID) + older.sorted(by: byID)
+        let ordered = upFront + listed.sorted(by: byID) + more.sorted(by: byID) + sortOlder(kind: kind, older, upFront: Set((upFront + listed).map(\.id)))
         return ProviderCatalogue(
             models: ordered.filter { !hiddenIDs.contains($0.id) },
             hidden: ordered.filter { hiddenIDs.contains($0.id) },
             notText: notText
         )
+    }
+
+    /// Where an older model sorts, newest first, as the desktop's `olderSortKey`. The kind's
+    /// `olderPatterns` are listed newest family first, so the family's index comes first. A
+    /// dated snapshot of a model offered up front sorts before every family; anything else no
+    /// family names sorts after them all. Within a family: the plain id, then full-dated
+    /// snapshots newest first, then four-digit snapshots highest first. Ties keep the
+    /// provider's order.
+    private static func olderSortKey(kind: AIProviderKind, id: String, upFront: Set<String>) -> (Int, Int, Int) {
+        let range = NSRange(id.startIndex..., in: id)
+        let base = snapshot.stringByReplacingMatches(in: id, range: range, withTemplate: "")
+        let older = rules(kind).older
+        let family = older.firstIndex { matches($0, base) } ?? (upFront.contains(base) ? -1 : older.count)
+        if let m = fullDate.firstMatch(in: id, range: range) {
+            let digits = (1...3).map { (id as NSString).substring(with: m.range(at: $0)) }.joined()
+            return (family, 1, -(Int(digits) ?? 0))
+        }
+        if let m = shortDate.firstMatch(in: id, range: range) {
+            return (family, 2, -(Int((id as NSString).substring(with: m.range(at: 1))) ?? 0))
+        }
+        return (family, 0, 0)
+    }
+
+    nonisolated(unsafe) private static let fullDate = regex("-(\\d{4})-(\\d{2})-(\\d{2})$")
+    nonisolated(unsafe) private static let shortDate = regex("-(\\d{4})$")
+
+    private static func sortOlder(kind: AIProviderKind, _ models: [CatalogueModel], upFront: Set<String>) -> [CatalogueModel] {
+        models.enumerated()
+            .map { (index: $0.offset, model: $0.element, key: olderSortKey(kind: kind, id: $0.element.id, upFront: upFront)) }
+            .sorted { a, b in
+                if a.key.0 != b.key.0 { return a.key.0 < b.key.0 }
+                if a.key.1 != b.key.1 { return a.key.1 < b.key.1 }
+                if a.key.2 != b.key.2 { return a.key.2 < b.key.2 }
+                return a.index < b.index
+            }
+            .map(\.model)
     }
 
     public static func catalogue(for provider: AIProvider) -> ProviderCatalogue {

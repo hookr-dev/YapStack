@@ -129,6 +129,16 @@ struct AIConnectView: View {
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
         .navigationTitle(hasOtherAccount ? "Add another \(kind.name)" : "Connect \(kind.name)")
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    ProviderMarkView(kind: kind, size: 16)
+                    Text(hasOtherAccount ? "Add another \(kind.name)" : "Connect \(kind.name)")
+                        .font(.headline)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {

@@ -80,7 +80,7 @@ struct ModelCatalogueTests {
     }
 
     @Test func namesCuratedModels() {
-        #expect(ModelCatalogue.displayName(kind: .openai, id: "gpt-5.4-mini") == "GPT-5.4 mini")
+        #expect(ModelCatalogue.displayName(kind: .openai, id: "gpt-6-luna") == "GPT-6 Luna")
         #expect(ModelCatalogue.displayName(kind: .openai, id: "gpt-9") == "gpt-9")
         #expect(ModelCatalogue.displayName(kind: .foundationModels, id: OnDeviceModel.modelID) == OnDeviceModel.modelID)
     }

@@ -1,6 +1,6 @@
 {
-  "$comment": "The bundled model catalogue. Both the desktop (lib/model-catalogue.ts) and the iPhone (YapCore ModelCatalogue) read this file, and both check their rules against model-catalogue-vectors.json. Patterns are case-insensitive regular expressions matched against the model id; keep them to the syntax JavaScript and NSRegularExpression share (no lookbehind). Edit the data here, never in code.",
-  "version": 1,
+  "$comment": "The bundled model catalogue. Both the desktop (lib/model-catalogue.ts) and the iPhone (YapCore ModelCatalogue) read this file, and both check their rules against model-catalogue-vectors.json. Patterns are case-insensitive regular expressions matched against the model id; keep them to the syntax JavaScript and NSRegularExpression share (no lookbehind). olderPatterns are listed newest family first: the picker's Older models group sorts by that order, then by the date in the id, newest first. Edit the data here, never in code.",
+  "version": 2,
   "snapshotPattern": "-(\\d{4}-\\d{2}-\\d{2}|\\d{4})$",
   "notTextPatterns": [
     "embed",
@@ -17,32 +17,45 @@
     "openai": {
       "models": [
         {
-          "id": "gpt-5.4-mini",
-          "name": "GPT-5.4 mini",
+          "id": "gpt-6-luna",
+          "name": "GPT-6 Luna",
           "isDefault": true
         },
         {
-          "id": "gpt-5.4",
-          "name": "GPT-5.4"
+          "id": "gpt-6.1-terra",
+          "name": "GPT-6.1 Terra"
         },
         {
-          "id": "gpt-5.4-nano",
-          "name": "GPT-5.4 nano"
+          "id": "gpt-6.2-sol",
+          "name": "GPT-6.2 Sol"
+        },
+        {
+          "id": "gpt-6.2-astra",
+          "name": "GPT-6.2 Astra"
         }
       ],
       "olderPatterns": [
-        "^gpt-5(\\.[0-3])?($|-)",
+        "^gpt-6\\.1-(sol|astra)($|-)",
+        "^gpt-6-(sol|astra|terra)($|-)",
+        "^gpt-5\\.6",
+        "^gpt-5\\.5",
+        "^gpt-5\\.4",
+        "^gpt-5\\.[1-3]",
+        "^gpt-5($|-)",
+        "^o4($|-)",
+        "^gpt-4\\.1",
+        "^o3($|-)",
+        "^gpt-4o",
+        "^chatgpt-",
+        "^o1($|-)",
         "^gpt-4",
         "^gpt-3\\.5",
-        "^o[134]($|-)",
-        "^chatgpt-",
         "-chat-latest$"
       ],
       "notTextPatterns": [
         "codex",
         "-pro($|-)",
         "deep-research",
-        "search",
         "^(davinci|babbage)",
         "-instruct$"
       ]
@@ -50,38 +63,50 @@
     "openrouter": {
       "models": [
         {
-          "id": "anthropic/claude-haiku-4.5",
-          "name": "Claude Haiku 4.5",
+          "id": "anthropic/claude-haiku-5.5",
+          "name": "Claude Haiku 5.5",
           "isDefault": true
         },
         {
-          "id": "anthropic/claude-sonnet-4.5",
-          "name": "Claude Sonnet 4.5"
+          "id": "anthropic/claude-sonnet-5.5",
+          "name": "Claude Sonnet 5.5"
         },
         {
-          "id": "openai/gpt-5.4-mini",
-          "name": "GPT-5.4 mini"
+          "id": "openai/gpt-6-luna",
+          "name": "GPT-6 Luna"
         },
         {
-          "id": "openai/gpt-5.4",
-          "name": "GPT-5.4"
+          "id": "openai/gpt-6.2-sol",
+          "name": "GPT-6.2 Sol"
         },
         {
-          "id": "google/gemini-2.5-flash",
-          "name": "Gemini 2.5 Flash"
+          "id": "google/gemini-4-hydrogen",
+          "name": "Gemini 4 Hydrogen"
         },
         {
-          "id": "google/gemini-2.5-pro",
-          "name": "Gemini 2.5 Pro"
+          "id": "google/gemini-4-neon",
+          "name": "Gemini 4 Neon"
         }
       ],
       "olderPatterns": [
-        "^openai/(gpt-3\\.5|gpt-4|o1)",
-        "^anthropic/claude-(1|2|3|instant)",
-        "^google/(gemini-(1|2\\.0)|palm)",
-        "^meta-llama/llama-(2|3\\.0|3-)"
+        "^openai/gpt-6\\.1-(sol|astra)",
+        "^openai/gpt-6-(sol|astra)",
+        "^anthropic/claude-[a-z]+-5(\\.1)?$",
+        "^google/gemini-4-argon",
+        "^openai/gpt-5",
+        "^google/gemini-3",
+        "^anthropic/claude-[a-z]+-4",
+        "^openai/(o4|o3|gpt-4\\.1)",
+        "^google/gemini-2",
+        "^openai/(gpt-4o|o1)",
+        "^anthropic/claude-(3|2|instant)",
+        "^google/(gemini-1|palm|gemma-[23]-)",
+        "^openai/(gpt-4|gpt-3\\.5)",
+        "^meta-llama/llama-(2|3)"
       ],
-      "notTextPatterns": []
+      "notTextPatterns": [
+        ":batch$"
+      ]
     },
     "ollama": {
       "models": [],
@@ -103,5 +128,30 @@
       "olderPatterns": [],
       "notTextPatterns": []
     }
+  },
+  "sources": {
+    "checked": "2026-12-04",
+    "openai": [
+      "https://developers.openai.com/api/docs/models",
+      "https://developers.openai.com/api/docs/models/gpt-6-luna",
+      "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+      "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+      "https://developers.openai.com/api/docs/models/gpt-5.4-pro (Chat Completions not supported)",
+      "https://developers.openai.com/api/docs/models/gpt-5.5-pro (Chat Completions not supported)",
+      "https://developers.openai.com/api/docs/models/gpt-5.3-codex (Chat Completions not supported)",
+      "https://developers.openai.com/api/docs/models/o3-deep-research (Chat Completions not supported)",
+      "https://developers.openai.com/api/docs/models/gpt-4o-search-preview (Chat Completions supported)"
+    ],
+    "openrouter": [
+      "https://openrouter.ai/api/v1/models",
+      "https://openrouter.ai/docs/guides/routing/model-variants/overview (:batch is for the Batch API only)"
+    ],
+    "anthropic": [
+      "https://platform.claude.com/docs/en/about-claude/models/overview"
+    ],
+    "google": [
+      "https://aistudio.google.com/docs/models"
+    ]
   }
 }
