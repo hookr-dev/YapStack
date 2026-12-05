@@ -39,7 +39,7 @@ public enum AIProviderKind: String, Codable, CaseIterable, Identifiable, Sendabl
     var info: Info {
         switch self {
         case .foundationModels:
-            Info(name: "Apple Intelligence", group: .onDevice, tagline: "On this iPhone")
+            Info(name: "Apple Intelligence", group: .onDevice, tagline: "Nothing you dictate leaves this iPhone")
         case .openai:
             Info(
                 name: "OpenAI", group: .cloud, tagline: "GPT models",
