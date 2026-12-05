@@ -26,7 +26,7 @@ The design system is locked: [`DESIGN.md`](./DESIGN.md) gives every token's ligh
 | Primary | `--primary`, `--primary-foreground` |
 | Secondary / muted / accent | `--secondary`, `--secondary-foreground`, `--muted`, `--muted-foreground`, `--accent`, `--accent-foreground` |
 | Destructive | `--destructive` |
-| Status | `--capture`, `--listening` |
+| Status | `--ready`, `--capture`, `--listening` |
 | Record | `--record` |
 | Chat and transcript bubbles | `--chat-bubble`, `--chat-bubble-foreground` |
 | Note editor accent | `--note-accent`, `--note-accent-foreground` |
@@ -43,13 +43,13 @@ The design system is locked: [`DESIGN.md`](./DESIGN.md) gives every token's ligh
 - **Red means error, or Record.** `destructive` is for failures and destructive actions. `record` is the red of the Record action: the session header's recording timer and stop pill, the menu-bar panel's Record dot and Stop button, and Resume recording in the audio player (owner ruling 5). The session list's live dot stays `capture`. It is its own token so the Record control can be tuned without touching errors. No other live-recording surface uses red.
 - **Chat and transcript bubbles keep their own colour.** `chat-bubble` and `chat-bubble-foreground` fill the user's messages in the AI chat and the mic ("you") bubbles in the transcript, with their highlight rings: ink in light, amber in dark. The transcript's "Processing prior audio" dot, the "Jump to current" button and the chat context pills use it too (owner ruling 1). They don't follow `primary`.
 - **The note editor keeps its own accent.** `note-accent` and `note-accent-foreground` colour links and checked task-list checkboxes in the note editor (and the checkbox hover border): ink in light, amber in dark. They don't follow `primary`.
-- **Passive listening is quiet.** When the always-on buffer is capturing (Rewind on) and nothing is recording, use `listening`, a neutral ink dot with no pulse. Working states (loading, transcribing, saving) use `muted-foreground`, optionally with `animate-pulse` or a spinner.
-- **No success hue.** Brief outcomes such as Pasted or Copied are ink (`foreground`). The `success` token was deleted (owner ruling 6): it had no lasting consumer.
+- **Ready is green.** When Rewind is on and nothing is wrong, the status dot is `ready`, a calm green, beside the word Ready; the tooltip or status card says what Rewind is keeping (owner ruling 2026-12-04: green Ready dot restored). `ready` is for that dot and its matching glyph only: never warnings, buttons, text or fills. Live traces and Rewind's fill stay `listening`, a neutral ink with no pulse. Working states (loading, transcribing, saving) use `muted-foreground`, optionally with `animate-pulse` or a spinner.
+- **No success hue.** Brief outcomes such as Pasted or Copied are ink (`foreground`). The `success` token was deleted (owner ruling 6); `ready` is the one green and means only on-and-healthy.
 - **Warnings are ink with an icon.** A warning is `foreground` text with an `AlertTriangle` or `ShieldAlert` on a neutral surface (the default `Alert`, or `bg-muted/40`). A failure is `destructive`. There is no warning hue (owner ruling 7).
 - **Categories use the category set.** Speakers and search-result kinds use `category-1` … `category-4` (blue, green, rose, teal) as text or a `/10`–`/15` tint with a `/30` border. None is amber (owner ruling 7).
 - **Focus is neutral.** `--ring` is neutral ink in both themes and no surface overrides it (owner ruling 2).
 - **Scrims use `overlay`.** Dialog, sheet and palette scrims are `bg-overlay/<alpha>`, warm charcoal in both themes. This is the recommended option; the owner has not ruled on it yet.
-- Color is never the only signal. Status text sits next to the dot or ring, and amber or green text on a light surface fails contrast, so labels stay `text-foreground` or `text-muted-foreground` beside an amber dot. `record` is dark enough in light (about 4.5:1 on its own 15% tint) to be used as text.
+- Color is never the only signal. Status text sits next to the dot or ring, and amber or green text on a light surface fails contrast, so labels stay `text-foreground` or `text-muted-foreground` beside an amber or green dot. `record` is dark enough in light (about 4.5:1 on its own 15% tint) to be used as text.
 - No inline `rgba()` glows or `border-white/[…]` on overlays. Use `border-border` and the shadow scale.
 
 ### Type floor
