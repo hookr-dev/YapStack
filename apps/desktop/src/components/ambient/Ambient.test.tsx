@@ -90,6 +90,7 @@ const STAGE = [524, 184] as const;
 /** The shape's rect, centred at the top of the notch's window. */
 const atTop = (width: number, height = 32) => ({ x: (524 - width) / 2, y: 0, width, height });
 const TASKBAR: AmbientDisplay = { kind: "pill", anchor: "bottom" };
+const MENU_BAR: AmbientDisplay = { kind: "pill", anchor: "top" };
 
 describe("Ambient", () => {
   it("asks main for a snapshot once it listens, and rests on the bare notch", async () => {
@@ -251,6 +252,44 @@ describe("Ambient", () => {
     await flush();
     expect(emitted(EVENTS.TRAY_STOP_SESSION)).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+  });
+
+  it("hides and reappears on the display the pointer settled on", async () => {
+    await mount(NOTCH, { state: "capture", title: "Recording" });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
+    vi.mocked(commands.fitAmbient).mockClear();
+    vi.mocked(commands.fitAmbient).mockResolvedValue({ status: "ok", data: MENU_BAR });
+    await fire(EVENTS.AMBIENT_DISPLAY_CHANGED);
+    const fits = vi.mocked(commands.fitAmbient).mock.calls;
+    expect(fits[0]).toEqual([0, 0, false, null]);
+    // A fresh pill under the external display's menu bar, levels on.
+    expect(lastFit()?.[0]).toBeGreaterThan(0);
+    expect(lastFit()?.[2]).toBe(true);
+    expect(screen.getAllByTestId("level-bar")).toHaveLength(4);
+  });
+
+  it("refits after a move between two alike displays", async () => {
+    platform.isMac = false;
+    await mount(TASKBAR, { state: "capture", title: "Recording" });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
+    const shown = lastFit();
+    vi.mocked(commands.fitAmbient).mockClear();
+    await fire(EVENTS.AMBIENT_DISPLAY_CHANGED);
+    expect(vi.mocked(commands.fitAmbient).mock.calls[0]).toEqual([0, 0, false, null]);
+    expect(lastFit()).toEqual(shown);
+  });
+
+  it("holds a move while the card is open", async () => {
+    await mount(NOTCH, { state: "capture", title: "Recording", kept: "Saving to your recording" });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() } });
+    act(() => screen.getByRole("status").click());
+    await flush();
+    vi.mocked(commands.fitAmbient).mockClear();
+    await fire(EVENTS.AMBIENT_DISPLAY_CHANGED);
+    expect(vi.mocked(commands.fitAmbient).mock.calls).not.toContainEqual([0, 0, false, null]);
+    act(() => screen.getByRole("button", { name: "Stop" }).click());
+    await flush();
+    expect(vi.mocked(commands.fitAmbient).mock.calls).toContainEqual([0, 0, false, null]);
   });
 
   it("stays hidden while idle on a pill display", async () => {
