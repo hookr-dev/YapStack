@@ -7,14 +7,14 @@ import { useShellPresence } from "@/hooks/useShellPresence";
 import { cn } from "@/lib/utils";
 
 /** What a bubble state means, which picks its colours: amber only while
- *  capturing, neutral while working, green for a brief good outcome, red
+ *  capturing, neutral while working, ink for a brief good outcome, red
  *  only for a failure. */
 type Tone = "capture" | "working" | "success" | "neutral" | "error";
 
 const TONE: Record<Tone, { ring: string; text: string }> = {
   capture: { ring: "ring-capture animate-presence-pulse", text: "text-foreground" },
   working: { ring: "ring-muted-foreground", text: "text-muted-foreground" },
-  success: { ring: "ring-success", text: "text-success" },
+  success: { ring: "ring-foreground/60", text: "text-foreground" },
   neutral: { ring: "ring-muted-foreground/50", text: "text-muted-foreground" },
   error: { ring: "ring-destructive", text: "text-destructive" },
 };

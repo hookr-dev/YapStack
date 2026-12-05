@@ -432,7 +432,7 @@ export function TrayPanelView({
                   <span
                     className={cn(
                       "shrink-0 text-2xs tabular-nums text-muted-foreground",
-                      flash && (flash.ok ? "text-success" : "text-destructive"),
+                      flash && (flash.ok ? "text-foreground" : "text-destructive"),
                     )}
                   >
                     {flash?.label ??
