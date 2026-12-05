@@ -129,6 +129,9 @@ export type AudioLevelEvent = {
   seq: number;
 };
 
+/** Whether any display still has a notch, after displays changed. */
+export type ScreensChanged = { notch: boolean };
+
 export type DictationStateEvent = {
   state: BubbleState;
   slotName?: string;
@@ -212,6 +215,9 @@ export const EVENTS = {
 
   /** Rust → every window: an overlay panel was shown or hidden. */
   OVERLAY_PANEL_VISIBILITY: "overlay-panel:visibility",
+  /** Rust → every window, macOS only: a display was added, removed or
+   *  rearranged. */
+  SCREENS_CHANGED: "screens:changed",
 
   // Quit guard. Rust asks main to confirm a quit that would cut off a
   // recording; main answers once the user confirms.
@@ -389,6 +395,7 @@ type EventPayloadMap = {
   [EVENTS.AMBIENT_DELIVERY_ACTION]: DeliveryAction;
   [EVENTS.AMBIENT_DICTATION]: AmbientDictationEvent;
   [EVENTS.OVERLAY_PANEL_VISIBILITY]: OverlayPanelVisibility;
+  [EVENTS.SCREENS_CHANGED]: ScreensChanged;
   [EVENTS.APP_CONFIRM_QUIT]: void;
   [EVENTS.APP_QUIT_CONFIRMED]: void;
   [EVENTS.DICTATION_STATE]: DictationStateEvent;

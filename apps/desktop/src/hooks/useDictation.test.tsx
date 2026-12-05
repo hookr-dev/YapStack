@@ -285,4 +285,76 @@ describe("where a dictation shows", () => {
     expect(pill("show")).toBe(1);
     expect(toNotch()).toEqual([]);
   });
+  /** Starts a dictation and waits until it is recording on its surface. */
+  async function startRecording() {
+    act(() => {
+      window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId: "s1" } }));
+    });
+    await waitFor(() => expect(pill("show") === 1 || toNotch().includes("phase:recording")).toBe(true));
+  }
+
+  it("moves a notch dictation to the pill when the lid closes", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    setup();
+    await startRecording();
+    expect(pill("show")).toBe(0);
+    await act(async () => handlers[EVENTS.SCREENS_CHANGED]({ notch: false }));
+    await waitFor(() => expect(pill("show")).toBe(1));
+    expect(toNotch()).toEqual(["phase:recording", "phase:idle"]);
+    expect(pillStates()).toEqual(["recording"]);
+  });
+
+  it("leaves the notch idle when the lid closes as recording turns to transcribing", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    setup();
+    await startRecording();
+    // Hold the notch's idle in flight, so the stop lands mid-handover.
+    let release = () => {};
+    vi.mocked(emitTo).mockImplementation(async (_to, name, payload) => {
+      if (name === EVENTS.AMBIENT_DICTATION && (payload as { state: string }).state === "idle") {
+        await new Promise<void>((resolve) => (release = resolve));
+      }
+    });
+    await act(async () => {
+      void handlers[EVENTS.SCREENS_CHANGED]({ notch: false });
+    });
+    act(() => {
+      window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+    });
+    await act(async () => release());
+    await waitFor(() => expect(pillStates()).toContain("transcribing"));
+    const sent = toNotch();
+    expect(sent[sent.length - 1]).toBe("phase:idle");
+    expect(sent).not.toContain("phase:transcribing");
+  });
+
+  it("keeps a notch dictation in the notch while a notch is left", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    setup();
+    await startRecording();
+    await act(async () => handlers[EVENTS.SCREENS_CHANGED]({ notch: true }));
+    expect(pill("show")).toBe(0);
+    expect(toNotch()).toEqual(["phase:recording"]);
+  });
+
+  it("places a live pill again when a display goes", async () => {
+    platform.isMac = true;
+    pointerOn(MENU_BAR);
+    setup();
+    await startRecording();
+    await act(async () => handlers[EVENTS.SCREENS_CHANGED]({ notch: false }));
+    await waitFor(() => expect(pill("show")).toBe(2));
+    expect(toNotch()).toEqual([]);
+  });
+
+  it("leaves the surfaces alone when no dictation is live", async () => {
+    platform.isMac = true;
+    setup();
+    await act(async () => handlers[EVENTS.SCREENS_CHANGED]({ notch: false }));
+    expect(pill("show")).toBe(0);
+    expect(toNotch()).toEqual([]);
+  });
 });
