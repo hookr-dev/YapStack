@@ -172,7 +172,7 @@ describe("OnboardingModal AI step", () => {
     expect(await screen.findByText("Ollama is connected and lists 1 model.")).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("switch", {
-        name: /Use this model for dictation AI rewrite \(Clean & Focus, Engineer\)/,
+        name: /Turn on AI rewrite for Clean & Focus and Engineer/,
       }),
     );
     await userEvent.click(screen.getByRole("button", { name: "Done" }));

@@ -12,7 +12,11 @@ import {
 } from "@/test/tauri-mocks";
 import { DEFAULT_AI_CONFIG, type AIConfig, type ModelRef } from "@/lib/ai";
 
-const { moveMock, fetchMock } = vi.hoisted(() => ({ moveMock: vi.fn(), fetchMock: vi.fn() }));
+const { moveMock, fetchMock, testMock } = vi.hoisted(() => ({
+  moveMock: vi.fn(),
+  fetchMock: vi.fn(),
+  testMock: vi.fn(),
+}));
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
@@ -25,6 +29,10 @@ vi.mock("@/lib/tauri", () => tauriCommandsMock());
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
+vi.mock("@/lib/ai", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/ai")>("@/lib/ai");
+  return { ...actual, testModel: testMock };
+});
 vi.mock("@/lib/db", async () => {
   const actual = await vi.importActual<typeof import("@/lib/db")>("@/lib/db");
   return { ...actual, moveChatContextModelRefs: moveMock };
@@ -33,6 +41,7 @@ vi.mock("@/lib/db", async () => {
 import { DEFAULT_DICTATION_SLOTS, useAppStore } from "@/stores/appStore";
 import { resolveModel } from "@/lib/ai-config";
 import { ProvidersSection } from "./ProvidersSection";
+import { OPENAI_LIKE_MODELS } from "@/test/fixtures/openai-like-models";
 
 const WORK: ModelRef = { kind: "openai", label: "Work", model: "gpt-5" };
 
@@ -99,8 +108,8 @@ describe("Providers list", () => {
 
     expect(fetchMock.mock.calls[0]![0]).toBe("https://openrouter.ai/api/v1/models");
     const useIt = await screen.findByRole("dialog", { name: "Use OpenRouter" });
-    expect(useIt).toHaveTextContent("OpenRouter is connected and lists 2 models.");
-    expect(within(useIt).getByRole("button", { name: /^Default model: anthropic\/claude-haiku-4\.5/ }))
+    expect(useIt).toHaveTextContent("OpenRouter is connected. 2 recommended models.");
+    expect(within(useIt).getByRole("button", { name: /^Default model: Claude Haiku 4\.5/ }))
       .toBeInTheDocument();
     await userEvent.click(within(useIt).getByRole("button", { name: "Done" }));
 
@@ -132,7 +141,7 @@ describe("Providers list", () => {
     await userEvent.click(screen.getByRole("button", { name: "Connect" }));
 
     const consent = await screen.findByRole("switch", {
-      name: /Use this model for dictation AI rewrite \(Clean & Focus, Engineer\)/,
+      name: /Turn on AI rewrite for Clean & Focus and Engineer/,
     });
     expect(consent).not.toBeChecked();
     await userEvent.click(screen.getByRole("button", { name: "Done" }));
@@ -140,6 +149,93 @@ describe("Providers list", () => {
     const { aiConfig, dictation } = useAppStore.getState().settings;
     expect(aiConfig.defaultModel).toEqual({ kind: "openai", label: "OpenAI", model: "gpt-5.4-mini" });
     expect(dictation.slots.map((slot) => slot.model)).toEqual(["off", "off", "off"]);
+  });
+
+  it("goes from Connect straight to Use it: a picker and a Test for each feature, saved on Done", async () => {
+    const s = useAppStore.getState().settings;
+    useAppStore.setState({
+      settings: {
+        ...s,
+        aiConfig: { ...DEFAULT_AI_CONFIG },
+        dictation: { ...s.dictation, slots: DEFAULT_DICTATION_SLOTS },
+      },
+    });
+    fetchMock.mockResolvedValue(listed(OPENAI_LIKE_MODELS));
+    testMock.mockResolvedValue({ ok: true });
+    render(<ProvidersSection />);
+    await userEvent.click(screen.getByRole("button", { name: "Connect OpenAI" }));
+    await userEvent.type(screen.getByLabelText("API key"), "sk-1");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    const useIt = await screen.findByRole("dialog", { name: "Use OpenAI" });
+    // A 100-model list reads as a short recommendation, not a count of everything.
+    expect(useIt).toHaveTextContent(/OpenAI is connected\. 3 recommended models, and \d+ more you can search\./);
+    expect(within(useIt).getByRole("button", { name: /^Default model: GPT-5\.4 mini/ })).toBeInTheDocument();
+    for (const feature of ["AI actions & summaries", "Dictation AI rewrite", "Live insights"]) {
+      expect(within(useIt).getByRole("button", { name: new RegExp(`^${feature}: Default · GPT-5\\.4 mini`) }))
+        .toBeInTheDocument();
+      expect(within(useIt).getByRole("button", { name: `Test ${feature}` })).toBeInTheDocument();
+    }
+
+    // Test runs what the feature would, with the choice on screen.
+    await userEvent.click(within(useIt).getByRole("button", { name: "Test Dictation AI rewrite" }));
+    expect(testMock).toHaveBeenCalledWith(expect.objectContaining({ kind: "openai", label: "OpenAI" }), "gpt-5.4-mini");
+    expect(await within(useIt).findByText("GPT-5.4 mini answered. It works.")).toBeInTheDocument();
+
+    // Point Live insights at a different model, then turn dictation on.
+    await userEvent.click(within(useIt).getByRole("button", { name: /^Live insights:/ }));
+    await userEvent.click(await screen.findByRole("option", { name: "GPT-5.4 nano (gpt-5.4-nano)" }));
+    await userEvent.click(within(useIt).getByRole("switch", { name: /Turn on AI rewrite for Clean & Focus and Engineer/ }));
+    await userEvent.click(within(useIt).getByRole("button", { name: "Done" }));
+
+    const { aiConfig, dictation } = useAppStore.getState().settings;
+    expect(aiConfig.defaultModel).toEqual({ kind: "openai", label: "OpenAI", model: "gpt-5.4-mini" });
+    expect(aiConfig.usageDefaults).toEqual({
+      actions: "inherit",
+      dictation: "inherit",
+      insights: { kind: "openai", label: "OpenAI", model: "gpt-5.4-nano" },
+    });
+    expect(dictation.slots.map((slot) => slot.model)).toEqual(["off", "inherit", "inherit"]);
+  });
+
+  it("a failed Test says why and never tries another model", async () => {
+    seed({ ...CONFIG, providers: [], defaultModel: null });
+    fetchMock.mockResolvedValue(listed(["gpt-5.4-mini"]));
+    testMock.mockResolvedValue({ ok: false, error: "OpenAI rejected the key." });
+    render(<ProvidersSection />);
+    await userEvent.click(screen.getByRole("button", { name: "Connect OpenAI" }));
+    await userEvent.type(screen.getByLabelText("API key"), "sk-1");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    const useIt = await screen.findByRole("dialog", { name: "Use OpenAI" });
+    await userEvent.click(within(useIt).getByRole("button", { name: "Test Default model" }));
+    expect(await within(useIt).findByText("OpenAI rejected the key.")).toBeInTheDocument();
+    expect(testMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("manages a provider's models: counts, hide from the picker, add an id by hand", async () => {
+    seed({
+      ...CONFIG,
+      providers: [{ ...CONFIG.providers[0]!, availableModels: ["gpt-5.4-mini", "gpt-5.4", "gpt-4o", "whisper-1"] }],
+    });
+    render(<ProvidersSection />);
+    await openMenu("OpenAI");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Models…" }));
+    const dialog = await screen.findByRole("dialog", { name: "OpenAI models" });
+    expect(dialog).toHaveTextContent("3 models · 0 favorites · 0 hidden");
+    expect(dialog).toHaveTextContent("Left out: 1 model OpenAI lists that can’t write text here");
+
+    await userEvent.click(within(dialog).getByRole("switch", { name: "Show gpt-4o in the picker" }));
+    expect(useAppStore.getState().settings.aiConfig.providers[0]!.hiddenModels).toEqual(["gpt-4o"]);
+    expect(dialog).toHaveTextContent("3 models · 0 favorites · 1 hidden");
+
+    await userEvent.type(within(dialog).getByLabelText("Model id to add"), "ft:gpt-5.4-mini:acme{Enter}");
+    expect(useAppStore.getState().settings.aiConfig.providers[0]!.customModels).toEqual(["ft:gpt-5.4-mini:acme"]);
+    expect(within(dialog).getByText("Added by you")).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole("button", { name: "Add GPT-5.4 to favorites" }));
+    expect(useAppStore.getState().settings.aiConfig.favorites).toEqual([
+      { kind: "openai", label: "OpenAI", model: "gpt-5.4" },
+    ]);
   });
 
   it("shows a rejected key inline, saves nothing, and keeps the dialog open", async () => {
@@ -236,7 +332,9 @@ describe("Providers list", () => {
     expect(useAppStore.getState().settings.aiConfig.providers[1]!.availableModels).toEqual(["gpt-5"]);
   });
 
-  it("renaming a provider moves this device's choices with it", async () => {
+  it("renaming a provider moves this device's choices and favorites with it", async () => {
+    const HOME = { kind: "openai" as const, label: "OpenAI", model: "gpt-5" };
+    seed({ ...CONFIG, favorites: [WORK, HOME] });
     render(<ProvidersSection />);
     await openMenu("Work");
     await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
@@ -251,6 +349,7 @@ describe("Providers list", () => {
     expect(aiConfig.defaultModel).toEqual(moved);
     expect(aiConfig.usageDefaults.dictation).toEqual(moved);
     expect(dictation.slots[0]!.model).toEqual(moved);
+    expect(aiConfig.favorites).toEqual([moved, HOME]);
     await waitFor(() =>
       expect(moveMock).toHaveBeenCalledWith(
         expect.objectContaining({ kind: "openai", label: "Work" }),

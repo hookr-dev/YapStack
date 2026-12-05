@@ -77,8 +77,6 @@ export interface ProviderKindInfo {
   /** Cloud kinds need a key; local servers and custom servers usually don't. */
   needsKey: boolean;
   keyUrl?: string;
-  /** The model the "Use it" step preselects, when the catalogue lists it. */
-  recommendedModel?: string;
 }
 
 export const PROVIDER_KINDS: Record<AIProviderKind, ProviderKindInfo> = {
@@ -87,14 +85,12 @@ export const PROVIDER_KINDS: Record<AIProviderKind, ProviderKindInfo> = {
     defaultBaseUrl: "https://api.openai.com/v1",
     needsKey: true,
     keyUrl: "https://platform.openai.com/api-keys",
-    recommendedModel: "gpt-5.4-mini",
   },
   openrouter: {
     name: "OpenRouter",
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     needsKey: true,
     keyUrl: "https://openrouter.ai/settings/keys",
-    recommendedModel: "anthropic/claude-haiku-4.5",
   },
   ollama: { name: "Ollama", defaultBaseUrl: "http://127.0.0.1:11434/v1", needsKey: false },
   lmstudio: { name: "LM Studio", defaultBaseUrl: "http://127.0.0.1:1234/v1", needsKey: false },
@@ -120,6 +116,10 @@ export interface Provider {
   fetchedAt?: string;
   /** The last check's failure, in the words the status line shows. */
   fetchError?: string;
+  /** Model ids the user added by hand. Always offered, listed or not. */
+  customModels?: string[];
+  /** Model ids the user hid from every picker. */
+  hiddenModels?: string[];
 }
 
 /**
@@ -157,6 +157,12 @@ export interface AIConfig {
   /** The main default. `null` means AI isn't set up. */
   defaultModel: ModelRef | null;
   usageDefaults: Record<ModelUsage, ModelChoice>;
+  /**
+   * Starred models, the picker's opening view. Portable references, so a
+   * favorite whose provider is gone stays listed as Unavailable. Absent in
+   * state saved before favorites existed.
+   */
+  favorites?: ModelRef[];
 }
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
@@ -167,6 +173,13 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
 
 export function sameModelRef(a: ModelRef, b: ModelRef): boolean {
   return a.kind === b.kind && a.label === b.label && a.model === b.model;
+}
+
+/** `refs` with `ref` added at the end, or removed when it is already there. */
+export function toggleModelRef(refs: readonly ModelRef[], ref: ModelRef): ModelRef[] {
+  return refs.some((r) => sameModelRef(r, ref))
+    ? refs.filter((r) => !sameModelRef(r, ref))
+    : [...refs, ref];
 }
 
 /** The provider on this device that a reference names, by kind and label. */

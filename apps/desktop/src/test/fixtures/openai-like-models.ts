@@ -1,0 +1,27 @@
+/** An OpenAI-shaped `/models` list for the gallery: current chat models, dated
+ *  snapshots, older families and every non-text model the API also returns. */
+export const OPENAI_LIKE_MODELS: string[] = [
+  "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.4-pro", "gpt-5.4-2026-03-05", "gpt-5.4-mini-2026-03-17",
+  "gpt-5.4-nano-2026-03-17", "gpt-5.4-codex", "gpt-5.4-chat-latest",
+  "gpt-5.3-codex", "gpt-5.2", "gpt-5.2-2025-12-11", "gpt-5.2-pro", "gpt-5.2-chat-latest", "gpt-5.2-codex",
+  "gpt-5.1", "gpt-5.1-2025-11-13", "gpt-5.1-chat-latest", "gpt-5.1-codex", "gpt-5.1-codex-mini", "gpt-5.1-codex-max",
+  "gpt-5", "gpt-5-2025-08-07", "gpt-5-mini", "gpt-5-mini-2025-08-07", "gpt-5-nano", "gpt-5-nano-2025-08-07",
+  "gpt-5-chat-latest", "gpt-5-codex", "gpt-5-pro", "gpt-5-pro-2025-10-06", "gpt-5-search-api", "gpt-5-search-api-2025-10-14",
+  "gpt-4.1", "gpt-4.1-2025-04-14", "gpt-4.1-mini", "gpt-4.1-mini-2025-04-14", "gpt-4.1-nano", "gpt-4.1-nano-2025-04-14",
+  "gpt-4o", "gpt-4o-2024-05-13", "gpt-4o-2024-08-06", "gpt-4o-2024-11-20", "gpt-4o-mini", "gpt-4o-mini-2024-07-18",
+  "chatgpt-4o-latest", "gpt-4o-search-preview", "gpt-4o-search-preview-2025-03-11", "gpt-4o-mini-search-preview",
+  "gpt-4o-audio-preview", "gpt-4o-audio-preview-2025-06-03", "gpt-4o-mini-audio-preview",
+  "gpt-4o-realtime-preview", "gpt-4o-realtime-preview-2025-06-03", "gpt-4o-mini-realtime-preview",
+  "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-mini-tts", "gpt-4o-transcribe-diarize",
+  "gpt-4-turbo", "gpt-4-turbo-2024-04-09", "gpt-4", "gpt-4-0613", "gpt-4-0125-preview", "gpt-4-1106-preview",
+  "gpt-3.5-turbo", "gpt-3.5-turbo-0125", "gpt-3.5-turbo-1106", "gpt-3.5-turbo-16k", "gpt-3.5-turbo-instruct",
+  "o4-mini", "o4-mini-2025-04-16", "o4-mini-deep-research", "o3", "o3-2025-04-16", "o3-mini", "o3-mini-2025-01-31",
+  "o3-pro", "o3-deep-research", "o1", "o1-2024-12-17", "o1-pro", "o1-mini",
+  "codex-mini-latest", "computer-use-preview",
+  "gpt-realtime", "gpt-realtime-2025-08-28", "gpt-realtime-mini", "gpt-audio", "gpt-audio-mini",
+  "gpt-image-1", "gpt-image-1-mini", "dall-e-3", "dall-e-2", "sora-2",
+  "text-embedding-3-large", "text-embedding-3-small", "text-embedding-ada-002",
+  "tts-1", "tts-1-hd", "tts-1-1106", "whisper-1",
+  "omni-moderation-latest", "omni-moderation-2024-09-26", "text-moderation-latest",
+  "davinci-002", "babbage-002",
+];

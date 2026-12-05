@@ -43,6 +43,8 @@ import { formatRelativeTime } from "@/lib/utils";
 import { useProviderCheck } from "@/hooks/useProviderCheck";
 import type { ConnectRequest } from "./ConnectFlow";
 import { LocalityBadge } from "./ModelPicker";
+import { ProviderModelsDialog } from "./ProviderModels";
+import { catalogueFor } from "@/lib/model-catalogue";
 import { PROVIDER_KIND_ICONS } from "./providerKindIcons";
 
 /** Rows for kinds with nothing configured: local servers, then cloud, then custom. */
@@ -114,6 +116,7 @@ function renameProvider(provider: Provider, label: string) {
   const move = <T extends Parameters<typeof moveChoice>[0]>(c: T) => moveChoice(c, provider, next);
   updateSettings({
     aiConfig: {
+      ...config,
       providers: config.providers.map((p) => (p.id === provider.id ? next : p)),
       defaultModel: move(config.defaultModel),
       usageDefaults: {
@@ -121,6 +124,7 @@ function renameProvider(provider: Provider, label: string) {
         dictation: move(config.usageDefaults.dictation),
         insights: move(config.usageDefaults.insights),
       },
+      favorites: config.favorites?.map(move),
     },
     dictation: {
       ...settings.dictation,
@@ -147,6 +151,7 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
   const providers = useAppStore((s) => s.settings.aiConfig.providers);
   const { check, checkingId } = useProviderCheck();
   const [renaming, setRenaming] = useState<Provider | null>(null);
+  const [managing, setManaging] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ provider: Provider; affected: string[] } | null>(null);
 
   return (
@@ -162,6 +167,7 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
               checking={checkingId === row.provider.id}
               onToggle={(enabled) => updateProvider(row.provider.id, { enabled })}
               onTest={() => void check(row.provider.id)}
+              onModels={() => setManaging(row.provider.id)}
               onRename={() => setRenaming(row.provider)}
               onUpdate={() => onConnect({ kind: row.provider.kind, provider: row.provider })}
               onAddAnother={() => onConnect({ kind: row.provider.kind })}
@@ -172,6 +178,8 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
           ),
         )}
       </ul>
+
+      {managing && <ProviderModelsDialog providerId={managing} onClose={() => setManaging(null)} />}
 
       {renaming && (
         <RenameDialog
@@ -288,8 +296,9 @@ function ProviderStatus({ provider, checking }: { provider: Provider; checking: 
       </span>
     );
   }
-  const count = provider.availableModels?.length;
-  if (count === undefined) return <span>Not checked yet</span>;
+  if (provider.availableModels === undefined) return <span>Not checked yet</span>;
+  // Models the pickers offer: text models, less any the user hid.
+  const count = catalogueFor(provider).models.length;
   const checked = provider.fetchedAt
     ? ` · checked ${formatRelativeTime(provider.fetchedAt).toLowerCase()}`
     : "";
@@ -306,6 +315,7 @@ function ProviderRow({
   checking,
   onToggle,
   onTest,
+  onModels,
   onRename,
   onUpdate,
   onAddAnother,
@@ -315,6 +325,7 @@ function ProviderRow({
   checking: boolean;
   onToggle: (enabled: boolean) => void;
   onTest: () => void;
+  onModels: () => void;
   onRename: () => void;
   onUpdate: () => void;
   onAddAnother: () => void;
@@ -365,6 +376,7 @@ function ProviderRow({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuItem onSelect={onModels}>Models…</DropdownMenuItem>
           <DropdownMenuItem onSelect={onTest} disabled={checking}>
             Test
           </DropdownMenuItem>

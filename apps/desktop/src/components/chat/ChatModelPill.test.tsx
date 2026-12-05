@@ -66,6 +66,8 @@ const trigger = () => screen.getByRole("button", { name: /^Model for this chat:/
 
 async function pickLlama() {
   await userEvent.click(trigger());
+  // The picker opens on the default's provider; search reaches every provider.
+  await userEvent.keyboard("llama");
   await userEvent.click(await screen.findByRole("option", { name: "llama3.1:8b" }));
 }
 
