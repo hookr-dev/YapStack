@@ -94,6 +94,7 @@ export const tauriPathMock = () => ({
 export const tauriCommandsMock = () => ({
   commands: {
     healthCheck: vi.fn().mockResolvedValue({ status: "ok", version: "0.1.0" }),
+    takeInterruptedRecording: vi.fn().mockResolvedValue(null),
     logFrontend: vi.fn().mockResolvedValue(undefined),
     writeTextFile: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     listAudioDevices: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
