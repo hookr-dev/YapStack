@@ -246,7 +246,7 @@ export function ChatInputBar({
         {attachments.map((att, i) => (
           <span
             key={i}
-            className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-2xs text-foreground"
+            className="inline-flex items-center gap-1 rounded-md border border-chat-bubble/30 bg-chat-bubble/5 px-2 py-0.5 text-2xs text-foreground"
           >
             <Paperclip className="h-2.5 w-2.5" />
             {att.name}
