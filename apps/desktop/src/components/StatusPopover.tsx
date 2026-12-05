@@ -19,6 +19,7 @@ import {
   usePreparingModel,
 } from "@/hooks/usePreparingModel";
 import { commands } from "@/lib/tauri";
+import { rewindKeeping } from "@/lib/rewind-copy";
 import type {
   LiveTranscriptionStatus,
   RingBufferInfoDto,
@@ -39,7 +40,7 @@ import { toast } from "sonner";
 type Tone = "listening" | "working" | "error" | "idle";
 
 const DOT_BG: Record<Tone, string> = {
-  listening: "bg-listening",
+  listening: "bg-ready",
   working: "bg-muted-foreground animate-pulse",
   error: "bg-destructive",
   idle: "bg-muted-foreground/60",
@@ -179,6 +180,7 @@ export function StatusPopover() {
   const bufferInfo = useAppStore((s) => s.bufferInfo);
   const captureStatus = useAppStore((s) => s.captureStatus);
   const captureSource = useAppStore((s) => s.settings.captureSource);
+  const bufferMaxSeconds = useAppStore((s) => s.settings.bufferMaxSeconds);
   const selectedMicDeviceId = useAppStore(
     (s) => s.settings.selectedMicDeviceId,
   );
@@ -265,17 +267,17 @@ export function StatusPopover() {
     tone = "error";
   } else if (enginePhase === "ready") {
     if (captureStatus?.state === "Capturing") {
-      headerTitle = "Rewind on";
+      headerTitle = "Ready";
       headerSub = liveActive
         ? "Live transcription active"
-        : "Capturing audio";
+        : rewindKeeping(bufferMaxSeconds);
       tone = "listening";
     } else if (captureStatus?.state === "Error") {
       headerTitle = "Capture error";
       headerSub = captureStatus.error_message ?? "Unknown capture fault";
       tone = "error";
     } else {
-      headerTitle = "Ready";
+      headerTitle = "Rewind paused";
       headerSub = "Engine loaded, not capturing";
       tone = "idle";
     }
