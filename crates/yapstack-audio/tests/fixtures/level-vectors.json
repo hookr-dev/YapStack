@@ -1,0 +1,320 @@
+{
+  "constants": {
+    "floor_db": -60.0,
+    "attack_secs": 0.06,
+    "release_secs": 0.18,
+    "ui_rate_hz": 15
+  },
+  "tolerance": 1e-05,
+  "level_from_amplitude": [
+    {
+      "amplitude": 0.0,
+      "level": 0.0
+    },
+    {
+      "amplitude": 0.0001,
+      "level": 0.0
+    },
+    {
+      "amplitude": 0.001,
+      "level": 0.0
+    },
+    {
+      "amplitude": 0.00316,
+      "level": 0.16656236087280132
+    },
+    {
+      "amplitude": 0.01,
+      "level": 0.3333333333333333
+    },
+    {
+      "amplitude": 0.1,
+      "level": 0.6666666666666666
+    },
+    {
+      "amplitude": 0.25,
+      "level": 0.7993133362240125
+    },
+    {
+      "amplitude": 0.5,
+      "level": 0.8996566681120063
+    },
+    {
+      "amplitude": 1.0,
+      "level": 1.0
+    },
+    {
+      "amplitude": 1.5,
+      "level": 1.0
+    }
+  ],
+  "envelope": [
+    {
+      "name": "silence, speech, silence at the UI rate",
+      "frames": [
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.3,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.3,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.3,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.3,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.3,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.3,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        }
+      ],
+      "levels": [
+        0.0,
+        0.0,
+        0.0,
+        0.5538901025720094,
+        0.7362268403549166,
+        0.7962508158528184,
+        0.8160102876870812,
+        0.8225149672577083,
+        0.8246562621602961,
+        0.5694074605383121,
+        0.3931636379833455,
+        0.2714710588550473,
+        0.18744494321471905,
+        0.12942671268516326,
+        0.0893663689678688,
+        0.061705560906336554,
+        0.04260636625098424
+      ]
+    },
+    {
+      "name": "uneven frames at 16 kHz",
+      "frames": [
+        {
+          "amplitude": 0.05,
+          "samples": 160,
+          "sample_rate": 16000
+        },
+        {
+          "amplitude": 0.5,
+          "samples": 1600,
+          "sample_rate": 16000
+        },
+        {
+          "amplitude": 0.5,
+          "samples": 480,
+          "sample_rate": 16000
+        },
+        {
+          "amplitude": 0.02,
+          "samples": 1067,
+          "sample_rate": 16000
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 320,
+          "sample_rate": 16000
+        },
+        {
+          "amplitude": 0.8,
+          "samples": 160,
+          "sample_rate": 16000
+        }
+      ],
+      "levels": [
+        0.0869409815094172,
+        0.7461545028693993,
+        0.8065528985600903,
+        0.6911099090857609,
+        0.6184323188899434,
+        0.6720507784521725
+      ]
+    },
+    {
+      "name": "a ramp frame, then above full scale, then below the floor",
+      "frames": [
+        {
+          "ramp": [
+            0.0,
+            0.4
+          ],
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 2.0,
+          "samples": 3200,
+          "sample_rate": 48000
+        },
+        {
+          "amplitude": 0.0005,
+          "samples": 3200,
+          "sample_rate": 48000
+        }
+      ],
+      "levels": [
+        0.528491570660052,
+        0.8447827313689698,
+        0.5833043558237394
+      ]
+    }
+  ],
+  "waveform_summary": [
+    {
+      "name": "even split",
+      "bins": 4,
+      "segments": [
+        {
+          "amplitude": 0.01,
+          "samples": 100
+        },
+        {
+          "amplitude": 0.1,
+          "samples": 100
+        },
+        {
+          "amplitude": 1.0,
+          "samples": 100
+        },
+        {
+          "amplitude": 0.0,
+          "samples": 100
+        }
+      ],
+      "peaks": [
+        0.3333333333333333,
+        0.6666666666666666,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "uneven split",
+      "bins": 3,
+      "segments": [
+        {
+          "amplitude": 0.5,
+          "samples": 5
+        },
+        {
+          "amplitude": 0.05,
+          "samples": 5
+        }
+      ],
+      "peaks": [
+        0.8996566681120063,
+        0.8996566681120063,
+        0.5663233347786729
+      ]
+    },
+    {
+      "name": "ramp across bins",
+      "bins": 5,
+      "segments": [
+        {
+          "ramp": [
+            0.0,
+            1.0
+          ],
+          "samples": 1000
+        }
+      ],
+      "peaks": [
+        0.7664291960612414,
+        0.867135802486922,
+        0.9259537780544431,
+        0.9676604303626697,
+        1.0
+      ]
+    },
+    {
+      "name": "more bins than samples",
+      "bins": 6,
+      "segments": [
+        {
+          "amplitude": 0.25,
+          "samples": 4
+        }
+      ],
+      "peaks": [
+        0.0,
+        0.7993133362240125,
+        0.7993133362240125,
+        0.0,
+        0.7993133362240125,
+        0.7993133362240125
+      ]
+    }
+  ]
+}
