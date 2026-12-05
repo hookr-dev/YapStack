@@ -2,6 +2,7 @@ pub mod capture;
 pub mod device;
 pub mod error;
 pub mod export;
+pub mod levels;
 pub mod manager;
 pub mod mic;
 pub mod mixer;

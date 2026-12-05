@@ -118,6 +118,15 @@ export type BubbleState =
   | "pasted" | "copied" | "note-created"
   | "no-speech" | "no-input" | "error" | "cancelled";
 
+/** Payload for {@link EVENTS.AUDIO_LEVEL}: one source's smoothed level
+ *  (0..1), 15 times a second while capture runs and a level-drawing surface
+ *  is on screen. `seq` counts up per source. */
+export type AudioLevelEvent = {
+  source: "mic" | "system";
+  level: number;
+  seq: number;
+};
+
 export type DictationStateEvent = {
   state: BubbleState;
   slotName?: string;
@@ -139,6 +148,7 @@ export const EVENTS = {
   // Capture
   CAPTURE_STATUS: "capture-status",
   BUFFER_INFO: "buffer-info",
+  AUDIO_LEVEL: "audio-level",
 
   // Live transcription
   LIVE_TRANSCRIPTION_SEGMENT: "live-transcription-segment",
@@ -267,6 +277,7 @@ export interface InsightChangeActiveEvent {
 type EventPayloadMap = {
   [EVENTS.CAPTURE_STATUS]: CaptureStatusDto;
   [EVENTS.BUFFER_INFO]: BufferStatusDto;
+  [EVENTS.AUDIO_LEVEL]: AudioLevelEvent;
   [EVENTS.LIVE_TRANSCRIPTION_SEGMENT]: LiveSegmentEvent;
   [EVENTS.LIVE_TRANSCRIPTION_STATUS]: LiveTranscriptionStatus;
   [EVENTS.LIVE_TRANSCRIPTION_WARNING]: LiveTranscriptionWarningEvent;
