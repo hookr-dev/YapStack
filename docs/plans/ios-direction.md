@@ -1,6 +1,6 @@
 # YapStack on iPhone: product direction
 
-Status: **revised draft for owner review** (2026-12-03). Revised after five independent reviews; orchestrator decisions O-1 to O-16 are applied and marked overturnable in [the umbrella](./product-direction-2026-12.md) §7.
+Status: **revised draft for owner review** (2026-12-03; v1 scope widened 2026-12-04, see §11.1). Revised after five independent reviews; orchestrator decisions O-1 to O-16 are applied and marked overturnable in [the umbrella](./product-direction-2026-12.md) §7.
 Inputs: an internal study of comparable dictation, meeting and developer tools (not committed), five reviews, and the code at `main` 80f6a6d.
 
 This companion to `docs/plans/ios-mobile.md` (in the `ios-mobile` worktree) does not replace it. That plan covers the platform and the port: stack, crates, model delivery, G0 spikes and desktop prerequisites. This one covers what the iPhone app is for, how it behaves, and the build order. Where the two disagree, this document says so (§10).
@@ -256,6 +256,38 @@ Phone meetings appear on the desktop as completed sessions when they sync. Follo
 | IO4 | QR-bound approval | **Remaining, before M2** | Recommend accepting the crypto amendment (§8.2), with the manual compare kept |
 | IO5 | Background Inference entitlement | Taken (overturnable) | Request it now. If refused or it doesn't cover our context, background decode runs on CPU, labelled truthfully, or waits for foreground. G0.5 measures |
 | IO6 | iPhone model artifact | Taken (overturnable) | Chosen only by G0.1 at the AE-G1 bar from licence-checked Parakeet-v3 candidates (desktop `Encoder_v2` int8, fp16, a smaller derivative). One model per platform, no picker |
+
+### 11.1 Scope change, 2026-12-04 (owner)
+
+The owner tested the M1 app and keyboard on a device and widened v1. Where this subsection disagrees with §1–§4 or §13, this subsection wins.
+
+**Spike results that changed the plan:**
+
+- **G0.6 passed.** `getUserMedia` in an offscreen WKWebView records the real microphone inside the keyboard extension with no prompt (first audio in 0.6–0.9 s, keyboard about 23 MB). Native `AVAudioEngine` in the extension still fails. §1.2 is superseded.
+- **G0.7 passed.** Apple's `SpeechAnalyzer` with `DictationTranscriber` recognises inside the keyboard with no prompt. `SFSpeechRecognizer` crashes the extension with a privacy violation, so it is not used. §1.3 is superseded for the keyboard only.
+
+**Engine choice (kept simple):**
+
+- The keyboard records in the keyboard and recognises with Apple's on-device engine. This is an explicit, labelled choice, not a silent fallback.
+- When the app's warm session is alive, the keyboard hands audio to it, and the app's Parakeet model (on the Neural Engine) does the work.
+- The app keeps Parakeet for meetings and notes. A smaller iPhone model is measured on device before TestFlight (IO6).
+- App Review and future-iOS risk of WebKit capture in a keyboard is called out, and a TestFlight probe runs before external testing.
+
+**Added to v1 (parity with the desktop):**
+
+| Area | v1 on iPhone |
+|---|---|
+| Dictation history | Every dictation is kept and searchable, with copy and re-run |
+| Slots | The desktop's dictation slots and defaults, including AI rewrite slots (engineering, clean-in-focus and others). AI slots call the user's provider, including from the keyboard when the app isn't running |
+| AI providers | Settings to connect the user's own provider; errors are shown, never routed around |
+| Notes | Editable notes with export, not read-only |
+| AI chat | Chat over notes and meetings |
+| Sync | Settings for pairing and sync with the desktop (§8) |
+| Design | Lists and settings follow the desktop's layout and tokens |
+
+§2's "Not for v1" row is revised: the keyboard and chat over transcripts are now in v1. Rewind, templates, AI tool actions, iPad and Android stay out.
+
+**Build order:** P1 library list, P2 settings shell, in-keyboard dictation, then P3 library on the shared database, P4 dictation history and slot styles, P5 AI providers and per-slot AI, P6 notes editor and export, P7 AI chat, P8 sync.
 
 ## 12. G0 spikes
 
