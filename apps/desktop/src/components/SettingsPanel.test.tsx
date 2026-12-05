@@ -84,7 +84,7 @@ const INVENTORY: {
   { control: "Theme: system", page: "General", find: "Match system", setting: "theme" },
   { control: "Launch at login", page: "General", find: "Launch at login", setting: "launch-at-login" },
   { control: "Analytics", page: "General", find: "Share anonymous usage analytics", setting: "analytics" },
-  { control: "Recording indicator", page: "General", find: "Recording indicator", fold: true, setting: "recording-indicator" },
+  { control: "Recording indicator", page: "General", find: "Recording indicator", setting: "recording-indicator" },
   { control: "Check for updates", page: "About", find: "Check for updates", setting: "updates" },
   { control: "Version", page: "About", find: "Version 1.2.3", setting: "updates" },
   { control: "Replay onboarding", page: "About", find: "Show the welcome", setting: "welcome" },
@@ -93,28 +93,28 @@ const INVENTORY: {
   { control: "Capture source", page: "Recording", find: "Capture source", setting: "capture-source" },
   { control: "Input device", page: "Recording", find: "Input device", setting: "input-device" },
   { control: "Buffer size", page: "Recording", find: "10m", setting: "buffer-size" },
-  { control: "Export format", page: "Recording", find: "WAV", fold: true, setting: "audio-format" },
-  { control: "MP3 quality", page: "Recording", find: "64 kbps", fold: true, setting: "audio-quality" },
-  { control: "Save location", page: "Recording", find: "Save location", fold: true, setting: "save-location" },
-  { control: "Mic gain", page: "Recording", find: "Mic volume boost", fold: true, setting: "mic-boost" },
-  { control: "System gain", page: "Recording", find: "Computer sound volume boost", fold: true, setting: "system-boost" },
+  { control: "Export format", page: "Recording", find: "WAV", setting: "audio-format" },
+  { control: "MP3 quality", page: "Recording", find: "64 kbps", setting: "audio-quality" },
+  { control: "Save location", page: "Recording", find: "Location", setting: "save-location" },
+  { control: "Mic gain", page: "Recording", find: "Microphone boost", fold: true, setting: "mic-boost" },
+  { control: "System gain", page: "Recording", find: "Computer sound boost", fold: true, setting: "system-boost" },
   { control: "Languages", page: "Transcription", find: /European languages/, setting: "languages" },
   { control: "How your words get here", page: "Transcription", find: "How your words get here", setting: "speech-flow" },
   { control: "AI providers", page: "AI", find: "Providers", setting: "providers" },
-  { control: "Dictation switch", page: "Dictation", find: "Voice Dictation", setting: "dictation" },
-  { control: "Activation mode", page: "Dictation", find: "Activation Mode", setting: "activation-mode" },
+  { control: "Dictation switch", page: "Dictation", find: "Voice dictation", setting: "dictation" },
+  { control: "Activation mode", page: "Dictation", find: "Activation mode", setting: "activation-mode" },
   { control: "Lower volume", page: "Dictation", find: "Lower volume while dictating", setting: "lower-volume" },
-  { control: "Reduce volume by", page: "Dictation", find: "Reduce volume by", fold: true, setting: "duck-amount" },
-  { control: "Add dictation slot", page: "Dictation", find: "Add Slot", setting: "dictation-slots" },
-  { control: "Insights switch", page: "Live insights", find: /Surface AI commentary/, setting: "insights" },
-  { control: "Default insight", page: "Live insights", find: "Default Insight", setting: "default-insight" },
+  { control: "Reduce volume by", page: "Dictation", find: "Reduce volume by", setting: "duck-amount" },
+  { control: "Add dictation slot", page: "Dictation", find: "Add slot", setting: "dictation-slots" },
+  { control: "Insights switch", page: "Live insights", find: /AI commentary on the live transcript/, setting: "insights" },
+  { control: "Default insight", page: "Live insights", find: "Default insight", setting: "default-insight" },
   { control: "Insight type", page: "Live insights", find: "Type", setting: "insight-list" },
   { control: "Insight cadence preset", page: "Live insights", find: "How often", setting: "insight-list" },
   { control: "Insight threshold", page: "Live insights", find: "Threshold", fold: true, setting: "insight-list" },
   { control: "Insight settle", page: "Live insights", find: "Settle", fold: true, setting: "insight-list" },
   { control: "Insight min gap", page: "Live insights", find: "Min gap", fold: true, setting: "insight-list" },
   { control: "Insight max wait", page: "Live insights", find: "Max wait", fold: true, setting: "insight-list" },
-  { control: "Add insight", page: "Live insights", find: "Add Insight", setting: "insight-list" },
+  { control: "Add insight", page: "Live insights", find: "Add insight", setting: "insight-list" },
   { control: "Sync", page: "Sync", find: "Your notes on every device", setting: "sync" },
   { control: "Shortcuts", page: "Shortcuts", find: "Search", setting: "shortcut-command-palette" },
   { control: "Diagnostics", page: "Advanced", find: "Copy debug info", setting: "diagnostics" },
@@ -235,12 +235,13 @@ describe("SettingsPanel", () => {
 
   it("opens each page's Advanced fold closed on every visit", async () => {
     render(<SettingsPanel />);
-    await openFold();
-    expect(screen.getByText("Recording indicator")).toBeInTheDocument();
-
     await openPage("Recording");
+    await openFold();
+    expect(screen.getByText("Microphone boost")).toBeInTheDocument();
+
     await openPage("General");
-    expect(screen.queryByText("Recording indicator")).not.toBeInTheDocument();
+    await openPage("Recording");
+    expect(screen.queryByText("Microphone boost")).not.toBeInTheDocument();
     expect(
       within(activePanel()).getByRole("button", { name: "Advanced" }),
     ).toHaveAttribute("aria-expanded", "false");
@@ -292,34 +293,34 @@ describe("settings search", () => {
     expect(search()).toHaveValue("");
   });
 
-  it("opens the Recording fold and focuses the row for kbps", async () => {
+  it("opens the Recording fold and focuses the row for mic gain", async () => {
     render(<SettingsPanel />);
-    await userEvent.type(search(), "kbps");
-    await userEvent.click(screen.getByRole("option", { name: /Saved audio quality/ }));
+    await userEvent.type(search(), "mic gain");
+    await userEvent.click(screen.getByRole("option", { name: /Microphone boost/ }));
 
     expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
     expect(within(activePanel()).getByRole("button", { name: "Advanced" })).toHaveAttribute(
       "aria-expanded",
       "true",
     );
-    expect(row("audio-quality")).toHaveAttribute("data-setting-revealed");
-    expect(row("audio-quality")).toContainElement(document.activeElement as HTMLElement);
+    expect(row("mic-boost")).toHaveAttribute("data-setting-revealed");
+    expect(row("mic-boost")).toContainElement(document.activeElement as HTMLElement);
   });
 
   it("opens the fold only for that visit", async () => {
     render(<SettingsPanel />);
-    await userEvent.type(search(), "reduce volume{Enter}");
-    expect(row("duck-amount")).toBeInTheDocument();
+    await userEvent.type(search(), "computer sound boost{Enter}");
+    expect(row("system-boost")).toBeInTheDocument();
 
     await openPage("General");
-    await openPage("Dictation");
-    expect(row("duck-amount")).not.toBeInTheDocument();
+    await openPage("Recording");
+    expect(row("system-boost")).not.toBeInTheDocument();
   });
 
   it("moves through results with the arrow keys", async () => {
     render(<SettingsPanel />);
     await userEvent.type(search(), "gain");
-    expect(results()).toEqual(["Mic volume boost", "Computer sound volume boost"]);
+    expect(results()).toEqual(["Microphone boost", "Computer sound boost"]);
 
     await userEvent.keyboard("{ArrowDown}{Enter}");
     expect(row("system-boost")).toHaveAttribute("data-setting-revealed");
