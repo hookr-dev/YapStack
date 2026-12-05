@@ -113,8 +113,9 @@ export type LiveTranscriptionPressureEvent = {
   variant: string | null;
 };
 
-/** What the dictation pill shows. A delivered dictation closes the pill and
- *  tells its outcome on the ambient surface instead ({@link DeliveryFlash}). */
+/** What the dictation pill shows, on a display without a notch. A delivered
+ *  dictation closes the pill and tells its outcome on the ambient surface
+ *  instead ({@link DeliveryFlash}). */
 export type BubbleState =
   | "recording" | "transcribing" | "processing"
   | "no-speech" | "no-input" | "error" | "cancelled";
@@ -133,6 +134,16 @@ export type DictationStateEvent = {
   slotName?: string;
   /** The slot's shortcut, display-formatted, for "try again" hints. */
   shortcut?: { keys: string; hold: boolean };
+};
+
+/** Where a dictation shown in the notch is; `idle` ends it. Its outcome
+ *  arrives as a flash ({@link DeliveryFlash}, {@link DictationIssueFlash}). */
+export type DictationPhase = "recording" | "transcribing" | "processing" | "idle";
+
+/** Payload for {@link EVENTS.AMBIENT_DICTATION}. */
+export type AmbientDictationEvent = {
+  state: DictationPhase;
+  slotName?: string;
 };
 
 // --- Centralized window label constants ---
@@ -196,6 +207,8 @@ export const EVENTS = {
   AMBIENT_REQUEST_SNAPSHOT: "ambient:request-snapshot",
   AMBIENT_FLASH: "ambient:flash",
   AMBIENT_DELIVERY_ACTION: "ambient:delivery-action",
+  /** Main → ambient: where a dictation shown in the notch is. */
+  AMBIENT_DICTATION: "ambient:dictation",
 
   /** Rust → every window: an overlay panel was shown or hidden. */
   OVERLAY_PANEL_VISIBILITY: "overlay-panel:visibility",
@@ -298,6 +311,7 @@ export interface AmbientSnapshot {
 export type AmbientFlash =
   | { kind: "saved"; title: string; seconds: number }
   | DeliveryFlash
+  | DictationIssueFlash
   | { kind: "update" };
 
 /** Where a dictation's text went. */
@@ -311,6 +325,15 @@ export interface DeliveryFlash {
   delivery: Delivery;
   aiFailed: boolean;
   pasteBlocked: boolean;
+}
+
+/** A dictation shown in the notch heard nothing or failed. `no-input` comes
+ *  mid-recording, which carries on; the others end the dictation. `retry` is
+ *  the slot's shortcut, display-formatted, for the "try again" hint. */
+export interface DictationIssueFlash {
+  kind: "dictation-issue";
+  issue: "no-input" | "no-speech" | "error";
+  retry: { keys: string; hold: boolean } | null;
 }
 
 /** Payload for {@link EVENTS.AMBIENT_DELIVERY_ACTION}: the fix a delivery
@@ -364,6 +387,7 @@ type EventPayloadMap = {
   [EVENTS.AMBIENT_REQUEST_SNAPSHOT]: void;
   [EVENTS.AMBIENT_FLASH]: AmbientFlash;
   [EVENTS.AMBIENT_DELIVERY_ACTION]: DeliveryAction;
+  [EVENTS.AMBIENT_DICTATION]: AmbientDictationEvent;
   [EVENTS.OVERLAY_PANEL_VISIBILITY]: OverlayPanelVisibility;
   [EVENTS.APP_CONFIRM_QUIT]: void;
   [EVENTS.APP_QUIT_CONFIRMED]: void;

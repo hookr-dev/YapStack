@@ -226,7 +226,7 @@ Dictation shortcuts (hold-to-talk) live per-slot on the settings store, not in `
 - **Drag-drop** — `@dnd-kit` with mouse + keyboard sensors. Sessions → folders, folders reorder within the sidebar. Branch conflicts (dropping a session into both an ancestor and a descendant folder) are detected by `findBranchConflicts()` in `folder-tree.ts`.
 - **Citations** — AI output containing `[[seg:ID]]` is converted to `<span data-segment-ref …>` via `convertCitationsToSegmentRefs()` in `ai-tools.ts`. The pill shows `MM:SS`; clicking seeks the audio player.
 - **Tool feedback** — AI tool calls surface as `sonner` toasts with a 10 s undo window. `executeTool` + `undoToolCalls` in `ai-tools.ts` handle both sides.
-- **Dictation bubble** — separate Tauri window (NSPanel on macOS). Floats above all spaces while dictation is active; shows listening → transcribing → processing → done states.
+- **Dictation bubble** — separate Tauri window (NSPanel on macOS). Floats above all spaces while dictation is active; shows listening → transcribing → processing → done states. On a built-in notched display it isn't used: the notch's wings show the dictation, with the slot's name in a bottom hat below the notch.
 - **Ambient surface** — the notch, menu-bar pill or taskbar pill is the one recording indicator outside the app. While live insights are docked it hangs them in a drawer under the wings; the drawer folds, peeks on hover, and breaks away into the **Insight card**, a separate window dragged by its header and docked back from its button or by dropping it near the notch or taskbar. Only the drawn shape takes the pointer.
 
 ### Overlay windows

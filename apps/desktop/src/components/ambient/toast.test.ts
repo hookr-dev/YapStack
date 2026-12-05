@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { DeliveryFlash } from "@/lib/events";
+import type { DeliveryFlash, DictationIssueFlash } from "@/lib/events";
 import {
   ATTENTION_MS,
   FLASH_MS,
   RESUME_MIN_MS,
   deliveryToast,
   flashDuration,
+  issueToast,
   pauseCountdown,
   resumeCountdown,
   startCountdown,
@@ -79,5 +80,25 @@ describe("countdown", () => {
     const running = startCountdown(1000, 0);
     expect(pauseCountdown(running, 5000).left).toBe(0);
     expect(resumeCountdown(running, 5000)).toBe(running);
+  });
+});
+
+describe("issueToast", () => {
+  const issue = (d: Partial<DictationIssueFlash> = {}): DictationIssueFlash => ({
+    kind: "dictation-issue",
+    issue: "no-speech",
+    retry: { keys: "⌃⇧D", hold: true },
+    ...d,
+  });
+
+  it.each([
+    [issue({ issue: "no-input", retry: null }), "No sound from the mic", null, FLASH_MS],
+    [issue(), "Didn't catch that", "hold ⌃⇧D to try again", ATTENTION_MS],
+    [issue({ issue: "error" }), "Dictation failed", "hold ⌃⇧D to try again", ATTENTION_MS],
+    [issue({ issue: "error", retry: { keys: "Ctrl+Shift+D", hold: false } }), "Dictation failed", "press Ctrl+Shift+D to try again", ATTENTION_MS],
+    [issue({ retry: null }), "Didn't catch that", null, ATTENTION_MS],
+  ] as const)("says %j as %s", (flash, title, detail, ms) => {
+    expect(issueToast(flash)).toEqual({ title, detail });
+    expect(flashDuration(flash)).toBe(ms);
   });
 });
