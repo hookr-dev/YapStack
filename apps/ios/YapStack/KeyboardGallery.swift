@@ -4,7 +4,7 @@ import YapCore
 import YapKeyboardUI
 
 /// Renders the keyboard in a fixed state for design review screenshots: launch with
-/// `-galleryPhase idle|ready|readyOpenEnded|recent|opening|listening|paused|finishing|inserted|kept|error|fullAccess|letters|homeButton`.
+/// `-galleryPhase idle|idleHere|ready|readyOpenEnded|recent|opening|starting|listening|listeningHere|paused|finishing|finishingHere|inserted|kept|error|errorHere|fullAccess|letters|homeButton`.
 struct KeyboardGallery: View {
     let state: KeyboardState
 
@@ -20,12 +20,14 @@ struct KeyboardGallery: View {
         state.phase = switch phaseName {
         case "recent": .recent
         case "opening": .opening
-        case "listening": .listening(startedAt: now.addingTimeInterval(-7))
+        case "starting": .starting
+        case "listening", "listeningHere": .listening(startedAt: now.addingTimeInterval(-7))
         case "paused": .paused(elapsed: 7)
-        case "finishing": .finishing(elapsed: 9)
+        case "finishing", "finishingHere": .finishing(elapsed: 9)
         case "inserted": .inserted(text: "I'll bring them. Running about ten minutes late, so start without me.")
         case "kept": .kept
         case "error": .failed(.appNotRunning)
+        case "errorHere": .failed(.inKeyboard(.recognition))
         case "fullAccess": .failed(.needsFullAccess)
         default: .idle
         }
@@ -35,6 +37,13 @@ struct KeyboardGallery: View {
         default: .cold
         }
         state.face = phaseName == "letters" ? .letters : .dictation
+        state.dictatesHere = ["idleHere", "starting", "listeningHere", "finishingHere", "errorHere"].contains(phaseName)
+        if state.dictatesHere { state.source = .keyboard }
+        switch phaseName {
+        case "listeningHere": state.liveText = LiveText(settled: "Can you bring the printouts", volatile: " from yesterday's review")
+        case "finishingHere": state.liveText = LiveText(settled: "Can you bring the printouts from yesterday's review?")
+        default: break
+        }
         for level in Self.sampleLevels { state.appendLevel(level) }
         self.state = state
     }

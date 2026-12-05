@@ -34,7 +34,7 @@ struct DictationFace: View {
 
     @ViewBuilder private var leadingButton: some View {
         switch state.phase {
-        case .listening, .paused:
+        case .starting, .listening, .paused:
             SideButton(systemImage: "xmark", label: "Discard", action: discard)
         case .finishing:
             SideButton(systemImage: "xmark", label: "Discard", action: {}).disabled(true)
@@ -53,9 +53,11 @@ struct DictationFace: View {
             ElapsedText(seconds: elapsed, isLive: false)
         case let .finishing(elapsed):
             ElapsedText(seconds: elapsed, isLive: false)
+        case .starting:
+            ElapsedText(seconds: 0, isLive: false)
         default:
             SideButton(systemImage: "clock", label: "Recent dictations") { state.phase = .recent }
-                .disabled(state.recent.isEmpty || state.phase == .opening)
+                .disabled(state.recent.isEmpty || state.phase == .opening || state.phase == .starting)
         }
     }
 
@@ -129,7 +131,7 @@ private struct MarkButton: View {
         .buttonStyle(PressScaleStyle())
         .disabled(isWaiting)
         .accessibilityLabel(isCapturing ? "Stop and insert" : "Dictate")
-        .accessibilityHint(isCapturing || state.availability.isReady ? "" : "Opens YapStack once to start the microphone")
+        .accessibilityHint(isCapturing || state.availability.isReady || state.dictatesHere ? "" : "Opens YapStack once to start the microphone")
     }
 
     private var isCapturing: Bool {
@@ -141,7 +143,7 @@ private struct MarkButton: View {
 
     private var isWaiting: Bool {
         switch state.phase {
-        case .opening, .finishing: true
+        case .opening, .starting, .finishing: true
         default: false
         }
     }
@@ -179,45 +181,68 @@ private struct LevelBand: View {
         case .idle:
             switch state.availability {
             case .cold:
-                ColdHint()
+                ColdHint(dictatesHere: state.dictatesHere)
             case let .ready(until):
                 ReadyLine(until: until, end: state.onEndSession)
             }
         case .opening:
-            ZStack {
-                LevelBars(levels: Self.placeholder, isLive: false)
-                    .opacity(0.5)
-                Text("Waiting for YapStack…")
-                    .font(.subheadline)
-                    .foregroundStyle(KeyboardPalette.secondaryGlyph)
-            }
+            waiting("Waiting for YapStack…")
+        case .starting:
+            waiting("Starting the microphone…")
         case .listening:
-            LevelBars(levels: state.levels, isLive: true)
+            if state.liveText.isEmpty {
+                LevelBars(levels: state.levels, isLive: true)
+            } else {
+                VStack(spacing: 4) {
+                    LiveTextLine(text: state.liveText)
+                    LevelBars(levels: state.levels, isLive: true, height: 22)
+                }
+            }
         case .paused:
             LevelBars(levels: [], isLive: false)
         case .finishing:
-            SweepLine()
+            if state.liveText.isEmpty {
+                SweepLine()
+            } else {
+                VStack(spacing: 4) {
+                    LiveTextLine(text: state.liveText)
+                    SweepLine(height: 22)
+                }
+            }
         case .recent, .inserted, .kept, .failed:
             Color.clear
         }
     }
 
-    /// A quiet voice silhouette behind "Waiting for YapStack…", so the band doesn't jump when
-    /// the level arrives.
+    private func waiting(_ text: String) -> some View {
+        ZStack {
+            LevelBars(levels: Self.placeholder, isLive: false)
+                .opacity(0.5)
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(KeyboardPalette.secondaryGlyph)
+        }
+    }
+
+    /// A quiet voice silhouette behind the waiting line, so the band doesn't jump when the
+    /// level arrives.
     private static let placeholder: [Double] = (0..<LevelBars.capacity).map { index in
         let position = Double(index) / Double(LevelBars.capacity - 1)
         return 0.25 + 0.45 * sin(position * .pi) * (0.6 + 0.4 * sin(position * 19))
     }
 }
 
-/// At rest with no session: what the first tap will do, in one line, and the way around it.
+/// At rest with no session: what the first tap will do, in one line, and the way around it or
+/// who does the listening.
 private struct ColdHint: View {
+    let dictatesHere: Bool
+
     var body: some View {
         VStack(spacing: 3) {
-            Text("Tap to start · YapStack opens once")
+            Text(dictatesHere ? "Tap to dictate right here" : "Tap to start · YapStack opens once")
                 .font(.subheadline)
                 .foregroundStyle(KeyboardPalette.secondaryGlyph)
-            Text("or start it from Control Center")
+            Text(dictatesHere ? "Apple speech recognition, on this iPhone" : "or start it from Control Center")
                 .font(.footnote)
                 .foregroundStyle(KeyboardPalette.tertiaryGlyph)
         }
@@ -268,6 +293,7 @@ private struct ReadyLine: View {
 struct LevelBars: View {
     let levels: [Double]
     let isLive: Bool
+    var height: CGFloat = 48
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let capacity = 47
@@ -297,7 +323,7 @@ struct LevelBars: View {
                 )
             }
         }
-        .frame(width: CGFloat(Self.capacity) * (Self.barWidth + Self.gap) - Self.gap, height: 48)
+        .frame(width: CGFloat(Self.capacity) * (Self.barWidth + Self.gap) - Self.gap, height: height)
         .accessibilityHidden(true)
     }
 
@@ -313,6 +339,7 @@ struct LevelBars: View {
 
 /// The processing state: a 2pt line with a brighter stretch sweeping across it.
 private struct SweepLine: View {
+    var height: CGFloat = 48
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -328,9 +355,28 @@ private struct SweepLine: View {
                             with: .color(KeyboardPalette.secondaryGlyph))
             }
         }
-        .frame(height: 48)
+        .frame(height: height)
         .padding(.horizontal, 16)
         .accessibilityLabel("Transcribing")
+    }
+}
+
+/// The keyboard's own recognizer as it hears: settled words in the label colour, the guess still
+/// changing in grey. One line, truncated at the head so the newest words stay in view.
+private struct LiveTextLine: View {
+    let text: LiveText
+
+    var body: some View {
+        let settled = text.settled.trimmingCharacters(in: .whitespaces)
+        let volatile = text.volatile.trimmingCharacters(in: .whitespaces)
+        let gap = settled.isEmpty || volatile.isEmpty ? "" : " "
+        Text("\(Text(settled).foregroundStyle(KeyboardPalette.glyph))\(gap)\(Text(volatile).foregroundStyle(KeyboardPalette.secondaryGlyph))")
+            .font(.subheadline)
+            .lineLimit(1)
+            .truncationMode(.head)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel(settled + gap + volatile)
     }
 }
 

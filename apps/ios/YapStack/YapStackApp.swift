@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import YapCore
 import YapSpeech
@@ -75,11 +76,13 @@ struct YapStackApp: App {
         // Swiping back to the other app is the coach's whole point; it's done once that happens.
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { coach = nil }
+            if phase == .active { syncWithKeyboard() }
         }
         .sensoryFeedback(trigger: model.hapticCue) { _, cue in
             hapticsEnabled ? cue?.haptic.feedback : nil
         }
         .task {
+            syncWithKeyboard()
             await model.authorizeNotices()
             #if DEBUG
             let defaults = UserDefaults.standard
@@ -118,6 +121,15 @@ struct YapStackApp: App {
             }
             #endif
         }
+    }
+
+    /// Tells the keyboard whether YapStack may use the microphone (its own reading can lag), and
+    /// takes any recording the keyboard left behind.
+    private func syncWithKeyboard() {
+        KeyboardPreference.shared?.set(
+            AVAudioApplication.shared.recordPermission == .granted, forKey: KeyboardPreference.microphoneGranted
+        )
+        model.pickUpKeyboardCaptures()
     }
 
     private var coachShown: Binding<Bool> {

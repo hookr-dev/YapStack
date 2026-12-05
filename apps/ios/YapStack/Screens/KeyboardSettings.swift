@@ -4,6 +4,8 @@ import YapCore
 /// Settings › Keyboard. Each keyboard setting is its own section with a one-line footer.
 struct KeyboardSettings: View {
     @AppStorage(DictationSessionLength.storageKey) private var sessionLength = DictationSessionLength.default
+    @AppStorage(KeyboardPreference.dictatesInKeyboard, store: KeyboardPreference.shared)
+    private var dictatesInKeyboard = KeyboardPreference.dictatesInKeyboardDefault
 
     var body: some View {
         List {
@@ -15,6 +17,12 @@ struct KeyboardSettings: View {
                 }
             } footer: {
                 Text(sessionLengthFooter)
+            }
+
+            Section {
+                Toggle("Dictate in the keyboard", isOn: $dictatesInKeyboard)
+            } footer: {
+                Text("When the microphone isn't ready, the keyboard records and transcribes by itself with Apple's speech recognition, on this iPhone, instead of opening YapStack. If it can't finish, the recording appears in your library.")
             }
         }
     }

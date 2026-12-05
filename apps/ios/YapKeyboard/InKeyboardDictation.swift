@@ -1,0 +1,211 @@
+import AVFoundation
+import UIKit
+import YapCore
+import YapKeyboardUI
+
+/// One dictation recorded and transcribed inside the keyboard. Every block of audio reaches the
+/// App Group before the recognizer sees it, and the file is sealed before the final text is
+/// asked for, so if the keyboard dies the app still finds the audio and transcribes it.
+@MainActor
+final class InKeyboardDictation {
+    enum Outcome: Equatable {
+        case text(String)
+        case noSpeech
+        /// The sealed audio stays for the app.
+        case failed(InKeyboardFailure)
+        case discarded
+        /// The keyboard went away mid-dictation; the sealed audio stays for the app.
+        case setAside
+    }
+
+    var onStarted: () -> Void = {}
+    var onLevel: (Double) -> Void = { _ in }
+    var onText: (LiveText) -> Void = { _ in }
+    /// Runs once the microphone is closed and the recognizer is finishing.
+    var onFinishing: () -> Void = {}
+
+    /// A capture whose loudest sample stays under this holds no speech worth keeping.
+    static let voicedPeak: Float = 0.02
+
+    private let inbox: SealedAudioInbox
+    private let microphone = WebMicrophone()
+    private let transcriber = KeyboardTranscriber()
+    private var writer: SealedAudioWriter?
+    private var converter: StreamingAudioConverter?
+    private var envelope = LevelEnvelope()
+    private var peak: Float = 0
+    /// Audio that arrives before the recognizer is ready, fed to it once it is.
+    private var backlog: [AVAudioPCMBuffer] = []
+    private var transcriberReady = false
+    private var transcriberFailed = false
+    private var stopRequested = false
+    private var discarded = false
+    private var completion: CheckedContinuation<Outcome, Never>?
+
+    init(inbox: SealedAudioInbox) {
+        self.inbox = inbox
+    }
+
+    /// Opens the microphone and the recognizer together and returns when the dictation ends.
+    func run(in host: UIView) async -> Outcome {
+        do {
+            writer = try inbox.begin(SealedAudio(startedAt: Date(), sampleRate: Int(StreamingAudioConverter.speechFormat.sampleRate)))
+        } catch {
+            return .failed(.microphone)
+        }
+        transcriber.onText = { [weak self] in self?.onText($0) }
+        microphone.onEvent = { [weak self] in self?.handle($0) }
+        microphone.start(in: host)
+        Task { await prepareTranscriber() }
+        return await withCheckedContinuation { completion = $0 }
+    }
+
+    /// The user's Stop: the page closes the microphone, then the text is finalized.
+    func stop() {
+        stopRequested = true
+        microphone.stop()
+    }
+
+    /// The user's Discard: nothing is kept.
+    func discard() {
+        discarded = true
+        stopRequested = true
+        microphone.tearDown()
+        transcriber.cancel()
+        if let id = writer?.audio.id {
+            try? writer?.seal()
+            inbox.discard(id)
+        }
+        complete(.discarded)
+    }
+
+    /// The keyboard is going away: close the microphone and leave the audio for the app.
+    func abandon() {
+        guard completion != nil else { return }
+        stopRequested = true
+        microphone.tearDown()
+        transcriber.cancel()
+        try? sealTail()
+        complete(.setAside)
+    }
+
+    private func prepareTranscriber() async {
+        do {
+            try await transcriber.prepare()
+        } catch {
+            transcriberFailed = true
+            // Recognition can't run; keep what was captured for the app.
+            guard completion != nil, !discarded else { return }
+            microphone.tearDown()
+            try? sealTail()
+            complete(.failed(.recognition))
+            return
+        }
+        transcriberReady = true
+        for buffer in backlog { transcriber.feed(buffer) }
+        backlog = []
+    }
+
+    private func handle(_ event: WebMicrophone.Event) {
+        guard completion != nil, !discarded else { return }
+        switch event {
+        case .started:
+            onStarted()
+        case let .audio(buffer):
+            receive(buffer)
+        case let .stopped(reason):
+            microphone.tearDown()
+            Task { await finish(stoppedBy: reason) }
+        case .failed:
+            microphone.tearDown()
+            if (writer?.framesWritten ?? 0) == 0 {
+                discardCapture()
+                complete(.failed(.microphone))
+            } else {
+                try? sealTail()
+                transcriber.cancel()
+                complete(.failed(.stoppedEarly))
+            }
+        }
+    }
+
+    private func receive(_ buffer: AVAudioPCMBuffer) {
+        if converter == nil {
+            converter = StreamingAudioConverter(from: buffer.format, to: StreamingAudioConverter.speechFormat)
+        }
+        let seconds = Double(buffer.frameLength) / buffer.format.sampleRate
+        onLevel(envelope.feed(rms: PCMData.rms(buffer), seconds: seconds))
+        peak = max(peak, PCMData.peak(buffer))
+        guard let converter, let converted = try? converter.convert(buffer) else { return }
+        deliver(converted)
+    }
+
+    /// Disk first, then the recognizer.
+    private func deliver(_ buffer: AVAudioPCMBuffer) {
+        guard buffer.frameLength > 0 else { return }
+        try? writer?.append(PCMData.int16Bytes(buffer))
+        if transcriberReady {
+            transcriber.feed(buffer)
+        } else if !transcriberFailed {
+            backlog.append(buffer)
+        }
+    }
+
+    /// Drains the resampler into the file and seals it.
+    private func sealTail() throws {
+        if let converter, let tail = try? converter.flush() {
+            try writer?.append(PCMData.int16Bytes(tail))
+            if transcriberReady { transcriber.feed(tail) }
+        }
+        converter = nil
+        try writer?.seal()
+    }
+
+    private func finish(stoppedBy reason: String) async {
+        do {
+            try sealTail()
+        } catch {
+            transcriber.cancel()
+            complete(.failed(.recognition))
+            return
+        }
+        onFinishing()
+        guard reason == "user", stopRequested else {
+            // The page stopped itself (lost heartbeat, or another app took the microphone).
+            transcriber.cancel()
+            complete(.failed(.stoppedEarly))
+            return
+        }
+        // The recognizer may still be loading; wait for it so the backlog is fed.
+        while !transcriberReady, !transcriberFailed, completion != nil {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard transcriberReady else { return }
+        let text: String
+        do {
+            text = try await transcriber.finish()
+        } catch {
+            complete(.failed(.recognition))
+            return
+        }
+        if !text.isEmpty {
+            discardCapture()
+            complete(.text(text))
+        } else if peak < Self.voicedPeak {
+            discardCapture()
+            complete(.noSpeech)
+        } else {
+            complete(.failed(.recognition))
+        }
+    }
+
+    private func discardCapture() {
+        if let id = writer?.audio.id { inbox.discard(id) }
+    }
+
+    private func complete(_ outcome: Outcome) {
+        guard let completion else { return }
+        self.completion = nil
+        completion.resume(returning: outcome)
+    }
+}
