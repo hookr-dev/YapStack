@@ -1096,6 +1096,8 @@ pub fn run() {
 
             commands::tray_panel::install(app.handle());
             commands::ambient::install(app.handle());
+            #[cfg(target_os = "macos")]
+            commands::pointer_display::watch_screens(app.handle());
             quit_guard::install(app.handle());
 
             // Every command dependency is managed — unblock frontends that

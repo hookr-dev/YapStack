@@ -325,8 +325,9 @@ describe("where a dictation shows", () => {
     });
     await act(async () => release());
     await waitFor(() => expect(pillStates()).toContain("transcribing"));
-    expect(toNotch().at(-1)).toBe("phase:idle");
-    expect(toNotch()).not.toContain("phase:transcribing");
+    const sent = toNotch();
+    expect(sent[sent.length - 1]).toBe("phase:idle");
+    expect(sent).not.toContain("phase:transcribing");
   });
 
   it("keeps a notch dictation in the notch while a notch is left", async () => {

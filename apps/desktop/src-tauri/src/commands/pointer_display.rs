@@ -13,6 +13,18 @@ use tauri::{AppHandle, Manager};
 
 use super::tray_panel::Bounds;
 
+/// Rust → every window, macOS only: a display was added, removed or
+/// rearranged.
+#[cfg(target_os = "macos")]
+pub const SCREENS_EVENT: &str = "screens:changed";
+
+/// What [`SCREENS_EVENT`] says: whether any display still has a notch.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+struct ScreensChanged {
+    notch: bool,
+}
+
 /// How often the pointer is read while a follower is shown.
 const POLL: Duration = Duration::from_millis(250);
 /// How long the pointer stays on a new display before followers move, so
@@ -255,6 +267,35 @@ fn tick(app: &AppHandle) {
             _ => carry_window(app, follower.label(), &screens, to, cursor),
         }
     }
+}
+
+/// Watches for displays being added, removed or rearranged. Each change
+/// tells every window whether a notch is left and refits the ambient
+/// surface. Runs once from the setup hook, on the main thread.
+#[cfg(target_os = "macos")]
+pub fn watch_screens(app: &AppHandle) {
+    use block2::RcBlock;
+    use std::ptr::NonNull;
+    use tauri::Emitter;
+    use tauri_nspanel::objc2_app_kit::NSApplicationDidChangeScreenParametersNotification;
+    use tauri_nspanel::objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
+    let handle = app.clone();
+    let changed = RcBlock::new(move |_: NonNull<NSNotification>| {
+        let notch = super::ambient::any_notch();
+        let _ = handle.emit(SCREENS_EVENT, ScreensChanged { notch });
+        super::ambient::refit(&handle);
+    });
+    // SAFETY: the block runs on the main queue, where AppKit is read.
+    let observer = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(NSApplicationDidChangeScreenParametersNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &changed,
+        )
+    };
+    // The observer lives as long as the app.
+    std::mem::forget(observer);
 }
 
 /// Moves the overlay `label` onto the display under the pointer, keeping

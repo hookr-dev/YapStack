@@ -350,6 +350,7 @@ export function useDictation() {
       // Set state before async work to prevent re-entry
       stateRef.current = "recording";
       surfaceRef.current = chooseDictationSurface();
+      shown = null;
       startTimeRef.current = Date.now();
       slotIdRef.current = detail.slotId;
       dictationIdRef.current = crypto.randomUUID();
@@ -836,13 +837,17 @@ export function useDictation() {
       const live = phase();
       if (live !== "recording" && live !== "transcribing" && live !== "processing") return;
       const surface = await surfaceRef.current;
-      if (surface === "notch") {
-        if (notch) return;
-        await emitNotchPhase("idle");
-        surfaceRef.current = Promise.resolve("pill");
-        if (shown) await bubble(shown.state, shown.slot);
+      if (surface === "pill") {
+        await show();
+        return;
       }
+      if (notch) return;
+      // Switch first, so a phase sent meanwhile goes to the pill; the
+      // notch's idle goes last, so nothing lands in it after.
+      surfaceRef.current = Promise.resolve("pill");
+      if (shown) await bubble(shown.state, shown.slot);
       await show();
+      await emitNotchPhase("idle");
     }
 
     const unlistenDeliveryAction = listenEvent(EVENTS.AMBIENT_DELIVERY_ACTION, runDeliveryAction);

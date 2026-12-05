@@ -9,7 +9,7 @@
 //! shows more than the bare notch it stays on that display; once the pointer
 //! settles on another, Rust tells the page, which hides and refits there.
 //! Displays are told apart by ID, so a rearrangement doesn't move it, and
-//! when a display comes or goes Rust repeats the last fit.
+//! when a display comes or goes [`refit`] repeats the last fit.
 //!
 //! The window can be larger than the shape it draws, so it lets the pointer
 //! through by default. The page reports the shape's rect with each fit; Rust
@@ -36,16 +36,6 @@ pub const HOVER_EVENT: &str = "ambient:hover";
 /// Rust → page: the pointer settled on another display while the surface
 /// showed more than the bare notch.
 pub const DISPLAY_EVENT: &str = "ambient:display-changed";
-/// Rust → every window: a display was added, removed or rearranged.
-#[cfg(target_os = "macos")]
-pub const SCREENS_EVENT: &str = "screens:changed";
-
-/// What [`SCREENS_EVENT`] says: whether any display still has a notch.
-#[cfg(target_os = "macos")]
-#[derive(Debug, Clone, Copy, Serialize)]
-struct ScreensChanged {
-    notch: bool,
-}
 
 /// How far the shape overlaps the bezel on each side of the hardware notch,
 /// so no seam shows between them.
@@ -431,24 +421,6 @@ pub fn install(app: &AppHandle) {
         }
         // The monitors live as long as the app.
         std::mem::forget((global, local));
-
-        use tauri_nspanel::objc2_app_kit::NSApplicationDidChangeScreenParametersNotification;
-        use tauri_nspanel::objc2_foundation::{
-            NSNotification, NSNotificationCenter, NSOperationQueue,
-        };
-        let handle = app.clone();
-        let changed = RcBlock::new(move |_: NonNull<NSNotification>| screens_changed(&handle));
-        // SAFETY: the block runs on the main queue, where AppKit is read.
-        let observer = unsafe {
-            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-                Some(NSApplicationDidChangeScreenParametersNotification),
-                None,
-                Some(&NSOperationQueue::mainQueue()),
-                &changed,
-            )
-        };
-        // The observer lives as long as the app.
-        std::mem::forget(observer);
     }
 }
 
@@ -611,21 +583,27 @@ fn fit_panel(app: &AppHandle, fit: Fit) -> Option<(AmbientDisplay, bool)> {
     Some((target.display, true))
 }
 
-/// A display was added, removed or rearranged: tells every window whether
-/// a notch is left, then fits the panel again to the displays as they are
-/// now. The surface keeps its display by ID; when its display is gone it
-/// moves under the pointer, and when that is not the display the page drew
-/// for, the page learns it as after a move. Main thread only.
+/// Whether any display has a notch. Main thread only.
 #[cfg(target_os = "macos")]
-fn screens_changed(app: &AppHandle) {
-    let notch = screen_targets().is_some_and(|(targets, _)| {
+pub fn any_notch() -> bool {
+    screen_targets().is_some_and(|(targets, _)| {
         targets
             .iter()
             .any(|t| matches!(t.display, AmbientDisplay::Notch { .. }))
-    });
-    let _ = app.emit(SCREENS_EVENT, ScreensChanged { notch });
+    })
+}
+
+/// Fits the panel again to the displays as they are now, after one was
+/// added, removed or rearranged. The surface keeps its display by ID; when
+/// its display is gone it moves under the pointer, and when that is not the
+/// display the page drew for, the page learns it as after a move. Does
+/// nothing before the page's first fit. Main thread only.
+#[cfg(target_os = "macos")]
+pub fn refit(app: &AppHandle) {
+    let Some(state) = app.try_state::<AmbientPlacement>() else {
+        return;
+    };
     let (fit, drawn) = {
-        let state = app.state::<AmbientPlacement>();
         let placement = state.0.lock().unwrap_or_else(PoisonError::into_inner);
         (placement.fit, placement.display)
     };
