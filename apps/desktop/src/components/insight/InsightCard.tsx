@@ -98,7 +98,7 @@ export function InsightCard() {
       role="region"
       aria-label="Live insight"
       className={cn(
-        "w-screen overflow-hidden bg-notch text-hud-foreground shadow-[inset_0_0_0_0.5px_var(--hud-edge)] select-none",
+        "w-screen overflow-hidden bg-hud text-hud-foreground shadow-[inset_0_0_0_0.5px_var(--hud-edge)] select-none",
         isMac ? "rounded-2xl" : "rounded-lg",
       )}
     >

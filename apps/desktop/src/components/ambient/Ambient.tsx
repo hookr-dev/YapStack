@@ -451,7 +451,7 @@ export function AmbientSurface({
         return;
       }
       svgRef.current?.setAttribute("viewBox", `0 0 ${v.w} ${fullHeight(v)}`);
-      pathRef.current?.setAttribute("d", notchPath(v.w, v.h, v.rt, v.rb, 2, v.hw, v.hh));
+      pathRef.current?.setAttribute("d", notchPath(v.w, v.h, v.rt, v.rb, v.hw, v.hh));
       if (clipRef.current) {
         clipRef.current.style.left = `${v.rt}px`;
         clipRef.current.style.width = `${Math.max(0, v.w - 2 * v.rt)}px`;

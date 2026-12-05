@@ -84,7 +84,7 @@ describe("InsightCard", () => {
     await mount();
     expect(emitted(EVENTS.INSIGHT_REQUEST_STATE)).toHaveLength(1);
     expect(screen.getByText("Ship Thursday")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Live insight" })).toHaveClass("bg-notch");
+    expect(screen.getByRole("region", { name: "Live insight" })).toHaveClass("bg-hud");
   });
 
   it("docks from its button", async () => {

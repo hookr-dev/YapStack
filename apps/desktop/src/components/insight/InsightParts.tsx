@@ -30,7 +30,7 @@ export function HudIconButton({ className, ...props }: ComponentProps<"button">)
       type="button"
       data-act
       className={cn(
-        "grid size-[26px] shrink-0 place-items-center rounded-[7px] text-hud-muted outline-none transition-colors duration-[120ms] hover:bg-white/10 hover:text-hud-foreground focus-visible:ring-2 focus-visible:ring-hud-foreground/50 [&_svg]:size-3.5",
+        "grid size-[26px] shrink-0 place-items-center rounded-[7px] text-hud-muted outline-none transition-colors duration-[120ms] hover:bg-hud-foreground/10 hover:text-hud-foreground focus-visible:ring-2 focus-visible:ring-hud-foreground/50 [&_svg]:size-3.5",
         className,
       )}
       {...props}
@@ -70,7 +70,7 @@ export function InsightHeader({
         aria-expanded={picking}
         aria-haspopup="listbox"
         onClick={press(onTogglePicker)}
-        className="-ml-1.5 inline-flex min-w-0 items-center gap-1 rounded-[6px] px-1.5 py-1 text-[13px] leading-4 font-semibold text-hud-foreground outline-none transition-colors duration-[120ms] hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-hud-foreground/50"
+        className="-ml-1.5 inline-flex min-w-0 items-center gap-1 rounded-[6px] px-1.5 py-1 text-[13px] leading-4 font-semibold text-hud-foreground outline-none transition-colors duration-[120ms] hover:bg-hud-foreground/10 focus-visible:ring-2 focus-visible:ring-hud-foreground/50"
       >
         <span className="truncate">{insight.insightName}</span>
         <ChevronDown
@@ -105,7 +105,7 @@ export function InsightPicker({
   actions: InsightActions;
 }) {
   const row =
-    "flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[13px] leading-4 outline-none transition-colors duration-[120ms] hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-hud-foreground/50";
+    "flex h-7 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[13px] leading-4 outline-none transition-colors duration-[120ms] hover:bg-hud-foreground/10 focus-visible:ring-2 focus-visible:ring-hud-foreground/50";
   return (
     <div role="listbox" aria-label="Insights" className="-mx-2 flex flex-col gap-px pb-1">
       {insight.slots.map((slot) => {
@@ -170,7 +170,7 @@ export function InsightContent({
   if (insight.hideText) {
     return (
       <p className="text-[13px] leading-[19px]">
-        <RedactedText text={insight.content} words={80} barClassName="bg-white/16" />
+        <RedactedText text={insight.content} words={80} barClassName="bg-hud-foreground/16" />
       </p>
     );
   }

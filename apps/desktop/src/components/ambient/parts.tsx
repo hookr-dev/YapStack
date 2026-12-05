@@ -60,7 +60,7 @@ export function WingButton({ label, onPress }: { label: string; onPress: () => v
         e.stopPropagation();
         onPress();
       }}
-      className="-mx-1.5 rounded-[6px] px-1.5 py-0.5 text-hud-foreground outline-none hover:bg-white/12 focus-visible:ring-2 focus-visible:ring-hud-foreground/50"
+      className="-mx-1.5 rounded-[6px] px-1.5 py-0.5 text-hud-foreground outline-none hover:bg-hud-foreground/12 focus-visible:ring-2 focus-visible:ring-hud-foreground/50"
     >
       {label}
     </button>
@@ -88,7 +88,7 @@ function GhostButton({ className, ...props }: ComponentProps<"button">) {
       type="button"
       data-act
       className={cn(
-        "inline-flex h-[26px] items-center rounded-[6px] bg-white/10 px-[11px] text-[13px] font-medium text-hud-foreground outline-none transition-colors duration-[120ms] hover:bg-white/16 focus-visible:ring-2 focus-visible:ring-hud-foreground/50",
+        "inline-flex h-[26px] items-center rounded-[6px] bg-hud-foreground/10 px-[11px] text-[13px] font-medium text-hud-foreground outline-none transition-colors duration-[120ms] hover:bg-hud-foreground/16 focus-visible:ring-2 focus-visible:ring-hud-foreground/50",
         className,
       )}
       {...props}

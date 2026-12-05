@@ -406,20 +406,12 @@ const HAT_FILLET = 4;
 /**
  * The notch outline: a concave ear of radius `rt` flaring into the bezel at
  * each top corner, straight sides, and convex bottom corners of radius `rb`.
- * The top `bleed` runs the full width so the shape fuses with the bezel. A
- * `hw` × `hh` hat hangs centred from the bottom edge.
+ * Each ear leaves the screen's top edge at a tangent, so its tip thins to
+ * nothing over the menu bar instead of ending in a step. A `hw` × `hh` hat
+ * hangs centred from the bottom edge.
  */
-export function notchPath(
-  w: number,
-  h: number,
-  rt: number,
-  rb: number,
-  bleed = 2,
-  hw = 0,
-  hh = 0,
-): string {
-  const r = Math.max(0, Math.min(rb, (w - 2 * rt) / 2, h - rt - bleed));
-  const y0 = bleed;
+export function notchPath(w: number, h: number, rt: number, rb: number, hw = 0, hh = 0): string {
+  const r = Math.max(0, Math.min(rb, (w - 2 * rt) / 2, h - rt));
   const f = (n: number) => +n.toFixed(2);
   const hat: string[] = [];
   if (hw >= 1 && hh >= 1) {
@@ -441,15 +433,13 @@ export function notchPath(
   }
   return [
     `M0 0`,
-    `L0 ${f(y0)}`,
-    `Q${f(rt)} ${f(y0)} ${f(rt)} ${f(y0 + rt)}`,
+    `Q${f(rt)} 0 ${f(rt)} ${f(rt)}`,
     `L${f(rt)} ${f(h - r)}`,
     `Q${f(rt)} ${f(h)} ${f(rt + r)} ${f(h)}`,
     ...hat,
     `L${f(w - rt - r)} ${f(h)}`,
     `Q${f(w - rt)} ${f(h)} ${f(w - rt)} ${f(h - r)}`,
-    `L${f(w - rt)} ${f(y0 + rt)}`,
-    `Q${f(w - rt)} ${f(y0)} ${f(w)} ${f(y0)}`,
-    `L${f(w)} 0Z`,
+    `L${f(w - rt)} ${f(rt)}`,
+    `Q${f(w - rt)} 0 ${f(w)} 0Z`,
   ].join(" ");
 }
