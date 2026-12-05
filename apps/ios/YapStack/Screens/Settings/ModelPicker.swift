@@ -388,6 +388,8 @@ struct GlyphView: View {
     static func assetName(_ kind: AIProviderKind) -> String {
         switch kind {
         case .openai: "ProviderMarkOpenAI"
+        case .anthropic: "ProviderMarkAnthropic"
+        case .gemini: "ProviderMarkGemini"
         case .openrouter: "ProviderMarkOpenRouter"
         case .ollama: "ProviderMarkOllama"
         case .lmstudio: "ProviderMarkLMStudio"
