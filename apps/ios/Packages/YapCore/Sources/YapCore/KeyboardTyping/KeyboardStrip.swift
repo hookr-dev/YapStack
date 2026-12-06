@@ -25,8 +25,9 @@ public struct KeyboardStrip: Equatable, Sendable {
         case warning
         /// Three typing suggestions.
         case suggestions
-        /// Nothing else to show and a slot other than the default is chosen: its name, which opens
-        /// the slot list. The default slot needs no chip; holding the mic still opens the list.
+        /// Nothing else to show and a slot other than the untouched default is chosen: its name,
+        /// which opens the slot list. The untouched default needs no chip; holding the mic still
+        /// opens the list.
         case slot
         case empty
     }
@@ -88,18 +89,9 @@ public struct KeyboardStrip: Equatable, Sendable {
     public enum SlotChoice: Equatable, Sendable {
         /// The keyboard can't read the slots (it needs Full Access).
         case unknown
-        /// The shipped "Dictate" slot.
-        case standard
+        /// The shipped "Dictate" slot, as it ships (`DictationSlot.isUntouchedDefault`).
+        case untouchedDefault
         case other
-
-        /// The default slot is the shipped "Dictate" one, whatever the user has renamed it to.
-        public init(slotID: String?) {
-            guard let slotID else {
-                self = .unknown
-                return
-            }
-            self = slotID == DictationSlot.defaults.first?.id ? .standard : .other
-        }
     }
 
     public enum DictationStatus: Equatable, Sendable {

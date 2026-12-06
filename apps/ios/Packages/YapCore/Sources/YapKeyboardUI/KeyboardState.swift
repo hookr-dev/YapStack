@@ -19,11 +19,14 @@ public struct SlotOption: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let detail: String
+    /// The shipped "Dictate" slot as it ships, which the strip shows no chip for.
+    public let isUntouchedDefault: Bool
 
-    public init(id: String, name: String, detail: String) {
+    public init(id: String, name: String, detail: String, isUntouchedDefault: Bool = false) {
         self.id = id
         self.name = name
         self.detail = detail
+        self.isUntouchedDefault = isUntouchedDefault
     }
 }
 
@@ -196,7 +199,7 @@ public final class KeyboardState {
             warning: warning,
             hasSuggestions: !suggestions.isEmpty,
             isComposingWord: !suggestions.typed.isEmpty,
-            slot: KeyboardStrip.SlotChoice(slotID: slot?.id),
+            slot: slot.map { $0.isUntouchedDefault ? .untouchedDefault : .other } ?? .unknown,
             // A panel hides the compact face, so the strip carries the whole status again.
             face: panel == nil ? face : .typing
         ))

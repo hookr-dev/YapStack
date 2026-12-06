@@ -36,16 +36,16 @@ struct KeyboardStripTests {
         #expect(KeyboardStrip.resolve(Input(dictation: .rewriting, slot: .other)).lane == .dictation)
     }
 
-    @Test func theDefaultSlotShowsNoChipOnEitherFace() {
-        #expect(KeyboardStrip.resolve(Input(slot: .standard)).lane == .empty)
-        #expect(KeyboardStrip.resolve(Input(slot: .standard, face: .compact)).lane == .empty)
+    @Test func theUntouchedDefaultSlotShowsNoChipOnEitherFace() {
+        #expect(KeyboardStrip.resolve(Input(slot: .untouchedDefault)).lane == .empty)
+        #expect(KeyboardStrip.resolve(Input(slot: .untouchedDefault, face: .compact)).lane == .empty)
         #expect(KeyboardStrip.resolve(Input(slot: .other, face: .compact)).lane == .slot)
     }
 
-    @Test func theShippedDictateSlotIsTheDefault() {
-        #expect(KeyboardStrip.SlotChoice(slotID: DictationSlot.defaults[0].id) == .standard)
-        #expect(KeyboardStrip.SlotChoice(slotID: DictationSlot.defaults[1].id) == .other)
-        #expect(KeyboardStrip.SlotChoice(slotID: nil) == .unknown)
+    @Test func theMicWaitsWhileTheRewriteRuns() {
+        let strip = KeyboardStrip.resolve(Input(dictation: .rewriting, slot: .other))
+        #expect(strip.mic == .processing)
+        #expect(strip.companion == .none)
     }
 
     @Test func theCompactLaneLeavesProgressToTheFace() {

@@ -169,7 +169,7 @@ struct KeyboardSeed: Sendable {
             RecentDictation(text: "Thanks, that works for me.", createdAt: Date().addingTimeInterval(-3 * 3_600)),
         ]
         state.slots = [
-            SlotOption(id: "1", name: "Dictate", detail: "Standard · No AI"),
+            SlotOption(id: "1", name: "Dictate", detail: "Standard · No AI", isUntouchedDefault: true),
             SlotOption(id: "2", name: "Clean & Focus", detail: "Standard · AI on this iPhone"),
             SlotOption(id: "3", name: "Engineer", detail: "Formal · AI with Gemini"),
         ]

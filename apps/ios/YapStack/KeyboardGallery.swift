@@ -55,7 +55,7 @@ struct KeyboardGallery: View {
         if phaseName == "fullAccess" { state.warning = .fullAccess }
         if ["slot", "slots", "rewriting", "aiFailed", "aiFailedSlots", "compactSlot"].contains(phaseName) {
             state.slots = [
-                SlotOption(id: "1", name: "Dictate", detail: "Standard · No AI"),
+                SlotOption(id: "1", name: "Dictate", detail: "Standard · No AI", isUntouchedDefault: true),
                 SlotOption(id: "2", name: "Clean & Focus", detail: "Standard · AI on this iPhone"),
                 SlotOption(id: "3", name: "Engineer", detail: "Formal · AI with Gemini"),
             ]

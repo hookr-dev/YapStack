@@ -263,6 +263,9 @@ private struct StripLane: View {
         }
         // With the neighbours' 6pt touch margins, 12pt from the nearest face: the strip's one gap.
         .padding(.horizontal, 6)
+        // Nothing in the lane draws over the keys, whatever the text size.
+        .frame(maxHeight: KeyboardState.stripHeight)
+        .clipped()
     }
 }
 
@@ -276,7 +279,9 @@ private struct DictationStatusLine: View {
         HStack(spacing: 6) {
             switch state.phase {
             case .opening:
-                if showsProgress { FittingLabel(["Opening YapStack…", "Opening…"]) }
+                if showsProgress {
+                    FittingLabel(["Opening YapStack…", "Opening…"]).accessibilityLabel("Opening YapStack")
+                }
                 Spacer(minLength: 0)
                 Button("Cancel", action: state.onCancel).buttonStyle(TextAction())
             case .starting:
@@ -289,6 +294,7 @@ private struct DictationStatusLine: View {
                     TimelineView(.periodic(from: startedAt, by: 1)) { context in
                         Elapsed(seconds: context.date.timeIntervalSince(startedAt))
                     }
+                    .layoutPriority(1)
                     if showsProgress {
                         LevelBars(levels: state.levels, isLive: true, height: 20, capacity: 18, yieldsWidth: true)
                     }
@@ -476,7 +482,6 @@ private struct Elapsed: View {
             .font(.subheadline.monospacedDigit().weight(.semibold))
             .foregroundStyle(KeyboardPalette.glyph)
             .fixedSize()
-            .layoutPriority(1)
     }
 }
 
@@ -528,11 +533,12 @@ private struct RescuedChip: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(KeyboardPalette.failure)
                     .accessibilityHidden(true)
+                // At larger text sizes it shrinks rather than break a word or outgrow the strip.
                 Text(failure.stripLabel)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(KeyboardPalette.glyph)
                     .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .minimumScaleFactor(0.85)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel(failure.sentence)
                 Button(failure.action.title) { state.onFailureAction(failure.action) }
@@ -554,7 +560,7 @@ private struct WarningLine: View {
                 // The sentence where it fits in the strip's two lines; otherwise a shorter one.
                 ViewThatFits(in: .vertical) {
                     Text(warning.message).fixedSize(horizontal: false, vertical: true)
-                    Text(warning.shortMessage).fixedSize(horizontal: false, vertical: true)
+                    Text(warning.shortMessage).lineLimit(2).minimumScaleFactor(0.85)
                 }
                 .font(.footnote)
                 .foregroundStyle(KeyboardPalette.secondaryGlyph)
@@ -565,6 +571,7 @@ private struct WarningLine: View {
             Button("Settings", action: state.onOpenSettings)
                 .buttonStyle(CapsuleAction())
                 .accessibilityLabel("Open Settings")
+                .accessibilityHint(state.warning?.detail ?? "")
         }
     }
 }
