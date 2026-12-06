@@ -108,6 +108,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.keyboard
+      configs:
+        # The UI capture harness (YapKeyboard/Harness) is debug-only.
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: KeyboardHarness.swift KeyboardHarnessLoader.m KeyboardSeedNames.swift
   YapWidgets:
     type: app-extension
     platform: iOS
@@ -156,6 +160,37 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.uitests
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: YapStack
+  # UI capture: a plain host app with one focused field, and the tests that drive the keyboard
+  # and the app into each state for design review. See scripts/ui-capture/README.md.
+  YapCaptureHost:
+    type: application
+    platform: iOS
+    sources: [UICapture/Host]
+    info:
+      path: UICapture/Host/Info.plist
+      properties:
+        CFBundleDisplayName: Capture Host
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.capture.host
+  YapUICaptureTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UICapture/Tests
+      - YapKeyboard/Harness/KeyboardSeedNames.swift
+    dependencies:
+      - target: YapCaptureHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.capture.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: YapCaptureHost
 schemes:
   YapStack:
     build:
@@ -171,3 +206,13 @@ schemes:
         - package: YapCore/YapSpeechTests
         - package: YapPolish/YapPolishTests
         - package: YapLibrary/YapLibraryTests
+  YapUICapture:
+    build:
+      targets:
+        YapStack: [testing, running]
+        YapKeyboard: [testing, running]
+        YapCaptureHost: [testing, running]
+    test:
+      config: Debug
+      targets:
+        - YapUICaptureTests

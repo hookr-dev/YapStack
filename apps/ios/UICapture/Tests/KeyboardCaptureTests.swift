@@ -1,0 +1,241 @@
+import XCTest
+
+/// Drives the real YapStack keyboard into each seeded state in each capture host, and shoots
+/// Apple's keyboard in the same host for reference. Run `testEnableKeyboard` once per simulator.
+@MainActor
+final class KeyboardCaptureTests: XCTestCase {
+    static let hostBundle = "dev.yapstack.capture.host"
+
+    override func setUp() async throws {
+        continueAfterFailure = true
+    }
+
+    /// Adds the YapStack keyboard and turns on Full Access in Settings.
+    func testEnableKeyboard() throws {
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.terminate()
+        settings.launch()
+        func open(_ label: String) {
+            let item = settings.staticTexts[label].firstMatch
+            if !item.waitForExistence(timeout: 5) {
+                settings.swipeUp()
+            }
+            XCTAssertTrue(item.waitForExistence(timeout: 5), "Settings shows \(label)\n\(settings.debugDescription)")
+            item.tap()
+        }
+        open("General")
+        open("Keyboard")
+        let keyboards = settings.cells["KEYBOARDS"].firstMatch
+        XCTAssertTrue(keyboards.waitForExistence(timeout: 5), settings.debugDescription)
+        keyboards.tap()
+        Capture.settle()
+        if !settings.staticTexts["YapStack"].waitForExistence(timeout: 2) {
+            let add = settings.cells["AddNewKeyboard"].firstMatch
+            XCTAssertTrue(add.waitForExistence(timeout: 5), settings.debugDescription)
+            add.tap()
+            let yap = settings.staticTexts["YapStack"].firstMatch
+            if !yap.waitForExistence(timeout: 3) { settings.swipeUp() }
+            XCTAssertTrue(yap.waitForExistence(timeout: 5), settings.debugDescription)
+            yap.tap()
+        }
+        Capture.settle()
+        let listed = settings.cells.containing(NSPredicate(format: "label BEGINSWITH 'YapStack'")).firstMatch
+        XCTAssertTrue(listed.waitForExistence(timeout: 5), settings.debugDescription)
+        listed.tap()
+        let toggle = settings.switches.firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), settings.debugDescription)
+        if (toggle.value as? String) != "1" {
+            toggle.switches.firstMatch.exists ? toggle.switches.firstMatch.tap() : toggle.tap()
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let allow = settings.alerts.buttons["Allow"].firstMatch
+            if allow.waitForExistence(timeout: 3) {
+                allow.tap()
+            } else if springboard.alerts.buttons["Allow"].waitForExistence(timeout: 2) {
+                springboard.alerts.buttons["Allow"].tap()
+            }
+        }
+        Capture.settle()
+        XCTAssertEqual(settings.switches.firstMatch.value as? String, "1", "Full Access is on")
+    }
+
+    func testCaptureKeyboard() throws {
+        let namer = try ShotNamer()
+        let hosts = Capture.list("HOSTS", default: ["message", "notes", "search", "url", "email"])
+        let orientations = Capture.list("ORIENTATIONS", default: ["portrait", "landscape"])
+        let everyState = KeyboardSeedNames.typingFace + KeyboardSeedNames.errors + KeyboardSeedNames.compactFace
+        let hostStates = ["idle", "typing", "autocorrect", "recording", "error-noSpeech", "inserted", "recents", "slots", "compact", "compactRecording"]
+        let landscapeStates = ["idle", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "slots", "numbers", "compact", "compactRecording", "compactError"]
+
+        // The keyboard choice persists across apps, so it is switched once, in portrait, for each pass.
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: true), "The YapStack keyboard never showed")
+        for orientation in orientations {
+            for host in hosts {
+                let app = launchHost(host, orientation: orientation)
+                guard app.buttons["YapStack menu"].waitForExistence(timeout: 5) else {
+                    XCTFail("The YapStack keyboard isn't up in \(host) \(orientation)")
+                    app.terminate()
+                    continue
+                }
+                if let inset = Self.topInset { Capture.post("dev.yapstack.harness.topInset.\(inset)") }
+                let states = orientation == "landscape" ? landscapeStates : (host == "message" ? everyState : hostStates)
+                for state in states {
+                    guard seed(state) else { continue }
+                    Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
+                    namer.shot(group: "keyboard", state: state, host: label(host))
+                    if orientation == "portrait", host == "message", Self.accessibilityStates.contains(state) {
+                        namer.accessibilityTree(of: app, state: state, host: label(host))
+                    }
+                }
+                seed("idle")
+                Capture.settle(0.5)
+                if orientation == "portrait", host == "message" || host == "notes" {
+                    captureFaceSwitch(app: app, host: host, namer: namer)
+                }
+                app.terminate()
+            }
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        guard Capture.env["CAPTURE_APPLE"] != "0" else { return }
+        if switchKeyboard(yapStack: false) {
+            for orientation in orientations {
+                for host in hosts {
+                    let app = launchHost(host, orientation: orientation)
+                    Capture.settle(0.5)
+                    namer.shot(group: "keyboard", state: "apple", host: host)
+                    app.terminate()
+                }
+            }
+        } else {
+            XCTFail("Apple's keyboard never showed")
+        }
+        XCUIDevice.shared.orientation = .portrait
+        _ = switchKeyboard(yapStack: true)
+    }
+
+    /// Safari's address bar, a host with its own bar right above the keyboard.
+    func testCaptureSafari() throws {
+        let namer = try ShotNamer()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: true), "The YapStack keyboard never showed")
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        safari.launch()
+        Capture.settle(3)
+        for label in ["Continue", "Not Now", "Close"] where safari.buttons[label].exists {
+            safari.buttons[label].tap()
+            Capture.settle(1)
+        }
+        let address = safari.textFields.firstMatch.exists ? safari.textFields.firstMatch : safari.buttons["Address"].firstMatch
+        guard address.waitForExistence(timeout: 5) else {
+            XCTFail("Safari shows no address field\n\(safari.debugDescription)")
+            return
+        }
+        address.tap()
+        guard safari.buttons["YapStack menu"].waitForExistence(timeout: 8) else {
+            XCTFail("The YapStack keyboard isn't up in Safari")
+            return
+        }
+        for state in ["idle", "typing", "recording", "error-noSpeech", "inserted", "recents", "compact", "compactRecording"] {
+            guard seed(state) else { continue }
+            Capture.settle(1.2)
+            namer.shot(group: "keyboard", state: state, host: label("safari"))
+        }
+        seed("idle")
+        safari.terminate()
+    }
+
+    /// States whose accessibility tree is saved beside the shot, for the VoiceOver review.
+    static let accessibilityStates: Set<String> = ["idle", "typing", "recording", "error-noSpeech", "inserted", "compact", "compactRecording", "slots"]
+
+    /// `CAPTURE_TOP_INSET=17` gives the keyboard the top safe-area inset iOS 27 gives it on a device.
+    static var topInset: String? { Capture.env["CAPTURE_TOP_INSET"].flatMap { $0.isEmpty ? nil : $0 } }
+
+    private func label(_ host: String) -> String {
+        Self.topInset.map { "\(host)-inset\($0)" } ?? host
+    }
+
+    /// Applies a seed, failing the test unless the keyboard acknowledges it.
+    @discardableResult
+    private func seed(_ name: String) -> Bool {
+        let applied = Capture.post(KeyboardHarnessChannel.seed + name, awaiting: KeyboardHarnessChannel.applied + name, timeout: 3)
+        XCTAssertTrue(applied, "The keyboard never applied seed \(name)")
+        return applied
+    }
+
+    /// The face key's own path: the choice persists, and the next appearance starts compact
+    /// through `viewWillAppear` rather than a live switch.
+    private func captureFaceSwitch(app: XCUIApplication, host: String, namer: ShotNamer) {
+        guard seed("switchToCompact") else { return }
+        Capture.settle(1.2)
+        namer.shot(group: "keyboard", state: "switchedCompact", host: label(host))
+        app.terminate()
+        let again = launchHost(host)
+        if let inset = Self.topInset { Capture.post("dev.yapstack.harness.topInset.\(inset)") }
+        Capture.settle(2.5)
+        namer.shot(group: "keyboard", state: "reappearCompact", host: label(host))
+        guard seed("switchToTyping") else {
+            again.terminate()
+            return
+        }
+        Capture.settle(1.2)
+        namer.shot(group: "keyboard", state: "switchedBackTyping", host: label(host))
+        again.terminate()
+        let third = launchHost(host)
+        if let inset = Self.topInset { Capture.post("dev.yapstack.harness.topInset.\(inset)") }
+        Capture.settle(2.5)
+        namer.shot(group: "keyboard", state: "reappearTyping", host: label(host))
+        third.terminate()
+    }
+
+    private func launchHost(_ host: String, orientation: String = "portrait") -> XCUIApplication {
+        XCUIDevice.shared.orientation = orientation == "landscape" ? .landscapeLeft : .portrait
+        let app = XCUIApplication(bundleIdentifier: Self.hostBundle)
+        app.launchArguments = ["-host", host]
+        app.launch()
+        _ = app.textViews["hostField"].waitForExistence(timeout: 5) || app.textFields["hostField"].waitForExistence(timeout: 5)
+        Capture.settle(1.5)
+        return app
+    }
+
+    /// Cycles the system's next-keyboard key until the wanted keyboard is up. The tap goes through
+    /// SpringBoard at the key's screen position: tapping through the host waits for it to idle,
+    /// which a focused field on iOS 27 never reports. Portrait only, where both share coordinates.
+    private func switchKeyboard(yapStack: Bool) -> Bool {
+        let app = launchHost("message")
+        defer { app.terminate() }
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func tap(_ point: CGPoint, hold: Bool = false) {
+            let target = springboard.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y))
+            if hold { target.press(forDuration: 1.0) } else { target.tap() }
+        }
+        let byLabel = NSPredicate(format: "label == 'Next keyboard'")
+        let name = NSPredicate(format: "label == %@", yapStack ? "YapStack" : "English (US)")
+        for _ in 0..<6 {
+            let isYapStack = app.buttons["YapStack menu"].exists
+            let isApple = app.keys["q"].exists || app.keys["Q"].exists
+            if yapStack ? isYapStack : (isApple && !isYapStack) { return true }
+            // Face ID phones draw the key under the keyboard; Home button phones have it in the keys.
+            let button = app.buttons.matching(byLabel).firstMatch
+            let next = button.waitForExistence(timeout: 3) ? button : app.keys.matching(byLabel).firstMatch
+            guard next.exists else { return false }
+            let point = CGPoint(x: next.frame.midX, y: next.frame.midY)
+            // Holding the key lists the keyboards by name; a plain tap only moves to the next one,
+            // which may be a keyboard (emoji) without the key.
+            tap(point, hold: true)
+            let item = app.descendants(matching: .any).matching(name).firstMatch
+            if item.waitForExistence(timeout: 3) {
+                tap(CGPoint(x: item.frame.midX, y: item.frame.midY))
+            } else {
+                tap(point)
+            }
+            Capture.settle(1.5)
+        }
+        return false
+    }
+}
+
+enum KeyboardHarnessChannel {
+    static let seed = "dev.yapstack.harness.seed."
+    static let applied = "dev.yapstack.harness.applied."
+}
