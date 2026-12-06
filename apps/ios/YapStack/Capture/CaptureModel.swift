@@ -595,13 +595,8 @@ final class CaptureModel {
 
     private func reloadSaved() {
         guard let library else { return }
+        importDictations(into: library)
         do {
-            if let outbox = DictationOutbox.shared() {
-                // Recents hold what was inserted, so they fill from the same records as the history.
-                for record in try library.importDictations(from: outbox) {
-                    try? DictationExchange()?.remember(record.output, now: record.createdAt)
-                }
-            }
             saved = try library.items()
             dictations = try library.dictations()
         } catch {
@@ -609,9 +604,23 @@ final class CaptureModel {
         }
     }
 
+    /// Saves the keyboard's dictations. Recents hold what was inserted, so they fill from the same
+    /// records, and the keyboard reloads them. A record that won't save stays in the outbox and
+    /// never blocks the rest of the library.
+    private func importDictations(into library: LibraryStore) {
+        guard let outbox = DictationOutbox.shared() else { return }
+        let report = library.importDictations(from: outbox)
+        guard !report.added.isEmpty else { return }
+        for record in report.added {
+            try? DictationExchange()?.remember(record.output, now: record.createdAt)
+        }
+        DarwinNotificationObserver.post(DictationSignal.recentsChanged)
+    }
+
     /// Puts the text first in the keyboard's Recents.
     func offerToKeyboard(_ text: String) {
         try? DictationExchange()?.remember(text)
+        DarwinNotificationObserver.post(DictationSignal.recentsChanged)
     }
 
     func deleteDictation(_ id: DictationEntry.ID) {
@@ -683,11 +692,12 @@ extension CaptureModel {
         for seed in seeds { save(seed) }
         let dictations = [
             DictationRecord(slotID: "1", slotName: "Dictate", raw: "running about ten minutes late so start without me",
-                            output: "Running about ten minutes late, so start without me.", aiPrompt: nil, createdAt: at(0, 8, 51)),
+                            output: "Running about ten minutes late, so start without me.", aiPrompt: nil, aiRewrote: false,
+                            createdAt: at(0, 8, 51)),
             DictationRecord(slotID: "3", slotName: "Engineer",
                             raw: "um so the thing that keeps jobs from running twice we need that on the import worker actually no the export worker",
                             output: "Add the idempotency guard to the export worker so jobs can't run twice.",
-                            aiPrompt: DictationSlot.defaults[2].prompt, createdAt: at(0, 10, 18)),
+                            aiPrompt: DictationSlot.defaults[2].prompt, aiRewrote: true, createdAt: at(0, 10, 18)),
         ]
         for record in dictations { try? DictationOutbox.shared()?.post(record) }
         moveTranscribedIntoLibrary()

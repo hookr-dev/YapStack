@@ -130,20 +130,16 @@ public final class LibraryStore: Sendable {
     }
 
     /// Saves the dictations the keyboard left in the outbox. Each is saved once, whatever the
-    /// outbox hands over. Returns the ones that were new, oldest first.
+    /// outbox hands over; one that fails stays for the next import and the rest go on.
     @discardableResult
-    public func importDictations(from outbox: DictationOutbox) throws -> [DictationRecord] {
-        var added: [DictationRecord] = []
-        try outbox.drain { record in
-            let isNew = try database.insertDictation(entry: DictationEntry(
+    public func importDictations(from outbox: DictationOutbox) -> DictationOutbox.Report {
+        outbox.drain { record in
+            try database.insertDictation(entry: DictationEntry(
                 id: record.id.uuidString.lowercased(), slotId: record.slotID, slotName: record.slotName,
-                inputText: record.raw, outputText: record.output, aiEnabled: record.aiPrompt != nil,
+                inputText: record.raw, outputText: record.output, aiEnabled: record.aiRewrote,
                 aiPrompt: record.aiPrompt, createdAt: Int64(record.createdAt.timeIntervalSince1970.rounded(.down))
             ))
-            if isNew { added.append(record) }
-            return isNew
         }
-        return added
     }
 
     public func deleteDictation(_ id: String) throws {

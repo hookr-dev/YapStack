@@ -72,9 +72,12 @@ public struct KeyPress: Equatable, Sendable {
 /// A dictation that finished while the keyboard was away, waiting in the strip for one tap.
 public struct RescuedDictation: Equatable, Sendable {
     public let text: String
+    /// Why the text isn't the slot's rewrite, shown after it goes in.
+    public let notice: AINotice?
 
-    public init(text: String) {
+    public init(text: String, notice: AINotice? = nil) {
         self.text = text
+        self.notice = notice
     }
 }
 
@@ -228,6 +231,8 @@ public final class KeyboardState {
     public var slots: [SlotOption] = []
     public var slotID: String?
     public var aiNotice: AINotice?
+    /// Whether the user has held the mic to open the slot list; until then the list says so.
+    public var knowsMicHold = false
     /// Cancel while capturing needs a second tap within a few seconds.
     public var discardConfirmation = DiscardConfirmation()
     /// The key under each finger, and what its long press offers.
@@ -325,6 +330,7 @@ public final class KeyboardState {
     @ObservationIgnored public var onOpenSettings: () -> Void = {}
     @ObservationIgnored public var onPause: () -> Void = {}
     @ObservationIgnored public var onSelectSlot: (String) -> Void = { _ in }
+    @ObservationIgnored public var onLearnedMicHold: () -> Void = {}
     /// Inserts the polished text now, without waiting for the AI rewrite.
     @ObservationIgnored public var onSkipRewrite: () -> Void = {}
     #if canImport(UIKit)

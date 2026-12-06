@@ -120,7 +120,7 @@ struct SlotPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PanelHeader(title: "Dictate with", detail: nil) { state.panel = nil }
+            PanelHeader(title: "Dictate with", detail: state.knowsMicHold ? nil : "or hold the mic") { state.panel = nil }
             ScrollView {
                 VStack(spacing: 0) {
                     if let notice = state.aiNotice {

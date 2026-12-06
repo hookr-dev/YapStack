@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import YapCore
 import YapKeyboardUI
 import YapPolish
@@ -33,10 +34,17 @@ struct SlotSettings {
     let config: AIConfig
     let words: [YapCore.PersonalWord]
 
+    /// A missing slots file means the app never changed them: the defaults. An unreadable one
+    /// means no slots, so the keyboard never stands in its own idea of them.
     static func load() -> SlotSettings {
         let files = AISettings.sharedFiles()
+        let slots: [DictationSlot] = switch files?.slots.load() {
+        case let .value(slots): slots
+        case .unreadable: []
+        case .absent, nil: DictationSlot.defaults
+        }
         return SlotSettings(
-            slots: files?.slots.read() ?? DictationSlot.defaults,
+            slots: slots,
             config: files?.config.read() ?? .empty,
             words: YapCore.PersonalWord.sharedFile()?.read() ?? []
         )
@@ -75,4 +83,19 @@ extension AINotice {
             detail: "\(failure.message) The text went in without the rewrite."
         )
     }
+}
+
+struct PendingRewrite {
+    let token: UUID
+    let task: Task<Void, Never>
+    let input: RewriteInput
+    let snapshot: DocumentSnapshot
+}
+
+struct ProxyDocument: DictationDocument {
+    let proxy: any UITextDocumentProxy
+
+    var identifier: UUID? { proxy.documentIdentifier }
+    var contextBefore: String? { proxy.documentContextBeforeInput }
+    var contextAfter: String? { proxy.documentContextAfterInput }
 }

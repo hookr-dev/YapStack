@@ -169,6 +169,10 @@ struct MicKey: View {
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
             guard mic == .microphone, !state.slots.isEmpty else { return }
             longPressed = true
+            if !state.knowsMicHold {
+                state.knowsMicHold = true
+                state.onLearnedMicHold()
+            }
             state.play(.faceChanged)
             state.panel = .slots
         })
@@ -288,7 +292,7 @@ private struct DictationStatusLine: View {
                 label("Rewriting · \(provider)")
                 Spacer(minLength: 0)
                 Button("Skip", action: state.onSkipRewrite)
-                    .buttonStyle(TextAction())
+                    .buttonStyle(CapsuleAction())
                     .accessibilityLabel("Skip the AI rewrite")
                     .accessibilityHint("Inserts the text without it")
             case let .inserted(text):
@@ -459,6 +463,12 @@ private struct RescuedChip: View {
     var body: some View {
         HStack(spacing: 6) {
             if let rescued = state.rescued {
+                if let notice = rescued.notice {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(KeyboardPalette.failure)
+                        .accessibilityLabel(notice.headline)
+                }
                 Text(rescued.text)
                     .font(.subheadline)
                     .foregroundStyle(KeyboardPalette.glyph)

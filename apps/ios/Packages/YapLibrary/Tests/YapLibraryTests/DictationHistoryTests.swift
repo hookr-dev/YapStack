@@ -16,44 +16,47 @@ struct DictationHistoryTests {
 
     var outbox: DictationOutbox { DictationOutbox(directory: directory.appending(path: "Dictations")) }
 
-    func record(_ output: String, at seconds: TimeInterval, prompt: String? = nil) -> DictationRecord {
+    func record(_ output: String, at seconds: TimeInterval, prompt: String? = nil, rewrote: Bool = false) -> DictationRecord {
         DictationRecord(slotID: "3", slotName: "Engineer", raw: "um \(output)", output: output, aiPrompt: prompt,
-                        createdAt: Date(timeIntervalSince1970: seconds))
+                        aiRewrote: rewrote, createdAt: Date(timeIntervalSince1970: seconds))
     }
 
     @Test func theOutboxBecomesHistoryRowsNewestFirst() throws {
         let library = try launch()
         try outbox.post(record("First.", at: 1_796_392_800))
-        try outbox.post(record("Second.", at: 1_796_392_900, prompt: "Clean it."))
+        try outbox.post(record("Second.", at: 1_796_392_900, prompt: "Clean it.", rewrote: true))
+        try outbox.post(record("Third.", at: 1_796_393_000, prompt: "Clean it.", rewrote: false))
 
-        let added = try library.importDictations(from: outbox)
+        let added = library.importDictations(from: outbox).added
 
-        #expect(added.map(\.output) == ["First.", "Second."])
+        #expect(added.map(\.output) == ["First.", "Second.", "Third."])
         let rows = try library.dictations()
-        #expect(rows.map(\.outputText) == ["Second.", "First."])
-        #expect(rows[0].inputText == "um Second.")
-        #expect(rows[0].aiEnabled && rows[0].aiPrompt == "Clean it.")
-        #expect(!rows[1].aiEnabled && rows[1].aiPrompt == nil)
-        #expect(rows[1].createdAt == 1_796_392_800)
+        #expect(rows.map(\.outputText) == ["Third.", "Second.", "First."])
+        #expect(rows[1].inputText == "um Second.")
+        // The desktop keeps the prompt whenever the slot's AI was on, and marks only real rewrites.
+        #expect(!rows[0].aiEnabled && rows[0].aiPrompt == "Clean it.")
+        #expect(rows[1].aiEnabled && rows[1].aiPrompt == "Clean it.")
+        #expect(!rows[2].aiEnabled && rows[2].aiPrompt == nil)
+        #expect(rows[2].createdAt == 1_796_392_800)
         #expect(outbox.pending().isEmpty)
     }
 
     @Test func aRecordHandedOverTwiceIsOneRow() throws {
         let record = record("Once.", at: 1_796_392_800)
         try outbox.post(record)
-        #expect(try launch().importDictations(from: outbox).count == 1)
+        #expect(try launch().importDictations(from: outbox).added.count == 1)
 
         // The same file again, as after a crash between the insert and the delete.
         try outbox.post(record)
         let library = try launch()
-        #expect(try library.importDictations(from: outbox).isEmpty)
+        #expect(library.importDictations(from: outbox).added.isEmpty)
         #expect(try library.dictations().count == 1)
     }
 
     @Test func deleteRemovesTheRow() throws {
         let library = try launch()
         try outbox.post(record("Gone.", at: 1_796_392_800))
-        try library.importDictations(from: outbox)
+        library.importDictations(from: outbox)
 
         try library.deleteDictation(try #require(library.dictations().first).id)
 
