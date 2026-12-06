@@ -25,15 +25,22 @@ const LIST_LIMIT: i64 = 500;
 
 #[uniffi::export]
 impl LibraryDatabase {
-    /// Saves a dictation. Does nothing and returns false when its id is
-    /// already saved, so the app can hand over the same dictation again.
+    /// Saves a dictation and returns true when it is new. A dictation already
+    /// saved under its id takes this version's output and AI fields and keeps
+    /// its time, so a held dictation rewritten later is still one row.
     pub fn insert_dictation(&self, entry: DictationEntry) -> Result<bool, LibraryError> {
         let conn = self.writer.lock().map_err(poisoned)?;
-        let inserted = conn.execute(
+        let existed: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dictation_history WHERE id = ?1)",
+            [&entry.id],
+            |r| r.get(0),
+        )?;
+        conn.execute(
             "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, \
              ai_enabled, ai_prompt, output_action, created_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'paste', datetime(?8, 'unixepoch')) \
-             ON CONFLICT(id) DO NOTHING",
+             ON CONFLICT(id) DO UPDATE SET output_text = excluded.output_text, \
+             ai_enabled = excluded.ai_enabled, ai_prompt = excluded.ai_prompt",
             params![
                 entry.id,
                 entry.slot_id,
@@ -45,7 +52,7 @@ impl LibraryDatabase {
                 entry.created_at,
             ],
         )?;
-        Ok(inserted > 0)
+        Ok(!existed)
     }
 
     /// The latest dictations, newest first.
@@ -109,6 +116,25 @@ mod tests {
             ["b", "a"]
         );
         assert_eq!(rows[1], entry("a", 1_796_392_800));
+    }
+
+    #[test]
+    fn a_later_version_updates_the_row_and_keeps_its_time() {
+        let (_dir, db) = open_temp();
+        let mut held = entry("a", 1_796_392_800);
+        held.output_text = "Deploy kubernetes.".into();
+        held.ai_enabled = false;
+        assert!(db.insert_dictation(held).unwrap());
+
+        let mut rewritten = entry("a", 1_796_399_999);
+        rewritten.output_text = "Deploy Kubernetes to staging.".into();
+        assert!(!db.insert_dictation(rewritten).unwrap());
+
+        let rows = db.dictations().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].output_text, "Deploy Kubernetes to staging.");
+        assert!(rows[0].ai_enabled);
+        assert_eq!(rows[0].created_at, 1_796_392_800);
     }
 
     #[test]

@@ -610,9 +610,12 @@ final class CaptureModel {
     private func importDictations(into library: LibraryStore) {
         guard let outbox = DictationOutbox.shared() else { return }
         let report = library.importDictations(from: outbox)
-        guard !report.added.isEmpty else { return }
+        guard !report.added.isEmpty || !report.updated.isEmpty else { return }
         for record in report.added {
             try? DictationExchange()?.remember(record.output, now: record.createdAt)
+        }
+        for record in report.updated {
+            try? DictationExchange()?.replaceRecent(createdAt: record.createdAt, with: record.output)
         }
         DarwinNotificationObserver.post(DictationSignal.recentsChanged)
     }

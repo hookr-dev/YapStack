@@ -53,6 +53,23 @@ struct DictationHistoryTests {
         #expect(try library.dictations().count == 1)
     }
 
+    @Test func aHeldDictationRewrittenLaterUpdatesItsRow() throws {
+        let library = try launch()
+        let held = record("Hi.", at: 1_796_392_800, prompt: "Clean it.")
+        try outbox.post(held)
+        library.importDictations(from: outbox)
+
+        let rewritten = DictationRecord(id: held.id, slotID: "3", slotName: "Engineer", raw: held.raw, output: "Hello.",
+                                        aiPrompt: "Clean it.", aiRewrote: true, createdAt: held.createdAt)
+        try outbox.post(rewritten)
+        let report = library.importDictations(from: outbox)
+
+        #expect(report.added.isEmpty && report.updated.map(\.output) == ["Hello."])
+        let rows = try library.dictations()
+        #expect(rows.count == 1)
+        #expect(rows[0].outputText == "Hello." && rows[0].aiEnabled && rows[0].createdAt == 1_796_392_800)
+    }
+
     @Test func deleteRemovesTheRow() throws {
         let library = try launch()
         try outbox.post(record("Gone.", at: 1_796_392_800))

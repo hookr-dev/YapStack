@@ -30,6 +30,14 @@ public struct DictationRecord: Codable, Equatable, Sendable {
         self.createdAt = createdAt
     }
 
+    /// The record of a held or finished dictation, or nil when it started in a private field or
+    /// the open field is private: those leave none.
+    public init?(_ input: RewriteInput, ai: AIStep, fieldNowPrivate: Bool) {
+        guard !input.startedInPrivateField, !fieldNowPrivate else { return nil }
+        let text = DictatedText(slotID: input.slot.id, slotName: input.slot.name, raw: input.raw, polished: input.polished, ai: ai)
+        self.init(text, slot: input.slot, id: input.id, createdAt: input.createdAt)
+    }
+
     /// The record of a dictation under `slot`, or nil for a private field, which leaves none.
     public init?(_ text: DictatedText, slot: DictationSlot, id: UUID = UUID(), createdAt: Date = Date()) {
         if case .privateField = text.ai { return nil }
@@ -45,8 +53,10 @@ public struct DictationRecord: Codable, Equatable, Sendable {
 
 /// One file per dictation in the App Group: the keyboard writes it, the app saves it to the
 /// library and then deletes it. A record is named by its id, so handing it over twice can't
-/// make two rows (`insert` must ignore an id it already has). A file that won't delete is listed
-/// as drained, so a dictation the user deleted from the library never comes back.
+/// make two rows: `insert` updates the row it already has, which is how a held dictation's
+/// later rewrite reaches the history. A file that won't delete is listed as drained, so a
+/// dictation the user deleted from the library never comes back unless the keyboard posts a
+/// newer version of it.
 public struct DictationOutbox: Sendable {
     public let directory: URL
     let remove: @Sendable (URL) throws -> Void
@@ -69,7 +79,13 @@ public struct DictationOutbox: Sendable {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? folder.setResourceValues(values)
-        try JSONEncoder.shared.encode(record).write(to: url(for: record.id), options: [.atomic, .completeFileProtection])
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtection]
+        #else
+        let options: Data.WritingOptions = .atomic
+        #endif
+        try JSONEncoder.shared.encode(record).write(to: url(for: record.id), options: options)
+        undrain(record.id)
     }
 
     /// Oldest first, without the drained. Files that can't be decoded, or can't be read while the
@@ -86,18 +102,22 @@ public struct DictationOutbox: Sendable {
     public struct Report: Sendable {
         /// The records `insert` saved for the first time, oldest first.
         public var added: [DictationRecord] = []
+        /// Records whose row was already there and now carries this version, such as a held
+        /// dictation rewritten later.
+        public var updated: [DictationRecord] = []
         /// Records whose insert threw; their files stay for the next drain.
         public var failed = 0
     }
 
-    /// Saves every pending record through `insert`, then deletes its file. A record whose insert
+    /// Saves every pending record through `insert`, which returns true for a new row, then
+    /// deletes its file. A record whose insert
     /// throws is skipped and kept; the rest go on. A crash between insert and delete leaves the
     /// file, and the next drain's insert ignores the id.
     public func drain(into insert: (DictationRecord) throws -> Bool) -> Report {
         var report = Report()
         for record in pending() {
             do {
-                if try insert(record) { report.added.append(record) }
+                if try insert(record) { report.added.append(record) } else { report.updated.append(record) }
             } catch {
                 report.failed += 1
                 Self.log.error("Dictation \(record.id.uuidString, privacy: .public) not saved yet")
@@ -116,6 +136,13 @@ public struct DictationOutbox: Sendable {
         var drained = drainedFile.read() ?? []
         drained.append(id)
         try? drainedFile.write(Array(drained.suffix(500)))
+    }
+
+    /// A newer version of a drained record must reach the library.
+    private func undrain(_ id: UUID) {
+        guard var drained = drainedFile.read(), drained.contains(id) else { return }
+        drained.removeAll { $0 == id }
+        try? drainedFile.write(drained)
     }
 
     private var drainedFile: SharedFile<[UUID]> {

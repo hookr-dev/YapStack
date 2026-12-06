@@ -66,9 +66,41 @@ struct DictationOutboxTests {
     }
 
     @Test func outboxFilesAreProtectedAndOutOfBackups() throws {
-        try outbox.post(record("text", at: 10))
+        let record = record("text", at: 10)
+        try outbox.post(record)
         let values = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
         #expect(values.isExcludedFromBackup == true)
+        #if os(iOS)
+        let file = directory.appending(path: "\(record.id.uuidString).json")
+        let protection = try FileManager.default.attributesOfItem(atPath: file.path)[.protectionKey] as? FileProtectionType
+        #expect(protection == .complete)
+        #endif
+    }
+
+    @Test func aNewerVersionOfADrainedRecordStillReachesTheLibrary() throws {
+        let stuck = DictationOutbox(directory: directory, remove: { _ in throw CocoaError(.fileWriteNoPermission) })
+        let first = record("Hi.", at: 10)
+        try stuck.post(first)
+        #expect(stuck.drain { _ in true }.added.count == 1)
+
+        let rewritten = DictationRecord(id: first.id, slotID: "3", slotName: "Engineer", raw: first.raw, output: "Hello.",
+                                        aiPrompt: "Clean it.", aiRewrote: true, createdAt: first.createdAt)
+        try stuck.post(rewritten)
+        let report = stuck.drain { _ in false }
+
+        #expect(report.added.isEmpty)
+        #expect(report.updated.map(\.output) == ["Hello."])
+    }
+
+    @Test func aHeldDictationFromAPrivateFieldLeavesNoRecordInANormalField() {
+        let slot = Self.slot(model: .inherit)
+        let fromPrivate = RewriteInput(raw: "um hi", polished: "Hi.", slot: slot, config: AIConfig(), startedInPrivateField: true)
+        let fromNormal = RewriteInput(raw: "um hi", polished: "Hi.", slot: slot, config: AIConfig(), startedInPrivateField: false)
+
+        #expect(DictationRecord(fromPrivate, ai: .skipped, fieldNowPrivate: false) == nil)
+        #expect(DictationRecord(fromNormal, ai: .skipped, fieldNowPrivate: true) == nil)
+        let record = DictationRecord(fromNormal, ai: .skipped, fieldNowPrivate: false)
+        #expect(record?.id == fromNormal.id && record?.createdAt == fromNormal.createdAt)
     }
 
     static let provider = AIProvider(id: "a", kind: .custom, label: "A", baseURL: "http://x")
@@ -100,5 +132,20 @@ struct DictationOutboxTests {
     func aPrivateFieldLeavesNoRecord(field: FieldTraits) {
         #expect(SuggestionPolicy(field).isPrivateField)
         #expect(DictationRecord(Self.text(.privateField), slot: Self.slot(model: .inherit)) == nil)
+    }
+}
+
+struct RecentsReplaceTests {
+    @Test func aRewrittenDictationReplacesItsRecentsEntryInPlace() throws {
+        let exchange = DictationExchange(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory))
+        let now = Date()
+        let held = now.addingTimeInterval(-60)
+        try exchange.remember("Hi.", now: held)
+        try exchange.remember("Other.", now: now)
+
+        try exchange.replaceRecent(createdAt: held, with: "Hello.")
+        try exchange.replaceRecent(createdAt: now.addingTimeInterval(-5), with: "Nobody.")
+
+        #expect(exchange.recent.read()?.map(\.text) == ["Other.", "Hello."])
     }
 }

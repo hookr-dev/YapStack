@@ -23,8 +23,14 @@ public struct DocumentSnapshot: Equatable, Sendable {
     }
 
     /// True when the text can go in where the dictation was started: same field, same cursor,
-    /// and no typing, cursor moves or picked suggestions since.
-    public func allowsInsert(into document: some DictationDocument, edits: Int) -> Bool {
-        self == DocumentSnapshot(document, edits: edits)
+    /// no typing, cursor moves, picked suggestions or document changes since, and the field
+    /// isn't private now.
+    public func allowsInsert(into document: some DictationDocument, edits: Int, fieldNowPrivate: Bool) -> Bool {
+        !fieldNowPrivate && self == DocumentSnapshot(document, edits: edits)
+    }
+
+    /// False once the user is in another field: the rewrite is held at once.
+    public func isSameField(as document: some DictationDocument) -> Bool {
+        identifier == document.identifier
     }
 }

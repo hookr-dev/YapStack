@@ -83,6 +83,15 @@ public struct DictationPipeline: Sendable {
         return DictatedText(slotID: slot.id, slotName: slot.name, raw: raw, polished: polished, ai: ai)
     }
 
+    /// The rewrite of a dictation, unless it started in a private field or the open field is
+    /// private: then nothing is sent and the polished text stands.
+    public func rewrite(_ input: RewriteInput, fieldNowPrivate: Bool) async -> DictatedText {
+        await rewrite(
+            input.polished, raw: input.raw, slot: input.slot, config: input.config,
+            isPrivateField: input.startedInPrivateField || fieldNowPrivate
+        )
+    }
+
     /// Polish, then the rewrite. Nil when only hesitations were heard.
     public func run(_ raw: String, slot: DictationSlot, words: [PersonalWord], config: AIConfig, isPrivateField: Bool = false) async -> DictatedText? {
         guard let polished = polish(raw, slot: slot, words: words) else { return nil }
@@ -98,24 +107,59 @@ public struct DictationPipeline: Sendable {
 /// A polished dictation and the slot whose rewrite it runs, or waits for while it sits in the
 /// strip after the keyboard closed or the document changed under it.
 public struct RewriteInput: Sendable {
-    /// The dictation's id in the history.
+    /// The dictation's id in the history, and when it was dictated: a later rewrite updates
+    /// the same row and the same Recents entry.
     public let id: UUID
+    public let createdAt: Date
     public let raw: String
+    /// The field was private when the dictation started. It stays private wherever it goes in.
+    public let startedInPrivateField: Bool
     public let polished: String
     public let slot: DictationSlot
     public let config: AIConfig
 
-    public init(id: UUID = UUID(), raw: String, polished: String, slot: DictationSlot, config: AIConfig) {
+    public init(
+        id: UUID = UUID(), raw: String, polished: String, slot: DictationSlot, config: AIConfig,
+        startedInPrivateField: Bool, createdAt: Date = Date()
+    ) {
         self.id = id
+        self.createdAt = createdAt
         self.raw = raw
+        self.startedInPrivateField = startedInPrivateField
         self.polished = polished
         self.slot = slot
         self.config = config
     }
 
+    /// Whether the slot's rewrite runs: the slot rewrites, and neither the field the dictation
+    /// started in nor the open field is private.
+    public func mayRewrite(fieldNowPrivate: Bool) -> Bool {
+        DictationPipeline.rewrites(slot, isPrivateField: startedInPrivateField || fieldNowPrivate)
+    }
+
     /// Whether tapping Insert on the waiting `text` runs the slot's rewrite now: it is this
-    /// dictation, the slot rewrites, and the open field isn't private.
-    public func rewritesOnInsert(of text: String, isPrivateField: Bool) -> Bool {
-        text == polished && DictationPipeline.rewrites(slot, isPrivateField: isPrivateField)
+    /// dictation, and `mayRewrite`.
+    public func rewritesOnInsert(of text: String, fieldNowPrivate: Bool) -> Bool {
+        text == polished && mayRewrite(fieldNowPrivate: fieldNowPrivate)
+    }
+}
+
+/// Whether the field was private when the keyboard asked for a dictation, kept beside the
+/// pending request in the App Group, so a result collected after the keyboard relaunched still
+/// knows. Only the keyboard writes it.
+public struct DictationOrigin: Codable, Equatable, Sendable {
+    public let requestID: UUID
+    public let startedInPrivateField: Bool
+
+    public init(requestID: UUID, startedInPrivateField: Bool) {
+        self.requestID = requestID
+        self.startedInPrivateField = startedInPrivateField
+    }
+
+    /// Whether the result for `requestID` started in a private field. A result whose origin
+    /// wasn't recorded counts as private: it never reaches a model or the history.
+    public static func startedInPrivateField(_ requestID: UUID, stored: DictationOrigin?) -> Bool {
+        guard let stored, stored.requestID == requestID else { return true }
+        return stored.startedInPrivateField
     }
 }

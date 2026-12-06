@@ -35,8 +35,6 @@ final class KeyboardViewController: UIInputViewController {
     private var rescuedRewrite: RewriteInput?
     /// The user's own edits (keys, deletes, cursor moves, picked suggestions), for the snapshot.
     private var edits = 0
-    /// Whether the field was private when the dictation started; delivery checks again.
-    private var dictationIsPrivate = false
 
     private let suggestions = TypingSuggestions()
     private var heightConstraint: NSLayoutConstraint?
@@ -400,7 +398,7 @@ final class KeyboardViewController: UIInputViewController {
             state.rescued = nil
             let pending = rescuedRewrite
             rescuedRewrite = nil
-            if let pending, pending.rewritesOnInsert(of: rescued.text, isPrivateField: suggestionPolicy.isPrivateField) {
+            if let pending, pending.rewritesOnInsert(of: rescued.text, fieldNowPrivate: suggestionPolicy.isPrivateField) {
                 startRewrite(pending)
             } else {
                 insert(rescued.text, notice: rescued.notice)
@@ -472,7 +470,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         guard acknowledgement == nil, ownDictation == nil, rewrite == nil, !isRouting else { return }
-        dictationIsPrivate = suggestionPolicy.isPrivateField
+        let startedPrivate = suggestionPolicy.isPrivateField
         isRouting = true
         Task { @MainActor in
             let warm = if case .ready = exchange.session.read() { true } else { false }
@@ -480,21 +478,28 @@ final class KeyboardViewController: UIInputViewController {
             isRouting = false
             state.dictatesHere = readiness.blocker == nil
             switch DictationRoute.decide(warmSessionReady: warm, inKeyboard: readiness) {
-            case .warmSession: dictateThroughSession(exchange)
-            case .inKeyboard: dictateHere()
+            case .warmSession: dictateThroughSession(exchange, startedPrivate: startedPrivate)
+            case .inKeyboard: dictateHere(startedPrivate: startedPrivate)
             case .openApp:
                 let request = DictationRequest()
-                try? exchange.pendingRequest.write(request.id)
+                writePending(request, startedPrivate: startedPrivate)
                 dictateInApp(request)
             }
         }
     }
 
-    private func dictateThroughSession(_ exchange: DictationExchange) {
+    /// The request and whether its field was private, which the result is held to wherever it
+    /// goes in, even after the keyboard relaunches.
+    private func writePending(_ request: DictationRequest, startedPrivate: Bool) {
+        try? exchange?.origin.write(DictationOrigin(requestID: request.id, startedInPrivateField: startedPrivate))
+        try? exchange?.pendingRequest.write(request.id)
+    }
+
+    private func dictateThroughSession(_ exchange: DictationExchange, startedPrivate: Bool) {
         state.source = .app
         state.liveText = LiveText()
         let request = DictationRequest()
-        try? exchange.pendingRequest.write(request.id)
+        writePending(request, startedPrivate: startedPrivate)
         DarwinNotificationObserver.post(DictationSignal.startRequested)
         acknowledgement = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.acknowledgementWindow)
@@ -523,7 +528,7 @@ final class KeyboardViewController: UIInputViewController {
         return readiness
     }
 
-    private func dictateHere() {
+    private func dictateHere(startedPrivate: Bool) {
         suggestions.release()
         memory.sample("dictation start")
         guard let inbox = SealedAudioInbox.keyboardCaptures() else {
@@ -550,18 +555,18 @@ final class KeyboardViewController: UIInputViewController {
             let outcome = await dictation.run(in: view)
             memory.sample("dictation end")
             ownDictation = nil
-            finishHere(outcome)
+            finishHere(outcome, startedPrivate: startedPrivate)
         }
     }
 
-    private func finishHere(_ outcome: InKeyboardDictation.Outcome) {
+    private func finishHere(_ outcome: InKeyboardDictation.Outcome, startedPrivate: Bool) {
         var holdOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey)
         defer { holdOff.save(to: .standard, key: Self.holdOffKey) }
         state.liveText = LiveText()
         switch outcome {
         case let .text(text):
             holdOff.recordSuccess()
-            deliver(text)
+            deliver(text, startedPrivate: startedPrivate)
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech)))
         case let .failed(failure):
@@ -605,7 +610,7 @@ final class KeyboardViewController: UIInputViewController {
         switch action {
         case .dictateInApp:
             let request = DictationRequest()
-            try? exchange?.pendingRequest.write(request.id)
+            writePending(request, startedPrivate: suggestionPolicy.isPrivateField)
             dictateInApp(request)
         case .openApp:
             if let url = URL(string: "\(DictationRequest.scheme)://") { HostAppOpener.open(url, from: self) }
@@ -685,6 +690,7 @@ final class KeyboardViewController: UIInputViewController {
             let result = try? exchange.mailbox.take(requestID: pending)
         else { return }
         exchange.pendingRequest.clear()
+        let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: exchange.origin.read())
         stopLevel()
         switch result.outcome {
         case let .transcribed(text):
@@ -696,7 +702,9 @@ final class KeyboardViewController: UIInputViewController {
                 if let slot = settings.current {
                     if let polished = pipeline.polish(text, slot: slot, words: settings.words) {
                         state.rescued = RescuedDictation(text: polished)
-                        let input = RewriteInput(raw: text, polished: polished, slot: slot, config: settings.config)
+                        let input = RewriteInput(
+                            raw: text, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate
+                        )
                         rescuedRewrite = input
                         remember(input, ai: .skipped)
                     }
@@ -704,7 +712,7 @@ final class KeyboardViewController: UIInputViewController {
                     state.rescued = RescuedDictation(text: text)
                 }
             } else {
-                deliver(text)
+                deliver(text, startedPrivate: startedPrivate)
             }
             loadRecent()
         case let .failed(failure):
@@ -727,7 +735,7 @@ final class KeyboardViewController: UIInputViewController {
     /// Applies the chosen slot to a dictation's text: its style and personal words, then its AI
     /// rewrite if it has one. A rewrite that fails or can't run leaves the polished text, inserted
     /// with the reason; nothing else is tried.
-    private func deliver(_ raw: String) {
+    private func deliver(_ raw: String, startedPrivate: Bool) {
         let settings = SlotSettings.load()
         state.slots = settings.options
         state.slotID = settings.current?.id
@@ -739,11 +747,10 @@ final class KeyboardViewController: UIInputViewController {
             state.phase = .failed(.dictation(.transcription(.noSpeech)))
             return
         }
-        let isPrivate = dictationIsPrivate || suggestionPolicy.isPrivateField
-        let input = RewriteInput(raw: raw, polished: polished, slot: slot, config: settings.config)
-        guard DictationPipeline.rewrites(slot, isPrivateField: isPrivate) else {
+        let input = RewriteInput(raw: raw, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate)
+        guard input.mayRewrite(fieldNowPrivate: suggestionPolicy.isPrivateField) else {
             insert(polished)
-            remember(input, ai: isPrivate ? .privateField : .off)
+            remember(input, ai: .off)
             return
         }
         startRewrite(input)
@@ -752,7 +759,7 @@ final class KeyboardViewController: UIInputViewController {
     /// Runs the slot's rewrite. The result goes in only if the user didn't type, move the cursor
     /// or switch fields meanwhile; otherwise it waits in the strip.
     private func startRewrite(_ input: RewriteInput) {
-        guard DictationPipeline.rewrites(input.slot, isPrivateField: suggestionPolicy.isPrivateField) else {
+        guard input.mayRewrite(fieldNowPrivate: suggestionPolicy.isPrivateField) else {
             insert(input.polished)
             return
         }
@@ -763,11 +770,11 @@ final class KeyboardViewController: UIInputViewController {
         let snapshot = DocumentSnapshot(ProxyDocument(proxy: textDocumentProxy), edits: edits)
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await pipeline.rewrite(input.polished, raw: input.raw, slot: input.slot, config: input.config, isPrivateField: false)
+            let result = await pipeline.rewrite(input, fieldNowPrivate: false)
             guard !Task.isCancelled, rewrite?.token == token else { return }
             rewrite = nil
             memory.sample("rewrite end")
-            if snapshot.allowsInsert(into: ProxyDocument(proxy: textDocumentProxy), edits: edits) {
+            if snapshot.allowsInsert(into: ProxyDocument(proxy: textDocumentProxy), edits: edits, fieldNowPrivate: suggestionPolicy.isPrivateField) {
                 insert(result.text, notice: AINotice(result.ai))
             } else {
                 state.phase = .idle
@@ -794,19 +801,17 @@ final class KeyboardViewController: UIInputViewController {
     /// waits in the strip and is rewritten later, so it is still one row. Private fields leave no
     /// record (`DictationRecord` refuses them).
     private func remember(_ input: RewriteInput, ai: AIStep) {
-        let isPrivate = dictationIsPrivate || suggestionPolicy.isPrivateField
-        let text = DictatedText(
-            slotID: input.slot.id, slotName: input.slot.name, raw: input.raw, polished: input.polished,
-            ai: isPrivate ? .privateField : ai
-        )
-        guard let record = DictationRecord(text, slot: input.slot, id: input.id) else { return }
+        guard let record = DictationRecord(input, ai: ai, fieldNowPrivate: suggestionPolicy.isPrivateField) else { return }
         try? DictationOutbox.shared()?.post(record)
         DarwinNotificationObserver.post(DictationSignal.dictationRecorded)
     }
 
+    /// Any document change while a rewrite runs counts as an edit, so a short context that
+    /// happens to match after a tap elsewhere can't let it in; another field holds it at once.
     private func holdRewriteIfFieldChanged() {
-        guard let rewrite, rewrite.snapshot.identifier != textDocumentProxy.documentIdentifier else { return }
-        holdRewrite()
+        guard let rewrite else { return }
+        edits += 1
+        if !rewrite.snapshot.isSameField(as: ProxyDocument(proxy: textDocumentProxy)) { holdRewrite() }
     }
 
     // MARK: Insertion
