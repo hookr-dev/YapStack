@@ -146,7 +146,7 @@ Tailwind's default scale plus two tokens: `--text-2xs` (11px), the floor, and `-
 
 ## Layout
 
-Tailwind's default 4px spacing scale, used densely: `gap-2`, `gap-1.5`, `gap-1`, `px-2`, `px-3`, `py-1` to `py-2` and `space-y-2` are the common steps. Controls are 24px (`xs`, `icon-xs`), 32px (`sm`), 36px (default) or 40px (`lg`) tall. The main window is a resizable sidebar plus content split (`react-resizable-panels`); settings cards follow the slot-card layout in [`FRONTEND.md`](./FRONTEND.md). Layering uses `z-10`, `z-20` and `z-50` (all floating layers).
+Tailwind's default 4px spacing scale, used densely: `gap-2`, `gap-1.5`, `gap-1`, `px-2`, `px-3`, `py-1` to `py-2` and `space-y-2` are the common steps. Controls are 24px (`xs`, `icon-xs`), 32px (`sm`), 36px (default) or 40px (`lg`) tall. The main window is a resizable sidebar plus content split (`react-resizable-panels`); settings pages follow the section, row and item-list layout in [`FRONTEND.md`](./FRONTEND.md). Layering uses `z-10`, `z-20` and `z-50` (all floating layers).
 
 ## Elevation & Depth
 
@@ -192,7 +192,8 @@ One base radius, `--radius: 0.625rem` (10px, on `:root`, the same in both themes
 
 ### Cards / Containers
 - **Card:** `bg-card`, `rounded-xl`, border, `shadow-sm`, 24px vertical padding.
-- **Settings slot card:** `rounded-lg border p-3`; see [`FRONTEND.md`](./FRONTEND.md).
+- **Settings section:** `rounded-lg border bg-card px-4` with hairlines between rows; see [`FRONTEND.md`](./FRONTEND.md).
+- **Settings slot card** (Live insights): `rounded-lg border p-3`; see [`FRONTEND.md`](./FRONTEND.md).
 
 ### Floating layers
 - **Popover / dropdown / select / context menu:** `bg-popover`, `rounded-lg` (menus) or `rounded-md`, `border-border/50`, `shadow-lg`, items `rounded-sm` with `accent` focus. Enter and exit with `tw-animate-css` fade and zoom-95.

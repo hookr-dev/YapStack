@@ -280,7 +280,7 @@ export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
     model: "off",
     prompt: "",
     outputAction: "paste",
-    defaultBinding: "Control+Shift+D",
+    defaultBinding: "CommandOrControl+Shift+D",
   },
   {
     id: "2",
@@ -290,7 +290,7 @@ export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
     model: "off",
     prompt: CLEAN_FOCUS_PROMPT,
     outputAction: "paste",
-    defaultBinding: "Control+Shift+C",
+    defaultBinding: "CommandOrControl+Shift+C",
   },
   {
     id: "3",
@@ -300,7 +300,7 @@ export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
     model: "off",
     prompt: ENGINEER_PROMPT,
     outputAction: "paste",
-    defaultBinding: "Control+Shift+X",
+    defaultBinding: "CommandOrControl+Shift+X",
   },
 ];
 
@@ -454,7 +454,9 @@ interface AppState {
   // events fire through `onLiveSegment`, which would fail the segments FK.
   // Track the dictation id so `onLiveSegment` can skip DB persistence for it.
   dictationSessionId: string | null;
-  setDictationSessionId: (id: string | null) => void;
+  /** The slot the live dictation runs, so Settings can refuse to delete it. */
+  dictationSlotId: string | null;
+  setLiveDictation: (live: { sessionId: string; slotId: string } | null) => void;
   activeSessionSegments: DbSegment[];
   activeSessionStartTime: number | null;
   /** Parts of the active session, hydrated on resume so the player and
@@ -1157,6 +1159,7 @@ function createAppStore() {
       sessionFolderMap: {},
       activeSessionId: null,
       dictationSessionId: null,
+      dictationSlotId: null,
       activeSessionSegments: [],
       activeSessionStartTime: null,
       activeSessionParts: [],
@@ -1220,7 +1223,8 @@ function createAppStore() {
       setCaptureStatus: (status) => set({ captureStatus: status }),
       setBufferInfo: (info) => set({ bufferInfo: info }),
       setModelDownloadProgress: (p) => set({ modelDownloadProgress: p }),
-      setDictationSessionId: (id) => set({ dictationSessionId: id }),
+      setLiveDictation: (live) =>
+        set({ dictationSessionId: live?.sessionId ?? null, dictationSlotId: live?.slotId ?? null }),
       setLivePhase: (phase) => {
         const active = phase === "Running";
         set({ livePhase: phase, liveTranscriptionActive: active });
@@ -3294,7 +3298,7 @@ function createAppStore() {
     }),
     {
       name: "yapstack-settings",
-      version: 36,
+      version: 38,
       partialize: (state) => ({
         settings: state.settings,
         // Non-secret sync handles only (server URL, enabled flag, cursor,
@@ -3720,6 +3724,24 @@ function createAppStore() {
             | undefined;
           if (dict?.slots) {
             dict.slots = dict.slots.map((slot) => ({ ...slot, style: "verbatim" }));
+          }
+        }
+        if (version < 38 && state.settings) {
+          // The built-in slots shipped "Control+Shift+…" defaults, but global
+          // shortcut registration folded Control into CommandOrControl, so on
+          // macOS they fired on ⌘. Registration now keeps ⌃ distinct; store
+          // the defaults as the ⌘ (Ctrl elsewhere) shortcut they always were.
+          // Overrides in shortcutBindings were always recorded as
+          // CommandOrControl and stay as they are.
+          const dict = state.settings.dictation as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          if (dict?.slots) {
+            dict.slots = dict.slots.map((slot) =>
+              typeof slot.defaultBinding === "string" && slot.defaultBinding.startsWith("Control+")
+                ? { ...slot, defaultBinding: `CommandOrControl+${slot.defaultBinding.slice("Control+".length)}` }
+                : slot,
+            );
           }
         }
         return state as unknown as { settings: Settings };
