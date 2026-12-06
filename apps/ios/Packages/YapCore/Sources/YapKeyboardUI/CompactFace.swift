@@ -117,7 +117,8 @@ private struct VoiceLine: View {
         case .starting:
             hint("Starting the microphone…")
         default:
-            if let failure = state.failure {
+            // A rescued dictation outranks a failure, as in the strip's chip.
+            if state.rescued == nil, let failure = state.failure {
                 Explanation(headline: failure.headline, detail: failure.detail)
             } else if state.strip.lane == .warning, let warning = state.warning {
                 Explanation(headline: warning.message, detail: warning.detail)

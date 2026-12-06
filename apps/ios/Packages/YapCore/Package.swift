@@ -21,6 +21,7 @@ let package = Package(
         // Linked by the app only. The keyboard never loads a speech model.
         .target(name: "YapSpeech", dependencies: ["YapCore", .product(name: "FluidAudio", package: "FluidAudio")]),
         .testTarget(name: "YapCoreTests", dependencies: ["YapCore"]),
+        .testTarget(name: "YapKeyboardUITests", dependencies: ["YapKeyboardUI", "YapCore"]),
         .testTarget(name: "YapSpeechTests", dependencies: ["YapSpeech"]),
     ]
 )
