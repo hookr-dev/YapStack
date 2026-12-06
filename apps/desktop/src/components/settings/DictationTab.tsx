@@ -471,20 +471,22 @@ export function DictationTab() {
 
   return (
     <>
-      <SettingRow
-        id="dictation"
-        label="Voice dictation"
-        htmlFor="settings-dictation"
-        description="Press a shortcut to dictate into any app. Uses your microphone only."
-        control={
-          <Switch
-            id="settings-dictation"
-            size="md"
-            checked={dictation.enabled}
-            onCheckedChange={handleToggleEnabled}
-          />
-        }
-      />
+      <SettingsSection>
+        <SettingRow
+          id="dictation"
+          label="Voice dictation"
+          htmlFor="settings-dictation"
+          description="Press a shortcut to dictate into any app. Uses your microphone only."
+          control={
+            <Switch
+              id="settings-dictation"
+              size="md"
+              checked={dictation.enabled}
+              onCheckedChange={handleToggleEnabled}
+            />
+          }
+        />
+      </SettingsSection>
 
       {dictation.enabled && (
         <>
@@ -564,8 +566,8 @@ export function DictationTab() {
               </Button>
             }
           >
-            {dictation.slots.map((slot, index) => (
-              <div key={slot.id} className={index > 0 ? "mt-4" : undefined}>
+            {dictation.slots.map((slot) => (
+              <div key={slot.id} className="pb-2">
                 <SlotRows
                   slot={slot}
                   binding={shortcutBindings[`global.dictation-${slot.id}`] ?? ""}

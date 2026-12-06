@@ -76,32 +76,34 @@ export function AgentsTab() {
 
   return (
     <>
-      <SettingRow
-        id="agent-access"
-        label="Let AI apps read my library"
-        htmlFor="agents-enabled"
-        description={
-          <>
-            <p>
-              Apps you connect can search and read your sessions, notes and
-              dictations, including ones synced from your other devices.
-            </p>
-            <p className={cn("mt-1", access.enabled && "text-foreground")}>
-              Status: {status}
-            </p>
-          </>
-        }
-        control={
-          <Switch
-            id="agents-enabled"
-            size="md"
-            checked={access.enabled}
-            onCheckedChange={(enabled) => save(setAgentAccessEnabled(enabled))}
-          />
-        }
-      >
-        {error && <ErrorLine message={error} />}
-      </SettingRow>
+      <SettingsSection>
+        <SettingRow
+          id="agent-access"
+          label="Let AI apps read my library"
+          htmlFor="agents-enabled"
+          description={
+            <>
+              <p>
+                Apps you connect can search and read your sessions, notes and
+                dictations, including ones synced from your other devices.
+              </p>
+              <p className={cn("mt-1", access.enabled && "text-foreground")}>
+                Status: {status}
+              </p>
+            </>
+          }
+          control={
+            <Switch
+              id="agents-enabled"
+              size="md"
+              checked={access.enabled}
+              onCheckedChange={(enabled) => save(setAgentAccessEnabled(enabled))}
+            />
+          }
+        >
+          {error && <ErrorLine message={error} />}
+        </SettingRow>
+      </SettingsSection>
 
       <SettingsSection
         id="agent-view"
