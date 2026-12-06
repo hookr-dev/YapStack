@@ -231,6 +231,7 @@ private struct FormatBar: View {
                     .background(isHeading ? Color.controlFill : .clear, in: .rect(cornerRadius: 8))
             }
             .accessibilityLabel("Heading level")
+            .accessibilityValue(headingLabel)
             Divider().frame(height: 20)
             tool("bold", "Bold") { controller.apply { NoteMarkdown.toggle(.bold, in: $0) } }
             tool("italic", "Italic") { controller.apply { NoteMarkdown.toggle(.italic, in: $0) } }
