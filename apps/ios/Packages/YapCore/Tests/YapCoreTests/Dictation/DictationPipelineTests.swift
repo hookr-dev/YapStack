@@ -243,48 +243,94 @@ struct InsertionGateTests {
 
     @Test func nothingChangedInserts() {
         let snapshot = DocumentSnapshot(Document(), edits: 3)
-        #expect(snapshot.allowsInsert(into: Document(), edits: 3))
+        #expect(snapshot.allowsInsert(into: Document(), edits: 3, fieldNowPrivate: false))
     }
 
     @Test func typingHolds() {
         let snapshot = DocumentSnapshot(Document(), edits: 3)
-        #expect(!snapshot.allowsInsert(into: Document(contextBefore: "Sure, I"), edits: 4))
+        #expect(!snapshot.allowsInsert(into: Document(contextBefore: "Sure, I"), edits: 4, fieldNowPrivate: false))
         // A keystroke the user deleted again leaves the text as it was, but still counts.
-        #expect(!snapshot.allowsInsert(into: Document(), edits: 5))
+        #expect(!snapshot.allowsInsert(into: Document(), edits: 5, fieldNowPrivate: false))
     }
 
     @Test func aCursorMoveHolds() {
         let snapshot = DocumentSnapshot(Document(), edits: 3)
-        #expect(!snapshot.allowsInsert(into: Document(contextBefore: "Sure", contextAfter: ", "), edits: 3))
+        #expect(!snapshot.allowsInsert(into: Document(contextBefore: "Sure", contextAfter: ", "), edits: 3, fieldNowPrivate: false))
+    }
+
+    @Test func aFieldThatTurnedPrivateHolds() {
+        let snapshot = DocumentSnapshot(Document(), edits: 3)
+        #expect(!snapshot.allowsInsert(into: Document(), edits: 3, fieldNowPrivate: true))
     }
 
     @Test func anotherFieldHolds() {
         let snapshot = DocumentSnapshot(Document(), edits: 3)
-        #expect(!snapshot.allowsInsert(into: Document(identifier: UUID()), edits: 3))
+        #expect(!snapshot.isSameField(as: Document(identifier: UUID())))
+        #expect(snapshot.isSameField(as: Document()))
+        #expect(!snapshot.allowsInsert(into: Document(identifier: UUID()), edits: 3, fieldNowPrivate: false))
     }
 }
 
 /// A dictation held in the strip runs its slot's rewrite when Insert is tapped, unless the field
 /// is private, the slot doesn't rewrite, or the chip now holds other text.
 struct HeldRewriteTests {
-    static func held(model: SlotModelChoice = .inherit, prompt: String = "Clean it.") -> RewriteInput {
+    static func held(model: SlotModelChoice = .inherit, prompt: String = "Clean it.", startedPrivate: Bool = false, config: AIConfig = AIConfig()) -> RewriteInput {
         RewriteInput(
             raw: "um hi", polished: "Hi.",
-            slot: DictationPipelineTests.slot(.standard, model: model, prompt: prompt), config: AIConfig()
+            slot: DictationPipelineTests.slot(.standard, model: model, prompt: prompt), config: config,
+            startedInPrivateField: startedPrivate
         )
     }
 
+    @Test func heldTextFromAPrivateFieldNeverReachesTheProviderInANormalField() async throws {
+        let fixture = try await DictationPipelineTests.Fixture(aStatus: 200)
+        defer { fixture.stop() }
+        let held = Self.held(startedPrivate: true, config: fixture.config)
+
+        #expect(!held.rewritesOnInsert(of: "Hi.", fieldNowPrivate: false))
+        let result = await fixture.pipeline.rewrite(held, fieldNowPrivate: false)
+
+        #expect(result.ai == .privateField)
+        #expect(result.text == "Hi.")
+        #expect(fixture.a.requests.isEmpty && fixture.b.requests.isEmpty)
+    }
+
+    @Test func heldTextFromANormalFieldRewritesThroughItsSlot() async throws {
+        let fixture = try await DictationPipelineTests.Fixture(aStatus: 200)
+        defer { fixture.stop() }
+
+        let result = await fixture.pipeline.rewrite(Self.held(config: fixture.config), fieldNowPrivate: false)
+
+        #expect(result.text == "Rewritten by A.")
+        #expect(fixture.a.requests.count == 1)
+    }
+
+    @Test func theOriginSurvivesARelaunchAndAnUnknownOneIsPrivate() throws {
+        let file = SharedFile<DictationOrigin>(url: FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString)/origin.json"))
+        let request = UUID()
+        try file.write(DictationOrigin(requestID: request, startedInPrivateField: true))
+
+        // A relaunched keyboard has only the file.
+        let reread = SharedFile<DictationOrigin>(url: file.url).read()
+        #expect(DictationOrigin.startedInPrivateField(request, stored: reread))
+
+        try file.write(DictationOrigin(requestID: request, startedInPrivateField: false))
+        #expect(!DictationOrigin.startedInPrivateField(request, stored: file.read()))
+        #expect(DictationOrigin.startedInPrivateField(UUID(), stored: file.read()))
+        #expect(DictationOrigin.startedInPrivateField(request, stored: nil))
+    }
+
     @Test func insertRunsTheRewrite() {
-        #expect(Self.held().rewritesOnInsert(of: "Hi.", isPrivateField: false))
+        #expect(Self.held().rewritesOnInsert(of: "Hi.", fieldNowPrivate: false))
     }
 
     @Test func aPrivateFieldOrNoAIInsertsThePolishedText() {
-        #expect(!Self.held().rewritesOnInsert(of: "Hi.", isPrivateField: true))
-        #expect(!Self.held(model: .off).rewritesOnInsert(of: "Hi.", isPrivateField: false))
-        #expect(!Self.held(prompt: "").rewritesOnInsert(of: "Hi.", isPrivateField: false))
+        #expect(!Self.held().rewritesOnInsert(of: "Hi.", fieldNowPrivate: true))
+        #expect(!Self.held(model: .off).rewritesOnInsert(of: "Hi.", fieldNowPrivate: false))
+        #expect(!Self.held(prompt: "").rewritesOnInsert(of: "Hi.", fieldNowPrivate: false))
     }
 
     @Test func anotherDictationInTheChipIsNotRewritten() {
-        #expect(!Self.held().rewritesOnInsert(of: "Something else.", isPrivateField: false))
+        #expect(!Self.held().rewritesOnInsert(of: "Something else.", fieldNowPrivate: false))
     }
 }
