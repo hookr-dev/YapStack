@@ -4,8 +4,12 @@ import YapCore
 
 /// The compact face, an opt-in for people who mostly dictate: the strip over an 84pt area with a
 /// 56pt mic (Stop while recording) on the left, the voice line in the middle, and delete above
-/// return on the right.
+/// return on the right. In landscape it keeps a phone's portrait width, centred, so the mic and
+/// the keys stay within a thumb's reach of each other.
 struct CompactFace: View {
+    /// The widest phone in portrait, so the cap only ever applies in landscape.
+    static let maxWidth: CGFloat = 440
+
     let state: KeyboardState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -34,6 +38,8 @@ struct CompactFace: View {
             }
         }
         .padding(.horizontal, KeyboardStripView.cornerClearance)
+        .frame(maxWidth: Self.maxWidth)
+        .frame(maxWidth: .infinity)
         .frame(height: KeyboardState.compactHeight)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.26), value: state.phase)
     }

@@ -188,6 +188,10 @@ struct SuggestionTests {
         #expect(KeyAlternates.alternates(for: "q") == nil)
         #expect(KeyAlternates.alternates(for: "$")?.contains("€") == true)
     }
+
+    @Test func theDotComKeyOffersTheOtherEndings() {
+        #expect(KeyAlternates.alternates(for: ".com") == [".com", ".org", ".net", ".edu"])
+    }
 }
 
 struct KeyGridTests {
@@ -202,16 +206,69 @@ struct KeyGridTests {
         #expect(a.frame.minY - q.frame.minY == 54)
     }
 
+    @Test func landscapeMatchesApplesHeightOnEveryPhone() {
+        for width: CGFloat in [667, 874, 956] {
+            let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, orientation: .landscape)
+            #expect(grid.metrics == .landscape)
+            // Apple's landscape keyboard is 206pt; the strip is 40pt of it.
+            #expect(40 + grid.height == 206)
+        }
+    }
+
+    @Test func portraitKeepsItsMetrics() {
+        #expect(KeyGrid.Metrics.for(width: 375, orientation: .portrait) == .narrow)
+        #expect(KeyGrid.Metrics.for(width: 402, orientation: .portrait) == .regular)
+        #expect(KeyGrid.Metrics.for(width: 440, orientation: .portrait) == .regular)
+    }
+
+    @Test func urlFieldsPutDotSlashAndDotComBesideASpaceBar() {
+        let plain = KeyGrid(width: 402, layer: .letters, showsGlobe: true)
+        let url = KeyGrid(width: 402, layer: .letters, showsGlobe: true, keyboard: .url)
+        #expect(bottomRow(url) == [.layer(.numbers), .globe, .space, .character("."), .character("/"), .character(".com"), .return])
+        #expect(url.slot(for: .space)!.frame.width < plain.slot(for: .space)!.frame.width)
+        #expect(url.slot(for: .space)!.frame.width >= 40)
+        #expect(bottomRow(KeyGrid(width: 402, layer: .letters, showsGlobe: false, keyboard: .webSearch)) == [.layer(.numbers), .space, .character("."), .character("/"), .character(".com"), .return])
+    }
+
+    @Test func emailFieldsPutAtAndDotBesideSpace() {
+        let email = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .email)
+        #expect(bottomRow(email) == [.layer(.numbers), .globe, .space, .character("@"), .character("."), .return])
+    }
+
+    @Test func theSpaceBarStaysUsableOnTheNarrowestEmailRow() {
+        let email = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .email)
+        #expect(email.slot(for: .space)!.frame.width >= 80)
+        let url = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .url)
+        #expect(url.slot(for: .space)!.frame.width >= 40)
+    }
+
+    @Test func onlyTheLettersGetTheFieldsKeys() {
+        let numbers = KeyGrid(width: 402, layer: .numbers, showsGlobe: false, keyboard: .url)
+        #expect(bottomRow(numbers) == [.layer(.letters), .space, .return])
+        #expect(bottomRow(KeyGrid(width: 402, layer: .letters, showsGlobe: false)) == [.layer(.numbers), .space, .return])
+    }
+
+    private func bottomRow(_ grid: KeyGrid) -> [KeyGrid.Key] {
+        let bottom = grid.slots.map(\.frame.minY).max()!
+        return grid.slots.filter { $0.frame.minY == bottom }.map(\.key)
+    }
+
     @Test func narrowHostsGetSmallerKeys() {
         let grid = KeyGrid(width: 375, layer: .letters, showsGlobe: false)
         #expect(grid.metrics == .narrow)
         #expect(grid.slot(for: .space)!.frame.height == 38)
     }
 
-    @Test func hitFramesTileTheGridWithNoDeadGaps() {
+    @Test(arguments: [
+        (CGFloat(402), KeyGrid.Orientation.portrait, FieldTraits.Keyboard.other),
+        (375, .portrait, .url),
+        (402, .portrait, .email),
+        (874, .landscape, .url),
+    ])
+    func hitFramesTileTheGridWithNoDeadGaps(width: CGFloat, orientation: KeyGrid.Orientation, keyboard: FieldTraits.Keyboard) {
         for layer in [TypingRules.Layer.letters, .numbers, .symbols] {
             for globe in [false, true] {
-                let grid = KeyGrid(width: 402, layer: layer, showsGlobe: globe)
+                let grid = KeyGrid(width: width, layer: layer, showsGlobe: globe, orientation: orientation, keyboard: keyboard)
                 var y: CGFloat = 0.5
                 while y < grid.height {
                     var x: CGFloat = 0.5
@@ -246,5 +303,55 @@ struct KeyGridTests {
         #expect(numbers.slot(for: .layer(.symbols)) != nil)
         #expect(numbers.slot(for: .globe) == nil)
         #expect(numbers.slot(for: .shift) == nil)
+    }
+}
+
+struct AlternatesLayoutTests {
+    static let endings = [".com", ".org", ".net", ".edu"]
+
+    @Test(arguments: [CGFloat(375), 402])
+    func dotComOpensLeftwardWithItsOwnEndingUnderTheFinger(width: CGFloat) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, keyboard: .url)
+        let key = grid.slot(for: .character(".com"))!.frame
+        let layout = AlternatesLayout(options: Self.endings, key: key, width: width)
+        #expect(layout.opensLeftward)
+        #expect(layout.frame.minX >= 2 && layout.frame.maxX <= width - 2)
+        #expect(layout.option(atX: key.midX) == 0)
+        #expect(layout.drawOrder == [3, 2, 1, 0])
+    }
+
+    @Test(arguments: [CGFloat(375), 402])
+    func jitterKeepsTheKeysOwnOptionAndACellOfTravelMovesOne(width: CGFloat) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, keyboard: .url)
+        let key = grid.slot(for: .character(".com"))!.frame
+        let layout = AlternatesLayout(options: Self.endings, key: key, width: width)
+        let start = key.midX + 9
+        #expect(layout.option(atX: start + 3, anchoredAt: start) == 0)
+        #expect(layout.option(atX: start - 3, anchoredAt: start) == 0)
+        #expect(layout.option(atX: start - layout.cellWidth, anchoredAt: start) == 1)
+        #expect(layout.option(atX: start - 10 * layout.cellWidth, anchoredAt: start) == 3)
+        #expect(layout.option(atX: start + 10 * layout.cellWidth, anchoredAt: start) == 0)
+    }
+
+    @Test(arguments: [CGFloat(375), 402])
+    func aLeftKeyOpensRightwardOverItself(width: CGFloat) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: false)
+        let key = grid.slot(for: .character("e"))!.frame
+        let options = KeyAlternates.alternates(for: "e")!
+        let layout = AlternatesLayout(options: options, key: key, width: width)
+        #expect(!layout.opensLeftward)
+        #expect(layout.cellWidth == 34)
+        #expect(layout.option(atX: key.midX) == 0)
+        #expect(layout.option(atX: key.midX + 34, anchoredAt: key.midX) == 1)
+    }
+
+    @Test(arguments: [CGFloat(375), 402])
+    func aRowWiderThanTheRoomStillStartsOnTheKeysOwnOption(width: CGFloat) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: false)
+        let key = grid.slot(for: .character("o"))!.frame
+        let options = KeyAlternates.alternates(for: "o")!
+        let layout = AlternatesLayout(options: options, key: key, width: width)
+        #expect(layout.option(atX: key.midX, anchoredAt: key.midX) == 0)
+        #expect(layout.option(atX: key.midX - 2, anchoredAt: key.midX) == 0)
     }
 }

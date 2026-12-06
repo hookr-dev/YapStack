@@ -132,7 +132,7 @@ public struct FieldTraits: Equatable, Sendable {
     }
 
     public enum Keyboard: Sendable {
-        case url, email, other
+        case url, webSearch, email, other
     }
 
     public var contentType: ContentType?
@@ -159,8 +159,12 @@ public enum KeyAlternates: Sendable {
             let characters = letters.map(String.init)
             return key == lower ? characters : characters.map { $0.uppercased() }
         }
+        if let domains = domains[key] { return domains }
         return symbols[key].map { $0.map(String.init) }
     }
+
+    /// The URL keyboard's `.com` key offers the other common endings.
+    static let domains: [String: [String]] = [".com": [".com", ".org", ".net", ".edu"]]
 
     static let englishLetters: [String: String] = [
         "a": "aàáâäǎæãåāăą",

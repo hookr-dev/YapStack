@@ -64,7 +64,7 @@ final class KeyboardCaptureTests: XCTestCase {
         let orientations = Capture.list("ORIENTATIONS", default: ["portrait", "landscape"])
         let everyState = KeyboardSeedNames.typingFace + KeyboardSeedNames.errors + KeyboardSeedNames.compactFace
         let hostStates = ["idle", "typing", "autocorrect", "recording", "error-noSpeech", "inserted", "recents", "slots", "compact", "compactRecording"]
-        let landscapeStates = ["idle", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "slots", "numbers", "compact", "compactRecording", "compactError"]
+        let landscapeStates = ["idle", "typing", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "menu", "slots", "numbers", "compact", "compactRecording", "compactError"]
 
         // The keyboard choice persists across apps, so it is switched once, in portrait, for each pass.
         XCUIDevice.shared.orientation = .portrait
@@ -89,6 +89,9 @@ final class KeyboardCaptureTests: XCTestCase {
                 }
                 seed("idle")
                 Capture.settle(0.5)
+                if orientation == "portrait", host == "message" {
+                    captureRotation(host: host, namer: namer)
+                }
                 if orientation == "portrait", host == "message" || host == "notes" {
                     captureFaceSwitch(app: app, host: host, namer: namer)
                 }
@@ -161,6 +164,16 @@ final class KeyboardCaptureTests: XCTestCase {
         let applied = Capture.post(KeyboardHarnessChannel.seed + name, awaiting: KeyboardHarnessChannel.applied + name, timeout: 3)
         XCTAssertTrue(applied, "The keyboard never applied seed \(name)")
         return applied
+    }
+
+    /// Turns the phone with the keyboard up, then back, so the keyboard lays out again for each.
+    private func captureRotation(host: String, namer: ShotNamer) {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        Capture.settle(1.5)
+        namer.shot(group: "keyboard", state: "rotated", host: label(host))
+        XCUIDevice.shared.orientation = .portrait
+        Capture.settle(1.5)
+        namer.shot(group: "keyboard", state: "rotatedBack", host: label(host))
     }
 
     /// The face key's own path: the choice persists, and the next appearance starts compact

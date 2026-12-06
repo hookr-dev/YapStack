@@ -150,6 +150,10 @@ public final class KeyboardState {
     }
     /// The width the keyboard lays out for; the controller sets it from its view.
     public var width: CGFloat = 402
+    /// The controller sets it from the host's vertical size class.
+    public var orientation: KeyGrid.Orientation = .portrait
+    /// The host field's keyboard type, which picks the letters' bottom row.
+    public var fieldKeyboard: FieldTraits.Keyboard = .other
     /// Whether a warm session holds the microphone, so a tap dictates here instead of opening YapStack.
     public var availability: DictationAvailability = .cold
     /// With no warm session, whether a tap dictates in the keyboard itself rather than opening YapStack.
@@ -187,8 +191,12 @@ public final class KeyboardState {
 
     /// Strip plus the key area, or the compact area. A panel needs the key area's height.
     public var height: CGFloat {
-        let grid = KeyGrid.Metrics.forWidth(width).height
+        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation).height
         return Self.stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
+    }
+
+    public var grid: KeyGrid {
+        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard)
     }
 
     /// The strip's slots, from the resolver in YapCore.
@@ -231,9 +239,10 @@ public final class KeyboardState {
 
     public var isUppercase: Bool { shift.state != .off }
 
-    /// A character key's text as it types now: upper case while shifted, on the letters.
+    /// A character key's text as it types now: upper case while shifted, on the letters. A key
+    /// that types several characters, such as `.com`, never shifts.
     public func displayed(_ character: String) -> String {
-        layer == .letters && isUppercase ? character.uppercased() : character
+        layer == .letters && isUppercase && character.count == 1 ? character.uppercased() : character
     }
 
     /// A keystroke clears the receipt of the last insert and any waiting chip, as typing past a
