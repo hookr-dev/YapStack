@@ -82,7 +82,7 @@ struct AIProvidersView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(provider.label)
                                         .foregroundStyle(.ink)
-                                    ProviderStatusLine(provider: provider)
+                                    ProviderStatusLine(provider: provider, summarizesFailure: true)
                                 }
                             }
                         }
@@ -149,15 +149,31 @@ extension ProviderGroup {
     }
 }
 
-/// "Connected · 42 models", "Off", or the last check's failure.
+/// "Connected · 42 models", "Off", or the last check's failure. A list row summarizes the
+/// failure in one plain line with a red icon; the provider's own page gives the full advice.
 struct ProviderStatusLine: View {
     let provider: AIProvider
+    var summarizesFailure = false
 
     var body: some View {
         if !provider.enabled {
             LocalityNote(text: "Off", symbol: "power")
         } else if let failure = provider.checkFailure {
-            LocalityNote(text: failure, symbol: "exclamationmark.circle.fill", isFailure: true)
+            if summarizesFailure {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .imageScale(.small)
+                        .foregroundStyle(.failure)
+                    Text("Last check failed")
+                        .lineLimit(1)
+                }
+                .font(.footnote)
+                .foregroundStyle(.inkSecondary)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Last check failed. \(failure)")
+            } else {
+                LocalityNote(text: failure, symbol: "exclamationmark.circle.fill", isFailure: true)
+            }
         } else {
             Text(connectedText)
                 .font(.footnote)

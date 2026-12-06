@@ -221,22 +221,24 @@ private struct FormatBar: View {
                     Button("Heading \(level)") { set(.heading(level)) }
                 }
             } label: {
-                HStack(spacing: 2) {
-                    Image(systemName: "textformat.size")
-                    Text(headingLabel)
-                        .font(.footnote.weight(.semibold).monospacedDigit())
-                }
-                .frame(minWidth: 52, minHeight: 40)
-                .background(isHeading ? Color.controlFill : .clear, in: .rect(cornerRadius: 8))
+                Text(headingLabel)
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize()
+                    .dynamicTypeSize(...DynamicTypeSize.large)
+                    .padding(.horizontal, 6)
+                    .frame(minWidth: 40, minHeight: 40)
+                    .background(isHeading ? Color.controlFill : .clear, in: .rect(cornerRadius: 8))
             }
             .accessibilityLabel("Heading level")
+            .accessibilityValue(headingLabel)
             Divider().frame(height: 20)
             tool("bold", "Bold") { controller.apply { NoteMarkdown.toggle(.bold, in: $0) } }
             tool("italic", "Italic") { controller.apply { NoteMarkdown.toggle(.italic, in: $0) } }
             tool("link", "Link", action: addLink)
             Divider().frame(height: 20)
-            tool("list.bullet", "Bullet List", active: controller.block == .bullet) { set(.bullet) }
-            tool("list.number", "Ordered List", active: controller.block == .numbered) { set(.numbered) }
+            tool("list.bullet", "Bullet list", active: controller.block == .bullet) { set(.bullet) }
+            tool("list.number", "Ordered list", active: controller.block == .numbered) { set(.numbered) }
             tool("checklist", "Checklist", active: controller.block == .checklist) { set(.checklist) }
             Spacer(minLength: 0)
             tool("keyboard.chevron.compact.down", "Done") { controller.endEditing() }

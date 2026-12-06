@@ -73,7 +73,7 @@ struct FirstRunView: View {
                 }
                 .buttonStyle(InkCapsuleStyle(expands: true))
             } secondary: {
-                Button("Not Now") { step = afterMicrophone }
+                Button("Not now") { step = afterMicrophone }
             }
         case .microphoneOff:
             Hero(symbol: "mic", title: "The microphone is off for YapStack", lead: "Recording needs it. Turn on Microphone in Settings, then come back. Everything else works as usual.", dimmed: true)
@@ -84,7 +84,7 @@ struct FirstRunView: View {
                 }
                 .buttonStyle(InkCapsuleStyle(expands: true))
             } secondary: {
-                Button("Continue Without") { step = afterMicrophone }
+                Button("Continue without") { step = afterMicrophone }
             }
         case .speechModel:
             SpeechModelStep(network: network) { step = .firstRecording }
@@ -112,7 +112,7 @@ struct FirstRunView: View {
             Actions {
                 EmptyView()
             } secondary: {
-                Button("Not Now") { finish(false) }
+                Button("Not now") { finish(false) }
             }
         }
     }
@@ -156,7 +156,7 @@ private struct SpeechModelStep: View {
             }
             Spacer()
             Actions {
-                Button(network.kind == .cellular ? "Download on Cellular" : "Download · \(manifest.sizeText)") {
+                Button(network.kind == .cellular ? "Download on cellular" : "Download · \(manifest.sizeText)") {
                     Task { await model.downloadSpeechModel() }
                 }
                 .buttonStyle(InkCapsuleStyle(expands: true))
@@ -170,7 +170,7 @@ private struct SpeechModelStep: View {
             Actions {
                 EmptyView()
             } secondary: {
-                Button("Record in the Meantime", action: next)
+                Button("Record in the meantime", action: next)
             }
         case .ready:
             Hero(symbol: "checkmark", title: "Ready to transcribe", lead: "Speech recognition is on this iPhone now. It works offline, and recordings are transcribed right after you stop.", top: 56)

@@ -54,12 +54,12 @@ private struct PendingRecordingDetail: View {
                 }
                 Menu {
                     if case .transcribed(let text) = recording.state {
-                        Button("Copy Transcript", systemImage: "doc.on.doc") {
+                        Button("Copy transcript", systemImage: "doc.on.doc") {
                             UIPasteboard.general.string = text
                         }
                     }
                     ShareLink(item: model.store.audioURL(for: recording)) {
-                        Label("Share Audio", systemImage: "waveform")
+                        Label("Share audio", systemImage: "waveform")
                     }
                     Divider()
                     Button("Delete", systemImage: "trash", role: .destructive) { confirmingDelete = true }
@@ -69,7 +69,7 @@ private struct PendingRecordingDetail: View {
             }
         }
         .confirmationDialog("Delete this recording?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete Recording", role: .destructive) {
+            Button("Delete recording", role: .destructive) {
                 model.delete(recording)
                 dismiss()
             }
@@ -110,7 +110,7 @@ private struct PendingRecordingDetail: View {
                 Text("\(failure.reason). The audio is safe on this iPhone.")
                     .font(.subheadline)
                     .foregroundStyle(.inkSecondary)
-                Button("Try Again") { model.transcribeAgain(recording) }
+                Button("Try again") { model.transcribeAgain(recording) }
                     .buttonStyle(FillCapsuleStyle())
                     .padding(.top, 12)
             }
@@ -134,7 +134,7 @@ private struct PendingRecordingDetail: View {
 extension LibraryEntry {
     /// A typed note is a note; anything recorded is a recording.
     var deleteTitle: String { isTypedNote ? "Delete this note?" : "Delete this recording?" }
-    var deleteButton: String { isTypedNote ? "Delete Note" : "Delete Recording" }
+    var deleteButton: String { isTypedNote ? "Delete note" : "Delete recording" }
     var deleteMessage: String {
         isTypedNote
             ? "The note will be deleted from this iPhone."
@@ -226,14 +226,14 @@ private struct SavedSessionDetail: View {
                 }
                 Menu {
                     if let transcript, !transcript.turns.isEmpty {
-                        Button("Copy Transcript", systemImage: "doc.on.doc") {
+                        Button("Copy transcript", systemImage: "doc.on.doc") {
                             UIPasteboard.general.string = transcript.text
                         }
                     }
                     Button("Export Markdown", systemImage: "square.and.arrow.down") { export() }
                     if let audio = model.library?.audioURL(of: item.id) {
                         ShareLink(item: audio) {
-                            Label("Share Audio", systemImage: "waveform")
+                            Label("Share audio", systemImage: "waveform")
                         }
                     }
                     Divider()
