@@ -6,13 +6,6 @@ import YapCore
 import UIKit
 #endif
 
-/// Under the strip: the full typing keyboard (the default), or the compact dictation face the
-/// user can fold it into. The choice persists in the App Group.
-public enum KeyboardFace: String, Sendable {
-    case typing
-    case compact
-}
-
 /// A panel that takes the key area's place while the strip stays.
 public enum KeyboardPanel: Equatable, Sendable {
     case recents
@@ -26,11 +19,14 @@ public struct SlotOption: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let detail: String
+    /// The shipped "Dictate" slot as it ships, which the strip shows no chip for.
+    public let isUntouchedDefault: Bool
 
-    public init(id: String, name: String, detail: String) {
+    public init(id: String, name: String, detail: String, isUntouchedDefault: Bool = false) {
         self.id = id
         self.name = name
         self.detail = detail
+        self.isUntouchedDefault = isUntouchedDefault
     }
 }
 
@@ -99,63 +95,6 @@ public enum DictationPhase: Equatable, Sendable {
     /// Undo was refused because the text before the cursor no longer ends with the insertion.
     case kept
     case failed(KeyboardFailure)
-}
-
-public enum KeyboardFailure: Equatable, Sendable {
-    /// The session file said ready, but the app didn't acknowledge the request in time.
-    case appNotRunning
-    case dictation(DictationFailure)
-    case inKeyboard(InKeyboardFailure)
-
-    public enum Action: Sendable {
-        /// Open the app with a fresh dictation request, so it arms a warm session.
-        case dictateInApp
-        case openApp
-        case retry
-    }
-
-    var headline: String {
-        switch self {
-        case .appNotRunning: "YapStack isn't running."
-        case .dictation(.captureInProgress): "YapStack is recording."
-        case .dictation(.microphoneUnavailable): "YapStack couldn't use the microphone."
-        case let .dictation(.transcription(failure)): "\(failure.reason)."
-        case .inKeyboard(.microphone): "The keyboard couldn't use the microphone."
-        case .inKeyboard(.recognition): "The keyboard couldn't transcribe that."
-        case .inKeyboard(.stoppedEarly): "Recording stopped early."
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .appNotRunning: "Open it, then come back."
-        case .dictation(.captureInProgress): "Stop that recording to dictate."
-        case .dictation(.microphoneUnavailable): "Open it to check."
-        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)): "Try again."
-        case .dictation(.transcription): "Open YapStack to fix it."
-        case .inKeyboard(.microphone): "Dictate in YapStack instead."
-        case .inKeyboard(.recognition), .inKeyboard(.stoppedEarly): "The audio is saved in YapStack."
-        }
-    }
-
-    public var action: Action {
-        switch self {
-        case .appNotRunning: .dictateInApp
-        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)): .retry
-        case .dictation: .openApp
-        case .inKeyboard(.microphone): .dictateInApp
-        case .inKeyboard: .openApp
-        }
-    }
-}
-
-/// Why the keyboard's own dictation produced no text. Audio that was captured is sealed for the
-/// app, which lists it as a keyboard recording and transcribes it.
-public enum InKeyboardFailure: Equatable, Sendable {
-    case microphone
-    case recognition
-    /// The page stopped the microphone itself, or another app took it.
-    case stoppedEarly
 }
 
 /// Who is recording the current dictation, so the keyboard names the right one.
@@ -260,7 +199,9 @@ public final class KeyboardState {
             warning: warning,
             hasSuggestions: !suggestions.isEmpty,
             isComposingWord: !suggestions.typed.isEmpty,
-            hasSlot: slot != nil
+            slot: slot.map { $0.isUntouchedDefault ? .untouchedDefault : .other } ?? .unknown,
+            // A panel hides the compact face, so the strip carries the whole status again.
+            face: panel == nil ? face : .typing
         ))
     }
 
