@@ -282,8 +282,13 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
       "gpu",
       "cpu",
       "on device",
-      "languages",
     ],
+  },
+  {
+    id: "languages",
+    page: "advanced",
+    title: "Languages",
+    keywords: ["language", "english", "multilingual", "supported languages", "detect"],
   },
   {
     id: "diagnostics",

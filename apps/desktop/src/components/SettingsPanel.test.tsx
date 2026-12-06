@@ -115,6 +115,7 @@ const INVENTORY: {
   { control: "Sync", page: "Sync", find: "Your notes on every device", setting: "sync" },
   { control: "Shortcuts", page: "Shortcuts", find: "Search", setting: "shortcut-command-palette" },
   { control: "Speech details", page: "Advanced", find: "Speech details", setting: "speech-details" },
+  { control: "Languages", page: "Advanced", find: /European languages/, setting: "languages" },
   { control: "Diagnostics", page: "Advanced", find: "Copy debug info", setting: "diagnostics" },
   { control: "Logs", page: "Advanced", find: "Logs", setting: "logs" },
 ];
@@ -130,6 +131,9 @@ beforeEach(() => {
   custom.trigger = { ...custom.trigger, preset: "custom" };
   useAppStore.setState({
     settingsRequest: null,
+    engineCatalogue: [
+      { kind: "Parakeet", display_name: "Parakeet", languages: ["en", "de", "fr"], supports_diarization: false },
+    ],
     settings: {
       ...settings,
       audioExportFormat: "mp3",
@@ -322,7 +326,18 @@ describe("settings search", () => {
       .map((o) => o.firstChild?.textContent);
   const row = (id: string) => activePanel().querySelector(`[data-setting-id="${id}"]`);
 
-  it.each(["transcription", "parakeet", "model download", "languages"])(
+  it("lands languages on the Languages row in Speech details", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "languages");
+    expect(results()[0]).toBe("Languages");
+
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute("aria-selected", "true");
+    expect(row("languages")).toHaveAttribute("data-setting-revealed");
+    expect(row("languages")).toHaveTextContent("3 European languages, detected automatically.");
+  });
+
+  it.each(["transcription", "parakeet", "model download"])(
     "lands %s on Speech details in Advanced",
     async (query) => {
       render(<SettingsPanel />);

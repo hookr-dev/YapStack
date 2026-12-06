@@ -4,6 +4,9 @@
 export const SPEECH_MODEL_NAME = "Parakeet TDT v3 by NVIDIA";
 export const SPEECH_MODEL_HOST = "huggingface.co";
 
+export const LANGUAGES_SUMMARY = (count: number) =>
+  `${count} European languages, detected automatically.`;
+
 export const SETUP_FAILED_TITLE = "Transcription isn't working right now.";
 export const DOWNLOAD_FAILED_TITLE = "Couldn't download speech recognition.";
 export const SETUP_FAILED_BODY = "Your recordings and transcripts are safe.";

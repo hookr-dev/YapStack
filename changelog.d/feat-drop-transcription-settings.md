@@ -4,4 +4,4 @@
 
 ### Changed
 
-- Speech setup problems now show in Settings › Advanced › Speech details, with the same Retry or Try again button. Speech details moved to the top of Advanced, above Diagnostics. Searching Settings for "transcription", "languages" or a speech model's name lands there.
+- Speech setup problems now show in Settings › Advanced › Speech details, with the same Retry or Try again button. Speech details moved to the top of Advanced, above Diagnostics. Speech details also lists the languages YapStack transcribes, behind "See the list". Searching Settings for "transcription", "languages" or a speech model's name lands there.

@@ -164,6 +164,27 @@ describe("SpeechDetails", () => {
   });
 });
 
+describe("SpeechDetails — languages", () => {
+  it("counts the engine's languages and names them behind See the list", async () => {
+    setup({
+      engineCatalogue: [
+        { kind: "Parakeet", display_name: "Parakeet", languages: ["fr", "en", "de"], supports_diarization: false },
+      ],
+    });
+    render(<SpeechDetails />);
+    expect(screen.getByText(/3 European languages, detected automatically\./)).toBeInTheDocument();
+    expect(screen.queryByText("English, French, German")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /See the list/ }));
+    expect(screen.getByText("English, French, German")).toBeInTheDocument();
+  });
+
+  it("leaves the row out until the catalogue has loaded", () => {
+    setup({ engineCatalogue: [] });
+    render(<SpeechDetails />);
+    expect(screen.queryByText("Languages")).toBeNull();
+  });
+});
+
 describe("SpeechDetails — setup notices", () => {
   it("shows a setup failure with Retry, and the raw message only behind Details", async () => {
     const autoSetup = vi.fn().mockResolvedValue(undefined);

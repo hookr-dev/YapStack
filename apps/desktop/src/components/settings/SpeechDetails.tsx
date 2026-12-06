@@ -1,8 +1,13 @@
-import { useState, type ReactNode } from "react";
-import { Download, Trash2 } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
+import { ChevronRight, Download, Trash2 } from "lucide-react";
 import { COREML_SWITCH_FAILED, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Notice } from "@/components/Notice";
 import { accelDisplayLabel } from "@/lib/accel";
 import type { ParakeetVariantDto } from "@/lib/tauri";
@@ -10,6 +15,7 @@ import { SettingRow } from "./SettingRow";
 import { formatModelSize, recommendedModel } from "./speech-model";
 import {
   DOWNLOAD_FAILED_TITLE,
+  LANGUAGES_SUMMARY,
   MODEL_ACTION_FAILED_BODY,
   MODEL_DELETE_FAILED_TITLE,
   MODEL_DOWNLOAD_FAILED_TITLE,
@@ -84,6 +90,7 @@ export function SpeechDetails() {
             )}
           </Fact>
         )}
+        <Languages />
         <Fact term="Downloaded from">
           {SPEECH_MODEL_HOST}
           {bytesOnDisk > 0 && (
@@ -180,12 +187,53 @@ export function SpeechDetails() {
   );
 }
 
-function Fact({ term, children }: { term: string; children: ReactNode }) {
+function Fact({
+  id,
+  term,
+  children,
+}: {
+  id?: string;
+  term: string;
+  children: ReactNode;
+}) {
   return (
-    <div className="grid grid-cols-[140px_1fr] gap-4 py-2">
+    <div data-setting-id={id} className="grid grid-cols-[140px_1fr] gap-4 py-2">
       <dt>{term}</dt>
       <dd className="text-muted-foreground">{children}</dd>
     </div>
+  );
+}
+
+/// The languages the engine transcribes, named in the reader's own locale.
+function Languages() {
+  const codes = useAppStore((s) => s.engineCatalogue[0]?.languages);
+  const names = useMemo(() => {
+    if (!codes?.length) return [];
+    const display = new Intl.DisplayNames(undefined, { type: "language" });
+    return codes
+      .map((code) => display.of(code) ?? code)
+      .sort((a, b) => a.localeCompare(b));
+  }, [codes]);
+  if (names.length === 0) return null;
+
+  return (
+    <Fact id="languages" term="Languages">
+      <Collapsible>
+        {LANGUAGES_SUMMARY(names.length)}{" "}
+        <CollapsibleTrigger className="group inline-flex items-center gap-0.5 rounded-sm outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+          See the list
+          <ChevronRight
+            className="size-3 transition-transform duration-(--duration-state) ease-(--ease-state) group-data-[state=open]:rotate-90"
+            aria-hidden
+          />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <p className="mt-1 max-w-[58ch] text-xs/4 text-pretty">
+            {names.join(", ")}
+          </p>
+        </CollapsibleContent>
+      </Collapsible>
+    </Fact>
   );
 }
 
@@ -204,47 +252,38 @@ function SetupNotices() {
   const retryCoreMlSwitch = useAppStore((s) => s.retryCoreMlSwitch);
   const [switchRetryError, setSwitchRetryError] = useState<string | null>(null);
 
-  if (enginePhase === "error") {
-    return (
-      <div className="py-2">
-        <Notice
-          key="setup-failed"
-          tone="error"
-          title={hasDownloadedModel ? SETUP_FAILED_TITLE : DOWNLOAD_FAILED_TITLE}
-          body={SETUP_FAILED_BODY}
-          action={{
-            label: "Retry",
-            // autoSetup records its own failure in enginePhase/engineError.
-            run: () => autoSetup({ retry: true }).catch(() => {}),
-          }}
-          details={engineError}
-        />
-      </div>
-    );
-  }
+  const notice =
+    enginePhase === "error" ? (
+      <Notice
+        key="setup-failed"
+        tone="error"
+        title={hasDownloadedModel ? SETUP_FAILED_TITLE : DOWNLOAD_FAILED_TITLE}
+        body={SETUP_FAILED_BODY}
+        action={{
+          label: "Retry",
+          // autoSetup records its own failure in enginePhase/engineError.
+          run: () => autoSetup({ retry: true }).catch(() => {}),
+        }}
+        details={engineError}
+      />
+    ) : coreMlSwitchFailed && enginePhase === "ready" ? (
+      <Notice
+        key="switch-failed"
+        tone="neutral"
+        title={COREML_SWITCH_FAILED}
+        body={SWITCH_FAILED_BODY}
+        action={{
+          label: "Try again",
+          run: () => {
+            setSwitchRetryError(null);
+            return retryCoreMlSwitch().catch((e) =>
+              setSwitchRetryError(e instanceof Error ? e.message : String(e)),
+            );
+          },
+        }}
+        details={switchRetryError}
+      />
+    ) : null;
 
-  if (coreMlSwitchFailed && enginePhase === "ready") {
-    return (
-      <div className="py-2">
-        <Notice
-          key="switch-failed"
-          tone="neutral"
-          title={COREML_SWITCH_FAILED}
-          body={SWITCH_FAILED_BODY}
-          action={{
-            label: "Try again",
-            run: () => {
-              setSwitchRetryError(null);
-              return retryCoreMlSwitch().catch((e) =>
-                setSwitchRetryError(e instanceof Error ? e.message : String(e)),
-              );
-            },
-          }}
-          details={switchRetryError}
-        />
-      </div>
-    );
-  }
-
-  return null;
+  return notice && <div className="py-2">{notice}</div>;
 }
