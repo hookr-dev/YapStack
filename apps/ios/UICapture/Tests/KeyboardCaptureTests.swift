@@ -192,8 +192,11 @@ final class KeyboardCaptureTests: XCTestCase {
             let isYapStack = app.buttons["YapStack menu"].exists
             let isApple = app.keys["q"].exists || app.keys["Q"].exists
             if yapStack ? isYapStack : (isApple && !isYapStack) { return true }
-            let next = app.buttons["Next keyboard"].firstMatch
-            guard next.waitForExistence(timeout: 3) else { return false }
+            // A Face ID phone draws the key under the keyboard; a Home button phone has it in the keys.
+            let byLabel = NSPredicate(format: "label == 'Next keyboard'")
+            let button = app.buttons.matching(byLabel).firstMatch
+            let next = button.waitForExistence(timeout: 3) ? button : app.keys.matching(byLabel).firstMatch
+            guard next.exists else { return false }
             let frame = next.frame
             springboard.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
             Capture.settle(1.5)

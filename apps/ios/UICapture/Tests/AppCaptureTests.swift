@@ -10,6 +10,15 @@ final class AppCaptureTests: XCTestCase {
         var reach: @MainActor (XCUIApplication) -> Bool = { _ in true }
     }
 
+    /// The seeded meeting with a transcript; `-openChat` opens the chat once its detail shows.
+    static func openTranscribedMeeting(_ app: XCUIApplication) -> Bool {
+        let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Meeting, 2:07'")).firstMatch
+        guard row.waitForExistence(timeout: 5) else { return false }
+        if !row.isHittable { app.swipeUp() }
+        row.tap()
+        return true
+    }
+
     static let seeded = ["-firstRunDone", "YES", "-seedLibrary", "YES", "-seedAI", "YES"]
 
     @MainActor static let screens: [Screen] = {
@@ -25,11 +34,10 @@ final class AppCaptureTests: XCTestCase {
                 let segment = app.buttons["Dictations"].firstMatch
                 guard segment.waitForExistence(timeout: 5) else { return false }
                 segment.tap()
-                Capture.settle(0.8)
-                let row = app.collectionViews.cells.firstMatch.exists ? app.collectionViews.cells.firstMatch : app.cells.firstMatch
+                let row = app.staticTexts["Add the idempotency guard to the export worker so jobs can't run twice."]
                 guard row.waitForExistence(timeout: 5) else { return false }
                 row.tap()
-                return true
+                return app.buttons["As heard"].waitForExistence(timeout: 5)
             },
             Screen(name: "recording-detail", arguments: ["-openRecording", "0"]),
             Screen(name: "notes-editor") { app in
@@ -39,8 +47,9 @@ final class AppCaptureTests: XCTestCase {
                 if app.buttons["Continue"].waitForExistence(timeout: 2) { app.buttons["Continue"].tap() }
                 return app.textViews["noteEditor"].waitForExistence(timeout: 5)
             },
-            Screen(name: "ai-chat", arguments: ["-openRecording", "0", "-openChat", "YES", "-seedChat", "YES", "-chatStub", "reply"]),
-            Screen(name: "ai-chat-error", arguments: ["-openRecording", "0", "-openChat", "YES", "-chatAsk", "What did we decide?", "-chatStub", "error"]),
+            Screen(name: "transcript-detail", reach: openTranscribedMeeting),
+            Screen(name: "ai-chat", arguments: ["-openChat", "YES", "-seedChat", "YES", "-chatStub", "reply"], reach: openTranscribedMeeting),
+            Screen(name: "ai-chat-error", arguments: ["-openChat", "YES", "-chatAsk", "What did we decide?", "-chatStub", "error"], reach: openTranscribedMeeting),
             Screen(name: "settings", arguments: ["-openSettings", "root"]),
             Screen(name: "settings-providers", arguments: ["-openSettings", "providers"]),
             Screen(name: "settings-provider-openai", arguments: ["-openSettings", "provider-seed-openai"]),
