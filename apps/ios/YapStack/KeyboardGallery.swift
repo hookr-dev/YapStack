@@ -4,7 +4,7 @@ import YapCore
 import YapKeyboardUI
 
 /// Renders the keyboard in a fixed state for design review screenshots: launch with
-/// `-galleryPhase idle|idleHere|ready|readyOpenEnded|typing|keyPop|accents|numbers|symbols|shifted|recent|menu|opening|starting|listening|listeningHere|paused|finishing|finishingHere|inserted|undone|kept|rescued|error|errorHere|fullAccess|compact|compactListening|homeButton|slot|slots|rewriting|aiFailed|aiFailedSlots|compactSlot`.
+/// `-galleryPhase idle|idleHere|ready|readyOpenEnded|typing|keyPop|accents|numbers|symbols|shifted|recent|menu|opening|starting|listening|listeningHere|paused|finishing|finishingHere|inserted|undone|kept|rescued|error|errorHere|fullAccess|compact|compactListening|homeButton|slot|slots|rewriting|aiFailed|aiFailedSlots|compactSlot|held`.
 struct KeyboardGallery: View {
     let state: KeyboardState
     let phaseName: String
@@ -61,6 +61,13 @@ struct KeyboardGallery: View {
             ]
             state.slotID = "3"
         }
+        if phaseName == "held" {
+            state.rescued = RescuedDictation(
+                text: "Add the idempotency guard to the export worker.",
+                notice: AINotice(headline: "AI failed", detail: "Gemini: The request timed out.")
+            )
+        }
+        if phaseName == "slots" { state.knowsMicHold = false }
         if phaseName.hasPrefix("aiFailed") {
             state.aiNotice = AINotice(
                 headline: "AI failed",
