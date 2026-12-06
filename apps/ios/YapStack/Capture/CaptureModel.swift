@@ -2,6 +2,7 @@ import AVFoundation
 import Observation
 import UIKit
 import YapCore
+import YapLibrary
 import YapSpeech
 
 enum PauseReason {
@@ -27,6 +28,7 @@ enum CaptureProblem: String, Identifiable {
     case microphoneDenied
     case recorderFailed
     case storageFailed
+    case libraryFailed
 
     var id: String { rawValue }
 
@@ -35,6 +37,7 @@ enum CaptureProblem: String, Identifiable {
         case .microphoneDenied: "Microphone access is off"
         case .recorderFailed: "Couldn't start recording"
         case .storageFailed: "Couldn't save the recording list"
+        case .libraryFailed: "Couldn't open your library"
         }
     }
 
@@ -43,6 +46,7 @@ enum CaptureProblem: String, Identifiable {
         case .microphoneDenied: "Allow YapStack to use the microphone in Settings, then try again."
         case .recorderFailed: "Another app may be using the microphone. Try again in a moment."
         case .storageFailed: "Your audio is still on this iPhone. Free some space, then reopen YapStack."
+        case .libraryFailed: "Your recordings and transcripts are still on this iPhone. Free some space, then reopen YapStack."
         }
     }
 }
@@ -72,12 +76,16 @@ struct HapticCue: Equatable {
     let serial: Int
 }
 
-/// Owns the one recording in progress, the list of saved recordings and their transcription.
+/// Owns the one recording in progress, the recordings waiting for a transcript, and the library.
 /// Audio-first: the recording's index entry and audio file exist before the first sample,
-/// and transcription only starts after Stop, one recording at a time.
+/// and transcription only starts after Stop, one recording at a time. A finished transcript
+/// moves from the device-local index into the library database.
 @Observable @MainActor
 final class CaptureModel {
+    /// The device-local index: recordings on their way to a transcript.
     private(set) var recordings: [Recording] = []
+    /// Sessions in the library database, newest first.
+    private(set) var saved: [LibraryEntry] = []
     private(set) var capture: ActiveCapture?
     private(set) var speechModel: SpeechModelStatus
     /// The newest smoothed input levels, oldest first, sampled at the shared UI rate.
@@ -93,6 +101,8 @@ final class CaptureModel {
     let transcription: TranscriptionScheduler
     let store: RecordingStore
     let journal: RecordingJournal
+    /// Nil when the database couldn't open; transcripts then stay in the index until it can.
+    let library: LibraryStore?
 
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var saveTimer: Timer?
@@ -114,9 +124,10 @@ final class CaptureModel {
     private static let saveTickInterval: TimeInterval = 15
     static let silentLevels = [Double](repeating: 0, count: 32)
 
-    init(directory: URL, speechInstaller: ModelInstaller, transcription: TranscriptionScheduler) {
+    init(directory: URL, databaseURL: URL, speechInstaller: ModelInstaller, transcription: TranscriptionScheduler) {
         store = RecordingStore(directory: directory)
         journal = RecordingJournal(directory: directory)
+        library = try? LibraryStore(databaseURL: databaseURL, recordings: store)
         self.speechInstaller = speechInstaller
         self.transcription = transcription
         speechModel = speechInstaller.isInstalled ? .ready : .notDownloaded
@@ -137,6 +148,10 @@ final class CaptureModel {
         } catch {
             problem = .storageFailed
         }
+        if library == nil { problem = .libraryFailed }
+        // The first launch with the database moves every finished transcript out of the index;
+        // later launches finish any move a previous run was stopped in.
+        moveTranscribedIntoLibrary()
         _ = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -327,10 +342,42 @@ final class CaptureModel {
         }
     }
 
-    func setPinned(_ isPinned: Bool, _ recording: Recording) {
-        guard var current = recordings.first(where: { $0.id == recording.id }) else { return }
-        current.isPinned = isPinned
-        save(current)
+    /// Recordings waiting for a transcript, then the saved sessions. A recording still capturing
+    /// isn't listed.
+    var items: [LibraryEntry] {
+        let savedIDs = Set(saved.map(\.id))
+        let pending = recordings
+            .filter { $0.state != .capturing && !savedIDs.contains($0.sessionID) }
+            .map(LibraryEntry.init(pending:))
+        return pending + saved
+    }
+
+    func setPinned(_ isPinned: Bool, _ item: LibraryEntry) {
+        if let recording = item.pendingRecording {
+            guard var current = recordings.first(where: { $0.id == recording.id }) else { return }
+            current.isPinned = isPinned
+            save(current)
+            return
+        }
+        do {
+            try library?.setPinned(isPinned, sessionID: item.id)
+        } catch {
+            problem = .libraryFailed
+        }
+        reloadSaved()
+    }
+
+    func delete(_ item: LibraryEntry) {
+        if let recording = item.pendingRecording {
+            delete(recording)
+            return
+        }
+        do {
+            try library?.delete(sessionID: item.id)
+        } catch {
+            problem = .libraryFailed
+        }
+        reloadSaved()
     }
 
     func delete(_ recording: Recording) {
@@ -339,6 +386,16 @@ final class CaptureModel {
         } catch {
             problem = .storageFailed
         }
+    }
+
+    /// Full-text search over the library, plus a plain match over recordings not in it yet. Each
+    /// match carries the words around it.
+    func search(_ query: String) async -> [(item: LibraryEntry, snippet: String?)] {
+        let pending = LibrarySections.pendingMatches(items, query: query).map { (item: $0, snippet: String?.none) }
+        guard let library else { return pending }
+        let matches = await Task.detached { try? library.search(query) }.value ?? []
+        let byID = Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return pending + matches.compactMap { match in byID[match.sessionId].map { (item: $0, snippet: match.snippet) } }
     }
 
     func journalEntries() -> [JournalEntry] {
@@ -378,7 +435,8 @@ final class CaptureModel {
         // Deleted while it was transcribing.
         guard var current = recordings.first(where: { $0.id == recording.id }) else { return }
         current.state = state
-        save(current)
+        let moved = if case .transcribed = state { moveIntoLibrary(current) } else { false }
+        if !moved { save(current) }
         let transcript: CaptureActivityAttributes.TranscriptStatus = if case .transcribed = state { .ready } else { .failed }
         savedActivities.removeValue(forKey: recording.id)?.end(
             .saved(duration: current.duration, transcript: transcript),
@@ -472,6 +530,71 @@ final class CaptureModel {
         }
     }
 
+    /// Saves a transcribed recording to the library database. False when it couldn't, so the
+    /// caller keeps it in the index and the next launch tries again.
+    private func moveIntoLibrary(_ recording: Recording) -> Bool {
+        guard let library else { return false }
+        do {
+            try library.save(recording)
+        } catch {
+            problem = .libraryFailed
+            return false
+        }
+        recordings = (try? store.load()) ?? recordings.filter { $0.id != recording.id }
+        reloadSaved()
+        return true
+    }
+
+    private func moveTranscribedIntoLibrary() {
+        guard let library else { return }
+        do {
+            try library.importTranscribed()
+        } catch {
+            problem = .libraryFailed
+        }
+        recordings = (try? store.load()) ?? recordings
+        reloadSaved()
+    }
+
+    /// Creates a typed note and returns its id, or nil when the library couldn't take it.
+    func createTypedNote() -> LibraryEntry.ID? {
+        guard let library else {
+            problem = .libraryFailed
+            return nil
+        }
+        do {
+            let id = try library.createTypedNote()
+            reloadSaved()
+            return id
+        } catch {
+            problem = .libraryFailed
+            return nil
+        }
+    }
+
+    func rename(_ item: LibraryEntry, to title: String) {
+        do {
+            try library?.rename(sessionID: item.id, to: title)
+        } catch {
+            problem = .libraryFailed
+        }
+        reloadSaved()
+    }
+
+    /// Reads the library again after a write elsewhere, such as a saved note.
+    func reloadLibrary() {
+        reloadSaved()
+    }
+
+    private func reloadSaved() {
+        guard let library else { return }
+        do {
+            saved = try library.items()
+        } catch {
+            problem = .libraryFailed
+        }
+    }
+
     private func log(_ event: JournalEvent, _ recordingID: UUID?) {
         try? journal.append(event, recordingID: recordingID)
     }
@@ -507,7 +630,7 @@ extension CaptureModel {
 
     /// Fills an empty library with one recording in each state, for screenshots.
     func seedLibrary() {
-        guard recordings.isEmpty else { return }
+        guard recordings.isEmpty, saved.isEmpty else { return }
         let today = Calendar.current.startOfDay(for: Date())
         func at(_ dayOffset: Int, _ hour: Int, _ minute: Int) -> Date {
             today.addingTimeInterval(TimeInterval(dayOffset * 86_400 + hour * 3_600 + minute * 60))
@@ -530,6 +653,7 @@ extension CaptureModel {
             Recording(kind: .meeting, startedAt: at(0, 14, 7), duration: 2_538, state: .transcribed(text: meeting)),
         ]
         for seed in seeds { save(seed) }
+        moveTranscribedIntoLibrary()
     }
 }
 #endif

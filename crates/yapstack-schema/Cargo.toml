@@ -1,0 +1,15 @@
+[package]
+name = "yapstack-schema"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Same 0.32 + `bundled` as the desktop crate and yapstack-sync, so the
+# `rusqlite::Connection` type unifies across them.
+rusqlite = { version = "0.32", features = ["bundled"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

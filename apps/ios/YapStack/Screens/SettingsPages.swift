@@ -82,18 +82,24 @@ struct SpeechRecognitionSettings: View {
 }
 
 struct DictationSettings: View {
+    @Environment(AISettings.self) private var ai
+
     var body: some View {
         List {
             Section {
-                ForEach(DictationSlot.defaults) { slot in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(slot.name)
-                            .foregroundStyle(.ink)
-                        Text("\(slot.style.title) · AI: Off")
-                            .font(.subheadline)
-                            .foregroundStyle(.inkSecondary)
+                ForEach(ai.slots) { slot in
+                    NavigationLink {
+                        DictationSlotView(id: slot.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(slot.name)
+                                .foregroundStyle(.ink)
+                            Text("\(slot.style.title) · AI: \(aiSummary(slot))")
+                                .font(.subheadline)
+                                .foregroundStyle(.inkSecondary)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
-                    .accessibilityElement(children: .combine)
                 }
             } header: {
                 Text("Slots")
@@ -115,67 +121,14 @@ struct DictationSettings: View {
             }
         }
     }
-}
 
-struct AISettings: View {
-    var body: some View {
-        List {
-            Section {
-                NavigationLink {
-                    AIProvidersView()
-                } label: {
-                    LabeledContent("Providers", value: "None connected")
-                }
-            } footer: {
-                Text("YapStack works without AI. Nothing goes to a provider until you connect one.")
-            }
+    private func aiSummary(_ slot: DictationSlot) -> String {
+        switch (slot.model, ai.resolve(.dictation(slot.model))) {
+        case (.off, _): "Off"
+        case (_, .unavailable): "Unavailable"
+        case (.inherit, _): "Follows default"
+        case let (.model(ref), _): displayName(ref)
         }
-    }
-}
-
-/// Every provider the desktop connects to, in its order. Connecting from iPhone isn't built
-/// yet, so each Connect stays disabled and says so.
-struct AIProvidersView: View {
-    var body: some View {
-        List {
-            Section {
-                ForEach(AIProviderKind.allCases) { kind in
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(kind.name)
-                                .foregroundStyle(.ink)
-                            Text(kind.detail)
-                                .font(.subheadline)
-                                .foregroundStyle(.inkSecondary)
-                        }
-                        Spacer(minLength: 8)
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Button("Connect") {}
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(true)
-                            Text("Coming next")
-                                .font(.caption)
-                                .foregroundStyle(.inkSecondary)
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Connect, coming next")
-                    }
-                }
-            } footer: {
-                Text("Connecting a provider on iPhone comes in a later update.")
-            }
-        }
-        .navigationTitle("Providers")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-private extension AIProviderKind {
-    var detail: String {
-        if isLocalServer { return "Runs on your computer" }
-        if needsKey { return "Needs an API key" }
-        return "Any OpenAI-compatible server"
     }
 }
 
