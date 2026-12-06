@@ -104,7 +104,10 @@ mod tests {
         assert!(db.insert_dictation(entry("b", 1_796_392_900)).unwrap());
 
         let rows = db.dictations().unwrap();
-        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        assert_eq!(
+            rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["b", "a"]
+        );
         assert_eq!(rows[1], entry("a", 1_796_392_800));
     }
 
