@@ -13,6 +13,9 @@ export interface SettingEntry {
   /// longer show, so people who know the old names still land somewhere.
   keywords: readonly string[];
   inAdvanced?: true;
+  /// A field inside an item editor: search opens the list's likeliest item
+  /// and lands on this field (`data-item-field`) in the list `list`.
+  item?: { list: string; field: string };
 }
 
 const SPEECH_ENGINE_WORDS = [
@@ -173,23 +176,35 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     id: "dictation-slots",
     page: "dictation",
     title: "Dictation slots",
-    keywords: [
-      "slot",
-      "shortcut",
-      "keybind",
-      "style",
-      "verbatim",
-      "standard",
-      "formal",
-      "casual",
-      "prompt",
-      "output",
-      "paste",
-      "clipboard",
-      "ai rewrite",
-      "model",
-      "profile",
-    ],
+    keywords: ["slot", "dictation mode", "add slot"],
+  },
+  {
+    id: "dictation-slot-shortcut",
+    page: "dictation",
+    title: "Dictation slot shortcut",
+    keywords: ["keybind", "hotkey", "push to talk"],
+    item: { list: "dictation-slots", field: "shortcut" },
+  },
+  {
+    id: "dictation-slot-style",
+    page: "dictation",
+    title: "Dictation slot style",
+    keywords: ["verbatim", "standard", "formal", "casual", "filler words"],
+    item: { list: "dictation-slots", field: "style" },
+  },
+  {
+    id: "dictation-slot-ai",
+    page: "dictation",
+    title: "Dictation slot AI rewrite",
+    keywords: ["ai rewrite", "prompt", "instructions", "model", "profile"],
+    item: { list: "dictation-slots", field: "model" },
+  },
+  {
+    id: "dictation-slot-output",
+    page: "dictation",
+    title: "Dictation slot output",
+    keywords: ["output", "paste", "clipboard", "copy", "new note"],
+    item: { list: "dictation-slots", field: "output" },
   },
   {
     id: "personal-words",
@@ -219,19 +234,35 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     id: "insight-list",
     page: "insights",
     title: "Insights",
-    keywords: [
-      "insight",
-      "cadence",
-      "how often",
-      "threshold",
-      "settle",
-      "min gap",
-      "max wait",
-      "prompt",
-      "type",
-      "model",
-      "profile",
-    ],
+    keywords: ["insight", "add insight"],
+  },
+  {
+    id: "insight-type",
+    page: "insights",
+    title: "Insight type",
+    keywords: ["type", "template", "glossary", "summary", "decisions", "questions"],
+    item: { list: "insight-list", field: "type" },
+  },
+  {
+    id: "insight-cadence",
+    page: "insights",
+    title: "How often an insight updates",
+    keywords: ["cadence", "how often", "threshold", "settle", "min gap", "max wait"],
+    item: { list: "insight-list", field: "cadence" },
+  },
+  {
+    id: "insight-model",
+    page: "insights",
+    title: "Insight model",
+    keywords: ["model", "profile"],
+    item: { list: "insight-list", field: "model" },
+  },
+  {
+    id: "insight-prompt",
+    page: "insights",
+    title: "Insight prompt",
+    keywords: ["prompt", "system prompt", "instructions"],
+    item: { list: "insight-list", field: "prompt" },
   },
   {
     id: "sync",

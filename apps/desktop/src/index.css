@@ -518,6 +518,13 @@
       calc(-1 * var(--spacing) * 4) 0 0 0 var(--reveal-tint),
       calc(var(--spacing) * 4) 0 0 0 var(--reveal-tint);
   }
+  /* A field in an item editor's well tints only to the well's own padding. */
+  [data-settings-card] [data-item-field][data-setting-revealed] {
+    border-radius: var(--radius-sm);
+    box-shadow:
+      calc(-1 * var(--spacing) * 2) 0 0 0 var(--reveal-tint),
+      calc(var(--spacing) * 2) 0 0 0 var(--reveal-tint);
+  }
 
   /* FloatingChatBar collapsible animations */
   [data-slot="collapsible-content"] {

@@ -423,6 +423,17 @@ describe("DictationTab", () => {
       confirm.mockRestore();
     });
 
+    it("returns focus to Delete slot when the confirm is dismissed with Escape", async () => {
+      setupSlots([AI_SLOT]);
+      render(<DictationTab />);
+      await userEvent.click(screen.getByRole("button", { name: "Edit Reply" }));
+      await userEvent.click(screen.getByRole("button", { name: "Delete slot" }));
+      await userEvent.keyboard("{Escape}");
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(slots()).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Delete slot" })).toHaveFocus();
+    });
+
     it("keeps the slot when the delete is cancelled", async () => {
       setupSlots([AI_SLOT]);
       render(<DictationTab />);
@@ -446,11 +457,15 @@ describe("DictationTab", () => {
       useAppStore.setState({ dictationSlotId: null });
     });
 
-    it("deletes the last slot and offers to add one", async () => {
+    it("asks before deleting a slot without a shortcut too, then offers to add one", async () => {
       setupSlots([TEST_SLOT]);
       render(<DictationTab />);
       await userEvent.click(screen.getByRole("button", { name: "Edit Test Dictation" }));
       await userEvent.click(screen.getByRole("button", { name: "Delete slot" }));
+      const dialog = screen.getByRole("alertdialog", { name: "Delete “Test Dictation”?" });
+      expect(dialog).toHaveTextContent("Its settings and instructions are deleted.");
+      expect(slots()).toHaveLength(1);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Delete slot" }));
       expect(slots()).toEqual([]);
       expect(screen.getByText(/No slots yet/)).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Add slot" })).toHaveFocus();

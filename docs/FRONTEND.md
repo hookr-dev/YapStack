@@ -117,29 +117,22 @@ All 25 shadcn-style primitives live under [`apps/desktop/src/components/ui/`](..
 
 **Adding a new primitive:** prefer `npx shadcn add <name>` so the wrapper inherits the project's token conventions. Hand-rolling is fine for app-specific composites (e.g. `ContextPill` and `ChatModelPill` under `components/chat/`, `ModelPicker` under `components/ai/`) — those don't belong in `ui/`.
 
-### Settings slot cards
-
-Per-item config cards in Live insights follow this layout. The **canonical implementation is `InsightCard` in [`InsightCard.tsx`](../apps/desktop/src/components/insights/InsightCard.tsx)**. Dictation slots no longer use it: they follow [Settings item lists](#settings-item-lists) below.
-
-- **Card:** `rounded-lg border p-3 space-y-2`.
-- **Row 1 — identity:** `flex items-center justify-between gap-2` → a compact name `<input>` (`h-6 text-xs font-medium rounded border border-border bg-transparent px-2 max-w-[160px]`) on the left, a `Trash2` delete button (`h-3 w-3`, muted → `hover:text-destructive`) on the right.
-- **Row 2 — controls:** `flex items-center justify-between gap-3`. Each control is its own group — `flex items-center gap-1.5 shrink-0` — with an `text-[11px] text-muted-foreground` label followed by a compact control (`Select` triggers are `!h-6 … text-[11px] px-2 py-0`; the AI model is `<ModelPicker>` from `components/ai/`, the one picker used wherever a model is chosen). **Use `justify-between` to spread the groups edge-to-edge — do not left-pack with `flex-wrap`/`gap-x-*`.** This even distribution is the signature of the pattern.
-- **Body — freeform:** a full-width `textarea` (`w-full rounded-md border bg-muted/50 px-2.5 py-1.5 text-xs resize-none`), shown always or conditionally.
-
-Tab chrome around the cards also matches: a master `Switch` header row (`flex items-center justify-between`), `Separator`s between sections, a `text-xs text-muted-foreground` section label above the card list, and a full-width outline `Button` (`Plus` icon) to add a new card.
-
 ### Settings item lists
 
-A settings page that holds a list of configurable things (dictation slots, `SlotItem` in [`DictationTab.tsx`](../apps/desktop/src/components/settings/DictationTab.tsx)) shows them as a compact list inside one `SettingsSection` card, one item per row with a hairline between:
+A settings page that holds a list of configurable things (dictation slots, live insights) shows them as a compact list inside one `SettingsSection` card. The parts live in [`ItemList.tsx`](../apps/desktop/src/components/settings/ItemList.tsx); `SlotItem` in `DictationTab.tsx` and `InsightItem` in `InsightCard.tsx` use them. Build any new list from the same parts so the pages read as one family.
 
-- **Row.** The whole row is one button (`aria-expanded`, `aria-controls`) that opens the item. It shows the name, a muted one-line summary of the item's choices in the order they apply, the item's shortcut as `KbdKeys` (or "No shortcut"), and a chevron.
-- **Editor.** Opening a row shows its fields in place, indented under it as `SettingRow`s with no hairlines between them. One item is open at a time. Fields follow the order the user decides them in, and a destructive action sits last as a labelled `inline-destructive` button.
-- **Long text.** A freeform field (an AI prompt) spans the editor's width at 12px, starts at three lines, grows with its text and scrolls past its max height (`max-h-32`).
-- **Add.** The section footer's button adds an item, opens it and focuses its name. An empty list says what an item is for.
+- **Row** (`ItemRow`). The whole row is one button (`aria-expanded`, `aria-controls`) that opens the item. It shows the name (14px medium), a muted 12px summary of the item's choices in the order they apply, a trailing hint (a shortcut as `KbdKeys`, "No shortcut", or "Default"), and a chevron. Items are separated by the section's hairline.
+- **Editor.** Opening a row shows its fields in place, in a `bg-muted/50` well (`-mx-2 rounded-md px-2 py-1.5`, the same edges as the row's hover fill) under the row, so the open item's body is set apart by tone rather than by another border or card. Controls in the well are 12px (see the amendment under Settings rows); the well sets that, not the primitives. Settings that only apply to one choice sit in the well under it (an insight's custom cadence knobs under How often). One item is open at a time (`useItemList` in `useItemList.ts`). Fields are `ItemField`s: settings rows at a tighter `py-2`, labels still 14px. Fields follow the order the user decides them in. The name comes first (`ItemNameField`: selected once on add, an emptied name goes back to the old one).
+- **Long text** (`ItemPromptField`). A captioned prompt spans the well at 12px on `bg-card`, starts at three lines, grows with its text and scrolls past `max-h-32`.
+- **Delete** (`ItemDeleteButton`). The last line of the editor is a labelled `inline-destructive` "Delete <noun>" button, always confirmed in the in-app `AlertDialog` (never `window.confirm`, which the dialog plugin makes async). Pass `disabledReason` to block a delete and say why.
+- **Add.** The section footer's button (`data-item-add`) adds an item, opens it and focuses its name. After a delete, focus moves to the next item's row, or to the add button; a cancelled delete returns focus to the Delete button. An empty list says what an item is for.
+- **Search.** Give each field `field="…"` (`data-item-field`) and an index entry with `item: { list, field }`. Picking it opens the list's default or first item (`useItemList(listId, revealId)`) and lands on that field.
 
 ### Settings rows
 
 Every settings page is built from `SettingsSection` and `SettingRow` in [`SettingRow.tsx`](../apps/desktop/src/components/settings/SettingRow.tsx). Page content is `text-sm` (14px), like the main window: row labels are 14px, the description under a label is one muted `text-xs` (12px) line, and section headings are 14px semibold in `foreground`. A page has two to five groups, most-used first, with rare or technical rows in its one `AdvancedFold`. Labels and buttons use sentence case.
+
+**Amendment (owner, 2026-12-05):** row labels and controls are 14px; dense item editors (slots, insights) use 12px controls and prompts. The shared primitives (`SelectTrigger size="xs"`, `Input density="compact"`, `Button size="compact"`, `SegmentedControl`, `ModelPicker variant="field"`) stay at `text-body`; `ui/control-text-size.test.tsx` fails if one changes.
 
 **Layout.** A page sits in one centred column (`max-w-170`, 680px, with `px-6` gutters) that keeps its place at any window width; it never stretches or hugs the left edge. Each `SettingsSection` is a titled group: its heading and description sit above a `card` surface (`rounded-lg border bg-card px-4`), and its rows are separated by hairlines. Every row on a page belongs to a section, including a page's master switch (put it in an untitled section). An `inset` row is a dependent of the row above it and joins it with no hairline between. A section nested in another section draws no card of its own: it is a titled run inside the outer card. Labels and descriptions sit left, controls right-aligned in the row.
 

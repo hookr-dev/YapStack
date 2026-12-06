@@ -9,7 +9,7 @@ describe("searchSettings", () => {
     ["whisper", ["speech-flow", "speech-details"]],
     ["neural engine", ["speech-flow", "speech-details"]],
     ["vad", ["speech-flow"]],
-    ["profile", ["providers", "models", "dictation-slots", "insight-list"]],
+    ["profile", ["providers", "models", "dictation-slot-ai", "insight-model"]],
     ["connection", ["providers", "sync", "agent-setup"]],
   ])("finds where %s lives now", (query, expected) => {
     expect(ids(query)).toEqual(expected);
@@ -21,7 +21,7 @@ describe("searchSettings", () => {
 
   it("finds model settings in AI as well as the speech engine", () => {
     expect(ids("model")).toEqual(
-      expect.arrayContaining(["models", "speech-flow", "speech-details", "dictation-slots"]),
+      expect.arrayContaining(["models", "speech-flow", "speech-details", "dictation-slot-ai", "insight-model"]),
     );
   });
 
