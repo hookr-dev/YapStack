@@ -21,10 +21,10 @@ import { SpeechDetails } from "./SpeechDetails";
 export function AdvancedTab() {
   return (
     <>
-      <Diagnostics />
       <SettingsSection id="speech-details" title="Speech details">
         <SpeechDetails />
       </SettingsSection>
+      <Diagnostics />
       <YourData />
     </>
   );

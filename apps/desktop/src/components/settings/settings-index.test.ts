@@ -5,23 +5,30 @@ const ids = (query: string) => searchSettings(query).map((e) => e.id);
 
 describe("searchSettings", () => {
   it.each([
-    ["parakeet", ["speech-flow", "speech-details"]],
-    ["whisper", ["speech-flow", "speech-details"]],
-    ["neural engine", ["speech-flow", "speech-details"]],
-    ["vad", ["speech-flow"]],
+    ["parakeet", ["speech-details"]],
+    ["whisper", ["speech-details"]],
+    ["neural engine", ["speech-details"]],
+    ["model download", ["speech-details"]],
     ["profile", ["providers", "models", "dictation-slots", "insight-list"]],
     ["connection", ["providers", "sync", "agent-setup"]],
   ])("finds where %s lives now", (query, expected) => {
     expect(ids(query)).toEqual(expected);
   });
 
-  it("finds the accelerator on Transcription and in Advanced", () => {
-    expect(ids("accelerator")).toEqual(["speech-flow", "diagnostics", "speech-details"]);
+  it("finds the accelerator in Advanced", () => {
+    expect(ids("accelerator")).toEqual(["speech-details", "diagnostics"]);
+  });
+
+  it("finds the speech model download and delete in Advanced", () => {
+    for (const query of ["model download", "delete model", "transcription"]) {
+      const [first] = searchSettings(query);
+      expect(first).toMatchObject({ id: "speech-details", page: "advanced" });
+    }
   });
 
   it("finds model settings in AI as well as the speech engine", () => {
     expect(ids("model")).toEqual(
-      expect.arrayContaining(["models", "speech-flow", "speech-details", "dictation-slots"]),
+      expect.arrayContaining(["models", "speech-details", "dictation-slots"]),
     );
   });
 
