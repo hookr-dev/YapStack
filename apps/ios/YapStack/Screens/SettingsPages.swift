@@ -83,6 +83,7 @@ struct SpeechRecognitionSettings: View {
 
 struct DictationSettings: View {
     @Environment(AISettings.self) private var ai
+    @Environment(PersonalWordsSettings.self) private var words
 
     var body: some View {
         List {
@@ -94,7 +95,7 @@ struct DictationSettings: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(slot.name)
                                 .foregroundStyle(.ink)
-                            Text("\(slot.style.title) · AI: \(aiSummary(slot))")
+                            Text(slot.enabled ? "\(slot.style.title) · AI: \(aiSummary(slot))" : "Off")
                                 .font(.subheadline)
                                 .foregroundStyle(.inkSecondary)
                         }
@@ -104,7 +105,17 @@ struct DictationSettings: View {
             } header: {
                 Text("Slots")
             } footer: {
-                Text("The same slots as on your computer. On iPhone, the keyboard writes what it hears for now.")
+                Text("The same slots as on your computer. The keyboard dictates with the one you pick: tap its name beside the microphone, or hold the microphone.")
+            }
+
+            Section {
+                NavigationLink {
+                    PersonalWordsView()
+                } label: {
+                    LabeledContent("Personal words", value: words.words.isEmpty ? "None" : "\(words.words.count)")
+                }
+            } footer: {
+                Text("Names and terms written your way in every slot, even Verbatim.")
             }
 
             Section("Styles") {

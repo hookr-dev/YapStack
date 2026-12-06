@@ -19,7 +19,19 @@ struct DictationSlotView: View {
         let resolution = ai.resolve(.dictation(slot.model))
         return List {
             Section {
-                LabeledContent("Style", value: slot.style.title)
+                SlotNameField(id: id, saved: slot.name)
+                Toggle("In the keyboard", isOn: Binding(get: { slot.enabled }, set: { ai.setSlotEnabled(id, $0) }))
+                    .disabled(slot.enabled && ai.slots.filter(\.enabled).count == 1)
+            } footer: {
+                Text(slot.enabled && ai.slots.filter(\.enabled).count == 1
+                    ? "This is the only slot that's on, so the keyboard keeps it."
+                    : "Slots that are on are listed when you hold the keyboard's microphone.")
+            }
+
+            Section {
+                Picker("Style", selection: Binding(get: { slot.style }, set: { ai.setSlotStyle(id, $0) })) {
+                    ForEach(DictationStyle.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
             } footer: {
                 Text(slot.style.hint)
             }
@@ -68,6 +80,32 @@ struct DictationSlotView: View {
         case .unavailable:
             return "If the rewrite can’t run, you get the text without it and see why. YapStack never tries another provider."
         }
+    }
+}
+
+/// Saves on Return or on leaving the field; a blank name goes back to the saved one.
+private struct SlotNameField: View {
+    @Environment(AISettings.self) private var ai
+    let id: String
+    let saved: String
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Name", text: $name)
+            .foregroundStyle(.ink)
+            .focused($focused)
+            .submitLabel(.done)
+            .accessibilityLabel("Name")
+            .onAppear { name = saved }
+            .onSubmit(commit)
+            .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
+            .onDisappear(perform: commit)
+    }
+
+    private func commit() {
+        ai.setSlotName(id, name)
+        name = ai.slot(id)?.name ?? saved
     }
 }
 
@@ -136,7 +174,7 @@ private struct TryRewriteSection: View {
         } header: {
             Text("Try it")
         } footer: {
-            Text("The keyboard on iPhone writes what it hears for now. Slots come to it in a later update.")
+            Text("Rewrites the text as typed here, without the style. Dictations in the keyboard get the style first, then this rewrite.")
         }
         #if DEBUG
         .task {

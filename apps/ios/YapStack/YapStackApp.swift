@@ -12,6 +12,7 @@ enum PreferenceKey {
 struct YapStackApp: App {
     @State private var model: CaptureModel
     @State private var ai: AISettings
+    @State private var personalWords = PersonalWordsSettings(file: PersonalWord.sharedFile())
     private let router: CaptureRouter
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @AppStorage(PreferenceKey.firstRunDone) private var firstRunDone = false
@@ -57,6 +58,7 @@ struct YapStackApp: App {
         }
         .environment(model)
         .environment(ai)
+        .environment(personalWords)
         .tint(.ink)
         .onOpenURL { url in
             guard let request = DictationRequest(url: url) else { return }
