@@ -70,7 +70,8 @@ struct DictationOutboxTests {
         try outbox.post(record)
         let values = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
         #expect(values.isExcludedFromBackup == true)
-        #if os(iOS)
+        // The simulator accepts the option but records no protection class; only a device does.
+        #if os(iOS) && !targetEnvironment(simulator)
         let file = directory.appending(path: "\(record.id.uuidString).json")
         let protection = try FileManager.default.attributesOfItem(atPath: file.path)[.protectionKey] as? FileProtectionType
         #expect(protection == .complete)
