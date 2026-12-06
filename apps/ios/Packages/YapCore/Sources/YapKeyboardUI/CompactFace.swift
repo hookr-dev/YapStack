@@ -111,9 +111,15 @@ private struct VoiceLine: View {
         case .starting:
             hint("Starting the microphone…")
         default:
-            switch state.availability {
-            case .cold: ColdHint(dictatesHere: state.dictatesHere)
-            case let .ready(until): ReadyLine(until: until, end: state.onEndSession)
+            if let failure = state.failure {
+                Explanation(headline: failure.headline, detail: failure.detail)
+            } else if state.strip.lane == .warning, let warning = state.warning {
+                Explanation(headline: warning.message, detail: warning.detail)
+            } else {
+                switch state.availability {
+                case .cold: ColdHint(dictatesHere: state.dictatesHere)
+                case let .ready(until): ReadyLine(until: until, end: state.onEndSession)
+                }
             }
         }
     }
@@ -136,6 +142,28 @@ struct KeyFace: ButtonStyle {
         configuration.label
             .background(configuration.isPressed ? pressedFill : fill, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
             .contentShape(Rectangle())
+    }
+}
+
+/// The whole sentence behind the strip's short error or warning, in place of the hint about the
+/// next tap: that tap would only meet the same problem.
+private struct Explanation: View {
+    let headline: String
+    let detail: String
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Text(headline)
+                .font(.subheadline)
+                .foregroundStyle(KeyboardPalette.glyph)
+            Text(detail)
+                .font(.footnote)
+                .foregroundStyle(KeyboardPalette.secondaryGlyph)
+        }
+        .multilineTextAlignment(.center)
+        .lineLimit(2)
+        .minimumScaleFactor(0.85)
+        .accessibilityHidden(true)
     }
 }
 
@@ -202,6 +230,8 @@ struct LevelBars: View {
     let isLive: Bool
     var height: CGFloat = 48
     var capacity = 47
+    /// Narrower than its full width when the space is short, dropping the oldest bars.
+    var yieldsWidth = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let barWidth: CGFloat = 3
@@ -216,8 +246,9 @@ struct LevelBars: View {
             for index in 0..<capacity {
                 let level = index < capacity - bars.count ? 0 : bars[index - (capacity - bars.count)]
                 let height = Self.flat + level * (size.height - Self.flat)
+                // Laid out from the right, so a narrower frame clips the oldest bars.
                 let rect = CGRect(
-                    x: CGFloat(index) * (Self.barWidth + Self.gap),
+                    x: size.width - CGFloat(capacity - index) * (Self.barWidth + Self.gap) + Self.gap,
                     y: (size.height - height) / 2,
                     width: Self.barWidth,
                     height: height
@@ -230,9 +261,13 @@ struct LevelBars: View {
                 )
             }
         }
-        .frame(width: CGFloat(capacity) * (Self.barWidth + Self.gap) - Self.gap, height: height)
+        .frame(minWidth: yieldsWidth ? 0 : width, maxWidth: width)
+        .frame(height: height)
+        .clipped()
         .accessibilityHidden(true)
     }
+
+    private var width: CGFloat { CGFloat(capacity) * (Self.barWidth + Self.gap) - Self.gap }
 
     /// Under Reduce Motion the bars hold still and only their height follows the current level.
     private var displayed: [Double] {

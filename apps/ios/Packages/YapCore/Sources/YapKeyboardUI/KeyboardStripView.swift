@@ -5,17 +5,18 @@ import YapCore
 /// The 40pt strip over either face. Its slots are fixed and only their content changes
 /// (`KeyboardStrip` decides it): the mark and the face key, the lane, recents or pause, the mic.
 ///
-/// One system for every item: a 44pt touch frame around a 32pt face, all on the strip's centre
-/// line, glyphs at 17pt regular (the system toolbar size). Touch frames start at the key grid's
-/// 6pt side inset, so every face sits a key gap further in: 12pt from the glass edge, which clears
-/// its rounded top corners. Neighbouring faces, and the lane's content, are 12pt apart.
+/// One system for every item: a touch frame 44pt wide and the strip's 40pt tall (`touchHeight`)
+/// around a 32pt face, all on the strip's centre line, glyphs at 17pt regular (the system toolbar
+/// size). Touch frames start at the key grid's 6pt side inset, so every face sits a key gap
+/// further in: 12pt from the glass edge, which clears its rounded top corners. Neighbouring
+/// faces, and the lane's content, are 12pt apart.
 struct KeyboardStripView: View {
     let state: KeyboardState
     /// The compact face carries its own large mic, so the strip leaves that slot out.
     var showsMic = true
 
     /// The touch frame of every strip item.
-    static let hitSize: CGFloat = 44
+    nonisolated static let hitSize: CGFloat = 44
     /// The visible face of every strip item: key faces, the mic, the lane's capsules and chips.
     static let faceSize: CGFloat = 32
     /// The keys' corner radius, shared by every strip face that isn't a capsule.
@@ -47,9 +48,9 @@ struct KeyboardStripView: View {
             }
             if !showsMic, state.showsGlobeKey {
                 GlobeKey(state: state, width: Self.faceSize, height: Self.faceSize)
-                    .frame(width: Self.hitSize, height: Self.hitSize)
+                    .frame(width: Self.hitSize, height: KeyboardState.stripHeight)
             }
-            StripLane(state: state, lane: strip.lane)
+            StripLane(state: state, strip: strip)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             companion(strip.companion)
                 .frame(width: Self.hitSize)
@@ -59,6 +60,7 @@ struct KeyboardStripView: View {
         }
         .padding(.horizontal, Self.edgeInset)
         .frame(height: KeyboardState.stripHeight)
+        .environment(\.touchHeight, KeyboardState.stripHeight)
     }
 
     @ViewBuilder private func companion(_ companion: KeyboardStrip.Companion) -> some View {
@@ -78,6 +80,13 @@ struct KeyboardStripView: View {
     }
 }
 
+extension EnvironmentValues {
+    /// The height of a touch frame. In the strip it is the strip's own height: a taller frame
+    /// would hang outside the keyboard's view, where it gets no touches and VoiceOver reports it
+    /// in the view's coordinates instead of the screen's.
+    @Entry var touchHeight: CGFloat = KeyboardStripView.hitSize
+}
+
 /// A 32pt key face in a 44pt touch frame. Plain glyph at rest; the face shows when pressed or
 /// when its panel is open.
 private struct StripKey<Glyph: View>: View {
@@ -87,6 +96,7 @@ private struct StripKey<Glyph: View>: View {
     let action: () -> Void
     @ViewBuilder var glyph: Glyph
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.touchHeight) private var touchHeight
 
     var body: some View {
         Button(action: action) {
@@ -101,7 +111,7 @@ private struct StripKey<Glyph: View>: View {
             .frame(width: KeyboardStripView.faceSize, height: KeyboardStripView.faceSize)
             .background(isActive ? KeyboardPalette.functionKey : .clear,
                         in: RoundedRectangle(cornerRadius: KeyboardStripView.faceRadius, style: .continuous))
-            .frame(width: KeyboardStripView.hitSize, height: KeyboardStripView.hitSize)
+            .frame(width: KeyboardStripView.hitSize, height: touchHeight)
             .contentShape(.rect)
         }
         .buttonStyle(StripPress())
@@ -140,6 +150,7 @@ struct MicKey: View {
     var touchMargin: CGFloat = (KeyboardStripView.hitSize - KeyboardStripView.faceSize) / 2
     /// Set when a long press opened the slot list, so the release that ends it doesn't dictate.
     @State private var longPressed = false
+    @Environment(\.touchHeight) private var touchHeight
 
     var body: some View {
         Button(action: action) {
@@ -161,8 +172,9 @@ struct MicKey: View {
                 }
             }
             .frame(width: size.width, height: size.height)
-            .padding(touchMargin)
-            .frame(minWidth: KeyboardStripView.hitSize, minHeight: KeyboardStripView.hitSize)
+            .padding(.horizontal, touchMargin)
+            .padding(.vertical, min(touchMargin, max(0, (touchHeight - size.height) / 2)))
+            .frame(minWidth: KeyboardStripView.hitSize, minHeight: touchHeight)
             .contentShape(.rect)
         }
         .buttonStyle(PressScaleStyle())
@@ -236,12 +248,12 @@ private struct ProcessingRing: View {
 
 private struct StripLane: View {
     let state: KeyboardState
-    let lane: KeyboardStrip.Lane
+    let strip: KeyboardStrip
 
     var body: some View {
         Group {
-            switch lane {
-            case .dictation: DictationStatusLine(state: state)
+            switch strip.lane {
+            case .dictation: DictationStatusLine(state: state, showsProgress: strip.showsProgress)
             case .rescued: RescuedChip(state: state)
             case .warning: WarningLine(state: state)
             case .suggestions: SuggestionRow(state: state)
@@ -254,20 +266,22 @@ private struct StripLane: View {
     }
 }
 
-/// Status while dictating, and the receipt after: cancel, time, level; or words and Undo.
+/// Status while dictating, and the receipt after: cancel, time, level; or words and Undo. On the
+/// compact face (`showsProgress` false) the face under the strip draws the status and the level.
 private struct DictationStatusLine: View {
     let state: KeyboardState
+    let showsProgress: Bool
 
     var body: some View {
         HStack(spacing: 6) {
             switch state.phase {
             case .opening:
-                label("Opening YapStack…")
+                if showsProgress { FittingLabel(["Opening YapStack…", "Opening…"]) }
                 Spacer(minLength: 0)
                 Button("Cancel", action: state.onCancel).buttonStyle(TextAction())
             case .starting:
                 CancelButton(state: state)
-                label("Starting…")
+                if showsProgress { label("Starting…") }
                 Spacer(minLength: 0)
             case let .listening(startedAt):
                 CancelButton(state: state)
@@ -275,7 +289,9 @@ private struct DictationStatusLine: View {
                     TimelineView(.periodic(from: startedAt, by: 1)) { context in
                         Elapsed(seconds: context.date.timeIntervalSince(startedAt))
                     }
-                    LevelBars(levels: state.levels, isLive: true, height: 20, capacity: 18)
+                    if showsProgress {
+                        LevelBars(levels: state.levels, isLive: true, height: 20, capacity: 18, yieldsWidth: true)
+                    }
                 }
                 Spacer(minLength: 0)
             case let .paused(elapsed):
@@ -289,7 +305,10 @@ private struct DictationStatusLine: View {
                 label("Transcribing…")
                 Spacer(minLength: 0)
             case let .rewriting(provider):
-                label("Rewriting · \(provider)")
+                if showsProgress {
+                    FittingLabel(["Rewriting · \(provider)", "Rewriting…"])
+                        .accessibilityLabel("Rewriting with \(provider)")
+                }
                 Spacer(minLength: 0)
                 Button("Skip", action: state.onSkipRewrite)
                     .buttonStyle(CapsuleAction())
@@ -335,6 +354,7 @@ private struct DictationStatusLine: View {
 private struct AINoticeButton: View {
     let state: KeyboardState
     let notice: AINotice
+    @Environment(\.touchHeight) private var touchHeight
 
     var body: some View {
         Button { state.panel = .slots } label: {
@@ -349,7 +369,7 @@ private struct AINoticeButton: View {
                     .minimumScaleFactor(0.85)
                     .multilineTextAlignment(.leading)
             }
-            .frame(minHeight: KeyboardStripView.hitSize)
+            .frame(minHeight: touchHeight)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -361,6 +381,7 @@ private struct AINoticeButton: View {
 /// opens the slot list.
 private struct SlotChip: View {
     let state: KeyboardState
+    @Environment(\.touchHeight) private var touchHeight
 
     var body: some View {
         if let slot = state.slot {
@@ -379,7 +400,7 @@ private struct SlotChip: View {
                     }
                     .padding(.horizontal, 10)
                     .frame(height: KeyboardStripView.faceSize)
-                    .frame(minHeight: KeyboardStripView.hitSize)
+                    .frame(minHeight: touchHeight)
                     .contentShape(.rect)
                 }
                 .buttonStyle(ChipPress())
@@ -406,6 +427,7 @@ private struct ChipPress: ButtonStyle {
 /// get one action that discards at once.
 private struct CancelButton: View {
     let state: KeyboardState
+    @Environment(\.touchHeight) private var touchHeight
 
     var body: some View {
         let armed = state.discardConfirmation.armedAt != nil
@@ -418,7 +440,7 @@ private struct CancelButton: View {
             .padding(.horizontal, armed ? 10 : 0)
             .frame(minWidth: KeyboardStripView.faceSize, minHeight: KeyboardStripView.faceSize)
             .background(armed ? KeyboardPalette.ink : KeyboardPalette.functionKey, in: .capsule)
-            .frame(minHeight: KeyboardStripView.hitSize)
+            .frame(minHeight: touchHeight)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -444,6 +466,7 @@ private struct CancelButton: View {
     }
 }
 
+/// The recording time, which never shrinks or truncates: the level bars beside it give way first.
 private struct Elapsed: View {
     let seconds: TimeInterval
 
@@ -452,6 +475,29 @@ private struct Elapsed: View {
         Text(String(format: "%d:%02d", whole / 60, whole % 60))
             .font(.subheadline.monospacedDigit().weight(.semibold))
             .foregroundStyle(KeyboardPalette.glyph)
+            .fixedSize()
+            .layoutPriority(1)
+    }
+}
+
+/// One line of status in the first of its wordings that fits the lane, longest first, so a
+/// narrow strip gets a shorter phrase rather than a truncated one.
+private struct FittingLabel: View {
+    let candidates: [String]
+
+    init(_ candidates: [String]) {
+        self.candidates = candidates
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            ForEach(candidates, id: \.self) { text in
+                Text(text)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(KeyboardPalette.glyph)
+                    .lineLimit(1)
+            }
+        }
     }
 }
 
@@ -481,15 +527,18 @@ private struct RescuedChip: View {
                 Image(systemName: "exclamationmark.circle")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(KeyboardPalette.failure)
-                Text(failure.headline)
+                    .accessibilityHidden(true)
+                Text(failure.stripLabel)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(KeyboardPalette.glyph)
                     .lineLimit(2)
-                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityHint(failure.detail)
-                Button(failure.actionTitle) { state.onFailureAction(failure.action) }
+                    .accessibilityLabel(failure.sentence)
+                Button(failure.action.title) { state.onFailureAction(failure.action) }
                     .buttonStyle(CapsuleAction())
+                    .accessibilityLabel(failure.action.accessibilityLabel)
+                    .accessibilityHint(failure.detail)
             }
         }
     }
@@ -501,14 +550,21 @@ private struct WarningLine: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(state.warning?.message ?? "")
+            if let warning = state.warning {
+                // The sentence where it fits in the strip's two lines; otherwise a shorter one.
+                ViewThatFits(in: .vertical) {
+                    Text(warning.message).fixedSize(horizontal: false, vertical: true)
+                    Text(warning.shortMessage).fixedSize(horizontal: false, vertical: true)
+                }
                 .font(.footnote)
                 .foregroundStyle(KeyboardPalette.secondaryGlyph)
-                .lineLimit(2)
-                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(warning.message)
+            }
             Button("Settings", action: state.onOpenSettings)
                 .buttonStyle(CapsuleAction())
+                .accessibilityLabel("Open Settings")
         }
     }
 }
@@ -519,18 +575,39 @@ extension KeyboardStrip.Warning {
         case .fullAccess: "Allow Full Access to dictate"
         }
     }
+
+    var shortMessage: String {
+        switch self {
+        case .fullAccess: "Full Access off"
+        }
+    }
+
+    /// Where to fix it, under the strip on the compact face.
+    var detail: String {
+        switch self {
+        case .fullAccess: "Tap Settings, then Keyboards › Allow Full Access."
+        }
+    }
 }
 
 /// Three equal slots split by 24pt hairlines, as Apple's bar is. Text is 16pt, a point under
-/// Apple's, because these slots are half as wide (the lane sits between fixed keys); it shrinks to
-/// 70% before it truncates. The typed word sits in quotes on the left; a correction in the middle
+/// Apple's, because these slots are half as wide (the lane sits between fixed keys). When a word
+/// doesn't fit, all three shrink together, to 70% at most, so the row keeps one size; past that
+/// the long word truncates. The typed word sits in quotes on the left; a correction in the middle
 /// gets a key face, the mark that it is the one Apple would apply, and the hairlines beside that
 /// face step aside. Suggestions swap instantly, with no crossfade.
 private struct SuggestionRow: View {
     let state: KeyboardState
+    @State private var width: CGFloat = 0
+    @Environment(\.touchHeight) private var touchHeight
+
+    private static let fontSize: CGFloat = 16
+    private static let minimumScale: CGFloat = 0.7
+    private static let textInset: CGFloat = 4
 
     var body: some View {
         let suggestions = state.suggestions
+        let scale = Self.scale(for: suggestions, width: width)
         HStack(spacing: 0) {
             ForEach(Array(suggestions.slots.enumerated()), id: \.offset) { index, slot in
                 if index > 0 {
@@ -540,18 +617,17 @@ private struct SuggestionRow: View {
                 }
                 let marked = index == 1 && suggestions.middleIsCorrection
                 Button { state.onSuggestion(slot) } label: {
-                    Text(slot.isTyped ? "“\(slot.text)”" : slot.text)
-                        .font(.system(size: 16, weight: marked ? .semibold : .regular))
+                    Text(Self.displayed(slot))
+                        .font(.system(size: Self.fontSize * scale, weight: marked ? .semibold : .regular))
                         .foregroundStyle(KeyboardPalette.glyph)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.7)
                         .allowsTightening(true)
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, Self.textInset)
                         // minWidth 0 makes the three slots equal, whatever their words.
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: KeyboardStripView.faceSize)
                         .background(marked ? KeyboardPalette.letterKey : .clear,
                                     in: RoundedRectangle(cornerRadius: KeyboardStripView.faceRadius, style: .continuous))
-                        .frame(minHeight: KeyboardStripView.hitSize)
+                        .frame(minHeight: touchHeight)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -559,6 +635,29 @@ private struct SuggestionRow: View {
             }
         }
         .transaction { $0.animation = nil }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    private static func displayed(_ slot: SuggestionSlots.Slot) -> String {
+        slot.isTyped ? "“\(slot.text)”" : slot.text
+    }
+
+    /// The largest size, in half points, at which every word fits its slot. Each size is measured
+    /// on its own: San Francisco tracks wider as it gets smaller, so widths don't scale linearly.
+    private static func scale(for suggestions: SuggestionSlots, width: CGFloat) -> CGFloat {
+        let slots = suggestions.slots
+        guard width > 0, !slots.isEmpty else { return 1 }
+        let room = (width - CGFloat(slots.count - 1) * 0.5) / CGFloat(slots.count) - 2 * textInset
+        func fits(_ size: CGFloat) -> Bool {
+            slots.enumerated().allSatisfy { index, slot in
+                let weight: UIFont.Weight = index == 1 && suggestions.middleIsCorrection ? .semibold : .regular
+                let font = UIFont.systemFont(ofSize: size, weight: weight)
+                return (displayed(slot) as NSString).size(withAttributes: [.font: font]).width <= room
+            }
+        }
+        var size = fontSize
+        while size > fontSize * minimumScale, !fits(size) { size -= 0.5 }
+        return max(minimumScale, size / fontSize)
     }
 
     private static func accessibilityLabel(for slot: SuggestionSlots.Slot) -> String {
@@ -570,17 +669,10 @@ private struct SuggestionRow: View {
     }
 }
 
-extension KeyboardFailure {
-    var actionTitle: String {
-        switch action {
-        case .dictateInApp, .openApp: "Open"
-        case .retry: "Retry"
-        }
-    }
-}
-
 /// A raised capsule, like a key: Undo, Insert, Settings.
 struct CapsuleAction: ButtonStyle {
+    @Environment(\.touchHeight) private var touchHeight
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
@@ -591,20 +683,22 @@ struct CapsuleAction: ButtonStyle {
             .frame(height: KeyboardStripView.faceSize)
             .background(configuration.isPressed ? KeyboardPalette.pressedLetterKey : KeyboardPalette.letterKey, in: .capsule)
             .shadow(color: KeyboardPalette.keyShadow, radius: 0, x: 0, y: 1)
-            .frame(minHeight: KeyboardStripView.hitSize)
+            .frame(minHeight: touchHeight)
             .contentShape(.capsule)
     }
 }
 
 /// A quiet text button: Cancel, Done.
 struct TextAction: ButtonStyle {
+    @Environment(\.touchHeight) private var touchHeight
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(KeyboardPalette.secondaryGlyph)
             .opacity(configuration.isPressed ? 0.5 : 1)
             .padding(.horizontal, 8)
-            .frame(minHeight: KeyboardStripView.hitSize)
+            .frame(minHeight: touchHeight)
             .contentShape(.rect)
     }
 }
