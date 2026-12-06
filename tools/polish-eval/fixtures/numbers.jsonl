@@ -1,0 +1,31 @@
+{"capability": "numbers", "raw": "Can we move the standup to ten thirty am", "expected": "Can we move the standup to 10:30 am"}
+{"capability": "numbers", "raw": "The flight lands at six forty five p.m.", "expected": "The flight lands at 6:45 p.m."}
+{"capability": "numbers", "raw": "I'll call you back at four fifteen", "expected": "I'll call you back at 4:15"}
+{"capability": "numbers", "raw": "The dentist is at eleven o'clock", "expected": "The dentist is at 11 o'clock"}
+{"capability": "numbers", "raw": "The plan costs twelve dollars a month", "expected": "The plan costs $12 a month"}
+{"capability": "numbers", "raw": "Lunch was eighteen dollars and forty cents", "expected": "Lunch was $18.40"}
+{"capability": "numbers", "raw": "We closed a two million dollar round", "expected": "We closed a $2 million round"}
+{"capability": "numbers", "raw": "Conversion is up thirty percent this week", "expected": "Conversion is up 30% this week"}
+{"capability": "numbers", "raw": "The test covers ninety nine point nine percent of cases", "expected": "The test covers 99.9% of cases"}
+{"capability": "numbers", "raw": "We need forty chairs for the event", "expected": "We need 40 chairs for the event"}
+{"capability": "numbers", "raw": "The repo has about twelve thousand stars", "expected": "The repo has about 12,000 stars"}
+{"capability": "numbers", "raw": "Our office moved in twenty nineteen", "expected": "Our office moved in 2019"}
+{"capability": "numbers", "raw": "That was the thirty first of March", "expected": "That was the 31st of March"}
+{"capability": "numbers", "raw": "This is our fifteenth release", "expected": "This is our 15th release"}
+{"capability": "numbers", "raw": "Give me three or four days", "expected": "Give me three or four days"}
+{"capability": "numbers", "raw": "Wait two to twelve weeks for delivery", "expected": "Wait 2 to 12 weeks for delivery"}
+{"capability": "numbers", "raw": "I have two kids and one dog", "expected": "I have two kids and one dog"}
+{"capability": "numbers", "raw": "Fifteen people signed up yesterday.", "expected": "Fifteen people signed up yesterday."}
+{"capability": "numbers", "raw": "She was the first to reply", "expected": "She was the first to reply"}
+{"capability": "numbers", "raw": "It is one of the best", "expected": "It is one of the best"}
+{"capability": "numbers", "raw": "We are on cloud nine", "expected": "We are on cloud nine"}
+{"capability": "numbers", "raw": "Our support runs twenty four seven", "expected": "Our support runs twenty four seven"}
+{"capability": "numbers", "raw": "That is a catch twenty two", "expected": "That is a catch twenty two"}
+{"capability": "numbers", "raw": "They signed it at the eleventh hour", "expected": "They signed it at the eleventh hour"}
+{"capability": "numbers", "raw": "Take a thirty second break", "expected": "Take a thirty second break"}
+{"capability": "numbers", "raw": "My PIN is four four two one", "expected": "My PIN is four four two one"}
+{"capability": "numbers", "raw": "The Fortune Five Hundred list is out", "expected": "The Fortune Five Hundred list is out"}
+{"capability": "numbers", "raw": "Bump the version to v3.12 and wait fifteen minutes", "expected": "Bump the version to v3.12 and wait 15 minutes"}
+{"capability": "numbers", "raw": "Meet me at three thirty", "expected": "Meet me at 3:30"}
+{"capability": "numbers", "raw": "It's three thirty already", "expected": "It's 3:30 already"}
+{"capability": "numbers", "raw": "a twenty-five-year-old building", "expected": "a 25-year-old building"}

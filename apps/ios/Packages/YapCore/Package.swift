@@ -15,7 +15,8 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.2", traits: []),
     ],
     targets: [
-        .target(name: "YapCore"),
+        // The model catalogue is a verbatim copy of the desktop's `lib/model-catalogue.json`.
+        .target(name: "YapCore", resources: [.copy("Resources/model-catalogue.json")]),
         .target(name: "YapKeyboardUI", dependencies: ["YapCore"], resources: [.process("Resources")]),
         // Linked by the app only. The keyboard never loads a speech model.
         .target(name: "YapSpeech", dependencies: ["YapCore", .product(name: "FluidAudio", package: "FluidAudio")]),

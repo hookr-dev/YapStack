@@ -1,6 +1,8 @@
 # Fixtures
 
 - `level-vectors.json`: the level vectors every platform's level helper must reproduce.
+- `model-resolver-vectors.json`: a verbatim copy of the desktop resolver's vectors (`apps/desktop/src/lib/model-resolver-vectors.json`, from `feat/settings-refresh`). `ModelResolverTests` checks the Swift resolver against every case. Copy the file again when the desktop's changes.
+- `model-catalogue-vectors.json`: a verbatim copy of the desktop catalogue's vectors (`apps/desktop/src/lib/model-catalogue-vectors.json`). `ModelCatalogueTests` checks the Swift catalogue rules and search ranking against every case. The catalogue data itself is `Sources/YapCore/Resources/model-catalogue.json`, a verbatim copy of `apps/desktop/src/lib/model-catalogue.json`; when both apps are in one checkout, `ModelCatalogueTests` fails if either copy drifts. Copy both files again when the desktop's change.
 - `dictation-slots.json`: the desktop's default dictation slots (`DEFAULT_DICTATION_SLOTS` in `apps/desktop/src/stores/appStore.ts`). Prompts are stored as SHA-256 hashes to keep the file small. `DictationSlotTests` checks `DictationSlot.defaults` against it.
 
 ## Regenerating `dictation-slots.json`

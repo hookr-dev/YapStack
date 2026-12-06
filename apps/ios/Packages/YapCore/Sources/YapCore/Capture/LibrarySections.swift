@@ -1,18 +1,27 @@
 import Foundation
 
-/// One run of the library list: the pinned recordings, or one day's recordings.
+/// One run of the library list: recordings still waiting for a transcript, the pinned sessions,
+/// one day's sessions, or a search's matches.
 public struct LibrarySection: Identifiable, Equatable, Sendable {
     public enum ID: Hashable, Sendable {
+        case pending
         case pinned
         case day(Date)
+        case results
     }
 
     public let id: ID
     public let title: String
-    public let recordings: [Recording]
+    public let items: [LibraryEntry]
+
+    public init(id: ID, title: String, items: [LibraryEntry]) {
+        self.id = id
+        self.title = title
+        self.items = items
+    }
 }
 
-/// Groups and labels recordings the way the desktop's session list does: newest first, day
+/// Groups and labels the library the way the desktop's session list does: newest first, day
 /// headers of Today, Yesterday, then "Friday, Nov 28", and the desktop's "2h ago" times.
 public struct LibrarySections: Sendable {
     public let now: Date
@@ -23,30 +32,46 @@ public struct LibrarySections: Sendable {
         self.calendar = calendar
     }
 
-    /// Pinned recordings lead in their own section and aren't repeated under their day.
-    /// A non-empty query keeps recordings whose title or transcript contains it.
-    public func sections(of recordings: [Recording], matching query: String = "") -> [LibrarySection] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matching = recordings
-            .filter { query.isEmpty || Self.recording($0, matches: query) }
-            .sorted { $0.startedAt > $1.startedAt }
-
+    /// Recordings without a transcript yet lead, above everything saved. Pinned sessions follow
+    /// in their own section and aren't repeated under their day.
+    public func sections(of items: [LibraryEntry]) -> [LibrarySection] {
+        let newestFirst = items.sorted { $0.startedAt > $1.startedAt }
         var sections: [LibrarySection] = []
-        let pinned = matching.filter(\.isPinned)
-        if !pinned.isEmpty {
-            sections.append(LibrarySection(id: .pinned, title: "Pinned", recordings: pinned))
+        let pending = newestFirst.filter { $0.pendingRecording != nil }
+        if !pending.isEmpty {
+            sections.append(LibrarySection(id: .pending, title: "Not transcribed yet", items: pending))
         }
-        var days: [(day: Date, recordings: [Recording])] = []
-        for recording in matching where !recording.isPinned {
-            let day = calendar.startOfDay(for: recording.startedAt)
+        let saved = newestFirst.filter { $0.pendingRecording == nil }
+        let pinned = saved.filter(\.isPinned)
+        if !pinned.isEmpty {
+            sections.append(LibrarySection(id: .pinned, title: "Pinned", items: pinned))
+        }
+        var days: [(day: Date, items: [LibraryEntry])] = []
+        for item in saved where !item.isPinned {
+            let day = calendar.startOfDay(for: item.startedAt)
             if days.last?.day == day {
-                days[days.count - 1].recordings.append(recording)
+                days[days.count - 1].items.append(item)
             } else {
-                days.append((day, [recording]))
+                days.append((day, [item]))
             }
         }
-        sections += days.map { LibrarySection(id: .day($0.day), title: dayTitle($0.day), recordings: $0.recordings) }
+        sections += days.map { LibrarySection(id: .day($0.day), title: dayTitle($0.day), items: $0.items) }
         return sections
+    }
+
+    /// Search over recordings not yet in the library database, which full-text search can't reach:
+    /// those whose title or transcript contains the query, newest first.
+    public static func pendingMatches(_ items: [LibraryEntry], query: String) -> [LibraryEntry] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return [] }
+        return items
+            .filter { item in
+                guard let recording = item.pendingRecording else { return false }
+                if item.title.localizedStandardContains(query) { return true }
+                if case .transcribed(let text) = recording.state { return text.localizedStandardContains(query) }
+                return false
+            }
+            .sorted { $0.startedAt > $1.startedAt }
     }
 
     public func dayTitle(_ date: Date) -> String {
@@ -70,9 +95,10 @@ public struct LibrarySections: Sendable {
         return date.formatted(format.month(.abbreviated).day())
     }
 
-    /// A row's second line: "2h ago · 48 min".
-    public func detail(for recording: Recording) -> String {
-        "\(relativeTime(recording.startedAt)) · \(Self.length(recording.duration))"
+    /// A row's second line: "2h ago · 48 min", or the time alone for a session without a length.
+    public func detail(for item: LibraryEntry) -> String {
+        guard let duration = item.duration else { return relativeTime(item.startedAt) }
+        return "\(relativeTime(item.startedAt)) · \(Self.length(duration))"
     }
 
     public static func length(_ duration: TimeInterval) -> String {
@@ -86,11 +112,5 @@ public struct LibrarySections: Sendable {
 
     private var format: Date.FormatStyle {
         Date.FormatStyle(locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
-    }
-
-    private static func recording(_ recording: Recording, matches query: String) -> Bool {
-        if recording.title.localizedStandardContains(query) { return true }
-        if case .transcribed(let text) = recording.state { return text.localizedStandardContains(query) }
-        return false
     }
 }

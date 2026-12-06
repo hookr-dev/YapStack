@@ -3,8 +3,9 @@ import { useAppStore } from "@/stores/appStore";
 import {
   assembleTranscriptContext,
   isVisibleSegment,
-  resolveAndCreateClient,
+  createAIClient,
 } from "@/lib/ai";
+import { resolveModel } from "@/lib/ai-config";
 import {
   EMPTY_RESULT_PLACEHOLDER,
   PREVIOUS_CONTEXT_MAX_CHARS,
@@ -108,7 +109,7 @@ export function useInsightEngine() {
   // transcript) without the OLD insight's content bleeding into the new
   // insight's prompt-context block or overlay render.
   //
-  // Deliberately keyed on `currentInsightId` only — NOT on prompt / profile /
+  // Deliberately keyed on `currentInsightId` only — NOT on prompt / model /
   // preset edits. Editing the active insight mid-session takes effect on the
   // next tick (the scheduler re-reads the slot fresh), but we do NOT reset the
   // watermark or clear the previous result: doing so on every keystroke would
@@ -163,24 +164,22 @@ export function useInsightEngine() {
       insight: Insight,
       allSegments: DbSegment[],
     ) {
-      let client;
-      let model;
-      try {
-        ({ client, model } = resolveAndCreateClient(
-          state.settings.aiConfig,
-          insight.profileId,
-        ));
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        log.warn(`fire: profile resolution failed — ${msg}`, "insights");
+      const resolution = resolveModel(state.settings.aiConfig, {
+        usage: "insights",
+        choice: insight.model,
+      });
+      if (resolution.status === "unavailable") {
+        log.warn(`fire: model resolution failed — ${resolution.message}`, "insights");
         // Back off to the ceiling: stamp the fire clock so the floor applies
         // and threshold fires stay suppressed until M elapses.
         lastFireAtRef.current = Date.now();
         erroredRef.current = true;
         state.setLiveInsightStatus("error");
-        state.setLiveInsightError(msg);
+        state.setLiveInsightError(resolution.message);
         return;
       }
+      const { model } = resolution;
+      const client = createAIClient(resolution.provider);
 
       // Only send *visible*, not-yet-sent segments (by id, order-independent).
       // The `visible` filter must match what assembleTranscriptContext emits and

@@ -4,6 +4,8 @@ import Foundation
 /// shows, so the strip can't collapse and the keys under it never jump.
 ///
 /// `[ mark · mode ] [ lane ] [ recents | pause ] [ mic ]`
+///
+/// A long press on the mic opens the slot list from any lane.
 public struct KeyboardStrip: Equatable, Sendable {
     /// What the middle lane shows, highest priority first.
     public enum Lane: Equatable, Sendable {
@@ -16,6 +18,8 @@ public struct KeyboardStrip: Equatable, Sendable {
         case warning
         /// Three typing suggestions.
         case suggestions
+        /// Nothing else to show: the slot the mic dictates with, which opens the slot list.
+        case slot
         case empty
     }
 
@@ -50,16 +54,19 @@ public struct KeyboardStrip: Equatable, Sendable {
         public var hasSuggestions: Bool
         /// The cursor sits at the end of a partly typed word.
         public var isComposingWord: Bool
+        /// The keyboard knows the slot it dictates with (it needs Full Access to read the slots).
+        public var hasSlot: Bool
 
         public init(
             dictation: DictationStatus = .idle, hasRescued: Bool = false, warning: Warning? = nil,
-            hasSuggestions: Bool = false, isComposingWord: Bool = false
+            hasSuggestions: Bool = false, isComposingWord: Bool = false, hasSlot: Bool = false
         ) {
             self.dictation = dictation
             self.hasRescued = hasRescued
             self.warning = warning
             self.hasSuggestions = hasSuggestions
             self.isComposingWord = isComposingWord
+            self.hasSlot = hasSlot
         }
     }
 
@@ -73,6 +80,8 @@ public struct KeyboardStrip: Equatable, Sendable {
         case recording(pausable: Bool)
         case paused
         case transcribing
+        /// The slot's AI rewrite is running; Skip inserts the polished text now.
+        case rewriting
         /// The receipt after an insert, an undo, or an undo refused because the text was edited.
         case inserted
         case undone
@@ -107,13 +116,13 @@ public struct KeyboardStrip: Equatable, Sendable {
         if input.hasRescued { return .rescued }
         if let warning = input.warning, !(warning.yieldsToTyping && input.isComposingWord) { return .warning }
         if input.hasSuggestions { return .suggestions }
-        return .empty
+        return input.hasSlot ? .slot : .empty
     }
 
     private static func mic(_ dictation: DictationStatus) -> MicKey {
         switch dictation {
         case .recording, .paused: .stop
-        case .opening, .starting, .transcribing: .processing
+        case .opening, .starting, .transcribing, .rewriting: .processing
         case .idle, .inserted, .undone, .kept: .microphone
         }
     }
@@ -122,7 +131,7 @@ public struct KeyboardStrip: Equatable, Sendable {
         switch input.dictation {
         case .recording(pausable: true): return .pause
         case .paused: return .resume
-        case .recording(pausable: false), .starting, .opening, .transcribing: return .none
+        case .recording(pausable: false), .starting, .opening, .transcribing, .rewriting: return .none
         case .idle, .inserted, .undone, .kept: return .recents
         }
     }

@@ -11,6 +11,8 @@ enum PreferenceKey {
 @main
 struct YapStackApp: App {
     @State private var model: CaptureModel
+    @State private var ai: AISettings
+    @State private var personalWords = PersonalWordsSettings(file: PersonalWord.sharedFile())
     private let router: CaptureRouter
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @AppStorage(PreferenceKey.firstRunDone) private var firstRunDone = false
@@ -30,12 +32,15 @@ struct YapStackApp: App {
         let transcription = TranscriptionScheduler(loader: FluidAudioModelLoader(installer: installer))
         let model = CaptureModel(
             directory: .applicationSupportDirectory.appending(path: "Recordings", directoryHint: .isDirectory),
+            databaseURL: .applicationSupportDirectory.appending(path: "yapstack.db", directoryHint: .notDirectory),
             speechInstaller: installer,
             transcription: transcription
         )
         router = CaptureRouter(capture: model, dictation: DictationSession(transcription: transcription))
         CaptureCommands.handler = router
         _model = State(initialValue: model)
+        let files = AISettings.sharedFiles()
+        _ai = State(initialValue: AISettings(configFile: files?.config, slotsFile: files?.slots, keys: ProviderKeychain()))
     }
 
     private var root: some View {
@@ -52,6 +57,8 @@ struct YapStackApp: App {
             }
         }
         .environment(model)
+        .environment(ai)
+        .environment(personalWords)
         .tint(.ink)
         .onOpenURL { url in
             guard let request = DictationRequest(url: url) else { return }
@@ -88,6 +95,9 @@ struct YapStackApp: App {
             let defaults = UserDefaults.standard
             if defaults.bool(forKey: "seedLibrary") {
                 model.seedLibrary()
+            }
+            if defaults.bool(forKey: "seedAI") {
+                AISeed.apply(to: ai)
             }
             if let kind = defaults.string(forKey: "captureOnLaunch").flatMap(RecordingKind.init) {
                 await model.start(kind)
