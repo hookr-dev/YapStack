@@ -15,6 +15,7 @@ struct KeyboardStripView: View {
     /// The compact face carries its own large mic, so the strip leaves that slot out.
     var showsMic = true
 
+    static let largestTypeSize = DynamicTypeSize.large
     /// The touch frame of every strip item.
     nonisolated static let hitSize: CGFloat = 44
     /// The visible face of every strip item: key faces, the mic, the lane's capsules and chips.
@@ -61,6 +62,10 @@ struct KeyboardStripView: View {
         .padding(.horizontal, Self.edgeInset)
         .frame(height: KeyboardState.stripHeight)
         .environment(\.touchHeight, KeyboardState.stripHeight)
+        // A fixed 40pt bar, like the system keyboard's suggestion bar, which doesn't grow with
+        // Dynamic Type either: past the default size its labels would no longer fit beside their
+        // actions on the narrowest iPhone.
+        .dynamicTypeSize(...Self.largestTypeSize)
     }
 
     @ViewBuilder private func companion(_ companion: KeyboardStrip.Companion) -> some View {
@@ -501,6 +506,7 @@ private struct FittingLabel: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(KeyboardPalette.glyph)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
         }
     }
