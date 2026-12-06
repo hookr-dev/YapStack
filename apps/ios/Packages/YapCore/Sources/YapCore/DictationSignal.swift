@@ -12,6 +12,8 @@ public enum DictationSignal {
     /// The app rewrote the session file.
     public static let sessionChanged = "dev.yapstack.dictation.session-changed"
     public static let resultPosted = "dev.yapstack.dictation.result-posted"
+    /// The keyboard put a finished dictation in the history outbox (`DictationOutbox`).
+    public static let dictationRecorded = "dev.yapstack.dictation.recorded"
     /// Notify state rather than a signal: the dictation input level, which the keyboard polls.
     public static let level = "dev.yapstack.dictation.level"
 }

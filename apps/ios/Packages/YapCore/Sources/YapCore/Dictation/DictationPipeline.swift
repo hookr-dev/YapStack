@@ -16,6 +16,14 @@ public struct DictatedText: Equatable, Sendable {
     public let polished: String
     public let ai: AIStep
 
+    public init(slotID: String, slotName: String, raw: String, polished: String, ai: AIStep) {
+        self.slotID = slotID
+        self.slotName = slotName
+        self.raw = raw
+        self.polished = polished
+        self.ai = ai
+    }
+
     /// What gets inserted: the rewrite when there is one, the polished text otherwise.
     public var text: String {
         if case let .rewritten(output, _, _) = ai { output } else { polished }

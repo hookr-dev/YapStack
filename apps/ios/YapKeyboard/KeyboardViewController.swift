@@ -29,7 +29,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private let pipeline = DictationPipeline(polisher: RustPolisher(), rewriter: TextRewriter(keys: ProviderKeychain()))
     /// The slot's AI rewrite in progress, and the polished text Skip inserts.
-    private var rewrite: (task: Task<Void, Never>, polished: String)?
+    private var rewrite: (task: Task<Void, Never>, text: DictatedText, prompt: String)?
 
     private let suggestions = TypingSuggestions()
     private var heightConstraint: NSLayoutConstraint?
@@ -118,7 +118,8 @@ final class KeyboardViewController: UIInputViewController {
             rewrite.task.cancel()
             self.rewrite = nil
             state.phase = .idle
-            state.rescued = RescuedDictation(text: rewrite.polished)
+            state.rescued = RescuedDictation(text: rewrite.text.polished)
+            remember(rewrite.text, prompt: rewrite.prompt)
         }
     }
 
@@ -389,7 +390,8 @@ final class KeyboardViewController: UIInputViewController {
             guard let self, let rewrite else { return }
             rewrite.task.cancel()
             self.rewrite = nil
-            insert(rewrite.polished)
+            insert(rewrite.text.polished)
+            remember(rewrite.text, prompt: rewrite.prompt)
         }
         state.onOpenApp = { [weak self] in
             guard let self, let url = URL(string: "\(DictationRequest.scheme)://") else { return }
@@ -664,6 +666,10 @@ final class KeyboardViewController: UIInputViewController {
                 let settings = SlotSettings.load()
                 if let slot = settings.current, let polished = pipeline.polish(text, slot: slot, words: settings.words) {
                     state.rescued = RescuedDictation(text: polished)
+                    remember(
+                        DictatedText(slotID: slot.id, slotName: slot.name, raw: text, polished: polished, ai: .skipped),
+                        prompt: slot.prompt
+                    )
                 }
             } else {
                 deliver(text)
@@ -703,6 +709,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         guard slot.model != .off, !slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             insert(polished)
+            remember(DictatedText(slotID: slot.id, slotName: slot.name, raw: raw, polished: polished, ai: .off), prompt: slot.prompt)
             return
         }
         stopLevel()
@@ -715,8 +722,16 @@ final class KeyboardViewController: UIInputViewController {
             rewrite = nil
             memory.sample("rewrite end")
             insert(result.text, notice: AINotice(result.ai))
+            remember(result, prompt: slot.prompt)
         }
-        rewrite = (task, polished)
+        let skipped = DictatedText(slotID: slot.id, slotName: slot.name, raw: raw, polished: polished, ai: .skipped)
+        rewrite = (task, skipped, slot.prompt)
+    }
+
+    /// Hands the dictation to the app for the library's history, once, by its own id.
+    private func remember(_ text: DictatedText, prompt: String) {
+        try? DictationOutbox.shared()?.post(DictationRecord(text, prompt: prompt))
+        DarwinNotificationObserver.post(DictationSignal.dictationRecorded)
     }
 
     // MARK: Insertion
