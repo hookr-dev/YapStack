@@ -64,7 +64,7 @@ final class KeyboardCaptureTests: XCTestCase {
         let orientations = Capture.list("ORIENTATIONS", default: ["portrait", "landscape"])
         let everyState = KeyboardSeedNames.typingFace + KeyboardSeedNames.errors + KeyboardSeedNames.compactFace
         let hostStates = ["idle", "typing", "autocorrect", "recording", "error-noSpeech", "inserted", "recents", "slots", "compact", "compactRecording"]
-        let landscapeStates = ["idle", "typing", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "slots", "numbers", "compact", "compactRecording", "compactError"]
+        let landscapeStates = ["idle", "typing", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "menu", "slots", "numbers", "compact", "compactRecording", "compactError"]
 
         // The keyboard choice persists across apps, so it is switched once, in portrait, for each pass.
         XCUIDevice.shared.orientation = .portrait
