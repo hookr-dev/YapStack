@@ -81,6 +81,8 @@ targets:
       - package: YapCore
       - package: YapCore
         product: YapKeyboardUI
+      # The FFI's small `polish` build: the slot's style and personal words.
+      - package: YapPolish
     info:
       path: YapKeyboard/Info.plist
       properties:

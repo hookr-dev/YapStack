@@ -4,7 +4,7 @@ import YapCore
 import YapKeyboardUI
 
 /// Renders the keyboard in a fixed state for design review screenshots: launch with
-/// `-galleryPhase idle|idleHere|ready|readyOpenEnded|typing|keyPop|accents|numbers|symbols|shifted|recent|menu|opening|starting|listening|listeningHere|paused|finishing|finishingHere|inserted|undone|kept|rescued|error|errorHere|fullAccess|compact|compactListening|homeButton`.
+/// `-galleryPhase idle|idleHere|ready|readyOpenEnded|typing|keyPop|accents|numbers|symbols|shifted|recent|menu|opening|starting|listening|listeningHere|paused|finishing|finishingHere|inserted|undone|kept|rescued|error|errorHere|fullAccess|compact|compactListening|homeButton|slot|slots|rewriting|aiFailed|aiFailedSlots|compactSlot`.
 struct KeyboardGallery: View {
     let state: KeyboardState
     let phaseName: String
@@ -25,6 +25,8 @@ struct KeyboardGallery: View {
         case "listening", "listeningHere", "compactListening": .listening(startedAt: now.addingTimeInterval(-7))
         case "paused": .paused(elapsed: 7)
         case "finishing", "finishingHere": .finishing(elapsed: 9)
+        case "rewriting": .rewriting(provider: "Gemini")
+        case "aiFailed", "aiFailedSlots": .inserted(text: "I'll bring them. Running about ten minutes late, so start without me.")
         case "inserted": .inserted(text: "I'll bring them. Running about ten minutes late, so start without me.")
         case "undone": .undone(text: "I'll bring them.")
         case "kept": .kept
@@ -41,6 +43,7 @@ struct KeyboardGallery: View {
         state.panel = switch phaseName {
         case "recent": .recents
         case "menu": .menu
+        case "slots", "aiFailedSlots": .slots
         default: nil
         }
         state.layer = switch phaseName {
@@ -50,6 +53,20 @@ struct KeyboardGallery: View {
         }
         state.shift = ShiftLatch(phaseName == "shifted" ? .locked : ["typing", "keyPop", "accents"].contains(phaseName) ? .off : .once)
         if phaseName == "fullAccess" { state.warning = .fullAccess }
+        if ["slot", "slots", "rewriting", "aiFailed", "aiFailedSlots", "compactSlot"].contains(phaseName) {
+            state.slots = [
+                SlotOption(id: "1", name: "Dictate", detail: "Standard · No AI"),
+                SlotOption(id: "2", name: "Clean & Focus", detail: "Standard · AI on this iPhone"),
+                SlotOption(id: "3", name: "Engineer", detail: "Formal · AI with Gemini"),
+            ]
+            state.slotID = "3"
+        }
+        if phaseName.hasPrefix("aiFailed") {
+            state.aiNotice = AINotice(
+                headline: "AI failed",
+                detail: "Gemini: The API key was rejected. The text went in without the rewrite."
+            )
+        }
         if phaseName == "rescued" {
             state.rescued = RescuedDictation(text: "Pick up milk and the printouts on the way in.")
         }

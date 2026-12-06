@@ -4,10 +4,12 @@ import UIKit
 import os
 import YapCore
 import YapKeyboardUI
+import YapPolish
 
 /// Each tap takes one route (`DictationRoute`): the app's warm session dictates and posts the
 /// text back; otherwise the keyboard records through a web view and transcribes with Apple's
-/// on-device dictation model itself; otherwise YapStack opens. Every route inserts through `insert`.
+/// on-device dictation model itself; otherwise YapStack opens. Every route's text goes through
+/// `deliver`, which applies the chosen slot (`DictationPipeline`), then inserts through `insert`.
 final class KeyboardViewController: UIInputViewController {
     private let state = KeyboardState()
     /// Nil without Full Access: the App Group is unreachable.
@@ -24,6 +26,10 @@ final class KeyboardViewController: UIInputViewController {
     private var ownDictation: InKeyboardDictation?
     /// True while a tap is being routed, so a second tap can't start another.
     private var isRouting = false
+
+    private let pipeline = DictationPipeline(polisher: RustPolisher(), rewriter: TextRewriter(keys: ProviderKeychain()))
+    /// The slot's AI rewrite in progress, and the polished text Skip inserts.
+    private var rewrite: (task: Task<Void, Never>, polished: String)?
 
     private let suggestions = TypingSuggestions()
     private var heightConstraint: NSLayoutConstraint?
@@ -107,6 +113,13 @@ final class KeyboardViewController: UIInputViewController {
         stopLevel()
         // The microphone never outlives the keyboard on screen; the audio waits for the app.
         ownDictation?.abandon()
+        // The document is going away: the polished text waits in the strip for a tap.
+        if let rewrite {
+            rewrite.task.cancel()
+            self.rewrite = nil
+            state.phase = .idle
+            state.rescued = RescuedDictation(text: rewrite.polished)
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -159,6 +172,7 @@ final class KeyboardViewController: UIInputViewController {
         suggestions.load(from: self)
         TypingSuggestions.forgetLearnedWordsIfAsked()
         loadRecent()
+        loadSlots()
         syncSession()
         // A result waiting now finished while the keyboard was away. Coming back from YapStack
         // after it opened to dictate, it goes in as before; otherwise the keyboard may be in
@@ -367,6 +381,16 @@ final class KeyboardViewController: UIInputViewController {
             state.rescued = nil
             insert(rescued.text)
         }
+        state.onSelectSlot = { [weak self] id in
+            KeyboardPreference.shared?.set(id, forKey: KeyboardPreference.dictationSlot)
+            self?.loadSlots()
+        }
+        state.onSkipRewrite = { [weak self] in
+            guard let self, let rewrite else { return }
+            rewrite.task.cancel()
+            self.rewrite = nil
+            insert(rewrite.polished)
+        }
         state.onOpenApp = { [weak self] in
             guard let self, let url = URL(string: "\(DictationRequest.scheme)://") else { return }
             state.panel = nil
@@ -507,7 +531,7 @@ final class KeyboardViewController: UIInputViewController {
         switch outcome {
         case let .text(text):
             holdOff.recordSuccess()
-            insert(text)
+            deliver(text)
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech)))
         case let .failed(failure):
@@ -635,10 +659,14 @@ final class KeyboardViewController: UIInputViewController {
         switch result.outcome {
         case let .transcribed(text):
             if rescue {
+                // Polish is instant and local; the AI rewrite waits until the user inserts it.
                 state.phase = .idle
-                state.rescued = RescuedDictation(text: text)
+                let settings = SlotSettings.load()
+                if let slot = settings.current, let polished = pipeline.polish(text, slot: slot, words: settings.words) {
+                    state.rescued = RescuedDictation(text: polished)
+                }
             } else {
-                insert(text)
+                deliver(text)
             }
             loadRecent()
         case let .failed(failure):
@@ -646,11 +674,57 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    // MARK: Slots
+
+    private func loadSlots() {
+        guard exchange != nil else {
+            state.slots = []
+            return
+        }
+        let settings = SlotSettings.load()
+        state.slots = settings.options
+        state.slotID = settings.current?.id
+    }
+
+    /// Applies the chosen slot to a dictation's text: its style and personal words, then its AI
+    /// rewrite if it has one. A rewrite that fails or can't run leaves the polished text, inserted
+    /// with the reason; nothing else is tried.
+    private func deliver(_ raw: String) {
+        let settings = SlotSettings.load()
+        state.slots = settings.options
+        state.slotID = settings.current?.id
+        guard let slot = settings.current else {
+            insert(raw)
+            return
+        }
+        guard let polished = pipeline.polish(raw, slot: slot, words: settings.words) else {
+            state.phase = .failed(.dictation(.transcription(.noSpeech)))
+            return
+        }
+        guard slot.model != .off, !slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            insert(polished)
+            return
+        }
+        stopLevel()
+        state.phase = .rewriting(provider: pipeline.rewriteTarget(slot, config: settings.config)?.label ?? slot.name)
+        memory.sample("rewrite start")
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await pipeline.rewrite(polished, raw: raw, slot: slot, config: settings.config)
+            guard !Task.isCancelled, rewrite != nil else { return }
+            rewrite = nil
+            memory.sample("rewrite end")
+            insert(result.text, notice: AINotice(result.ai))
+        }
+        rewrite = (task, polished)
+    }
+
     // MARK: Insertion
 
-    private func insert(_ text: String) {
+    private func insert(_ text: String, notice: AINotice? = nil) {
         TypingSuggestions.session.settle()
         textDocumentProxy.insertText(text)
+        state.aiNotice = notice
         state.phase = .inserted(text: text)
         dismissReceipt(after: Self.receiptDuration)
         refreshTyping()

@@ -1,0 +1,78 @@
+import Foundation
+import YapCore
+import YapKeyboardUI
+import YapPolish
+
+/// `crates/yapstack-polish` through the keyboard's `polish` build of the FFI.
+struct RustPolisher: TextPolisher {
+    func polish(_ text: String, style: DictationStyle, words: [YapCore.PersonalWord]) -> String {
+        let lexicon = Lexicon(words: words.map { YapPolish.PersonalWord(spelling: $0.spelling, soundsLike: $0.soundsLike) })
+        return polishText(input: text, style: Style(style), lexicon: lexicon)
+    }
+
+    func isNonActionable(_ text: String) -> Bool {
+        YapPolish.isNonActionable(text: text)
+    }
+}
+
+private extension Style {
+    init(_ style: DictationStyle) {
+        self = switch style {
+        case .verbatim: .verbatim
+        case .standard: .standard
+        case .formal: .formal
+        case .casual: .casual
+        }
+    }
+}
+
+/// What the app last saved for dictation, read from the App Group when a dictation needs it, so
+/// a change in YapStack applies to the next dictation without reopening the keyboard.
+struct SlotSettings {
+    let slots: [DictationSlot]
+    let config: AIConfig
+    let words: [YapCore.PersonalWord]
+
+    static func load() -> SlotSettings {
+        let files = AISettings.sharedFiles()
+        return SlotSettings(
+            slots: files?.slots.read() ?? DictationSlot.defaults,
+            config: files?.config.read() ?? .empty,
+            words: YapCore.PersonalWord.sharedFile()?.read() ?? []
+        )
+    }
+
+    var storedSlotID: String? {
+        KeyboardPreference.shared?.string(forKey: KeyboardPreference.dictationSlot)
+    }
+
+    var current: DictationSlot? {
+        SlotSelection.current(slots, storedID: storedSlotID)
+    }
+
+    var options: [SlotOption] {
+        SlotSelection.offered(slots).map { slot in
+            SlotOption(id: slot.id, name: slot.name, detail: "\(slot.style.title) · \(aiSummary(slot))")
+        }
+    }
+
+    private func aiSummary(_ slot: DictationSlot) -> String {
+        guard slot.model != .off, !slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "No AI" }
+        return switch ModelResolver.resolve(config, .dictation(slot.model)) {
+        case .off: "No AI"
+        case let .ready(_, provider, _): provider.kind.isOnDevice ? "AI on this iPhone" : "AI with \(provider.label)"
+        case .unavailable: "AI unavailable"
+        }
+    }
+}
+
+extension AINotice {
+    /// Nil when the insert is what the slot asked for.
+    init?(_ step: AIStep) {
+        guard case let .failed(failure) = step else { return nil }
+        self.init(
+            headline: failure.provider == nil ? "AI didn't run" : "AI failed",
+            detail: "\(failure.message) The text went in without the rewrite."
+        )
+    }
+}

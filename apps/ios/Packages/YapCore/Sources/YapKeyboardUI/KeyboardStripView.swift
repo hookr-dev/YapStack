@@ -138,6 +138,8 @@ struct MicKey: View {
     var glyphFont = KeyboardStripView.glyphFont
     /// Touch area beyond the face on each side.
     var touchMargin: CGFloat = (KeyboardStripView.hitSize - KeyboardStripView.faceSize) / 2
+    /// Set when a long press opened the slot list, so the release that ends it doesn't dictate.
+    @State private var longPressed = false
 
     var body: some View {
         Button(action: action) {
@@ -164,18 +166,34 @@ struct MicKey: View {
             .contentShape(.rect)
         }
         .buttonStyle(PressScaleStyle())
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+            guard mic == .microphone, !state.slots.isEmpty else { return }
+            longPressed = true
+            state.play(.faceChanged)
+            state.panel = .slots
+        })
+        // A long press may end without a tap; the flag must not swallow the next one.
+        .onChange(of: state.panel) { _, panel in if panel == nil { longPressed = false } }
         .disabled(mic == .processing)
         .accessibilityLabel(mic == .stop ? "Stop and insert" : mic == .processing ? "Working" : "Dictate")
         .accessibilityHint(hint)
+        .accessibilityAction(named: "Choose dictation slot") {
+            if !state.slots.isEmpty { state.panel = .slots }
+        }
     }
 
     private var hint: String {
         guard mic == .microphone else { return "" }
-        if state.availability.isReady { return "Dictates with YapStack's session" }
-        return state.dictatesHere ? "Dictates on this iPhone" : "Opens YapStack once to start the microphone"
+        let slot = state.slot.map { " with \($0.name)" } ?? ""
+        if state.availability.isReady { return "Dictates\(slot) through YapStack's session" }
+        return state.dictatesHere ? "Dictates\(slot) on this iPhone" : "Opens YapStack once to start the microphone"
     }
 
     private func action() {
+        if longPressed {
+            longPressed = false
+            return
+        }
         if mic == .stop { state.onStop() } else { state.onDictate() }
     }
 }
@@ -223,6 +241,7 @@ private struct StripLane: View {
             case .rescued: RescuedChip(state: state)
             case .warning: WarningLine(state: state)
             case .suggestions: SuggestionRow(state: state)
+            case .slot: SlotChip(state: state)
             case .empty: Color.clear
             }
         }
@@ -265,9 +284,20 @@ private struct DictationStatusLine: View {
             case .finishing:
                 label("Transcribing…")
                 Spacer(minLength: 0)
+            case let .rewriting(provider):
+                label("Rewriting · \(provider)")
+                Spacer(minLength: 0)
+                Button("Skip", action: state.onSkipRewrite)
+                    .buttonStyle(TextAction())
+                    .accessibilityLabel("Skip the AI rewrite")
+                    .accessibilityHint("Inserts the text without it")
             case let .inserted(text):
-                let words = text.split(whereSeparator: \.isWhitespace).count
-                label("\(words) \(words == 1 ? "word" : "words")")
+                if let notice = state.aiNotice {
+                    AINoticeButton(state: state, notice: notice)
+                } else {
+                    let words = text.split(whereSeparator: \.isWhitespace).count
+                    label("\(words) \(words == 1 ? "word" : "words")")
+                }
                 Spacer(minLength: 0)
                 Button("Undo", action: state.onUndo)
                     .buttonStyle(CapsuleAction())
@@ -293,6 +323,78 @@ private struct DictationStatusLine: View {
             .foregroundStyle(secondary ? KeyboardPalette.secondaryGlyph : KeyboardPalette.glyph)
             .lineLimit(1)
             .minimumScaleFactor(0.85)
+    }
+}
+
+/// The receipt's note when the insert is the polished text because the AI rewrite didn't run.
+/// It opens the slot list, which gives the whole reason.
+private struct AINoticeButton: View {
+    let state: KeyboardState
+    let notice: AINotice
+
+    var body: some View {
+        Button { state.panel = .slots } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(KeyboardPalette.failure)
+                Text(notice.headline)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(KeyboardPalette.glyph)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .multilineTextAlignment(.leading)
+            }
+            .frame(minHeight: KeyboardStripView.hitSize)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(notice.detail)
+    }
+}
+
+/// The slot the mic dictates with, beside the mic, when the lane has nothing else to say. A tap
+/// opens the slot list.
+private struct SlotChip: View {
+    let state: KeyboardState
+
+    var body: some View {
+        if let slot = state.slot {
+            HStack {
+                Spacer(minLength: 0)
+                Button { state.panel = .slots } label: {
+                    HStack(spacing: 4) {
+                        Text(slot.name)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(KeyboardPalette.glyph)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(KeyboardPalette.secondaryGlyph)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: KeyboardStripView.faceSize)
+                    .frame(minHeight: KeyboardStripView.hitSize)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(ChipPress())
+                .accessibilityLabel("Dictation slot, \(slot.name)")
+                .accessibilityValue(slot.detail)
+                .accessibilityHint("Shows your slots. You can also hold the microphone.")
+            }
+        }
+    }
+}
+
+private struct ChipPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                Capsule()
+                    .fill(configuration.isPressed ? KeyboardPalette.functionKey : .clear)
+                    .frame(height: KeyboardStripView.faceSize)
+            )
     }
 }
 

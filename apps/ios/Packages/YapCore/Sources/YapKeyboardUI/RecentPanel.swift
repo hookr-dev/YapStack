@@ -113,6 +113,74 @@ struct MenuPanel: View {
     }
 }
 
+/// The turned-on dictation slots, in place of the keys. One tap picks the slot the mic dictates
+/// with and closes the panel. When the last insert lost its AI rewrite, the reason leads.
+struct SlotPanel: View {
+    let state: KeyboardState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PanelHeader(title: "Dictate with", detail: nil) { state.panel = nil }
+            ScrollView {
+                VStack(spacing: 0) {
+                    if let notice = state.aiNotice {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: "exclamationmark.circle")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(KeyboardPalette.failure)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(notice.headline).font(.subheadline.weight(.semibold)).foregroundStyle(KeyboardPalette.glyph)
+                                Text(notice.detail).font(.footnote).foregroundStyle(KeyboardPalette.secondaryGlyph)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.vertical, 10)
+                        .accessibilityElement(children: .combine)
+                        hairline
+                    }
+                    ForEach(state.slots) { option in
+                        Button {
+                            state.panel = nil
+                            state.onSelectSlot(option.id)
+                        } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.name).font(.body).foregroundStyle(KeyboardPalette.glyph).lineLimit(1)
+                                    Text(option.detail).font(.footnote).foregroundStyle(KeyboardPalette.secondaryGlyph).lineLimit(1)
+                                }
+                                Spacer(minLength: 8)
+                                if option.id == state.slotID {
+                                    Image(systemName: "checkmark")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(KeyboardPalette.glyph)
+                                }
+                            }
+                            .frame(minHeight: 52)
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(option.id == state.slotID ? .isSelected : [])
+                        .accessibilityHint(option.detail)
+                        hairline
+                    }
+                    HStack(spacing: 8) {
+                        Text("Edit slots in YapStack").font(.body).foregroundStyle(KeyboardPalette.glyph)
+                        Spacer(minLength: 8)
+                        Button("Open", action: state.onOpenApp).buttonStyle(CapsuleAction())
+                    }
+                    .frame(minHeight: 52)
+                }
+                .padding(.horizontal, 16)
+            }
+            .scrollEdgeEffectHidden(true, for: .all)
+        }
+    }
+
+    private var hairline: some View {
+        Rectangle().fill(KeyboardPalette.hairline).frame(height: 0.33)
+    }
+}
+
 private struct PanelHeader: View {
     let title: String
     let detail: String?
