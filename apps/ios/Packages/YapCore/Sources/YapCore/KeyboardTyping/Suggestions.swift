@@ -96,6 +96,56 @@ public struct SuggestionPolicy: Equatable, Sendable {
     public var allowsSuggestions: Bool {
         !(isSecure || isURLOrEmail || isOneTimeCode || autocorrectionDisabled)
     }
+
+    /// Passwords, codes, user names, email addresses and URLs: dictated text there never goes to
+    /// an AI provider or into history.
+    public var isPrivateField: Bool {
+        isSecure || isURLOrEmail || isOneTimeCode
+    }
+
+    /// The policy for a host field's traits.
+    public init(_ field: FieldTraits) {
+        let content = field.contentType
+        self.init(
+            isSecure: field.isSecureTextEntry || content == .password || content == .newPassword,
+            isURLOrEmail: field.keyboard == .url || field.keyboard == .email
+                || content == .url || content == .email || content == .username,
+            isOneTimeCode: content == .oneTimeCode,
+            autocorrectionDisabled: field.autocorrectionDisabled
+        )
+    }
+}
+
+/// The host field's traits the keyboard reads from its text document proxy.
+public struct FieldTraits: Equatable, Sendable {
+    /// `UITextContentType` raw values; YapStackTests checks them against UIKit.
+    public struct ContentType: RawRepresentable, Equatable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let password = ContentType(rawValue: "password")
+        public static let newPassword = ContentType(rawValue: "new-password")
+        public static let oneTimeCode = ContentType(rawValue: "one-time-code")
+        public static let username = ContentType(rawValue: "username")
+        public static let email = ContentType(rawValue: "email")
+        public static let url = ContentType(rawValue: "url")
+    }
+
+    public enum Keyboard: Sendable {
+        case url, email, other
+    }
+
+    public var contentType: ContentType?
+    public var keyboard: Keyboard
+    public var isSecureTextEntry: Bool
+    public var autocorrectionDisabled: Bool
+
+    public init(contentType: ContentType? = nil, keyboard: Keyboard = .other, isSecureTextEntry: Bool = false, autocorrectionDisabled: Bool = false) {
+        self.contentType = contentType
+        self.keyboard = keyboard
+        self.isSecureTextEntry = isSecureTextEntry
+        self.autocorrectionDisabled = autocorrectionDisabled
+    }
 }
 
 /// Long-press alternates for a key, Apple's order: the key itself first.

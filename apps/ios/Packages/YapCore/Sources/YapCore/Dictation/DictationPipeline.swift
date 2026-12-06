@@ -30,6 +30,8 @@ public enum AIStep: Equatable, Sendable {
     case failed(RewriteFailure)
     /// The user tapped Skip while it ran.
     case skipped
+    /// A password, code, user name, email or URL field: the text never goes to a model.
+    case privateField
 }
 
 /// Runs one dictation through a slot. The keyboard's own speech and the warm session's text take
@@ -60,7 +62,11 @@ public struct DictationPipeline: Sendable {
     }
 
     /// The slot's AI rewrite of already-polished text, on the one model the slot resolves to.
-    public func rewrite(_ polished: String, raw: String, slot: DictationSlot, config: AIConfig) async -> DictatedText {
+    /// In a private field nothing is sent.
+    public func rewrite(_ polished: String, raw: String, slot: DictationSlot, config: AIConfig, isPrivateField: Bool) async -> DictatedText {
+        guard !isPrivateField else {
+            return DictatedText(slotID: slot.id, slotName: slot.name, raw: raw, polished: polished, ai: .privateField)
+        }
         let ai: AIStep = switch await rewriter.rewrite(polished, instructions: slot.prompt, choice: slot.model, config: config) {
         case .skipped: .off
         case let .rewritten(text, provider, model): .rewritten(text, provider: provider, model: model)
@@ -70,8 +76,35 @@ public struct DictationPipeline: Sendable {
     }
 
     /// Polish, then the rewrite. Nil when only hesitations were heard.
-    public func run(_ raw: String, slot: DictationSlot, words: [PersonalWord], config: AIConfig) async -> DictatedText? {
+    public func run(_ raw: String, slot: DictationSlot, words: [PersonalWord], config: AIConfig, isPrivateField: Bool = false) async -> DictatedText? {
         guard let polished = polish(raw, slot: slot, words: words) else { return nil }
-        return await rewrite(polished, raw: raw, slot: slot, config: config)
+        return await rewrite(polished, raw: raw, slot: slot, config: config, isPrivateField: isPrivateField)
+    }
+
+    /// Whether the slot's rewrite would run, so the keyboard shows Rewriting while it does.
+    public static func rewrites(_ slot: DictationSlot, isPrivateField: Bool) -> Bool {
+        !isPrivateField && slot.model != .off && !slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// A polished dictation and the slot whose rewrite it runs, or waits for while it sits in the
+/// strip after the keyboard closed or the document changed under it.
+public struct RewriteInput: Sendable {
+    public let raw: String
+    public let polished: String
+    public let slot: DictationSlot
+    public let config: AIConfig
+
+    public init(raw: String, polished: String, slot: DictationSlot, config: AIConfig) {
+        self.raw = raw
+        self.polished = polished
+        self.slot = slot
+        self.config = config
+    }
+
+    /// Whether tapping Insert on the waiting `text` runs the slot's rewrite now: it is this
+    /// dictation, the slot rewrites, and the open field isn't private.
+    public func rewritesOnInsert(of text: String, isPrivateField: Bool) -> Bool {
+        text == polished && DictationPipeline.rewrites(slot, isPrivateField: isPrivateField)
     }
 }

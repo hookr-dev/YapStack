@@ -151,6 +151,23 @@ struct DictationPipelineTests {
         #expect(fixture.pipeline.rewriteTarget(Self.slot(.standard, model: .off), config: fixture.config) == nil)
     }
 
+    @Test(arguments: PrivateFieldTests.privateFields)
+    func aPrivateFieldNeverReachesTheProvider(field: FieldTraits) async throws {
+        let fixture = try await Fixture(aStatus: 200)
+        defer { fixture.stop() }
+        let slot = Self.slot(.standard, model: .inherit)
+        let isPrivate = SuggestionPolicy(field).isPrivateField
+
+        let result = try #require(await fixture.pipeline.run(
+            "the text", slot: slot, words: [], config: fixture.config, isPrivateField: isPrivate
+        ))
+
+        #expect(result.ai == .privateField)
+        #expect(result.text == "standard[]: the text")
+        #expect(!DictationPipeline.rewrites(slot, isPrivateField: isPrivate))
+        #expect(fixture.a.requests.isEmpty && fixture.b.requests.isEmpty)
+    }
+
     @Test func onlyHesitationsGiveNothingToInsert() async throws {
         let fixture = try await Fixture(aStatus: 200)
         defer { fixture.stop() }
@@ -186,5 +203,88 @@ struct PersonalWordTests {
     @Test func soundsLikeParsesAsTheDesktopDoes() {
         #expect(PersonalWord.parseSoundsLike(" cooper  netties, ,Cooper Netties, cube ") == ["cooper netties", "cube"])
         #expect(PersonalWord.parseSoundsLike("") == [])
+    }
+}
+
+struct PrivateFieldTests {
+    static let privateFields: [FieldTraits] = [
+        FieldTraits(contentType: .password),
+        FieldTraits(contentType: .newPassword),
+        FieldTraits(contentType: .oneTimeCode),
+        FieldTraits(contentType: .username),
+        FieldTraits(contentType: .email),
+        FieldTraits(contentType: .url),
+        FieldTraits(keyboard: .url),
+        FieldTraits(keyboard: .email),
+        FieldTraits(isSecureTextEntry: true),
+    ]
+
+    @Test(arguments: privateFields)
+    func eachPrivateTraitMakesThePrivateField(field: FieldTraits) {
+        #expect(SuggestionPolicy(field).isPrivateField)
+        #expect(!SuggestionPolicy(field).allowsSuggestions)
+    }
+
+    @Test func anOrdinaryFieldIsNotPrivateEvenWithoutAutocorrection() {
+        #expect(!SuggestionPolicy(FieldTraits()).isPrivateField)
+        #expect(!SuggestionPolicy(FieldTraits(autocorrectionDisabled: true)).isPrivateField)
+        #expect(!SuggestionPolicy(FieldTraits(autocorrectionDisabled: true)).allowsSuggestions)
+    }
+}
+
+/// An AI rewrite inserts only where the dictation started, and only if the user didn't type,
+/// move the cursor or switch fields while it ran.
+struct InsertionGateTests {
+    struct Document: DictationDocument {
+        var identifier: UUID? = UUID(uuidString: "00000000-0000-0000-0000-000000000001")
+        var contextBefore: String? = "Sure, "
+        var contextAfter: String? = nil
+    }
+
+    @Test func nothingChangedInserts() {
+        let snapshot = DocumentSnapshot(Document(), edits: 3)
+        #expect(snapshot.allowsInsert(into: Document(), edits: 3))
+    }
+
+    @Test func typingHolds() {
+        let snapshot = DocumentSnapshot(Document(), edits: 3)
+        #expect(!snapshot.allowsInsert(into: Document(contextBefore: "Sure, I"), edits: 4))
+        // A keystroke the user deleted again leaves the text as it was, but still counts.
+        #expect(!snapshot.allowsInsert(into: Document(), edits: 5))
+    }
+
+    @Test func aCursorMoveHolds() {
+        let snapshot = DocumentSnapshot(Document(), edits: 3)
+        #expect(!snapshot.allowsInsert(into: Document(contextBefore: "Sure", contextAfter: ", "), edits: 3))
+    }
+
+    @Test func anotherFieldHolds() {
+        let snapshot = DocumentSnapshot(Document(), edits: 3)
+        #expect(!snapshot.allowsInsert(into: Document(identifier: UUID()), edits: 3))
+    }
+}
+
+/// A dictation held in the strip runs its slot's rewrite when Insert is tapped, unless the field
+/// is private, the slot doesn't rewrite, or the chip now holds other text.
+struct HeldRewriteTests {
+    static func held(model: SlotModelChoice = .inherit, prompt: String = "Clean it.") -> RewriteInput {
+        RewriteInput(
+            raw: "um hi", polished: "Hi.",
+            slot: DictationPipelineTests.slot(.standard, model: model, prompt: prompt), config: AIConfig()
+        )
+    }
+
+    @Test func insertRunsTheRewrite() {
+        #expect(Self.held().rewritesOnInsert(of: "Hi.", isPrivateField: false))
+    }
+
+    @Test func aPrivateFieldOrNoAIInsertsThePolishedText() {
+        #expect(!Self.held().rewritesOnInsert(of: "Hi.", isPrivateField: true))
+        #expect(!Self.held(model: .off).rewritesOnInsert(of: "Hi.", isPrivateField: false))
+        #expect(!Self.held(prompt: "").rewritesOnInsert(of: "Hi.", isPrivateField: false))
+    }
+
+    @Test func anotherDictationInTheChipIsNotRewritten() {
+        #expect(!Self.held().rewritesOnInsert(of: "Something else.", isPrivateField: false))
     }
 }
