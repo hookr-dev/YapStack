@@ -21,6 +21,12 @@ struct ShotNamer {
         XCUIDevice.shared.orientation.isLandscape ? "landscape" : "portrait"
     }
 
+    /// The host's accessibility tree, which includes the keyboard's elements: labels, order and frames.
+    func accessibilityTree(of app: XCUIApplication, state: String, host: String) {
+        let name = ["a11y", state, host, device, appearance, orientation].joined(separator: "__")
+        try? app.debugDescription.write(to: dir.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
+    }
+
     func shot(group: String, state: String, host: String) {
         let name = [group, state, host, device, appearance, orientation].joined(separator: "__")
         let data = XCUIScreen.main.screenshot().pngRepresentation

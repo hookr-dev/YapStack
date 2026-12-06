@@ -83,6 +83,9 @@ final class KeyboardCaptureTests: XCTestCase {
                     Capture.post(KeyboardHarnessChannel.seed + state)
                     Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
                     namer.shot(group: "keyboard", state: state, host: label(host))
+                    if orientation == "portrait", host == "message", Self.accessibilityStates.contains(state) {
+                        namer.accessibilityTree(of: app, state: state, host: label(host))
+                    }
                 }
                 Capture.post(KeyboardHarnessChannel.seed + "idle")
                 Capture.settle(0.5)
@@ -144,6 +147,9 @@ final class KeyboardCaptureTests: XCTestCase {
         safari.terminate()
     }
 
+    /// States whose accessibility tree is saved beside the shot, for the VoiceOver review.
+    static let accessibilityStates: Set<String> = ["idle", "typing", "recording", "error-noSpeech", "inserted", "compact", "compactRecording", "slots"]
+
     /// `CAPTURE_TOP_INSET=17` gives the keyboard the top safe-area inset iOS 27 gives it on a device.
     static var topInset: String? { Capture.env["CAPTURE_TOP_INSET"].flatMap { $0.isEmpty ? nil : $0 } }
 
@@ -188,17 +194,30 @@ final class KeyboardCaptureTests: XCTestCase {
         let app = launchHost("message")
         defer { app.terminate() }
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func tap(_ point: CGPoint, hold: Bool = false) {
+            let target = springboard.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: point.x, dy: point.y))
+            if hold { target.press(forDuration: 1.0) } else { target.tap() }
+        }
+        let byLabel = NSPredicate(format: "label == 'Next keyboard'")
+        let name = NSPredicate(format: "label == %@", yapStack ? "YapStack" : "English (US)")
         for _ in 0..<6 {
             let isYapStack = app.buttons["YapStack menu"].exists
             let isApple = app.keys["q"].exists || app.keys["Q"].exists
             if yapStack ? isYapStack : (isApple && !isYapStack) { return true }
-            // A Face ID phone draws the key under the keyboard; a Home button phone has it in the keys.
-            let byLabel = NSPredicate(format: "label == 'Next keyboard'")
+            // Face ID phones draw the key under the keyboard; Home button phones have it in the keys.
             let button = app.buttons.matching(byLabel).firstMatch
             let next = button.waitForExistence(timeout: 3) ? button : app.keys.matching(byLabel).firstMatch
             guard next.exists else { return false }
-            let frame = next.frame
-            springboard.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+            let point = CGPoint(x: next.frame.midX, y: next.frame.midY)
+            // Holding the key lists the keyboards by name; a plain tap only moves to the next one,
+            // which may be a keyboard (emoji) without the key.
+            tap(point, hold: true)
+            let item = app.descendants(matching: .any).matching(name).firstMatch
+            if item.waitForExistence(timeout: 3) {
+                tap(CGPoint(x: item.frame.midX, y: item.frame.midY))
+            } else {
+                tap(point)
+            }
             Capture.settle(1.5)
         }
         return false
