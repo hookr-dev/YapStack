@@ -10,7 +10,7 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
-import { useAppStore } from "@/stores/appStore";
+import { DEFAULT_DICTATION_SLOTS, useAppStore } from "@/stores/appStore";
 import type { DictationSlot } from "@/stores/appStore";
 import { shortcutCaptureActive } from "@/lib/shortcuts";
 import { DictationTab } from "./DictationTab";
@@ -295,6 +295,17 @@ describe("DictationTab", () => {
         "Shift",
         "Alt",
         "R",
+      ]);
+    });
+
+    it("shows the shipped default with Windows key names", () => {
+      setupSlots([DEFAULT_DICTATION_SLOTS[0]!]);
+      render(<DictationTab />);
+      const header = screen.getByRole("button", { name: "Edit Dictate" });
+      expect(within(header).getAllByText(/./, { selector: "kbd" }).map((k) => k.textContent)).toEqual([
+        "Ctrl",
+        "Shift",
+        "D",
       ]);
     });
 

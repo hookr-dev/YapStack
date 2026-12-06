@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi } from "vitest";
 
@@ -18,8 +18,15 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
-import { useAppStore } from "@/stores/appStore";
+import { DEFAULT_DICTATION_SLOTS, useAppStore } from "@/stores/appStore";
+import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { DictationTab } from "./DictationTab";
+
+const { register } = vi.hoisted(() => ({ register: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("@tauri-apps/plugin-global-shortcut", () => ({
+  register,
+  unregisterAll: vi.fn().mockResolvedValue(undefined),
+}));
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
@@ -30,36 +37,23 @@ vi.mock("@/lib/db-backend", () => tauriSqlMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
 
 describe("DictationTab on a Mac", () => {
-  it("shows a slot's shortcut with Mac key symbols", async () => {
+  it("shows the shipped default as ⌘⇧D and registers it on ⌘", async () => {
     useAppStore.setState({
       settings: {
         ...useAppStore.getState().settings,
         shortcutBindings: {},
-        dictation: {
-          enabled: true,
-          activationMode: "hold",
-          slots: [
-            {
-              id: "1",
-              name: "Dictate",
-              enabled: true,
-              style: "standard",
-              model: "off",
-              prompt: "",
-              outputAction: "paste",
-              defaultBinding: "Control+Shift+D",
-            },
-          ],
-        },
+        dictation: { enabled: true, activationMode: "hold", slots: [DEFAULT_DICTATION_SLOTS[0]!] },
       },
       updateSettings: vi.fn(),
     });
+    renderHook(() => useGlobalShortcuts());
     render(<DictationTab />);
     const header = screen.getByRole("button", { name: "Edit Dictate" });
-    expect(within(header).getAllByText(/./, { selector: "kbd" }).map((k) => k.textContent)).toEqual(["⌃", "⇧", "D"]);
+    expect(within(header).getAllByText(/./, { selector: "kbd" }).map((k) => k.textContent)).toEqual(["⌘", "⇧", "D"]);
 
     await userEvent.click(header);
-    expect(screen.getByRole("button", { name: "Change shortcut, ⌃⇧D" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Change shortcut, ⌘⇧D" })).toBeInTheDocument();
+    await waitFor(() => expect(register).toHaveBeenCalledWith(["CommandOrControl+Shift+D"], expect.any(Function)));
   });
 
   it("records ⌃ as Control, not ⌘", async () => {

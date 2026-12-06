@@ -119,7 +119,7 @@ When you realize something worth keeping just happened, hit **Rewind** (⌘⌥R,
 
 YapStack doubles as a **system-wide voice typing** tool. Hold a shortcut, speak, release, and the text lands wherever your cursor is: email, Slack, your code editor, a doc. Speech recognition runs on your device, so dictation works offline too.
 
-- **Several dictation slots, each with its own shortcut.** It ships with *Raw Dictation* (⌃⇧D) for exactly what you said, plus two AI cleanup presets: *Clean & Focus* (⌃⇧C), which strips filler and false starts, and *Engineer* (⌃⇧X), which is tuned for technical writing. Assign an AI model to a slot to turn its cleanup on, or write your own prompts.
+- **Several dictation slots, each with its own shortcut.** It ships with *Raw Dictation* (⌘⇧D, Ctrl+Shift+D on Windows) for exactly what you said, plus two AI cleanup presets: *Clean & Focus* (⌘⇧C), which strips filler and false starts, and *Engineer* (⌘⇧X), which is tuned for technical writing. Assign an AI model to a slot to turn its cleanup on, or write your own prompts.
 - **Hold to talk, or tap to toggle,** whichever suits you.
 - **Paste it, copy it, or save it as a note.**
 - **Searchable history:** completed dictations are saved so you can replay, copy, or turn them into notes later.
