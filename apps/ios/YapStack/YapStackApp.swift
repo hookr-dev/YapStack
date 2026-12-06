@@ -83,7 +83,10 @@ struct YapStackApp: App {
         // Swiping back to the other app is the coach's whole point; it's done once that happens.
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { coach = nil }
-            if phase == .active { syncWithKeyboard() }
+            if phase == .active {
+                syncWithKeyboard()
+                model.reloadLibrary()
+            }
         }
         .sensoryFeedback(trigger: model.hapticCue) { _, cue in
             hapticsEnabled ? cue?.haptic.feedback : nil

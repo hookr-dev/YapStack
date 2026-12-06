@@ -67,4 +67,13 @@ public struct DictationExchange: Sendable {
     public func remember(_ text: String, now: Date = Date()) throws {
         try recent.write(RecentDictation.pruned([RecentDictation(text: text, createdAt: now)] + (recent.read() ?? []), now: now))
     }
+
+    /// Replaces the text of the Recents entry from `createdAt`, as when a held dictation is
+    /// rewritten later. Nothing changes when there is no such entry. The files keep whole
+    /// seconds, so times match to the second.
+    public func replaceRecent(createdAt: Date, with text: String) throws {
+        guard var items = recent.read(), let index = items.firstIndex(where: { abs($0.createdAt.timeIntervalSince(createdAt)) < 1 }) else { return }
+        items[index] = RecentDictation(text: text, createdAt: createdAt)
+        try recent.write(items)
+    }
 }

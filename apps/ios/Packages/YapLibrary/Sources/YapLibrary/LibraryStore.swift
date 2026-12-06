@@ -3,6 +3,8 @@ import YapCore
 // The generated bindings are this package's API for rows, matches and turns.
 @_exported import YapMobileFFI
 
+extension DictationEntry: Identifiable {}
+
 /// The iPhone's library, in the desktop's `yapstack.db` schema through the Rust FFI. Finished
 /// transcripts live here; recordings still on their way to one stay in the device-local
 /// `RecordingStore`, and every recording's audio stays a device-local file named by its id.
@@ -118,6 +120,30 @@ public final class LibraryStore: Sendable {
     @discardableResult
     public func saveNotes(_ markdown: String, sessionID: String, keepingPreviousVersion: Bool) throws -> Bool {
         try database.saveNoteMarkdown(sessionId: sessionID, markdown: markdown, keepPreviousVersion: keepingPreviousVersion)
+    }
+
+    // MARK: Dictations
+
+    /// The keyboard's dictations, newest first.
+    public func dictations() throws -> [DictationEntry] {
+        try database.dictations()
+    }
+
+    /// Saves the dictations the keyboard left in the outbox. Each is saved once, whatever the
+    /// outbox hands over; one that fails stays for the next import and the rest go on.
+    @discardableResult
+    public func importDictations(from outbox: DictationOutbox) -> DictationOutbox.Report {
+        outbox.drain { record in
+            try database.insertDictation(entry: DictationEntry(
+                id: record.id.uuidString.lowercased(), slotId: record.slotID, slotName: record.slotName,
+                inputText: record.raw, outputText: record.output, aiEnabled: record.aiRewrote,
+                aiPrompt: record.aiPrompt, createdAt: Int64(record.createdAt.timeIntervalSince1970.rounded(.down))
+            ))
+        }
+    }
+
+    public func deleteDictation(_ id: String) throws {
+        _ = try database.deleteDictation(id: id)
     }
 
     public func setPinned(_ pinned: Bool, sessionID: String) throws {

@@ -190,7 +190,6 @@ final class DictationSession {
             } catch {
                 outcome = .failed(.transcription(error))
             }
-            if case let .transcribed(text) = outcome { try? exchange?.remember(text) }
             try? FileManager.default.removeItem(at: url)
             post(DictationResult(requestID: id, outcome: outcome))
             guard state == .finishing(requestID: id) else { return }

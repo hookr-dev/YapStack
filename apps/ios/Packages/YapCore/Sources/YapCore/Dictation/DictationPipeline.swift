@@ -16,6 +16,14 @@ public struct DictatedText: Equatable, Sendable {
     public let polished: String
     public let ai: AIStep
 
+    public init(slotID: String, slotName: String, raw: String, polished: String, ai: AIStep) {
+        self.slotID = slotID
+        self.slotName = slotName
+        self.raw = raw
+        self.polished = polished
+        self.ai = ai
+    }
+
     /// What gets inserted: the rewrite when there is one, the polished text otherwise.
     public var text: String {
         if case let .rewritten(output, _, _) = ai { output } else { polished }
@@ -99,6 +107,10 @@ public struct DictationPipeline: Sendable {
 /// A polished dictation and the slot whose rewrite it runs, or waits for while it sits in the
 /// strip after the keyboard closed or the document changed under it.
 public struct RewriteInput: Sendable {
+    /// The dictation's id in the history, and when it was dictated: a later rewrite updates
+    /// the same row and the same Recents entry.
+    public let id: UUID
+    public let createdAt: Date
     public let raw: String
     /// The field was private when the dictation started. It stays private wherever it goes in.
     public let startedInPrivateField: Bool
@@ -106,7 +118,12 @@ public struct RewriteInput: Sendable {
     public let slot: DictationSlot
     public let config: AIConfig
 
-    public init(raw: String, polished: String, slot: DictationSlot, config: AIConfig, startedInPrivateField: Bool) {
+    public init(
+        id: UUID = UUID(), raw: String, polished: String, slot: DictationSlot, config: AIConfig,
+        startedInPrivateField: Bool, createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.createdAt = createdAt
         self.raw = raw
         self.startedInPrivateField = startedInPrivateField
         self.polished = polished
