@@ -13,6 +13,8 @@
 #   SKIP_ENABLE=1         the keyboard is already added with Full Access
 #   CAPTURE_TOP_INSET=17  give the keyboard the top safe-area inset iOS 27 gives it on a device
 #   SKIP_BUILD=1  reuse the last build in <out-dir>/build
+#
+# A failed test run doesn't stop the matrix, but the script exits non-zero at the end.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -35,7 +37,8 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
     ARCHS=arm64 ONLY_ACTIVE_ARCH=NO >"$build/build.log" 2>&1 || { tail -30 "$build/build.log"; exit 1; }
 fi
 products="$build/dd/Build/Products/Debug-iphonesimulator"
-xctestrun="$(ls "$build"/dd/Build/Products/*.xctestrun | head -1)"
+xctestrun="$(ls -t "$build"/dd/Build/Products/*.xctestrun | head -1)"
+failed=0
 
 slug() { echo "$1" | tr -cd '[:alnum:]' ; }
 
@@ -46,6 +49,8 @@ for type in "${devices[@]}"; do
   label="$(slug "$type")"
   echo "== $type ($udid)"
   xcrun simctl boot "$udid" 2>/dev/null || true
+  trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true' EXIT
+  trap 'exit 130' INT TERM
   xcrun simctl bootstatus "$udid" -b >/dev/null
   xcrun simctl status_bar "$udid" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
   xcrun simctl install "$udid" "$products/YapStack.app"
@@ -60,7 +65,7 @@ for type in "${devices[@]}"; do
     xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$udid" \
       -only-testing:"$only" -resultBundlePath "$logs/$(slug "$only")-$label-$appearance-$(date +%s).xcresult" \
       >"$logs/$(slug "$only")-$label-$appearance.log" 2>&1 \
-      || echo "   $only reported failures; see $logs/$(slug "$only")-$label-$appearance.log"
+      || { failed=1; echo "   $only reported failures; see $logs/$(slug "$only")-$label-$appearance.log"; }
   }
 
   [ "${SKIP_ENABLE:-0}" = 1 ] || run YapUICaptureTests/KeyboardCaptureTests/testEnableKeyboard light
@@ -79,5 +84,10 @@ for type in "${devices[@]}"; do
       --predicate 'subsystem == "dev.yapstack.harness"' >>"$logs/geometry-$label-$appearance.log" 2>/dev/null || true
   done
   xcrun simctl shutdown "$udid"
+  trap - EXIT INT TERM
 done
 echo "Shots: $shots"
+if [ "$failed" = 1 ]; then
+  echo "Some test runs failed; see $logs" >&2
+  exit 1
+fi

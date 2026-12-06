@@ -11,7 +11,7 @@ import YapPolish
 /// on-device dictation model itself; otherwise YapStack opens. Every route's text goes through
 /// `deliver`, which applies the chosen slot (`DictationPipeline`), then inserts through `insert`.
 final class KeyboardViewController: UIInputViewController {
-    private let state = KeyboardState()
+    let state = KeyboardState()
     /// Nil without Full Access: the App Group is unreachable.
     private var exchange: DictationExchange?
     private var observers: [DarwinNotificationObserver] = []

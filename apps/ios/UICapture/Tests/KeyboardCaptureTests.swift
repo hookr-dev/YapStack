@@ -80,14 +80,14 @@ final class KeyboardCaptureTests: XCTestCase {
                 if let inset = Self.topInset { Capture.post("dev.yapstack.harness.topInset.\(inset)") }
                 let states = orientation == "landscape" ? landscapeStates : (host == "message" ? everyState : hostStates)
                 for state in states {
-                    Capture.post(KeyboardHarnessChannel.seed + state)
+                    guard seed(state) else { continue }
                     Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
                     namer.shot(group: "keyboard", state: state, host: label(host))
                     if orientation == "portrait", host == "message", Self.accessibilityStates.contains(state) {
                         namer.accessibilityTree(of: app, state: state, host: label(host))
                     }
                 }
-                Capture.post(KeyboardHarnessChannel.seed + "idle")
+                seed("idle")
                 Capture.settle(0.5)
                 if orientation == "portrait", host == "message" || host == "notes" {
                     captureFaceSwitch(app: app, host: host, namer: namer)
@@ -114,8 +114,6 @@ final class KeyboardCaptureTests: XCTestCase {
         _ = switchKeyboard(yapStack: true)
     }
 
-    /// The face key's own path: the choice persists, and the next appearance starts compact
-    /// through `viewWillAppear` rather than a live switch.
     /// Safari's address bar, a host with its own bar right above the keyboard.
     func testCaptureSafari() throws {
         let namer = try ShotNamer()
@@ -139,11 +137,11 @@ final class KeyboardCaptureTests: XCTestCase {
             return
         }
         for state in ["idle", "typing", "recording", "error-noSpeech", "inserted", "recents", "compact", "compactRecording"] {
-            Capture.post(KeyboardHarnessChannel.seed + state)
+            guard seed(state) else { continue }
             Capture.settle(1.2)
             namer.shot(group: "keyboard", state: state, host: label("safari"))
         }
-        Capture.post(KeyboardHarnessChannel.seed + "idle")
+        seed("idle")
         safari.terminate()
     }
 
@@ -157,8 +155,18 @@ final class KeyboardCaptureTests: XCTestCase {
         Self.topInset.map { "\(host)-inset\($0)" } ?? host
     }
 
+    /// Applies a seed, failing the test unless the keyboard acknowledges it.
+    @discardableResult
+    private func seed(_ name: String) -> Bool {
+        let applied = Capture.post(KeyboardHarnessChannel.seed + name, awaiting: KeyboardHarnessChannel.applied + name, timeout: 3)
+        XCTAssertTrue(applied, "The keyboard never applied seed \(name)")
+        return applied
+    }
+
+    /// The face key's own path: the choice persists, and the next appearance starts compact
+    /// through `viewWillAppear` rather than a live switch.
     private func captureFaceSwitch(app: XCUIApplication, host: String, namer: ShotNamer) {
-        Capture.post(KeyboardHarnessChannel.seed + "switchToCompact")
+        guard seed("switchToCompact") else { return }
         Capture.settle(1.2)
         namer.shot(group: "keyboard", state: "switchedCompact", host: label(host))
         app.terminate()
@@ -166,7 +174,10 @@ final class KeyboardCaptureTests: XCTestCase {
         if let inset = Self.topInset { Capture.post("dev.yapstack.harness.topInset.\(inset)") }
         Capture.settle(2.5)
         namer.shot(group: "keyboard", state: "reappearCompact", host: label(host))
-        Capture.post(KeyboardHarnessChannel.seed + "switchToTyping")
+        guard seed("switchToTyping") else {
+            again.terminate()
+            return
+        }
         Capture.settle(1.2)
         namer.shot(group: "keyboard", state: "switchedBackTyping", host: label(host))
         again.terminate()
@@ -226,4 +237,5 @@ final class KeyboardCaptureTests: XCTestCase {
 
 enum KeyboardHarnessChannel {
     static let seed = "dev.yapstack.harness.seed."
+    static let applied = "dev.yapstack.harness.applied."
 }

@@ -15,12 +15,13 @@ python3 scripts/ui-capture/contact_sheet.py <out-dir>/shots <out-dir>/sheets
 4. Runs the keyboard and app captures in light, then in dark.
 5. Shuts the simulator down.
 
-The device types default to iPhone SE (3rd generation), iPhone 17 Pro and iPhone 17 Pro Max. Set `APPEARANCES`, `TESTS` (`keyboard`, `app`), `CAPTURE_HOSTS`, `CAPTURE_ORIENTATIONS` or `CAPTURE_SCREENS` to narrow a run. Set `SKIP_BUILD=1` to reuse the last build.
+The device types default to iPhone SE (3rd generation), iPhone 17 Pro and iPhone 17 Pro Max. Set `APPEARANCES`, `TESTS` (`keyboard`, `safari`, `app`; all three by default), `CAPTURE_HOSTS`, `CAPTURE_ORIENTATIONS` or `CAPTURE_SCREENS` to narrow a run. Set `SKIP_BUILD=1` to reuse the last build. A failed test run doesn't stop the rest of the matrix, but `capture.sh` exits non-zero at the end, and an interrupted run still shuts its simulator down.
 
 ## How the keyboard gets into a state
 
 - `YapKeyboard/Harness/KeyboardHarness.swift` is debug-only, and starts from a constructor in `KeyboardHarnessLoader.m`. It registers a Darwin notification for each seed: `dev.yapstack.harness.seed.<name>`.
 - A test posts that notification. The keyboard on screen then resets its `KeyboardState` and applies the seed. No microphone, recognizer or network is involved.
+- Once the seed is applied, the keyboard posts `dev.yapstack.harness.applied.<name>`. The test fails, and skips the shot, if that doesn't arrive within three seconds.
 - The seed table is `KeyboardSeed.all`. Its names are shared with the tests through `KeyboardSeedNames.swift`.
 - `switchToCompact` and `switchToTyping` change the face the way the face key does, so the choice persists into the next appearance.
 - After each seed, and on every layout, the keyboard logs its geometry under the `dev.yapstack.harness` subsystem. This covers the view, its safe-area insets, the hosting view and the superview chain up to the window. `capture.sh` saves that log as `logs/geometry-<device>-<appearance>.log`.
