@@ -1,4 +1,4 @@
-import { SPEECH_MODEL_HOST, SPEECH_MODEL_NAME } from "./transcription-copy";
+import { SPEECH_MODEL_HOST, SPEECH_MODEL_NAME } from "./speech-copy";
 
 /// Analytics is described with these constants on every surface that
 /// mentions it, so the stated default can't drift between them.

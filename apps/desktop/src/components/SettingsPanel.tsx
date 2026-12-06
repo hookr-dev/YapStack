@@ -8,7 +8,6 @@ import { SidebarHeader, SidebarSectionLabel } from "@/components/SidebarParts";
 import { sidebarRowClass } from "@/components/sidebar-row";
 import { cn } from "@/lib/utils";
 import {
-  AudioLines,
   Bot,
   Info,
   Keyboard,
@@ -23,7 +22,6 @@ import {
 } from "lucide-react";
 import { GeneralTab } from "@/components/settings/GeneralTab";
 import { RecordingTab } from "@/components/settings/RecordingTab";
-import { TranscriptionTab } from "@/components/settings/TranscriptionTab";
 import { ShortcutsTab } from "@/components/settings/ShortcutsTab";
 import { AITab } from "@/components/settings/AITab";
 import { DictationTab } from "@/components/settings/DictationTab";
@@ -39,7 +37,6 @@ import type { SettingEntry } from "@/components/settings/settings-index";
 export type SettingsPageId =
   | "general"
   | "recording"
-  | "transcription"
   | "ai"
   | "dictation"
   | "insights"
@@ -61,7 +58,6 @@ interface SettingsPage {
 const EVERYDAY_PAGES: SettingsPage[] = [
   { id: "general", label: "General", icon: Settings2, Body: GeneralTab },
   { id: "recording", label: "Recording", icon: Mic, Body: RecordingTab },
-  { id: "transcription", label: "Transcription", icon: AudioLines, Body: TranscriptionTab },
   { id: "ai", label: "AI", icon: Sparkles, Body: AITab },
   { id: "dictation", label: "Dictation", icon: TextCursorInput, Body: DictationTab },
   { id: "insights", label: "Live insights", icon: Lightbulb, Body: InsightsTab },

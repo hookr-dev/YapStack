@@ -13,10 +13,11 @@ import {
   tauriDialogMock,
   tauriPathMock,
 } from "@/test/tauri-mocks";
-import { useAppStore } from "@/stores/appStore";
+import { COREML_SWITCH_FAILED, useAppStore } from "@/stores/appStore";
 import { buildInsight } from "@/lib/insights";
 import { SettingsPanel, type SettingsPageId } from "./SettingsPanel";
 import { SETTINGS_INDEX } from "./settings/settings-index";
+import { DOWNLOAD_FAILED_TITLE } from "./settings/speech-copy";
 import {
   ANALYTICS_DEFAULT,
   ANALYTICS_SUMMARY,
@@ -45,7 +46,6 @@ vi.mock("@/lib/logs", async () => ({
 type Page =
   | "General"
   | "Recording"
-  | "Transcription"
   | "AI"
   | "Dictation"
   | "Live insights"
@@ -58,7 +58,6 @@ type Page =
 const PAGE_ID: Record<Page, SettingsPageId> = {
   General: "general",
   Recording: "recording",
-  Transcription: "transcription",
   AI: "ai",
   Dictation: "dictation",
   "Live insights": "insights",
@@ -98,8 +97,6 @@ const INVENTORY: {
   { control: "Save location", page: "Recording", find: "Location", setting: "save-location" },
   { control: "Mic gain", page: "Recording", find: "Microphone boost", fold: true, setting: "mic-boost" },
   { control: "System gain", page: "Recording", find: "Computer sound boost", fold: true, setting: "system-boost" },
-  { control: "Languages", page: "Transcription", find: /European languages/, setting: "languages" },
-  { control: "How your words get here", page: "Transcription", find: "How your words get here", setting: "speech-flow" },
   { control: "AI providers", page: "AI", find: "Providers", setting: "providers" },
   { control: "Dictation switch", page: "Dictation", find: "Voice dictation", setting: "dictation" },
   { control: "Activation mode", page: "Dictation", find: "Activation mode", setting: "activation-mode" },
@@ -117,9 +114,9 @@ const INVENTORY: {
   { control: "Add insight", page: "Live insights", find: "Add insight", setting: "insight-list" },
   { control: "Sync", page: "Sync", find: "Your notes on every device", setting: "sync" },
   { control: "Shortcuts", page: "Shortcuts", find: "Search", setting: "shortcut-command-palette" },
+  { control: "Speech details", page: "Advanced", find: "Speech details", setting: "speech-details" },
   { control: "Diagnostics", page: "Advanced", find: "Copy debug info", setting: "diagnostics" },
   { control: "Logs", page: "Advanced", find: "Logs", setting: "logs" },
-  { control: "Speech details", page: "Advanced", find: "Speech details", setting: "speech-details" },
 ];
 
 beforeAll(() => {
@@ -267,6 +264,49 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("lists the pages without Transcription", () => {
+    render(<SettingsPanel />);
+    const nav = screen.getByRole("tablist", { name: "Settings pages" });
+    expect(within(nav).getAllByRole("tab").map((t) => t.textContent)).toEqual(
+      Object.keys(PAGE_ID),
+    );
+    expect(within(nav).queryByRole("tab", { name: "Transcription" })).not.toBeInTheDocument();
+  });
+
+  it("offers the speech setup Retry on Advanced", async () => {
+    const autoSetup = vi.fn().mockResolvedValue(undefined);
+    useAppStore.setState({ enginePhase: "error", engineError: "connection reset", autoSetup });
+    render(<SettingsPanel />);
+    await openPage("Advanced");
+    const speech = within(activePanel()).getByRole("region", { name: "Speech details" });
+    expect(within(speech).getByText(DOWNLOAD_FAILED_TITLE)).toBeInTheDocument();
+    await userEvent.click(within(speech).getByRole("button", { name: "Retry" }));
+    expect(autoSetup).toHaveBeenCalledWith({ retry: true });
+  });
+
+  it("offers the Neural Engine switch's Try again on Advanced", async () => {
+    const retryCoreMlSwitch = vi.fn().mockResolvedValue(undefined);
+    const settings = useAppStore.getState().settings;
+    useAppStore.setState({
+      enginePhase: "ready",
+      retryCoreMlSwitch,
+      settings: { ...settings, coreMlSwitchFailure: { variant: "TdtV3CoreMl", appVersion: "1.0.0" } },
+    });
+    render(<SettingsPanel />);
+    await openPage("Advanced");
+    const speech = within(activePanel()).getByRole("region", { name: "Speech details" });
+    expect(within(speech).getByText(COREML_SWITCH_FAILED)).toBeInTheDocument();
+    await userEvent.click(within(speech).getByRole("button", { name: "Try again" }));
+    expect(retryCoreMlSwitch).toHaveBeenCalledTimes(1);
+  });
+
+  it("lands the diagnostics deep link on Advanced, beside Speech details", () => {
+    useAppStore.setState({ settingsRequest: "diagnostics" });
+    render(<SettingsPanel />);
+    expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute("aria-selected", "true");
+    expect(within(activePanel()).getByRole("region", { name: "Speech details" })).toBeInTheDocument();
+  });
+
   it("lands the audio deep link on Recording", () => {
     useAppStore.setState({ settingsRequest: "audio" });
     render(<SettingsPanel />);
@@ -282,16 +322,19 @@ describe("settings search", () => {
       .map((o) => o.firstChild?.textContent);
   const row = (id: string) => activePanel().querySelector(`[data-setting-id="${id}"]`);
 
-  it("finds the speech engine by its old name on Transcription and Advanced", async () => {
-    render(<SettingsPanel />);
-    await userEvent.type(search(), "parakeet");
-    expect(results()).toEqual(["How your words get here", "Speech details"]);
+  it.each(["transcription", "parakeet", "model download", "languages"])(
+    "lands %s on Speech details in Advanced",
+    async (query) => {
+      render(<SettingsPanel />);
+      await userEvent.type(search(), query);
+      expect(results()[0]).toBe("Speech details");
 
-    await userEvent.keyboard("{Enter}");
-    expect(screen.getByRole("tab", { name: "Transcription" })).toHaveAttribute("aria-selected", "true");
-    expect(row("speech-flow")).toHaveAttribute("data-setting-revealed");
-    expect(search()).toHaveValue("");
-  });
+      await userEvent.keyboard("{Enter}");
+      expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute("aria-selected", "true");
+      expect(row("speech-details")).toHaveAttribute("data-setting-revealed");
+      expect(search()).toHaveValue("");
+    },
+  );
 
   it("opens the Recording fold and focuses the row for mic gain", async () => {
     render(<SettingsPanel />);

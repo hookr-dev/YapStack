@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Download, Trash2 } from "lucide-react";
-import { useAppStore } from "@/stores/appStore";
+import { COREML_SWITCH_FAILED, useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Notice } from "@/components/Notice";
@@ -9,12 +9,16 @@ import type { ParakeetVariantDto } from "@/lib/tauri";
 import { SettingRow } from "./SettingRow";
 import { formatModelSize, recommendedModel } from "./speech-model";
 import {
+  DOWNLOAD_FAILED_TITLE,
   MODEL_ACTION_FAILED_BODY,
   MODEL_DELETE_FAILED_TITLE,
   MODEL_DOWNLOAD_FAILED_TITLE,
+  SETUP_FAILED_BODY,
+  SETUP_FAILED_TITLE,
   SPEECH_MODEL_HOST,
   SPEECH_MODEL_NAME,
-} from "./transcription-copy";
+  SWITCH_FAILED_BODY,
+} from "./speech-copy";
 
 interface ModelActionFailure {
   kind: "download" | "delete";
@@ -22,7 +26,8 @@ interface ModelActionFailure {
   message: string;
 }
 
-/// Settings › Advanced › Speech details: the speech model's facts and its downloads.
+/// Settings › Advanced › Speech details: the speech model's setup failures,
+/// its facts and its downloads.
 export function SpeechDetails() {
   const selectedVariant = useAppStore((s) => s.settings.selectedParakeetVariant);
   const parakeetModels = useAppStore((s) => s.parakeetModels);
@@ -67,6 +72,7 @@ export function SpeechDetails() {
 
   return (
     <>
+      <SetupNotices />
       <dl>
         <Fact term="Speech model">{SPEECH_MODEL_NAME}</Fact>
         {loadedEngineInfo?.accel && (
@@ -181,4 +187,64 @@ function Fact({ term, children }: { term: string; children: ReactNode }) {
       <dd className="text-muted-foreground">{children}</dd>
     </div>
   );
+}
+
+/// Download, setup and switch failures, each as one Notice with its single
+/// action. Errors are surfaced, never silently retried.
+function SetupNotices() {
+  const enginePhase = useAppStore((s) => s.enginePhase);
+  const engineError = useAppStore((s) => s.engineError);
+  const hasDownloadedModel = useAppStore((s) =>
+    s.parakeetModels.some((m) => m.downloaded),
+  );
+  const coreMlSwitchFailed = useAppStore(
+    (s) => s.settings.coreMlSwitchFailure !== null,
+  );
+  const autoSetup = useAppStore((s) => s.autoSetup);
+  const retryCoreMlSwitch = useAppStore((s) => s.retryCoreMlSwitch);
+  const [switchRetryError, setSwitchRetryError] = useState<string | null>(null);
+
+  if (enginePhase === "error") {
+    return (
+      <div className="py-2">
+        <Notice
+          key="setup-failed"
+          tone="error"
+          title={hasDownloadedModel ? SETUP_FAILED_TITLE : DOWNLOAD_FAILED_TITLE}
+          body={SETUP_FAILED_BODY}
+          action={{
+            label: "Retry",
+            // autoSetup records its own failure in enginePhase/engineError.
+            run: () => autoSetup({ retry: true }).catch(() => {}),
+          }}
+          details={engineError}
+        />
+      </div>
+    );
+  }
+
+  if (coreMlSwitchFailed && enginePhase === "ready") {
+    return (
+      <div className="py-2">
+        <Notice
+          key="switch-failed"
+          tone="neutral"
+          title={COREML_SWITCH_FAILED}
+          body={SWITCH_FAILED_BODY}
+          action={{
+            label: "Try again",
+            run: () => {
+              setSwitchRetryError(null);
+              return retryCoreMlSwitch().catch((e) =>
+                setSwitchRetryError(e instanceof Error ? e.message : String(e)),
+              );
+            },
+          }}
+          details={switchRetryError}
+        />
+      </div>
+    );
+  }
+
+  return null;
 }
