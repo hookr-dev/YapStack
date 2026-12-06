@@ -1,0 +1,190 @@
+import Foundation
+import Testing
+@testable import YapCore
+
+/// A dictation under a slot: the slot's style and words reach polish, and the AI rewrite either
+/// replaces the polished text or leaves it standing with the reason. Provider B never hears
+/// about a failure on provider A.
+@Suite(.serialized)
+struct DictationPipelineTests {
+    /// Tags the text with the style and words it was given, so each test sees what reached polish.
+    struct TaggingPolisher: TextPolisher {
+        func polish(_ text: String, style: DictationStyle, words: [PersonalWord]) -> String {
+            let spellings = words.map(\.spelling).joined(separator: ",")
+            return text == "um" ? "um" : "\(style.rawValue)[\(spellings)]: \(text)"
+        }
+
+        func isNonActionable(_ text: String) -> Bool { text == "um" }
+    }
+
+    struct Fixture {
+        let a: StubHTTPServer
+        let b: StubHTTPServer
+        let config: AIConfig
+        let pipeline: DictationPipeline
+
+        init(aStatus: Int) async throws {
+            a = try StubHTTPServer()
+            b = try StubHTTPServer()
+            try await a.start()
+            try await b.start()
+            a.route("/v1/chat/completions", aStatus == 200
+                ? .json(#"{"choices":[{"message":{"content":"Rewritten by A."}}]}"#)
+                : .json(#"{"error":"nope"}"#, status: aStatus))
+            b.route("/v1/chat/completions", .json(#"{"choices":[{"message":{"content":"Rewritten by B."}}]}"#))
+            config = AIConfig(
+                providers: [
+                    AIProvider(id: "a", kind: .custom, label: "Server A", baseURL: a.baseURL),
+                    AIProvider(id: "b", kind: .custom, label: "Server B", baseURL: b.baseURL),
+                ],
+                // B is the main default, so a fall-through would land there.
+                defaultModel: ModelRef(kind: .custom, label: "Server B", model: "b-model"),
+                usageDefaults: UsageDefaults(dictation: .model(ModelRef(kind: .custom, label: "Server A", model: "a-model")))
+            )
+            pipeline = DictationPipeline(
+                polisher: TaggingPolisher(),
+                rewriter: TextRewriter(
+                    keys: InMemoryKeyStore(["a": "key-a", "b": "key-b"]),
+                    client: OpenAICompatibleClient(session: URLSession(configuration: .ephemeral)),
+                    onDevice: { _, _ throws(AIRequestFailure) in throw .other("on-device must not be called") }
+                )
+            )
+        }
+
+        func stop() {
+            a.stop()
+            b.stop()
+        }
+    }
+
+    static func slot(_ style: DictationStyle, model: SlotModelChoice, prompt: String = "Clean it.") -> DictationSlot {
+        DictationSlot(
+            id: "9", name: "Engineer", enabled: true, style: style, model: model,
+            prompt: prompt, outputAction: .paste, defaultBinding: nil
+        )
+    }
+
+    static let words = [PersonalWord(spelling: "Kubernetes", soundsLike: ["cooper netties"])]
+
+    @Test(arguments: DictationStyle.allCases)
+    func theSlotsStyleAndWordsReachPolish(style: DictationStyle) async throws {
+        let fixture = try await Fixture(aStatus: 200)
+        defer { fixture.stop() }
+
+        let result = try #require(await fixture.pipeline.run(
+            "deploy cooper netties", slot: Self.slot(style, model: .off), words: Self.words, config: fixture.config
+        ))
+
+        #expect(result.polished == "\(style.rawValue)[Kubernetes]: deploy cooper netties")
+        #expect(result.text == result.polished)
+        #expect(result.ai == .off)
+        #expect(result.raw == "deploy cooper netties")
+        #expect(fixture.a.requests.isEmpty && fixture.b.requests.isEmpty)
+    }
+
+    @Test func aiOnRewritesThePolishedText() async throws {
+        let fixture = try await Fixture(aStatus: 200)
+        defer { fixture.stop() }
+
+        let result = try #require(await fixture.pipeline.run(
+            "the text", slot: Self.slot(.standard, model: .inherit), words: [], config: fixture.config
+        ))
+
+        #expect(result.text == "Rewritten by A.")
+        #expect(result.polished == "standard[]: the text")
+        #expect(fixture.a.requests.count == 1)
+        #expect(String(decoding: fixture.a.requests[0].body, as: UTF8.self).contains("standard[]: the text"))
+        #expect(fixture.b.requests.isEmpty)
+    }
+
+    @Test func noInstructionsSendsNothing() async throws {
+        let fixture = try await Fixture(aStatus: 200)
+        defer { fixture.stop() }
+        let slot = Self.slot(.formal, model: .inherit, prompt: " ")
+
+        let result = try #require(await fixture.pipeline.run("the text", slot: slot, words: [], config: fixture.config))
+
+        #expect(result.ai == .off)
+        #expect(result.text == "formal[]: the text")
+        #expect(fixture.pipeline.rewriteTarget(slot, config: fixture.config) == nil)
+        #expect(fixture.a.requests.isEmpty)
+    }
+
+    @Test(arguments: [401, 500, 503])
+    func aFailedRewriteKeepsThePolishedTextAndNeverTriesProviderB(status: Int) async throws {
+        let fixture = try await Fixture(aStatus: status)
+        defer { fixture.stop() }
+
+        let result = try #require(await fixture.pipeline.run(
+            "the text", slot: Self.slot(.casual, model: .inherit), words: [], config: fixture.config
+        ))
+
+        guard case let .failed(failure) = result.ai else { Issue.record("Expected a failure, got \(result.ai)"); return }
+        #expect(failure.provider?.id == "a")
+        #expect(failure.message.hasPrefix("Server A: "))
+        #expect(result.text == "casual[]: the text")
+        #expect(fixture.a.requests.count == 1)
+        #expect(fixture.b.requests.isEmpty)
+    }
+
+    @Test func anUnavailableModelKeepsThePolishedTextAndSendsNothing() async throws {
+        let fixture = try await Fixture(aStatus: 200)
+        defer { fixture.stop() }
+        var config = fixture.config
+        config.providers[0].enabled = false
+        let slot = Self.slot(.standard, model: .inherit)
+
+        let result = try #require(await fixture.pipeline.run("the text", slot: slot, words: [], config: config))
+
+        guard case let .failed(failure) = result.ai else { Issue.record("Expected a failure"); return }
+        #expect(failure.provider == nil)
+        #expect(result.text == "standard[]: the text")
+        #expect(fixture.pipeline.rewriteTarget(slot, config: config) == nil)
+        #expect(fixture.a.requests.isEmpty && fixture.b.requests.isEmpty)
+    }
+
+    @Test func rewriteTargetNamesTheResolvedProvider() async throws {
+        let fixture = try await Fixture(aStatus: 200)
+        defer { fixture.stop() }
+
+        #expect(fixture.pipeline.rewriteTarget(Self.slot(.standard, model: .inherit), config: fixture.config)?.id == "a")
+        #expect(fixture.pipeline.rewriteTarget(Self.slot(.standard, model: .off), config: fixture.config) == nil)
+    }
+
+    @Test func onlyHesitationsGiveNothingToInsert() async throws {
+        let fixture = try await Fixture(aStatus: 200)
+        defer { fixture.stop() }
+
+        #expect(await fixture.pipeline.run("um", slot: Self.slot(.standard, model: .inherit), words: [], config: fixture.config) == nil)
+        #expect(fixture.a.requests.isEmpty)
+    }
+}
+
+struct SlotSelectionTests {
+    static func slot(_ id: String, enabled: Bool = true) -> DictationSlot {
+        DictationSlot(id: id, name: id, enabled: enabled, style: .standard, model: .off, prompt: "", outputAction: .paste, defaultBinding: nil)
+    }
+
+    @Test func theStoredSlotWinsWhileItIsOn() {
+        #expect(SlotSelection.current([Self.slot("1"), Self.slot("2")], storedID: "2")?.id == "2")
+    }
+
+    @Test func aMissingOrTurnedOffSlotFallsToTheFirstOnSlot() {
+        let slots = [Self.slot("1", enabled: false), Self.slot("2"), Self.slot("3", enabled: false)]
+        #expect(SlotSelection.current(slots, storedID: "3")?.id == "2")
+        #expect(SlotSelection.current(slots, storedID: "gone")?.id == "2")
+        #expect(SlotSelection.current(slots, storedID: nil)?.id == "2")
+        #expect(SlotSelection.offered(slots).map(\.id) == ["2"])
+    }
+
+    @Test func everySlotOffGivesNone() {
+        #expect(SlotSelection.current([Self.slot("1", enabled: false)], storedID: "1") == nil)
+    }
+}
+
+struct PersonalWordTests {
+    @Test func soundsLikeParsesAsTheDesktopDoes() {
+        #expect(PersonalWord.parseSoundsLike(" cooper  netties, ,Cooper Netties, cube ") == ["cooper netties", "cube"])
+        #expect(PersonalWord.parseSoundsLike("") == [])
+    }
+}

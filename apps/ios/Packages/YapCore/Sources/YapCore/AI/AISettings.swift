@@ -51,7 +51,7 @@ public final class AISettings {
     }
 
     /// The files in the App Group container, or nil when the container isn't available.
-    public static func sharedFiles() -> (config: SharedFile<AIConfig>, slots: SharedFile<[DictationSlot]>)? {
+    nonisolated public static func sharedFiles() -> (config: SharedFile<AIConfig>, slots: SharedFile<[DictationSlot]>)? {
         guard let container = AppGroup.containerURL() else { return nil }
         let folder = container.appending(path: "Settings", directoryHint: .isDirectory)
         return (
@@ -246,6 +246,29 @@ public final class AISettings {
 
     public func slot(_ id: String) -> DictationSlot? {
         slots.first { $0.id == id }
+    }
+
+    /// Renames a slot. Blank names are refused.
+    public func setSlotName(_ id: String, _ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        updateSlot(id) { $0.name = name }
+    }
+
+    public func setSlotStyle(_ id: String, _ style: DictationStyle) {
+        updateSlot(id) { $0.style = style }
+    }
+
+    /// Turns a slot on or off. The last slot that's on stays on, so the keyboard always has one.
+    public func setSlotEnabled(_ id: String, _ enabled: Bool) {
+        guard enabled || slots.contains(where: { $0.enabled && $0.id != id }) else { return }
+        updateSlot(id) { $0.enabled = enabled }
+    }
+
+    private func updateSlot(_ id: String, _ change: (inout DictationSlot) -> Void) {
+        guard let index = slots.firstIndex(where: { $0.id == id }) else { return }
+        change(&slots[index])
+        saveSlots()
     }
 
     public func setSlotModel(_ id: String, _ choice: SlotModelChoice) {

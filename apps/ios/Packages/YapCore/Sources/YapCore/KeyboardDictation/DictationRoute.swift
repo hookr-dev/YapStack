@@ -84,6 +84,8 @@ public enum KeyboardPreference {
     public static let microphoneGranted = "microphoneGranted"
     /// The keyboard's face, "typing" or "compact", written by the keyboard itself.
     public static let keyboardFace = "keyboardFace"
+    /// The id of the slot the keyboard dictates with, written by the keyboard (`SlotSelection`).
+    public static let dictationSlot = "keyboardDictationSlot"
     /// Words the keyboard taught its spell checker when the user kept them as typed.
     public static let learnedWords = "keyboardLearnedWords"
     /// Set by the app to have the keyboard forget `learnedWords` the next time it opens: the
