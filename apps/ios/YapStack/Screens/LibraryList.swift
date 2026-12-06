@@ -1,17 +1,21 @@
 import SwiftUI
 import YapCore
+import YapLibrary
 
 /// Which recordings the library shows.
 enum LibraryFilter: CaseIterable, Hashable {
     case all
     case meetings
     case voiceNotes
+    /// The keyboard's dictations, from `dictation_history`.
+    case dictations
 
     var title: String {
         switch self {
         case .all: "All"
         case .meetings: "Meetings"
         case .voiceNotes: "Voice notes"
+        case .dictations: "Dictations"
         }
     }
 
@@ -21,6 +25,7 @@ enum LibraryFilter: CaseIterable, Hashable {
         case .all: "No recordings"
         case .meetings: "No meetings"
         case .voiceNotes: "No voice notes"
+        case .dictations: "No dictations"
         }
     }
 
@@ -30,6 +35,7 @@ enum LibraryFilter: CaseIterable, Hashable {
         case .all: true
         case .meetings: item.kind == .meeting
         case .voiceNotes: item.kind == .voiceNote
+        case .dictations: false
         }
     }
 }
@@ -51,7 +57,7 @@ struct LibraryList: View {
         let items = model.items
         // Search stays attached in both states: attached late, iOS moves the field to the bottom bar.
         Group {
-            if items.isEmpty {
+            if items.isEmpty, model.dictations.isEmpty {
                 EmptyLibrary()
             } else {
                 list(items: items)
@@ -108,6 +114,20 @@ struct LibraryList: View {
                     .listRowSeparator(.hidden)
             }
 
+            if filter == .dictations, !isSearching {
+                ForEach(model.dictations) { dictation in
+                    NavigationLink {
+                        DictationDetailView(id: dictation.id)
+                    } label: {
+                        DictationRow(dictation: dictation)
+                    }
+                    .listRowInsets(EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 16))
+                    .swipeActions(edge: .trailing) {
+                        Button("Delete", systemImage: "trash", role: .destructive) { model.deleteDictation(dictation.id) }
+                    }
+                }
+            }
+
             ForEach(sections) { section in
                 Section {
                     ForEach(section.items) { item in
@@ -140,7 +160,7 @@ struct LibraryList: View {
         .listSectionSpacing(4)
         .scrollContentBackground(.hidden)
         .overlay {
-            if sections.isEmpty {
+            if sections.isEmpty, filter != .dictations || model.dictations.isEmpty || isSearching {
                 if !isSearching {
                     Text(filter.emptyTitle)
                         .font(.subheadline)

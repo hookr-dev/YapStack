@@ -86,6 +86,8 @@ final class CaptureModel {
     private(set) var recordings: [Recording] = []
     /// Sessions in the library database, newest first.
     private(set) var saved: [LibraryEntry] = []
+    /// The keyboard's dictations in the library, newest first.
+    private(set) var dictations: [DictationEntry] = []
     private(set) var capture: ActiveCapture?
     private(set) var speechModel: SpeechModelStatus
     /// The newest smoothed input levels, oldest first, sampled at the shared UI rate.
@@ -120,6 +122,8 @@ final class CaptureModel {
     @ObservationIgnored private var savedActivities: [Recording.ID: CaptureActivity] = [:]
     /// Runs before a recording takes the microphone, so the dictation session can release it.
     @ObservationIgnored var onWillCapture: () -> Void = {}
+    /// The keyboard finished a dictation while the app runs: it joins the library at once.
+    @ObservationIgnored private var dictationObserver: DarwinNotificationObserver?
 
     private static let saveTickInterval: TimeInterval = 15
     static let silentLevels = [Double](repeating: 0, count: 32)
@@ -132,6 +136,9 @@ final class CaptureModel {
         self.transcription = transcription
         speechModel = speechInstaller.isInstalled ? .ready : .notDownloaded
         notice.withdraw()
+        dictationObserver = DarwinNotificationObserver(name: DictationSignal.dictationRecorded) { [weak self] in
+            Task { @MainActor in self?.reloadLibrary() }
+        }
         do {
             for var recording in try store.recoverInterrupted() {
                 guard recording.state == .interrupted else {
@@ -589,10 +596,31 @@ final class CaptureModel {
     private func reloadSaved() {
         guard let library else { return }
         do {
+            if let outbox = DictationOutbox.shared() {
+                // Recents hold what was inserted, so they fill from the same records as the history.
+                for record in try library.importDictations(from: outbox) {
+                    try? DictationExchange()?.remember(record.output, now: record.createdAt)
+                }
+            }
             saved = try library.items()
+            dictations = try library.dictations()
         } catch {
             problem = .libraryFailed
         }
+    }
+
+    /// Puts the text first in the keyboard's Recents.
+    func offerToKeyboard(_ text: String) {
+        try? DictationExchange()?.remember(text)
+    }
+
+    func deleteDictation(_ id: DictationEntry.ID) {
+        do {
+            try library?.deleteDictation(id)
+        } catch {
+            problem = .libraryFailed
+        }
+        reloadSaved()
     }
 
     private func log(_ event: JournalEvent, _ recordingID: UUID?) {
@@ -653,6 +681,15 @@ extension CaptureModel {
             Recording(kind: .meeting, startedAt: at(0, 14, 7), duration: 2_538, state: .transcribed(text: meeting)),
         ]
         for seed in seeds { save(seed) }
+        let dictations = [
+            DictationRecord(slotID: "1", slotName: "Dictate", raw: "running about ten minutes late so start without me",
+                            output: "Running about ten minutes late, so start without me.", aiPrompt: nil, createdAt: at(0, 8, 51)),
+            DictationRecord(slotID: "3", slotName: "Engineer",
+                            raw: "um so the thing that keeps jobs from running twice we need that on the import worker actually no the export worker",
+                            output: "Add the idempotency guard to the export worker so jobs can't run twice.",
+                            aiPrompt: DictationSlot.defaults[2].prompt, createdAt: at(0, 10, 18)),
+        ]
+        for record in dictations { try? DictationOutbox.shared()?.post(record) }
         moveTranscribedIntoLibrary()
     }
 }
