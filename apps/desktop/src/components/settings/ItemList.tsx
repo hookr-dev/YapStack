@@ -25,6 +25,17 @@ import {
 import { cn } from "@/lib/utils";
 import { SettingDescription, SettingRow } from "./SettingRow";
 
+/// Item editors are dense, so the controls in their well are 12px (owner,
+/// 2026-12-05); the shared primitives stay 14px everywhere else. Important,
+/// because each primitive sets its own size under its own data attribute.
+const ITEM_EDITOR_CONTROLS = [
+  "[&_[data-slot=input]]:text-xs!",
+  "[&_[data-slot=select-trigger]]:text-xs!",
+  "[&_[data-slot=button]]:text-xs!",
+  "[&_[data-slot=segmented-control]]:text-xs!",
+  "[&_[data-slot=model-picker-trigger]]:text-xs!",
+].join(" ");
+
 /// One item of a settings list: a row that opens its editor in place. The row
 /// shows the name, a one-line summary and a trailing hint (a shortcut, a
 /// badge); the open editor sits in a muted well under it.
@@ -72,7 +83,7 @@ export function ItemRow({
             <span className="block truncate font-medium">{name}</span>
             <span className="mt-0.5 block truncate text-xs/4 text-muted-foreground">{summary}</span>
           </span>
-          {!open && trailing}
+          {trailing}
           <ChevronDown
             aria-hidden
             className={cn(
@@ -87,7 +98,7 @@ export function ItemRow({
           id={panelId}
           role="group"
           aria-label={`${name} settings`}
-          className="rounded-md bg-muted/50 px-3 py-1.5"
+          className={cn("-mx-2 rounded-md bg-muted/50 px-2 py-1.5", ITEM_EDITOR_CONTROLS)}
         >
           {children}
         </div>
@@ -97,8 +108,17 @@ export function ItemRow({
 }
 
 /// A field in an item editor: a settings row at the editor's tighter rhythm.
-export function ItemField({ className, ...props }: ComponentProps<typeof SettingRow>) {
-  return <SettingRow {...props} className={cn("min-h-0 py-2", className)} />;
+/// `field` names it for Settings search to land on.
+export function ItemField({
+  field,
+  className,
+  ...props
+}: ComponentProps<typeof SettingRow> & { field?: string }) {
+  return (
+    <div data-item-field={field}>
+      <SettingRow {...props} className={cn("min-h-0 py-2", className)} />
+    </div>
+  );
 }
 
 /// An item's name. It selects its text once when the item was just added, and
@@ -132,6 +152,7 @@ export function ItemNameField({
 
   return (
     <ItemField
+      field="name"
       label={
         <Label htmlFor={id} className="text-sm/5 font-normal">
           Name
@@ -184,7 +205,7 @@ export function ItemPromptField({
   }, [value]);
 
   return (
-    <div className="py-2">
+    <div data-item-field="prompt" className="py-2">
       <Label htmlFor={id} className="text-xs/4 font-normal text-muted-foreground">
         {label}
       </Label>
@@ -219,11 +240,13 @@ export function ItemDeleteButton({
 }) {
   const [open, setOpen] = useState(false);
   const confirmed = useRef(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
   const hintId = useId();
 
   return (
     <div className="flex items-center gap-3 pt-2 pb-1.5">
       <Button
+        ref={buttonRef}
         variant="inline-destructive"
         size="compact"
         className="-ml-0.5 px-0"
@@ -242,8 +265,10 @@ export function ItemDeleteButton({
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent
           onCloseAutoFocus={(e) => {
-            // The deleted item's button is gone; the list already moved focus.
-            if (confirmed.current) e.preventDefault();
+            // Kept: back to Delete. Deleted: its button is gone and the list
+            // already moved focus to the neighbouring item.
+            e.preventDefault();
+            if (!confirmed.current) buttonRef.current?.focus();
             confirmed.current = false;
           }}
         >

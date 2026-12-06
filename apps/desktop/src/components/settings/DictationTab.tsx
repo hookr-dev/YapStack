@@ -304,7 +304,8 @@ function SlotItem({
       summary={summary}
       trailingText={binding ? formatGlobalShortcutDisplay(binding) : "No shortcut"}
       trailing={
-        binding ? (
+        // The open editor shows the shortcut in its own field.
+        open ? undefined : binding ? (
           <KbdKeys keys={globalShortcutKeys(binding)} className="shrink-0" />
         ) : (
           <span className="shrink-0 text-xs text-muted-foreground">No shortcut</span>
@@ -322,6 +323,7 @@ function SlotItem({
         onChange={(next) => onUpdate(slot.id, { name: next })}
       />
       <ItemField
+        field="shortcut"
         label="Shortcut"
         control={
           <KeybindRecorder
@@ -332,6 +334,7 @@ function SlotItem({
         }
       />
       <ItemField
+        field="style"
         label="Style"
         description={style?.hint}
         control={
@@ -343,6 +346,7 @@ function SlotItem({
         }
       />
       <ItemField
+        field="model"
         label="AI rewrite"
         description={slot.model === "off" ? "Off. Dictated text is never sent to a model." : undefined}
         control={
@@ -365,6 +369,7 @@ function SlotItem({
         />
       )}
       <ItemField
+        field="output"
         label="Output"
         control={
           <Select
@@ -403,7 +408,7 @@ export function DictationTab() {
   const dictationDuckEnabled = useAppStore((s) => s.settings.dictationDuckEnabled);
   const dictationDuckAmount = useAppStore((s) => s.settings.dictationDuckAmount);
   const updateSettings = useAppStore((s) => s.updateSettings);
-  const list = useItemList();
+  const list = useItemList("dictation-slots", dictation.slots[0]?.id);
   const liveSlotId = useAppStore((s) => s.dictationSlotId);
 
   const bindingFor = (slot: DictationSlot) =>
@@ -489,7 +494,7 @@ export function DictationTab() {
     updateSettings({
       dictation: { ...dictation, slots: [...dictation.slots, newSlot] },
     });
-    list.added(newSlot.id);
+    list.openNew(newSlot.id);
     trackDictationSlotCreated();
   };
 
@@ -505,7 +510,7 @@ export function DictationTab() {
       dictation: { ...current, slots: current.slots.filter((s) => s.id !== id) },
       shortcutBindings: overrides,
     });
-    list.removed((current.slots[index + 1] ?? current.slots[index - 1])?.id);
+    list.closeAndFocusNeighbour((current.slots[index + 1] ?? current.slots[index - 1])?.id);
     trackDictationSlotDeleted();
   };
 

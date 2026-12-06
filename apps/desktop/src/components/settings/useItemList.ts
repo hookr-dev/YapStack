@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { RevealItemList } from "./reveal-item-list";
 
 /// Which item of a settings list is open, which one was just added, and where
 /// focus goes when one is removed. Spread `ref` on an element around the list
-/// and its add button (`data-item-add`).
-export function useItemList() {
+/// and its add button (`data-item-add`). When Settings search lands in
+/// `listId`, the list opens `revealId`.
+export function useItemList(listId: string, revealId: string | undefined) {
   const [openId, setOpenId] = useState<string | null>(null);
+  const reveal = useContext(RevealItemList);
+
+  useEffect(() => {
+    if (reveal === listId && revealId) setOpenId(revealId);
+  }, [reveal, listId, revealId]);
   const [newId, setNewId] = useState<string | null>(null);
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
@@ -26,13 +33,13 @@ export function useItemList() {
       setOpenId((current) => (current === id ? null : id));
     }, []),
     /** Opens a just-added item and has its name field take focus once. */
-    added: useCallback((id: string) => {
+    openNew: useCallback((id: string) => {
       setOpenId(id);
       setNewId(id);
     }, []),
     clearNew: useCallback(() => setNewId(null), []),
     /** Closes the editor and moves focus to `nextId`'s row, or to the add button. */
-    removed: useCallback((nextId: string | undefined) => {
+    closeAndFocusNeighbour: useCallback((nextId: string | undefined) => {
       setOpenId(null);
       setFocusTarget(nextId ?? "");
     }, []),

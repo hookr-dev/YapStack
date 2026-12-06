@@ -188,7 +188,7 @@ One base radius, `--radius: 0.625rem` (10px, on `:root`, the same in both themes
 
 ### Inputs / Fields
 - **Style:** `border-input`, transparent fill, `rounded-md`, 36px, `shadow-xs`; placeholders in `muted-foreground`.
-- **Compact (settings):** 24px, `rounded-sm`, `bg-card`, 12px text, no shadow; see [`FRONTEND.md`](./FRONTEND.md).
+- **Compact (settings):** 24 to 26px, `rounded-sm`, `bg-card`, 14px text, no shadow; 12px inside the dense item editors (slots, insights); see [`FRONTEND.md`](./FRONTEND.md).
 - **Focus:** the same amber 3px ring as buttons.
 
 ### Cards / Containers
@@ -263,7 +263,7 @@ The owner ruled on the design-audit questions. Each ruling is recorded in the `d
 5. **Resume recording uses `--record`.** The session list's live dot stays `--capture`.
 6. **`--success` is deleted.** It had no lasting consumer; brief outcomes (Pasted, Copied) are ink.
 7. **No amber for warnings.** Warnings are neutral ink with an icon, or `destructive` for failures. Speakers and badges use the `--category-*` set.
-8. **Settings rows are readable at 14px** (`--text-body`, added with the settings refresh).
+8. **Settings rows are readable at 14px** (`--text-body`, added with the settings refresh). *Amended 2026-12-05:* row labels and controls 14px; dense item editors (slots, insights) use 12px controls and prompts.
 
 **Not ruled:** the dialog scrim. `--overlay` (warm charcoal at each scrim's alpha) is the recommended option, applied pending a ruling.
 

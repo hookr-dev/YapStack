@@ -66,6 +66,20 @@ describe("ModelPicker", () => {
     expect(trigger.getAttribute("title")).toMatch(/^llama3\.1:8b · /);
   });
 
+  it("keeps the field trigger at the 14px settings text; item editors shrink it themselves", () => {
+    render(<ModelPicker ariaLabel="Insight model" variant="field" modes="none" value={null} onChange={() => {}} />);
+    expect(screen.getByRole("button", { name: /^Insight model:/ }).className).toMatch(/(^|\s)text-body(\s|$)/);
+  });
+
+  it("mutes a followed default that has no model yet, like Off", () => {
+    render(
+      <ModelPicker ariaLabel="Insight model" variant="field" modes="inherit" value="inherit" inheritTarget={null} onChange={() => {}} />,
+    );
+    const field = screen.getByRole("button", { name: /^Insight model:/ });
+    expect(field).toHaveTextContent("Default · not set");
+    expect(field).toHaveClass("text-muted-foreground");
+  });
+
   it("shows a followed default as “Default · <model>”", () => {
     render(
       <ModelPicker

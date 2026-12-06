@@ -423,6 +423,17 @@ describe("DictationTab", () => {
       confirm.mockRestore();
     });
 
+    it("returns focus to Delete slot when the confirm is dismissed with Escape", async () => {
+      setupSlots([AI_SLOT]);
+      render(<DictationTab />);
+      await userEvent.click(screen.getByRole("button", { name: "Edit Reply" }));
+      await userEvent.click(screen.getByRole("button", { name: "Delete slot" }));
+      await userEvent.keyboard("{Escape}");
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(slots()).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Delete slot" })).toHaveFocus();
+    });
+
     it("keeps the slot when the delete is cancelled", async () => {
       setupSlots([AI_SLOT]);
       render(<DictationTab />);

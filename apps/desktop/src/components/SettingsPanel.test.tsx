@@ -112,10 +112,10 @@ const INVENTORY: {
   { control: "Default insight", page: "Live insights", find: "Default insight", setting: "default-insight" },
   { control: "Insight type", page: "Live insights", find: "Type", item: "Acronyms", setting: "insight-list" },
   { control: "Insight cadence preset", page: "Live insights", find: "How often", item: "Acronyms", setting: "insight-list" },
-  { control: "Insight threshold", page: "Live insights", find: "Threshold", fold: true, setting: "insight-list" },
-  { control: "Insight settle", page: "Live insights", find: "Settle", fold: true, setting: "insight-list" },
-  { control: "Insight min gap", page: "Live insights", find: "Min gap", fold: true, setting: "insight-list" },
-  { control: "Insight max wait", page: "Live insights", find: "Max wait", fold: true, setting: "insight-list" },
+  { control: "Insight threshold", page: "Live insights", find: "Threshold", item: "Acronyms", setting: "insight-list" },
+  { control: "Insight settle", page: "Live insights", find: "Settle", item: "Acronyms", setting: "insight-list" },
+  { control: "Insight min gap", page: "Live insights", find: "Min gap", item: "Acronyms", setting: "insight-list" },
+  { control: "Insight max wait", page: "Live insights", find: "Max wait", item: "Acronyms", setting: "insight-list" },
   { control: "Add insight", page: "Live insights", find: "Add insight", setting: "insight-list" },
   { control: "Sync", page: "Sync", find: "Your notes on every device", setting: "sync" },
   { control: "Shortcuts", page: "Shortcuts", find: "Search", setting: "shortcut-command-palette" },
@@ -217,7 +217,7 @@ describe("SettingsPanel", () => {
       // Some pages render their rows after an async load.
       await waitFor(() => {
         const mounted = rows.filter((e) =>
-          activePanel().querySelector(`[data-setting-id="${e.id}"]`),
+          activePanel().querySelector(`[data-setting-id="${e.item?.list ?? e.id}"]`),
         );
         expect(mounted.length).toBeGreaterThan(0);
       });
@@ -225,8 +225,9 @@ describe("SettingsPanel", () => {
         if (fold.getAttribute("aria-expanded") === "false") await userEvent.click(fold);
       }
 
+      // A field inside an item editor mounts once its item opens; its list must be there.
       const missing = rows
-        .filter((e) => !activePanel().querySelector(`[data-setting-id="${e.id}"]`))
+        .filter((e) => !activePanel().querySelector(`[data-setting-id="${e.item?.list ?? e.id}"]`))
         .map((e) => e.id);
       expect(missing, "index rows with nothing mounted").toEqual([]);
 
@@ -323,6 +324,32 @@ describe("settings search", () => {
     await openPage("General");
     await openPage("Recording");
     expect(row("system-boost")).not.toBeInTheDocument();
+  });
+
+  it("opens the default insight and lands on How often for a cadence word", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "threshold");
+    await userEvent.click(screen.getByRole("option", { name: /How often an insight updates/ }));
+
+    expect(screen.getByRole("tab", { name: "Live insights" })).toHaveAttribute("aria-selected", "true");
+    expect(within(activePanel()).getByRole("button", { name: "Edit Acronyms" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    const field = activePanel().querySelector('[data-item-field="cadence"]');
+    expect(field).toHaveAttribute("data-setting-revealed");
+    expect(document.activeElement).toBe(within(field as HTMLElement).getByRole("combobox"));
+  });
+
+  it("opens the first slot and lands on its output for “clipboard”", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "clipboard");
+    await userEvent.click(screen.getByRole("option", { name: /Dictation slot output/ }));
+
+    expect(screen.getByRole("tab", { name: "Dictation" })).toHaveAttribute("aria-selected", "true");
+    const field = activePanel().querySelector('[data-item-field="output"]');
+    expect(field).toHaveAttribute("data-setting-revealed");
+    expect(document.activeElement).toBe(within(field as HTMLElement).getByRole("combobox"));
   });
 
   it("moves through results with the arrow keys", async () => {

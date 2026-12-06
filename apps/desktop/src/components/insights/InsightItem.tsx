@@ -9,7 +9,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ModelPicker } from "@/components/ai/ModelPicker";
-import { SettingRow } from "@/components/settings/SettingRow";
 import {
   ItemDeleteButton,
   ItemField,
@@ -102,6 +101,7 @@ export function InsightItem({
         onChange={(next) => onUpdate(insight.id, { name: next })}
       />
       <ItemField
+        field="type"
         label="Type"
         control={
           <Select value={insight.type} onValueChange={(v) => handleTypeChange(v as InsightType)}>
@@ -119,6 +119,7 @@ export function InsightItem({
         }
       />
       <ItemField
+        field="cadence"
         label="How often"
         description={describeTrigger(resolveTriggerConfig(insight))}
         control={
@@ -139,7 +140,9 @@ export function InsightItem({
           </Select>
         }
       />
+      {insight.trigger.preset === "custom" && <CadenceKnobs insight={insight} onUpdate={onUpdate} />}
       <ItemField
+        field="model"
         label="Model"
         control={
           <ModelPicker
@@ -174,8 +177,8 @@ export function InsightItem({
   );
 }
 
-/** The custom cadence knobs of one Insight, for the page's Advanced fold. */
-export function InsightCadenceKnobs({
+/** The custom cadence knobs of one Insight, under its How often field. */
+function CadenceKnobs({
   insight,
   onUpdate,
 }: {
@@ -189,8 +192,7 @@ export function InsightCadenceKnobs({
   };
 
   return (
-    <div className="mt-2 first:mt-0">
-      <h4 className="pt-2 font-medium text-muted-foreground">{insight.name}</h4>
+    <div data-item-field="cadence-knobs" className="pl-4">
       <Knob
         label="Threshold"
         suffix="words"
@@ -238,8 +240,7 @@ function Knob({
 }) {
   const id = useId();
   return (
-    <SettingRow
-      inset
+    <ItemField
       label={label}
       htmlFor={id}
       control={

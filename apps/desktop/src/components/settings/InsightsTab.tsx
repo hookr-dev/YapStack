@@ -9,9 +9,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Plus } from "lucide-react";
-import { InsightCadenceKnobs, InsightItem } from "@/components/insights/InsightCard";
+import { InsightItem } from "@/components/insights/InsightItem";
 import { buildInsight, type Insight } from "@/lib/insights";
-import { AdvancedFold } from "./AdvancedFold";
 import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
 import { useItemList } from "./useItemList";
 
@@ -21,7 +20,10 @@ export function InsightsTab() {
   const insights = useAppStore((s) => s.settings.insights);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setCurrentInsightId = useAppStore((s) => s.setCurrentInsightId);
-  const list = useItemList();
+  const list = useItemList(
+    "insight-list",
+    insights.slots.find((s) => s.id === insights.defaultInsightId)?.id ?? insights.slots[0]?.id,
+  );
 
   const handleToggleEnabled = (checked: boolean) => {
     updateSettings({ insights: { ...insights, enabled: checked } });
@@ -48,7 +50,7 @@ export function InsightsTab() {
     updateSettings({
       insights: { ...insights, slots: [...insights.slots, next] },
     });
-    list.added(next.id);
+    list.openNew(next.id);
   };
 
   const handleDeleteSlot = (id: string) => {
@@ -71,12 +73,11 @@ export function InsightsTab() {
     if (useAppStore.getState().currentInsightId === id) {
       setCurrentInsightId(null);
     }
-    list.removed((insights.slots[index + 1] ?? insights.slots[index - 1])?.id);
+    list.closeAndFocusNeighbour((insights.slots[index + 1] ?? insights.slots[index - 1])?.id);
   };
 
 
   const hasSlots = insights.slots.length > 0;
-  const customSlots = insights.slots.filter((s) => s.trigger.preset === "custom");
 
   return (
     <>
@@ -165,17 +166,6 @@ export function InsightsTab() {
               )}
             </SettingsSection>
 
-            {customSlots.length > 0 && (
-              <AdvancedFold>
-                {customSlots.map((insight) => (
-                  <InsightCadenceKnobs
-                    key={insight.id}
-                    insight={insight}
-                    onUpdate={handleSlotUpdate}
-                  />
-                ))}
-              </AdvancedFold>
-            )}
           </div>
         </>
       )}

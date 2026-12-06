@@ -25,7 +25,7 @@ function SegmentedControl<T extends string>({
       aria-disabled={disabled || undefined}
       data-slot="segmented-control"
       className={cn(
-        "inline-flex h-6 shrink-0 gap-0.5 rounded-sm bg-secondary p-0.5 text-xs aria-disabled:opacity-45",
+        "inline-flex h-6 shrink-0 gap-0.5 rounded-sm bg-secondary p-0.5 aria-disabled:opacity-45",
         className
       )}
     >

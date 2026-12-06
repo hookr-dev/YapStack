@@ -99,12 +99,53 @@ describe("InsightsTab", () => {
     expect(screen.getByRole("button", { name: "Edit Summary" })).toHaveFocus();
   });
 
-  it("keeps the insight when the delete is cancelled", async () => {
+  it("keeps the insight when the delete is cancelled, and returns focus to Delete", async () => {
     setup([GLOSSARY]);
     render(<InsightsTab />);
     await userEvent.click(screen.getByRole("button", { name: "Edit Acronyms" }));
     await userEvent.click(screen.getByRole("button", { name: "Delete insight" }));
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(insights().slots).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Delete insight" })).toHaveFocus();
+  });
+
+  it("returns focus to Delete when the confirm is dismissed with Escape", async () => {
+    setup([GLOSSARY]);
+    render(<InsightsTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Edit Acronyms" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete insight" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(insights().slots).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Delete insight" })).toHaveFocus();
+  });
+
+  it("restores an insight's name when it is left empty", async () => {
+    setup([GLOSSARY]);
+    render(<InsightsTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Edit Acronyms" }));
+    const name = screen.getByRole("textbox", { name: "Name" });
+    await userEvent.clear(name);
+    expect(insights().slots[0]!.name).toBe("");
+    await userEvent.tab();
+    expect(insights().slots[0]!.name).toBe("Acronyms");
+  });
+
+  it("shows the custom cadence knobs inside the open insight", async () => {
+    setup([{ ...GLOSSARY, trigger: { ...GLOSSARY.trigger, preset: "custom" } }]);
+    render(<InsightsTab />);
+    expect(screen.queryByRole("spinbutton", { name: "Threshold" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Edit Acronyms" }));
+    const editor = screen.getByRole("group", { name: "Acronyms settings" });
+    await userEvent.clear(within(editor).getByRole("spinbutton", { name: "Threshold" }));
+    await userEvent.type(within(editor).getByRole("spinbutton", { name: "Threshold" }), "90");
+    expect(insights().slots[0]!.trigger.thresholdWords).toBe(90);
+  });
+
+  it("keeps the Default mark while the insight is open", async () => {
+    setup([GLOSSARY], "i1");
+    render(<InsightsTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Edit Acronyms" }));
+    expect(screen.getByRole("button", { name: "Edit Acronyms" })).toHaveTextContent("Default");
   });
 });
