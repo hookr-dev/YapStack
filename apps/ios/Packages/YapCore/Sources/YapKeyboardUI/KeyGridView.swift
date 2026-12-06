@@ -203,22 +203,16 @@ private struct AlternatesStrip: View {
     let key: CGRect
     let width: CGFloat
 
-    static let height: CGFloat = 46
-
-    /// Single characters get Apple's 34pt cells; endings such as `.org` need room for four.
-    static func cellWidth(_ options: [String]) -> CGFloat {
-        options.contains { $0.count > 1 } ? 52 : 34
-    }
-
     var body: some View {
-        let frame = Self.frame(options: alternates.options, key: key, width: width)
-        let cellWidth = Self.cellWidth(alternates.options)
+        let layout = AlternatesLayout(options: alternates.options, key: key, width: width)
+        let frame = layout.frame
+        let cellWidth = layout.cellWidth
         HStack(spacing: 0) {
-            ForEach(Array(alternates.options.enumerated()), id: \.offset) { index, option in
-                Text(option)
+            ForEach(layout.drawOrder, id: \.self) { index in
+                Text(alternates.options[index])
                     .font(.system(size: cellWidth > 34 ? 19 : 24))
                     .foregroundStyle(index == alternates.selected ? KeyboardPalette.onInk : KeyboardPalette.glyph)
-                    .frame(width: cellWidth, height: Self.height - 8)
+                    .frame(width: cellWidth, height: AlternatesLayout.height - 8)
                     .background(index == alternates.selected ? KeyboardPalette.ink : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
         }
@@ -226,16 +220,6 @@ private struct AlternatesStrip: View {
         .background(KeyboardPalette.letterKey, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .shadow(color: KeyboardPalette.keyShadow.opacity(0.6), radius: 1.5, x: 0, y: 1)
         .offset(x: frame.minX, y: frame.minY)
-    }
-
-    /// Above the key, starting at its left edge and moving left when it would leave the keyboard.
-    static func frame(options: [String], key: CGRect, width: CGFloat) -> CGRect {
-        let cellWidth = cellWidth(options)
-        let stripWidth = CGFloat(options.count) * cellWidth + 8
-        var x = key.midX - cellWidth / 2 - 4
-        x = min(max(x, 2), width - stripWidth - 2)
-        let y = max(key.minY - height - 2, 0)
-        return CGRect(x: x, y: y, width: stripWidth, height: height)
     }
 }
 
@@ -271,6 +255,8 @@ final class KeyTouchView: UIView {
         var start: CGPoint
         var longPress: Timer?
         var trackpadX: CGFloat?
+        /// Where the finger was when the long-press options opened.
+        var alternatesAnchorX: CGFloat?
     }
 
     private var touches: [ObjectIdentifier: Tracked] = [:]
@@ -343,9 +329,8 @@ final class KeyTouchView: UIView {
             if tracked.key == .globe {
                 state.inputModeController?.handleInputModeList(from: self, with: event ?? UIEvent())
             } else if var alternates = state.press.alternates, alternates.key == tracked.key, let slot = grid.slot(for: tracked.key) {
-                let frame = AlternatesStrip.frame(options: alternates.options, key: slot.frame, width: grid.width)
-                let index = Int((point.x - frame.minX - 4) / AlternatesStrip.cellWidth(alternates.options))
-                alternates.selected = min(max(index, 0), alternates.options.count - 1)
+                let layout = AlternatesLayout(options: alternates.options, key: slot.frame, width: grid.width)
+                alternates.selected = layout.option(atX: point.x, anchoredAt: tracked.alternatesAnchorX ?? point.x)
                 state.press.alternates = alternates
             } else if let anchor = tracked.trackpadX {
                 let steps = Int((point.x - anchor) / Self.trackpadStep)
@@ -434,8 +419,11 @@ final class KeyTouchView: UIView {
     }
 
     private func showAlternates(for touch: UITouch) {
-        guard let state, let tracked = touches[ObjectIdentifier(touch)], case let .character(character) = tracked.key,
+        let id = ObjectIdentifier(touch)
+        guard let state, var tracked = touches[id], case let .character(character) = tracked.key,
               let options = KeyAlternates.alternates(for: state.displayed(character)) else { return }
+        tracked.alternatesAnchorX = touch.location(in: self).x
+        touches[id] = tracked
         state.press.balloon = nil
         state.press.alternates = KeyPress.Alternates(key: tracked.key, options: options, selected: 0)
         haptics.impactOccurred(intensity: 0.5)
