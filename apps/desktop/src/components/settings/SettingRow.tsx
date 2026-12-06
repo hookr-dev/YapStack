@@ -52,7 +52,7 @@ export function SettingsSection({
       {nested ? (
         <div className={DIVIDED}>{children}</div>
       ) : (
-        <div className={cn("rounded-lg border bg-card px-4", DIVIDED)}>
+        <div data-settings-card className={cn("overflow-clip rounded-lg border bg-card px-4", DIVIDED)}>
           <InSectionCard.Provider value>{children}</InSectionCard.Provider>
         </div>
       )}
