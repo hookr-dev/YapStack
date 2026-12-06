@@ -29,10 +29,10 @@ struct KeyboardSettings: View {
             }
 
             Section {
-                Button("Reset Keyboard Dictionary", role: .destructive) { confirmsReset = true }
+                Button("Reset keyboard dictionary", role: .destructive) { confirmsReset = true }
                     .disabled(forgetLearnedWords)
                     .confirmationDialog("Forget the words the keyboard learned?", isPresented: $confirmsReset, titleVisibility: .visible) {
-                        Button("Reset Dictionary", role: .destructive) { forgetLearnedWords = true }
+                        Button("Reset dictionary", role: .destructive) { forgetLearnedWords = true }
                     }
             } footer: {
                 Text(forgetLearnedWords
