@@ -106,6 +106,8 @@ final class KeyboardViewController: UIInputViewController {
         appliesLayoutInstantly = true
         state.panel = nil
         state.face = Self.storedFace
+        // The keyboard may have gone away in the other orientation.
+        state.orientation = orientation
         appliesLayoutInstantly = false
         heightConstraint?.constant = state.height
         memory.sample("appear")
@@ -133,7 +135,6 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let orientation: KeyGrid.Orientation = traitCollection.verticalSizeClass == .compact ? .landscape : .portrait
         if view.bounds.width > 0, view.bounds.width != state.width || orientation != state.orientation {
             state.width = view.bounds.width
             state.orientation = orientation
@@ -141,6 +142,10 @@ final class KeyboardViewController: UIInputViewController {
         }
         guard documentConnected else { return }
         state.showsGlobeKey = needsInputModeSwitchKey
+    }
+
+    private var orientation: KeyGrid.Orientation {
+        traitCollection.verticalSizeClass == .compact ? .landscape : .portrait
     }
 
     override func didReceiveMemoryWarning() {

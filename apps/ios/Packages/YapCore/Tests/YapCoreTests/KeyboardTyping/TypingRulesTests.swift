@@ -235,6 +235,13 @@ struct KeyGridTests {
         #expect(bottomRow(email) == [.layer(.numbers), .globe, .space, .character("@"), .character("."), .return])
     }
 
+    @Test func theSpaceBarStaysUsableOnTheNarrowestEmailRow() {
+        let email = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .email)
+        #expect(email.slot(for: .space)!.frame.width >= 80)
+        let url = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .url)
+        #expect(url.slot(for: .space)!.frame.width >= 40)
+    }
+
     @Test func onlyTheLettersGetTheFieldsKeys() {
         let numbers = KeyGrid(width: 402, layer: .numbers, showsGlobe: false, keyboard: .url)
         #expect(bottomRow(numbers) == [.layer(.letters), .space, .return])
@@ -296,5 +303,55 @@ struct KeyGridTests {
         #expect(numbers.slot(for: .layer(.symbols)) != nil)
         #expect(numbers.slot(for: .globe) == nil)
         #expect(numbers.slot(for: .shift) == nil)
+    }
+}
+
+struct AlternatesLayoutTests {
+    static let endings = [".com", ".org", ".net", ".edu"]
+
+    @Test(arguments: [CGFloat(375), 402])
+    func dotComOpensLeftwardWithItsOwnEndingUnderTheFinger(width: CGFloat) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, keyboard: .url)
+        let key = grid.slot(for: .character(".com"))!.frame
+        let layout = AlternatesLayout(options: Self.endings, key: key, width: width)
+        #expect(layout.opensLeftward)
+        #expect(layout.frame.minX >= 2 && layout.frame.maxX <= width - 2)
+        #expect(layout.option(atX: key.midX) == 0)
+        #expect(layout.drawOrder == [3, 2, 1, 0])
+    }
+
+    @Test(arguments: [CGFloat(375), 402])
+    func jitterKeepsTheKeysOwnOptionAndACellOfTravelMovesOne(width: CGFloat) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, keyboard: .url)
+        let key = grid.slot(for: .character(".com"))!.frame
+        let layout = AlternatesLayout(options: Self.endings, key: key, width: width)
+        let start = key.midX + 9
+        #expect(layout.option(atX: start + 3, anchoredAt: start) == 0)
+        #expect(layout.option(atX: start - 3, anchoredAt: start) == 0)
+        #expect(layout.option(atX: start - layout.cellWidth, anchoredAt: start) == 1)
+        #expect(layout.option(atX: start - 10 * layout.cellWidth, anchoredAt: start) == 3)
+        #expect(layout.option(atX: start + 10 * layout.cellWidth, anchoredAt: start) == 0)
+    }
+
+    @Test(arguments: [CGFloat(375), 402])
+    func aLeftKeyOpensRightwardOverItself(width: CGFloat) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: false)
+        let key = grid.slot(for: .character("e"))!.frame
+        let options = KeyAlternates.alternates(for: "e")!
+        let layout = AlternatesLayout(options: options, key: key, width: width)
+        #expect(!layout.opensLeftward)
+        #expect(layout.cellWidth == 34)
+        #expect(layout.option(atX: key.midX) == 0)
+        #expect(layout.option(atX: key.midX + 34, anchoredAt: key.midX) == 1)
+    }
+
+    @Test(arguments: [CGFloat(375), 402])
+    func aRowWiderThanTheRoomStillStartsOnTheKeysOwnOption(width: CGFloat) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: false)
+        let key = grid.slot(for: .character("o"))!.frame
+        let options = KeyAlternates.alternates(for: "o")!
+        let layout = AlternatesLayout(options: options, key: key, width: width)
+        #expect(layout.option(atX: key.midX, anchoredAt: key.midX) == 0)
+        #expect(layout.option(atX: key.midX - 2, anchoredAt: key.midX) == 0)
     }
 }
