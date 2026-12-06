@@ -74,8 +74,9 @@ for type in "${devices[@]}"; do
         app) run YapUICaptureTests/AppCaptureTests/testCaptureAppScreens "$appearance" ;;
       esac
     done
+    # Appended, so a narrower rerun never clobbers an earlier pass's geometry.
     xcrun simctl spawn "$udid" log show --style compact --start "$since" \
-      --predicate 'subsystem == "dev.yapstack.harness"' >"$logs/geometry-$label-$appearance.log" 2>/dev/null || true
+      --predicate 'subsystem == "dev.yapstack.harness"' >>"$logs/geometry-$label-$appearance.log" 2>/dev/null || true
   done
   xcrun simctl shutdown "$udid"
 done

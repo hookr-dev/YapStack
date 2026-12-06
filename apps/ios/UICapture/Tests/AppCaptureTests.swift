@@ -14,10 +14,12 @@ final class AppCaptureTests: XCTestCase {
     static func openTranscribedMeeting(_ app: XCUIApplication) -> Bool {
         let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Meeting, 2:07'")).firstMatch
         guard row.waitForExistence(timeout: 5) else { return false }
-        if !row.isHittable { app.swipeUp() }
         row.tap()
         return true
     }
+
+    /// Searching its transcript brings the meeting to the top, on screen even on a small phone.
+    static let meetingSearch = ["-libraryQuery", "onboarding"]
 
     static let seeded = ["-firstRunDone", "YES", "-seedLibrary", "YES", "-seedAI", "YES"]
 
@@ -47,9 +49,9 @@ final class AppCaptureTests: XCTestCase {
                 if app.buttons["Continue"].waitForExistence(timeout: 2) { app.buttons["Continue"].tap() }
                 return app.textViews["noteEditor"].waitForExistence(timeout: 5)
             },
-            Screen(name: "transcript-detail", reach: openTranscribedMeeting),
-            Screen(name: "ai-chat", arguments: ["-openChat", "YES", "-seedChat", "YES", "-chatStub", "reply"], reach: openTranscribedMeeting),
-            Screen(name: "ai-chat-error", arguments: ["-openChat", "YES", "-chatAsk", "What did we decide?", "-chatStub", "error"], reach: openTranscribedMeeting),
+            Screen(name: "transcript-detail", arguments: meetingSearch, reach: openTranscribedMeeting),
+            Screen(name: "ai-chat", arguments: meetingSearch + ["-openChat", "YES", "-seedChat", "YES", "-chatStub", "reply"], reach: openTranscribedMeeting),
+            Screen(name: "ai-chat-error", arguments: meetingSearch + ["-openChat", "YES", "-chatAsk", "What did we decide?", "-chatStub", "error"], reach: openTranscribedMeeting),
             Screen(name: "settings", arguments: ["-openSettings", "root"]),
             Screen(name: "settings-providers", arguments: ["-openSettings", "providers"]),
             Screen(name: "settings-provider-openai", arguments: ["-openSettings", "provider-seed-openai"]),
