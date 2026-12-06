@@ -1,8 +1,6 @@
 import { useId } from "react";
 import { useAppStore } from "@/stores/appStore";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -12,7 +10,13 @@ import {
 } from "@/components/ui/select";
 import { ModelPicker } from "@/components/ai/ModelPicker";
 import { SettingRow } from "@/components/settings/SettingRow";
-import { Trash2 } from "lucide-react";
+import {
+  ItemDeleteButton,
+  ItemField,
+  ItemNameField,
+  ItemPromptField,
+  ItemRow,
+} from "@/components/settings/ItemList";
 import {
   CADENCE_PRESET_OPTIONS,
   INSIGHT_TYPE_OPTIONS,
@@ -25,17 +29,31 @@ import {
   type TriggerConfig,
 } from "@/lib/insights";
 
-export function InsightCard({
+/// One insight in the Live insights list: a row that opens its editor in place.
+export function InsightItem({
   insight,
+  open,
+  isDefault,
+  autoFocusName,
+  onNameFocused,
+  onToggle,
   onUpdate,
   onDelete,
 }: {
   insight: Insight;
+  open: boolean;
+  /** Runs from the start of every session. */
+  isDefault: boolean;
+  autoFocusName: boolean;
+  onNameFocused: () => void;
+  onToggle: (id: string) => void;
   onUpdate: (id: string, updates: Partial<Insight>) => void;
   onDelete: (id: string) => void;
 }) {
   const insightsDefault = useAppStore((s) => s.settings.aiConfig.usageDefaults.insights);
   const defaultModel = useAppStore((s) => s.settings.aiConfig.defaultModel);
+  const inheritTarget = insightsDefault === "inherit" ? defaultModel : insightsDefault;
+  const name = insight.name.trim() || "New Insight";
 
   const handleTypeChange = (next: InsightType) => {
     if (next === "custom") {
@@ -61,36 +79,33 @@ export function InsightCard({
     }
   };
 
+  const typeLabel = INSIGHT_TYPE_OPTIONS.find((o) => o.value === insight.type)?.label;
+  const cadenceLabel = CADENCE_PRESET_OPTIONS.find((o) => o.value === insight.trigger.preset)?.label;
+  const modelLabel = insight.model === "inherit" ? inheritTarget?.model : insight.model.model;
+  const summary = [typeLabel, cadenceLabel, modelLabel].filter(Boolean).join(" · ");
+
   return (
-    <>
-      <SettingRow
-        label={
-          <Input
-            density="compact"
-            value={insight.name}
-            onChange={(e) => onUpdate(insight.id, { name: e.target.value })}
-            className="-my-1 -ml-2 w-44 border-transparent font-semibold hover:border-input data-[density=compact]:text-sm data-[density=compact]:bg-transparent"
-          />
-        }
-        description={describeTrigger(resolveTriggerConfig(insight))}
-        control={
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => onDelete(insight.id)}
-            className="text-muted-foreground hover:text-destructive"
-            title="Delete insight"
-          >
-            <Trash2 />
-          </Button>
-        }
+    <ItemRow
+      id={insight.id}
+      name={name}
+      summary={summary}
+      trailing={isDefault ? <span className="shrink-0 text-xs text-muted-foreground">Default</span> : undefined}
+      trailingText={isDefault ? "Default insight" : undefined}
+      open={open}
+      onToggle={onToggle}
+    >
+      <ItemNameField
+        value={insight.name}
+        fallback="New Insight"
+        autoFocus={autoFocusName}
+        onFocused={onNameFocused}
+        onChange={(next) => onUpdate(insight.id, { name: next })}
       />
-      <SettingRow
-        inset
+      <ItemField
         label="Type"
         control={
           <Select value={insight.type} onValueChange={(v) => handleTypeChange(v as InsightType)}>
-            <SelectTrigger size="xs">
+            <SelectTrigger size="xs" aria-label={`Type for ${name}`}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -103,15 +118,15 @@ export function InsightCard({
           </Select>
         }
       />
-      <SettingRow
-        inset
+      <ItemField
         label="How often"
+        description={describeTrigger(resolveTriggerConfig(insight))}
         control={
           <Select
             value={insight.trigger.preset}
             onValueChange={(v) => handlePresetChange(v as CadencePreset)}
           >
-            <SelectTrigger size="xs">
+            <SelectTrigger size="xs" aria-label={`How often for ${name}`}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -124,32 +139,38 @@ export function InsightCard({
           </Select>
         }
       />
-      <SettingRow
-        inset
+      <ItemField
         label="Model"
         control={
           <ModelPicker
-            ariaLabel={`Model for ${insight.name}`}
+            ariaLabel={`Model for ${name}`}
             variant="field"
             modes="inherit"
             value={insight.model}
-            inheritTarget={insightsDefault === "inherit" ? defaultModel : insightsDefault}
+            inheritTarget={inheritTarget}
             onChange={(next) => onUpdate(insight.id, { model: next })}
           />
         }
       />
       {/* Editing a templated prompt flips the type to Custom, mirroring how
           editing a cadence knob flips the cadence preset to Custom. */}
-      <div className="py-2 pl-5">
-        <Textarea
-          value={insight.prompt}
-          onChange={(e) => onUpdate(insight.id, { prompt: e.target.value, type: "custom" })}
-          placeholder="System prompt — describe what this insight should extract from the live transcript (e.g. 'list any acronyms or jargon a non-specialist might miss')…"
-          rows={3}
-          className="min-h-0 resize-none rounded-sm bg-card px-2 py-1.5 text-body shadow-none focus-visible:border-foreground/35 focus-visible:ring-0"
-        />
-      </div>
-    </>
+      <ItemPromptField
+        label="Prompt"
+        value={insight.prompt}
+        placeholder="Describe what this insight should pull from the live transcript, e.g. “list any acronyms or jargon a newcomer might miss”."
+        onChange={(prompt) => onUpdate(insight.id, { prompt, type: "custom" })}
+      />
+      <ItemDeleteButton
+        name={name}
+        noun="insight"
+        consequence={
+          isDefault
+            ? "It’s your default insight, so new sessions will start with none."
+            : "Its prompt is deleted too."
+        }
+        onConfirm={() => onDelete(insight.id)}
+      />
+    </ItemRow>
   );
 }
 

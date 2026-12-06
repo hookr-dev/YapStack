@@ -9,10 +9,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Plus } from "lucide-react";
-import { InsightCadenceKnobs, InsightCard } from "@/components/insights/InsightCard";
+import { InsightCadenceKnobs, InsightItem } from "@/components/insights/InsightCard";
 import { buildInsight, type Insight } from "@/lib/insights";
 import { AdvancedFold } from "./AdvancedFold";
 import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
+import { useItemList } from "./useItemList";
 
 const DEFAULT_INSIGHT_NONE = "__none__";
 
@@ -20,6 +21,7 @@ export function InsightsTab() {
   const insights = useAppStore((s) => s.settings.insights);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setCurrentInsightId = useAppStore((s) => s.setCurrentInsightId);
+  const list = useItemList();
 
   const handleToggleEnabled = (checked: boolean) => {
     updateSettings({ insights: { ...insights, enabled: checked } });
@@ -46,9 +48,11 @@ export function InsightsTab() {
     updateSettings({
       insights: { ...insights, slots: [...insights.slots, next] },
     });
+    list.added(next.id);
   };
 
   const handleDeleteSlot = (id: string) => {
+    const index = insights.slots.findIndex((s) => s.id === id);
     const newSlots = insights.slots.filter((s) => s.id !== id);
     // If the deleted Insight was the Default, clear the Default so future
     // sessions don't try to auto-load a non-existent slot.
@@ -67,6 +71,7 @@ export function InsightsTab() {
     if (useAppStore.getState().currentInsightId === id) {
       setCurrentInsightId(null);
     }
+    list.removed((insights.slots[index + 1] ?? insights.slots[index - 1])?.id);
   };
 
 
@@ -120,18 +125,18 @@ export function InsightsTab() {
 
       {insights.enabled && (
         <>
-          <div data-setting-id="insight-list" className="mt-8">
+          <div ref={list.ref} data-setting-id="insight-list" className="mt-8">
             <SettingsSection
               className="first:mt-0"
               title="Insights"
               footer={
                 hasSlots ? (
-                  <Button variant="secondary" size="compact" onClick={handleAddSlot}>
+                  <Button data-item-add variant="secondary" size="compact" onClick={handleAddSlot}>
                     <Plus />
                     Add insight
                   </Button>
                 ) : (
-                  <Button size="compact" onClick={handleAddSlot}>
+                  <Button data-item-add size="compact" onClick={handleAddSlot}>
                     <Plus />
                     Add your first insight
                   </Button>
@@ -140,13 +145,17 @@ export function InsightsTab() {
             >
               {hasSlots ? (
                 insights.slots.map((insight) => (
-                  <div key={insight.id}>
-                    <InsightCard
-                      insight={insight}
-                      onUpdate={handleSlotUpdate}
-                      onDelete={handleDeleteSlot}
-                    />
-                  </div>
+                  <InsightItem
+                    key={insight.id}
+                    insight={insight}
+                    open={list.openId === insight.id}
+                    isDefault={insights.defaultInsightId === insight.id}
+                    autoFocusName={list.newId === insight.id}
+                    onNameFocused={list.clearNew}
+                    onToggle={list.toggle}
+                    onUpdate={handleSlotUpdate}
+                    onDelete={handleDeleteSlot}
+                  />
                 ))
               ) : (
                 <SettingDescription className="py-2">

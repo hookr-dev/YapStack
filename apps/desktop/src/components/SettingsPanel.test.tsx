@@ -77,6 +77,8 @@ const INVENTORY: {
   page: Page;
   find: string | RegExp;
   fold?: boolean;
+  /** The list item to open first, for a control inside an item editor. */
+  item?: string;
   setting?: string;
 }[] = [
   { control: "Theme: light", page: "General", find: "Light", setting: "theme" },
@@ -108,8 +110,8 @@ const INVENTORY: {
   { control: "Add dictation slot", page: "Dictation", find: "Add slot", setting: "dictation-slots" },
   { control: "Insights switch", page: "Live insights", find: /AI commentary on the live transcript/, setting: "insights" },
   { control: "Default insight", page: "Live insights", find: "Default insight", setting: "default-insight" },
-  { control: "Insight type", page: "Live insights", find: "Type", setting: "insight-list" },
-  { control: "Insight cadence preset", page: "Live insights", find: "How often", setting: "insight-list" },
+  { control: "Insight type", page: "Live insights", find: "Type", item: "Acronyms", setting: "insight-list" },
+  { control: "Insight cadence preset", page: "Live insights", find: "How often", item: "Acronyms", setting: "insight-list" },
   { control: "Insight threshold", page: "Live insights", find: "Threshold", fold: true, setting: "insight-list" },
   { control: "Insight settle", page: "Live insights", find: "Settle", fold: true, setting: "insight-list" },
   { control: "Insight min gap", page: "Live insights", find: "Min gap", fold: true, setting: "insight-list" },
@@ -153,6 +155,10 @@ function activePanel() {
   return screen.getByRole("tabpanel");
 }
 
+async function openItem(name: string) {
+  await userEvent.click(within(activePanel()).getByRole("button", { name: `Edit ${name}` }));
+}
+
 async function openFold() {
   await userEvent.click(within(activePanel()).getByRole("button", { name: "Advanced" }));
 }
@@ -173,9 +179,10 @@ function rowOf(el: Element): string | null {
 }
 
 describe("SettingsPanel", () => {
-  it.each(INVENTORY)("$control is still reachable on $page", async ({ page, find, fold }) => {
+  it.each(INVENTORY)("$control is still reachable on $page", async ({ page, find, fold, item }) => {
     render(<SettingsPanel />);
     await openPage(page);
+    if (item) await openItem(item);
     if (fold) {
       expect(within(activePanel()).queryByText(find)).not.toBeInTheDocument();
       await openFold();
@@ -185,13 +192,14 @@ describe("SettingsPanel", () => {
 
   it.each(INVENTORY.filter((c) => c.setting))(
     "search finds $control through its $setting row",
-    async ({ page, find, fold, setting }) => {
+    async ({ page, find, fold, item, setting }) => {
       const entry = SETTINGS_INDEX.find((e) => e.id === setting);
       expect(entry?.page).toBe(PAGE_ID[page]);
       if (entry?.inAdvanced) expect(fold).toBe(true);
 
       render(<SettingsPanel />);
       await openPage(page);
+      if (item) await openItem(item);
       if (fold) await openFold();
       const found = await within(activePanel()).findAllByText(find);
       expect(found.map(rowOf)).toContain(setting);

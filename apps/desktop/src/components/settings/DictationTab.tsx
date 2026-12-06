@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useDebouncedCallback } from "use-debounce";
 import { useAppStore } from "@/stores/appStore";
 import type {
@@ -12,10 +12,8 @@ import { Switch } from "@/components/ui/switch";
 import { ModelPicker } from "@/components/ai/ModelPicker";
 import { Slider } from "@/components/ui/slider";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { KbdKeys } from "@/components/ui/kbd";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -31,20 +29,11 @@ import {
 import { toast } from "sonner";
 import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { cn, formatGlobalShortcutDisplay, globalShortcutKeys } from "@/lib/utils";
-import { ChevronDown, Plus, Trash2 } from "lucide-react";
-import { Label } from "@/components/ui/label";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { Plus } from "lucide-react";
 import { PersonalWordsSection } from "./PersonalWordsSection";
-import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
+import { SettingRow, SettingsSection } from "./SettingRow";
+import { ItemDeleteButton, ItemField, ItemNameField, ItemPromptField, ItemRow } from "./ItemList";
+import { useItemList } from "./useItemList";
 
 const OUTPUT_ACTION_LABELS: Record<DictationOutputAction, string> = {
   paste: "Paste",
@@ -59,7 +48,7 @@ const ACTIVATION_OPTIONS: { value: DictationActivationMode; label: string }[] = 
 
 /// The field look shared by the slot editor's pickers (see ModelPicker's `field` variant).
 const FIELD =
-  "inline-flex h-6.5 items-center rounded-sm border border-input bg-card px-2 text-body outline-none transition-[border-color,box-shadow] focus-visible:ring-[3px] focus-visible:ring-ring/50 hover:border-foreground/25";
+  "inline-flex h-6 items-center rounded-sm border border-input bg-card px-2 text-xs outline-none transition-[border-color,box-shadow] focus-visible:ring-[3px] focus-visible:ring-ring/50 hover:border-foreground/25";
 
 function KeybindRecorder({
   slotId,
@@ -233,7 +222,7 @@ function StylePicker({
     <div
       role="radiogroup"
       aria-label={`Style for ${slotName}`}
-      className="inline-flex h-6 shrink-0 gap-0.5 rounded-sm bg-secondary p-0.5"
+      className="inline-flex h-6 shrink-0 gap-0.5 rounded-sm bg-secondary p-0.5 text-xs"
       onKeyDown={(e) => {
         const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
         if (!step) return;
@@ -273,36 +262,6 @@ const OUTPUT_SHORT: Record<DictationOutputAction, string> = {
   "new-note": "New note",
 };
 
-/// Grows with its text from three lines up to its max height, then scrolls.
-function PromptField({
-  id,
-  value,
-  onChange,
-}: {
-  id: string;
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
-  }, [value]);
-  return (
-    <Textarea
-      ref={ref}
-      id={id}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      placeholder="Tell the AI how to rewrite what you said, e.g. “Turn this into a short, friendly reply.”"
-      rows={3}
-      className="mt-1 max-h-32 min-h-0 resize-none overflow-y-auto rounded-sm bg-card px-2 py-1.5 text-xs/5 shadow-none focus-visible:border-foreground/35 focus-visible:ring-0"
-    />
-  );
-}
-
 function SlotItem({
   slot,
   binding,
@@ -333,181 +292,108 @@ function SlotItem({
   const style = STYLES.find((s) => s.value === slot.style);
   const outputAction = slot.outputAction ?? "paste";
   const name = slot.name.trim() || "Untitled slot";
-  const ids = useId();
-  const panelId = `${ids}-panel`;
-  const nameId = `${ids}-name`;
-  const promptId = `${ids}-prompt`;
-  const deleteHintId = `${ids}-delete-hint`;
-  const itemRef = useRef<HTMLDivElement>(null);
-  const nameRef = useRef<HTMLInputElement>(null);
-  const nameBeforeEdit = useRef(slot.name);
-
-  useEffect(() => {
-    if (!open || !autoFocusName) return;
-    nameRef.current?.focus();
-    nameRef.current?.select();
-    onNameFocused();
-  }, [open, autoFocusName, onNameFocused]);
-
-  useEffect(() => {
-    if (open) itemRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [open]);
 
   const aiModel = slot.model === "off" ? null : slot.model === "inherit" ? inheritTarget?.model : slot.model.model;
   const ai = slot.model === "off" ? null : slot.prompt.trim() ? `AI rewrite${aiModel ? ` with ${aiModel}` : ""}` : "AI rewrite, no instructions";
   const summary = [style?.label, ai, OUTPUT_SHORT[outputAction]].filter(Boolean).join(" · ");
 
   return (
-    <div ref={itemRef} data-slot-id={slot.id}>
-      <div className="-mx-2">
-        <button
-          type="button"
-          data-slot-header={slot.id}
-          aria-expanded={open}
-          aria-controls={panelId}
-          aria-label={`Edit ${name}`}
-          aria-description={`${summary}${binding ? ` · ${formatGlobalShortcutDisplay(binding)}` : " · No shortcut"}`}
-          onClick={() => onToggle(slot.id)}
-          className="flex min-h-12 w-full items-center gap-4 rounded-md px-2 py-2.5 text-left outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/50"
-        >
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium">{name}</span>
-            <span className="mt-0.5 block truncate text-xs/4 text-muted-foreground">{summary}</span>
-          </span>
-          {!open &&
-            (binding ? (
-              <KbdKeys keys={globalShortcutKeys(binding)} className="shrink-0" />
-            ) : (
-              <span className="shrink-0 text-xs text-muted-foreground">No shortcut</span>
-            ))}
-          <ChevronDown
-            aria-hidden
-            className={cn(
-              "size-4 shrink-0 text-muted-foreground transition-transform duration-(--duration-state) ease-(--ease-state)",
-              open && "rotate-180",
-            )}
+    <ItemRow
+      id={slot.id}
+      name={name}
+      summary={summary}
+      trailingText={binding ? formatGlobalShortcutDisplay(binding) : "No shortcut"}
+      trailing={
+        binding ? (
+          <KbdKeys keys={globalShortcutKeys(binding)} className="shrink-0" />
+        ) : (
+          <span className="shrink-0 text-xs text-muted-foreground">No shortcut</span>
+        )
+      }
+      open={open}
+      onToggle={onToggle}
+    >
+      <ItemNameField
+        value={slot.name}
+        fallback="Untitled slot"
+        description="Shows in the notch while you dictate."
+        autoFocus={autoFocusName}
+        onFocused={onNameFocused}
+        onChange={(next) => onUpdate(slot.id, { name: next })}
+      />
+      <ItemField
+        label="Shortcut"
+        control={
+          <KeybindRecorder
+            slotId={`global.dictation-${slot.id}`}
+            binding={binding}
+            onCapture={onKeybindCapture}
           />
-        </button>
-      </div>
-
-      {open && (
-        <div id={panelId} role="group" aria-label={`${name} settings`} className="pb-3 pl-5">
-          <SettingRow
-            label={<Label htmlFor={nameId} className="text-sm/5 font-normal">Name</Label>}
-            description="Shows in the notch while you dictate."
-            className="py-2"
-            control={
-              <Input
-                ref={nameRef}
-                id={nameId}
-                density="compact"
-                value={slot.name}
-                onFocus={() => {
-                  nameBeforeEdit.current = slot.name;
-                }}
-                onChange={(e) => onUpdate(slot.id, { name: e.target.value })}
-                onBlur={(e) => {
-                  const trimmed = e.currentTarget.value.trim();
-                  const next = trimmed || nameBeforeEdit.current.trim() || "Untitled slot";
-                  if (next !== slot.name) onUpdate(slot.id, { name: next });
-                }}
-                className="w-48"
-              />
-            }
+        }
+      />
+      <ItemField
+        label="Style"
+        description={style?.hint}
+        control={
+          <StylePicker
+            slotName={name}
+            value={slot.style}
+            onChange={(next) => onUpdate(slot.id, { style: next })}
           />
-          <SettingRow
-            label="Shortcut"
-            className="py-2"
-            control={
-              <KeybindRecorder
-                slotId={`global.dictation-${slot.id}`}
-                binding={binding}
-                onCapture={onKeybindCapture}
-              />
-            }
+        }
+      />
+      <ItemField
+        label="AI rewrite"
+        description={slot.model === "off" ? "Off. Dictated text is never sent to a model." : undefined}
+        control={
+          <ModelPicker
+            ariaLabel={`AI rewrite model for ${name}`}
+            variant="field"
+            modes="off-or-inherit"
+            value={slot.model}
+            inheritTarget={inheritTarget}
+            onChange={(next) => onUpdate(slot.id, { model: next })}
           />
-          <SettingRow
-            label="Style"
-            description={style?.hint}
-            className="py-2"
-            control={
-              <StylePicker
-                slotName={name}
-                value={slot.style}
-                onChange={(next) => onUpdate(slot.id, { style: next })}
-              />
-            }
-          />
-          <SettingRow
-            label="AI rewrite"
-            description={slot.model === "off" ? "Off. Dictated text is never sent to a model." : undefined}
-            className="py-2"
-            control={
-              <ModelPicker
-                ariaLabel={`AI rewrite model for ${name}`}
-                variant="field"
-                modes="off-or-inherit"
-                value={slot.model}
-                inheritTarget={inheritTarget}
-                onChange={(next) => onUpdate(slot.id, { model: next })}
-              />
-            }
-          />
-          {slot.model !== "off" && (
-            <div className="-mt-1 pb-2">
-              <Label htmlFor={promptId} className="text-xs/4 font-normal text-muted-foreground">
-                Instructions
-              </Label>
-              <PromptField
-                id={promptId}
-                value={slot.prompt}
-                onChange={(prompt) => onUpdate(slot.id, { prompt })}
-              />
-              {!slot.prompt.trim() && (
-                <SettingDescription className="mt-1">With no instructions, the rewrite is skipped.</SettingDescription>
-              )}
-            </div>
-          )}
-          <SettingRow
-            label="Output"
-            className="py-2"
-            control={
-              <Select
-                value={outputAction}
-                onValueChange={(v) => onUpdate(slot.id, { outputAction: v as DictationOutputAction })}
-              >
-                <SelectTrigger size="xs" aria-label={`Output for ${name}`}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="paste">{OUTPUT_ACTION_LABELS.paste}</SelectItem>
-                  <SelectItem value="clipboard">{OUTPUT_ACTION_LABELS.clipboard}</SelectItem>
-                  <SelectItem value="new-note">{OUTPUT_ACTION_LABELS["new-note"]}</SelectItem>
-                </SelectContent>
-              </Select>
-            }
-          />
-          <div className="flex items-center gap-3 pt-1 pb-2">
-            <Button
-              variant="inline-destructive"
-              size="compact"
-              className="-ml-0.5 px-0"
-              disabled={live}
-              aria-describedby={live ? deleteHintId : undefined}
-              onClick={() => onDelete(slot.id)}
-            >
-              <Trash2 />
-              Delete slot
-            </Button>
-            {live && (
-              <SettingDescription className="mt-0">
-                <span id={deleteHintId}>You can delete this slot once its dictation ends.</span>
-              </SettingDescription>
-            )}
-          </div>
-        </div>
+        }
+      />
+      {slot.model !== "off" && (
+        <ItemPromptField
+          value={slot.prompt}
+          placeholder="Tell the AI how to rewrite what you said, e.g. “Turn this into a short, friendly reply.”"
+          hint={slot.prompt.trim() ? undefined : "With no instructions, the rewrite is skipped."}
+          onChange={(prompt) => onUpdate(slot.id, { prompt })}
+        />
       )}
-    </div>
+      <ItemField
+        label="Output"
+        control={
+          <Select
+            value={outputAction}
+            onValueChange={(v) => onUpdate(slot.id, { outputAction: v as DictationOutputAction })}
+          >
+            <SelectTrigger size="xs" aria-label={`Output for ${name}`}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="paste">{OUTPUT_ACTION_LABELS.paste}</SelectItem>
+              <SelectItem value="clipboard">{OUTPUT_ACTION_LABELS.clipboard}</SelectItem>
+              <SelectItem value="new-note">{OUTPUT_ACTION_LABELS["new-note"]}</SelectItem>
+            </SelectContent>
+          </Select>
+        }
+      />
+      <ItemDeleteButton
+        name={name}
+        noun="slot"
+        consequence={
+          binding
+            ? `Its shortcut, ${formatGlobalShortcutDisplay(binding)}, stops working.`
+            : "Its settings and instructions are deleted."
+        }
+        disabledReason={live ? "You can delete this slot once its dictation ends." : undefined}
+        onConfirm={() => onDelete(slot.id)}
+      />
+    </ItemRow>
   );
 }
 
@@ -517,22 +403,8 @@ export function DictationTab() {
   const dictationDuckEnabled = useAppStore((s) => s.settings.dictationDuckEnabled);
   const dictationDuckAmount = useAppStore((s) => s.settings.dictationDuckAmount);
   const updateSettings = useAppStore((s) => s.updateSettings);
-  const [openSlotId, setOpenSlotId] = useState<string | null>(null);
-  const [newSlotId, setNewSlotId] = useState<string | null>(null);
-  const [focusAfterDelete, setFocusAfterDelete] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const deletedFromDialog = useRef(false);
+  const list = useItemList();
   const liveSlotId = useAppStore((s) => s.dictationSlotId);
-  const clearNewSlot = useCallback(() => setNewSlotId(null), []);
-  const slotsRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (focusAfterDelete === null) return;
-    slotsRef.current
-      ?.querySelector<HTMLElement>(focusAfterDelete ? `[data-slot-header="${focusAfterDelete}"]` : "[data-add-slot]")
-      ?.focus();
-    setFocusAfterDelete(null);
-  }, [focusAfterDelete]);
 
   const bindingFor = (slot: DictationSlot) =>
     shortcutBindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? "";
@@ -617,8 +489,7 @@ export function DictationTab() {
     updateSettings({
       dictation: { ...dictation, slots: [...dictation.slots, newSlot] },
     });
-    setOpenSlotId(newSlot.id);
-    setNewSlotId(newSlot.id);
+    list.added(newSlot.id);
     trackDictationSlotCreated();
   };
 
@@ -634,20 +505,10 @@ export function DictationTab() {
       dictation: { ...current, slots: current.slots.filter((s) => s.id !== id) },
       shortcutBindings: overrides,
     });
-    const next = current.slots[index + 1] ?? current.slots[index - 1];
-    setOpenSlotId(null);
-    setFocusAfterDelete(next?.id ?? "");
+    list.removed((current.slots[index + 1] ?? current.slots[index - 1])?.id);
     trackDictationSlotDeleted();
   };
 
-  const handleDeleteSlot = (id: string) => {
-    const slot = dictation.slots.find((s) => s.id === id);
-    if (!slot || liveSlotId === id) return;
-    if (bindingFor(slot)) setConfirmDeleteId(id);
-    else deleteSlot(id);
-  };
-
-  const confirmDeleteSlot = dictation.slots.find((s) => s.id === confirmDeleteId);
 
   return (
     <>
@@ -735,13 +596,13 @@ export function DictationTab() {
             />
           </SettingsSection>
 
-          <div ref={slotsRef} className="contents">
+          <div ref={list.ref} className="contents">
             <SettingsSection
               id="dictation-slots"
               title="Dictation slots"
               description="Each slot is a dictation mode with its own shortcut. Its name shows in the notch while you dictate."
               footer={
-                <Button data-add-slot variant="secondary" size="compact" onClick={handleAddSlot}>
+                <Button data-item-add variant="secondary" size="compact" onClick={handleAddSlot}>
                   <Plus />
                   Add slot
                 </Button>
@@ -757,59 +618,20 @@ export function DictationTab() {
                     key={slot.id}
                     slot={slot}
                     binding={bindingFor(slot)}
-                    open={openSlotId === slot.id}
+                    open={list.openId === slot.id}
                     live={liveSlotId === slot.id}
-                    autoFocusName={newSlotId === slot.id}
-                    onNameFocused={clearNewSlot}
-                    onToggle={(id) => {
-                      setNewSlotId(null);
-                      setOpenSlotId((current) => (current === id ? null : id));
-                    }}
+                    autoFocusName={list.newId === slot.id}
+                    onNameFocused={list.clearNew}
+                    onToggle={list.toggle}
                     onUpdate={handleSlotUpdate}
                     onKeybindCapture={handleKeybindCapture}
-                    onDelete={handleDeleteSlot}
+                    onDelete={deleteSlot}
                   />
                 ))
               )}
             </SettingsSection>
           </div>
 
-          <AlertDialog
-            open={confirmDeleteSlot !== undefined}
-            onOpenChange={(open) => {
-              if (!open) setConfirmDeleteId(null);
-            }}
-          >
-            <AlertDialogContent
-              onCloseAutoFocus={(e) => {
-                // The deleted slot's button is gone; deleteSlot already moved focus.
-                if (deletedFromDialog.current) e.preventDefault();
-                deletedFromDialog.current = false;
-              }}
-            >
-              <AlertDialogHeader>
-                <AlertDialogTitle>Delete “{confirmDeleteSlot?.name.trim() || "Untitled slot"}”?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  Its shortcut,{" "}
-                  {confirmDeleteSlot && formatGlobalShortcutDisplay(bindingFor(confirmDeleteSlot))}, stops
-                  working.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction
-                  className="bg-destructive text-white hover:bg-destructive/90"
-                  onClick={() => {
-                    if (!confirmDeleteId) return;
-                    deletedFromDialog.current = true;
-                    deleteSlot(confirmDeleteId);
-                  }}
-                >
-                  Delete slot
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
 
           <PersonalWordsSection />
         </>
