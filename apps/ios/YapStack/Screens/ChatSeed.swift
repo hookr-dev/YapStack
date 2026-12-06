@@ -9,7 +9,7 @@ import YapLibrary
 /// - `-chatAsk <text>` sends a question when the sheet opens;
 /// - `-chatStub reply|streaming|error` answers without a provider: a canned reply, an answer that
 ///   keeps streaming, or a rejected key.
-/// With `-chatAsk` and no `-seedChat`, the chat starts empty each launch.
+/// Either argument starts the chat empty each launch, so an earlier run's messages never show.
 @MainActor
 enum ChatSeed {
     static var defaults: UserDefaults { .standard }
@@ -41,8 +41,9 @@ enum ChatSeed {
 
     /// `ready` says whether the AI settings are seeded yet; `-seedAI` runs alongside.
     static func apply(to chat: ChatConversation, library: LibraryStore, ready: () -> Bool) async {
-        if defaults.string(forKey: "chatAsk") != nil, !defaults.bool(forKey: "seedChat") { chat.clear() }
-        if defaults.bool(forKey: "seedChat"), chat.exchanges.isEmpty {
+        let seeds = defaults.bool(forKey: "seedChat")
+        if seeds || defaults.string(forKey: "chatAsk") != nil { chat.clear() }
+        if seeds {
             let id = chat.sessionID
             let turns = [
                 ("What did we decide about the download step?",

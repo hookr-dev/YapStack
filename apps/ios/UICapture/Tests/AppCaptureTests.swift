@@ -59,6 +59,14 @@ final class AppCaptureTests: XCTestCase {
             Screen(name: "provider-connect-ollama", arguments: ["-openSettings", "providers", "-connectKind", "ollama"]),
             Screen(name: "slot-editor", arguments: ["-openSettings", "slot-1"]),
             Screen(name: "slot-picker", arguments: ["-openSettings", "picker-1"]),
+            // Scrolled to its end, where the floating search field must not cover the last row.
+            Screen(name: "slot-picker-end", arguments: ["-openSettings", "picker-1"]) { app in
+                let list = app.collectionViews.firstMatch
+                guard list.waitForExistence(timeout: 5) else { return false }
+                list.swipeUp(velocity: .fast)
+                list.swipeUp(velocity: .fast)
+                return true
+            },
         ]
         for page in ["general", "recording", "speechRecognition", "keyboard", "dictation", "ai", "sync", "about"] {
             screens.append(Screen(name: "settings-\(page)", arguments: ["-openSettings", page]))
