@@ -133,8 +133,10 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        if view.bounds.width > 0, view.bounds.width != state.width {
+        let orientation: KeyGrid.Orientation = traitCollection.verticalSizeClass == .compact ? .landscape : .portrait
+        if view.bounds.width > 0, view.bounds.width != state.width || orientation != state.orientation {
             state.width = view.bounds.width
+            state.orientation = orientation
             heightConstraint?.constant = state.height
         }
         guard documentConnected else { return }
@@ -193,7 +195,9 @@ final class KeyboardViewController: UIInputViewController {
         case .light: .light
         default: .unspecified
         }
+        state.fieldKeyboard = fieldKeyboard
         state.returnKeyTitle = Self.returnKeyTitle(for: textDocumentProxy.returnKeyType)
+            ?? (state.fieldKeyboard == .url ? "go" : nil)
         refreshTyping()
     }
 
@@ -224,16 +228,20 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private var suggestionPolicy: SuggestionPolicy {
-        let proxy = textDocumentProxy
-        let keyboard: FieldTraits.Keyboard = switch proxy.keyboardType {
+    private var fieldKeyboard: FieldTraits.Keyboard {
+        switch textDocumentProxy.keyboardType {
         case .URL: .url
+        case .webSearch: .webSearch
         case .emailAddress: .email
         default: .other
         }
+    }
+
+    private var suggestionPolicy: SuggestionPolicy {
+        let proxy = textDocumentProxy
         return SuggestionPolicy(FieldTraits(
             contentType: (proxy.textContentType ?? nil).map { FieldTraits.ContentType(rawValue: $0.rawValue) },
-            keyboard: keyboard,
+            keyboard: fieldKeyboard,
             isSecureTextEntry: proxy.isSecureTextEntry == true,
             autocorrectionDisabled: proxy.autocorrectionType == .no
         ))

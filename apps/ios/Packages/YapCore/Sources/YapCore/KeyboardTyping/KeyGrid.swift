@@ -4,7 +4,10 @@ import Foundation
 /// The key grid's geometry, measured against Apple's keyboard on iOS 26 (iPhone 17 Pro, 402pt):
 /// 43pt keys on a 54pt row pitch, about 6pt between keys, shift and delete about 1.35 letter keys
 /// wide with a wider gap to the letters, and a return key about 2.8 letter keys wide. Hosts
-/// narrower than 380pt get 38pt keys on a 50pt pitch.
+/// narrower than 380pt get 38pt keys on a 50pt pitch. In landscape every phone gets the same
+/// short rows, so the keyboard, strip included, is as tall as Apple's: 206pt.
+///
+/// URL, web search and email fields put Apple's extra keys beside a shorter space bar.
 ///
 /// Every key has a hit frame as well as its drawn frame. Hit frames tile the whole grid, so a
 /// touch in the gap between two keys goes to the nearer one and no touch is dead.
@@ -26,6 +29,12 @@ public struct KeyGrid: Equatable, Sendable {
         public let hitFrame: CGRect
     }
 
+    /// Landscape on a phone is the host's compact vertical size class.
+    public enum Orientation: Sendable {
+        case portrait
+        case landscape
+    }
+
     public struct Metrics: Equatable, Sendable {
         public let keyHeight: CGFloat
         public let rowPitch: CGFloat
@@ -37,8 +46,16 @@ public struct KeyGrid: Equatable, Sendable {
         public static let regular = Metrics(keyHeight: 43, rowPitch: 54, topInset: 4, bottomInset: 3, sideInset: 6, keyGap: 6)
         public static let narrow = Metrics(keyHeight: 38, rowPitch: 50, topInset: 4, bottomInset: 3, sideInset: 4, keyGap: 6)
 
-        public static func forWidth(_ width: CGFloat) -> Metrics {
-            width < 380 ? .narrow : .regular
+        /// Apple's landscape rows are 32pt keys on a 40pt pitch, the first 49pt below the
+        /// keyboard's top and the last 4pt above its bottom. Under a 40pt strip that leaves 166pt,
+        /// so the keys are a point taller and the strip sits 6pt above them.
+        public static let landscape = Metrics(keyHeight: 33, rowPitch: 41, topInset: 6, bottomInset: 4, sideInset: 6, keyGap: 6)
+
+        public static func `for`(width: CGFloat, orientation: Orientation) -> Metrics {
+            switch orientation {
+            case .landscape: .landscape
+            case .portrait: width < 380 ? .narrow : .regular
+            }
         }
 
         /// Four rows, so the grid's height never depends on the layer.
@@ -63,9 +80,25 @@ public struct KeyGrid: Equatable, Sendable {
         [".", ",", "?", "!", "'"],
     ]
 
-    public init(width: CGFloat, layer: TypingRules.Layer, showsGlobe: Bool) {
+    /// The letters' bottom row keys between space and return, with their widths in letter keys.
+    /// The other layers keep the plain row: their punctuation already holds these characters.
+    public static func bottomRowExtras(for keyboard: FieldTraits.Keyboard) -> [(text: String, units: CGFloat)] {
+        switch keyboard {
+        case .url, .webSearch: [(".", 1), ("/", 1), (".com", 1.6)]
+        case .email: [("@", 1), (".", 1)]
+        case .other: []
+        }
+    }
+
+    public init(
+        width: CGFloat,
+        layer: TypingRules.Layer,
+        showsGlobe: Bool,
+        orientation: Orientation = .portrait,
+        keyboard: FieldTraits.Keyboard = .other
+    ) {
         self.width = width
-        let metrics = Metrics.forWidth(width)
+        let metrics = Metrics.for(width: width, orientation: orientation)
         self.metrics = metrics
         let rows = switch layer {
         case .letters: Self.letterRows
@@ -115,7 +148,7 @@ public struct KeyGrid: Equatable, Sendable {
         row3.append((.delete, rect(deleteX, 2, sideKey)))
         rowFrames.append(row3)
 
-        // Row 4: layer, globe when the system asks for one, space, return.
+        // Row 4: layer, globe when the system asks for one, space, the field's extras, return.
         let returnWidth = (unit * 2.78).rounded()
         var row4: [(Key, CGRect)] = []
         x = metrics.sideInset
@@ -126,7 +159,15 @@ public struct KeyGrid: Equatable, Sendable {
             x += sideKey + metrics.keyGap
         }
         let returnX = width - metrics.sideInset - returnWidth
-        row4.append((.space, rect(x, 3, returnX - metrics.keyGap - x)))
+        let extras = layer == .letters ? Self.bottomRowExtras(for: keyboard) : []
+        let extraWidths = extras.map { ($0.units * unit).rounded() }
+        let extrasWidth = extraWidths.reduce(0) { $0 + $1 + metrics.keyGap }
+        row4.append((.space, rect(x, 3, returnX - metrics.keyGap - extrasWidth - x)))
+        x = returnX - extrasWidth
+        for (extra, extraWidth) in zip(extras, extraWidths) {
+            row4.append((.character(extra.text), rect(x, 3, extraWidth)))
+            x += extraWidth + metrics.keyGap
+        }
         row4.append((.return, rect(returnX, 3, returnWidth)))
         rowFrames.append(row4)
 

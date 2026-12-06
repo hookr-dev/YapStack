@@ -188,6 +188,10 @@ struct SuggestionTests {
         #expect(KeyAlternates.alternates(for: "q") == nil)
         #expect(KeyAlternates.alternates(for: "$")?.contains("€") == true)
     }
+
+    @Test func theDotComKeyOffersTheOtherEndings() {
+        #expect(KeyAlternates.alternates(for: ".com") == [".com", ".org", ".net", ".edu"])
+    }
 }
 
 struct KeyGridTests {
@@ -202,16 +206,62 @@ struct KeyGridTests {
         #expect(a.frame.minY - q.frame.minY == 54)
     }
 
+    @Test func landscapeMatchesApplesHeightOnEveryPhone() {
+        for width: CGFloat in [667, 874, 956] {
+            let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, orientation: .landscape)
+            #expect(grid.metrics == .landscape)
+            // Apple's landscape keyboard is 206pt; the strip is 40pt of it.
+            #expect(40 + grid.height == 206)
+        }
+    }
+
+    @Test func portraitKeepsItsMetrics() {
+        #expect(KeyGrid.Metrics.for(width: 375, orientation: .portrait) == .narrow)
+        #expect(KeyGrid.Metrics.for(width: 402, orientation: .portrait) == .regular)
+        #expect(KeyGrid.Metrics.for(width: 440, orientation: .portrait) == .regular)
+    }
+
+    @Test func urlFieldsPutDotSlashAndDotComBesideASpaceBar() {
+        let plain = KeyGrid(width: 402, layer: .letters, showsGlobe: true)
+        let url = KeyGrid(width: 402, layer: .letters, showsGlobe: true, keyboard: .url)
+        #expect(bottomRow(url) == [.layer(.numbers), .globe, .space, .character("."), .character("/"), .character(".com"), .return])
+        #expect(url.slot(for: .space)!.frame.width < plain.slot(for: .space)!.frame.width)
+        #expect(url.slot(for: .space)!.frame.width >= 40)
+        #expect(bottomRow(KeyGrid(width: 402, layer: .letters, showsGlobe: false, keyboard: .webSearch)) == [.layer(.numbers), .space, .character("."), .character("/"), .character(".com"), .return])
+    }
+
+    @Test func emailFieldsPutAtAndDotBesideSpace() {
+        let email = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .email)
+        #expect(bottomRow(email) == [.layer(.numbers), .globe, .space, .character("@"), .character("."), .return])
+    }
+
+    @Test func onlyTheLettersGetTheFieldsKeys() {
+        let numbers = KeyGrid(width: 402, layer: .numbers, showsGlobe: false, keyboard: .url)
+        #expect(bottomRow(numbers) == [.layer(.letters), .space, .return])
+        #expect(bottomRow(KeyGrid(width: 402, layer: .letters, showsGlobe: false)) == [.layer(.numbers), .space, .return])
+    }
+
+    private func bottomRow(_ grid: KeyGrid) -> [KeyGrid.Key] {
+        let bottom = grid.slots.map(\.frame.minY).max()!
+        return grid.slots.filter { $0.frame.minY == bottom }.map(\.key)
+    }
+
     @Test func narrowHostsGetSmallerKeys() {
         let grid = KeyGrid(width: 375, layer: .letters, showsGlobe: false)
         #expect(grid.metrics == .narrow)
         #expect(grid.slot(for: .space)!.frame.height == 38)
     }
 
-    @Test func hitFramesTileTheGridWithNoDeadGaps() {
+    @Test(arguments: [
+        (CGFloat(402), KeyGrid.Orientation.portrait, FieldTraits.Keyboard.other),
+        (375, .portrait, .url),
+        (402, .portrait, .email),
+        (874, .landscape, .url),
+    ])
+    func hitFramesTileTheGridWithNoDeadGaps(width: CGFloat, orientation: KeyGrid.Orientation, keyboard: FieldTraits.Keyboard) {
         for layer in [TypingRules.Layer.letters, .numbers, .symbols] {
             for globe in [false, true] {
-                let grid = KeyGrid(width: 402, layer: layer, showsGlobe: globe)
+                let grid = KeyGrid(width: width, layer: layer, showsGlobe: globe, orientation: orientation, keyboard: keyboard)
                 var y: CGFloat = 0.5
                 while y < grid.height {
                     var x: CGFloat = 0.5

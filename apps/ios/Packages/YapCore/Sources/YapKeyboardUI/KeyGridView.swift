@@ -9,7 +9,7 @@ struct KeyGridView: View {
     let state: KeyboardState
 
     var body: some View {
-        let grid = KeyGrid(width: state.width, layer: state.layer, showsGlobe: state.showsGlobeKey)
+        let grid = state.grid
         ZStack(alignment: .topLeading) {
             ForEach(grid.slots, id: \.key) { slot in
                 KeyCap(slot: slot, state: state)
@@ -54,7 +54,7 @@ private struct KeyCap: View {
         switch slot.key {
         case let .character(character):
             Text(state.displayed(character))
-                .font(.system(size: state.layer == .letters ? 25 : 23, weight: .regular))
+                .font(.system(size: character.count > 1 ? 18 : state.layer == .letters ? 25 : 23, weight: .regular))
                 .offset(y: state.layer == .letters && !state.isUppercase ? -1.5 : 0)
         case .shift:
             Image(systemName: shiftSymbol).font(.system(size: 19, weight: .medium))
@@ -120,7 +120,7 @@ struct KeyPopover: View {
     let gridTop: CGFloat
 
     var body: some View {
-        let grid = KeyGrid(width: state.width, layer: state.layer, showsGlobe: state.showsGlobeKey)
+        let grid = state.grid
         ZStack(alignment: .topLeading) {
             if let alternates = state.press.alternates, let slot = grid.slot(for: alternates.key) {
                 AlternatesStrip(alternates: alternates, key: slot.frame.offsetBy(dx: 0, dy: gridTop), width: state.width)
@@ -203,17 +203,22 @@ private struct AlternatesStrip: View {
     let key: CGRect
     let width: CGFloat
 
-    static let cellWidth: CGFloat = 34
     static let height: CGFloat = 46
 
+    /// Single characters get Apple's 34pt cells; endings such as `.org` need room for four.
+    static func cellWidth(_ options: [String]) -> CGFloat {
+        options.contains { $0.count > 1 } ? 52 : 34
+    }
+
     var body: some View {
-        let frame = Self.frame(count: alternates.options.count, key: key, width: width)
+        let frame = Self.frame(options: alternates.options, key: key, width: width)
+        let cellWidth = Self.cellWidth(alternates.options)
         HStack(spacing: 0) {
             ForEach(Array(alternates.options.enumerated()), id: \.offset) { index, option in
                 Text(option)
-                    .font(.system(size: 24))
+                    .font(.system(size: cellWidth > 34 ? 19 : 24))
                     .foregroundStyle(index == alternates.selected ? KeyboardPalette.onInk : KeyboardPalette.glyph)
-                    .frame(width: Self.cellWidth, height: Self.height - 8)
+                    .frame(width: cellWidth, height: Self.height - 8)
                     .background(index == alternates.selected ? KeyboardPalette.ink : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
         }
@@ -224,8 +229,9 @@ private struct AlternatesStrip: View {
     }
 
     /// Above the key, starting at its left edge and moving left when it would leave the keyboard.
-    static func frame(count: Int, key: CGRect, width: CGFloat) -> CGRect {
-        let stripWidth = CGFloat(count) * cellWidth + 8
+    static func frame(options: [String], key: CGRect, width: CGFloat) -> CGRect {
+        let cellWidth = cellWidth(options)
+        let stripWidth = CGFloat(options.count) * cellWidth + 8
         var x = key.midX - cellWidth / 2 - 4
         x = min(max(x, 2), width - stripWidth - 2)
         let y = max(key.minY - height - 2, 0)
@@ -337,8 +343,8 @@ final class KeyTouchView: UIView {
             if tracked.key == .globe {
                 state.inputModeController?.handleInputModeList(from: self, with: event ?? UIEvent())
             } else if var alternates = state.press.alternates, alternates.key == tracked.key, let slot = grid.slot(for: tracked.key) {
-                let frame = AlternatesStrip.frame(count: alternates.options.count, key: slot.frame, width: grid.width)
-                let index = Int((point.x - frame.minX - 4) / AlternatesStrip.cellWidth)
+                let frame = AlternatesStrip.frame(options: alternates.options, key: slot.frame, width: grid.width)
+                let index = Int((point.x - frame.minX - 4) / AlternatesStrip.cellWidth(alternates.options))
                 alternates.selected = min(max(index, 0), alternates.options.count - 1)
                 state.press.alternates = alternates
             } else if let anchor = tracked.trackpadX {
