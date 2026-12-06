@@ -209,9 +209,9 @@ schemes:
   YapUICapture:
     build:
       targets:
-        YapStack: all
-        YapKeyboard: all
-        YapCaptureHost: all
+        YapStack: [testing, running]
+        YapKeyboard: [testing, running]
+        YapCaptureHost: [testing, running]
     test:
       config: Debug
       targets:

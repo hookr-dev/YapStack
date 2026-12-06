@@ -9,10 +9,13 @@ import YapKeyboardUI
 
 /// Debug-only UI capture hook. A UI test posts the Darwin notification
 /// `dev.yapstack.harness.seed.<name>`, and the keyboard on screen shows that seed's fixed state,
-/// with no microphone, recognizer or network. After each seed the keyboard logs its geometry
-/// under the `dev.yapstack.harness` subsystem, so a script can measure the space around it.
+/// with no microphone, recognizer or network. Once the seed is in the state, the keyboard posts
+/// `dev.yapstack.harness.applied.<name>`, so the test fails instead of shooting the wrong state.
+/// After each seed the keyboard logs its geometry under the `dev.yapstack.harness` subsystem, so a
+/// script can measure the space around it.
 enum KeyboardHarness {
     static let prefix = "dev.yapstack.harness.seed."
+    static let appliedPrefix = "dev.yapstack.harness.applied."
     static let log = Logger(subsystem: "dev.yapstack.harness", category: "geometry")
 
     @MainActor static weak var controller: KeyboardViewController?
@@ -49,7 +52,10 @@ enum KeyboardHarness {
 
     private static func swizzle(_ original: Selector, with replacement: Selector) {
         let type: AnyClass = KeyboardViewController.self
-        guard let a = class_getInstanceMethod(type, original), let b = class_getInstanceMethod(type, replacement) else { return }
+        guard let a = class_getInstanceMethod(type, original), let b = class_getInstanceMethod(type, replacement) else {
+            assertionFailure("KeyboardHarness can't swizzle \(original) with \(replacement)")
+            return
+        }
         if class_addMethod(type, original, method_getImplementation(b), method_getTypeEncoding(b)) {
             class_replaceMethod(type, replacement, method_getImplementation(a), method_getTypeEncoding(a))
         } else {
@@ -57,26 +63,21 @@ enum KeyboardHarness {
         }
     }
 
-    /// The controller keeps its state private; the harness reads it by reflection, so the
-    /// shipping controller needs no hook.
-    @MainActor static func state(of controller: KeyboardViewController) -> KeyboardState? {
-        Mirror(reflecting: controller).children.first { $0.label == "state" }?.value as? KeyboardState
-    }
-
     @MainActor static func apply(_ name: String) {
-        guard let controller, let state = state(of: controller), let seed = KeyboardSeed.all.first(where: { $0.name == name }) else {
+        guard let controller, let seed = KeyboardSeed.all.first(where: { $0.name == name }) else {
             log.error("seed \(name, privacy: .public) has no keyboard on screen")
             return
         }
         lastSeed = name
-        KeyboardSeed.reset(state)
-        seed.apply(state)
+        KeyboardSeed.reset(controller.state)
+        seed.apply(controller.state)
+        notify_post(appliedPrefix + name)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { logGeometry(reason: "seed \(name)") }
     }
 
     @MainActor static func logGeometry(reason: String) {
         guard let controller, let view = controller.view, let window = view.window else { return }
-        let state = state(of: controller)
+        let state = controller.state
         var chain: [String] = []
         var node: UIView? = view
         while let current = node {
@@ -89,9 +90,9 @@ enum KeyboardHarness {
             "reason=\(reason)",
             "seed=\(lastSeed ?? "none")",
             "simulatedInset=\(simulatedTopInset)",
-            "stateHeight=\(state.map { "\($0.height)" } ?? "-")",
-            "face=\(state.map { "\($0.face)" } ?? "-")",
-            "panel=\(state.map { $0.panel.map { "\($0)" } ?? "nil" } ?? "-")",
+            "stateHeight=\(state.height)",
+            "face=\(state.face)",
+            "panel=\(state.panel.map { "\($0)" } ?? "nil")",
             "view=\(rect(view.convert(view.bounds, to: window)))",
             "viewSafe=\(insets(view.safeAreaInsets))",
             "host=\(host.map { rect($0.convert($0.bounds, to: window)) } ?? "-")",

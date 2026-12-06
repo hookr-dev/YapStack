@@ -24,13 +24,21 @@ struct ShotNamer {
     /// The host's accessibility tree, which includes the keyboard's elements: labels, order and frames.
     func accessibilityTree(of app: XCUIApplication, state: String, host: String) {
         let name = ["a11y", state, host, device, appearance, orientation].joined(separator: "__")
-        try? app.debugDescription.write(to: dir.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
+        do {
+            try app.debugDescription.write(to: dir.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
+        } catch {
+            XCTFail("Couldn't write \(name).txt: \(error)")
+        }
     }
 
     func shot(group: String, state: String, host: String) {
         let name = [group, state, host, device, appearance, orientation].joined(separator: "__")
         let data = XCUIScreen.main.screenshot().pngRepresentation
-        try? data.write(to: dir.appendingPathComponent(name + ".png"))
+        do {
+            try data.write(to: dir.appendingPathComponent(name + ".png"))
+        } catch {
+            XCTFail("Couldn't write \(name).png: \(error)")
+        }
     }
 }
 
@@ -45,6 +53,24 @@ enum Capture {
 
     static func post(_ name: String) {
         notify_post(name)
+    }
+
+    /// Posts `name` and waits for the Darwin notification `reply`. `notify_check` reports a change
+    /// on its first call regardless, so that call is spent before posting.
+    static func post(_ name: String, awaiting reply: String, timeout: TimeInterval) -> Bool {
+        var token: Int32 = 0
+        guard notify_register_check(reply, &token) == NOTIFY_STATUS_OK else { return false }
+        defer { notify_cancel(token) }
+        var changed: Int32 = 0
+        notify_check(token, &changed)
+        notify_post(name)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            notify_check(token, &changed)
+            if changed != 0 { return true }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        return false
     }
 
     static func settle(_ seconds: Double = 1.0) {
