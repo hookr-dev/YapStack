@@ -3,7 +3,7 @@ import { getCurrentWindow, availableMonitors } from "@tauri-apps/api/window";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { AppLayout } from "@/components/AppLayout";
 import { useAppStore } from "@/stores/appStore";
-import type { ThemeMode } from "@/stores/appStore";
+import { applyTheme } from "@/lib/theme";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useDictation } from "@/hooks/useDictation";
 import { useRecordingIndicator } from "@/hooks/useRecordingIndicator";
@@ -26,20 +26,6 @@ interface WindowPosition {
   height: number;
 }
 
-function applyThemeClass(theme: ThemeMode) {
-  const root = document.documentElement;
-  if (theme === "dark") {
-    root.classList.add("dark");
-  } else if (theme === "light") {
-    root.classList.remove("dark");
-  } else {
-    const prefersDark = window.matchMedia(
-      "(prefers-color-scheme: dark)",
-    ).matches;
-    root.classList.toggle("dark", prefersDark);
-  }
-}
-
 // Determine window type from URL params
 const params = new URLSearchParams(window.location.search);
 const windowType = params.get("window");
@@ -56,16 +42,7 @@ function MainApp() {
   useTrayPanelFeed();
 
   // Apply theme on mount and when setting changes
-  useEffect(() => {
-    applyThemeClass(theme);
-
-    if (theme === "system") {
-      const mq = window.matchMedia("(prefers-color-scheme: dark)");
-      const handler = () => applyThemeClass("system");
-      mq.addEventListener("change", handler);
-      return () => mq.removeEventListener("change", handler);
-    }
-  }, [theme]);
+  useEffect(() => applyTheme(theme), [theme]);
 
   // Restore window position on mount, save on move/resize
   useEffect(() => {
