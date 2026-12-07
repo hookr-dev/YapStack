@@ -298,8 +298,24 @@ pub async fn paste_from_panel(app: AppHandle, text: String) -> Result<PanelPaste
         return Ok(PanelPaste::NeedsAccessibility);
     }
     hide(&app);
-    clipboard_paste(text, true).await?;
+    if let Err(error) = clipboard_paste(text, true).await {
+        reopen(&app);
+        return Err(error);
+    }
     Ok(PanelPaste::Pasted)
+}
+
+/// Shows the panel again under its tray icon, so a failed paste can say so.
+fn reopen(app: &AppHandle) {
+    let icon = app
+        .state::<TrayIconBounds>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|bounds| *bounds);
+    if let (Some(window), Some(icon)) = (app.get_webview_window(WINDOW_TRAY_PANEL), icon) {
+        show(app, &window, icon);
+    }
 }
 
 #[cfg(test)]
