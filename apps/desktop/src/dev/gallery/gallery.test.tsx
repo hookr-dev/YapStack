@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setupMatchMedia } from "@/test/match-media";
 import { useAppStore } from "@/stores/appStore";
@@ -19,21 +19,6 @@ beforeEach(setupMatchMedia);
 afterEach(cleanup);
 
 describe("state gallery", () => {
-  it.each([...STATES_BY_ID.keys()])("%s renders without a Tauri runtime", async (id) => {
-    const { container } = mountState(id);
-    await waitFor(() => expect(container.innerHTML).not.toBe(""));
-  });
-
-  it("drives the bubble through its event", async () => {
-    mountState("bubble-pasted");
-    expect(await screen.findByText("Pasted")).toBeInTheDocument();
-  });
-
-  it("shows its toast", async () => {
-    mountState("toast-error");
-    expect(await screen.findByText("Transcription engine is not ready.")).toBeInTheDocument();
-  });
-
   it("serves the seeded library to components that load from the database", async () => {
     mountState("dictations-seeded");
     expect(

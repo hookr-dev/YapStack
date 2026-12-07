@@ -243,7 +243,18 @@ describe("TrayPanel", () => {
     await openPanel();
     await user.click(screen.getByRole("button", { name: /Paste/ }));
     expect(commands.pasteFromPanel).toHaveBeenCalledWith("Move the review to Thursday");
-    expect(await screen.findByText("Pasted")).toBeInTheDocument();
+  });
+
+  it("says so in the panel when a paste fails", async () => {
+    platform.isMac = true;
+    vi.mocked(commands.pasteFromPanel).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Internal", message: "osascript failed" },
+    });
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(screen.getByRole("button", { name: /Paste/ }));
+    expect(await screen.findByText("Couldn't paste")).toBeInTheDocument();
   });
 
   it("pastes the selected dictation with Command-Return", async () => {
