@@ -30,6 +30,7 @@ Fast router for humans and AI agents. One line per doc — load this file first 
 - [`FRONTEND.md`](FRONTEND.md) — Tailwind tokens, shadcn inventory, framework stack, shortcuts, UX patterns.
 - [`PRINCIPLES.md`](PRINCIPLES.md) — design, testing, and coding posture. Read before refactoring.
 - [`AGENT_GUIDE.md`](AGENT_GUIDE.md) — navigation tips and common task recipes for AI agents.
+- [`WORKFLOW.md`](WORKFLOW.md) — plan to merged PR: stacked PRs, integration fold, review, owner rulings, shared-machine hygiene.
 - [`LINEAR_TICKETS.md`](LINEAR_TICKETS.md) — ticket structure for agent pickup.
 - [`RELEASE.md`](RELEASE.md) — release runbook: version bump locations, CHANGELOG roll, tag/push, signing, draft publish, hotfix path.
 
