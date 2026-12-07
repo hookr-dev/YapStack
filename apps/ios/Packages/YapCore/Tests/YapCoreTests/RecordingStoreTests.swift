@@ -80,7 +80,6 @@ struct RecordingStoreTests {
         #expect(loaded.first?.state == .transcribed(text: "Buy milk"))
         #expect(loaded.first?.duration == 12)
     }
-
 }
 
 struct RecordingJournalTests {

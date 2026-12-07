@@ -75,16 +75,3 @@ extension View {
         modifier(PressScale(isPressed: isPressed))
     }
 }
-
-extension TimeInterval {
-    var clockText: String {
-        let duration = Duration.seconds(self)
-        return self >= 3_600
-            ? duration.formatted(.time(pattern: .hourMinuteSecond))
-            : duration.formatted(.time(pattern: .minuteSecond))
-    }
-
-    var lengthText: String {
-        Duration.seconds(self).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
-    }
-}
