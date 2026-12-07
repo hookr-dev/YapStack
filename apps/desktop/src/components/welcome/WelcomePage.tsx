@@ -7,7 +7,7 @@ import { LevelMeter } from "@/components/LevelMeter";
 import { YapStackIcon } from "@/components/YapStackIcon";
 import { ConnectFlow, type ConnectRequest } from "@/components/ai/ConnectFlow";
 import { ProvidersList } from "@/components/ai/ProvidersList";
-import { formatModelSize, recommendedModel } from "@/components/settings/speech-model";
+import { formatModelSize } from "@/components/settings/speech-model";
 import {
   DOWNLOAD_DISCLOSURE,
   DOWNLOAD_FAILED_TITLE,
@@ -199,7 +199,7 @@ function SpeechRow({ row, current }: { row: SetupRow; current: boolean }) {
   const engineError = useAppStore((s) => s.engineError);
   const autoSetup = useAppStore((s) => s.autoSetup);
   const model = useAppStore((s) =>
-    recommendedModel(s.parakeetModels, s.settings.selectedParakeetVariant),
+    s.parakeetModels.find((m) => m.variant === s.recommendedParakeetVariant),
   );
   const size = model ? formatModelSize(model.approximate_size_bytes) : null;
   const downloaded = model?.downloaded ?? false;
