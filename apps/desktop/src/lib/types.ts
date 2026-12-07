@@ -465,6 +465,18 @@ async revealLogDir() : Promise<Result<null, CommandError>> {
 }
 },
 /**
+ * Every recording-journal entry still in the rotating log files, oldest
+ * first. The Diagnostics recording log groups them by session.
+ */
+async readRecordingJournal() : Promise<Result<RecordingJournalEntry[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("read_recording_journal") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Forward a frontend log event into the unified `tracing` subscriber so it
  * lands on stderr, the rolling daily log file, AND the in-memory ring
  * buffer (and therefore the LogsPanel + any saved-machine-log archive).
@@ -941,6 +953,7 @@ export type AudioPreparePartDto =
  * Any other fetch/IO fault, surfaced verbatim (never auto-routed).
  */
 { state: "error"; message: string }
+export type AudioSourceLabel = "Mic" | "System"
 export type BufferStatusDto = { mic: RingBufferInfoDto | null; system: RingBufferInfoDto | null }
 /**
  * One device holding up a floor raise, as lane status shows it.
@@ -1156,6 +1169,33 @@ export type PresenceState = "idle" | "rewind_on" | "capture" | "needs_you"
 /**
  * The workspace's sync capability levels as lane status shows them.
  */
+export type RecordingJournalEntry = { ts_ms: number; session_id: string;
+/**
+ * Time since the recording started. `None` for events written outside
+ * the recording, such as `Interrupted`.
+ */
+elapsed_ms: number | null; event: RecordingJournalEvent }
+export type RecordingJournalEvent = { kind: "started"; source: CaptureSourceDto;
+/**
+ * 0 for a new recording, N when resuming onto part N.
+ */
+part_index: number } | { kind: "rewind_saved"; seconds: number } | { kind: "device_switched"; input: AudioSourceLabel; device: string | null } |
+/**
+ * A device change ended on the device already in use.
+ */
+{ kind: "device_kept"; input: AudioSourceLabel; device: string | null } |
+/**
+ * The stream stalled and was restarted on the same device.
+ */
+{ kind: "stream_restarted"; input: AudioSourceLabel; attempt: number } | { kind: "restart_failed"; input: AudioSourceLabel; attempt: number; gave_up: boolean } |
+/**
+ * The first live chunk that left captured audio waiting behind it.
+ */
+{ kind: "fell_behind"; seconds: number } | { kind: "chunk_failed" } | { kind: "stopped"; reason: StopReason } | { kind: "audio_saved"; format: AudioExportFormatDto; seconds: number; encode_ms: number } | { kind: "audio_save_failed" } | { kind: "no_audio" } |
+/**
+ * Found at launch: the app ended while this recording was running.
+ */
+{ kind: "interrupted" }
 export type RelayCapabilityDto = {
 /**
  * The floor: the relay refuses a push of rows above this level.
@@ -1250,6 +1290,7 @@ export type SortformerVariantDto = "V2_1"
 /**
  * A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.
  */
+export type StopReason = "requested" | "device_lost" | "engine_failed"
 export type SyncCapabilityNoticeDto =
 /**
  * The relay refused this device's pull: the workspace floor is above this build's
