@@ -10,6 +10,8 @@
     "dev": "pnpm --filter @yapstack/desktop dev:tauri",
     "tauri": "pnpm --filter @yapstack/desktop tauri",
     "dev:frontend": "pnpm --filter @yapstack/desktop dev",
+    "gallery:screenshots": "npx -y -p playwright@1.63.0 node scripts/gallery-screenshots.mjs",
+    "fake-ai": "node scripts/fake-ai-server.mjs",
     "build": "pnpm --filter @yapstack/desktop build:all",
     "build:sidecars": "pnpm --filter @yapstack/desktop build:sidecars",
     "build:dmg": "pnpm --filter @yapstack/desktop build:dmg",
