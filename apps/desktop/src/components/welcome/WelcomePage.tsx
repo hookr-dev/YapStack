@@ -17,7 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { YapStackIcon } from "@/components/YapStackIcon";
 import { ConnectFlow, type ConnectRequest } from "@/components/ai/ConnectFlow";
 import { ProvidersList } from "@/components/ai/ProvidersList";
-import { formatModelSize, recommendedModel } from "@/components/settings/speech-model";
+import { formatModelSize } from "@/components/settings/speech-model";
 import { SPEECH_MODEL_HOST, SPEECH_MODEL_NAME } from "@/components/settings/transcription-copy";
 import { ANALYTICS_LABEL, ANALYTICS_SUMMARY } from "@/components/settings/privacy-copy";
 import { useSetupChecklist } from "@/hooks/useSetupChecklist";
@@ -176,7 +176,9 @@ function SpeechStep() {
   const percent = useAppStore((s) => Math.round(s.modelDownloadProgress ?? 0));
   const engineError = useAppStore((s) => s.engineError);
   const autoSetup = useAppStore((s) => s.autoSetup);
-  const model = useAppStore((s) => recommendedModel(s.parakeetModels, s.settings.selectedParakeetVariant));
+  const model = useAppStore((s) =>
+    s.parakeetModels.find((m) => m.variant === s.recommendedParakeetVariant),
+  );
   const size = model ? formatModelSize(model.approximate_size_bytes) : null;
 
   let status = null;
