@@ -292,12 +292,6 @@ final class NetworkPath {
     @ObservationIgnored private let monitor = NWPathMonitor()
 
     init() {
-        #if DEBUG
-        if UserDefaults.standard.bool(forKey: "simulateCellular") {
-            kind = .cellular
-            return
-        }
-        #endif
         monitor.pathUpdateHandler = { [weak self] path in
             let kind: Kind = path.status != .satisfied ? .offline : path.usesInterfaceType(.cellular) ? .cellular : .wifi
             Task { @MainActor in self?.kind = kind }

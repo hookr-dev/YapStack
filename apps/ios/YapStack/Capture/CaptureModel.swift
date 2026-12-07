@@ -649,16 +649,6 @@ extension CaptureModel {
         return recording.id
     }
 
-    /// Plays the audio session's interruption, as a phone call would, for simulator runs.
-    func simulateInterruption() {
-        handleInterruption(.began, shouldResume: false)
-    }
-
-    /// Expands the recording's island, for simulator screenshots.
-    func presentActivityExpanded() {
-        activity.presentExpanded()
-    }
-
     /// Fills an empty library with one recording in each state, for screenshots.
     func seedLibrary() {
         guard recordings.isEmpty, saved.isEmpty else { return }

@@ -176,13 +176,6 @@ private struct TryRewriteSection: View {
         } footer: {
             Text("Rewrites the text as typed here, without the style. Dictations in the keyboard get the style first, then this rewrite.")
         }
-        #if DEBUG
-        .task {
-            if let seeded = UserDefaults.standard.string(forKey: "rewriteFailure") {
-                outcome = .failed(RewriteFailure(message: seeded, provider: nil))
-            }
-        }
-        #endif
     }
 
     private var buttonTitle: String {
