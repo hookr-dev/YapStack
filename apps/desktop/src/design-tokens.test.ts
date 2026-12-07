@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 const read = (relative: string): string => readFileSync(new URL(relative, import.meta.url), "utf8");
 const cssText = read("./index.css");
 const manifestText = read("../design-tokens.manifest.json");
+const baselineText = read("../design-tokens.baseline.json");
 const designDoc = read("../../../docs/DESIGN.md");
 
 /** No `why`/`decision` marks a baseline token, unchanged since the lock at main @ 80f6a6d. */
@@ -33,6 +34,31 @@ interface Declaration {
 }
 
 const manifest = JSON.parse(manifestText) as Manifest;
+const baseline = (JSON.parse(baselineText) as { tokens: Record<string, Record<string, string>> }).tokens;
+
+const sameValues = (a: Record<string, string>, b: Record<string, string> | undefined) =>
+  b !== undefined &&
+  Object.keys(a).length === Object.keys(b).length &&
+  Object.entries(a).every(([block, value]) => b[block] === value);
+
+/** An entry may omit `why` and `decision` only when it is a baseline token with its lock-time values. */
+function justificationProblems(
+  tokens: Record<string, ManifestToken>,
+  frozen: Record<string, Record<string, string>>,
+): string[] {
+  return Object.entries(tokens).flatMap(([name, entry]) => {
+    const justified = Boolean(entry.why?.trim() && entry.decision?.trim());
+    if (justified) return [];
+    if (entry.why !== undefined || entry.decision !== undefined) {
+      return [`${name} needs a non-empty \`why\` and \`decision\``];
+    }
+    if (!(name in frozen)) return [`${name} is new since the lock and needs a \`why\` and \`decision\``];
+    if (!sameValues(entry.values, frozen[name])) {
+      return [`${name} changed since the lock and needs a \`why\` and \`decision\``];
+    }
+    return [];
+  });
+}
 const UPDATE_HINT =
   "Update apps/desktop/design-tokens.manifest.json in the same PR: give the token its values, " +
   "a `why` and a `decision` (the PR or owner decision it came from), and ask the owner to review. " +
@@ -155,12 +181,25 @@ describe("design tokens", () => {
     expect(problems, report(problems, "index.css and the design-token manifest disagree:")).toEqual([]);
   });
 
-  it("gives every justified manifest entry both a why and a decision", () => {
-    const problems = Object.entries(manifest.tokens)
-      .filter(([, entry]) => entry.why !== undefined || entry.decision !== undefined)
-      .filter(([, entry]) => !entry.why?.trim() || !entry.decision?.trim())
-      .map(([name]) => `${name} needs a non-empty \`why\` and \`decision\``);
+  it("gives every token added or changed since the lock a why and a decision", () => {
+    const problems = justificationProblems(manifest.tokens, baseline);
     expect(problems, report(problems, "Manifest entries without a justification:")).toEqual([]);
+  });
+
+  it("rejects a new token without a why", () => {
+    const tokens = { ...manifest.tokens, "--made-up": { values: { ":root": "oklch(0.5 0 0)" } } };
+    expect(justificationProblems(tokens, baseline)).toEqual([
+      "--made-up is new since the lock and needs a `why` and `decision`",
+    ]);
+  });
+
+  it("rejects a changed baseline value without a why", () => {
+    const [name, entry] = Object.entries(manifest.tokens).find(([n, e]) => e.why === undefined && n in baseline)!;
+    const block = Object.keys(entry.values)[0];
+    const tokens = { ...manifest.tokens, [name]: { values: { ...entry.values, [block]: "oklch(0.1 0 0)" } } };
+    expect(justificationProblems(tokens, baseline)).toEqual([
+      `${name} changed since the lock and needs a \`why\` and \`decision\``,
+    ]);
   });
 
   it("gives every colour token a light and a dark value", () => {

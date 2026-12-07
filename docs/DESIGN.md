@@ -7,12 +7,13 @@ description: Warm paper and ink with one amber accent; the locked design system 
 
 This file describes the desktop app's design system **as `main` ships it** (baseline `80f6a6d`), not as any open PR intends it. It is the locked baseline: a token is added, changed or removed only through [Changing the system](#changing-the-system), with a written reason and the owner's review.
 
-Three files hold the system, and a test keeps them in step:
+Four files hold the system, and a test keeps them in step:
 
 | File | Role |
 | --- | --- |
 | [`apps/desktop/src/index.css`](../apps/desktop/src/index.css) | The tokens themselves (Tailwind v4 config-in-CSS). The only place a colour value may be written. |
 | [`apps/desktop/design-tokens.manifest.json`](../apps/desktop/design-tokens.manifest.json) | Every custom property in `index.css`, its value in each block, **why** it exists and the **decision** it came from. Also the colour-literal allow-list and the contrast floors. |
+| [`apps/desktop/design-tokens.baseline.json`](../apps/desktop/design-tokens.baseline.json) | Frozen. Every token and its values at the lock. A manifest entry without a why and a decision must match it. |
 | [`apps/desktop/src/design-tokens.test.ts`](../apps/desktop/src/design-tokens.test.ts) | Fails `pnpm check` when `index.css`, the manifest and the colour table below disagree, when a colour token lacks a theme, when a colour literal appears outside a token block, or when a listed pair drops below its contrast floor. |
 
 **Scope.** This system covers the desktop app and its overlay windows. The marketing site in `apps/web` is a separate brand surface by owner ruling, with its own palette and Bricolage display type in `apps/web/src/styles/global.css` and `apps/web/DESIGN.md`. Its tokens do not apply to the app, and the app stays locked to this file.
@@ -238,4 +239,4 @@ The system on `main` is locked. Any token add, change or remove follows these st
 4. **Run `pnpm check`.** `design-tokens.test.ts` names every mismatch and how to fix it.
 5. **Ask for the owner's review.** CODEOWNERS routes `index.css`, this file and the manifest to the owner; link the justification in the PR template's design-token line.
 
-A token change without a `why` is not reviewed. A manifest entry with no `why` and `decision` is a baseline token, unchanged since the lock; once a token is added or changed it carries both.
+A token change without a `why` is not reviewed. A manifest entry with no `why` and `decision` must match `apps/desktop/design-tokens.baseline.json`, the frozen list of tokens and values at the lock; the test fails a token that is new or changed without both.

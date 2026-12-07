@@ -1,5 +1,5 @@
 {
-  "$comment": "Every CSS custom property declared in apps/desktop/src/index.css, with its value in each block. src/design-tokens.test.ts fails when index.css and this file disagree. An entry with no `why` and `decision` is a baseline token as main shipped it at the lock (80f6a6d). To add, change or remove a token, update this file in the same PR, give the entry a `why` and a `decision` (PR number or owner decision) and get the owner's review. See docs/DESIGN.md, section Changing the system.",
+  "$comment": "Every CSS custom property declared in apps/desktop/src/index.css, with its value in each block. src/design-tokens.test.ts fails when index.css and this file disagree. An entry with no `why` and `decision` must match design-tokens.baseline.json, the tokens as main shipped them at the lock (80f6a6d). To add, change or remove a token, update this file in the same PR, give the entry a `why` and a `decision` (PR number or owner decision) and get the owner's review. See docs/DESIGN.md, section Changing the system.",
   "tokens": {
     "--radius-sm": {
       "values": {
