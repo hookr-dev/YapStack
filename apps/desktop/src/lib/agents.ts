@@ -8,6 +8,7 @@ import {
   type AgentView,
   type HandshakeVerdict,
 } from "./tauri";
+import { unwrapCommand } from "./command-error";
 
 export type {
   AgentAccess,
@@ -19,31 +20,23 @@ export type {
   HandshakeVerdict,
 };
 
-type Result<T> =
-  { status: "ok"; data: T } | { status: "error"; error: { message: string } };
-
-function unwrap<T>(res: Result<T>): T {
-  if (res.status === "ok") return res.data;
-  throw new Error(res.error.message);
-}
-
 export const getAgentAccess = async () =>
-  unwrap(await commands.getAgentAccess());
+  unwrapCommand(await commands.getAgentAccess());
 export const setAgentAccessEnabled = async (enabled: boolean) =>
-  unwrap(await commands.setAgentAccessEnabled(enabled));
+  unwrapCommand(await commands.setAgentAccessEnabled(enabled));
 /** `client` null sets the default view; `view` null returns an app to it. */
 export const setAgentView = async (
   client: AgentClient | null,
   view: AgentView | null,
-) => unwrap(await commands.setAgentView(client, view));
+) => unwrapCommand(await commands.setAgentView(client, view));
 export const getAgentSnippet = async (client: AgentClient) =>
-  unwrap(await commands.getAgentSnippet(client));
+  unwrapCommand(await commands.getAgentSnippet(client));
 export const testAgentConnection = async (client: AgentClient) =>
-  unwrap(await commands.testAgentConnection(client));
+  unwrapCommand(await commands.testAgentConnection(client));
 export const getAgentActivity = async () =>
-  unwrap(await commands.getAgentActivity());
+  unwrapCommand(await commands.getAgentActivity());
 export const clearAgentActivity = async () =>
-  unwrap(await commands.clearAgentActivity());
+  unwrapCommand(await commands.clearAgentActivity());
 
 export interface ClientInfo {
   id: AgentClient;

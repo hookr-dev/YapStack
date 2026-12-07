@@ -6,6 +6,8 @@ import type { DictationSlot } from "@/stores/appStore";
 import {
   SHORTCUTS,
   SHORTCUT_MAP,
+  dictationBinding,
+  dictationShortcutId,
   getBinding,
   normalizeGlobalShortcut,
   shortcutCaptureActive,
@@ -35,8 +37,8 @@ function serializeGlobalBindings(overrides: Record<string, string>, slots: Dicta
 
   for (const slot of slots) {
     if (!slot.enabled) continue;
-    const shortcutId = `global.dictation-${slot.id}`;
-    const binding = overrides[shortcutId] ?? slot.defaultBinding;
+    const shortcutId = dictationShortcutId(slot.id);
+    const binding = dictationBinding(slot, overrides);
     if (binding) {
       const normalized = normalizeGlobalShortcut(binding);
       bindings.set(normalized, { binding: normalized, id: shortcutId, slotId: slot.id });

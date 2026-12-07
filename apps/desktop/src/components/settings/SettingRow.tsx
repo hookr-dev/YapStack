@@ -39,7 +39,7 @@ export function SettingsSection({
     >
       {title && (
         <div className={nested ? "mb-0.5" : "mb-2 px-1"}>
-          <h3 id={headingId} className="flex items-center gap-1 font-semibold">
+          <h3 id={headingId} className="font-semibold">
             {title}
           </h3>
           {description && (

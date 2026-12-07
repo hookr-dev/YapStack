@@ -79,7 +79,7 @@ export function ModelPicker(props: ModelPickerProps) {
             "inline-flex min-w-0 items-center gap-1.5 border transition-[color,border-color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
             variant === "pill"
               ? "h-6 max-w-[180px] rounded-md border-border px-2 text-xs hover:bg-accent hover:text-accent-foreground"
-              : "h-6 max-w-65 justify-between rounded-sm border-input bg-card pr-1.5 pl-2.25 text-body hover:border-foreground/25",
+              : "h-6 max-w-65 justify-between rounded-sm border-input bg-card pr-1.5 pl-2.25 text-sm hover:border-foreground/25",
             (value === "off" || value === null || (value === "inherit" && !inheritTarget)) &&
               "text-muted-foreground",
             unavailable && "border-destructive/50 text-destructive",

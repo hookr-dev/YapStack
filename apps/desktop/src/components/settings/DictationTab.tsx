@@ -23,13 +23,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  eventToGlobalBinding,
+  dictationBinding,
+  dictationShortcutId,
   findShortcutConflict,
-  shortcutCaptureActive,
 } from "@/lib/shortcuts";
 import { toast } from "sonner";
-import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
-import { cn, formatGlobalShortcutDisplay, globalShortcutKeys } from "@/lib/utils";
+import { useShortcutCapture } from "@/hooks/useShortcutCapture";
+import { cn, formatGlobalShortcutDisplay, shortcutKeys } from "@/lib/utils";
 import { Plus } from "lucide-react";
 import { PersonalWordsSection } from "./PersonalWordsSection";
 import { SettingRow, SettingsSection } from "./SettingRow";
@@ -95,7 +95,7 @@ function KeybindRecorder({
       onClick={() => setRecording(true)}
       className={cn(FIELD, "min-w-24 justify-center gap-1.5", !binding && "text-muted-foreground")}
     >
-      {binding ? <KbdKeys keys={globalShortcutKeys(binding)} /> : "Set shortcut"}
+      {binding ? <KbdKeys keys={shortcutKeys(binding)} /> : "Set shortcut"}
     </button>
   );
 }
@@ -108,78 +108,10 @@ function KeybindCaptureInline({
   onCancel: (fromKeyboard: boolean) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const onCaptureRef = useRef(onCapture);
-  const onCancelRef = useRef(onCancel);
-  onCaptureRef.current = onCapture;
-  onCancelRef.current = onCancel;
-
-  const pendingRef = useRef<string | null>(null);
-  const [pendingDisplay, setPendingDisplay] = useState<string | null>(null);
+  const pendingDisplay = useShortcutCapture({ global: true, containerRef, onCapture, onCancel });
 
   useEffect(() => {
-    shortcutCaptureActive.current = true;
-    suspendGlobalShortcuts();
     containerRef.current?.focus();
-
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.repeat) return;
-      e.preventDefault();
-      e.stopPropagation();
-
-      if (e.key === "Escape") {
-        onCancelRef.current(true);
-        return;
-      }
-
-      const captured = eventToGlobalBinding(e);
-      if (captured) {
-        pendingRef.current = captured;
-        setPendingDisplay(formatGlobalShortcutDisplay(captured));
-      }
-    }
-
-    function onKeyUp(e: KeyboardEvent) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.shiftKey &&
-        !e.altKey &&
-        pendingRef.current
-      ) {
-        onCaptureRef.current(pendingRef.current);
-      }
-    }
-
-    function onMouseDown(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        onCancelRef.current(false);
-      }
-    }
-
-    function onWindowBlur() {
-      // If the user already pressed a combo, save it — blur may be
-      // involuntary (e.g. a global shortcut opened another window).
-      if (pendingRef.current) {
-        onCaptureRef.current(pendingRef.current);
-      } else {
-        onCancelRef.current(false);
-      }
-    }
-
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("mousedown", onMouseDown, true);
-    window.addEventListener("blur", onWindowBlur);
-    return () => {
-      shortcutCaptureActive.current = false;
-      resumeGlobalShortcuts();
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("mousedown", onMouseDown, true);
-      window.removeEventListener("blur", onWindowBlur);
-    };
   }, []);
 
   return (
@@ -305,7 +237,7 @@ function SlotItem({
       trailing={
         // The open editor shows the shortcut in its own field.
         open ? undefined : binding ? (
-          <KbdKeys keys={globalShortcutKeys(binding)} className="shrink-0" />
+          <KbdKeys keys={shortcutKeys(binding)} className="shrink-0" />
         ) : (
           <span className="shrink-0 text-xs text-muted-foreground">No shortcut</span>
         )
@@ -326,7 +258,7 @@ function SlotItem({
         label="Shortcut"
         control={
           <KeybindRecorder
-            slotId={`global.dictation-${slot.id}`}
+            slotId={dictationShortcutId(slot.id)}
             binding={binding}
             onCapture={onKeybindCapture}
           />
@@ -411,7 +343,7 @@ export function DictationTab() {
   const liveSlotId = useAppStore((s) => s.dictationSlotId);
 
   const bindingFor = (slot: DictationSlot) =>
-    shortcutBindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? "";
+    dictationBinding(slot, shortcutBindings);
 
   const handleToggleEnabled = (checked: boolean) => {
     updateSettings({
@@ -504,7 +436,7 @@ export function DictationTab() {
     const index = current.slots.findIndex((s) => s.id === id);
     if (index === -1) return;
     const overrides = { ...bindings };
-    delete overrides[`global.dictation-${id}`];
+    delete overrides[dictationShortcutId(id)];
     updateSettings({
       dictation: { ...current, slots: current.slots.filter((s) => s.id !== id) },
       shortcutBindings: overrides,
