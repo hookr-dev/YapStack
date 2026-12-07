@@ -34,7 +34,7 @@ struct DictationSlotView: View {
                 )
                 if slot.model != .off {
                     InstructionsEditor(text: Binding(get: { slot.prompt }, set: { ai.setSlotPrompt(id, $0) }))
-                    if slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if !slot.rewritesText {
                         LocalityNote(text: "Add instructions or turn AI off. With none, the rewrite is skipped.", symbol: "info.circle")
                     }
                 }
