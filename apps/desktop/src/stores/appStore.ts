@@ -1258,10 +1258,8 @@ function createAppStore() {
           return;
         }
         commands.requestScreenCapturePermission().catch(() => {});
-        // macOS applies a grant only after a relaunch, so until then this
-        // launch stays mic-only whatever the user answers.
         set((state) => ({
-          screenCapturePermission: "Denied",
+          screenCapturePermission: "Requested",
           settings: { ...state.settings, screenCapturePermissionRequested: true },
         }));
       },
