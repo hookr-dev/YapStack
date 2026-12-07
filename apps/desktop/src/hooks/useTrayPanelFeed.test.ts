@@ -203,6 +203,21 @@ describe("useTrayPanelFeed", () => {
     );
   });
 
+  it("tells the panel when Rewind fails to start, and clears it on the next try", async () => {
+    renderHook(() => useTrayPanelFeed());
+    await act(async () => {});
+    vi.mocked(commands.startCapture).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Audio", message: "no microphone" },
+    });
+    await act(async () => handlers[EVENTS.TRAY_PANEL_RUN]("start_rewind"));
+    expect(projectTrayPanel(useAppStore.getState(), NOW).rewindError).toBe(
+      "Couldn't start Rewind: no microphone",
+    );
+    await act(async () => handlers[EVENTS.TRAY_PANEL_RUN]("start_rewind"));
+    expect(projectTrayPanel(useAppStore.getState(), NOW).rewindError).toBeNull();
+  });
+
   it("opens a session in the main window", async () => {
     renderHook(() => useTrayPanelFeed());
     await act(async () => {});

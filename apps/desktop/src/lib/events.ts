@@ -239,6 +239,8 @@ export interface TrayPanelSnapshot {
   latest: TrayPanelItem | null;
   recent: TrayPanelItem[];
   updateVersion: string | null;
+  /** Why the last "Turn on Rewind" failed, or null. */
+  rewindError: string | null;
 }
 
 export type TrayPanelDestination = "app" | "settings" | { session: string };
