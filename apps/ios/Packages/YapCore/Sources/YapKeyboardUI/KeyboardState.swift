@@ -113,7 +113,6 @@ public final class KeyboardState {
     @ObservationIgnored public var onDictate: () -> Void = {}
     @ObservationIgnored public var onStop: () -> Void = {}
     @ObservationIgnored public var onDiscard: () -> Void = {}
-    @ObservationIgnored public var onCancel: () -> Void = {}
     @ObservationIgnored public var onUndo: () -> Void = {}
     @ObservationIgnored public var onFailureAction: (KeyboardFailure.Action) -> Void = { _ in }
     @ObservationIgnored public var onInsertRecent: (RecentDictation) -> Void = { _ in }

@@ -1,5 +1,6 @@
 import AppIntents
 import SwiftUI
+import YapKeyboardUI
 import WidgetKit
 
 /// A toggle, because recording a meeting is binary. Assigned to the Action Button, it starts and
@@ -41,5 +42,5 @@ struct VoiceNoteControl: ControlWidget {
 }
 
 extension ShapeStyle where Self == Color {
-    static var capture: Color { Color("Capture") }
+    static var capture: Color { .captureAmber }
 }
