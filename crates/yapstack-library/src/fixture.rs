@@ -100,10 +100,13 @@ impl Fixture {
             .expect("insert segment");
     }
 
+    /// The note is stamped with its session's `updated_at`, so tests never
+    /// depend on the day they run. The session must exist.
     pub fn note(&self, session: &str, html: &str) {
         self.conn
             .execute(
-                "INSERT INTO notes (id, session_id, content) VALUES ('note-' || ?1, ?1, ?2)",
+                "INSERT INTO notes (id, session_id, content, updated_at) \
+                 SELECT 'note-' || ?1, ?1, ?2, updated_at FROM sessions WHERE id = ?1",
                 params![session, html],
             )
             .expect("insert note");

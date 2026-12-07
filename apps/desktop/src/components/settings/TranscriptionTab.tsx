@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import {
   COREML_SWITCH_FAILED,
+  SWITCH_FAILED_BODY,
   useAppStore,
   type EnginePhase,
 } from "@/stores/appStore";
@@ -41,7 +42,6 @@ import {
   SHEET_STAYS_LOCAL,
   SHEET_SYNCED,
   SPEECH_MODEL_NAME,
-  SWITCH_FAILED_BODY,
 } from "./transcription-copy";
 
 /// Friendly display labels for the language codes the engine catalogue

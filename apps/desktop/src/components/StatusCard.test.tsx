@@ -82,7 +82,7 @@ describe("StatusCard", () => {
   it("offers no action unless the state needs you", () => {
     render(
       <StatusCard
-        presence={PRESENCE_FIXTURES["Rewind on"]}
+        presence={PRESENCE_FIXTURES.Ready}
         onOpenSettings={vi.fn()}
       />,
     );
@@ -91,10 +91,28 @@ describe("StatusCard", () => {
     ]);
   });
 
+  it("says what Rewind is keeping under Ready, at the set length", () => {
+    useAppStore.setState((s) => ({ settings: { ...s.settings, bufferMaxSeconds: 300 } }));
+    render(
+      <StatusCard presence={PRESENCE_FIXTURES.Ready} onOpenSettings={vi.fn()} />,
+    );
+    expect(screen.getByText("Rewind is keeping the last 5 minutes")).toBeInTheDocument();
+  });
+
+  it.each(["Rewind paused", "Recording"])(
+    "says nothing about Rewind's length when it isn't Ready: %s",
+    (name) => {
+      render(
+        <StatusCard presence={PRESENCE_FIXTURES[name]} onOpenSettings={vi.fn()} />,
+      );
+      expect(screen.queryByText(/Rewind is keeping/)).not.toBeInTheDocument();
+    },
+  );
+
   it("shows how full Rewind is while it's on", () => {
     render(
       <StatusCard
-        presence={PRESENCE_FIXTURES["Rewind on"]}
+        presence={PRESENCE_FIXTURES.Ready}
         onOpenSettings={vi.fn()}
       />,
     );
@@ -116,7 +134,7 @@ describe("StatusCard", () => {
   );
 
   it("drops the long saved-or-not sentence", () => {
-    const presence = PRESENCE_FIXTURES["Rewind on"];
+    const presence = PRESENCE_FIXTURES.Ready;
     const { container } = render(
       <StatusCard presence={presence} onOpenSettings={vi.fn()} />,
     );
@@ -177,7 +195,7 @@ describe("StatusCard", () => {
     useAppStore.setState(state);
     render(
       <StatusCard
-        presence={PRESENCE_FIXTURES["Rewind on, saving"]}
+        presence={PRESENCE_FIXTURES["Ready, saving"]}
         onOpenSettings={vi.fn()}
       />,
     );
@@ -190,7 +208,7 @@ describe("StatusCard", () => {
     });
     render(
       <StatusCard
-        presence={PRESENCE_FIXTURES["Rewind on"]}
+        presence={PRESENCE_FIXTURES.Ready}
         onOpenSettings={vi.fn()}
       />,
     );

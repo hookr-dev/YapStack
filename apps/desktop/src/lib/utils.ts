@@ -146,6 +146,9 @@ export const SOURCE_LABELS_FULL = {
 /** Whether the current platform is macOS. */
 export const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.userAgent);
 
+/** Whether the current platform is Windows. */
+export const isWindows = /Windows/.test(navigator.userAgent);
+
 /**
  * Convert a binding string like "mod+shift+n" to a display string like "⌘⇧N".
  * On non-Mac: "Ctrl+Shift+N".

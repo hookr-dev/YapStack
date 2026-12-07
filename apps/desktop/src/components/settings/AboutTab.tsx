@@ -17,6 +17,7 @@ import { Progress } from "@/components/ui/progress";
 import { PlayCircle, RefreshCw, Download, Loader2 } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { toast } from "sonner";
+import { toastNotice } from "@/components/toast-notice";
 import { checkForUpdate, downloadAndInstallUpdate } from "@/lib/updater";
 import type { UpdateStatus } from "@/lib/updater";
 import { trackUpdateInstallStarted, trackUpdateInstallFailed } from "@/lib/analytics";
@@ -32,6 +33,10 @@ import {
 
 /// Settings › About: version and updates, the welcome, and what leaves this
 /// computer.
+export const UPDATE_CHECK_FAILED = "Couldn't check for updates.";
+export const UPDATE_INSTALL_FAILED = "Couldn't install the update.";
+export const UPDATE_FAILED_BODY = "This version of YapStack keeps working.";
+
 export function AboutTab({ onOpenGeneral }: { onOpenGeneral: () => void }) {
   return (
     <div className="max-w-3xl space-y-5">
@@ -92,8 +97,17 @@ function UpdatesRow() {
       } else {
         toast.success("You're on the latest version");
       }
-    } catch {
-      toast.error("Failed to check for updates");
+    } catch (e) {
+      toastNotice(
+        {
+          tone: "error",
+          title: UPDATE_CHECK_FAILED,
+          body: UPDATE_FAILED_BODY,
+          action: { label: "Try again", run: handleCheckForUpdate },
+          details: e instanceof Error ? e.message : String(e),
+        },
+        { id: "update-check-failed" },
+      );
     } finally {
       setChecking(false);
     }
@@ -127,7 +141,16 @@ function UpdatesRow() {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       trackUpdateInstallFailed({ version: updateStatus.version, error: msg });
-      toast.error("Update failed: " + msg.slice(0, 100));
+      toastNotice(
+        {
+          tone: "error",
+          title: UPDATE_INSTALL_FAILED,
+          body: UPDATE_FAILED_BODY,
+          action: { label: "Try again", run: handleInstallUpdate },
+          details: msg,
+        },
+        { id: "update-install-failed" },
+      );
       setInstalling(false);
     }
   };
@@ -212,7 +235,7 @@ function UpdatesRow() {
 }
 
 function WelcomeRow() {
-  const updateSettings = useAppStore((s) => s.updateSettings);
+  const setWelcomeVisibility = useAppStore((s) => s.setWelcomeVisibility);
   return (
     <div data-setting-id="welcome" className="flex items-center justify-between">
       <div className="space-y-0.5">
@@ -225,11 +248,7 @@ function WelcomeRow() {
         size="sm"
         variant="outline"
         className="text-xs gap-1.5"
-        onClick={() => {
-          const { initial: _, ...rest } = useAppStore.getState().settings.onboarding?.completedFlows ?? {};
-          updateSettings({ onboarding: { completedFlows: rest } });
-          useAppStore.getState().navigateTo("note-list");
-        }}
+        onClick={() => setWelcomeVisibility("open-at-start")}
       >
         <PlayCircle className="h-3.5 w-3.5" />
         Show the welcome

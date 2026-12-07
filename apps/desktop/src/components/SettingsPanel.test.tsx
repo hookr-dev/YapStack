@@ -18,6 +18,12 @@ import { buildInsight } from "@/lib/insights";
 import { SettingsPanel, type SettingsPageId } from "./SettingsPanel";
 import { SETTINGS_INDEX } from "./settings/settings-index";
 import {
+  REWIND_DEFINITION,
+  REWIND_SHEET_DICTATION,
+  REWIND_SHEET_MIC_DOT,
+  REWIND_SHEET_PAUSE,
+} from "@/lib/backfill";
+import {
   ANALYTICS_DEFAULT,
   ANALYTICS_SUMMARY,
   LEAVES_TITLE,
@@ -92,7 +98,7 @@ const INVENTORY: {
   { control: "Clear all sessions", page: "Advanced", find: "Clear all sessions", setting: "clear-all-sessions" },
   { control: "Capture source", page: "Recording", find: "Capture source", setting: "capture-source" },
   { control: "Input device", page: "Recording", find: "Input device", setting: "input-device" },
-  { control: "Buffer size", page: "Recording", find: "10m", setting: "buffer-size" },
+  { control: "Buffer size", page: "Recording", find: "10 min", setting: "buffer-size" },
   { control: "Export format", page: "Recording", find: "WAV", fold: true, setting: "audio-format" },
   { control: "MP3 quality", page: "Recording", find: "64 kbps", fold: true, setting: "audio-quality" },
   { control: "Save location", page: "Recording", find: "Save location", fold: true, setting: "save-location" },
@@ -270,6 +276,21 @@ describe("SettingsPanel", () => {
     useAppStore.setState({ settingsRequest: "audio" });
     render(<SettingsPanel />);
     expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("explains Rewind in Recording, at the length the person chose", async () => {
+    render(<SettingsPanel />);
+    await openPage("Recording");
+    expect(screen.getByText(REWIND_DEFINITION(5))).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "10 min" }));
+    expect(useAppStore.getState().settings.bufferMaxSeconds).toBe(600);
+    expect(screen.getByText(REWIND_DEFINITION(10))).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "About Rewind" }));
+    for (const line of [REWIND_SHEET_MIC_DOT, REWIND_SHEET_PAUSE, REWIND_SHEET_DICTATION]) {
+      expect(await screen.findByText(line)).toBeInTheDocument();
+    }
   });
 });
 
