@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAppStore } from "@/stores/appStore";
-import { commands } from "@/lib/tauri";
 import { parseDbTimestampMs } from "@/lib/db";
 import {
   EVENTS,
@@ -35,6 +34,18 @@ const INPUTS = [
   "settings",
 ] as const satisfies readonly (keyof StoreState)[];
 
+/** The recording in progress, as the shell windows show it. */
+export function activeSessionOf(s: StoreState): TrayPanelSnapshot["session"] {
+  if (!s.activeSessionId) return null;
+  const active = s.sessions.find((x) => x.id === s.activeSessionId);
+  return {
+    id: s.activeSessionId,
+    title: active?.title ?? "",
+    startedAt: s.activeSessionStartTime,
+    saving: s.sessionStopping,
+  };
+}
+
 export function projectTrayPanel(s: StoreState, now: number): TrayPanelSnapshot {
   const dictations: TrayPanelItem[] = s.dictationHistory.map((d) => ({
     kind: "dictation",
@@ -65,10 +76,6 @@ export function projectTrayPanel(s: StoreState, now: number): TrayPanelSnapshot 
     .sort((a, b) => b.at - a.at)
     .slice(0, RECENT_LIMIT);
 
-  const active = s.activeSessionId
-    ? s.sessions.find((x) => x.id === s.activeSessionId)
-    : undefined;
-
   return {
     theme: s.settings.theme,
     hideText: s.settings.hideText,
@@ -77,14 +84,7 @@ export function projectTrayPanel(s: StoreState, now: number): TrayPanelSnapshot 
       s.captureStatus?.state === "Capturing" &&
       !s.activeSessionId &&
       !s.creatingSession,
-    session: s.activeSessionId
-      ? {
-          id: s.activeSessionId,
-          title: active?.title ?? "",
-          startedAt: s.activeSessionStartTime,
-          saving: s.sessionStopping,
-        }
-      : null,
+    session: activeSessionOf(s),
     latest,
     recent,
     updateVersion:
@@ -138,16 +138,10 @@ export function useTrayPanelFeed() {
       }),
       listenEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, openMain),
       listenEvent(EVENTS.TRAY_PANEL_RUN, (action) => {
-        const { settings, autoSetup } = useAppStore.getState();
+        const { autoSetup, startRewind } = useAppStore.getState();
         if (action === "retry_speech") void autoSetup({ retry: true });
         else if (action === "open_audio_settings") openMain("settings");
-        else {
-          void commands.startCapture(
-            settings.selectedMicDeviceId,
-            settings.captureSource,
-            settings.bufferMaxSeconds,
-          );
-        }
+        else if (action === "start_rewind") void startRewind();
       }),
       listenEvent(EVENTS.TRAY_PANEL_SET_HIDE_TEXT, (hideText) => {
         useAppStore.getState().updateSettings({ hideText });
