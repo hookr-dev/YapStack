@@ -29,7 +29,7 @@ Status: **draft for owner review** (2026-11-05). Research inputs: five Opus inve
 
 1. The keyboard extension (~50–60 MB memory budget, no mic) is a thin UI. It needs **Full Access** for the App Group and must still work as a plain keyboard without it (guideline 4.4.1).
 2. Tap mic → the keyboard opens the containing app → the app starts a foreground `playAndRecord` session (UIBackgroundModes `audio`) → the user swipes back → the app keeps recording in the background, transcribes with FluidAudio, runs AI cleanup, and posts the result through the App Group + a Darwin notification → the keyboard `insertText`s it.
-3. **Warm session.** After the first bounce the session stays live for a user-visible, short window, so the next dictations skip the bounce. Default short (owner call; Wispr defaults to 5 min), always shown, one tap to end. The orange mic dot is the honest cost.
+3. **Warm session.** After the first bounce the session stays live for a user-visible, short window, so the next dictations skip the bounce. Default short (owner call), always shown, one tap to end. The orange mic dot is the honest cost.
 4. **Bounce-free entry points from day one:** Action button, Control Center control, Lock Screen control, Shortcut/App Intent (`AudioRecordingIntent` requires a Live Activity for the whole recording). The keyboard then just inserts the result.
 5. **Never lose audio.** A failed transcription or cleanup keeps the audio and offers Retry.
 6. **No silent AI fallback.** If cleanup fails, insert nothing automatically: show "Your AI provider didn't respond: insert raw / retry", and keep "transcribed on this iPhone" visually distinct from "provider unreachable". (Desktop violates this today: `useDictation.ts:451-484` pastes raw text and only `console.error`s. Fix it on desktop as a standalone bug PR.)
@@ -45,13 +45,13 @@ The reference has two dense control rows. Cut to the essentials:
 
 Keyboard tones are **dictation slots**: each one is a prompt plus an optional AI Profile; there is no separate tone setting. Mobile needs message-oriented default slots: both current defaults say the output "will be sent to an LLM as a prompt", which is wrong for texting. Candidates: Raw, Clean, Casual message, Email, Engineer.
 
-## Product 2: meetings app (Granola-style)
+## Product 2: meetings app (bot-free meeting notes)
 
 Priorities, in order:
 
 1. **One-tap capture** from the Lock Screen, Control Center, the Action button and a Live Activity/Dynamic Island timer (8 h active limit).
 2. **Notes-first live view:** typed notes alongside a live transcript; resume across interruptions (calls, Siri) using the new iOS 27 audio-session lifecycle notifications.
-3. **Calendar "Coming up"** via EventKit (all calendars, not only Google like Granola), with a reminder just before the meeting starts.
+3. **Calendar "Coming up"** via EventKit (all calendars, not only Google), with a reminder just before the meeting starts.
 4. **In-person-first positioning.** iOS can't capture other apps' audio and CallKit exposes no call audio; speakerphone into the mic is the honest limit.
 5. **Summaries and chat over meetings** with BYO AI plus an on-device option (Apple Foundation Models, 4k context: fine for cleanup, chunk for summaries). Never switch from on-device to cloud automatically.
 6. **Templates that can be made on mobile**, search (FTS rebuilt locally), share-sheet export.
