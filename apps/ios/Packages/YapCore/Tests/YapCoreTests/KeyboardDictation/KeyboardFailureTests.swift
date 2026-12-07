@@ -5,7 +5,7 @@ struct KeyboardFailureTests {
     static let every: [KeyboardFailure] = [.appNotRunning, .dictation(.captureInProgress), .dictation(.microphoneUnavailable)]
         + TranscriptionFailure.allCases.map { .dictation(.transcription($0)) }
         + [.inKeyboard(.microphone), .inKeyboard(.recognition), .inKeyboard(.stoppedEarly)]
-        + [.recognizerUnavailable, .speechAssetNotInstalled, .lowMemory, .heldOffAfterFailures].map { .cannotDictateHere($0) }
+        + [.microphoneNotGranted, .recognizerUnavailable, .speechAssetNotInstalled, .lowMemory, .heldOffAfterFailures].map { .cannotDictateHere($0) }
 
     @Test(arguments: every) func theStripLabelIsTwoToFourWords(_ failure: KeyboardFailure) {
         let words = failure.stripLabel.split(separator: " ").count
@@ -26,5 +26,18 @@ struct KeyboardFailureTests {
         #expect(KeyboardFailure.appNotRunning.action.title == "Open")
         #expect(KeyboardFailure.appNotRunning.action.accessibilityLabel == "Open YapStack")
         #expect(KeyboardFailure.inKeyboard(.recognition).action.accessibilityLabel == "Open YapStack")
+    }
+
+    @Test func aMissingMicrophoneSaysSoAndOpensTheAppOnlyWhenAsked() {
+        let failure = KeyboardFailure.cannotDictateHere(.microphoneNotGranted)
+        #expect(failure.stripLabel == "Needs microphone")
+        #expect(failure.sentence == "The keyboard needs microphone access. Open YapStack to dictate there.")
+        #expect(failure.action == .dictateInApp)
+    }
+
+    @Test func theHoldOffReadsAsTemporary() {
+        let failure = KeyboardFailure.cannotDictateHere(.heldOffAfterFailures)
+        #expect(failure.stripLabel == "Dictation paused")
+        #expect(failure.sentence == "Dictation failed twice, so it's paused for an hour. Open YapStack to dictate there.")
     }
 }

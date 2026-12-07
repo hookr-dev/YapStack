@@ -28,7 +28,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .inKeyboard(.microphone): "The keyboard couldn't use the microphone."
         case .inKeyboard(.recognition): "The keyboard couldn't transcribe that."
         case .inKeyboard(.stoppedEarly): "Recording stopped early."
-        case let .cannotDictateHere(blocker): "\(blocker.handoffReason ?? "Can't dictate here")."
+        case let .cannotDictateHere(blocker): blocker.handoffReason?.headline ?? "The keyboard can't dictate here."
         }
     }
 
@@ -60,7 +60,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .dictation(.transcription(.speechModelUnusable)): "Model failed"
         case .dictation(.transcription(.appClosed)): "YapStack closed"
         case .inKeyboard(.stoppedEarly): "Stopped early"
-        case let .cannotDictateHere(blocker): blocker.handoffReason ?? "Can't dictate here"
+        case let .cannotDictateHere(blocker): blocker.handoffReason?.label ?? "Can't dictate here"
         }
     }
 
@@ -94,16 +94,24 @@ extension KeyboardFailure.Action {
 }
 
 extension InKeyboardReadiness.Blocker {
-    /// Why the keyboard's own speech can't run, short enough for the strip's label on an iPhone
-    /// SE. Nil when opening the app is how the person set things up: the keyboard's speech is
-    /// off, or Full Access or the microphone still has to be allowed there.
-    public var handoffReason: String? {
+    /// Why the keyboard's own speech can't run: a label that fits the strip on an iPhone SE, and
+    /// the sentence VoiceOver and the compact face read.
+    public struct HandoffReason: Equatable, Sendable {
+        public let label: String
+        public let headline: String
+    }
+
+    /// Nil when opening the app is how the person set things up: the keyboard's speech is off,
+    /// or Full Access still has to be allowed.
+    public var handoffReason: HandoffReason? {
         switch self {
-        case .turnedOff, .noFullAccess, .microphoneNotGranted: nil
-        case .recognizerUnavailable: "Speech unavailable"
-        case .speechAssetNotInstalled: "Speech not installed"
-        case .lowMemory: "Low memory"
-        case .heldOffAfterFailures: "Failed twice"
+        case .turnedOff, .noFullAccess: nil
+        case .microphoneNotGranted: HandoffReason(label: "Needs microphone", headline: "The keyboard needs microphone access.")
+        case .recognizerUnavailable: HandoffReason(label: "Speech unavailable", headline: "Speech recognition isn't available here.")
+        case .speechAssetNotInstalled: HandoffReason(label: "Speech not installed", headline: "Speech for this language isn't installed.")
+        case .lowMemory: HandoffReason(label: "Low memory", headline: "The keyboard is low on memory.")
+        case .heldOffAfterFailures:
+            HandoffReason(label: "Dictation paused", headline: "Dictation failed twice, so it's paused for an hour.")
         }
     }
 }

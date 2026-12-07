@@ -56,7 +56,7 @@ struct DictationSlotView: View {
                 Text(aiFooter(slot, resolution))
             }
 
-            if slot.model != .off {
+            if slot.rewritesText {
                 TryRewriteSection(slotID: id)
             }
         }
@@ -70,6 +70,9 @@ struct DictationSlotView: View {
     }
 
     private func aiFooter(_ slot: DictationSlot, _ resolution: ModelResolution) -> String {
+        guard slot.rewritesText else {
+            return "This slot never sends what you dictate to a model. Its style still applies."
+        }
         switch resolution {
         case .off:
             return "This slot never sends what you dictate to a model. Its style still applies."
