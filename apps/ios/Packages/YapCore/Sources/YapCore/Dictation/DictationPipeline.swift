@@ -56,7 +56,7 @@ public struct DictationPipeline: Sendable {
     /// Where the slot's rewrite would go, or nil when it sends nothing anywhere. The keyboard
     /// names it while the rewrite runs.
     public func rewriteTarget(_ slot: DictationSlot, config: AIConfig) -> AIProvider? {
-        guard !slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard slot.rewritesText else { return nil }
         if case let .ready(_, provider, _) = ModelResolver.resolve(config, .dictation(slot.model)) { return provider }
         return nil
     }
@@ -67,7 +67,7 @@ public struct DictationPipeline: Sendable {
         guard !isPrivateField else {
             return DictatedText(slotID: slot.id, slotName: slot.name, raw: raw, polished: polished, ai: .privateField)
         }
-        let ai: AIStep = switch await rewriter.rewrite(polished, instructions: slot.prompt, choice: slot.model, config: config) {
+        let ai: AIStep = switch await rewriter.rewrite(polished, with: slot, config: config) {
         case .skipped: .off
         case let .rewritten(text, provider, model): .rewritten(text, provider: provider, model: model)
         case let .failed(failure): .failed(failure)
@@ -75,24 +75,18 @@ public struct DictationPipeline: Sendable {
         return DictatedText(slotID: slot.id, slotName: slot.name, raw: raw, polished: polished, ai: ai)
     }
 
-    /// The rewrite of a dictation, unless it started in a private field or the open field is
-    /// private: then nothing is sent and the polished text stands.
-    public func rewrite(_ input: RewriteInput, fieldNowPrivate: Bool) async -> DictatedText {
+    /// The rewrite of a dictation, unless it started in a private field: then nothing is sent
+    /// and the polished text stands.
+    public func rewrite(_ input: RewriteInput) async -> DictatedText {
         await rewrite(
             input.polished, raw: input.raw, slot: input.slot, config: input.config,
-            isPrivateField: input.startedInPrivateField || fieldNowPrivate
+            isPrivateField: input.startedInPrivateField
         )
-    }
-
-    /// Polish, then the rewrite. Nil when only hesitations were heard.
-    public func run(_ raw: String, slot: DictationSlot, words: [PersonalWord], config: AIConfig, isPrivateField: Bool = false) async -> DictatedText? {
-        guard let polished = polish(raw, slot: slot, words: words) else { return nil }
-        return await rewrite(polished, raw: raw, slot: slot, config: config, isPrivateField: isPrivateField)
     }
 
     /// Whether the slot's rewrite would run, so the keyboard shows Rewriting while it does.
     public static func rewrites(_ slot: DictationSlot, isPrivateField: Bool) -> Bool {
-        !isPrivateField && slot.model != .off && !slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !isPrivateField && slot.rewritesText
     }
 }
 

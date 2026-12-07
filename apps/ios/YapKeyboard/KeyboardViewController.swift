@@ -765,7 +765,7 @@ final class KeyboardViewController: UIInputViewController {
         let snapshot = DocumentSnapshot(ProxyDocument(proxy: textDocumentProxy), edits: edits)
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await pipeline.rewrite(input, fieldNowPrivate: false)
+            let result = await pipeline.rewrite(input)
             guard !Task.isCancelled, rewrite?.token == token else { return }
             rewrite = nil
             memory.sample("rewrite end")
