@@ -249,6 +249,11 @@ export function TrayPanelView({
             {recording ? session.title : presence?.detail}
           </p>
         )}
+        {snapshot?.rewindError && (
+          <p role="alert" className="truncate pl-4 text-xs text-destructive">
+            {snapshot.rewindError}
+          </p>
+        )}
 
         <div className="mt-2.5">
           {!snapshot ? (
