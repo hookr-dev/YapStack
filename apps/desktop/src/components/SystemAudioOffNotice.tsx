@@ -6,12 +6,12 @@ import { openPrivacyPane } from "@/lib/os-permissions";
 
 /** Shown on a live recording that runs mic-only because macOS Screen Recording is off. */
 export function SystemAudioOffNotice() {
-  const show = useAppStore(
-    (s) =>
-      s.screenCapturePermission === "Denied" &&
-      includesSystemAudio(s.settings.captureSource),
+  const permission = useAppStore((s) => s.screenCapturePermission);
+  const wantsSystemAudio = useAppStore((s) =>
+    includesSystemAudio(s.settings.captureSource),
   );
-  if (!show) return null;
+  if (!wantsSystemAudio) return null;
+  if (permission !== "Denied" && permission !== "Requested") return null;
 
   return (
     <div
@@ -20,8 +20,9 @@ export function SystemAudioOffNotice() {
     >
       <VolumeOff className="size-3.5 shrink-0" aria-hidden />
       <p className="min-w-0 flex-1">
-        System audio is off. Allow YapStack in System Settings › Privacy ›
-        Screen Recording to include the other side of calls.
+        {permission === "Requested"
+          ? "System audio is off until YapStack restarts. If you allowed Screen Recording, quit and reopen YapStack to include the other side of calls."
+          : "System audio is off. Allow YapStack in System Settings › Privacy › Screen Recording to include the other side of calls."}
       </p>
       <Button
         variant="outline"
