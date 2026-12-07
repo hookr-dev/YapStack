@@ -17,7 +17,7 @@ import {
   BACKGROUND_CATCHING_UP,
   backgroundDownloading,
   DIAGNOSTICS_LINK,
-  rewindReady,
+  REWIND_LABEL,
 } from "./status-card-copy";
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
@@ -63,14 +63,13 @@ afterEach(() => {
 
 describe("StatusCard", () => {
   it.each(Object.entries(PRESENCE_FIXTURES))(
-    "shows the payload's words and no engineering terms: %s",
+    "shows the payload's status line and no engineering terms: %s",
     (_name, presence) => {
       const { container } = render(
         <StatusCard presence={presence} onOpenSettings={vi.fn()} />,
       );
       expect(container).toHaveTextContent(presence.title);
       if (presence.detail) expect(container).toHaveTextContent(presence.detail);
-      expect(container).toHaveTextContent(presence.kept);
       if (presence.action) {
         expect(
           screen.getByRole("button", { name: presence.action.label }),
@@ -90,7 +89,56 @@ describe("StatusCard", () => {
     expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
       DIAGNOSTICS_LINK,
     ]);
-    expect(screen.getByText(rewindReady(272))).toBeInTheDocument();
+  });
+
+  it("says what Rewind is keeping under Ready, at the set length", () => {
+    useAppStore.setState((s) => ({ settings: { ...s.settings, bufferMaxSeconds: 300 } }));
+    render(
+      <StatusCard presence={PRESENCE_FIXTURES.Ready} onOpenSettings={vi.fn()} />,
+    );
+    expect(screen.getByText("Rewind is keeping the last 5 minutes")).toBeInTheDocument();
+  });
+
+  it.each(["Rewind paused", "Recording"])(
+    "says nothing about Rewind's length when it isn't Ready: %s",
+    (name) => {
+      render(
+        <StatusCard presence={PRESENCE_FIXTURES[name]} onOpenSettings={vi.fn()} />,
+      );
+      expect(screen.queryByText(/Rewind is keeping/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("shows how full Rewind is while it's on", () => {
+    render(
+      <StatusCard
+        presence={PRESENCE_FIXTURES.Ready}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    const fill = screen.getByRole("meter", { name: REWIND_LABEL });
+    expect(fill).toHaveAttribute("aria-valuetext", "4:32 of 5:00");
+    expect(screen.getByText("4:32 of 5:00")).toBeInTheDocument();
+  });
+
+  it.each(["Rewind paused", "Recording"])(
+    "hides Rewind's fill when it isn't listening: %s",
+    (name) => {
+      render(
+        <StatusCard presence={PRESENCE_FIXTURES[name]} onOpenSettings={vi.fn()} />,
+      );
+      expect(
+        screen.queryByRole("meter", { name: REWIND_LABEL }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("drops the long saved-or-not sentence", () => {
+    const presence = PRESENCE_FIXTURES.Ready;
+    const { container } = render(
+      <StatusCard presence={presence} onOpenSettings={vi.fn()} />,
+    );
+    expect(container).not.toHaveTextContent(presence.kept);
   });
 
   it("retries speech recognition from its Retry action", async () => {
@@ -164,6 +212,8 @@ describe("StatusCard", () => {
         onOpenSettings={vi.fn()}
       />,
     );
-    expect(screen.getAllByRole("meter")).toHaveLength(1);
+    expect(
+      screen.getAllByRole("meter").map((m) => m.getAttribute("aria-label")),
+    ).toEqual(["Your mic level", REWIND_LABEL]);
   });
 });
