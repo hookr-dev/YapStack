@@ -31,7 +31,7 @@ import {
 } from "@/lib/shortcuts";
 import { toast } from "sonner";
 import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
-import { cn, formatGlobalShortcutDisplay, globalShortcutKeys } from "@/lib/utils";
+import { cn, formatGlobalShortcutDisplay, shortcutKeys } from "@/lib/utils";
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { Label } from "@/components/ui/label";
 import {
@@ -60,7 +60,7 @@ const ACTIVATION_OPTIONS: { value: DictationActivationMode; label: string }[] = 
 
 /// The field look shared by the slot editor's pickers (see ModelPicker's `field` variant).
 const FIELD =
-  "inline-flex h-6.5 items-center rounded-sm border border-input bg-card px-2 text-body outline-none transition-[border-color,box-shadow] focus-visible:ring-[3px] focus-visible:ring-ring/50 hover:border-foreground/25";
+  "inline-flex h-6.5 items-center rounded-sm border border-input bg-card px-2 text-sm outline-none transition-[border-color,box-shadow] focus-visible:ring-[3px] focus-visible:ring-ring/50 hover:border-foreground/25";
 
 function KeybindRecorder({
   slotId,
@@ -106,7 +106,7 @@ function KeybindRecorder({
       onClick={() => setRecording(true)}
       className={cn(FIELD, "min-w-24 justify-center gap-1.5", !binding && "text-muted-foreground")}
     >
-      {binding ? <KbdKeys keys={globalShortcutKeys(binding)} /> : "Set shortcut"}
+      {binding ? <KbdKeys keys={shortcutKeys(binding)} /> : "Set shortcut"}
     </button>
   );
 }
@@ -375,7 +375,7 @@ function SlotItem({
           </span>
           {!open &&
             (binding ? (
-              <KbdKeys keys={globalShortcutKeys(binding)} className="shrink-0" />
+              <KbdKeys keys={shortcutKeys(binding)} className="shrink-0" />
             ) : (
               <span className="shrink-0 text-xs text-muted-foreground">No shortcut</span>
             ))}
