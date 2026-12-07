@@ -1,5 +1,5 @@
 import { renderHook, waitFor } from "@testing-library/react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   tauriCoreMock,
   tauriEventMock,
@@ -149,6 +149,10 @@ function setSlot(outputAction: "paste" | "clipboard", profileId: string | null =
   }));
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(emit).mockResolvedValue(undefined);
@@ -183,6 +187,27 @@ describe("useDictation AI rewrite failure", () => {
       );
     },
   );
+
+  it("leaves the bubble up when a new dictation starts before the failure bubble times out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(401, { error: { message: "Incorrect API key provided" } }),
+    );
+    renderHook(() => useDictation());
+    await dictate("slot-clean");
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, expect.objectContaining({ state: "pasted-raw" })),
+    );
+    const failedAt = Date.now();
+
+    vi.advanceTimersByTime(2000);
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }));
+    await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalledTimes(2));
+    vi.mocked(commands.hideOverlayPanel).mockClear();
+    vi.advanceTimersByTime(6000 - (Date.now() - failedAt));
+
+    expect(commands.hideOverlayPanel).not.toHaveBeenCalled();
+  });
 
   it("opens the AI settings tab when the bubble asks", async () => {
     renderHook(() => useDictation());
