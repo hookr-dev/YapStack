@@ -156,7 +156,8 @@ final class KeyboardViewController: UIInputViewController {
         exchange = hasFullAccess ? DictationExchange() : nil
         state.warning = exchange == nil ? .fullAccess : nil
         if case .numbersAndPunctuation = textDocumentProxy.keyboardType { state.layer = .numbers }
-        suggestions.loadLexicon(from: self)
+        suggestions.load(from: self)
+        TypingSuggestions.forgetLearnedWordsIfAsked()
         loadRecent()
         syncSession()
         // A result waiting now finished while the keyboard was away. Coming back from YapStack
@@ -181,10 +182,18 @@ final class KeyboardViewController: UIInputViewController {
 
     /// After every keystroke and document change: the auto-capital and the suggestions.
     private func refreshTyping() {
-        let before = textDocumentProxy.documentContextBeforeInput ?? ""
-        state.shift.autoCapitalize(AutoCapitalization.shouldCapitalize(mode: autocapitalization, before: before))
+        let context = documentContext
+        TypingSuggestions.session.observe(context)
+        state.shift.autoCapitalize(AutoCapitalization.shouldCapitalize(mode: autocapitalization, before: context.before))
         // In-keyboard dictation holds the microphone; the spell checker stays released until it ends.
-        state.suggestions = suggestionPolicy.allowsSuggestions && ownDictation == nil ? suggestions.slots(before: before) : .empty
+        state.suggestions = suggestionPolicy.allowsSuggestions && ownDictation == nil
+            ? suggestions.slots(in: context, autoApplies: documentIsEnglish)
+            : .empty
+    }
+
+    /// The host field's language, when it names one. Autocorrect only applies English corrections.
+    private var documentIsEnglish: Bool {
+        textDocumentProxy.documentInputMode?.primaryLanguage.map { $0.hasPrefix("en") } ?? true
     }
 
     private var autocapitalization: AutoCapitalization.Mode {
@@ -211,15 +220,22 @@ final class KeyboardViewController: UIInputViewController {
 
     private func type(_ key: KeyGrid.Key, alternate: String?) {
         switch key {
+        case .shift, .layer, .delete: break
+        default: TypingSuggestions.session.settle()
+        }
+        var correction: AutocorrectSession.Correction?
+        switch key {
         case let .character(character):
             state.typed()
             let text = alternate ?? state.displayed(character)
+            correction = autocorrect(endingWith: text)
             textDocumentProxy.insertText(text)
             state.shift.typedCharacter()
             state.layer = TypingRules.layer(after: text, on: state.layer)
             lastSpace = nil
         case .space:
             state.typed()
+            correction = autocorrect(endingWith: " ")
             let before = textDocumentProxy.documentContextBeforeInput ?? ""
             if TypingRules.doubleSpaceMakesPeriod(before: before, sinceLastSpace: lastSpace.map { Date().timeIntervalSince($0) }) {
                 textDocumentProxy.deleteBackward()
@@ -232,6 +248,7 @@ final class KeyboardViewController: UIInputViewController {
             state.layer = TypingRules.layer(after: " ", on: state.layer)
         case .return:
             state.typed()
+            correction = autocorrect(endingWith: "\n")
             textDocumentProxy.insertText("\n")
             lastSpace = nil
         case .shift:
@@ -247,12 +264,32 @@ final class KeyboardViewController: UIInputViewController {
             advanceToNextInputMode()
             return
         }
+        if let correction { TypingSuggestions.session.corrected(correction, now: documentContext) }
         refreshTyping()
     }
 
+    /// Space, return or punctuation after a confidently misspelled word puts the correction in
+    /// first, if the marked correction is on show and the cursor is still at the end of the word.
+    private func autocorrect(endingWith separator: String) -> AutocorrectSession.Correction? {
+        let typed = state.suggestions.typed
+        guard AutocorrectSession.endsWord(separator), state.strip.lane == .suggestions,
+              let corrected = state.suggestions.autocorrection,
+              let edit = WordReplacement.plan(replacing: typed, with: corrected, in: documentContext)
+        else { return nil }
+        apply(edit)
+        return AutocorrectSession.Correction(typed: typed, corrected: corrected, separator: separator)
+    }
+
+    /// A first backspace after a correction deletes its separator as usual; the strip then offers
+    /// the word as typed.
     private func delete(_ unit: DeleteRepeat.Unit) {
         state.typed()
         lastSpace = nil
+        let before = documentContext
+        defer {
+            TypingSuggestions.session.backspaced(from: before, to: documentContext)
+            refreshTyping()
+        }
         switch unit {
         case .character:
             textDocumentProxy.deleteBackward()
@@ -260,13 +297,20 @@ final class KeyboardViewController: UIInputViewController {
             let count = TypingRules.wordDeletionLength(before: textDocumentProxy.documentContextBeforeInput ?? "")
             for _ in 0..<max(count, 1) { textDocumentProxy.deleteBackward() }
         }
-        refreshTyping()
     }
 
-    /// The typed word stays as typed with a space after it; any other slot replaces it. Nothing is
-    /// touched if the cursor has left the word the suggestions were made for.
+    /// The typed word stays as typed with a space after it, the original undoes a correction, and
+    /// any other slot replaces the word. Nothing is touched if the cursor has left the word the
+    /// suggestions were made for.
     private func pick(_ slot: SuggestionSlots.Slot) {
-        if let edit = WordReplacement.plan(replacing: state.suggestions.typed, with: slot.text + " ", in: documentContext) {
+        let typed = state.suggestions.typed
+        let edit: WordEdit? = switch slot.kind {
+        case .original: TypingSuggestions.session.revert(at: documentContext)
+        case .typed, .candidate: WordReplacement.plan(replacing: typed, with: slot.text + " ", in: documentContext)
+        }
+        TypingSuggestions.session.settle()
+        if let edit {
+            if slot.isTyped { suggestions.keep(slot.text) }
             apply(edit)
         }
         lastSpace = nil
@@ -310,7 +354,10 @@ final class KeyboardViewController: UIInputViewController {
         state.onFailureAction = { [weak self] action in self?.perform(action) }
         state.onKey = { [weak self] key, alternate in self?.type(key, alternate: alternate) }
         state.onDelete = { [weak self] unit in self?.delete(unit) }
-        state.onMoveCursor = { [weak self] offset in self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset) }
+        state.onMoveCursor = { [weak self] offset in
+            TypingSuggestions.session.settle()
+            self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
+        }
         state.onTrackpadEnd = { [weak self] in self?.refreshTyping() }
         state.onSuggestion = { [weak self] slot in self?.pick(slot) }
         state.onRedo = { [weak self] in self?.redo() }
@@ -604,6 +651,7 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: Insertion
 
     private func insert(_ text: String) {
+        TypingSuggestions.session.settle()
         textDocumentProxy.insertText(text)
         state.phase = .inserted(text: text)
         dismissReceipt(after: Self.receiptDuration)

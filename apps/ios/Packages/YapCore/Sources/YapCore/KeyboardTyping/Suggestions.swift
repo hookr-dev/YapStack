@@ -1,54 +1,61 @@
 import Foundation
 
 /// The three suggestion slots, arranged as Apple's bar does: the word as typed on the left, the
-/// best candidate in the middle, another on the right. Nothing is replaced automatically; the
-/// middle slot is marked when it is a correction, which is what space would apply on Apple's
-/// keyboard.
+/// best candidate in the middle, another on the right. When space would replace the typed word, the
+/// middle slot holds that correction and is marked. Straight after a correction, the left slot
+/// offers the word as it was typed instead.
 public struct SuggestionSlots: Equatable, Sendable {
     public struct Slot: Equatable, Sendable {
-        public let text: String
-        /// The word exactly as typed, shown in quotes.
-        public let isTyped: Bool
-
-        public init(text: String, isTyped: Bool = false) {
-            self.text = text
-            self.isTyped = isTyped
+        public enum Kind: Equatable, Sendable {
+            /// The word exactly as typed: keeps it.
+            case typed
+            /// What was typed before a correction replaced it: puts it back.
+            case original
+            case candidate
         }
+
+        public let text: String
+        public let kind: Kind
+
+        public init(text: String, kind: Kind = .candidate) {
+            self.text = text
+            self.kind = kind
+        }
+
+        /// Shown in quotes: the user's own spelling rather than a suggestion.
+        public var isTyped: Bool { kind != .candidate }
     }
 
     public let typed: String
     public let slots: [Slot]
-    /// The middle slot corrects the typed word (a spelling guess or a text replacement).
-    public let middleIsCorrection: Bool
+    /// What space or punctuation puts in place of the typed word, in the typed word's case.
+    public let autocorrection: String?
 
-    public static let empty = SuggestionSlots(typed: "", slots: [], middleIsCorrection: false)
+    public static let empty = SuggestionSlots(typed: "", slots: [], autocorrection: nil)
 
     public var isEmpty: Bool { slots.isEmpty }
+    public var middleIsCorrection: Bool { autocorrection != nil }
 
     /// - Parameters:
     ///   - typed: the partial word before the cursor.
-    ///   - isMisspelled: the spell checker doesn't know `typed`.
-    ///   - guesses: spelling corrections, best first.
+    ///   - corrections: spelling corrections, best first.
     ///   - completions: words that start with `typed`, best first.
-    ///   - replacement: the user's text replacement or contact matching `typed`.
+    ///   - autocorrection: what space applies, if anything; it takes the middle slot.
+    ///   - original: what the user typed before `typed` was a correction; it takes the left slot.
     public static func arrange(
-        typed: String, isMisspelled: Bool, guesses: [String], completions: [String], replacement: String? = nil
+        typed: String, corrections: [String], completions: [String], autocorrection: String? = nil, original: String? = nil
     ) -> SuggestionSlots {
         guard !typed.isEmpty else { return .empty }
-        let correction: String? = replacement ?? (isMisspelled ? guesses.first : nil)
-        var candidates: [String] = []
-        if let correction { candidates.append(correction) }
-        candidates += isMisspelled ? Array(guesses.dropFirst(correction == guesses.first ? 1 : 0)) : []
-        candidates += completions
+        let correction = autocorrection.map { matchCase($0, to: typed) }.flatMap { $0 == typed ? nil : $0 }
         var seen: Set<String> = [typed.lowercased()]
-        let others = candidates
-            .map { matchCase($0, to: typed) }
+        if let original { seen.insert(original.lowercased()) }
+        let others = ([correction].compactMap { $0 } + (corrections + completions).map { matchCase($0, to: typed) })
             .filter { seen.insert($0.lowercased()).inserted }
         let middle = others.first
         let right = others.dropFirst().first
-        let slots = [Slot(text: typed, isTyped: true)] + [middle, right].compactMap { $0.map { Slot(text: $0) } }
-        let corrects = correction.map { $0.lowercased() == middle?.lowercased() } ?? false
-        return SuggestionSlots(typed: typed, slots: slots, middleIsCorrection: corrects)
+        let left = original.map { Slot(text: $0, kind: .original) } ?? Slot(text: typed, kind: .typed)
+        let slots = [left] + [middle, right].compactMap { $0.map { Slot(text: $0) } }
+        return SuggestionSlots(typed: typed, slots: slots, autocorrection: correction)
     }
 
     /// "Teh" → "The", "TEH" → "THE"; a lower-case typed word leaves proper nouns alone.
