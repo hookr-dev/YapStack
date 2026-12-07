@@ -138,7 +138,7 @@ pub(crate) fn match_at<'l>(
         })
 }
 
-/// Writes each saved phrase in its saved spelling, as a protected span so no
+/// Writes each saved phrase in its saved spelling, as a fixed word so no
 /// later stage can change it. Sounds-like hints apply only when `hints` is
 /// set.
 pub(crate) fn apply<'a>(
@@ -153,7 +153,7 @@ pub(crate) fn apply<'a>(
     let mut i = 0;
     while i < tokens.len() {
         if let Some((end, spelling)) = match_at(&tokens, i, lexicon, hints) {
-            out.push(Token::Protected(spelling));
+            out.push(Token::FixedWord(spelling));
             i = end;
         } else {
             out.push(tokens[i].clone());

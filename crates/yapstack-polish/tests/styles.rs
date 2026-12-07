@@ -114,3 +114,33 @@ fn verbatim_applies_saved_spellings_but_not_sounds_like_phrases() {
         "I think Kubernetes, not cooper netties"
     );
 }
+
+/// A personal word is a word: Formal closes the sentence after it, while a
+/// link at the end is still left alone.
+#[test]
+fn formal_closes_a_sentence_that_ends_on_a_personal_word() {
+    let lexicon = Lexicon::new(&[PersonalWord {
+        spelling: "Kubernetes".into(),
+        sounds_like: vec!["cooper netties".into()],
+    }]);
+    let with = |style: Style| PolishOptions {
+        stages: style.stages(),
+        lexicon: &lexicon,
+    };
+    let said = "um i'm gonna deploy cooper netties";
+    assert_eq!(
+        polish_text(said, &with(Style::Formal)),
+        "I'm going to deploy Kubernetes."
+    );
+    assert_eq!(
+        polish_text(said, &with(Style::Standard)),
+        "i'm gonna deploy Kubernetes"
+    );
+    assert_eq!(
+        polish_text(
+            "i deployed kubernetes to https://example.com",
+            &with(Style::Formal)
+        ),
+        "I deployed Kubernetes to https://example.com"
+    );
+}

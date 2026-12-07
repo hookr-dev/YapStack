@@ -1,5 +1,5 @@
 import { renderHook, waitFor } from "@testing-library/react";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   tauriCoreMock,
   tauriEventMock,
@@ -45,6 +45,12 @@ import { commands } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import { EVENTS } from "@/lib/events";
 import { useDictation } from "./useDictation";
+import { setDictationTarget } from "@/lib/dictation-target";
+import {
+  PASTE_BLOCKED_ACTION,
+  PASTE_BLOCKED_BODY,
+  PASTE_BLOCKED_TITLE,
+} from "@/components/welcome/welcome-copy";
 
 const PROVIDER_A = "https://provider-a.test/v1";
 const PROVIDER_B = "https://provider-b.test/v1";
@@ -299,5 +305,81 @@ describe("useDictation non-actionable text", () => {
     expect(commands.clipboardPaste).not.toHaveBeenCalled();
     expect(providerFetchMock).not.toHaveBeenCalled();
     expect(insertDictationHistoryMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("useDictation paste permission", () => {
+  it.each([
+    ["Accessibility isn't allowed", "NotDetermined", "Granted"],
+    ["System Events is turned off", "Granted", "Denied"],
+  ] as const)("copies instead of pasting when %s, and routes to the helper", async (_name, ax, ae) => {
+    setSlot("paste", "off");
+    vi.mocked(commands.checkAccessibilityPermission).mockResolvedValueOnce({ status: "ok", data: ax });
+    vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({ status: "ok", data: ae });
+    useAppStore.setState({ pasteBlocked: false, welcomeVisibility: "auto" });
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.clipboardPaste).toHaveBeenCalledTimes(1);
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, false);
+    await waitFor(() => expect(bubbleStates()).toContain("paste-blocked"));
+    expect(useAppStore.getState().pasteBlocked).toBe(true);
+    expect(toast.error).toHaveBeenCalledWith(
+      PASTE_BLOCKED_TITLE,
+      expect.objectContaining({ description: PASTE_BLOCKED_BODY }),
+    );
+    const action = vi.mocked(toast.error).mock.calls[0][1]?.action as Action;
+    expect(action.label).toBe(PASTE_BLOCKED_ACTION);
+    action.onClick({} as never);
+    expect(useAppStore.getState().welcomeVisibility).toBe("open-at-blocked");
+  });
+
+  it("pastes when Accessibility is allowed and System Events hasn't been asked yet", async () => {
+    setSlot("paste", "off");
+    vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({
+      status: "ok",
+      data: "NotDetermined",
+    });
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
+    expect(bubbleStates()).not.toContain("paste-blocked");
+  });
+});
+
+describe("useDictation into a field in our own window", () => {
+  afterEach(() => setDictationTarget(null));
+
+  it("types into the focused field without the OS paste or its permission check", async () => {
+    setSlot("paste", "off");
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const field = vi.fn();
+    setDictationTarget(field);
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(field).toHaveBeenCalledWith(POLISHED);
+    expect(commands.clipboardPaste).not.toHaveBeenCalled();
+    expect(commands.checkAccessibilityPermission).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(insertDictationHistoryMock).toHaveBeenCalledWith(expect.objectContaining({ output_text: POLISHED }));
+  });
+
+  it("pastes through the OS as usual once our window loses focus", async () => {
+    setSlot("paste", "off");
+    vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({ status: "ok", data: "NotDetermined" });
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const field = vi.fn();
+    setDictationTarget(field);
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(field).not.toHaveBeenCalled();
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
   });
 });

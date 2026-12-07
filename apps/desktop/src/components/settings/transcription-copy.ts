@@ -51,7 +51,6 @@ export const SHEET_AI =
 export const SETUP_FAILED_TITLE = "Transcription isn't working right now.";
 export const DOWNLOAD_FAILED_TITLE = "Couldn't download speech recognition.";
 export const SETUP_FAILED_BODY = "Your recordings and transcripts are safe.";
-export const SWITCH_FAILED_BODY = "Transcription still works.";
 export const MODEL_DOWNLOAD_FAILED_TITLE = "Couldn't download that speech model.";
 export const MODEL_DELETE_FAILED_TITLE = "Couldn't delete that speech model.";
 export const MODEL_ACTION_FAILED_BODY = "The speech model in use is unchanged.";
