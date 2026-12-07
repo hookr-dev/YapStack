@@ -4,7 +4,7 @@
  * frontmatter.comparison. The page template puts the entry on Astro.locals.
  */
 import { SITE } from "../../config/site";
-import { formatDay } from "../../lib/changelog";
+import { formatDay } from "../../lib/date";
 
 const data = Astro.locals.entry?.data as
   | { competitor?: string; comparison?: { row: string; yapstack: string; competitor: string }[]; competitorCheckedOn?: string }

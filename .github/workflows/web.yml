@@ -12,14 +12,12 @@ on:
     paths:
       - "apps/web/**"
       - ".github/workflows/web.yml"
-      - "CHANGELOG.md"
       - "docs/screenshots/**"
       - "pnpm-lock.yaml"
   pull_request:
     paths:
       - "apps/web/**"
       - ".github/workflows/web.yml"
-      - "CHANGELOG.md"
       - "docs/screenshots/**"
       - "pnpm-lock.yaml"
 
@@ -40,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
-          # Full history: Astro reads git dates; the changelog page reads CHANGELOG.md.
+          # Full history: Astro reads git dates.
           fetch-depth: 0
 
       - name: Setup Node.js
@@ -79,25 +77,16 @@ jobs:
       - name: Link and SEO checks
         run: pnpm --filter @yapstack/web test
 
-      - name: Rebuild noindex for staging
-        # Everything except production carries <meta name="robots" content="noindex">.
-        if: github.event_name == 'push' && github.ref_name == 'staging'
-        env:
-          PUBLIC_NOINDEX: "1"
-        run: pnpm --filter @yapstack/web build
-
       - name: Deploy skipped
         if: env.HAS_CLOUDFLARE != 'true'
         run: echo "::notice title=Website deploy skipped::CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID are not available to this run (fork or unconfigured repo). The site was built and checked only."
 
       - name: Deploy to Cloudflare Workers
-        # main -> production worker "yapstack-web"; staging -> "yapstack-web-staging".
-        # Pull requests are built and checked only.
+        # main -> deploy:prod (worker "yapstack-web"); staging -> deploy:staging
+        # ("yapstack-web-staging", rebuilt noindex). The package scripts hold the
+        # wrangler pin and the env mapping. Pull requests are built and checked only.
         if: env.HAS_CLOUDFLARE == 'true' && github.event_name == 'push'
-        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: apps/web
-          wranglerVersion: "4.152.0"
-          command: deploy --env=${{ github.ref_name == 'staging' && 'staging' || '' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: pnpm --filter @yapstack/web run deploy:${{ github.ref_name == 'staging' && 'staging' || 'prod' }}

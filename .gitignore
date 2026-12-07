@@ -88,7 +88,4 @@ scripts/spike-dbswap/
 apps/web/.astro/
 apps/web/dist/
 .wrangler/
-apps/web/.impeccable/mocks/
-apps/web/.impeccable/review/
-apps/web/.impeccable/questions/
-apps/web/.impeccable/hook.cache.json
+apps/web/.impeccable/

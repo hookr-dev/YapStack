@@ -14,7 +14,7 @@
     "check:seo": "node scripts/check-seo.mjs",
     "test": "node scripts/check-links.mjs && node scripts/check-seo.mjs",
     "deploy:staging": "PUBLIC_NOINDEX=1 pnpm run build && pnpm dlx wrangler@4.152.0 deploy --env staging",
-    "deploy:prod": "pnpm run build && pnpm dlx wrangler@4.152.0 deploy --env="
+    "deploy:prod": "pnpm run build && pnpm dlx wrangler@4.152.0 deploy --env=\"\""
   },
   "dependencies": {
     "@astrojs/mdx": "^8.1.3",

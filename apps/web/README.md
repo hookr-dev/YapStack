@@ -3,7 +3,7 @@
 The marketing site for YapStack: Astro 7 (static output) + Tailwind v4, MDX content collections, vanilla TypeScript islands. Hosted on Cloudflare Workers (static assets). Licensed AGPL-3.0-only like the rest of the repo.
 
 - Content (pages, features, comparisons, guides) lives in `src/content/` and follows **[CONTENT_GUIDE.md](CONTENT_GUIDE.md)**. Product facts describe the code on `main` (the release the site ships with).
-- Design direction: `PRODUCT.md` and `.impeccable/surfaces/`. Tokens are copied from `apps/desktop/src/index.css`.
+- Design direction: `PRODUCT.md` and `DESIGN.md`. The site is a separate brand surface with its own palette and type; the app's locked system is `docs/DESIGN.md`.
 
 ## Commands
 
