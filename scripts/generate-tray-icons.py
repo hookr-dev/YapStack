@@ -4,7 +4,8 @@
 Shape carries the state, so a monochrome macOS template still reads:
 idle = mark only, rewind-on = hollow dot, capture = solid dot,
 needs-you = exclamation. Windows gets the coloured app icon with the same
-badges: capture amber, needs-you red, rewind-on ink with a light edge.
+badges: capture amber, needs-you red, rewind-on (Ready) a green ring with a
+light edge.
 
 Requires Pillow (`pip install pillow`). Run from the repo root:
     python3 scripts/generate-tray-icons.py
@@ -21,7 +22,7 @@ SS = 8  # supersampling factor for anti-aliased badges
 # sRGB of the light-theme tokens in apps/desktop/src/index.css.
 CAPTURE = (201, 117, 0, 255)  # --capture
 DESTRUCTIVE = (231, 0, 11, 255)  # --destructive
-INK = (30, 26, 22, 255)  # --foreground
+READY = (49, 122, 69, 255)  # --ready
 EDGE = (255, 255, 255, 255)
 
 
@@ -76,7 +77,7 @@ def main():
         mac = mark.resize((44 * SS, 44 * SS), Image.LANCZOS)
         compose(mac, kind, (0, 0, 0, 255), 36).save(OUT / f"macos-{kind}.png", optimize=True)
 
-        colour = {"rewind-on": INK, "capture": CAPTURE, "needs-you": DESTRUCTIVE}.get(kind)
+        colour = {"rewind-on": READY, "capture": CAPTURE, "needs-you": DESTRUCTIVE}.get(kind)
         win = app.resize((32 * SS, 32 * SS), Image.LANCZOS)
         icon = compose(win, kind, colour, 32, light_edge=kind == "rewind-on")
         icon.save(OUT / f"windows-{kind}.png", optimize=True)

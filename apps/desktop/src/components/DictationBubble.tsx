@@ -51,6 +51,11 @@ const stateConfig: Record<
   "pasted-raw": { label: "AI failed · pasted as spoken", ...AI_FAILED_STYLE },
   "copied-raw": { label: "AI failed · copied as spoken", ...AI_FAILED_STYLE },
   "note-created-raw": { label: "AI failed · saved as spoken", ...AI_FAILED_STYLE },
+  "paste-blocked": {
+    label: "Paste needs permission · copied",
+    ringColor: "ring-destructive",
+    textColor: "text-destructive",
+  },
   "no-speech": {
     label: "No Speech",
     ringColor: "ring-muted-foreground/50",

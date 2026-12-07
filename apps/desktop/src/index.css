@@ -28,6 +28,7 @@
   --color-destructive: var(--destructive);
   --color-capture: var(--capture);
   --color-listening: var(--listening);
+  --color-ready: var(--ready);
   --color-record: var(--record);
   --color-category-1: var(--category-1);
   --color-category-2: var(--category-2);
@@ -78,6 +79,8 @@
   --destructive: oklch(0.577 0.245 27.325);
   --capture: oklch(0.64 0.15 65);
   --listening: oklch(0.30 0.010 65);
+  /* On and healthy: the Ready status dot only (owner ruling 2026-12-04). */
+  --ready: oklch(0.52 0.11 150);
   --record: oklch(0.51 0.20 27);
   /* Categories (speakers, search result kinds): four hues that are neither
      amber (capture) nor red (error, Record). */
@@ -139,6 +142,7 @@
   --destructive: oklch(0.704 0.191 22.216);
   --capture: oklch(0.78 0.14 65);
   --listening: oklch(0.88 0.004 60);
+  --ready: oklch(0.74 0.12 150);
   --record: oklch(0.704 0.191 22.216);
   --category-1: oklch(0.78 0.09 255);
   --category-2: oklch(0.78 0.09 150);
@@ -485,6 +489,44 @@
   .view-enter {
     animation: viewFadeIn var(--duration-state) var(--ease-state);
   }
+  /* Setup flow: steps slide in the way they're going, a check draws itself,
+     and the "picked up" note leaves on its own. */
+  .setup-step-in {
+    animation: setupStepIn calc(var(--duration-state) * 1.6) var(--ease-state) both;
+  }
+  .setup-step-back {
+    animation: setupStepBack calc(var(--duration-state) * 1.6) var(--ease-state) both;
+  }
+  .setup-check path {
+    stroke-dasharray: 24;
+    stroke-dashoffset: 24;
+    animation: setupCheckDraw calc(var(--duration-state) * 1.5) 50ms var(--ease-state) forwards;
+  }
+  .setup-fade-out {
+    animation: setupFadeOut 400ms 3.5s ease forwards;
+  }
+  @keyframes setupStepIn {
+    from {
+      opacity: 0;
+      transform: translateX(14px);
+    }
+  }
+  @keyframes setupStepBack {
+    from {
+      opacity: 0;
+      transform: translateX(-14px);
+    }
+  }
+  @keyframes setupCheckDraw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  @keyframes setupFadeOut {
+    to {
+      opacity: 0;
+    }
+  }
   @keyframes viewFadeIn {
     from {
       opacity: 0;
@@ -508,6 +550,15 @@
     --reveal-tint: color-mix(in oklch, var(--foreground) 8%, transparent);
     background-color: var(--reveal-tint);
     box-shadow: 0 0 0 6px var(--reveal-tint);
+  }
+  /* Inside a group card the tint spans the card edge to edge (its px-4
+     padding) and stops at the row's own height, so it never crosses the
+     card's border; the card clips it to its rounded corners. */
+  [data-settings-card] [data-setting-revealed] {
+    border-radius: 0;
+    box-shadow:
+      calc(-1 * var(--spacing) * 4) 0 0 0 var(--reveal-tint),
+      calc(var(--spacing) * 4) 0 0 0 var(--reveal-tint);
   }
 
   /* FloatingChatBar collapsible animations */

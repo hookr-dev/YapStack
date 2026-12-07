@@ -110,6 +110,7 @@ export const tauriPathMock = () => ({
 export const tauriCommandsMock = () => ({
   commands: {
     healthCheck: vi.fn().mockResolvedValue({ status: "ok", version: "0.1.0" }),
+    takeInterruptedRecording: vi.fn().mockResolvedValue(null),
     logFrontend: vi.fn().mockResolvedValue(undefined),
     writeTextFile: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     listAudioDevices: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
@@ -202,6 +203,16 @@ export const tauriCommandsMock = () => ({
     requestScreenCapturePermission: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: "Granted" }),
+    checkMicrophonePermission: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: "Granted" }),
+    checkAccessibilityPermission: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: "Granted" }),
+    checkAutomationPermission: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: "Granted" }),
+    openPrivacySettings: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     deleteAudioFiles: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: null }),

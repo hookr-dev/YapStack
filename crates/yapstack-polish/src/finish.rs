@@ -54,7 +54,7 @@ pub(crate) fn sentence_case(tokens: Vec<Token<'_>>) -> Vec<Token<'_>> {
                     Token::Word(word)
                 }
             }
-            Token::Protected(_) => {
+            Token::Protected(_) | Token::FixedWord(_) => {
                 at_start = false;
                 token
             }
@@ -96,10 +96,10 @@ fn last_visible(tokens: &[Token<'_>]) -> Option<usize> {
     tokens.iter().rposition(|t| !matches!(t, Token::Space(_)))
 }
 
-/// Ends the text with a period when it ends on a plain word.
+/// Ends the text with a period when it ends on a word.
 pub(crate) fn add_final_period(mut tokens: Vec<Token<'_>>) -> Vec<Token<'_>> {
     if let Some(last) = last_visible(&tokens) {
-        if matches!(tokens[last], Token::Word(_)) {
+        if matches!(tokens[last], Token::Word(_) | Token::FixedWord(_)) {
             tokens.insert(last + 1, Token::Punct("."));
         }
     }
