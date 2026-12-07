@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { DictationBubble } from "@/components/DictationBubble";
+import { DictationPill } from "@/components/DictationPill";
 import { RecordingIndicator } from "@/components/RecordingIndicator";
 import { RecordingBeacon } from "@/components/RecordingBeacon";
 import { TitleBar } from "@/components/TitleBar";
@@ -56,7 +56,7 @@ function bubble(id: string, label: string, state: BubbleState, slotName?: string
     height: 64,
     render: () => (
       <>
-        <DictationBubble />
+        <DictationPill />
         <EmitOnMount run={emit} />
       </>
     ),
@@ -84,7 +84,7 @@ const persistent = { duration: Infinity } as const;
 
 export const GALLERY: GalleryGroup[] = [
   {
-    title: "Dictation bubble",
+    title: "Dictation pill",
     states: [
       ...(Object.keys(bubbleLabels) as BubbleState[]).map((s) =>
         bubble(`bubble-${s}`, bubbleLabels[s], s),
