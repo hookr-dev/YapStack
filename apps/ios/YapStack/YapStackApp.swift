@@ -102,35 +102,8 @@ struct YapStackApp: App {
             if defaults.bool(forKey: "seedAI") {
                 AISeed.apply(to: ai)
             }
-            if let kind = defaults.string(forKey: "captureOnLaunch").flatMap(RecordingKind.init) {
-                await model.start(kind)
-                if defaults.bool(forKey: "pauseOnLaunch") { model.pause() }
-                if defaults.bool(forKey: "expandActivityOnLaunch") {
-                    try? await Task.sleep(for: .seconds(5))
-                    model.presentActivityExpanded()
-                }
-                if defaults.bool(forKey: "interruptOnLaunch") { model.simulateInterruption() }
-                if defaults.bool(forKey: "resumeOnLaunch") {
-                    try? await Task.sleep(for: .seconds(2))
-                    model.resume()
-                }
-            }
-            if let id = defaults.string(forKey: "dictateOnLaunch").flatMap(UUID.init(uuidString:)) {
-                await router.dictate(DictationRequest(id: id))
-            }
-            if let detail = defaults.string(forKey: "coachGallery") {
-                coach = detail == "compact" ? .compact : .full
-            }
             if defaults.bool(forKey: "downloadSpeechModel") {
                 await model.downloadSpeechModel()
-            }
-            if let clip = defaults.string(forKey: "benchmarkTranscription") {
-                await TranscriptionBenchmark.run(
-                    clip: URL(filePath: clip),
-                    models: defaults.integer(forKey: "benchmarkModels"),
-                    transcription: model.transcription,
-                    loader: FluidAudioModelLoader(installer: model.speechInstaller)
-                )
             }
             #endif
         }
@@ -150,29 +123,12 @@ struct YapStackApp: App {
     }
 
     private var firstRunStep: FirstRunStep? {
-        #if DEBUG
-        if let forced = UserDefaults.standard.string(forKey: "firstRunStep").flatMap(FirstRunStep.init) {
-            return firstRunDone ? nil : forced
-        }
-        #endif
-        return firstRunDone ? nil : FirstRunView.firstStep(speechModel: model.speechModel)
+        firstRunDone ? nil : FirstRunView.firstStep(speechModel: model.speechModel)
     }
 
     var body: some Scene {
         WindowGroup {
-            #if DEBUG
-            if let phase = UserDefaults.standard.string(forKey: "galleryPhase") {
-                KeyboardGallery(phaseName: phase)
-            } else if UserDefaults.standard.bool(forKey: "keyboardHost") {
-                KeyboardHost()
-            } else if let name = UserDefaults.standard.string(forKey: "activityGallery") {
-                LiveActivityGallery(name: name)
-            } else {
-                root
-            }
-            #else
             root
-            #endif
         }
     }
 }

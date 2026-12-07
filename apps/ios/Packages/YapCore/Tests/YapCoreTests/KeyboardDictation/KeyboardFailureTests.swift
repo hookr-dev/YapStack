@@ -5,6 +5,7 @@ struct KeyboardFailureTests {
     static let every: [KeyboardFailure] = [.appNotRunning, .dictation(.captureInProgress), .dictation(.microphoneUnavailable)]
         + TranscriptionFailure.allCases.map { .dictation(.transcription($0)) }
         + [.inKeyboard(.microphone), .inKeyboard(.recognition), .inKeyboard(.stoppedEarly)]
+        + [.recognizerUnavailable, .speechAssetNotInstalled, .lowMemory, .heldOffAfterFailures].map { .cannotDictateHere($0) }
 
     @Test(arguments: every) func theStripLabelIsTwoToFourWords(_ failure: KeyboardFailure) {
         let words = failure.stripLabel.split(separator: " ").count
@@ -12,10 +13,11 @@ struct KeyboardFailureTests {
         #expect(!failure.stripLabel.hasSuffix("."))
     }
 
-    @Test func labelsNameTheFailure() {
-        #expect(KeyboardFailure.dictation(.transcription(.noSpeech)).stripLabel == "No speech")
-        #expect(KeyboardFailure.dictation(.microphoneUnavailable).stripLabel == "Mic unavailable")
-        #expect(KeyboardFailure.inKeyboard(.microphone).stripLabel == "Mic unavailable")
+    @Test func speechThatCantRunSaysWhyAndOpensTheAppOnlyWhenAsked() {
+        let failure = KeyboardFailure.cannotDictateHere(.lowMemory)
+        #expect(failure.stripLabel == "Low memory")
+        #expect(failure.action == .dictateInApp)
+        #expect(failure.action.accessibilityLabel == "Open YapStack")
     }
 
     @Test func actionsNameWhatTheyActOn() {

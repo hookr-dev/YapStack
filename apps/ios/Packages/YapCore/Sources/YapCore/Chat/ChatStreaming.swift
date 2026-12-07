@@ -37,24 +37,9 @@ extension OpenAICompatibleClient {
         turns: [ChatTurn],
         yield: (String) -> Void
     ) async throws(AIRequestFailure) {
-        guard let url = endpoint(provider.baseURL, "chat/completions") else {
-            throw .other("The provider's address isn't a URL.")
-        }
-        var request = URLRequest(url: url, timeoutInterval: Self.completionTimeout)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        authorize(&request, key: key)
-        if provider.kind == .openrouter {
-            request.setValue("https://yapstack.app", forHTTPHeaderField: "HTTP-Referer")
-            request.setValue("YapStack", forHTTPHeaderField: "X-Title")
-        }
-        struct Message: Encodable { let role: String; let content: String }
-        struct Body: Encodable { let model: String; let messages: [Message]; let stream: Bool }
-        let messages = [Message(role: "system", content: system)]
-            + turns.map { Message(role: $0.role.rawValue, content: $0.content) }
-        request.httpBody = try? JSONEncoder().encode(Body(model: model, messages: messages, stream: true))
-
+        let messages = [ChatMessage(role: "system", content: system)]
+            + turns.map { ChatMessage(role: $0.role.rawValue, content: $0.content) }
+        let request = try chatRequest(provider: provider, key: key, model: model, messages: messages, stream: true)
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
         do {
@@ -62,10 +47,7 @@ extension OpenAICompatibleClient {
         } catch {
             throw Self.failure(error)
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 401 || status == 403 { throw .keyRejected }
-        if status == 404 { throw .modelNotFound }
-        guard (200..<300).contains(status) else { throw .server(status: status) }
+        try Self.check(status: (response as? HTTPURLResponse)?.statusCode ?? 0)
 
         var received = false
         do {
@@ -110,13 +92,6 @@ extension OpenAICompatibleClient {
         guard let text = event.choices?.first?.delta?.content, !text.isEmpty else { return .nothing }
         return .text(text)
     }
-
-    private static func failure(_ error: any Error) -> AIRequestFailure {
-        if let error = error as? URLError {
-            return error.code == .timedOut ? .timedOut : .unreachable
-        }
-        return .other(error.localizedDescription)
-    }
 }
 
 extension OnDeviceModel {
@@ -124,15 +99,17 @@ extension OnDeviceModel {
     public static func stream(instructions: String, prompt: String) -> AsyncThrowingStream<String, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                if let reason = unavailableReason() {
-                    continuation.finish(throwing: AIRequestFailure.onDeviceUnavailable(reason))
-                    return
-                }
                 #if canImport(FoundationModels)
                 if #available(iOS 26, macOS 26, *) {
+                    let session: LanguageModelSession
+                    do throws(AIRequestFailure) {
+                        session = try OnDeviceModel.session(instructions: instructions)
+                    } catch {
+                        continuation.finish(throwing: error)
+                        return
+                    }
                     var sent = ""
                     do {
-                        let session = LanguageModelSession(instructions: instructions)
                         for try await snapshot in session.streamResponse(to: prompt) {
                             let text = snapshot.content
                             if text.hasPrefix(sent) {
@@ -148,7 +125,7 @@ extension OnDeviceModel {
                     return
                 }
                 #endif
-                continuation.finish(throwing: AIRequestFailure.onDeviceUnavailable("This iPhone can't run Apple Intelligence."))
+                continuation.finish(throwing: AIRequestFailure.onDeviceUnavailable(unavailableReason() ?? "This iPhone can't run Apple Intelligence."))
             }
             continuation.onTermination = { _ in task.cancel() }
         }

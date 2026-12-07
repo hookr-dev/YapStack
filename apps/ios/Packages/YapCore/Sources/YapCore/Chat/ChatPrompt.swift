@@ -39,7 +39,7 @@ public enum ChatPrompt {
             prompt += contentScaleGuidance(transcript) + "\n\n"
             prompt += "## Session Transcript\n\(transcript)\n\n"
             if let cut = context.transcriptCutAt, context.segmentsLeftOut > 0 {
-                prompt += "(The transcript above stops at \(clock(cut)). The rest of the recording was left out to fit; say so if the question needs it.)\n\n"
+                prompt += "(The transcript above stops at \(cut.clockText). The rest of the recording was left out to fit; say so if the question needs it.)\n\n"
             }
         }
         if !context.notes.isEmpty {
@@ -79,12 +79,5 @@ public enum ChatPrompt {
         }
         guard !earlier.isEmpty else { return question.content }
         return "Earlier in this chat:\n\n\(earlier.joined(separator: "\n\n"))\n\nNow answer this:\n\(question.content)"
-    }
-
-    /// `m:ss`, or `h:mm:ss` from an hour, as the app shows times.
-    static func clock(_ seconds: Double) -> String {
-        let total = Int(seconds)
-        let (h, m, s) = (total / 3_600, total / 60 % 60, total % 60)
-        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
     }
 }

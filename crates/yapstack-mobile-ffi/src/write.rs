@@ -76,30 +76,6 @@ impl LibraryDatabase {
         Ok(true)
     }
 
-    /// Sets the session's note to `html` (the desktop editor's format),
-    /// creating the note if the session has none.
-    pub fn upsert_note(&self, session_id: String, html: String) -> Result<(), LibraryError> {
-        let conn = self.writer.lock().map_err(poisoned)?;
-        let existing: Option<String> = conn
-            .query_row(
-                "SELECT id FROM notes WHERE session_id = ?1",
-                [&session_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match existing {
-            Some(id) => conn.execute(
-                "UPDATE notes SET content = ?1, updated_at = datetime('now') WHERE id = ?2",
-                params![html, id],
-            )?,
-            None => conn.execute(
-                "INSERT INTO notes (id, session_id, content) VALUES (?1, ?2, ?3)",
-                params![uuid::Uuid::new_v4().to_string(), session_id, html],
-            )?,
-        };
-        Ok(())
-    }
-
     /// Creates a typed note: a session with no recording, as the desktop's
     /// New note does. Returns its id.
     pub fn create_typed_note(&self, title: String) -> Result<String, LibraryError> {
@@ -332,11 +308,7 @@ mod tests {
             "Nothing about money.",
         ))
         .unwrap();
-        db.upsert_note(
-            "b".into(),
-            "<p>Ask about the <strong>budget</strong></p>".into(),
-        )
-        .unwrap();
+        desktop_note(&db, "b", "<p>Ask about the <strong>budget</strong></p>");
 
         let hits = db.search("budget".into()).unwrap();
         let mut ids: Vec<&str> = hits.iter().map(|h| h.session_id.as_str()).collect();
@@ -352,32 +324,16 @@ mod tests {
     }
 
     #[test]
-    fn notes_upsert_and_read_back_as_markdown() {
+    fn a_desktop_note_reads_back_as_markdown() {
         let (_dir, db) = open_temp();
         db.insert_recorded_session(recording("a", "T", DEC_4_2026_14H, "words"))
             .unwrap();
         assert_eq!(db.note_markdown("a".into()).unwrap(), None);
-        db.upsert_note(
-            "a".into(),
-            "<h2>Plan</h2><p>Ship <em>Friday</em></p>".into(),
-        )
-        .unwrap();
-        db.upsert_note(
-            "a".into(),
-            "<h2>Plan</h2><ul><li><p>Ship Monday</p></li></ul>".into(),
-        )
-        .unwrap();
+        desktop_note(&db, "a", "<h2>Plan</h2><ul><li><p>Ship Monday</p></li></ul>");
         assert_eq!(
             db.note_markdown("a".into()).unwrap().as_deref(),
             Some("## Plan\n\n- Ship Monday")
         );
-        let notes: i64 = db
-            .writer
-            .lock()
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(notes, 1);
     }
 
     #[test]
@@ -405,8 +361,7 @@ mod tests {
         let (_dir, db) = open_temp();
         db.insert_recorded_session(recording("a", "Budget", DEC_4_2026_14H, "budget words"))
             .unwrap();
-        db.upsert_note("a".into(), "<p>budget note</p>".into())
-            .unwrap();
+        desktop_note(&db, "a", "<p>budget note</p>");
         assert!(db.delete_session("a".into()).unwrap());
         assert!(!db.delete_session("a".into()).unwrap());
         assert!(db.sessions().unwrap().is_empty());
@@ -436,6 +391,18 @@ mod tests {
         assert!(db
             .insert_recorded_session(recording("a", "T", DEC_4_2026_14H, "one"))
             .unwrap());
+    }
+
+    /// A note as the desktop's editor writes it: its HTML, straight into `notes`.
+    fn desktop_note(db: &LibraryDatabase, session: &str, html: &str) {
+        db.writer
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO notes (id, session_id, content) VALUES (?1, ?2, ?3)",
+                params![uuid::Uuid::new_v4().to_string(), session, html],
+            )
+            .unwrap();
     }
 
     fn note_row(db: &LibraryDatabase, session: &str) -> (String, i64) {
@@ -527,7 +494,7 @@ mod tests {
         db.insert_recorded_session(recording("a", "T", DEC_4_2026_14H, "words"))
             .unwrap();
         let desktop = "<p>From the <u>desktop</u></p>";
-        db.upsert_note("a".into(), desktop.into()).unwrap();
+        desktop_note(&db, "a", desktop);
         assert!(db
             .save_note_markdown("a".into(), "From the phone".into(), true)
             .unwrap());

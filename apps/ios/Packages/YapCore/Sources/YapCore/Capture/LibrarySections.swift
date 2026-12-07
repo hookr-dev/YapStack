@@ -98,16 +98,7 @@ public struct LibrarySections: Sendable {
     /// A row's second line: "2h ago · 48 min", or the time alone for a session without a length.
     public func detail(for item: LibraryEntry) -> String {
         guard let duration = item.duration else { return relativeTime(item.startedAt) }
-        return "\(relativeTime(item.startedAt)) · \(Self.length(duration))"
-    }
-
-    public static func length(_ duration: TimeInterval) -> String {
-        let seconds = Int(duration.rounded())
-        if seconds < 60 { return "\(seconds) sec" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes) min" }
-        let remainder = minutes % 60
-        return remainder == 0 ? "\(minutes / 60) hr" : "\(minutes / 60) hr \(remainder) min"
+        return "\(relativeTime(item.startedAt)) · \(duration.lengthText)"
     }
 
     private var format: Date.FormatStyle {

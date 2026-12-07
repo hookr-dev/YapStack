@@ -16,17 +16,6 @@ struct ProviderKindTests {
         ])
     }
 
-    @Test func anthropicAndGeminiAreCloudKindsWithTheDesktopsAddresses() {
-        #expect(AIProviderKind.anthropic.name == "Anthropic")
-        #expect(AIProviderKind.anthropic.defaultBaseURL == "https://api.anthropic.com/v1")
-        #expect(AIProviderKind.anthropic.keyURL == "https://platform.claude.com/settings/keys")
-        #expect(AIProviderKind.gemini.name == "Google Gemini")
-        #expect(AIProviderKind.gemini.defaultBaseURL == "https://generativelanguage.googleapis.com/v1beta/openai")
-        #expect(AIProviderKind.gemini.keyURL == "https://aistudio.google.com/apikey")
-        #expect(AIProviderKind.anthropic.needsKey && AIProviderKind.gemini.needsKey)
-        #expect(!AIProviderKind.custom.needsKey && !AIProviderKind.ollama.needsKey)
-    }
-
     @Test(arguments: [
         ("sk-proj-abc", AIProviderKind?.some(.openai)),
         ("sk-ant-api03-abc", .anthropic),

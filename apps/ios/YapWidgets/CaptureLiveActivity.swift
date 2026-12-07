@@ -63,7 +63,7 @@ struct ActivityPresentation {
 
     var title: String {
         switch (kind, phase) {
-        case (_, let .saved(duration, _)): "Saved · \(Self.clock(duration))"
+        case (_, let .saved(duration, _)): "Saved · \(duration.clockText)"
         case (.dictation, .ready) where isStale: "Dictation ended"
         case (.dictation, .ready): "Dictation ready"
         case (.dictation, _): "Dictating"
@@ -78,15 +78,6 @@ extension ActivityViewContext<CaptureActivityAttributes> {
         ActivityPresentation(
             kind: attributes.kind, startedAt: attributes.startedAt, phase: state.phase, bars: state.bars, isStale: isStale
         )
-    }
-}
-
-extension ActivityPresentation {
-    static func clock(_ seconds: TimeInterval) -> String {
-        let duration = Duration.seconds(seconds)
-        return seconds >= 3_600
-            ? duration.formatted(.time(pattern: .hourMinuteSecond))
-            : duration.formatted(.time(pattern: .minuteSecond))
     }
 }
 
@@ -120,7 +111,7 @@ private struct ActivityClock: View {
                 Text(timerInterval: since...Date.distantFuture, countsDown: false)
                     .foregroundStyle(.white)
             case let .paused(elapsed):
-                Text(ActivityPresentation.clock(elapsed))
+                Text(elapsed.clockText)
                     .foregroundStyle(.white.opacity(0.6))
             case .ready, .saved:
                 EmptyView()
@@ -314,7 +305,7 @@ private struct CompactTrailing: View {
             ActivityClock(presentation: presentation, size: 15, weight: .semibold)
                 .frame(maxWidth: 52)
         case let .saved(duration, _):
-            Text(ActivityPresentation.clock(duration))
+            Text(duration.clockText)
                 .font(.system(size: 15, weight: .semibold).monospacedDigit())
                 .foregroundStyle(.white.opacity(0.6))
         }

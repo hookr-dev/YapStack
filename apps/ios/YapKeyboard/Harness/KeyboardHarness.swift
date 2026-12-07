@@ -205,6 +205,10 @@ struct KeyboardSeed: Sendable {
         ("kbMicrophone", .inKeyboard(.microphone)),
         ("kbRecognition", .inKeyboard(.recognition)),
         ("kbStoppedEarly", .inKeyboard(.stoppedEarly)),
+        ("lowMemory", .cannotDictateHere(.lowMemory)),
+        ("speechNotInstalled", .cannotDictateHere(.speechAssetNotInstalled)),
+        ("speechUnavailable", .cannotDictateHere(.recognizerUnavailable)),
+        ("failedTwice", .cannotDictateHere(.heldOffAfterFailures)),
     ]
 
     private static func compact(_ name: String, _ body: @escaping @MainActor @Sendable (KeyboardState) -> Void) -> KeyboardSeed {

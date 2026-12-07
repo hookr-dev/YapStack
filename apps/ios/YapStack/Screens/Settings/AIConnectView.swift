@@ -25,15 +25,6 @@ struct AIConnectView: View {
     init(kind: AIProviderKind) {
         _kind = State(initialValue: kind)
         _address = State(initialValue: kind.defaultBaseURL)
-        #if DEBUG
-        // `-connectKey <text>` types a key, for screenshots of the key-format note.
-        if let typed = UserDefaults.standard.string(forKey: "connectKey") {
-            _key = State(initialValue: typed)
-        }
-        if let seeded = UserDefaults.standard.string(forKey: "connectFailure") {
-            _failure = State(initialValue: Failure(summary: seeded, detail: nil))
-        }
-        #endif
     }
 
     var body: some View {

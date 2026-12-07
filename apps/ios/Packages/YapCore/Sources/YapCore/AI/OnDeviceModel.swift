@@ -29,13 +29,22 @@ public enum OnDeviceModel {
         return "This iPhone can't run Apple Intelligence."
     }
 
-    public static func complete(instructions: String, text: String) async throws(AIRequestFailure) -> String {
+    #if canImport(FoundationModels)
+    /// A session on the model, or why it can't run now. Every request starts here.
+    @available(iOS 26, macOS 26, *)
+    static func session(instructions: String) throws(AIRequestFailure) -> LanguageModelSession {
         if let reason = unavailableReason() { throw .onDeviceUnavailable(reason) }
+        return LanguageModelSession(instructions: instructions)
+    }
+    #endif
+
+    public static func complete(instructions: String, text: String) async throws(AIRequestFailure) -> String {
         #if canImport(FoundationModels)
         if #available(iOS 26, macOS 26, *) {
+            let session = try session(instructions: instructions)
             let content: String
             do {
-                content = try await LanguageModelSession(instructions: instructions).respond(to: text).content
+                content = try await session.respond(to: text).content
             } catch {
                 throw .other(error.localizedDescription)
             }
@@ -44,6 +53,6 @@ public enum OnDeviceModel {
             return trimmed
         }
         #endif
-        throw .onDeviceUnavailable("This iPhone can't run Apple Intelligence.")
+        throw .onDeviceUnavailable(unavailableReason() ?? "This iPhone can't run Apple Intelligence.")
     }
 }

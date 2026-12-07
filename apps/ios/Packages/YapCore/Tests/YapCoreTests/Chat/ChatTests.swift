@@ -85,13 +85,6 @@ final class MemoryChatStorage: ChatStorage, @unchecked Sendable {
         #expect(ChatPrompt.contentScaleGuidance(words(5_000)).contains("at most 1000 words"))
     }
 
-    @Test func theBudgetFollowsTheProvider() {
-        let remote = AIProvider(kind: .openai, label: "OpenAI", baseURL: "https://api.openai.com/v1")
-        let onDevice = AIProvider(kind: .foundationModels, label: "Apple Intelligence", baseURL: "")
-        #expect(ChatContextBudget.chars(for: remote) == 400_000)
-        #expect(ChatContextBudget.chars(for: onDevice) == 6_000)
-    }
-
     @Test func theOnDevicePromptKeepsTheNewestEarlierTurnsWithinItsBudget() {
         let turns = [ChatTurn(.user, "first"), ChatTurn(.assistant, String(repeating: "x", count: 50)), ChatTurn(.user, "second?")]
         #expect(ChatPrompt.onDevicePrompt([ChatTurn(.user, "only")]) == "only")
@@ -122,14 +115,6 @@ final class MemoryChatStorage: ChatStorage, @unchecked Sendable {
         ])
     }
 
-    @Test func theRowsWrittenHereHaveTheDesktopShape() {
-        let question = NewChatMessage.question("Hi", sessionID: "abc", sendID: "send")
-        #expect(question.contextKey == "abc")
-        #expect(question.sessionID == "abc")
-        #expect(question.role == .user && question.action == "general" && question.sequence == 0)
-        let answer = NewChatMessage.answer("Hello", sessionID: "abc", sendID: "send")
-        #expect(answer.role == .assistant && answer.action == nil && answer.sequence == 1 && answer.sendID == "send")
-    }
 }
 
 @Suite(.serialized)

@@ -42,11 +42,6 @@ public final class LibraryStore: Sendable {
         try database.transcript(sessionId: sessionID)
     }
 
-    /// The transcript as plain text, a paragraph per turn, for Copy and Share.
-    public func transcriptText(of sessionID: String) throws -> String {
-        try transcript(of: sessionID).map(\.text).joined(separator: "\n\n")
-    }
-
     public func notes(of sessionID: String) throws -> String? {
         try database.noteMarkdown(sessionId: sessionID)
     }
