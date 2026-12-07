@@ -37,10 +37,7 @@ public enum MinuteCountdown {
 
     /// "9 min", "1 hr", "1 hr 5 min".
     public static func text(until: Date, now: Date) -> String {
-        let minutes = minutesLeft(until: until, now: now)
-        guard minutes >= 60 else { return "\(minutes) min" }
-        let hours = minutes / 60, rest = minutes % 60
-        return rest == 0 ? "\(hours) hr" : "\(hours) hr \(rest) min"
+        TimeInterval(minutesLeft(until: until, now: now) * 60).lengthText
     }
 
     /// The instants the text changes after `now`, up to and including `until`: one per minute,

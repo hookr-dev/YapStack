@@ -4,11 +4,6 @@ import UIKit
 import YapCore
 import YapSpeech
 
-enum PauseReason {
-    case user
-    case interruption
-}
-
 /// The stretch an interruption took out of a recording, named after recording resumes.
 struct CaptureGap: Equatable {
     let at: TimeInterval
@@ -422,16 +417,16 @@ final class CaptureModel {
     }
 
     private func handleInterruption(_ type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
-        switch type {
-        case .began where capture?.pause == nil:
+        switch InterruptionStep(began: type.map { $0 == .began }, shouldResume: shouldResume, pausedBy: capture?.pause) {
+        case .pause:
             interruptionBegan = (elapsed, Date())
             capture?.pause = .interruption
             activity.update(.paused(elapsed: elapsed))
             log(.pausedByInterruption, capture?.recording.id)
             play(.interrupted)
-        case .ended where shouldResume && capture?.pause == .interruption:
+        case .resume:
             resume()
-        default:
+        case .ignore:
             break
         }
     }
