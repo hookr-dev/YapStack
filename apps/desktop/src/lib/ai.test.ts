@@ -37,6 +37,7 @@ import {
   isVisibleSegment,
   describeAIRequestError,
   type ChatContext,
+  chatWireApiFor,
 } from "./ai";
 import type { DbSegment } from "./db";
 
@@ -456,7 +457,7 @@ describe("streamChatWithTools", () => {
     });
     const tool = { type: "function" as const, function: { name: "t", parameters: { type: "object" } } };
     const events = [];
-    for await (const e of streamChatWithTools(client, "claude-haiku-5-5", [{ role: "user", content: "hi" }], [tool])) {
+    for await (const e of streamChatWithTools(client, "claude-haiku-5-5", [{ role: "user", content: "hi" }], [tool], chatWireApiFor("anthropic"))) {
       events.push(e);
     }
     expect(events).toEqual([{ type: "done" }]);
