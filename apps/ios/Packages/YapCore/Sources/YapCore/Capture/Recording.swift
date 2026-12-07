@@ -59,8 +59,8 @@ public enum RecordingState: Codable, Sendable, Equatable {
         switch self {
         case .capturing: "Recording"
         case .transcribing: "Transcribing on this iPhone"
-        case .interrupted: "Recording stopped unexpectedly. Audio saved"
-        case .transcriptionFailed(let failure): "\(failure.reason). Audio saved"
+        case .interrupted: "Recovered after YapStack closed. Audio saved."
+        case .transcriptionFailed(let failure): "\(failure.reason). Audio saved."
         case .transcribed: "Transcribed"
         }
     }

@@ -2,6 +2,11 @@
 import SwiftUI
 import UIKit
 
+public extension Color {
+    /// Capture in progress, and nothing else. The app and the keyboard both read this one value.
+    static let captureAmber = Color(red: 0xE9 / 255, green: 0xA2 / 255, blue: 0x4A / 255)
+}
+
 enum KeyboardPalette {
     static let letterKey = dynamic(light: 0xFFFFFF, dark: 0x6C6C70)
     static let functionKey = dynamic(light: 0xACB1BA, dark: 0x46464A)
@@ -19,7 +24,7 @@ enum KeyboardPalette {
     static let onMark = dynamic(light: 0xFFFFFF, dark: 0x1C1C1E)
 
     /// The one brand colour on the keyboard: it means "your voice".
-    static let voice = Color(red: 0xE9 / 255, green: 0xA2 / 255, blue: 0x4A / 255)
+    static let voice = Color.captureAmber
     static let onVoice = Color(red: 0x1C / 255, green: 0x14 / 255, blue: 0x08 / 255)
     static let success = Color(uiColor: .systemGreen)
     static let failure = Color(uiColor: .systemRed)
