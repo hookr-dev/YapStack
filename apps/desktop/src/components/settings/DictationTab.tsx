@@ -10,6 +10,7 @@ import type {
 import { trackDictationSlotCreated, trackDictationSlotDeleted, trackDictationSlotConfigured } from "@/lib/analytics";
 import { Switch } from "@/components/ui/switch";
 import { ModelPicker } from "@/components/ai/ModelPicker";
+import { inheritTarget } from "@/lib/ai-config";
 import { Slider } from "@/components/ui/slider";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -255,8 +256,7 @@ function SlotRows({
   onKeybindCapture: (slotId: string, binding: string) => void;
   onDelete: (id: string) => void;
 }) {
-  const dictationDefault = useAppStore((s) => s.settings.aiConfig.usageDefaults.dictation);
-  const defaultModel = useAppStore((s) => s.settings.aiConfig.defaultModel);
+  const inheritModel = useAppStore((s) => inheritTarget(s.settings.aiConfig, "dictation"));
   const style = STYLES.find((s) => s.value === slot.style);
   const outputAction = slot.outputAction ?? "paste";
   const summary = [style?.label, OUTPUT_ACTION_LABELS[outputAction], slot.model !== "off" && "AI rewrite"]
@@ -341,7 +341,7 @@ function SlotRows({
             variant="field"
             modes="off-or-inherit"
             value={slot.model}
-            inheritTarget={dictationDefault === "inherit" ? defaultModel : dictationDefault}
+            inheritTarget={inheritModel}
             onChange={(next) => onUpdate(slot.id, { model: next })}
           />
         }
