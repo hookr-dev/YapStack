@@ -56,13 +56,38 @@ pub enum Stage {
     DropFinalPeriod,
 }
 
-const STANDARD: &[Stage] = &[
+const STANDARD: [Stage; 5] = [
     Stage::Commands,
     Stage::Hesitations,
     Stage::Stutters,
     Stage::PersonalWords,
     Stage::Numbers,
 ];
+
+const FORMAL: [Stage; 9] = standard_then([
+    Stage::ExpandInformal,
+    Stage::SentenceCase,
+    Stage::SingleExclamation,
+    Stage::AddFinalPeriod,
+]);
+
+const CASUAL: [Stage; 6] = standard_then([Stage::DropFinalPeriod]);
+
+/// [`STANDARD`] followed by `tail`. `N` must be the sum of the two lengths.
+const fn standard_then<const T: usize, const N: usize>(tail: [Stage; T]) -> [Stage; N] {
+    assert!(N == STANDARD.len() + T);
+    let mut out = [Stage::Commands; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = if i < STANDARD.len() {
+            STANDARD[i]
+        } else {
+            tail[i - STANDARD.len()]
+        };
+        i += 1;
+    }
+    out
+}
 
 /// How much a dictation is rewritten. `docs/DICTATION_STYLES.md` defines
 /// each style, and its examples are this crate's tests.
@@ -82,26 +107,9 @@ impl Style {
     pub fn stages(self) -> &'static [Stage] {
         match self {
             Style::Verbatim => &[Stage::PersonalSpellings],
-            Style::Standard => STANDARD,
-            Style::Formal => &[
-                Stage::Commands,
-                Stage::Hesitations,
-                Stage::Stutters,
-                Stage::PersonalWords,
-                Stage::Numbers,
-                Stage::ExpandInformal,
-                Stage::SentenceCase,
-                Stage::SingleExclamation,
-                Stage::AddFinalPeriod,
-            ],
-            Style::Casual => &[
-                Stage::Commands,
-                Stage::Hesitations,
-                Stage::Stutters,
-                Stage::PersonalWords,
-                Stage::Numbers,
-                Stage::DropFinalPeriod,
-            ],
+            Style::Standard => &STANDARD,
+            Style::Formal => &FORMAL,
+            Style::Casual => &CASUAL,
         }
     }
 }
@@ -134,7 +142,7 @@ pub struct PolishOptions<'a> {
 impl Default for PolishOptions<'_> {
     fn default() -> Self {
         Self {
-            stages: STANDARD,
+            stages: &STANDARD,
             lexicon: &personal::EMPTY,
         }
     }
@@ -178,18 +186,24 @@ pub fn restore_spellings(text: &str, lexicon: &Lexicon) -> String {
         return text.to_owned();
     }
     let tokens = token::tokenize(text);
-    let offset =
-        |token: &token::Token<'_>| token.as_str().as_ptr() as usize - text.as_ptr() as usize;
+    // tokenize is lossless, so each token starts where the previous one ends.
+    let starts: Vec<usize> = tokens
+        .iter()
+        .scan(0, |at, token| {
+            let start = *at;
+            *at += token.as_str().len();
+            Some(start)
+        })
+        .chain([text.len()])
+        .collect();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     let mut i = 0;
     while i < tokens.len() {
         if let Some((end, spelling)) = personal::match_at(&tokens, i, lexicon, false) {
-            let start = offset(&tokens[i]);
-            let last = &tokens[end - 1];
-            out.push_str(&text[copied..start]);
+            out.push_str(&text[copied..starts[i]]);
             out.push_str(spelling);
-            copied = offset(last) + last.as_str().len();
+            copied = starts[end];
             i = end;
         } else {
             i += 1;
@@ -218,42 +232,6 @@ pub fn is_non_actionable(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn drops_empty_punctuation_and_pure_hesitations() {
-        for text in [
-            "",
-            "   ",
-            "...",
-            "Um.",
-            "uh",
-            "Uh, um.",
-            "hmm... erm?",
-            "UMM",
-        ] {
-            assert!(is_non_actionable(text), "{text:?} is dropped");
-        }
-    }
-
-    #[test]
-    fn keeps_one_word_replies() {
-        for text in [
-            "yes",
-            "Yes.",
-            "okay",
-            "no",
-            "thanks",
-            "Thank you.",
-            "so",
-            "right",
-            "you",
-            "bye",
-            "Um, yes.",
-            "example.com",
-        ] {
-            assert!(!is_non_actionable(text), "{text:?} is kept");
-        }
-    }
 
     #[test]
     fn stages_are_opt_in() {

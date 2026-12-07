@@ -11,7 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useAppStore } from "@/stores/appStore";
-import { MAX_PERSONAL_WORDS, addSoundsLike } from "@/lib/personalWords";
+import { MAX_PERSONAL_WORDS, addSoundsLike, canAddWord } from "@/lib/personalWords";
 
 /** Saves a phrase from a dictation as a sounds-like hint for one of the user's words. */
 export function AlwaysWriteAsDialog({
@@ -23,21 +23,14 @@ export function AlwaysWriteAsDialog({
 }) {
   const [spelling, setSpelling] = useState(heard);
   const [heardText, setHeardText] = useState(heard);
+  const words = useAppStore((s) => s.settings.personalWords);
+  const fits = canAddWord(words, spelling.trim());
 
   const save = () => {
     const target = spelling.trim();
     const phrase = heardText.trim();
-    if (!target || !phrase) return;
-    const { settings, updateSettings } = useAppStore.getState();
-    const words = settings.personalWords;
-    if (
-      words.length >= MAX_PERSONAL_WORDS &&
-      !words.some((w) => w.spelling === target)
-    ) {
-      toast.error(`You’ve saved ${MAX_PERSONAL_WORDS} words, the most dictation can hold.`);
-      return;
-    }
-    updateSettings({ personalWords: addSoundsLike(words, target, phrase) });
+    if (!target || !phrase || !fits) return;
+    useAppStore.getState().updateSettings({ personalWords: addSoundsLike(words, target, phrase) });
     toast.success(`Dictation will write “${phrase}” as “${target}”.`);
     onClose();
   };
@@ -83,6 +76,12 @@ export function AlwaysWriteAsDialog({
               className="text-xs md:text-xs"
             />
           </div>
+          {!fits && (
+            <p className="text-xs text-muted-foreground">
+              You’ve saved {MAX_PERSONAL_WORDS} words, the most dictation can hold. Save to a
+              word you already have, or remove one in Dictation settings.
+            </p>
+          )}
         </form>
         <DialogFooter>
           <Button variant="ghost" size="sm" onClick={onClose}>
@@ -92,7 +91,7 @@ export function AlwaysWriteAsDialog({
             type="submit"
             form="always-write-as"
             size="sm"
-            disabled={!spelling.trim() || !heardText.trim()}
+            disabled={!spelling.trim() || !heardText.trim() || !fits}
           >
             Save
           </Button>

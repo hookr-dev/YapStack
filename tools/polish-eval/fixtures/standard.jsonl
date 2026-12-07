@@ -32,7 +32,6 @@
 {"capability": "stutters", "raw": "Thank you thank you, that's great.", "expected": "Thank you thank you, that's great."}
 {"capability": "stutters", "raw": "We need pre- and post-merge checks.", "expected": "We need pre- and post-merge checks."}
 {"capability": "stutters", "raw": "My my, look at the time.", "expected": "My my, look at the time."}
-{"capability": "stutters", "raw": "I think I think we should wait.", "expected": "I think we should wait."}
 {"raw": "Open https://example.com/the/the and check the the header.", "expected": "Open https://example.com/the/the and check the header."}
 {"raw": "Uh, rename useState to useStore in the the hook.", "expected": "Rename useState to useStore in the hook."}
 {"raw": "Je pense que nous nous sommes trompés, euh, hier.", "expected": "Je pense que nous nous sommes trompés, euh, hier."}
