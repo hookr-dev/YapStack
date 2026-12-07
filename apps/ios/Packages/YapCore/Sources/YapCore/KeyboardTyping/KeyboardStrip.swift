@@ -91,11 +91,6 @@ public struct KeyboardStrip: Equatable, Sendable {
         /// microphone permission or speech model isn't a warning: the tap opens YapStack, which
         /// asks for it.
         case fullAccess
-
-        /// Typing works without any of these, so a warning steps aside while a word is being typed
-        /// and comes back at the next word boundary. Typing must never lose its suggestions to a
-        /// dictation setting.
-        public var yieldsToTyping: Bool { true }
     }
 
     public static func resolve(_ input: Input) -> KeyboardStrip {
@@ -105,7 +100,9 @@ public struct KeyboardStrip: Equatable, Sendable {
     private static func lane(_ input: Input) -> Lane {
         if input.dictation != .idle { return .dictation }
         if input.hasRescued { return .rescued }
-        if let warning = input.warning, !(warning.yieldsToTyping && input.isComposingWord) { return .warning }
+        // Typing works without what a warning names, so a warning steps aside while a word is being
+        // typed and comes back at the next word boundary.
+        if input.warning != nil, !input.isComposingWord { return .warning }
         if input.hasSuggestions { return .suggestions }
         return .empty
     }
