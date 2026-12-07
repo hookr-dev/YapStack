@@ -102,6 +102,7 @@ describe("SpeechDetails", () => {
     const downloadParakeetModel = vi.fn().mockResolvedValue(undefined);
     setup({
       parakeetModels: [INT8, { ...COREML, downloaded: false }],
+      recommendedParakeetVariant: "TdtV3CoreMl",
       downloadParakeetModel,
     });
     render(<SpeechDetails />);
