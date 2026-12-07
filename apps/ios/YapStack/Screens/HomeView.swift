@@ -9,6 +9,10 @@ struct HomeView: View {
     @State private var path: [Recording.ID] = []
     /// A meeting keeps recording when its recorder is minimized to the live capsule.
     @State private var isMeetingMinimized = false
+    #if DEBUG
+    /// `-openSettings root|providers|<page>` opens Settings or one of its pages, for screenshots.
+    @State private var settingsOnLaunch: String?
+    #endif
 
     var body: some View {
         @Bindable var model = model
@@ -41,10 +45,22 @@ struct HomeView: View {
                 .navigationDestination(for: Recording.ID.self) { id in
                     RecordingDetailView(id: id)
                 }
+                #if DEBUG
+                .navigationDestination(item: $settingsOnLaunch) { name in
+                    if let page = SettingsPage(rawValue: name) {
+                        SettingsPageView(page: page)
+                    } else if name == "providers" {
+                        AIProvidersView()
+                    } else {
+                        SettingsView()
+                    }
+                }
+                #endif
         }
         .sensoryFeedback(.selection, trigger: filter) { _, _ in hapticsEnabled }
         #if DEBUG
         .task {
+            settingsOnLaunch = UserDefaults.standard.string(forKey: "openSettings")
             if let file = UserDefaults.standard.string(forKey: "transcribeFile"),
                let id = model.importForTranscription(from: URL(filePath: file)) {
                 path = [id]

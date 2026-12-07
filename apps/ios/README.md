@@ -33,6 +33,7 @@ Debug builds take launch arguments for screenshots and simulator runs:
 - `-activityGallery recording|paused|dictating|ready|readyOpenEnded|saved` shows the Lock Screen card, since the simulator can't be locked from the command line, and `-expandActivityOnLaunch YES` (with `-captureOnLaunch`) expands the island through an alerting update;
 - `-dictateOnLaunch <uuid>` starts a dictation as `yapstack://dictate?id=<uuid>` does, without the simulator's "Open in YapStack?" prompt;
 - `-coachGallery full|compact` shows the swipe-back sheet the app presents when the keyboard opened it;
+- `-openSettings root|providers|<page>` opens Settings, the AI providers list, or one page (`general`, `recording`, `speechRecognition`, `keyboard`, `dictation`, `ai`, `sync`, `about`), and `-settingsSearch <text>` fills the settings search;
 - `-downloadSpeechModel YES` starts the speech model download, as the Download button does;
 - `-transcribeFile <path>` saves a 16 kHz mono `.caf` from the Mac as a voice note, transcribes it and opens it. The simulator can read Mac paths, so `say -o note.caf --data-format=LEI16@16000 "…"` makes a test recording.
 
@@ -47,6 +48,7 @@ Debug builds take launch arguments for screenshots and simulator runs:
 - `Packages/YapCore/`: Swift code shared by every target: the recording model, store and words-free journal, the keyboard's dictation exchange (`DictationExchange`: one writer per App Group file, though the keyboard may clear the session file on End, plus Darwin signals and the level in Darwin notify state), the Live Activity's attributes, and `TranscriptionScheduler`. The scheduler owns the app's one speech model. It runs dictations before recordings waiting in the backlog, one job at a time. It unloads the model when no job is waiting and nothing keeps the model loaded, or on a memory warning when the model is idle.
 - `Packages/YapCore/Sources/YapSpeech/`: linked by the app only. Parakeet TDT v3 on CoreML through FluidAudio, pinned to the desktop's version and model revision (ADR 0008), and the installer that downloads the model after the user agrees and checks every file's SHA-256.
 - `YapStack/Theme.swift`: the palette is the system's monochrome label, fill and background colours plus one hue, capture amber (`Colors.xcassets`), which means a recording is in progress and nothing else. Red is for errors only, and there is no green.
+- `YapStack/Screens/SettingsView.swift`: Settings mirrors the desktop's settings pages. `Packages/YapCore/Sources/YapCore/Settings/` holds the search index (the desktop's keywords and ranking), the provider kinds, and `DictationSlot` with the desktop's default slots, which `Tests/Fixtures/dictation-slots.json` pins (see `Tests/Fixtures/README.md`).
 - `Packages/YapCore/Sources/YapCore/Level/`: the audio-to-level mapping, envelope and peak-bin waveform summary every level graphic shares. `Tests/Fixtures/level-vectors.json` holds the vectors each platform's helper must reproduce.
 
 ## Live Activity budget
