@@ -18,6 +18,8 @@ Styling is [Tailwind v4](https://tailwindcss.com) with **config-in-CSS**. There 
 
 All colors use [OKLch](https://oklch.com). Runtime values are defined twice: once on `:root` (light), once on `.dark`. Do not inline hex values in components — always consume the tokens.
 
+The design system is locked: [`DESIGN.md`](./DESIGN.md) gives every token's light and dark value, role, allowed and banned uses, and the steps to change one. Any token add, change or remove needs an entry in `apps/desktop/design-tokens.manifest.json` with a `why` and the owner's review; `src/design-tokens.test.ts` fails `pnpm check` otherwise.
+
 | Group | Tokens |
 | --- | --- |
 | Surface | `--background`, `--foreground`, `--card`, `--card-foreground`, `--popover`, `--popover-foreground` |
@@ -203,7 +205,7 @@ Dictation and recording-indicator are real Tauri WebviewWindows. On macOS they a
 
 ## Conventions
 
-- **Token discipline.** No inline hex. If you need a new color, add a token in `index.css` first.
+- **Token discipline.** No inline hex. If you need a new color, propose a token in `index.css` with a manifest entry and a why — see [`DESIGN.md`](./DESIGN.md) § Changing the system.
 - **One icon set.** `lucide-react` throughout. Don't import emoji, heroicons, or inline SVGs for iconography.
 - **State locality.** Component-local state first; reach for the Zustand store only for cross-component or persisted state. Derived state belongs in selectors, not effects.
 - **DB reads are async.** There is no query cache. If you're reading the same data in two components, lift it into the store or into a single parent — don't double-fetch.

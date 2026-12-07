@@ -1,0 +1,521 @@
+{
+  "$comment": "Every CSS custom property declared in apps/desktop/src/index.css, with its value in each block. src/design-tokens.test.ts fails when index.css and this file disagree. An entry with no `why` and `decision` must match design-tokens.baseline.json, the tokens as main shipped them at the lock (80f6a6d). To add, change or remove a token, update this file in the same PR, give the entry a `why` and a `decision` (PR number or owner decision) and get the owner's review. See docs/DESIGN.md, section Changing the system.",
+  "tokens": {
+    "--radius-sm": {
+      "values": {
+        "@theme inline": "calc(var(--radius) - 4px)"
+      }
+    },
+    "--radius-md": {
+      "values": {
+        "@theme inline": "calc(var(--radius) - 2px)"
+      }
+    },
+    "--radius-lg": {
+      "values": {
+        "@theme inline": "var(--radius)"
+      }
+    },
+    "--radius-xl": {
+      "values": {
+        "@theme inline": "calc(var(--radius) + 4px)"
+      }
+    },
+    "--radius-2xl": {
+      "values": {
+        "@theme inline": "calc(var(--radius) + 8px)"
+      }
+    },
+    "--radius-3xl": {
+      "values": {
+        "@theme inline": "calc(var(--radius) + 12px)"
+      }
+    },
+    "--radius-4xl": {
+      "values": {
+        "@theme inline": "calc(var(--radius) + 16px)"
+      }
+    },
+    "--color-background": {
+      "values": {
+        "@theme inline": "var(--background)"
+      }
+    },
+    "--color-foreground": {
+      "values": {
+        "@theme inline": "var(--foreground)"
+      }
+    },
+    "--color-card": {
+      "values": {
+        "@theme inline": "var(--card)"
+      }
+    },
+    "--color-card-foreground": {
+      "values": {
+        "@theme inline": "var(--card-foreground)"
+      }
+    },
+    "--color-popover": {
+      "values": {
+        "@theme inline": "var(--popover)"
+      }
+    },
+    "--color-popover-foreground": {
+      "values": {
+        "@theme inline": "var(--popover-foreground)"
+      }
+    },
+    "--color-primary": {
+      "values": {
+        "@theme inline": "var(--primary)"
+      }
+    },
+    "--color-primary-foreground": {
+      "values": {
+        "@theme inline": "var(--primary-foreground)"
+      }
+    },
+    "--color-secondary": {
+      "values": {
+        "@theme inline": "var(--secondary)"
+      }
+    },
+    "--color-secondary-foreground": {
+      "values": {
+        "@theme inline": "var(--secondary-foreground)"
+      }
+    },
+    "--color-muted": {
+      "values": {
+        "@theme inline": "var(--muted)"
+      }
+    },
+    "--color-muted-foreground": {
+      "values": {
+        "@theme inline": "var(--muted-foreground)"
+      }
+    },
+    "--color-accent": {
+      "values": {
+        "@theme inline": "var(--accent)"
+      }
+    },
+    "--color-accent-foreground": {
+      "values": {
+        "@theme inline": "var(--accent-foreground)"
+      }
+    },
+    "--color-destructive": {
+      "values": {
+        "@theme inline": "var(--destructive)"
+      }
+    },
+    "--color-border": {
+      "values": {
+        "@theme inline": "var(--border)"
+      }
+    },
+    "--color-input": {
+      "values": {
+        "@theme inline": "var(--input)"
+      }
+    },
+    "--color-ring": {
+      "values": {
+        "@theme inline": "var(--ring)"
+      }
+    },
+    "--color-chart-1": {
+      "values": {
+        "@theme inline": "var(--chart-1)"
+      }
+    },
+    "--color-chart-2": {
+      "values": {
+        "@theme inline": "var(--chart-2)"
+      }
+    },
+    "--color-chart-3": {
+      "values": {
+        "@theme inline": "var(--chart-3)"
+      }
+    },
+    "--color-chart-4": {
+      "values": {
+        "@theme inline": "var(--chart-4)"
+      }
+    },
+    "--color-chart-5": {
+      "values": {
+        "@theme inline": "var(--chart-5)"
+      }
+    },
+    "--color-sidebar": {
+      "values": {
+        "@theme inline": "var(--sidebar)"
+      }
+    },
+    "--color-sidebar-foreground": {
+      "values": {
+        "@theme inline": "var(--sidebar-foreground)"
+      }
+    },
+    "--color-sidebar-primary": {
+      "values": {
+        "@theme inline": "var(--sidebar-primary)"
+      }
+    },
+    "--color-sidebar-primary-foreground": {
+      "values": {
+        "@theme inline": "var(--sidebar-primary-foreground)"
+      }
+    },
+    "--color-sidebar-accent": {
+      "values": {
+        "@theme inline": "var(--sidebar-accent)"
+      }
+    },
+    "--color-sidebar-accent-foreground": {
+      "values": {
+        "@theme inline": "var(--sidebar-accent-foreground)"
+      }
+    },
+    "--color-sidebar-border": {
+      "values": {
+        "@theme inline": "var(--sidebar-border)"
+      }
+    },
+    "--color-sidebar-ring": {
+      "values": {
+        "@theme inline": "var(--sidebar-ring)"
+      }
+    },
+    "--radius": {
+      "values": {
+        ":root": "0.625rem"
+      }
+    },
+    "--background": {
+      "values": {
+        ":root": "oklch(0.97 0.008 65)",
+        ".dark": "oklch(0.16 0.003 60)"
+      }
+    },
+    "--foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      }
+    },
+    "--card": {
+      "values": {
+        ":root": "oklch(0.985 0.006 65)",
+        ".dark": "oklch(0.20 0.003 60)"
+      }
+    },
+    "--card-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      }
+    },
+    "--popover": {
+      "values": {
+        ":root": "oklch(0.985 0.006 65)",
+        ".dark": "oklch(0.20 0.003 60)"
+      }
+    },
+    "--popover-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      }
+    },
+    "--primary": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      }
+    },
+    "--primary-foreground": {
+      "values": {
+        ":root": "oklch(0.98 0.006 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      }
+    },
+    "--secondary": {
+      "values": {
+        ":root": "oklch(0.93 0.012 65)",
+        ".dark": "oklch(0.24 0.003 60)"
+      }
+    },
+    "--secondary-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      }
+    },
+    "--muted": {
+      "values": {
+        ":root": "oklch(0.94 0.010 65)",
+        ".dark": "oklch(0.24 0.003 60)"
+      }
+    },
+    "--muted-foreground": {
+      "values": {
+        ":root": "oklch(0.50 0.012 65)",
+        ".dark": "oklch(0.68 0.004 60)"
+      }
+    },
+    "--accent": {
+      "values": {
+        ":root": "oklch(0.91 0.014 65)",
+        ".dark": "oklch(0.26 0.004 60)"
+      }
+    },
+    "--accent-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      }
+    },
+    "--destructive": {
+      "values": {
+        ":root": "oklch(0.577 0.245 27.325)",
+        ".dark": "oklch(0.704 0.191 22.216)"
+      }
+    },
+    "--border": {
+      "values": {
+        ":root": "oklch(0.87 0.012 65)",
+        ".dark": "oklch(0.30 0.004 60 / 60%)"
+      }
+    },
+    "--input": {
+      "values": {
+        ":root": "oklch(0.88 0.010 65)",
+        ".dark": "oklch(0.30 0.004 60 / 70%)"
+      }
+    },
+    "--ring": {
+      "values": {
+        ":root": "oklch(0.68 0.15 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      }
+    },
+    "--chart-1": {
+      "values": {
+        ":root": "oklch(0.68 0.15 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      }
+    },
+    "--chart-2": {
+      "values": {
+        ":root": "oklch(0.62 0.10 200)",
+        ".dark": "oklch(0.70 0.10 200)"
+      }
+    },
+    "--chart-3": {
+      "values": {
+        ":root": "oklch(0.60 0.13 20)",
+        ".dark": "oklch(0.68 0.13 20)"
+      }
+    },
+    "--chart-4": {
+      "values": {
+        ":root": "oklch(0.62 0.08 150)",
+        ".dark": "oklch(0.68 0.08 150)"
+      }
+    },
+    "--chart-5": {
+      "values": {
+        ":root": "oklch(0.50 0.012 65)",
+        ".dark": "oklch(0.68 0.004 60)"
+      }
+    },
+    "--sidebar": {
+      "values": {
+        ":root": "oklch(0.945 0.012 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      }
+    },
+    "--sidebar-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      }
+    },
+    "--sidebar-primary": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      }
+    },
+    "--sidebar-primary-foreground": {
+      "values": {
+        ":root": "oklch(0.98 0.006 65)",
+        ".dark": "oklch(0.18 0.003 60)"
+      }
+    },
+    "--sidebar-accent": {
+      "values": {
+        ":root": "oklch(0.91 0.014 65)",
+        ".dark": "oklch(0.26 0.004 60)"
+      }
+    },
+    "--sidebar-accent-foreground": {
+      "values": {
+        ":root": "oklch(0.22 0.010 65)",
+        ".dark": "oklch(0.96 0.003 60)"
+      }
+    },
+    "--sidebar-border": {
+      "values": {
+        ":root": "oklch(0.87 0.012 65)",
+        ".dark": "oklch(0.30 0.004 60 / 60%)"
+      }
+    },
+    "--sidebar-ring": {
+      "values": {
+        ":root": "oklch(0.68 0.15 65)",
+        ".dark": "oklch(0.78 0.14 65)"
+      }
+    },
+    "--tt-color-highlight-yellow": {
+      "values": {
+        ":root": "#fef3a3",
+        ".dark": "#6b5a1c"
+      }
+    },
+    "--tt-color-highlight-green": {
+      "values": {
+        ":root": "#d4f5dd",
+        ".dark": "#1f5536"
+      }
+    },
+    "--tt-color-highlight-blue": {
+      "values": {
+        ":root": "#d4ebff",
+        ".dark": "#1f3f66"
+      }
+    },
+    "--tt-color-highlight-purple": {
+      "values": {
+        ":root": "#ecd9ff",
+        ".dark": "#4a2a6e"
+      }
+    },
+    "--tt-color-highlight-red": {
+      "values": {
+        ":root": "#ffd6d4",
+        ".dark": "#6b2a26"
+      }
+    }
+  },
+  "singleTheme": {},
+  "literalAllowList": [
+    {
+      "selector": "[cmdk-item][aria-selected=\"true\"]",
+      "property": "background",
+      "value": "oklch(0.205 0.004 60 / 8%)",
+      "why": "baseline on main: light ink wash for the selected command palette row",
+      "decision": "main @ 80f6a6d"
+    },
+    {
+      "selector": ".dark [cmdk-item][aria-selected=\"true\"]",
+      "property": "background",
+      "value": "oklch(0.96 0.003 60 / 10%)",
+      "why": "baseline on main: dark paper wash for the selected command palette row",
+      "decision": "main @ 80f6a6d"
+    },
+    {
+      "selector": ".command-highlight",
+      "property": "background",
+      "value": "oklch(0.88 0.14 65 / 50%)",
+      "why": "baseline on main: light amber search-match highlight in the command palette",
+      "decision": "main @ 80f6a6d"
+    },
+    {
+      "selector": ".dark .command-highlight",
+      "property": "background",
+      "value": "oklch(0.72 0.15 65 / 35%)",
+      "why": "baseline on main: dark amber search-match highlight in the command palette",
+      "decision": "main @ 80f6a6d"
+    }
+  ],
+  "contrast": [
+    {
+      "foreground": "--foreground",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Body text on a surface: WCAG AA 4.5:1 in both themes."
+    },
+    {
+      "foreground": "--card-foreground",
+      "background": "--card",
+      "min": 4.5,
+      "why": "Body text on a surface: WCAG AA 4.5:1 in both themes."
+    },
+    {
+      "foreground": "--popover-foreground",
+      "background": "--popover",
+      "min": 4.5,
+      "why": "Body text on a surface: WCAG AA 4.5:1 in both themes."
+    },
+    {
+      "foreground": "--muted-foreground",
+      "background": "--background",
+      "min": 4.5,
+      "why": "Secondary text is still text: 4.5:1 on the page."
+    },
+    {
+      "foreground": "--muted-foreground",
+      "background": "--card",
+      "min": 4.5,
+      "why": "Secondary text inside cards and popovers: 4.5:1."
+    },
+    {
+      "foreground": "--muted-foreground",
+      "background": "--muted",
+      "min": 4.5,
+      "why": "Secondary text on muted fills (inputs, chips): 4.5:1."
+    },
+    {
+      "foreground": "--primary-foreground",
+      "background": "--primary",
+      "min": 4.5,
+      "why": "Label on a primary button: 4.5:1."
+    },
+    {
+      "foreground": "--secondary-foreground",
+      "background": "--secondary",
+      "min": 4.5,
+      "why": "Label on a secondary button: 4.5:1."
+    },
+    {
+      "foreground": "--accent-foreground",
+      "background": "--accent",
+      "min": 4.5,
+      "why": "Text on a hovered or selected row: 4.5:1."
+    },
+    {
+      "foreground": "--sidebar-foreground",
+      "background": "--sidebar",
+      "min": 4.5,
+      "why": "Sidebar text: 4.5:1."
+    },
+    {
+      "foreground": "--sidebar-accent-foreground",
+      "background": "--sidebar-accent",
+      "min": 4.5,
+      "why": "Selected sidebar row text: 4.5:1."
+    },
+    {
+      "foreground": "--destructive",
+      "background": "--background",
+      "min": 3,
+      "why": "Destructive icons and borders are non-text UI: 3:1. Light destructive text is 4.36:1, a known gap in docs/DESIGN.md."
+    }
+  ]
+}
