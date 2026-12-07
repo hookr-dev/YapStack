@@ -1,0 +1,42 @@
+{"capability": "hesitations", "raw": "Um, I think the build is green now.", "expected": "I think the build is green now."}
+{"capability": "hesitations", "raw": "So, uh, can you send me the notes from today?", "expected": "So, can you send me the notes from today?"}
+{"capability": "hesitations", "raw": "We should, erm, wait for the review.", "expected": "We should, wait for the review."}
+{"capability": "hesitations", "raw": "The deadline is, hmm, probably Friday.", "expected": "The deadline is, probably Friday."}
+{"capability": "hesitations", "raw": "I was going to um ask about the budget.", "expected": "I was going to ask about the budget."}
+{"capability": "hesitations", "raw": "Uhh, what time is the call?", "expected": "What time is the call?"}
+{"capability": "hesitations", "raw": "Let's push it to next week, uh.", "expected": "Let's push it to next week."}
+{"capability": "hesitations", "raw": "Can you, um, uh, check the logs?", "expected": "Can you, check the logs?"}
+{"capability": "hesitations", "raw": "Hmm. That is odd.", "expected": "That is odd."}
+{"capability": "hesitations", "raw": "The ermine and the hummingbird were in the photo.", "expected": "The ermine and the hummingbird were in the photo."}
+{"capability": "hesitations", "raw": "Huh, that's what she said.", "expected": "Huh, that's what she said."}
+{"capability": "stutters", "raw": "I I think we can ship it today.", "expected": "I think we can ship it today."}
+{"capability": "stutters", "raw": "The the meeting moved to three.", "expected": "The meeting moved to three."}
+{"capability": "stutters", "raw": "Put the file in the in the shared folder.", "expected": "Put the file in the shared folder."}
+{"capability": "stutters", "raw": "And, and then we can talk about pricing.", "expected": "And then we can talk about pricing."}
+{"capability": "stutters", "raw": "It's it's not ready yet.", "expected": "It's not ready yet."}
+{"capability": "stutters", "raw": "We we need a decision by Monday.", "expected": "We need a decision by Monday."}
+{"capability": "stutters", "raw": "Send it to to the whole team.", "expected": "Send it to the whole team."}
+{"capability": "stutters", "raw": "I'm I'm on my way.", "expected": "I'm on my way."}
+{"capability": "stutters", "raw": "The c- client asked for a refund.", "expected": "The client asked for a refund."}
+{"capability": "stutters", "raw": "It is a a big change for the team.", "expected": "It is a big change for the team."}
+{"capability": "stutters", "raw": "I uh I don't know if that works.", "expected": "I don't know if that works."}
+{"capability": "stutters", "raw": "That was really really helpful.", "expected": "That was really really helpful."}
+{"capability": "stutters", "raw": "No no no, the other one.", "expected": "No no no, the other one."}
+{"capability": "stutters", "raw": "The plan had had a few problems.", "expected": "The plan had had a few problems."}
+{"capability": "stutters", "raw": "I know that that is a risk.", "expected": "I know that that is a risk."}
+{"capability": "stutters", "raw": "The thing is is that nobody asked.", "expected": "The thing is is that nobody asked."}
+{"capability": "stutters", "raw": "Log in in the top corner.", "expected": "Log in in the top corner."}
+{"capability": "stutters", "raw": "If you want it, it is yours.", "expected": "If you want it, it is yours."}
+{"capability": "stutters", "raw": "Tell them, they should know.", "expected": "Tell them, they should know."}
+{"capability": "stutters", "raw": "Go go go, we are late!", "expected": "Go go go, we are late!"}
+{"capability": "stutters", "raw": "Thank you thank you, that's great.", "expected": "Thank you thank you, that's great."}
+{"capability": "stutters", "raw": "We need pre- and post-merge checks.", "expected": "We need pre- and post-merge checks."}
+{"capability": "stutters", "raw": "My my, look at the time.", "expected": "My my, look at the time."}
+{"raw": "Open https://example.com/the/the and check the the header.", "expected": "Open https://example.com/the/the and check the header."}
+{"raw": "Uh, rename useState to useStore in the the hook.", "expected": "Rename useState to useStore in the hook."}
+{"raw": "Je pense que nous nous sommes trompés, euh, hier.", "expected": "Je pense que nous nous sommes trompés, euh, hier."}
+{"raw": "Wir treffen uns um 5 Uhr, um das zu besprechen.", "expected": "Wir treffen uns um 5 Uhr, um das zu besprechen."}
+{"raw": "Eu comprei um livro e um caderno.", "expected": "Eu comprei um livro e um caderno."}
+{"raw": "Ik denk dat dat goed is, uh, misschien.", "expected": "Ik denk dat dat goed is, uh, misschien."}
+{"raw": "Creo que que no es buena idea.", "expected": "Creo que que no es buena idea."}
+{"raw": "Sounds good, um, ship it.", "expected": "Sounds good, ship it."}
