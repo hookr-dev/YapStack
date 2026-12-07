@@ -7,6 +7,7 @@
  */
 import {
   PROVIDER_KINDS,
+  isKnownKind,
   findProvider,
   sameModelRef,
   uniqueProviderLabel,
@@ -304,7 +305,7 @@ export const NOT_SET_UP_MESSAGE =
  * synced from a newer build or another platform still reads Unavailable.
  */
 function kindName(kind: string): string {
-  return (PROVIDER_KINDS as Partial<Record<string, { name: string }>>)[kind]?.name ?? kind;
+  return isKnownKind(kind) ? PROVIDER_KINDS[kind].name : kind;
 }
 
 /** Why a reference can't run on this device, in the words every surface shows. */

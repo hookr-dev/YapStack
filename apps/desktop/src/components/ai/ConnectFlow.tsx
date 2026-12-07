@@ -240,11 +240,11 @@ function ConnectStep({
   const keyField = (
     <div className="space-y-1.5">
       <div className="flex items-baseline justify-between gap-2">
-        <Label htmlFor="connect-key" className="text-xs text-muted-foreground">
+        <Label htmlFor="connect-key" className="text-sm text-muted-foreground">
           API key{!info.needsKey && <span className="text-muted-foreground/70"> (optional)</span>}
         </Label>
         {info.keyUrl && (
-          <Button variant="link" size="inline" className="text-[11px]" asChild>
+          <Button variant="link" size="inline" className="text-xs" asChild>
             <a href={info.keyUrl} target="_blank" rel="noopener noreferrer">
               Get a key from {info.name}
               <ExternalLink />
@@ -259,7 +259,7 @@ function ConnectStep({
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
           placeholder={info.keyPrefix ? `${info.keyPrefix}…` : "Leave blank if the server needs none"}
-          className="h-8 pr-8 text-xs"
+          className="pr-8"
           autoFocus={info.needsKey}
           autoComplete="off"
           spellCheck={false}
@@ -274,13 +274,13 @@ function ConnectStep({
         </button>
       </div>
       {otherKind && (
-        <p role="status" className="flex flex-wrap items-baseline gap-x-1.5 text-[11px] text-muted-foreground">
+        <p role="status" className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
           This looks like {article(PROVIDER_KINDS[otherKind].name)} {PROVIDER_KINDS[otherKind].name} key.
           <Button
             type="button"
             variant="link"
             size="inline"
-            className="text-[11px]"
+            className="text-xs"
             onClick={() => onSwitchKind(otherKind, apiKey)}
           >
             Connect {PROVIDER_KINDS[otherKind].name} instead

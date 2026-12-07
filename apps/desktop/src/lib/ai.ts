@@ -168,6 +168,11 @@ export const PROVIDER_KINDS: Record<AIProviderKind, ProviderKindInfo> = {
   },
 };
 
+/** False for a kind this build doesn't know, such as one synced from a newer build. */
+export function isKnownKind(kind: string): kind is AIProviderKind {
+  return Object.prototype.hasOwnProperty.call(PROVIDER_KINDS, kind);
+}
+
 /** The kinds in `group`, in Connect's order. */
 export function kindsIn(group: ProviderGroup): AIProviderKind[] {
   return (Object.keys(PROVIDER_KINDS) as AIProviderKind[]).filter(

@@ -1,5 +1,5 @@
 import data from "./model-catalogue.json";
-import type { AIProviderKind, Provider } from "./ai";
+import { isKnownKind, type AIProviderKind, type Provider } from "./ai";
 
 /**
  * The bundled model catalogue and the rules that turn a provider's raw model
@@ -110,8 +110,8 @@ function sortOlder(kind: AIProviderKind, models: CatalogueModel[], upFront: Read
 
 /** The catalogue's name for a model, or its id. */
 export function modelDisplayName(kind: AIProviderKind, id: string): string {
-  // A kind this build doesn't know (synced from elsewhere) has no catalogue.
-  return (KINDS as Partial<Record<string, KindData>>)[kind]?.models.find((m) => m.id === id)?.name ?? id;
+  if (!isKnownKind(kind)) return id;
+  return KINDS[kind].models.find((m) => m.id === id)?.name ?? id;
 }
 
 const byId = (a: CatalogueModel, b: CatalogueModel) =>

@@ -110,8 +110,8 @@ function GalleryGroup({
   return (
     <section aria-label={title} className="space-y-1.5">
       <div className="flex items-baseline gap-2">
-        <h5 className="text-xs font-medium">{title}</h5>
-        {note && <p className="min-w-0 truncate text-[11px] text-muted-foreground">{note}</p>}
+        <h5 className="text-sm font-medium">{title}</h5>
+        {note && <p className="min-w-0 truncate text-xs text-muted-foreground">{note}</p>}
       </div>
       {children}
     </section>
@@ -129,8 +129,8 @@ function CloudTile({ kind, onConnect }: { kind: AIProviderKind; onConnect: () =>
     >
       <ProviderMark kind={kind} className="size-5 text-foreground" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs font-medium">{info.name}</span>
-        <span className="block text-[11px] text-muted-foreground">{info.tagline}</span>
+        <span className="block truncate text-sm font-medium">{info.name}</span>
+        <span className="block text-xs text-muted-foreground">{info.tagline}</span>
       </span>
       <ChevronRight className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
     </button>
@@ -151,15 +151,15 @@ function GalleryRow({
     <li className="flex items-center gap-3 px-3 py-2">
       <ProviderMark kind={kind} className="size-4 text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium">{info.name}</div>
-        <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+        <div className="text-sm font-medium">{info.name}</div>
+        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           {children}
         </div>
       </div>
       <Button
         size="sm"
         variant="outline"
-        className="h-7 shrink-0 text-xs"
+        className="shrink-0"
         onClick={onConnect}
         aria-label={`Connect ${info.name}`}
       >
@@ -180,11 +180,8 @@ function LocalStatus({ server }: { server: LocalServer | undefined }) {
   }
   if (server.state === "not-running") return <span>Not running</span>;
   return (
-    <>
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-primary" />
-      <span className="text-foreground">
-        Running · {server.models} model{server.models === 1 ? "" : "s"}
-      </span>
-    </>
+    <span className="text-foreground">
+      Running · {server.models} model{server.models === 1 ? "" : "s"}
+    </span>
   );
 }
