@@ -267,7 +267,7 @@ public final class AISettings {
     /// Rewrites text with a slot's instructions and model. On failure the caller keeps the text.
     public func rewrite(_ text: String, slotID: String) async -> RewriteOutcome {
         guard let slot = slot(slotID) else { return .skipped }
-        return await rewriter.rewrite(text, instructions: slot.prompt, choice: slot.model, config: config)
+        return await rewriter.rewrite(text, with: slot, config: config)
     }
 
     // MARK: Saving
