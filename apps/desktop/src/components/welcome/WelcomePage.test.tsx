@@ -180,8 +180,9 @@ describe("WelcomePage", () => {
       enginePhase: "downloading",
       modelDownloadProgress: 42,
       parakeetModels: [
-        { variant: initial.settings.selectedParakeetVariant, downloaded: false, approximate_size_bytes: 640_000_000 },
+        { variant: "TdtV3Int8", downloaded: false, approximate_size_bytes: 640_000_000 },
       ] as never,
+      recommendedParakeetVariant: "TdtV3Int8",
     });
     render(<WelcomePage />);
     expect(screen.getByText("Speech recognition is a one-time 640 MB download from huggingface.co.")).toBeInTheDocument();
