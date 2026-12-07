@@ -104,7 +104,7 @@ describe("Screen Recording permission at launch", () => {
     expect(commands.requestScreenCapturePermission).toHaveBeenCalledTimes(1);
     expect(recordedSource(commands)).toBe("MicOnly");
     expect(useAppStore.getState().settings.captureSource).toBe("Mixed");
-    expect(useAppStore.getState().screenCapturePermission).toBe("Denied");
+    expect(useAppStore.getState().screenCapturePermission).toBe("Requested");
   });
 
   it("not yet decided: a mic-only user is never asked", async () => {

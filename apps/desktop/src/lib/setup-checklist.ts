@@ -1,5 +1,6 @@
 import type { EnginePhase } from "@/stores/appStore";
 import type { CaptureSourceDto } from "@/lib/tauri";
+import type { ScreenCapturePermission } from "@/lib/screen-capture-permission";
 
 export type Platform = "macos" | "windows" | "other";
 
@@ -16,7 +17,7 @@ export interface SetupSnapshot {
   /// The mic check has heard sound this launch. In memory only.
   micHeard: boolean;
   captureSource: CaptureSourceDto;
-  systemAudio: PermissionState;
+  systemAudio: ScreenCapturePermission;
   hasDictated: boolean;
   /// A dictation slot is set to paste.
   pastes: boolean;
@@ -54,9 +55,11 @@ const ENGINE_STATUS: Record<EnginePhase, SetupRowStatus> = {
   error: "blocked",
 };
 
-function permissionStatus(permission: PermissionState): SetupRowStatus {
+/// "Requested" counts as blocked: macOS applies a Screen Recording grant only
+/// after a relaunch, so the relaunch helper is the next step.
+function permissionStatus(permission: ScreenCapturePermission): SetupRowStatus {
   if (permission === "Granted") return "done";
-  if (permission === "Denied") return "blocked";
+  if (permission === "Denied" || permission === "Requested") return "blocked";
   return "open";
 }
 
