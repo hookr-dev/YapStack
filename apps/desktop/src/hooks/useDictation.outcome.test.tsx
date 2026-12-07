@@ -114,7 +114,7 @@ describe("useDictation outcome hold", () => {
     renderHook(() => useDictation());
     await dictate();
     await vi.advanceTimersByTimeAsync(0);
-    expect(pillStates().at(-1)).toBe("pasted");
+    expect(pillStates()[pillStates().length - 1]).toBe("pasted");
 
     start();
     await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalledTimes(2));
