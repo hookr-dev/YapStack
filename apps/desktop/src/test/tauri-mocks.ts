@@ -212,5 +212,17 @@ export const tauriCommandsMock = () => ({
     clearLogs: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     getLogDir: vi.fn().mockResolvedValue({ status: "ok", data: "/mock/logs" }),
     revealLogDir: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+    getAgentSnippet: vi.fn().mockResolvedValue({
+      status: "ok",
+      data: {
+        kind: "ready",
+        serverPath: "/Applications/YapStack.app/Contents/MacOS/yapstack-mcp",
+        text: "claude mcp add --scope user yapstack -- '/Applications/YapStack.app/Contents/MacOS/yapstack-mcp' --client claude-code",
+      },
+    }),
+    testAgentConnection: vi.fn().mockResolvedValue({
+      status: "ok",
+      data: { verdict: "answers", tools: 6 },
+    }),
   },
 });

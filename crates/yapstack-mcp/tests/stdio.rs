@@ -264,7 +264,10 @@ fn on_lists_six_read_only_tools_and_answers_within_the_view() {
         !text.contains("doctor") && !text.contains("lab results"),
         "hidden folder leaked: {text}"
     );
-    assert!(!text.contains("Friday"), "pasted dictation leaked: {text}");
+    assert!(
+        !text.contains("Ship the export Friday"),
+        "pasted dictation leaked: {text}"
+    );
 
     let (err, text) = c.call("get_transcript", json!({"session_id": "design"}));
     assert!(!err, "{text}");

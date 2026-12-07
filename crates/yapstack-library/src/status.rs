@@ -83,7 +83,7 @@ mod tests {
         fx.note("b", "<p>hi</p>");
         fx.note_only("c", "C", "2026-12-03 09:00:00");
         fx.note("c", "<p></p>");
-        fx.dictation("d1", "paste", "2026-12-04 09:00:00", "x", "x");
+        fx.dictation("d1", "paste", "2099-06-01 12:00:00", "x", "x");
         fx.dictation("d2", "new-note", "2026-12-01 10:00:00", "y", "y");
         fx.folder("p", "Personal", None);
         fx.file("b", "p");
@@ -98,8 +98,10 @@ mod tests {
             ),
             (Some(2), Some(1), Some(1), Some(1))
         );
-        // The pasted dictation is the newest row but is out of view.
-        assert!(s.last_changed.unwrap().starts_with("2026-12-03"));
+        // The pasted dictation is the newest row but is out of view. (Notes
+        // stamp `updated_at` with the current time, so only the far-future
+        // row is checked.)
+        assert!(!s.last_changed.unwrap().starts_with("2099"));
 
         let narrow = View {
             dictations: false,
