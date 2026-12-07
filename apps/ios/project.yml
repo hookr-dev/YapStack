@@ -50,6 +50,10 @@ targets:
       path: YapStack/YapStack.entitlements
       properties:
         com.apple.security.application-groups: [group.dev.yapstack]
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app
@@ -81,6 +85,10 @@ targets:
       path: YapKeyboard/YapKeyboard.entitlements
       properties:
         com.apple.security.application-groups: [group.dev.yapstack]
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.keyboard
@@ -104,6 +112,10 @@ targets:
       path: YapWidgets/YapWidgets.entitlements
       properties:
         com.apple.security.application-groups: [group.dev.yapstack]
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.widgets
