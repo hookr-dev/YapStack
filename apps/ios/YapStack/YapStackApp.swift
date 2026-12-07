@@ -112,14 +112,6 @@ struct YapStackApp: App {
             if defaults.bool(forKey: "downloadSpeechModel") {
                 await model.downloadSpeechModel()
             }
-            if let clip = defaults.string(forKey: "benchmarkTranscription") {
-                await TranscriptionBenchmark.run(
-                    clip: URL(filePath: clip),
-                    models: defaults.integer(forKey: "benchmarkModels"),
-                    transcription: model.transcription,
-                    loader: FluidAudioModelLoader(installer: model.speechInstaller)
-                )
-            }
             #endif
         }
     }

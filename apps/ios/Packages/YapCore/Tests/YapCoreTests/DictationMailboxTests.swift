@@ -15,18 +15,18 @@ struct DictationMailboxTests {
         )
         try mailbox.post(result)
 
-        #expect(try mailbox.take(requestID: result.requestID) == result)
-        #expect(try mailbox.take(requestID: result.requestID) == nil)
+        #expect(mailbox.take(requestID: result.requestID) == result)
+        #expect(mailbox.take(requestID: result.requestID) == nil)
     }
 
     @Test func takeIgnoresOtherRequests() throws {
         try mailbox.post(DictationResult(requestID: UUID(), outcome: .transcribed("a")))
-        #expect(try mailbox.take(requestID: UUID()) == nil)
+        #expect(mailbox.take(requestID: UUID()) == nil)
     }
 
     @Test func preservesTheFailure() throws {
         let result = DictationResult(requestID: UUID(), outcome: .failed(.transcription(.speechModelMissing)))
         try mailbox.post(result)
-        #expect(try mailbox.take(requestID: result.requestID)?.outcome == .failed(.transcription(.speechModelMissing)))
+        #expect(mailbox.take(requestID: result.requestID)?.outcome == .failed(.transcription(.speechModelMissing)))
     }
 }

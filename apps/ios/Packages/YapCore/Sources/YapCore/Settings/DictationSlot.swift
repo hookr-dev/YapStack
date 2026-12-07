@@ -47,6 +47,11 @@ public struct DictationSlot: Codable, Identifiable, Equatable, Sendable {
     /// The desktop keybind. The iPhone has no keybinds and keeps it only for parity.
     public var defaultBinding: String?
 
+    /// Whether dictating with this slot sends the text to a model: AI is on and has instructions.
+    public var rewritesText: Bool {
+        model != .off && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public static let defaults: [DictationSlot] = [
         DictationSlot(
             id: "1", name: "Dictate", enabled: true, style: .standard, model: .off,
