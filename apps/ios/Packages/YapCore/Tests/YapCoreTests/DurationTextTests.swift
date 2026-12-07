@@ -15,4 +15,11 @@ struct DurationTextTests {
         #expect(TimeInterval(3_600).lengthText == "1 hr")
         #expect(TimeInterval(4_380).lengthText == "1 hr 13 min")
     }
+
+    @Test func impossibleDurationsReadAsZero() {
+        for value in [TimeInterval.nan, .infinity, -.infinity, -5] {
+            #expect(value.clockText == "0:00")
+            #expect(value.lengthText == "0 sec")
+        }
+    }
 }
