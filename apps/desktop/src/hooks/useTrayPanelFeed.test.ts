@@ -221,11 +221,11 @@ describe("useTrayPanelFeed", () => {
       status: "error",
       error: { kind: "Audio", message: "no microphone" },
     });
-    await act(async () => handlers[EVENTS.TRAY_PANEL_RUN]("start_rewind"));
+    await act(async () => handlers[EVENTS.SHELL_RUN]("start_rewind"));
     expect(projectTrayPanel(useAppStore.getState(), NOW).rewindError).toBe(
       "Couldn't start Rewind: no microphone",
     );
-    await act(async () => handlers[EVENTS.TRAY_PANEL_RUN]("start_rewind"));
+    await act(async () => handlers[EVENTS.SHELL_RUN]("start_rewind"));
     expect(projectTrayPanel(useAppStore.getState(), NOW).rewindError).toBeNull();
   });
 
