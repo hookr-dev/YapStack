@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! R3 CRR schema migration + R7 alter-wrapping.
 //!
-//! Transforms the real local schema (apps/desktop/src-tauri/src/db.rs + the db.ts
-//! out-of-band ALTERs) into a cr-sqlite-compatible one and converts each sync table
+//! Transforms the real local schema (the migrations in apps/desktop/src-tauri/src/db.rs)
+//! into a cr-sqlite-compatible one and converts each sync table
 //! to a CRR. Per T001/T003 `is_table_compatible` (tableinfo.rs:909-1001) rejects a
 //! table with ANY checked FK, ANY non-PK UNIQUE index, or a NOT-NULL-no-default
 //! non-PK column, and a single-col TEXT PK must be rebuilt `NOT NULL PRIMARY KEY`.
@@ -719,9 +719,10 @@ pub fn column_exists(conn: &Connection, table: &str, col: &str) -> Result<bool, 
     Ok(found)
 }
 
-/// The exact db.ts startup ALTERs (T001 Deliverable, db.ts:191-210): `(table, col,
-/// coldef)`. Each is applied through `crsql_alter` (R7) so a device that CRRified at
-/// the base schema version migrates without clock desync.
+/// The columns migrations v13, v14, v16 and v31 add to sync tables: `(table, col,
+/// coldef)`. A device that cut over to CRRs before those migrations ran gets each one
+/// through `crsql_alter` (R7), so it migrates without clock desync. `speaker_id` is
+/// listed only for those devices; v31 declares it for everyone else.
 pub const OUT_OF_BAND_ALTERS: &[(&str, &str, &str)] = &[
     ("segments", "speaker_id", "speaker_id INTEGER"),
     (
