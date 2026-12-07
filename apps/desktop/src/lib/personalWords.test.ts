@@ -1,8 +1,26 @@
 import { describe, it, expect } from "vitest";
-import { addSoundsLike, parseSoundsLike } from "./personalWords";
+import { MAX_PERSONAL_WORDS, addSoundsLike, canAddWord, parseSoundsLike } from "./personalWords";
 import type { PersonalWord } from "@/stores/appStore";
 
 const kube: PersonalWord = { id: "k", spelling: "Kubernetes", soundsLike: ["cooper netties"] };
+
+describe("canAddWord", () => {
+  const full: PersonalWord[] = Array.from({ length: MAX_PERSONAL_WORDS }, (_, i) => ({
+    id: `${i}`,
+    spelling: `w${i}`,
+    soundsLike: [],
+  }));
+
+  it("allows a new word below the limit", () => {
+    expect(canAddWord([kube], "YapStack")).toBe(true);
+  });
+
+  it("refuses a new word at the limit but still extends a saved one", () => {
+    expect(canAddWord(full)).toBe(false);
+    expect(canAddWord(full, "YapStack")).toBe(false);
+    expect(canAddWord(full, "w7")).toBe(true);
+  });
+});
 
 describe("parseSoundsLike", () => {
   it("splits on commas, tidies spaces and drops blanks and repeats", () => {
