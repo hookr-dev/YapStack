@@ -405,13 +405,13 @@ describe("describeModelListError", () => {
     ["timed-out", "lmstudio", "http://127.0.0.1:1234/v1", "127.0.0.1:1234 took too long to answer."],
   ] as const)("words a %s failure for %s", (failure, kind, baseUrl, summary) => {
     const d = describeModelListError(new ModelListError(failure, "raw"), kind, baseUrl);
-    expect(d).toEqual({ failure, summary });
+    expect(d).toEqual({ summary });
   });
 
   it("keeps the raw reason as detail only when the failure has no name", () => {
     expect(
       describeModelListError(new ModelListError("other", "HTTP 502"), "custom", "http://h:1/v1"),
-    ).toEqual({ failure: "other", summary: "Couldn't list models from h:1.", detail: "HTTP 502" });
+    ).toEqual({ summary: "Couldn't list models from h:1.", detail: "HTTP 502" });
   });
 });
 

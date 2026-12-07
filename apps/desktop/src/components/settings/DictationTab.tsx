@@ -5,6 +5,7 @@ import type { DictationSlot, DictationOutputAction, DictationActivationMode } fr
 import { trackDictationSlotCreated, trackDictationSlotDeleted, trackDictationSlotConfigured } from "@/lib/analytics";
 import { Switch } from "@/components/ui/switch";
 import { ModelPicker } from "@/components/ai/ModelPicker";
+import { inheritTarget } from "@/lib/ai-config";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
@@ -171,8 +172,7 @@ function SlotCard({
   onKeybindCapture: (slotId: string, binding: string) => void;
   onDelete: (id: string) => void;
 }) {
-  const dictationDefault = useAppStore((s) => s.settings.aiConfig.usageDefaults.dictation);
-  const defaultModel = useAppStore((s) => s.settings.aiConfig.defaultModel);
+  const inheritModel = useAppStore((s) => inheritTarget(s.settings.aiConfig, "dictation"));
   return (
     <div className="rounded-lg border p-3 space-y-2">
       {/* Row 1: name input + delete */}
@@ -236,7 +236,7 @@ function SlotCard({
             ariaLabel={`AI rewrite model for ${slot.name}`}
             modes="off-or-inherit"
             value={slot.model}
-            inheritTarget={dictationDefault === "inherit" ? defaultModel : dictationDefault}
+            inheritTarget={inheritModel}
             onChange={(next) => onUpdate(slot.id, { model: next })}
           />
         </div>
