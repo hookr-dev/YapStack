@@ -15,7 +15,7 @@ yapstack-library = { path = "../yapstack-library" }
 # Stdio server only. No HTTP transport, client, auth or TLS feature: the binary
 # makes no network connection (scripts/check-mcp-no-network.sh).
 rmcp = { version = "3.12", default-features = false, features = ["server"] }
-tokio = { workspace = true, features = ["rt", "macros", "time", "io-std"] }
+tokio = { workspace = true, features = ["rt", "time", "io-std"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
