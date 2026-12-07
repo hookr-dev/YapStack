@@ -1,0 +1,78 @@
+import Foundation
+
+/// Recordings on disk: one JSON index plus one audio file per recording, newest first.
+public struct RecordingStore: Sendable {
+    public let directory: URL
+
+    public init(directory: URL) {
+        self.directory = directory
+    }
+
+    private var indexURL: URL { directory.appending(path: "recordings.json", directoryHint: .notDirectory) }
+
+    public func audioURL(for recording: Recording) -> URL {
+        directory.appending(path: recording.audioFileName, directoryHint: .notDirectory)
+    }
+
+    public func load() throws -> [Recording] {
+        guard FileManager.default.fileExists(atPath: indexURL.path) else { return [] }
+        return try JSONDecoder.capture.decode([Recording].self, from: Data(contentsOf: indexURL))
+    }
+
+    @discardableResult
+    public func upsert(_ recording: Recording) throws -> [Recording] {
+        var recordings = try load()
+        if let index = recordings.firstIndex(where: { $0.id == recording.id }) {
+            recordings[index] = recording
+        } else {
+            recordings.insert(recording, at: 0)
+        }
+        try write(recordings)
+        return recordings
+    }
+
+    @discardableResult
+    public func delete(_ recording: Recording) throws -> [Recording] {
+        let recordings = try load().filter { $0.id != recording.id }
+        try write(recordings)
+        let audio = audioURL(for: recording)
+        if FileManager.default.fileExists(atPath: audio.path) {
+            try FileManager.default.removeItem(at: audio)
+        }
+        return recordings
+    }
+
+    /// Marks recordings still `capturing` from a previous run as `interrupted` and returns them.
+    /// Run once at launch, before any new recording starts.
+    public func recoverInterrupted() throws -> [Recording] {
+        var recordings = try load()
+        var recovered: [Recording] = []
+        for index in recordings.indices where recordings[index].state == .capturing {
+            recordings[index].state = .interrupted
+            recovered.append(recordings[index])
+        }
+        if !recovered.isEmpty { try write(recordings) }
+        return recovered
+    }
+
+    private func write(_ recordings: [Recording]) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try JSONEncoder.capture.encode(recordings).write(to: indexURL, options: .atomic)
+    }
+}
+
+extension JSONEncoder {
+    static var capture: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+}
+
+extension JSONDecoder {
+    static var capture: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}

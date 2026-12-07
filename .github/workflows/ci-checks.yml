@@ -291,3 +291,8 @@ jobs:
 
       - name: Test
         run: pnpm --filter @yapstack/desktop test
+
+      # The iOS colour sets are generated from the desktop tokens in index.css; fail when a
+      # token change moves an iOS colour without regenerating them.
+      - name: iOS colours match the desktop tokens
+        run: python3 apps/ios/scripts/generate_colors.py --check
