@@ -94,7 +94,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .inKeyboard(.microphone): "The keyboard couldn't use the microphone."
         case .inKeyboard(.recognition): "The keyboard couldn't transcribe that."
         case .inKeyboard(.stoppedEarly): "Recording stopped early."
-        case let .cannotDictateHere(blocker): "\(blocker.handoffReason ?? "Can't dictate here")."
+        case let .cannotDictateHere(blocker): blocker.handoffReason?.headline ?? "The keyboard can't dictate here."
         }
     }
 
