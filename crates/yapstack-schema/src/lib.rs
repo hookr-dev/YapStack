@@ -9,6 +9,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags};
 
 mod migrations;
+pub mod paths;
 
 pub use migrations::{migrations, Migration, MigrationKind, SchemaObject};
 

@@ -319,4 +319,27 @@ mod tests {
             vec![false, true, true, true]
         );
     }
+
+    #[test]
+    fn every_fixture_row_matches_its_label() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let rows = read_rows(&path).unwrap();
+            let report = evaluate(&rows);
+            let mismatches: Vec<_> = report
+                .mismatches
+                .iter()
+                .map(|(i, polished)| (&rows[*i].raw, polished))
+                .collect();
+            assert!(mismatches.is_empty(), "{}: {mismatches:#?}", path.display());
+            assert_eq!(report.labelled, report.rows, "{}", path.display());
+            for (stage, tally) in &report.tallies {
+                assert_eq!(tally.false_positives, 0, "{}: {stage:?}", path.display());
+            }
+        }
+    }
 }
