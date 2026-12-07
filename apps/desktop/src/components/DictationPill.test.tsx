@@ -118,4 +118,18 @@ describe("DictationPill", () => {
     act(() => emitDictation({ state: "error" }));
     expect(screen.getByRole("status")).toHaveTextContent(/^Dictation failed$/);
   });
+
+  it("keeps an AI failure's reason beside a failed paste", async () => {
+    await renderPill();
+    act(() =>
+      emitDictation({
+        state: "error",
+        reason: "The API key was rejected.",
+        shortcut: { keys: "⌃⇧D", hold: true },
+      }),
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Dictation failed · The API key was rejected. · hold ⌃⇧D to try again",
+    );
+  });
 });

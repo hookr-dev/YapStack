@@ -82,9 +82,10 @@ const ISSUE_TITLES = {
   error: "Dictation failed",
 } as const;
 
-export function issueToast({ issue, retry }: DictationIssueFlash): IssueToast {
+export function issueToast({ issue, retry, reason }: DictationIssueFlash): IssueToast {
   return {
     title: ISSUE_TITLES[issue],
-    detail: retry ? `${retry.hold ? "hold" : "press"} ${retry.keys} to try again` : null,
+    // One wing holds one detail: an AI failure's reason outranks the hint.
+    detail: reason ?? (retry ? `${retry.hold ? "hold" : "press"} ${retry.keys} to try again` : null),
   };
 }

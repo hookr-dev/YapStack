@@ -232,7 +232,11 @@ export function Ambient() {
       }),
       listenEvent(EVENTS.AMBIENT_FLASH, flash),
       listenEvent(EVENTS.OVERLAY_PANEL_VISIBILITY, (v) => {
-        if (v.label === WINDOWS.DICTATION) setDictationUp(v.visible);
+        if (v.label !== WINDOWS.DICTATION) return;
+        setDictationUp(v.visible);
+        // A new dictation makes the last one's delivery toast stale, so it
+        // must not come back when this pill closes.
+        if (v.visible && flashing.current?.flash.kind === "delivered") endFlash();
       }),
       listenEvent(EVENTS.AMBIENT_DICTATION, ({ state: phase, slotName }) => {
         setDictation((prev) => nextDictation(prev, phase, slotName ?? null, Date.now()));
@@ -654,10 +658,14 @@ export function AmbientSurface({
           onAnimationEnd: onFaded,
           className: cn("pointer-events-none absolute inset-x-0 animate-morph-out", edge, order),
         };
+    // A flash is news, so its wings are announced; live parts (levels, a
+    // ticking timer) are not.
+    const announce = live && l.flash ? ({ role: "status", "aria-live": "polite" } as const) : {};
     if (notch) {
       return (
         <div key={live ? l.key : `out-${l.key}`} {...props}>
           <div
+            {...announce}
             className="flex items-center justify-between px-[13px] whitespace-nowrap"
             style={{ height: display.height }}
           >
@@ -687,6 +695,7 @@ export function AmbientSurface({
       <div key={live ? l.key : `out-${l.key}`} {...props}>
         <div
           ref={live ? rowRef : undefined}
+          {...announce}
           className="mx-auto flex h-8 w-max items-center gap-2 pr-[13px] pl-[11px] whitespace-nowrap"
         >
           <span className="flex items-center gap-[7px]">{lead}</span>

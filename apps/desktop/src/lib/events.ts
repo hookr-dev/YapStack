@@ -137,6 +137,9 @@ export type DictationStateEvent = {
   slotName?: string;
   /** The slot's shortcut, display-formatted, for "try again" hints. */
   shortcut?: { keys: string; hold: boolean };
+  /** Why the AI rewrite failed, when it did and the pill stays up anyway
+   *  (a failed paste), so the reason isn't lost. */
+  reason?: string;
 };
 
 /** Where a dictation shown in the notch is; `idle` ends it. Its outcome
@@ -298,6 +301,8 @@ export interface TrayPanelSnapshot {
   /** The update pill, or null when no update is ready. `queued` once the
    *  user chose to update after the recording. */
   update: { label: string; queued: boolean } | null;
+  /** Why the last "Turn on Rewind" failed, or null. */
+  rewindError: string | null;
 }
 
 export type TrayPanelDestination = "app" | "settings" | { session: string };
@@ -342,6 +347,8 @@ export interface DictationIssueFlash {
   kind: "dictation-issue";
   issue: "no-input" | "no-speech" | "error";
   retry: { keys: string; hold: boolean } | null;
+  /** Why the AI rewrite failed, when the paste then failed too. */
+  reason?: string;
 }
 
 export interface OverlayPanelVisibility {
