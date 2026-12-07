@@ -1,25 +1,36 @@
-import { Loader2, Mic, Speaker } from "lucide-react";
+import type { ElementType } from "react";
+import { History, Loader2, Mic, Speaker } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
-import { LevelMeter } from "@/components/LevelMeter";
 import { Notice } from "@/components/Notice";
 import { PRESENCE_DOT } from "@/components/presence-dot";
-import { useCaptureLevels } from "@/hooks/useCaptureLevels";
+import { useCaptureLevelHistory } from "@/hooks/useCaptureLevels";
 import type { PresenceActionKind, ShellPresence } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
+import { rewindKeeping } from "@/lib/rewind-copy";
 import {
   BACKGROUND_CATCHING_UP,
   backgroundDownloading,
   DIAGNOSTICS_LINK,
   MIC_FALLBACK_LABEL,
-  rewindReady,
+  REWIND_LABEL,
+  rewindFill,
   SYSTEM_SOUND_LABEL,
 } from "./status-card-copy";
 
 export type StatusCardDestination = "audio" | "diagnostics";
 
-/// The title-bar status card: what the mic is doing, whether anything is
-/// being saved, any background work, and the one action a problem needs.
-/// The status words are the presence payload's; this only lays them out.
+/// Bars in each source's trace: 5.6 s of history at the 100 ms poll.
+const TRACE_LENGTH = 56;
+
+/// How a trace is inked: amber only while capture is in progress, neutral ink
+/// while Rewind listens (green is for the status dot alone), faint when the
+/// source isn't capturing.
+type TraceTone = "capture" | "live" | "off";
+
+/// The title-bar status card: one status line, a live trace per source, how
+/// much Rewind holds, any background work, and the one action a problem
+/// needs. The status words are the presence payload's; this only lays them
+/// out.
 export function StatusCard({
   presence,
   onOpenSettings,
@@ -35,29 +46,12 @@ export function StatusCard({
             <NeedsYou presence={presence} onOpenSettings={onOpenSettings} />
           </div>
         ) : (
-          <div className="flex items-start gap-2.5 px-3.5 pt-3 pb-1">
-            <span
-              className={cn(
-                "mt-1.5 size-2 shrink-0 rounded-full",
-                PRESENCE_DOT[presence.state],
-              )}
-              aria-hidden
-            />
-            <div className="min-w-0">
-              <p className="text-sm font-medium">{presence.title}</p>
-              {presence.detail && (
-                <p className="text-xs text-muted-foreground">{presence.detail}</p>
-              )}
-            </div>
-          </div>
+          <StatusLine presence={presence} />
         ))}
 
-      <div className="space-y-2.5 px-3.5 pt-2 pb-3">
-        {presence && (
-          <p className="text-xs text-muted-foreground">{presence.kept}</p>
-        )}
+      <div className="space-y-3 px-3.5 pt-2.5 pb-3">
+        <Signals presence={presence} />
         <BackgroundWork />
-        <Levels showRewind={presence?.state === "rewind_on"} />
       </div>
 
       <button
@@ -67,6 +61,36 @@ export function StatusCard({
       >
         {DIAGNOSTICS_LINK}
       </button>
+    </div>
+  );
+}
+
+/// The dot and the presence words. Ready also says what Rewind is keeping,
+/// at the length set in Settings.
+function StatusLine({ presence }: { presence: ShellPresence }) {
+  const bufferSeconds = useAppStore((s) => s.settings.bufferMaxSeconds);
+  return (
+    <div className="px-3.5 pt-3 pb-1">
+      <div className="flex items-center gap-2">
+        <span
+          className={cn(
+            "size-2 shrink-0 rounded-full",
+            PRESENCE_DOT[presence.state],
+          )}
+          aria-hidden
+        />
+        <p className="min-w-0 truncate text-sm">
+          <span className="font-medium">{presence.title}</span>
+          {presence.detail && (
+            <span className="text-muted-foreground"> · {presence.detail}</span>
+          )}
+        </p>
+      </div>
+      {presence.state === "rewind_on" && (
+        <p className="mt-0.5 pl-4 text-xs text-muted-foreground">
+          {rewindKeeping(bufferSeconds)}
+        </p>
+      )}
     </div>
   );
 }
@@ -126,8 +150,10 @@ function BackgroundWork() {
   );
 }
 
-function Levels({ showRewind }: { showRewind: boolean }) {
-  const levels = useCaptureLevels();
+/// One block per captured source, then Rewind's fill while it's on: a label
+/// line over the drawn signal.
+function Signals({ presence }: { presence: ShellPresence | null }) {
+  const history = useCaptureLevelHistory(TRACE_LENGTH);
   const captureSource = useAppStore((s) => s.settings.captureSource);
   const micActive = useAppStore((s) => s.captureStatus?.mic_active ?? false);
   const systemActive = useAppStore(
@@ -140,6 +166,8 @@ function Levels({ showRewind }: { showRewind: boolean }) {
       s.devices.find((d) => d.id === id) ?? s.devices.find((d) => d.name === id)
     )?.name ?? null;
   });
+  // The fuller ring is what Rewind can reach back over; whole seconds keep
+  // this from re-rendering on every buffer tick.
   const rewindSeconds = useAppStore((s) =>
     Math.floor(
       Math.max(
@@ -148,30 +176,157 @@ function Levels({ showRewind }: { showRewind: boolean }) {
       ),
     ),
   );
+  const rewindCapacity = useAppStore((s) =>
+    Math.max(
+      s.bufferInfo?.mic?.capacity_seconds ?? 0,
+      s.bufferInfo?.system?.capacity_seconds ?? 0,
+    ),
+  );
+
+  const liveTone: TraceTone = presence?.state === "capture" ? "capture" : "live";
+  const showRewind = presence?.state === "rewind_on" && rewindCapacity > 0;
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-3">
       {captureSource !== "SystemOnly" && (
-        <LevelMeter
+        <SourceRow
           label={micName ?? MIC_FALLBACK_LABEL}
-          rms={levels.mic}
           Icon={Mic}
-          active={micActive}
+          levels={history.mic}
+          tone={micActive ? liveTone : "off"}
         />
       )}
       {captureSource !== "MicOnly" && (
-        <LevelMeter
+        <SourceRow
           label={SYSTEM_SOUND_LABEL}
-          rms={levels.system}
           Icon={Speaker}
-          active={systemActive}
+          levels={history.system}
+          tone={systemActive ? liveTone : "off"}
         />
       )}
-      {showRewind && rewindSeconds > 0 && (
-        <p className="text-2xs text-muted-foreground tabular-nums">
-          {rewindReady(rewindSeconds)}
-        </p>
+      {showRewind && (
+        <RewindRow seconds={rewindSeconds} capacity={rewindCapacity} />
       )}
+    </div>
+  );
+}
+
+/// RMS for speech sits around 0.01–0.5; a square-root curve lifts quiet
+/// speech so the trace moves visibly for a normal voice.
+const toFraction = (rms: number) => Math.min(1, Math.sqrt(rms) * 1.4);
+
+const TRACE_INK: Record<TraceTone, string> = {
+  capture: "bg-capture",
+  live: "bg-listening",
+  off: "bg-muted-foreground/25",
+};
+
+function SignalLabel({
+  Icon,
+  label,
+  on,
+  aside,
+}: {
+  Icon: ElementType;
+  label: string;
+  on: boolean;
+  aside?: string;
+}) {
+  return (
+    <div className="flex items-center gap-2 text-xs">
+      <Icon
+        className={cn(
+          "size-3.5 shrink-0",
+          on ? "text-foreground" : "text-muted-foreground/60",
+        )}
+        aria-hidden
+      />
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate",
+          on ? "text-foreground" : "text-muted-foreground",
+        )}
+      >
+        {label}
+      </span>
+      {aside && (
+        <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+          {aside}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function SourceRow({
+  label,
+  Icon,
+  levels,
+  tone,
+}: {
+  label: string;
+  Icon: ElementType;
+  levels: number[];
+  tone: TraceTone;
+}) {
+  const on = tone !== "off";
+  const fractions = levels.map((l) => (on ? toFraction(l) : 0));
+  const now = fractions[fractions.length - 1] ?? 0;
+  return (
+    <div className="space-y-1.5">
+      <SignalLabel Icon={Icon} label={label} on={on} />
+      <div
+        role="meter"
+        aria-label={`${label} level`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(now * 100)}
+        className="h-6"
+      >
+        {/* Rolling trace, newest on the right, fading out to the left. */}
+        <div className="flex h-full items-center gap-0.5 mask-l-from-50% motion-reduce:hidden">
+          {fractions.map((f, i) => (
+            <span
+              key={i}
+              className={cn("min-w-px flex-1 rounded-full", TRACE_INK[tone])}
+              style={{ height: `${Math.max(10, f * 100)}%` }}
+            />
+          ))}
+        </div>
+        {/* Reduced motion: a still bar holding the current level. */}
+        <div className="hidden h-full items-center motion-reduce:flex">
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className={cn("h-full rounded-full", TRACE_INK[tone])}
+              style={{ width: `${now * 100}%` }}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RewindRow({ seconds, capacity }: { seconds: number; capacity: number }) {
+  const fraction = Math.min(1, seconds / capacity);
+  const fill = rewindFill(seconds, capacity);
+  return (
+    <div className="space-y-2">
+      <SignalLabel Icon={History} label={REWIND_LABEL} on aside={fill} />
+      <div
+        role="meter"
+        aria-label={REWIND_LABEL}
+        aria-valuemin={0}
+        aria-valuemax={Math.round(capacity)}
+        aria-valuenow={Math.floor(seconds)}
+        aria-valuetext={fill}
+        className="h-1 overflow-hidden rounded-full bg-muted"
+      >
+        <div
+          className="h-full rounded-full bg-listening transition-[width] duration-(--duration-state) ease-(--ease-state)"
+          style={{ width: `${fraction * 100}%` }}
+        />
+      </div>
     </div>
   );
 }
