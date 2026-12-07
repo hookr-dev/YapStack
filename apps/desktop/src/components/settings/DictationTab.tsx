@@ -10,6 +10,7 @@ import type {
 import { trackDictationSlotCreated, trackDictationSlotDeleted, trackDictationSlotConfigured } from "@/lib/analytics";
 import { Switch } from "@/components/ui/switch";
 import { ModelPicker } from "@/components/ai/ModelPicker";
+import { inheritTarget } from "@/lib/ai-config";
 import { Slider } from "@/components/ui/slider";
 import { Button } from "@/components/ui/button";
 import { KbdKeys } from "@/components/ui/kbd";
@@ -286,14 +287,12 @@ function SlotItem({
   onKeybindCapture: (slotId: string, binding: string) => void;
   onDelete: (id: string) => void;
 }) {
-  const dictationDefault = useAppStore((s) => s.settings.aiConfig.usageDefaults.dictation);
-  const defaultModel = useAppStore((s) => s.settings.aiConfig.defaultModel);
-  const inheritTarget = dictationDefault === "inherit" ? defaultModel : dictationDefault;
+  const inheritModel = useAppStore((s) => inheritTarget(s.settings.aiConfig, "dictation"));
   const style = STYLES.find((s) => s.value === slot.style);
   const outputAction = slot.outputAction ?? "paste";
   const name = slot.name.trim() || "Untitled slot";
 
-  const aiModel = slot.model === "off" ? null : slot.model === "inherit" ? inheritTarget?.model : slot.model.model;
+  const aiModel = slot.model === "off" ? null : slot.model === "inherit" ? inheritModel?.model : slot.model.model;
   const ai = slot.model === "off" ? null : slot.prompt.trim() ? `AI rewrite${aiModel ? ` with ${aiModel}` : ""}` : "AI rewrite, no instructions";
   const summary = [style?.label, ai, OUTPUT_SHORT[outputAction]].filter(Boolean).join(" · ");
 
@@ -355,7 +354,7 @@ function SlotItem({
             variant="field"
             modes="off-or-inherit"
             value={slot.model}
-            inheritTarget={inheritTarget}
+            inheritTarget={inheritModel}
             onChange={(next) => onUpdate(slot.id, { model: next })}
           />
         }

@@ -9,6 +9,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ModelPicker } from "@/components/ai/ModelPicker";
+import { inheritTarget } from "@/lib/ai-config";
 import {
   ItemDeleteButton,
   ItemField,
@@ -49,9 +50,7 @@ export function InsightItem({
   onUpdate: (id: string, updates: Partial<Insight>) => void;
   onDelete: (id: string) => void;
 }) {
-  const insightsDefault = useAppStore((s) => s.settings.aiConfig.usageDefaults.insights);
-  const defaultModel = useAppStore((s) => s.settings.aiConfig.defaultModel);
-  const inheritTarget = insightsDefault === "inherit" ? defaultModel : insightsDefault;
+  const inheritModel = useAppStore((s) => inheritTarget(s.settings.aiConfig, "insights"));
   const name = insight.name.trim() || "New Insight";
 
   const handleTypeChange = (next: InsightType) => {
@@ -80,7 +79,7 @@ export function InsightItem({
 
   const typeLabel = INSIGHT_TYPE_OPTIONS.find((o) => o.value === insight.type)?.label;
   const cadenceLabel = CADENCE_PRESET_OPTIONS.find((o) => o.value === insight.trigger.preset)?.label;
-  const modelLabel = insight.model === "inherit" ? inheritTarget?.model : insight.model.model;
+  const modelLabel = insight.model === "inherit" ? inheritModel?.model : insight.model.model;
   const summary = [typeLabel, cadenceLabel, modelLabel].filter(Boolean).join(" · ");
 
   return (
@@ -150,7 +149,7 @@ export function InsightItem({
             variant="field"
             modes="inherit"
             value={insight.model}
-            inheritTarget={inheritTarget}
+            inheritTarget={inheritModel}
             onChange={(next) => onUpdate(insight.id, { model: next })}
           />
         }
