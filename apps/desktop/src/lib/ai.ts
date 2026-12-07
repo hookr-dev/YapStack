@@ -725,7 +725,7 @@ function messageText(content: ChatCompletionMessageParam["content"]): string {
 }
 
 /** Translate the loop's Chat Completions messages into Responses input items. */
-export function toResponsesInput(messages: ChatRequestMessage[]): ResponseInputItem[] {
+function toResponsesInput(messages: ChatRequestMessage[]): ResponseInputItem[] {
   const items: ResponseInputItem[] = [];
   for (const m of messages) {
     switch (m.role) {
@@ -759,16 +759,13 @@ export function toResponsesInput(messages: ChatRequestMessage[]): ResponseInputI
           output: messageText(m.content),
         });
         break;
-      case "function":
-        // Legacy role; the chat loop never produces it.
-        break;
     }
   }
   return items;
 }
 
 /** Translate Chat Completions tool definitions into Responses function tools. */
-export function toResponsesTools(tools: ChatCompletionTool[]): FunctionTool[] {
+function toResponsesTools(tools: ChatCompletionTool[]): FunctionTool[] {
   return tools.flatMap((t) =>
     t.type === "function"
       ? [
@@ -824,6 +821,10 @@ async function* streamResponsesWithTools(
         throw new Error(
           event.response.error?.message ?? "The AI server couldn't finish the response.",
         );
+      case "response.incomplete": {
+        const reason = event.response.incomplete_details?.reason;
+        throw new Error(`The response stopped before it finished${reason ? ` (${reason})` : ""}.`);
+      }
       case "error":
         throw new Error(event.message);
     }
