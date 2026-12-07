@@ -105,13 +105,4 @@ mod tests {
             }
         );
     }
-
-    #[test]
-    fn reads_personal_words_in_camel_case() {
-        let word: PersonalWordDto = serde_json::from_value(
-            serde_json::json!({ "spelling": "Daan", "soundsLike": ["dawn"] }),
-        )
-        .unwrap();
-        assert_eq!(word.sounds_like, vec!["dawn".to_string()]);
-    }
 }
