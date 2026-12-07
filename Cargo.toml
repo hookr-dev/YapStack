@@ -9,6 +9,7 @@ members = [
     "crates/yapstack-entitlements",
     "crates/yapstack-server",
     "crates/yapstack-sync",
+    "crates/yapstack-polish",
     "apps/desktop/src-tauri",
 ]
 
