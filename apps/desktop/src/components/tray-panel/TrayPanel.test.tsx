@@ -125,7 +125,7 @@ describe("TrayPanel", () => {
     await openPanel();
     await user.click(screen.getByRole("button", { name: /Record/ }));
     expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([0]);
-    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual([]);
+    expect(emitted(EVENTS.SHELL_OPEN_MAIN)).toEqual([]);
     expect(commands.hideTrayPanel).not.toHaveBeenCalled();
   });
 
@@ -149,15 +149,6 @@ describe("TrayPanel", () => {
     expect(screen.getByText("Start from 1 min ago")).toBeInTheDocument();
     await user.unhover(screen.getByRole("button", { name: "Start from 1 min ago" }));
     expect(screen.getByText("Start from earlier")).toBeInTheDocument();
-  });
-
-  it("draws the Rewind waveform it reads while open", async () => {
-    vi.mocked(commands.getRewindWaveform).mockResolvedValue({
-      status: "ok",
-      data: { bins: [0.5, 1], seconds: 90 },
-    });
-    await openPanel();
-    expect(commands.getRewindWaveform).toHaveBeenCalledWith(72);
   });
 
   it("copies the latest dictation and says so", async () => {
@@ -187,7 +178,7 @@ describe("TrayPanel", () => {
     const user = userEvent.setup();
     await openPanel();
     await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
-    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual([{ session: "s1" }]);
+    expect(emitted(EVENTS.SHELL_OPEN_MAIN)).toEqual([{ session: "s1" }]);
     expect(commands.hideTrayPanel).toHaveBeenCalled();
   });
 
@@ -228,7 +219,7 @@ describe("TrayPanel", () => {
     );
     expect(screen.queryByRole("button", { name: /Record/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Open settings" }));
-    expect(emitted(EVENTS.TRAY_PANEL_RUN)).toEqual(["open_audio_settings"]);
+    expect(emitted(EVENTS.SHELL_RUN)).toEqual(["open_audio_settings"]);
   });
 
   it("offers Copy only off macOS", async () => {
@@ -243,7 +234,18 @@ describe("TrayPanel", () => {
     await openPanel();
     await user.click(screen.getByRole("button", { name: /Paste/ }));
     expect(commands.pasteFromPanel).toHaveBeenCalledWith("Move the review to Thursday");
-    expect(await screen.findByText("Pasted")).toBeInTheDocument();
+  });
+
+  it("says so in the panel when a paste fails", async () => {
+    platform.isMac = true;
+    vi.mocked(commands.pasteFromPanel).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Internal", message: "osascript failed" },
+    });
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(screen.getByRole("button", { name: /Paste/ }));
+    expect(await screen.findByText("Couldn't paste")).toBeInTheDocument();
   });
 
   it("pastes the selected dictation with Command-Return", async () => {

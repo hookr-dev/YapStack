@@ -226,18 +226,18 @@ export function Ambient() {
       },
       fix: (kind) => {
         dispatch({ type: "dismiss" });
-        void emitEvent(EVENTS.TRAY_PANEL_RUN, kind);
+        void emitEvent(EVENTS.SHELL_RUN, kind);
       },
       open: () => {
         dispatch({ type: "dismiss" });
-        void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, "app");
+        void emitEvent(EVENTS.SHELL_OPEN_MAIN, "app");
       },
-      installUpdate: () => void emitEvent(EVENTS.TRAY_PANEL_RUN, "install_update"),
+      installUpdate: () => void emitEvent(EVENTS.SHELL_RUN, "install_update"),
       collapse: () => dispatch({ type: "collapse" }),
       tearOff: () => void emitEvent(EVENTS.INSIGHT_PLACE, "torn"),
       pick: (insightId) => void emitEvent(EVENTS.INSIGHT_CHANGE_ACTIVE, { insightId }),
       off: () => void emitEvent(EVENTS.INSIGHT_HIDE_REQUEST),
-      openSettings: () => void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, "settings"),
+      openSettings: () => void emitEvent(EVENTS.SHELL_OPEN_MAIN, "settings"),
     }),
     [],
   );

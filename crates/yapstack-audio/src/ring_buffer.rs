@@ -382,25 +382,12 @@ impl AudioRingBuffer {
         let start_pos = write_pos - to_read;
         let start_offset = start_pos % self.capacity;
 
-        let mut sum_sq: f64 = 0.0;
-        if start_offset + to_read <= self.capacity {
-            for i in 0..to_read {
-                let s = f32::from_bits(self.buffer[start_offset + i].load(Ordering::Relaxed));
-                sum_sq += (s as f64) * (s as f64);
-            }
-        } else {
-            let first = self.capacity - start_offset;
-            for i in 0..first {
-                let s = f32::from_bits(self.buffer[start_offset + i].load(Ordering::Relaxed));
-                sum_sq += (s as f64) * (s as f64);
-            }
-            for i in 0..(to_read - first) {
-                let s = f32::from_bits(self.buffer[i].load(Ordering::Relaxed));
-                sum_sq += (s as f64) * (s as f64);
-            }
-        }
-
-        Some((sum_sq / to_read as f64).sqrt() as f32)
+        let first = to_read.min(self.capacity - start_offset);
+        let load = |i: usize| f32::from_bits(self.buffer[i].load(Ordering::Relaxed));
+        let samples = (start_offset..start_offset + first)
+            .map(load)
+            .chain((0..to_read - first).map(load));
+        Some(crate::levels::rms(samples))
     }
 
     /// Peak levels of the last `window_samples` samples in `bins` bins (see

@@ -11,6 +11,7 @@ import {
 import { useShellPresence } from "@/hooks/useShellPresence";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { isMac } from "@/lib/utils";
+import { applyTheme } from "@/lib/theme";
 import {
   TrayPanelView,
   type ItemOutcome,
@@ -24,19 +25,6 @@ const OUTCOME_MS = 1500;
 
 const ACCESSIBILITY_SETTINGS =
   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-
-function applyTheme(theme: TrayPanelSnapshot["theme"]) {
-  const query = window.matchMedia("(prefers-color-scheme: dark)");
-  const apply = () =>
-    document.documentElement.classList.toggle(
-      "dark",
-      theme === "dark" || (theme === "system" && query.matches),
-    );
-  apply();
-  if (theme !== "system") return;
-  query.addEventListener("change", apply);
-  return () => query.removeEventListener("change", apply);
-}
 
 function availableSeconds(buffer: BufferStatusDto): number {
   return Math.max(
@@ -152,7 +140,7 @@ export function TrayPanel() {
         void (seconds === "all"
           ? emitEvent(EVENTS.TRAY_NEW_SESSION_ALL)
           : emitEvent(EVENTS.TRAY_NEW_SESSION, seconds)),
-      run: (action) => void emitEvent(EVENTS.TRAY_PANEL_RUN, action),
+      run: (action) => void emitEvent(EVENTS.SHELL_RUN, action),
       copy: (item) => {
         void commands.clipboardPaste(item.text, false).then((r) => {
           const ok = r.status === "ok";
@@ -163,11 +151,8 @@ export function TrayPanel() {
         void commands.pasteFromPanel(item.text).then((r) => {
           if (r.status === "error") {
             flash({ id: item.id, ok: false, label: "Couldn't paste" });
-          } else if (r.data === "needs_accessibility") {
-            setNeedsAccessibility(true);
           } else {
-            setNeedsAccessibility(false);
-            flash({ id: item.id, ok: true, label: "Pasted" });
+            setNeedsAccessibility(r.data === "needs_accessibility");
           }
         });
       },
@@ -176,7 +161,7 @@ export function TrayPanel() {
         void commands.hideTrayPanel();
       },
       open: (destination) => {
-        void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, destination);
+        void emitEvent(EVENTS.SHELL_OPEN_MAIN, destination);
         void commands.hideTrayPanel();
       },
       setHideText: (hide) => void emitEvent(EVENTS.TRAY_PANEL_SET_HIDE_TEXT, hide),

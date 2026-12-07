@@ -24,12 +24,16 @@ pub fn level_from_amplitude(amplitude: f32) -> f32 {
 }
 
 /// Root mean square of `samples`, or 0 when empty.
-pub fn rms(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
+pub fn rms(samples: impl IntoIterator<Item = f32>) -> f32 {
+    let (sum, count) = samples
+        .into_iter()
+        .fold((0.0f64, 0usize), |(sum, count), s| {
+            (sum + f64::from(s) * f64::from(s), count + 1)
+        });
+    if count == 0 {
         return 0.0;
     }
-    let sum: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
-    (sum / samples.len() as f64).sqrt() as f32
+    (sum / count as f64).sqrt() as f32
 }
 
 /// A smoothed live level. Each frame's RMS moves the level toward that
@@ -56,10 +60,6 @@ impl LevelEnvelope {
         };
         let alpha = 1.0 - (-frame_secs.max(0.0) / tau).exp();
         self.level += (target - self.level) * alpha;
-        self.level
-    }
-
-    pub fn level(&self) -> f32 {
         self.level
     }
 }
