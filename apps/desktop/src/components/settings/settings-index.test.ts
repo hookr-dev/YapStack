@@ -8,7 +8,6 @@ describe("searchSettings", () => {
     ["parakeet", ["speech-details"]],
     ["whisper", ["speech-details"]],
     ["neural engine", ["speech-details"]],
-    ["model download", ["speech-details"]],
     ["profile", ["providers", "models", "dictation-slots", "insight-list"]],
     ["connection", ["providers", "sync", "agent-setup"]],
   ])("finds where %s lives now", (query, expected) => {

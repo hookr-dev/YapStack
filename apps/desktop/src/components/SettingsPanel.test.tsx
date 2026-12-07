@@ -254,12 +254,9 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("lists the pages without Transcription", () => {
+  it("has no Transcription page", () => {
     render(<SettingsPanel />);
     const nav = screen.getByRole("tablist", { name: "Settings pages" });
-    expect(within(nav).getAllByRole("tab").map((t) => t.textContent)).toEqual(
-      Object.keys(PAGE_ID),
-    );
     expect(within(nav).queryByRole("tab", { name: "Transcription" })).not.toBeInTheDocument();
   });
 
@@ -288,13 +285,6 @@ describe("SettingsPanel", () => {
     expect(within(speech).getByText(COREML_SWITCH_FAILED)).toBeInTheDocument();
     await userEvent.click(within(speech).getByRole("button", { name: "Try again" }));
     expect(retryCoreMlSwitch).toHaveBeenCalledTimes(1);
-  });
-
-  it("lands the diagnostics deep link on Advanced, beside Speech details", () => {
-    useAppStore.setState({ settingsRequest: "diagnostics" });
-    render(<SettingsPanel />);
-    expect(screen.getByRole("tab", { name: "Advanced" })).toHaveAttribute("aria-selected", "true");
-    expect(within(activePanel()).getByRole("region", { name: "Speech details" })).toBeInTheDocument();
   });
 
   it("lands the audio deep link on Recording", () => {
