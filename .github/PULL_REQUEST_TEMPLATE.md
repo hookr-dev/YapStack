@@ -2,7 +2,7 @@
 Thanks for the PR. A few quick reminders before you submit:
 
 - Run `pnpm check` locally. CI also runs the Rust checks on Windows (see AGENTS.md § Keeping CI green).
-- Update CHANGELOG.md under `## [Unreleased]` if your change is user-visible.
+- Add a changelog.d/ fragment (see changelog.d/README.md) if your change is user-visible.
 - Keep the diff focused — one logical change per PR.
 - For UI changes, exercise the feature in a browser before submitting.
 -->
@@ -33,6 +33,6 @@ Thanks for the PR. A few quick reminders before you submit:
 ## Checklist
 
 - [ ] `pnpm check` passes locally
-- [ ] CHANGELOG.md updated (or change is not user-visible)
+- [ ] changelog.d/ fragment added (or change is not user-visible)
 - [ ] Docs updated if behavior or APIs changed
 - [ ] No secrets, PII, or large binaries committed

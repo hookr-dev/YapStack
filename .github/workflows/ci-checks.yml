@@ -33,6 +33,10 @@ jobs:
         # ProseMirror and React break at runtime when two versions are loaded.
         run: node scripts/check-lockfile-singletons.mjs
 
+      - name: Check changelog fragments
+        # The same `changelog:check` script `pnpm check` runs.
+        run: npm run --silent changelog:check
+
   rust:
     name: Rust (macos-latest)
     runs-on: macos-latest
