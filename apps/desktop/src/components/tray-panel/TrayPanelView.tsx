@@ -318,6 +318,11 @@ export function TrayPanelView({
           </div>
         </div>
         {detail && <p className="ml-[22px] truncate text-xs text-muted-foreground">{detail}</p>}
+        {snapshot?.rewindError && (
+          <p role="alert" className="ml-[22px] truncate text-xs text-destructive">
+            {snapshot.rewindError}
+          </p>
+        )}
         {needsYou && presence.action && (
           <InkButton className="mt-2 ml-[22px]" onClick={() => actions.run(presence.action!.kind)}>
             {presence.action.label}
