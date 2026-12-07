@@ -6,7 +6,7 @@ import { register as registerGlobalShortcut, unregister as unregisterGlobalShort
 import { useAppStore } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { EVENTS, WINDOWS, listenEvent, emitEvent, type BubbleState } from "@/lib/events";
-import { resolveAndCreateClient, markdownToBasicHtml } from "@/lib/ai";
+import { resolveAndCreateClient, markdownToBasicHtml, describeAIRequestError } from "@/lib/ai";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
 import { trackDictationStarted, trackDictationCompleted, trackDictationFailed, trackDictationCancelled } from "@/lib/analytics";
@@ -19,9 +19,19 @@ const CANCEL_DISPLAY_MS = 450;
 // How long to wait after stopLiveTranscription for the part to be finalized
 // (session-part-ready) so we can delete it on cancel. Past this we give up.
 const CANCEL_WAV_GRACE_MS = 1500;
+// Long enough to read the reason and reach "Open provider" after the paste lands.
+const AI_FAILED_DISPLAY_MS = 6000;
+
+type DeliveredState = "pasted" | "copied" | "note-created";
+
+const RAW_DELIVERY: Record<DeliveredState, BubbleState> = {
+  pasted: "pasted-raw",
+  copied: "copied-raw",
+  "note-created": "note-created-raw",
+};
 
 const BUBBLE_WIDTH = 220;
-const BUBBLE_HEIGHT = 96;
+const BUBBLE_HEIGHT = 104;
 const BOTTOM_MARGIN = 30;
 
 const ENERGY_SILENCE_THRESHOLD = 0.005;
@@ -109,6 +119,13 @@ async function focusMainWindow() {
   }
 }
 
+function openAISettings() {
+  const store = useAppStore.getState();
+  store.setSettingsRequest("ai");
+  store.navigateTo("settings");
+  focusMainWindow();
+}
+
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
 export function useDictation() {
   const stateRef = useRef<DictationState>("idle");
@@ -132,6 +149,16 @@ export function useDictation() {
   // awaits any pending restore before invoking the backend.
   const pendingDuckRef = useRef<Promise<unknown> | null>(null);
   const pendingRestoreRef = useRef<Promise<void> | null>(null);
+
+  useEffect(() => {
+    const unlisten = listenEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS, () => {
+      hideBubble();
+      openAISettings();
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
 
   useEffect(() => {
     // Typed read defeats TS control-flow narrowing of stateRef.current after
@@ -448,13 +475,11 @@ export function useDictation() {
           return;
         }
 
-        // AI processing — gated on the slot having a Profile assigned and a
-        // prompt to apply. resolveAndCreateClient throws when the Profile
-        // can't be resolved (deleted, points at a deleted Connection, etc.);
-        // we catch and fall through to the raw transcription so the user
-        // always gets *something* delivered, with the error logged. This
-        // matches the prior behaviour where a misconfigured provider quietly
-        // delivered raw text rather than failing the dictation outright.
+        // The AI rewrite runs when the slot has a Profile assigned and a
+        // prompt to apply. On any failure the raw transcription is still
+        // delivered and the failure is surfaced after delivery. Never retried
+        // through another Profile or provider.
+        let aiFailureReason: string | null = null;
         if (slot.profileId !== null && slot.prompt) {
           stateRef.current = "processing";
           emitBubbleState("processing", slot.name);
@@ -475,12 +500,15 @@ export function useDictation() {
               { signal: abort.signal },
             );
             const processed = response.choices[0]?.message?.content;
-            if (processed) {
+            if (processed?.trim()) {
               text = processed.trim();
+            } else {
+              aiFailureReason = "The model returned no text.";
             }
           } catch (aiErr) {
             if (abort.signal.aborted) return;
-            console.error("AI processing failed, using raw text:", aiErr);
+            console.error("AI rewrite failed, delivering raw text:", aiErr);
+            aiFailureReason = describeAIRequestError(aiErr);
           }
         }
 
@@ -489,7 +517,7 @@ export function useDictation() {
         // Output based on slot action
         const action = slot.outputAction ?? "paste";
 
-        let resultState: BubbleState;
+        let resultState: DeliveredState | "error";
         let noteSessionId: string | null = null;
 
         if (action === "new-note") {
@@ -527,11 +555,14 @@ export function useDictation() {
 
         if (phase() === "cancelling") return;
 
+        const aiRewritten =
+          slot.profileId !== null && !!slot.prompt && aiFailureReason === null;
+
         trackDictationCompleted({
           slot_id: slotIdRef.current,
           duration_ms: Date.now() - startTimeRef.current,
           transcription_length: text.length,
-          ai_processed: slot.profileId !== null && slot.prompt ? 1 : 0,
+          ai_processed: aiRewritten ? 1 : 0,
           output_action: action,
         });
 
@@ -550,7 +581,7 @@ export function useDictation() {
             slot_name: slot.name,
             input_text: inputText,
             output_text: text,
-            ai_enabled: slot.profileId !== null && slot.prompt ? 1 : 0,
+            ai_enabled: aiRewritten ? 1 : 0,
             ai_prompt: slot.profileId !== null ? slot.prompt : null,
             output_action: action,
             wav_file_path: wavInfoRef.current?.path ?? null,
@@ -571,6 +602,19 @@ export function useDictation() {
             hideBubble();
             setIdle();
           }, 1200);
+        } else if (aiFailureReason !== null) {
+          // The bubble is the one surface for this outcome. Dictation is free
+          // again at once; the bubble stays up unless a new dictation took it.
+          await emitEvent(EVENTS.DICTATION_STATE, {
+            state: RAW_DELIVERY[resultState],
+            reason: aiFailureReason,
+          }).catch(() => {});
+          await showBubble();
+          const shownFor = dictationIdRef.current;
+          setIdle();
+          setTimeout(() => {
+            if (dictationIdRef.current === shownFor) hideBubble();
+          }, AI_FAILED_DISPLAY_MS);
         } else {
           // Success: hide immediately. Paste path already hid the bubble
           // pre-paste for focus transfer; copy/note paths hide it here.

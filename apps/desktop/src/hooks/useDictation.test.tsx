@@ -1,0 +1,231 @@
+import { renderHook, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  tauriCoreMock,
+  tauriEventMock,
+  tauriWindowMock,
+  tauriDpiMock,
+  tauriWebviewWindowMock,
+  tauriSqlMock,
+  tauriCommandsMock,
+} from "@/test/tauri-mocks";
+import type { AIConfig } from "@/lib/ai";
+
+const { providerFetchMock, insertDictationHistoryMock } = vi.hoisted(() => ({
+  providerFetchMock: vi.fn(),
+  insertDictationHistoryMock: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
+vi.mock("@tauri-apps/api/event", () => tauriEventMock());
+vi.mock("@tauri-apps/api/window", () => tauriWindowMock());
+vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
+vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
+vi.mock("@tauri-apps/plugin-global-shortcut", () => ({
+  register: vi.fn().mockResolvedValue(undefined),
+  unregister: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@tauri-apps/plugin-http", () => ({ fetch: providerFetchMock }));
+vi.mock("@/lib/db-backend", () => tauriSqlMock());
+vi.mock("@/lib/tauri", () => tauriCommandsMock());
+vi.mock("@aptabase/tauri", () => ({
+  trackEvent: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+}));
+vi.mock("@/lib/db", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/db")>("@/lib/db");
+  return { ...actual, insertDictationHistory: insertDictationHistoryMock };
+});
+
+import { listen, emit } from "@tauri-apps/api/event";
+import { toast } from "sonner";
+import { commands } from "@/lib/tauri";
+import { useAppStore } from "@/stores/appStore";
+import { EVENTS } from "@/lib/events";
+import { useDictation } from "./useDictation";
+
+const PROVIDER_A = "https://provider-a.test/v1";
+const PROVIDER_B = "https://provider-b.test/v1";
+
+const CONFIG: AIConfig = {
+  connections: [
+    { id: "c-a", name: "Provider A", kind: "openai", baseUrl: PROVIDER_A, apiKey: "sk-bad" },
+    { id: "c-b", name: "Provider B", kind: "openai", baseUrl: PROVIDER_B, apiKey: "sk-good" },
+  ],
+  profiles: [
+    { id: "p-a", name: "A", connectionId: "c-a", model: "model-a" },
+    { id: "p-b", name: "B", connectionId: "c-b", model: "model-b" },
+  ],
+  assignments: { chatProfileId: "p-b", aiActionsProfileId: "p-b" },
+};
+
+const SPOKEN = "um so send the report by friday";
+
+function jsonResponse(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function completion(content: string) {
+  return jsonResponse(200, {
+    id: "c1",
+    object: "chat.completion",
+    created: 0,
+    model: "model-a",
+    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+  });
+}
+
+type Handler = (e: { payload: unknown }) => void;
+
+function backendEmit(event: string, payload: unknown) {
+  for (const [name, handler] of vi.mocked(listen).mock.calls) {
+    if (name === event) (handler as Handler)({ payload });
+  }
+}
+
+function bubbleStates() {
+  return vi
+    .mocked(emit)
+    .mock.calls.filter(([name]) => name === EVENTS.DICTATION_STATE)
+    .map(([, payload]) => (payload as { state: string }).state);
+}
+
+async function dictate(slotId: string) {
+  window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId } }));
+  await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalled());
+  const sessionId = vi.mocked(commands.startLiveTranscription).mock.calls[0][0].session_id;
+  await waitFor(() => expect(bubbleStates()).toContain("recording"));
+  backendEmit(EVENTS.LIVE_TRANSCRIPTION_SEGMENT, {
+    source_kind: "dictation",
+    session_id: sessionId,
+    segments: [{ text: SPOKEN }],
+  });
+  window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+  await waitFor(() => expect(commands.stopLiveTranscription).toHaveBeenCalled());
+  backendEmit(EVENTS.LIVE_TRANSCRIPTION_STATUS, {
+    source_kind: "dictation",
+    session_id: sessionId,
+    phase: "Stopped",
+  });
+  await waitFor(() => expect(insertDictationHistoryMock).toHaveBeenCalled(), { timeout: 3000 });
+}
+
+function setSlot(outputAction: "paste" | "clipboard") {
+  useAppStore.setState((s) => ({
+    enginePhase: "ready",
+    captureStatus: { state: "Capturing" } as never,
+    currentView: "note-list",
+    settingsRequest: null,
+    settings: {
+      ...s.settings,
+      aiConfig: CONFIG,
+      dictationDuckEnabled: false,
+      dictation: {
+        ...s.settings.dictation,
+        enabled: true,
+        slots: [
+          {
+            id: "slot-clean",
+            name: "Clean & Focus",
+            enabled: true,
+            profileId: "p-a",
+            prompt: "Clean this up.",
+            outputAction,
+            defaultBinding: "Control+Shift+C",
+          },
+        ],
+      },
+    },
+  }));
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(emit).mockResolvedValue(undefined);
+  insertDictationHistoryMock.mockResolvedValue(undefined);
+  setSlot("paste");
+});
+
+describe("useDictation AI rewrite failure", () => {
+  it.each([
+    ["paste", 401, "Incorrect API key provided", true, "pasted-raw", "The API key was rejected."],
+    ["clipboard", 404, "model 'model-a' not found", false, "copied-raw", "The model wasn't found."],
+  ] as const)(
+    "%s slot delivers the raw words, shows the reason on the bubble only, and never calls another provider",
+    async (outputAction, status, message, paste, state, reason) => {
+      setSlot(outputAction);
+      providerFetchMock.mockImplementation(async () => jsonResponse(status, { error: { message } }));
+      renderHook(() => useDictation());
+
+      await dictate("slot-clean");
+
+      expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, paste);
+      await waitFor(() =>
+        expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, { state, reason }),
+      );
+      expect(toast.error).not.toHaveBeenCalled();
+      const urls = providerFetchMock.mock.calls.map(([url]) => String(url));
+      expect(urls.length).toBeGreaterThan(0);
+      expect(urls.every((u) => u.startsWith(PROVIDER_A))).toBe(true);
+      expect(insertDictationHistoryMock).toHaveBeenCalledWith(
+        expect.objectContaining({ input_text: SPOKEN, output_text: SPOKEN, ai_enabled: 0 }),
+      );
+    },
+  );
+
+  it("leaves the bubble up when a new dictation starts before the failure bubble times out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(401, { error: { message: "Incorrect API key provided" } }),
+    );
+    renderHook(() => useDictation());
+    await dictate("slot-clean");
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, expect.objectContaining({ state: "pasted-raw" })),
+    );
+    const failedAt = Date.now();
+
+    vi.advanceTimersByTime(2000);
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }));
+    await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalledTimes(2));
+    vi.mocked(commands.hideOverlayPanel).mockClear();
+    vi.advanceTimersByTime(6000 - (Date.now() - failedAt));
+
+    expect(commands.hideOverlayPanel).not.toHaveBeenCalled();
+  });
+
+  it("opens the AI settings tab when the bubble asks", async () => {
+    renderHook(() => useDictation());
+
+    await waitFor(() =>
+      expect(listen).toHaveBeenCalledWith(EVENTS.DICTATION_OPEN_AI_SETTINGS, expect.any(Function)),
+    );
+    backendEmit(EVENTS.DICTATION_OPEN_AI_SETTINGS, undefined);
+
+    expect(useAppStore.getState().currentView).toBe("settings");
+    expect(useAppStore.getState().settingsRequest).toBe("ai");
+  });
+
+  it("pastes the rewrite with no failure surface when the provider answers", async () => {
+    providerFetchMock.mockImplementation(async () => completion("Send the report by Friday."));
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.clipboardPaste).toHaveBeenCalledWith("Send the report by Friday.", true);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(bubbleStates()).not.toContain("pasted-raw");
+    expect(insertDictationHistoryMock).toHaveBeenCalledWith(
+      expect.objectContaining({ ai_enabled: 1 }),
+    );
+  });
+});
