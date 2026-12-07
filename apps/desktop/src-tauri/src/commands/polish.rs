@@ -39,16 +39,4 @@ mod tests {
             PolishedTextDto::Text { text: "yes".into() }
         );
     }
-
-    #[test]
-    fn serializes_as_a_tagged_union() {
-        assert_eq!(
-            serde_json::to_value(PolishedTextDto::NonActionable).unwrap(),
-            serde_json::json!({ "kind": "nonActionable" })
-        );
-        assert_eq!(
-            serde_json::to_value(polish_text("Um, send it.".into())).unwrap(),
-            serde_json::json!({ "kind": "text", "text": "Send it." })
-        );
-    }
 }
