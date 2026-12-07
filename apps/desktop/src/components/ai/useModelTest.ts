@@ -1,6 +1,13 @@
 import { useState } from "react";
-import { testModel, type AIConfig } from "@/lib/ai";
+import { testModel, type AIConfig, type ModelUsage } from "@/lib/ai";
 import { resolveModel, type ModelRequest } from "@/lib/ai-config";
+
+/** Each usage that can have its own default, and what its feature asks the resolver. */
+export const USAGE_ROWS: { usage: ModelUsage; label: string; request: ModelRequest }[] = [
+  { usage: "actions", label: "AI actions & summaries", request: { usage: "actions", override: null } },
+  { usage: "dictation", label: "Dictation AI rewrite", request: { usage: "dictation", choice: "inherit" } },
+  { usage: "insights", label: "Live insights", request: { usage: "insights", choice: "inherit" } },
+];
 
 export type ModelTestState =
   | { status: "running" }

@@ -12,17 +12,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { sameModelRef, type ModelRef, type Provider } from "@/lib/ai";
-import { catalogueFor, type CatalogueModel, type ModelGroup } from "@/lib/model-catalogue";
+import { GROUP_LABEL, catalogueFor, type CatalogueModel } from "@/lib/model-catalogue";
 import { cn } from "@/lib/utils";
 import { addCustomModel, removeCustomModel, setModelHidden, toggleFavorite } from "./modelPreferences";
-
-const GROUP_LABEL: Record<ModelGroup, string> = {
-  recommended: "Recommended",
-  added: "Added by you",
-  listed: "Listed",
-  more: "More models",
-  older: "Older models",
-};
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
@@ -84,9 +76,9 @@ function ProviderModels({ provider, favorites }: { provider: Provider; favorites
       >
         <Star className={cn("size-3.5", isFavorite(m.id) && "fill-current text-foreground")} />
       </button>
-      <span className={cn("flex min-w-0 flex-1 items-baseline gap-1.5 text-xs", isHidden && "text-muted-foreground")}>
+      <span className={cn("flex min-w-0 flex-1 items-baseline gap-1.5 text-sm", isHidden && "text-muted-foreground")}>
         <span className="truncate">{m.name}</span>
-        {m.name !== m.id && <span className="truncate text-[11px] text-muted-foreground">{m.id}</span>}
+        {m.name !== m.id && <span className="truncate text-xs text-muted-foreground">{m.id}</span>}
       </span>
       {m.group === "added" && (
         <Button
@@ -123,19 +115,19 @@ function ProviderModels({ provider, favorites }: { provider: Provider; favorites
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter models"
           aria-label="Filter models"
-          className="h-8 pl-8 text-xs"
+          className="pl-8"
         />
       </div>
 
       <div className="-mx-1 min-h-0 flex-1 overflow-y-auto">
         {shownGroups.length === 0 && hidden.length === 0 && (
-          <p className="px-1 py-4 text-center text-xs text-muted-foreground">
+          <p className="px-1 py-4 text-center text-sm text-muted-foreground">
             {needle ? "No models match." : "No models listed yet. Add one by its id below."}
           </p>
         )}
         {shownGroups.map(({ group, models }, i) => (
           <section key={group} className="pb-2">
-            <h4 className="flex px-1 pt-1 pb-0.5 text-[11px] font-medium text-muted-foreground">
+            <h4 className="flex px-1 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">
               <span className="flex-1">{GROUP_LABEL[group]}</span>
               {i === 0 && <span className="font-normal">In picker</span>}
             </h4>
@@ -144,14 +136,14 @@ function ProviderModels({ provider, favorites }: { provider: Provider; favorites
         ))}
         {hidden.length > 0 && (
           <section className="pb-2">
-            <h4 className="px-1 pt-1 pb-0.5 text-[11px] font-medium text-muted-foreground">
+            <h4 className="px-1 pt-1 pb-0.5 text-xs font-medium text-muted-foreground">
               Hidden from the picker
             </h4>
             <ul>{hidden.map((m) => row(m, true))}</ul>
           </section>
         )}
         {catalogue.notText.length > 0 && needle === "" && (
-          <p className="px-1 pt-1 text-[11px] text-muted-foreground">
+          <p className="px-1 pt-1 text-xs text-muted-foreground">
             Left out: {plural(catalogue.notText.length, "model")} {provider.label} lists that can&rsquo;t
             write text here, such as embeddings, speech, images and moderation.
           </p>
@@ -172,7 +164,7 @@ function ProviderModels({ provider, favorites }: { provider: Provider; favorites
           onChange={(e) => setAdding(e.target.value)}
           placeholder="Add a model by its id"
           aria-label="Model id to add"
-          className="h-8 flex-1 text-xs"
+          className="flex-1"
           spellCheck={false}
           autoComplete="off"
         />
@@ -181,7 +173,7 @@ function ProviderModels({ provider, favorites }: { provider: Provider; favorites
         </Button>
       </form>
       {alreadyOffered && (
-        <p className="-mt-1 text-[11px] text-muted-foreground">{newId} is already in the list.</p>
+        <p className="-mt-1 text-xs text-muted-foreground">{newId} is already in the list.</p>
       )}
     </>
   );

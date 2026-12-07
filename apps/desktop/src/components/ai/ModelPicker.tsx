@@ -25,6 +25,7 @@ import {
   type SlotModelChoice,
 } from "@/lib/ai";
 import {
+  GROUP_LABEL,
   UP_FRONT_GROUPS,
   catalogueFor,
   modelDisplayName,
@@ -177,7 +178,7 @@ export function LocalityBadge({
 }
 
 const ITEM =
-  "group flex min-h-8 shrink-0 cursor-default select-none items-center gap-2 rounded-md px-2 py-1 text-xs outline-none data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-60";
+  "group flex min-h-8 shrink-0 cursor-default select-none items-center gap-2 rounded-md px-2 py-1 text-sm outline-none data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[disabled=true]:cursor-not-allowed data-[disabled=true]:opacity-60";
 
 const FAVORITES = "favorites";
 
@@ -352,16 +353,16 @@ function ModelPickerPanel({
             value={search}
             onValueChange={setSearch}
             placeholder="Search all models or type a model id"
-            className="h-9 w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+            className="h-9 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           />
         </div>
         <CommandPrimitive.List className="min-h-0 flex-1 overflow-y-auto p-1">
           {storedMissing && stored && (
-            <div role="note" className="flex items-center gap-2 px-2 py-1.5 text-xs text-destructive">
+            <div role="note" className="flex items-center gap-2 px-2 py-1.5 text-sm text-destructive">
               <AlertTriangle className="size-3.5 shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{refName(stored)} · Unavailable</span>
-                <span className="block truncate text-[11px] text-muted-foreground">
+                <span className="block truncate text-xs text-muted-foreground">
                   {storedProvider
                     ? `${storedProvider.label} is off. Turn it on, or pick a model below.`
                     : "Needs a model on this device. Pick one below."}
@@ -386,7 +387,7 @@ function ModelPickerPanel({
             </CommandPrimitive.Group>
           )}
           {providers.length === 0 && query === "" ? (
-            <div className="px-2 py-4 text-center text-xs text-muted-foreground">
+            <div className="px-2 py-4 text-center text-sm text-muted-foreground">
               <p>No providers yet.</p>
               <button
                 type="button"
@@ -459,7 +460,7 @@ function RailButton({
 
 function PaneHeading({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
   return (
-    <div className="flex h-7 shrink-0 items-center gap-2 px-2 text-[11px] text-muted-foreground">
+    <div className="flex h-7 shrink-0 items-center gap-2 px-2 text-xs text-muted-foreground">
       <span className="min-w-0 truncate font-medium text-foreground">{children}</span>
       {aside}
     </div>
@@ -471,7 +472,7 @@ function FavoritesPane({ favorites, row }: { favorites: FavoriteEntry[]; row: Ro
     <>
       <PaneHeading>Favorites</PaneHeading>
       {favorites.length === 0 && (
-        <p className="px-2 py-3 text-xs text-muted-foreground">
+        <p className="px-2 py-3 text-sm text-muted-foreground">
           No favorites yet. Star a model to keep it here.
         </p>
       )}
@@ -547,7 +548,7 @@ function ProviderPane({
         )
       : null;
 
-  const group = (key: "more" | "older", label: string, models: CatalogueModel[]) => {
+  const group = (key: "more" | "older", models: CatalogueModel[]) => {
     if (models.length === 0) return null;
     const id = `${provider.id}:${key}`;
     const isOpen = expanded.has(id);
@@ -560,8 +561,8 @@ function ProviderPane({
           className={cn(ITEM, "text-muted-foreground")}
         >
           <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", isOpen && "rotate-90")} />
-          <span className="min-w-0 flex-1 truncate">{label}</span>
-          <span className="shrink-0 text-[11px] tabular-nums">{models.length}</span>
+          <span className="min-w-0 flex-1 truncate">{GROUP_LABEL[key]}</span>
+          <span className="shrink-0 text-xs tabular-nums">{models.length}</span>
         </CommandPrimitive.Item>
         {isOpen && models.map((m) => row(provider, m))}
       </>
@@ -593,7 +594,7 @@ function ProviderPane({
           className={cn(ITEM, "text-muted-foreground")}
         >
           <span className="min-w-0 flex-1 truncate">{provider.label} is off</span>
-          <span className="shrink-0 text-[11px] underline underline-offset-2">Set up {provider.label}</span>
+          <span className="shrink-0 text-xs underline underline-offset-2">Set up {provider.label}</span>
         </CommandPrimitive.Item>
       ) : (
         <>
@@ -606,22 +607,22 @@ function ProviderPane({
               <AlertTriangle className="size-3.5 shrink-0" />
               <span className="min-w-0 flex-1">
                 <span className="block truncate">Last check failed</span>
-                <span className="block truncate text-[11px] text-muted-foreground">{provider.fetchError}</span>
+                <span className="block truncate text-xs text-muted-foreground">{provider.fetchError}</span>
               </span>
-              <span className="shrink-0 text-[11px] underline underline-offset-2">Set up {provider.label}</span>
+              <span className="shrink-0 text-xs underline underline-offset-2">Set up {provider.label}</span>
             </CommandPrimitive.Item>
           )}
           {pinned}
           {upFront.map((m) => row(provider, m))}
           {upFront.length === 0 && !pinned && (
-            <p className="px-2 py-1.5 text-[11px] text-muted-foreground">
+            <p className="px-2 py-1.5 text-xs text-muted-foreground">
               {more.length + older.length > 0
                 ? "Nothing to show first. Open a group below, or type a model id above."
                 : "No models listed. Type a model id above."}
             </p>
           )}
-          {group("more", "More models", more)}
-          {group("older", "Older models", older)}
+          {group("more", more)}
+          {group("older", older)}
         </>
       )}
     </>
@@ -667,7 +668,7 @@ function SearchResults({
     <>
       {hits.map((h) => row(h.provider, h.model))}
       {hits.length === 0 && custom.length === 0 && (
-        <p className="px-2 py-3 text-xs text-muted-foreground">No models match.</p>
+        <p className="px-2 py-3 text-sm text-muted-foreground">No models match.</p>
       )}
       {custom.map((provider) => {
         return (
@@ -737,12 +738,12 @@ function ModelRow({
       <ProviderMark kind={kind} label={providerLabel} className="text-muted-foreground" />
       <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
         <span className="truncate">{name}</span>
-        {name !== id && <span className="truncate text-[11px] text-muted-foreground">{id}</span>}
+        {name !== id && <span className="truncate text-xs text-muted-foreground">{id}</span>}
       </span>
       {badge && (
         <span
           className={cn(
-            "shrink-0 text-[11px]",
+            "shrink-0 text-xs",
             badge.tone === "destructive" ? "text-destructive" : "text-muted-foreground",
           )}
         >
