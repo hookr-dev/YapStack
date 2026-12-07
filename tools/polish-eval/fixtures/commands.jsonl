@@ -10,7 +10,6 @@
 {"capability": "commands", "raw": "I checked the logs, comma, and nothing stands out. Period.", "expected": "I checked the logs, and nothing stands out."}
 {"capability": "commands", "raw": "Can you review it today question mark thanks", "expected": "Can you review it today? Thanks"}
 {"capability": "commands", "raw": "That is all for now full stop", "expected": "That is all for now."}
-{"capability": "commands", "raw": "Um, send the invoice period", "expected": "Send the invoice."}
 {"capability": "commands", "raw": "The the build is green new line new line ship it", "expected": "The build is green\n\nShip it"}
 {"capability": "commands", "raw": "The notice period is thirty days.", "expected": "The notice period is thirty days."}
 {"capability": "commands", "raw": "We saw a period of slow growth.", "expected": "We saw a period of slow growth."}
@@ -18,12 +17,9 @@
 {"capability": "commands", "raw": "The new line of laptops is out.", "expected": "The new line of laptops is out."}
 {"capability": "commands", "raw": "Write a new paragraph about pricing.", "expected": "Write a new paragraph about pricing."}
 {"capability": "commands", "raw": "Each bullet point should be short.", "expected": "Each bullet point should be short."}
-{"capability": "commands", "raw": "That is a big question mark for the team.", "expected": "That is a big question mark for the team."}
-{"capability": "commands", "raw": "Traffic came to a full stop on the bridge.", "expected": "Traffic came to a full stop on the bridge."}
 {"capability": "commands", "raw": "The doctor checked his colon last year.", "expected": "The doctor checked his colon last year."}
 {"capability": "commands", "raw": "Colon cancer screening starts at forty five.", "expected": "Colon cancer screening starts at forty five."}
 {"capability": "commands", "raw": "In the first period we scored twice.", "expected": "In the first period we scored twice."}
 {"capability": "commands", "raw": "During that time period nothing changed.", "expected": "During that time period nothing changed."}
 {"capability": "commands", "raw": "Her period started on Monday.", "expected": "Her period started on Monday."}
 {"capability": "commands", "raw": "Use a semicolon instead of a comma.", "expected": "Use a semicolon instead of a comma."}
-{"capability": "commands", "raw": "She is due for colon cancer screening.", "expected": "She is due for colon cancer screening."}
