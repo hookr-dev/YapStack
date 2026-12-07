@@ -119,6 +119,16 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.widgets
+  YapStackTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [YapStackTests]
+    dependencies:
+      - target: YapStack
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.tests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
   YapStack:
     build:
@@ -128,5 +138,6 @@ schemes:
         YapWidgets: all
     test:
       targets:
+        - YapStackTests
         - package: YapCore/YapCoreTests
         - package: YapCore/YapSpeechTests

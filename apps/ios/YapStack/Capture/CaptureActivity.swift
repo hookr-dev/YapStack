@@ -71,7 +71,9 @@ final class CaptureActivity {
     }
 
     /// When the system should stop trusting the card. A ready session ends at `until`; if the app
-    /// isn't alive to end it then, the card turns stale instead of saying "ready" forever.
+    /// isn't alive to end it then, the card turns stale instead of saying "ready" forever. A session
+    /// set to last until the user ends it has no stale date: iOS ends the activity at its eight-hour
+    /// limit, and the next launch sweeps it (`endLeftovers`).
     static func staleDate(_ phase: Phase) -> Date? {
         if case let .ready(until) = phase { until } else { nil }
     }

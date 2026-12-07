@@ -99,6 +99,8 @@ public final class KeyboardState {
         didSet { haptic(for: oldValue) }
     }
     public var face: KeyboardFace = .dictation
+    /// Whether a warm session holds the microphone, so a tap dictates here instead of opening YapStack.
+    public var availability: DictationAvailability = .cold
     /// The warm session's input level history, oldest first, at most `levelHistory` samples.
     public private(set) var levels: [Double] = []
     public var recent: [RecentDictation] = []
@@ -113,6 +115,8 @@ public final class KeyboardState {
     @ObservationIgnored public var onDictate: () -> Void = {}
     @ObservationIgnored public var onStop: () -> Void = {}
     @ObservationIgnored public var onDiscard: () -> Void = {}
+    /// Ends the warm session, releasing the microphone.
+    @ObservationIgnored public var onEndSession: () -> Void = {}
     @ObservationIgnored public var onUndo: () -> Void = {}
     @ObservationIgnored public var onFailureAction: (KeyboardFailure.Action) -> Void = { _ in }
     @ObservationIgnored public var onInsertRecent: (RecentDictation) -> Void = { _ in }

@@ -14,6 +14,10 @@ open YapStack.xcodeproj
 xcodebuild -project YapStack.xcodeproj -scheme YapStack \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
 
+# App tests (App Intents against a fake router) plus the package tests, on the simulator
+xcodebuild -project YapStack.xcodeproj -scheme YapStack \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
+
 # Shared logic: runs on the Mac host
 cd Packages/YapCore && swift test
 ```
@@ -24,10 +28,11 @@ Debug builds take launch arguments for screenshots and simulator runs:
 - `-firstRunDone NO` shows first run again, and `-firstRunStep microphone|microphoneOff|speechModel|firstRecording` opens it at a step; `-simulateCellular YES` shows the cellular warning;
 - `-seedLibrary YES` fills an empty library with one recording in each state, and `-openRecording <index>` opens one;
 - `-captureOnLaunch meeting|voiceNote` starts a recording, then `-pauseOnLaunch YES`, `-interruptOnLaunch YES` (plus `-resumeOnLaunch YES`) or `-minimizeRecorder YES` show its other states;
-- `-galleryPhase idle|recent|opening|listening|paused|finishing|inserted|kept|error|fullAccess|letters|homeButton` shows the keyboard in that state;
+- `-galleryPhase idle|ready|readyOpenEnded|recent|opening|listening|paused|finishing|inserted|kept|error|fullAccess|letters|homeButton` shows the keyboard in that state (`idle` has no session, so the first tap opens YapStack; `ready` has one with a countdown);
 - `-keyboardHost YES` shows a focused text field, so the simulator shows whichever keyboard is current (add YapStack under Settings › General › Keyboard › Keyboards), and `-keyboardHostDark YES` makes the field ask for a dark keyboard;
-- `-activityGallery recording|paused|dictating|ready|saved` shows the Lock Screen card, since the simulator can't be locked from the command line, and `-expandActivityOnLaunch YES` (with `-captureOnLaunch`) expands the island through an alerting update;
+- `-activityGallery recording|paused|dictating|ready|readyOpenEnded|saved` shows the Lock Screen card, since the simulator can't be locked from the command line, and `-expandActivityOnLaunch YES` (with `-captureOnLaunch`) expands the island through an alerting update;
 - `-dictateOnLaunch <uuid>` starts a dictation as `yapstack://dictate?id=<uuid>` does, without the simulator's "Open in YapStack?" prompt;
+- `-coachGallery full|compact` shows the swipe-back sheet the app presents when the keyboard opened it;
 - `-downloadSpeechModel YES` starts the speech model download, as the Download button does;
 - `-transcribeFile <path>` saves a 16 kHz mono `.caf` from the Mac as a voice note, transcribes it and opens it. The simulator can read Mac paths, so `say -o note.caf --data-format=LEI16@16000 "…"` makes a test recording.
 
@@ -37,9 +42,9 @@ Debug builds take launch arguments for screenshots and simulator runs:
 
 - `YapStack/`: the app. `Capture/CaptureModel.swift` owns the one recording in progress and the transcription queue. Audio streams to a 16 kHz PCM file from the first sample, and transcription runs after Stop, one recording at a time. A failure keeps the audio and offers Retry; the app never substitutes Apple's recognizer.
 - `YapKeyboard/`: the dictation keyboard. It never records and never loads a model: it asks the app's warm session to dictate, polls the level the app publishes, and inserts the text the app posts back. Its faces live in `Packages/YapCore/Sources/YapKeyboardUI/`.
-- `YapStack/Dictation/`: the warm dictation session. While it lasts (10 minutes after it was armed or last used) the app holds the microphone with a Live Activity saying so, keeps the speech model loaded, discards every buffer outside a dictation, transcribes on the iPhone and posts the text through the App Group. `CaptureRouter` gives the microphone one owner: recording a meeting or voice note ends the session, and the keyboard is refused while one records.
+- `YapStack/Dictation/`: the warm dictation session. While it lasts (Settings › Keyboard, 15 minutes by default, after it was armed or last used; "Until I end it" stops at the Live Activity's eight-hour limit) the app holds the microphone with a Live Activity saying so, keeps the speech model loaded, discards every buffer outside a dictation, transcribes on the iPhone and posts the text through the App Group. `CaptureRouter` gives the microphone one owner: recording a meeting or voice note ends the session, and the keyboard is refused while one records. The keyboard arms a session by opening the app once (which shows the swipe-back sheet, in full the first three times); the Keyboard dictation control and its intent (`SetDictationSessionIntent`, an `AudioRecordingIntent`) arm one without opening it, unless the microphone permission still needs asking.
 - `YapWidgets/`: the Live Activity (Dynamic Island and Lock Screen) and the Control Center controls. `Shared/CaptureIntents.swift` holds the App Intents both targets compile; the system runs them in the app.
-- `Packages/YapCore/`: Swift code shared by every target: the recording model, store and words-free journal, the keyboard's dictation exchange (`DictationExchange`: one writer per App Group file, plus Darwin signals and the level in Darwin notify state), the Live Activity's attributes, and `TranscriptionScheduler`. The scheduler owns the app's one speech model. It runs dictations before recordings waiting in the backlog, one job at a time. It unloads the model when no job is waiting and nothing keeps the model loaded, or on a memory warning when the model is idle.
+- `Packages/YapCore/`: Swift code shared by every target: the recording model, store and words-free journal, the keyboard's dictation exchange (`DictationExchange`: one writer per App Group file, though the keyboard may clear the session file on End, plus Darwin signals and the level in Darwin notify state), the Live Activity's attributes, and `TranscriptionScheduler`. The scheduler owns the app's one speech model. It runs dictations before recordings waiting in the backlog, one job at a time. It unloads the model when no job is waiting and nothing keeps the model loaded, or on a memory warning when the model is idle.
 - `Packages/YapCore/Sources/YapSpeech/`: linked by the app only. Parakeet TDT v3 on CoreML through FluidAudio, pinned to the desktop's version and model revision (ADR 0008), and the installer that downloads the model after the user agrees and checks every file's SHA-256.
 - `YapStack/Theme.swift`: the palette is the system's monochrome label, fill and background colours plus one hue, capture amber (`Colors.xcassets`), which means a recording is in progress and nothing else. Red is for errors only, and there is no green.
 - `Packages/YapCore/Sources/YapCore/Level/`: the audio-to-level mapping, envelope and peak-bin waveform summary every level graphic shares. `Tests/Fixtures/level-vectors.json` holds the vectors each platform's helper must reproduce.

@@ -3,8 +3,9 @@ import Foundation
 /// The app's warm dictation session, as the keyboard reads it from the App Group. The app is
 /// its only writer; no file means no session.
 public enum DictationSessionState: Codable, Equatable, Sendable {
-    /// The microphone is held and nothing is being kept, until the session times out.
-    case ready(until: Date)
+    /// The microphone is held and nothing is being kept, until the session times out at `until`.
+    /// Nil means no countdown: the session lasts until the user ends it.
+    case ready(until: Date?)
     /// `startedAt` is shifted forward by any pause, so elapsed time is `now - startedAt`.
     case dictating(requestID: UUID, startedAt: Date)
     case paused(requestID: UUID, elapsed: TimeInterval)

@@ -41,6 +41,29 @@ struct VoiceNoteControl: ControlWidget {
     }
 }
 
+/// A toggle that holds the microphone for the keyboard, so the first dictation doesn't open
+/// YapStack. On while a warm session is ready; off ends it.
+struct KeyboardDictationControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: DictationSessionControl.kind, provider: DictationSessionValue()) { isHeld in
+            ControlWidgetToggle("Keyboard dictation", isOn: isHeld, action: SetDictationSessionIntent()) { isOn in
+                Label(isOn ? "Ready" : "Off", systemImage: isOn ? "keyboard.fill" : "keyboard")
+                    .controlWidgetActionHint(isOn ? "End" : "Start")
+            }
+        }
+        .displayName("Keyboard dictation")
+        .description("Keeps the microphone ready so the YapStack keyboard dictates without opening the app.")
+    }
+}
+
+struct DictationSessionValue: ControlValueProvider {
+    var previewValue: Bool { false }
+
+    func currentValue() async throws -> Bool {
+        DictationSessionControl.isHeld
+    }
+}
+
 extension ShapeStyle where Self == Color {
     static var capture: Color { .captureAmber }
 }

@@ -151,8 +151,10 @@ private struct ActivityTitle: View {
         switch (presentation.kind, presentation.phase) {
         case (_, .ready) where presentation.isStale:
             Text("Microphone released")
-        case let (_, .ready(until)):
+        case let (_, .ready(until?)):
             Text("Microphone held · ends in \(Text(timerInterval: Date()...until, countsDown: true))")
+        case (_, .ready(nil)):
+            Text("Microphone held · until you end it")
         case (_, .saved(_, .transcribing)):
             Text("Transcribing on this iPhone")
         case (_, .saved(_, .ready)):
