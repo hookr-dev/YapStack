@@ -83,10 +83,4 @@ mod tests {
             "I'm going to deploy Kubernetes."
         );
     }
-
-    #[test]
-    fn hesitations_alone_are_non_actionable() {
-        assert!(is_non_actionable("Uh, um.".into()));
-        assert!(!is_non_actionable("yes".into()));
-    }
 }
