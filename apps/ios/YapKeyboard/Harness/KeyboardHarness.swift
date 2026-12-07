@@ -205,6 +205,7 @@ struct KeyboardSeed: Sendable {
         ("kbMicrophone", .inKeyboard(.microphone)),
         ("kbRecognition", .inKeyboard(.recognition)),
         ("kbStoppedEarly", .inKeyboard(.stoppedEarly)),
+        ("needsMicrophone", .cannotDictateHere(.microphoneNotGranted)),
         ("lowMemory", .cannotDictateHere(.lowMemory)),
         ("speechNotInstalled", .cannotDictateHere(.speechAssetNotInstalled)),
         ("speechUnavailable", .cannotDictateHere(.recognizerUnavailable)),
