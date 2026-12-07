@@ -108,6 +108,22 @@ describe("closing the main window", () => {
     expect(screen.queryByText("YapStack is still running")).not.toBeInTheDocument();
   });
 
+  it("keeps the window up when Rewind fails to pause", async () => {
+    vi.mocked(commands.stopCapture).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Audio", message: "busy" },
+    });
+    const user = userEvent.setup();
+    await renderApp();
+    rewindOn(false);
+    const win = await close();
+    vi.mocked(win.hide).mockClear();
+    await user.click(screen.getByRole("button", { name: "Pause Rewind" }));
+    await act(async () => {});
+    expect(commands.stopCapture).toHaveBeenCalled();
+    expect(win.hide).not.toHaveBeenCalled();
+  });
+
   it("pauses Rewind or quits from the notice", async () => {
     const user = userEvent.setup();
     await renderApp();
