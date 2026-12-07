@@ -65,6 +65,8 @@ ruleTester.run("no-raw-error-toast", rules["no-raw-error-toast"], {
     `toast.error("Couldn't save the note", { description: err.message });`,
     `toast.success(err.message);`,
     `notify.error(err.message);`,
+    // Known limit: a title read through a variable is not traced.
+    `const m = err.message; toast.error(m);`,
   ],
   invalid: [
     { code: `toast.error(err.message);`, errors: [{ messageId: "rawErrorToast" }] },
