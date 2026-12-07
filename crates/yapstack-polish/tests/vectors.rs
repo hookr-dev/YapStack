@@ -37,14 +37,16 @@ fn vectors() -> Vectors {
 
 #[test]
 fn polish_vectors() {
-    for case in vectors().polish {
-        assert_eq!(
-            polish_text(&case.input, &PolishOptions::default()),
-            case.expected,
-            "{}",
-            case.note
-        );
-    }
+    let failures: Vec<String> = vectors()
+        .polish
+        .into_iter()
+        .filter_map(|case| {
+            let got = polish_text(&case.input, &PolishOptions::default());
+            (got != case.expected)
+                .then(|| format!("{}: expected {:?}, got {:?}", case.note, case.expected, got))
+        })
+        .collect();
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 #[test]
