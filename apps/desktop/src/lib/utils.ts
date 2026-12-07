@@ -177,6 +177,9 @@ export function shortcutKeys(binding: string): string[] {
     .map((p) => names[p] ?? p.toUpperCase());
 }
 
+/** Whether the current platform is Windows. */
+export const isWindows = /Windows/.test(navigator.userAgent);
+
 /**
  * Convert a binding string like "mod+shift+n" to a display string like "⌘⇧N".
  * On non-Mac: "Ctrl+Shift+N".

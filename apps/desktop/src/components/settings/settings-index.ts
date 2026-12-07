@@ -1,7 +1,6 @@
 import type { SettingsPageId } from "@/components/SettingsPanel";
 import { SHORTCUTS } from "@/lib/shortcuts";
 import { LEAVES_TITLE } from "./privacy-copy";
-import { FLOW_TITLE } from "./transcription-copy";
 
 /// One searchable settings row. The row renders `data-setting-id={id}` on its
 /// page; `inAdvanced` rows sit behind that page's Advanced fold.
@@ -17,20 +16,6 @@ export interface SettingEntry {
   /// and lands on this field (`data-item-field`) in the list `list`.
   item?: { list: string; field: string };
 }
-
-const SPEECH_ENGINE_WORDS = [
-  "parakeet",
-  "nvidia",
-  "whisper",
-  "model",
-  "engine",
-  "neural engine",
-  "accelerator",
-  "core ml",
-  "coreml",
-  "gpu",
-  "cpu",
-];
 
 export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
@@ -106,26 +91,6 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     title: "Computer sound boost",
     keywords: ["gain", "system gain", "system audio", "volume boost", "loud", "quiet"],
     inAdvanced: true,
-  },
-  {
-    id: "languages",
-    page: "transcription",
-    title: "Languages",
-    keywords: ["language", "english", "multilingual", "supported languages", "accuracy"],
-  },
-  {
-    id: "speech-flow",
-    page: "transcription",
-    title: FLOW_TITLE,
-    keywords: [
-      ...SPEECH_ENGINE_WORDS,
-      "speech recognition",
-      "transcription engine",
-      "on device",
-      "vad",
-      "voice activity",
-      "silence",
-    ],
   },
   {
     id: "providers",
@@ -323,6 +288,40 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     }),
   ),
   {
+    id: "speech-details",
+    page: "advanced",
+    title: "Speech details",
+    keywords: [
+      "transcription",
+      "speech recognition",
+      "speech model",
+      "model download",
+      "download",
+      "delete model",
+      "model files",
+      "retry",
+      "parakeet",
+      "nvidia",
+      "whisper",
+      "model",
+      "engine",
+      "neural engine",
+      "ane",
+      "accelerator",
+      "core ml",
+      "coreml",
+      "gpu",
+      "cpu",
+      "on device",
+    ],
+  },
+  {
+    id: "languages",
+    page: "advanced",
+    title: "Languages",
+    keywords: ["language", "english", "multilingual", "supported languages", "detect"],
+  },
+  {
     id: "diagnostics",
     page: "advanced",
     title: "Diagnostics",
@@ -333,12 +332,6 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     page: "advanced",
     title: "Logs",
     keywords: ["log", "console", "errors", "debug"],
-  },
-  {
-    id: "speech-details",
-    page: "advanced",
-    title: "Speech details",
-    keywords: [...SPEECH_ENGINE_WORDS, "download", "model files", "ane"],
   },
   {
     id: "clear-all-sessions",

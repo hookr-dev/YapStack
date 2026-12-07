@@ -217,7 +217,6 @@ App (routes by ?window= param: main → MainApp, dictation → DictationBubble, 
 │               │   │           └── AIChatMessage (tool badges, citations, markdown)
 │               │   └── SettingsPanel (tabbed settings)
 │               │       ├── AudioTab
-│               │       ├── TranscriptionTab
 │               │       ├── GeneralTab (theme, audio save location, recording indicator toggle, clear sessions)
 │               │       ├── ShortcutsTab (keybind viewer/editor with capture mode)
 │               │       └── DictationTab (enable/disable, dynamic slot config)
