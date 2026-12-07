@@ -212,12 +212,10 @@ describe("useDictation AI rewrite failure", () => {
 
     expect(providerFetchMock).not.toHaveBeenCalled();
     expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, true);
-    await waitFor(() => expect(bubbleStates()).toContain("pasted-raw"));
-    expect(toast.error).toHaveBeenCalledWith(
-      "AI rewrite didn't run",
-      expect.objectContaining({
-        description:
-          'Clean & Focus: AI Profile "p-deleted" not found. Open Settings → AI to reassign. Your words were pasted as spoken.',
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, {
+        state: "pasted-raw",
+        reason: 'AI Profile "p-deleted" not found. Open Settings → AI to reassign.',
       }),
     );
   });

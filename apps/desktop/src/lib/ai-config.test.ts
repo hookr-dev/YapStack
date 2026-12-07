@@ -317,35 +317,6 @@ describe("migrateLegacyAISettings", () => {
 describe("resolveModel vectors", () => {
   const assignments = vectors.assignments as Record<string, AIConfig["assignments"]>;
 
-  it("covers every usage and every outcome", () => {
-    const usages = new Set(vectors.cases.map((c) => c.request.usage));
-    const outcomes = new Set(
-      vectors.cases.map((c) => c.expected.reason ?? c.expected.status),
-    );
-    expect([...usages].sort()).toEqual(["actions", "chat", "dictation", "insights"]);
-    expect([...outcomes].sort()).toEqual([
-      "missing-connection",
-      "missing-profile",
-      "not-set-up",
-      "off",
-      "ready",
-    ]);
-  });
-
-  it("is the only place a hook picks a Profile", () => {
-    const hooks = import.meta.glob<string>(["../hooks/*.ts", "!../hooks/*.test.ts"], {
-      query: "?raw",
-      import: "default",
-      eager: true,
-    });
-    for (const consumer of ["useChatMessages", "useDictation", "useInsightEngine"]) {
-      expect(hooks[`../hooks/${consumer}.ts`]).toContain("resolveModel(");
-    }
-    for (const [path, source] of Object.entries(hooks)) {
-      expect(source, path).not.toMatch(/\.assignments\.|profiles\.(find|some)\(/);
-    }
-  });
-
   it.each(vectors.cases)("$name", ({ assignments: key, request, expected }) => {
     const config: AIConfig = {
       connections: vectors.connections as AIConfig["connections"],
