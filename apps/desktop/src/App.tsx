@@ -135,14 +135,15 @@ function MainApp() {
     };
   }, []);
 
-  const chooseOnClose = (choice: FirstCloseChoice) => {
+  const chooseOnClose = async (choice: FirstCloseChoice) => {
     setCloseNotice(false);
     useAppStore.getState().updateSettings({ closeNoticeShown: true });
     if (choice === "quit") {
       void exit(0);
       return;
     }
-    if (choice === "pause") void useAppStore.getState().pauseRewind();
+    // A failed pause keeps the window up, where its toast says why.
+    if (choice === "pause" && !(await useAppStore.getState().pauseRewind())) return;
     void getCurrentWindow().hide();
   };
 
