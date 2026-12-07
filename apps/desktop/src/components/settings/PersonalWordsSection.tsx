@@ -5,7 +5,12 @@ import type { PersonalWord } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { MAX_PERSONAL_WORDS, addSoundsLike, parseSoundsLike } from "@/lib/personalWords";
+import {
+  MAX_PERSONAL_WORDS,
+  addSoundsLike,
+  canAddWord,
+  parseSoundsLike,
+} from "@/lib/personalWords";
 
 const FIELD = "!h-6 rounded border-border px-2 text-xs shadow-none md:text-xs";
 
@@ -73,7 +78,7 @@ export function PersonalWordsSection() {
   const words = useAppStore((s) => s.settings.personalWords);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const full = words.length >= MAX_PERSONAL_WORDS;
+  const full = !canAddWord(words);
 
   const save = (personalWords: PersonalWord[]) => updateSettings({ personalWords });
 
