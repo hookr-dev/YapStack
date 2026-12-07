@@ -11,6 +11,8 @@ use rmcp::ServiceExt;
 
 mod activity;
 mod instructions;
+mod prompts;
+mod resources;
 mod server;
 mod tools;
 

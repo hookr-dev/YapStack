@@ -70,32 +70,56 @@ impl Client {
         self.lines.recv_timeout(left).ok()
     }
 
-    /// Sends a request and returns its `result`.
-    fn request(&mut self, method: &str, params: Value) -> Value {
+    /// Sends a request and returns the whole response.
+    fn respond(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
         self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
         let deadline = Instant::now() + Duration::from_secs(10);
         while let Some(msg) = self.recv(deadline) {
             if msg["id"] == id {
-                return msg
-                    .get("result")
-                    .cloned()
-                    .unwrap_or_else(|| panic!("{method} failed: {msg}"));
+                return msg;
             }
             self.notifications.push(msg);
         }
         panic!("no response to {method}");
     }
 
-    fn tool_names(&mut self) -> Vec<String> {
-        let list = self.request("tools/list", json!({}));
-        list["tools"]
+    /// Sends a request and returns its `result`.
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let msg = self.respond(method, params);
+        msg.get("result")
+            .cloned()
+            .unwrap_or_else(|| panic!("{method} failed: {msg}"))
+    }
+
+    /// Sends a request that must fail; returns the error message.
+    fn request_error(&mut self, method: &str, params: Value) -> String {
+        let msg = self.respond(method, params);
+        msg["error"]["message"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{method} should fail: {msg}"))
+            .to_owned()
+    }
+
+    fn names(&mut self, method: &str, key: &str, field: &str) -> Vec<String> {
+        let list = self.request(method, json!({}));
+        list[key]
             .as_array()
             .unwrap()
             .iter()
-            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .map(|t| t[field].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    fn read(&mut self, uri: &str) -> String {
+        let r = self.request("resources/read", json!({"uri": uri}));
+        assert_eq!(r["contents"][0]["mimeType"], "text/markdown");
+        r["contents"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    fn tool_names(&mut self) -> Vec<String> {
+        self.names("tools/list", "tools", "name")
     }
 
     /// Calls a tool; returns whether it errored and its text.
@@ -296,6 +320,14 @@ fn turning_access_on_reaches_a_running_server() {
         "no list_changed within 5 s"
     );
     assert_eq!(c.tool_names().len(), 6);
+    for list in ["prompts", "resources"] {
+        let method = format!("notifications/{list}/list_changed");
+        assert!(
+            c.wait_for_notification(&method, Duration::from_secs(5)),
+            "no {method}"
+        );
+    }
+    assert_eq!(c.names("prompts/list", "prompts", "name").len(), 7);
     std::fs::write(
         dir.join("agents.json"),
         r#"{"version": 1, "enabled": false}"#,
@@ -304,4 +336,104 @@ fn turning_access_on_reaches_a_running_server() {
     c.notifications.clear();
     assert!(c.wait_for_notification("notifications/tools/list_changed", Duration::from_secs(5)));
     assert_eq!(c.tool_names(), ["yapstack_status"]);
+}
+
+#[test]
+fn off_mode_lists_no_prompts_or_resources() {
+    let fx = library();
+    let mut c = Client::start(&app_dir(&fx), "cursor");
+    assert!(c.names("prompts/list", "prompts", "name").is_empty());
+    assert!(c.names("resources/list", "resources", "uri").is_empty());
+    let err = c.request_error(
+        "resources/read",
+        json!({"uri": "yapstack://session/design"}),
+    );
+    assert!(err.contains("agent access is off"), "{err}");
+    let err = c.request_error(
+        "prompts/get",
+        json!({"name": "recap-day", "arguments": {"day": "today"}}),
+    );
+    assert!(err.contains("agent access is off"), "{err}");
+}
+
+#[test]
+fn prompts_and_resources_serve_the_view() {
+    let fx = library();
+    let dir = app_dir(&fx);
+    turn_on(
+        &dir,
+        r#", "default_view": {"transcripts": true, "notes": true, "dictations": false, "hidden_folders": ["personal"]}"#,
+    );
+    let mut c = Client::start(&dir, "claude-code");
+
+    let prompts = c.names("prompts/list", "prompts", "name");
+    assert_eq!(prompts.len(), 6, "{prompts:?}");
+    assert!(!prompts.contains(&"draft-from-dictations".to_owned()));
+    let prompt = c.request(
+        "prompts/get",
+        json!({"name": "recap-day", "arguments": {"day": "yesterday"}}),
+    );
+    let text = prompt["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(
+        text.contains("\"yesterday\"") && text.contains("[seg:ID]"),
+        "{text}"
+    );
+    let err = c.request_error("prompts/get", json!({"name": "find-topic"}));
+    assert!(err.contains("topic"), "{err}");
+
+    let uris = c.names("resources/list", "resources", "uri");
+    assert!(
+        uris.contains(&"yapstack://skill/SKILL.md".to_owned()),
+        "{uris:?}"
+    );
+    assert!(
+        !uris.contains(&"yapstack://dictations/recent".to_owned()),
+        "{uris:?}"
+    );
+    let templates = c.names(
+        "resources/templates/list",
+        "resourceTemplates",
+        "uriTemplate",
+    );
+    assert_eq!(
+        templates,
+        ["yapstack://day/{date}", "yapstack://session/{id}"]
+    );
+
+    let session = c.read("yapstack://session/design");
+    assert!(session.starts_with("# Design review"), "{session}");
+    assert!(
+        session.contains("[seg:s1]") && session.contains("Decided: **JSON**"),
+        "{session}"
+    );
+    let latest = c.read("yapstack://session/latest");
+    assert!(
+        latest.starts_with("# Design review"),
+        "the hidden later session leaked: {latest}"
+    );
+    let day = c.read("yapstack://day/2026-12-02");
+    assert!(day.contains("`design`") && !day.contains("Doctor"), "{day}");
+    let skill = c.read("yapstack://skill/SKILL.md");
+    assert!(skill.starts_with("---\nname: yapstack-library"), "{skill}");
+
+    let err = c.request_error(
+        "resources/read",
+        json!({"uri": "yapstack://session/doctor"}),
+    );
+    assert!(err.contains("No session"), "{err}");
+    let err = c.request_error(
+        "resources/read",
+        json!({"uri": "yapstack://dictations/recent"}),
+    );
+    assert!(err.contains("can't read"), "{err}");
+    let err = c.request_error("resources/read", json!({"uri": "file:///etc/hosts"}));
+    assert!(err.contains("no resource"), "{err}");
+
+    let log = std::fs::read_to_string(dir.join("agents-activity.jsonl")).unwrap();
+    assert!(
+        log.contains(r#""resource":"session","ok":true,"results":1,"ids":["design"]"#),
+        "{log}"
+    );
+    assert!(log.contains(r#""prompt":"recap-day""#), "{log}");
+    assert!(!log.contains("yesterday") && !log.contains("JSON"), "{log}");
 }

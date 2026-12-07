@@ -27,6 +27,10 @@ Time windows take `when` (today, yesterday, this week, last week, last N days, a
 YYYY-MM-DD, optionally followed by morning, afternoon or evening) or ISO `start` and `end`. \
 Every result says the window it used.
 
+The resource yapstack://skill/SKILL.md explains how to work with the library, with recipes. \
+yapstack://today, yapstack://day/{YYYY-MM-DD}, yapstack://session/latest, \
+yapstack://session/{id} and yapstack://dictations/recent are ready-made Markdown views.
+
 Cite transcript lines with the [seg:ID] tokens the tools return.
 
 Never present: audio, voice data, the in-app AI chat history, and anything outside this \
