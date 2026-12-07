@@ -39,7 +39,7 @@ const RAW_DELIVERY: Record<DeliveredState, BubbleState> = {
 };
 
 const BUBBLE_WIDTH = 220;
-const BUBBLE_HEIGHT = 96;
+const BUBBLE_HEIGHT = 104;
 const BOTTOM_MARGIN = 30;
 
 const ENERGY_SILENCE_THRESHOLD = 0.005;
