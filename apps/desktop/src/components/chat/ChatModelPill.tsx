@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { useAppStore } from "@/stores/appStore";
 import { ModelPicker } from "@/components/ai/ModelPicker";
 import type { ModelChoice, ModelRef } from "@/lib/ai";
+import { inheritTarget } from "@/lib/ai-config";
 import {
   clearChatContextModelRef,
   getChatContextModelRef,
@@ -20,7 +21,7 @@ import {
  * contextKey changes.
  */
 export function ChatModelPill({ contextKey }: { contextKey: string }) {
-  const defaultModel = useAppStore((s) => s.settings.aiConfig.defaultModel);
+  const inheritModel = useAppStore((s) => inheritTarget(s.settings.aiConfig, "chat"));
   const [override, setOverride] = useState<ModelRef | null>(null);
   // The conversation on screen right now. A save started in one conversation
   // can finish after the user switched to another; its result must not land
@@ -66,7 +67,7 @@ export function ChatModelPill({ contextKey }: { contextKey: string }) {
       ariaLabel="Model for this chat"
       modes="inherit"
       value={override ?? "inherit"}
-      inheritTarget={defaultModel}
+      inheritTarget={inheritModel}
       onChange={handleChange}
     />
   );
