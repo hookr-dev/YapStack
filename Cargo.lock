@@ -8434,6 +8434,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "yapstack-library"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "yapstack-schema",
+]
+
+[[package]]
 name = "yapstack-schema"
 version = "0.1.0"
 dependencies = [
