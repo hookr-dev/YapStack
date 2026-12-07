@@ -8,6 +8,9 @@ pub const APP_IDENTIFIER: &str = "dev.yapstack.app";
 
 pub const DB_FILE: &str = "yapstack.db";
 
+/// Sits beside [`DB_FILE`] only while the app's sync cutover swaps database files.
+pub const CUTOVER_JOURNAL_FILE: &str = "yapstack.db.cutover-journal";
+
 /// `~/Library/Application Support/dev.yapstack.app` on macOS,
 /// `%APPDATA%\dev.yapstack.app` on Windows, `$XDG_CONFIG_HOME/dev.yapstack.app`
 /// (or `~/.config/…`) elsewhere. `None` when the environment names no home.
@@ -48,6 +51,15 @@ fn absolute_env(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identifier_matches_tauri_conf() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../apps/desktop/src-tauri/tauri.conf.json"
+        ))
+        .unwrap();
+        assert_eq!(conf["identifier"], APP_IDENTIFIER);
+    }
 
     #[test]
     fn db_path_sits_in_the_identifier_dir() {
