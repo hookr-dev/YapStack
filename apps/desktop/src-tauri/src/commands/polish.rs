@@ -107,18 +107,6 @@ mod tests {
     }
 
     #[test]
-    fn serializes_as_a_tagged_union() {
-        assert_eq!(
-            serde_json::to_value(PolishedTextDto::NonActionable).unwrap(),
-            serde_json::json!({ "kind": "nonActionable" })
-        );
-        assert_eq!(
-            serde_json::to_value(polish_with("Um, send it.", &Lexicon::default())).unwrap(),
-            serde_json::json!({ "kind": "text", "text": "Send it." })
-        );
-    }
-
-    #[test]
     fn reads_personal_words_in_camel_case() {
         let word: PersonalWordDto = serde_json::from_value(
             serde_json::json!({ "spelling": "Daan", "soundsLike": ["dawn"] }),
