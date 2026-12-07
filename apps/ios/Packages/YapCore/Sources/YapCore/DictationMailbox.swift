@@ -12,11 +12,10 @@ public struct DictationMailbox: Sendable {
         try file(for: result.requestID).write(result)
     }
 
-    public func take(requestID: UUID) throws -> DictationResult? {
+    public func take(requestID: UUID) -> DictationResult? {
         let file = file(for: requestID)
-        guard FileManager.default.fileExists(atPath: file.url.path) else { return nil }
-        let result = try JSONDecoder.shared.decode(DictationResult.self, from: Data(contentsOf: file.url))
-        try FileManager.default.removeItem(at: file.url)
+        guard let result = file.read() else { return nil }
+        file.clear()
         return result
     }
 
