@@ -270,7 +270,7 @@ export function TrayPanelView({
     <div
       className={cn(
         "flex max-h-[560px] w-full select-none flex-col overflow-hidden border border-border bg-background text-sm text-foreground",
-        // The native window's own corner: the 12 pt popover on macOS, Windows 11's 8 px.
+        // A native popover's corner: 12 pt on macOS, Windows 11's 8 px.
         isMac ? "rounded-[12px]" : "rounded-[8px]",
       )}
     >

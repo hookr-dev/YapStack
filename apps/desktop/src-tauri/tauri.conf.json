@@ -99,12 +99,7 @@
         "visibleOnAllWorkspaces": true,
         "skipTaskbar": true,
         "focus": false,
-        "shadow": true,
-        "windowEffects": {
-          "effects": ["popover", "acrylic"],
-          "state": "active",
-          "radius": 12
-        }
+        "shadow": true
       }
     ],
     "security": {

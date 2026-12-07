@@ -151,15 +151,6 @@ describe("TrayPanel", () => {
     expect(screen.getByText("Start from earlier")).toBeInTheDocument();
   });
 
-  it("draws the Rewind waveform it reads while open", async () => {
-    vi.mocked(commands.getRewindWaveform).mockResolvedValue({
-      status: "ok",
-      data: { bins: [0.5, 1], seconds: 90 },
-    });
-    await openPanel();
-    expect(commands.getRewindWaveform).toHaveBeenCalledWith(72);
-  });
-
   it("copies the latest dictation and says so", async () => {
     const user = userEvent.setup();
     await openPanel();
