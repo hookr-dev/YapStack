@@ -1,7 +1,9 @@
 import Foundation
 
 /// One JSON value in a file that a single process writes atomically and other processes read.
-/// A missing or unreadable file reads as nil.
+/// Any process may clear it: the keyboard clears the app's session file when the user taps End,
+/// so a clear can race the writer, and the next write simply wins. A missing or unreadable file
+/// reads as nil.
 public struct SharedFile<Value: Codable & Sendable>: Sendable {
     public let url: URL
 
