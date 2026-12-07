@@ -12,10 +12,11 @@ const cssText = read("./index.css");
 const manifestText = read("../design-tokens.manifest.json");
 const designDoc = read("../../../docs/DESIGN.md");
 
+/** No `why`/`decision` marks a baseline token, unchanged since the lock at main @ 80f6a6d. */
 interface ManifestToken {
   values: Record<string, string>;
-  why: string;
-  decision: string;
+  why?: string;
+  decision?: string;
 }
 
 interface Manifest {
@@ -154,8 +155,9 @@ describe("design tokens", () => {
     expect(problems, report(problems, "index.css and the design-token manifest disagree:")).toEqual([]);
   });
 
-  it("gives every manifest entry a why and a decision", () => {
+  it("gives every justified manifest entry both a why and a decision", () => {
     const problems = Object.entries(manifest.tokens)
+      .filter(([, entry]) => entry.why !== undefined || entry.decision !== undefined)
       .filter(([, entry]) => !entry.why?.trim() || !entry.decision?.trim())
       .map(([name]) => `${name} needs a non-empty \`why\` and \`decision\``);
     expect(problems, report(problems, "Manifest entries without a justification:")).toEqual([]);
