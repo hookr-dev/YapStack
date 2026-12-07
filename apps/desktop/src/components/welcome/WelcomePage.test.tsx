@@ -210,7 +210,7 @@ describe("the practice dictation", () => {
   it("shows the shortcut as keycaps that light while the keys are held", async () => {
     seed();
     await toPractice();
-    const keys = screen.getByRole("img", { name: "Control+Shift+D" });
+    const keys = screen.getByRole("img", { name: "CommandOrControl+Shift+D" });
     expect(keys).toHaveTextContent("Ctrl");
     const user = userEvent.setup();
     await user.keyboard("{Control>}");
