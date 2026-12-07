@@ -3,7 +3,15 @@ import { register, unregisterAll } from "@tauri-apps/plugin-global-shortcut";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAppStore } from "@/stores/appStore";
 import type { DictationSlot } from "@/stores/appStore";
-import { SHORTCUTS, SHORTCUT_MAP, getBinding, shortcutCaptureActive, CODE_TO_KEY } from "@/lib/shortcuts";
+import {
+  SHORTCUTS,
+  SHORTCUT_MAP,
+  getBinding,
+  shortcutCaptureActive,
+  CODE_TO_KEY,
+  dictationBinding,
+  dictationShortcutId,
+} from "@/lib/shortcuts";
 import { trackShortcutUsed } from "@/lib/analytics";
 import { toast } from "sonner";
 
@@ -28,8 +36,8 @@ function buildGlobalBindingMap(
   // Dynamic dictation slot shortcuts
   for (const slot of slots) {
     if (!slot.enabled) continue;
-    const shortcutId = `global.dictation-${slot.id}`;
-    const binding = overrides[shortcutId] ?? slot.defaultBinding;
+    const shortcutId = dictationShortcutId(slot.id);
+    const binding = dictationBinding(slot, overrides);
     if (binding) {
       bindingMap.set(normalizeEventShortcut(binding), shortcutId);
       dictationSlotMap.set(shortcutId, slot.id);

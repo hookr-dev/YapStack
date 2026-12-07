@@ -152,6 +152,20 @@ export const SHORTCUT_MAP = new Map<string, ShortcutDefinition>(
   SHORTCUTS.map((s) => [s.id, s]),
 );
 
+/** The shortcut id a dictation slot's binding is stored under. */
+export function dictationShortcutId(slotId: string): string {
+  return `global.dictation-${slotId}`;
+}
+
+/** A dictation slot's effective binding: the user's override, else the
+ *  slot's default. Empty when it has neither. */
+export function dictationBinding(
+  slot: { id: string; defaultBinding?: string },
+  overrides: Record<string, string>,
+): string {
+  return overrides[dictationShortcutId(slot.id)] ?? slot.defaultBinding ?? "";
+}
+
 /**
  * Get the effective binding for a shortcut, using custom overrides or the default.
  */
@@ -197,9 +211,8 @@ export function findShortcutConflict(
 
   if (isGlobal) {
     for (const slot of dictationSlots) {
-      const slotShortcutId = `global.dictation-${slot.id}`;
-      if (slotShortcutId === recordingId) continue;
-      const otherBinding = overrides[slotShortcutId] ?? slot.defaultBinding ?? "";
+      if (dictationShortcutId(slot.id) === recordingId) continue;
+      const otherBinding = dictationBinding(slot, overrides);
       if (otherBinding && otherBinding === binding) {
         return { kind: "dictation", label: slot.name };
       }

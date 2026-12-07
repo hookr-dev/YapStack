@@ -2,8 +2,7 @@ import { useEffect, useState, type ComponentProps, type ReactNode } from "react"
 import { Check, ChevronDown } from "lucide-react";
 import type { InsightStateEvent } from "@/lib/events";
 import { RedactedText } from "@/components/RedactedText";
-import { cn } from "@/lib/utils";
-import { ageOf, press } from "./util";
+import { cn, press, relativeTime } from "@/lib/utils";
 
 /** What the drawer and the torn-off card send back to main. */
 export interface InsightActions {
@@ -60,7 +59,7 @@ export function InsightHeader({
 } & ComponentProps<"div">) {
   const now = useNow(insight.generatedAt !== null);
   const updating = insight.status === "running";
-  const age = updating ? (insight.content ? "Updating…" : "Writing…") : ageOf(insight.generatedAt, now);
+  const age = updating ? (insight.content ? "Updating…" : "Writing…") : insight.generatedAt ? relativeTime(Date.parse(insight.generatedAt), now) : null;
   return (
     <div className={cn("flex h-[34px] items-center gap-2", className)} {...props}>
       {lead}

@@ -102,14 +102,12 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
       if (flash?.kind !== "delivered") return [null, null];
       const toast = deliveryToast(flash, isMac ? "⌘V" : "Ctrl+V");
       const trail =
-        toast.detail || toast.actions.length > 0 ? (
-          // Wider than the wing's own gap: each button's hover fill reaches
+        toast.detail || toast.attention ? (
+          // Wider than the wing's own gap: the button's hover fill reaches
           // 6 pt past its label.
           <span className="flex items-center gap-3.5">
             {toast.detail && <span className="font-medium text-hud-muted">{toast.detail}</span>}
-            {toast.actions.map(({ action, label }) => (
-              <WingButton key={action} label={label} onPress={() => actions.deliveryAction(action)} />
-            ))}
+            {toast.attention && <WingButton label="Open provider" onPress={actions.openAISettings} />}
           </span>
         ) : null;
       return [

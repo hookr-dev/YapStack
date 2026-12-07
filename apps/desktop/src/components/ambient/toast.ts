@@ -1,9 +1,9 @@
-import type { AmbientFlash, DeliveryAction, DeliveryFlash, DictationIssueFlash } from "@/lib/events";
+import type { AmbientFlash, DeliveryFlash, DictationIssueFlash } from "@/lib/events";
 
 /** How long an event borrows the surface. */
 export const FLASH_MS = 2500;
 /** How long an event that needs the user stays up. */
-export const ATTENTION_MS = 5000;
+export const ATTENTION_MS = 6000;
 /** The least a paused flash keeps once the pointer leaves, so it never
  *  vanishes the moment the user looks away from it. */
 export const RESUME_MIN_MS = 1200;
@@ -11,20 +11,19 @@ export const RESUME_MIN_MS = 1200;
 /** Whether a flash asks the user to do something. */
 export function needsAttention(flash: AmbientFlash): boolean {
   if (flash.kind === "dictation-issue") return flash.issue !== "no-input";
-  return flash.kind === "delivered" && (flash.aiFailed || flash.pasteBlocked);
+  return flash.kind === "delivered" && flash.reason !== null;
 }
 
 export function flashDuration(flash: AmbientFlash): number {
   return needsAttention(flash) ? ATTENTION_MS : FLASH_MS;
 }
 
-/** What a delivery toast says: a title on the leading wing, and a detail
- *  or up to two fixes on the trailing one. A notch's wings are as wide as
- *  the wider of the two, so each stays short. */
+/** What a delivery toast says: a title on the leading wing, and a detail on
+ *  the trailing one. `attention`: the AI rewrite failed, so the detail is
+ *  the reason and the trailing wing also offers Open provider. */
 export interface DeliveryToast {
   title: string;
   detail: string | null;
-  actions: { action: DeliveryAction; label: string }[];
   attention: boolean;
 }
 
@@ -36,18 +35,12 @@ const AS_SPOKEN = {
 } as const;
 
 export function deliveryToast(flash: DeliveryFlash, pasteKeys: string): DeliveryToast {
-  const { delivery, aiFailed, pasteBlocked } = flash;
-  const actions: DeliveryToast["actions"] = [];
-  if (pasteBlocked) actions.push({ action: "paste-permission", label: "Allow paste" });
-  if (aiFailed) actions.push({ action: "ai-settings", label: "AI settings" });
-  // A wing holds a title or a fix, not both: the title says what happened
-  // and the fix's label what to do, so a detail shows only without a fix.
-  const detail = actions.length === 0 && delivery === "copied" ? `${pasteKeys} to paste` : null;
+  const { delivery, reason } = flash;
+  if (reason !== null) return { title: AS_SPOKEN[delivery], detail: reason, attention: true };
   return {
-    title: aiFailed ? AS_SPOKEN[delivery] : pasteBlocked ? "Copied, not pasted" : DONE[delivery],
-    detail,
-    actions,
-    attention: aiFailed || pasteBlocked,
+    title: DONE[delivery],
+    detail: delivery === "copied" ? `${pasteKeys} to paste` : null,
+    attention: false,
   };
 }
 

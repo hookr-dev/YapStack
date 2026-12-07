@@ -175,13 +175,6 @@ impl Follower {
             _ => None,
         }
     }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Ambient => super::ambient::WINDOW_AMBIENT,
-            Self::Insight => "insight",
-        }
-    }
 }
 
 #[derive(Default)]
@@ -264,7 +257,7 @@ fn tick(app: &AppHandle) {
     for follower in shown {
         match follower {
             Follower::Ambient => super::ambient::follow(app, to.id),
-            _ => carry_window(app, follower.label(), &screens, to, cursor),
+            Follower::Insight => carry_window(app, "insight", &screens, to, cursor),
         }
     }
 }

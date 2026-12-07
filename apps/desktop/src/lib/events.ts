@@ -197,9 +197,11 @@ export const EVENTS = {
   TRAY_PANEL_OPENED: "tray-panel:opened",
   TRAY_PANEL_CLOSED: "tray-panel:closed",
   TRAY_PANEL_SNAPSHOT: "tray-panel:snapshot",
-  TRAY_PANEL_OPEN_MAIN: "tray-panel:open-main",
-  TRAY_PANEL_RUN: "tray-panel:run",
   TRAY_PANEL_SET_HIDE_TEXT: "tray-panel:set-hide-text",
+
+  // Requests any shell window (tray panel, ambient) sends to main.
+  SHELL_OPEN_MAIN: "shell:open-main",
+  SHELL_RUN: "shell:run",
 
   // Ambient notch or pill. Rust reports hover and the pointer
   // settling on another display; main pushes snapshots and flashes, and
@@ -209,7 +211,6 @@ export const EVENTS = {
   AMBIENT_SNAPSHOT: "ambient:snapshot",
   AMBIENT_REQUEST_SNAPSHOT: "ambient:request-snapshot",
   AMBIENT_FLASH: "ambient:flash",
-  AMBIENT_DELIVERY_ACTION: "ambient:delivery-action",
   /** Main → ambient: where a dictation shown in the notch is. */
   AMBIENT_DICTATION: "ambient:dictation",
 
@@ -226,6 +227,9 @@ export const EVENTS = {
 
   // Dictation
   DICTATION_STATE: "dictation:state",
+  /** Any window → main: open the settings for the AI provider a dictation
+   *  rewrite failed on. */
+  DICTATION_OPEN_AI_SETTINGS: "dictation:open-ai-settings",
 
   // Live insights. Main owns the state and pushes it to the torn-off card
   // (and, docked, to the ambient surface inside its snapshot); the surfaces
@@ -323,14 +327,12 @@ export type AmbientFlash =
 /** Where a dictation's text went. */
 export type Delivery = "pasted" | "copied" | "note-created";
 
-/** A dictation was delivered. `aiFailed`: its AI rewrite didn't run, so the
- *  words went out as spoken. `pasteBlocked`: paste lacked the permission, so
- *  the text was copied instead. */
+/** A dictation was delivered. `reason`: why its AI rewrite failed, so the
+ *  words went out as spoken; null when the rewrite ran or wasn't asked for. */
 export interface DeliveryFlash {
   kind: "delivered";
   delivery: Delivery;
-  aiFailed: boolean;
-  pasteBlocked: boolean;
+  reason: string | null;
 }
 
 /** A dictation shown in the notch heard nothing or failed. `no-input` comes
@@ -341,10 +343,6 @@ export interface DictationIssueFlash {
   issue: "no-input" | "no-speech" | "error";
   retry: { keys: string; hold: boolean } | null;
 }
-
-/** Payload for {@link EVENTS.AMBIENT_DELIVERY_ACTION}: the fix a delivery
- *  toast offered and the user pressed. Main carries it out. */
-export type DeliveryAction = "ai-settings" | "paste-permission";
 
 export interface OverlayPanelVisibility {
   label: string;
@@ -384,16 +382,16 @@ type EventPayloadMap = {
   [EVENTS.TRAY_PANEL_OPENED]: void;
   [EVENTS.TRAY_PANEL_CLOSED]: void;
   [EVENTS.TRAY_PANEL_SNAPSHOT]: TrayPanelSnapshot;
-  [EVENTS.TRAY_PANEL_OPEN_MAIN]: TrayPanelDestination;
-  [EVENTS.TRAY_PANEL_RUN]: TrayPanelAction;
+  [EVENTS.SHELL_OPEN_MAIN]: TrayPanelDestination;
+  [EVENTS.SHELL_RUN]: TrayPanelAction;
   [EVENTS.TRAY_PANEL_SET_HIDE_TEXT]: boolean;
   [EVENTS.AMBIENT_HOVER]: boolean;
   [EVENTS.AMBIENT_DISPLAY_CHANGED]: void;
   [EVENTS.AMBIENT_SNAPSHOT]: AmbientSnapshot;
   [EVENTS.AMBIENT_REQUEST_SNAPSHOT]: void;
   [EVENTS.AMBIENT_FLASH]: AmbientFlash;
-  [EVENTS.AMBIENT_DELIVERY_ACTION]: DeliveryAction;
   [EVENTS.AMBIENT_DICTATION]: AmbientDictationEvent;
+  [EVENTS.DICTATION_OPEN_AI_SETTINGS]: void;
   [EVENTS.OVERLAY_PANEL_VISIBILITY]: OverlayPanelVisibility;
   [EVENTS.SCREENS_CHANGED]: ScreensChanged;
   [EVENTS.APP_CONFIRM_QUIT]: void;
