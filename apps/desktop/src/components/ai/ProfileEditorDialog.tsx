@@ -175,7 +175,7 @@ export function ProfileEditorDialog({
                       <span className="flex items-center gap-2">
                         {m}
                         {SLOW_MODEL_PATTERN.test(m) && (
-                          <Badge variant="secondary" className="px-1 py-0 text-[9px]">
+                          <Badge variant="secondary" className="px-1 py-0 text-2xs">
                             Slow
                           </Badge>
                         )}
@@ -207,12 +207,12 @@ export function ProfileEditorDialog({
               </>
             )}
             {!selectedConnection && (
-              <p className="text-[10px] text-muted-foreground">
+              <p className="text-2xs text-muted-foreground">
                 Add a Connection first to pick a model.
               </p>
             )}
             {selectedConnection && !hasCatalog && (
-              <p className="text-[10px] text-muted-foreground leading-relaxed">
+              <p className="text-2xs text-muted-foreground leading-relaxed">
                 No model catalog cached for this Connection. Type the model
                 identifier the server expects (e.g. <code>llama3</code>,{" "}
                 <code>qwen2.5</code>), or use the refresh button next to the

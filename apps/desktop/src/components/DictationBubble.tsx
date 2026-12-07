@@ -5,71 +5,61 @@ import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 
 const stateConfig: Record<
   BubbleState,
-  { label: string; ringColor: string; textColor: string; glow: string; animate?: string }
+  { label: string; ringColor: string; textColor: string; animate?: string }
 > = {
   recording: {
     label: "Listening",
-    ringColor: "ring-red-500",
-    textColor: "text-red-400",
-    glow: "shadow-[0_0_12px_rgba(239,68,68,0.5)]",
+    ringColor: "ring-capture",
+    textColor: "text-foreground",
     animate: "animate-pulse",
   },
   transcribing: {
     label: "Transcribing",
-    ringColor: "ring-blue-500",
-    textColor: "text-blue-400",
-    glow: "shadow-[0_0_12px_rgba(59,130,246,0.5)]",
+    ringColor: "ring-muted-foreground",
+    textColor: "text-muted-foreground",
     animate: "animate-pulse",
   },
   processing: {
     label: "Processing",
-    ringColor: "ring-amber-500",
-    textColor: "text-amber-400",
-    glow: "shadow-[0_0_12px_rgba(245,158,11,0.5)]",
+    ringColor: "ring-muted-foreground",
+    textColor: "text-muted-foreground",
     animate: "animate-pulse",
   },
   pasted: {
     label: "Pasted",
-    ringColor: "ring-green-500",
-    textColor: "text-green-400",
-    glow: "shadow-[0_0_12px_rgba(34,197,94,0.5)]",
+    ringColor: "ring-foreground/60",
+    textColor: "text-foreground",
   },
   copied: {
     label: "Copied",
-    ringColor: "ring-green-500",
-    textColor: "text-green-400",
-    glow: "shadow-[0_0_12px_rgba(34,197,94,0.5)]",
+    ringColor: "ring-foreground/60",
+    textColor: "text-foreground",
   },
   "note-created": {
     label: "Note Created",
-    ringColor: "ring-green-500",
-    textColor: "text-green-400",
-    glow: "shadow-[0_0_12px_rgba(34,197,94,0.5)]",
+    ringColor: "ring-foreground/60",
+    textColor: "text-foreground",
   },
   "no-speech": {
     label: "No Speech",
-    ringColor: "ring-yellow-500",
-    textColor: "text-yellow-400",
-    glow: "shadow-[0_0_12px_rgba(234,179,8,0.5)]",
+    ringColor: "ring-muted-foreground/50",
+    textColor: "text-muted-foreground",
   },
   "no-input": {
     label: "No audio detected",
-    ringColor: "ring-yellow-500",
-    textColor: "text-yellow-400",
-    glow: "shadow-[0_0_12px_rgba(234,179,8,0.5)]",
+    ringColor: "ring-muted-foreground/50",
+    textColor: "text-muted-foreground",
     animate: "animate-pulse",
   },
   error: {
     label: "Failed",
-    ringColor: "ring-red-500",
-    textColor: "text-red-400",
-    glow: "shadow-[0_0_12px_rgba(239,68,68,0.5)]",
+    ringColor: "ring-destructive",
+    textColor: "text-destructive",
   },
   cancelled: {
     label: "Cancelled",
-    ringColor: "ring-zinc-500",
-    textColor: "text-zinc-400",
-    glow: "shadow-[0_0_12px_rgba(113,113,122,0.4)]",
+    ringColor: "ring-muted-foreground/50",
+    textColor: "text-muted-foreground",
   },
 };
 
@@ -96,14 +86,14 @@ export function DictationBubble() {
 
   return (
     <div className="flex h-screen w-screen items-center justify-center bg-transparent">
-      <div className="flex items-center gap-2.5 rounded-full bg-background p-2 shadow-lg border border-white/[0.08]">
+      <div className="flex items-center gap-2.5 rounded-full bg-background p-2 shadow-lg border border-border">
         <div
-          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full ring-2 ${config.ringColor} ${config.glow} ${config.animate ?? ""} transition-colors duration-300`}
+          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full ring-2 ${config.ringColor} ${config.animate ?? ""} transition-colors duration-(--duration-state) ease-(--ease-state)`}
         >
-          <YapStackIcon className="h-3.5 w-3.5 text-white translate-y-[0.5px]" />
+          <YapStackIcon className="h-3.5 w-3.5 text-foreground translate-y-[0.5px]" />
         </div>
         <span
-          className={`text-[11px] font-medium ${config.textColor} whitespace-nowrap pr-1 transition-colors duration-300`}
+          className={`text-[11px] font-medium ${config.textColor} whitespace-nowrap pr-1 transition-colors duration-(--duration-state) ease-(--ease-state)`}
         >
           {label}
         </span>

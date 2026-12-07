@@ -116,7 +116,7 @@ export function TranscriptionTab() {
           Transcription engine
         </Label>
         <p className="text-sm font-medium text-foreground">Parakeet TDT v3</p>
-        <p className="text-[10px] text-muted-foreground/60">
+        <p className="text-2xs text-muted-foreground/60">
           NVIDIA Parakeet, running on this device.
         </p>
       </div>
@@ -258,7 +258,7 @@ export function TranscriptionTab() {
             </Tooltip>
           </TooltipProvider>
         </div>
-        <p className="text-[10px] text-muted-foreground/60">
+        <p className="text-2xs text-muted-foreground/60">
           Will identify distinct speakers in mixed-source recordings.
           Temporarily disabled — chunk-local speaker IDs cause unstable
           labels across long sessions.
