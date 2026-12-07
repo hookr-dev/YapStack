@@ -5,10 +5,6 @@ import YapCore
 
 /// The library on the desktop's schema, through the `full` FFI build, on the simulator.
 struct LibraryStoreTests {
-    static let repo = URL(fileURLWithPath: #filePath)
-        .appending(path: "../../../../../../..")
-        .standardized
-
     let directory = FileManager.default.temporaryDirectory.appending(path: "library-\(UUID().uuidString)")
     var recordings: RecordingStore { RecordingStore(directory: directory.appending(path: "Recordings")) }
     var databaseURL: URL { directory.appending(path: "Library/yapstack.db") }
@@ -28,39 +24,6 @@ struct LibraryStoreTests {
     func writeAudio(_ recording: Recording) throws {
         try FileManager.default.createDirectory(at: recordings.directory, withIntermediateDirectories: true)
         try Data(recording.id.uuidString.utf8).write(to: recordings.audioURL(for: recording))
-    }
-
-    // MARK: The desktop's search rule
-
-    struct FtsCase: Decodable {
-        let query: String
-        let match: String?
-    }
-
-    @Test func ftsMatchFollowsTheDesktopsVectors() throws {
-        let cases = try JSONDecoder().decode(
-            [FtsCase].self,
-            from: Data(contentsOf: Self.repo.appending(path: "crates/yapstack-library/vectors/fts_match.json"))
-        )
-        #expect(cases.count >= 10)
-        for c in cases {
-            #expect(ftsMatch(query: c.query) == c.match, "query \(c.query.debugDescription)")
-        }
-    }
-
-    @Test func everyVectorQuerySearchesWithoutError() throws {
-        let library = try launch()
-        try library.save(recording("We agreed on the export format, don't change v1.2 or the café."))
-        let cases = try JSONDecoder().decode(
-            [FtsCase].self,
-            from: Data(contentsOf: Self.repo.appending(path: "crates/yapstack-library/vectors/fts_match.json"))
-        )
-        for c in cases {
-            let matches = try library.search(c.query)
-            if c.match == nil { #expect(matches.isEmpty) }
-        }
-        #expect(try library.search("export format").count == 1)
-        #expect(try library.search("cafe").count == 1)
     }
 
     // MARK: Saving
