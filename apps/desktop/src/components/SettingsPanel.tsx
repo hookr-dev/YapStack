@@ -15,6 +15,7 @@ import { AdvancedTab } from "@/components/settings/AdvancedTab";
 
 /// The tab each deep link lands on.
 const REQUEST_TAB: Record<NonNullable<SettingsRequest>, string> = {
+  ai: "ai",
   "ai-add-connection": "ai",
   sync: "sync",
   "sync-setup": "sync",

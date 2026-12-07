@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import OpenAI from "openai";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor } from "@tauri-apps/api/window";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
@@ -82,11 +83,12 @@ async function emitNotchPhase(state: DictationPhase, slot?: DictationSlot) {
   }).catch(() => {});
 }
 
-async function toastIssue(issue: DictationIssueFlash["issue"], slot: DictationSlot) {
+async function toastIssue(issue: DictationIssueFlash["issue"], slot: DictationSlot, reason?: string) {
   await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
     kind: "dictation-issue",
     issue,
     retry: issue === "no-input" ? null : (retryShortcut(slot) ?? null),
+    reason,
   }).catch(() => {});
 }
 
@@ -136,12 +138,18 @@ function retryShortcut(slot: DictationSlot): { keys: string; hold: boolean } | u
 
 /** Shows a dictation state on its surface. The notch draws the live phases
  *  in its wings and toasts the rest; a failure or a cancel ends it there. */
-async function emitBubbleState(state: BubbleState, slot: DictationSlot, surface: DictationSurface) {
+async function emitBubbleState(
+  state: BubbleState,
+  slot: DictationSlot,
+  surface: DictationSurface,
+  reason?: string,
+) {
   if (surface === "pill") {
     await emitEvent(EVENTS.DICTATION_STATE, {
       state,
       slotName: slot.name,
       shortcut: retryShortcut(slot),
+      reason,
     }).catch(() => {});
     return;
   }
@@ -155,19 +163,19 @@ async function emitBubbleState(state: BubbleState, slot: DictationSlot, surface:
     case "no-speech":
     case "error":
       await emitNotchPhase("idle");
-      return toastIssue(state, slot);
+      return toastIssue(state, slot, reason);
     case "cancelled":
       return emitNotchPhase("idle");
   }
 }
 
 /** Closes the pill and tells the delivery on the ambient surface, the one
- *  place a failed AI rewrite shows its reason and Open provider. A plain
- *  paste gets no toast: the words appearing where the user is typing say it
- *  already. A copy or a note lands out of sight, so those still say where. */
+ *  place a failed AI rewrite shows its reason and Open provider. Otherwise
+ *  only a copy gets a toast, since it lands out of sight: pasted words appear
+ *  where the user is typing, and a note opens in the main window. */
 async function announceDelivery(surface: DictationSurface, delivery: Delivery, reason: string | null) {
   await hideBubble(surface);
-  if (delivery === "pasted" && reason === null) return;
+  if (delivery !== "copied" && reason === null) return;
   await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
     kind: "delivered",
     delivery,
@@ -210,8 +218,27 @@ async function focusMainWindow() {
 }
 
 function openAISettings() {
-  useAppStore.getState().navigateTo("settings");
+  const store = useAppStore.getState();
+  store.setSettingsRequest("ai");
+  store.navigateTo("settings");
   void focusMainWindow();
+}
+
+const REASON_MAX = 60;
+
+/** A failed AI rewrite's reason in a few plain words, short enough for a
+ *  wing: the common failures by kind, anything else as its own message cut
+ *  to {@link REASON_MAX} characters. */
+export function rewriteFailureReason(err: unknown): string {
+  if (err instanceof OpenAI.APIConnectionError) return "Couldn't reach the provider.";
+  if (err instanceof OpenAI.APIError) {
+    if (err.status === 401 || err.status === 403) return "The API key was rejected.";
+    if (err.status === 404) return "The model wasn't found.";
+    if (err.status === 429) return "The provider is rate limiting.";
+  }
+  const message = (err instanceof Error ? err.message : String(err)).trim();
+  if (!message) return "The AI rewrite failed.";
+  return message.length > REASON_MAX ? `${message.slice(0, REASON_MAX - 1)}…` : message;
 }
 
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
@@ -247,8 +274,8 @@ export function useDictation() {
     // intermediate assignments (e.g. = "transcribing"), so cancel bail-points
     // can compare against "cancelling".
     const phase = (): DictationState => stateRef.current;
-    const bubble = (state: BubbleState, slot: DictationSlot) =>
-      surfaceRef.current.then((surface) => emitBubbleState(state, slot, surface));
+    const bubble = (state: BubbleState, slot: DictationSlot, reason?: string) =>
+      surfaceRef.current.then((surface) => emitBubbleState(state, slot, surface, reason));
     const show = () => surfaceRef.current.then(showBubble);
     const hide = () => surfaceRef.current.then(hideBubble);
     const failureHold = async () =>
@@ -600,7 +627,7 @@ export function useDictation() {
           } catch (aiErr) {
             if (abort.signal.aborted) return;
             console.error("AI processing failed, using raw text:", aiErr);
-            aiFailure = "The AI rewrite failed.";
+            aiFailure = rewriteFailureReason(aiErr);
           }
         }
 
@@ -651,7 +678,7 @@ export function useDictation() {
         // closes the pill and borrows the ambient surface; a failed paste
         // keeps the pill up with the way to try again.
         if (resultState === "error") {
-          bubble("error", slot);
+          bubble("error", slot, aiFailure ?? undefined);
           await show();
         } else {
           await announceDelivery(await surfaceRef.current, resultState, aiFailure);

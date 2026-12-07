@@ -106,7 +106,9 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
           // Wider than the wing's own gap: the button's hover fill reaches
           // 6 pt past its label.
           <span className="flex items-center gap-3.5">
-            {toast.detail && <span className="font-medium text-hud-muted">{toast.detail}</span>}
+            {toast.detail && (
+              <span className="max-w-48 truncate font-medium text-hud-muted">{toast.detail}</span>
+            )}
             {toast.attention && <WingButton label="Open provider" onPress={actions.openAISettings} />}
           </span>
         ) : null;
@@ -134,7 +136,7 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
           />
           <span>{toast.title}</span>
         </>,
-        toast.detail && <span className="font-medium text-hud-muted">{toast.detail}</span>,
+        toast.detail && <span className="max-w-48 truncate font-medium text-hud-muted">{toast.detail}</span>,
       ];
     }
     case "update":

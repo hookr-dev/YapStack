@@ -47,7 +47,8 @@ import { commands } from "@/lib/tauri";
 import { resolveAndCreateClient } from "@/lib/ai";
 import { EVENTS, WINDOWS } from "@/lib/events";
 import { useAppStore, type DictationSlot } from "@/stores/appStore";
-import { chooseDictationSurface, useDictation } from "./useDictation";
+import OpenAI from "openai";
+import { chooseDictationSurface, rewriteFailureReason, useDictation } from "./useDictation";
 
 let handlers: Record<string, (payload: unknown) => void> = {};
 
@@ -161,9 +162,36 @@ describe("useDictation delivery", () => {
     setup({ profileId: "p1", prompt: "Tidy this" });
     await dictate("hello there");
     await waitFor(() => expect(flashes()).toHaveLength(1));
-    expect(flashes()[0]).toMatchObject({ delivery: "pasted", reason: "The AI rewrite failed." });
+    expect(flashes()[0]).toMatchObject({ delivery: "pasted", reason: "no connection" });
     expect(commands.clipboardPaste).toHaveBeenCalledWith("hello there", true);
     expect(pill("show")).toBe(1);
+  });
+
+  it("says nothing for a note, which opens in the main window", async () => {
+    setup({ outputAction: "new-note" });
+    await dictate("hello there");
+    await waitFor(() => expect(pill("hide")).toBeGreaterThan(0));
+    expect(flashes()).toEqual([]);
+  });
+
+  it("keeps the AI reason on the pill when the paste fails too", async () => {
+    vi.mocked(resolveAndCreateClient).mockImplementation(() => {
+      throw new Error("no connection");
+    });
+    vi.mocked(commands.clipboardPaste).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Internal", message: "nope" },
+    } as never);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    setup({ profileId: "p1", prompt: "Tidy this" });
+    await dictate("hello there");
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(
+        EVENTS.DICTATION_STATE,
+        expect.objectContaining({ state: "error", reason: "no connection" }),
+      ),
+    );
+    expect(flashes()).toEqual([]);
   });
 
   it("keeps a failed paste in the pill with the way to try again", async () => {
@@ -186,6 +214,29 @@ describe("useDictation delivery", () => {
     await waitFor(() => expect(handlers[EVENTS.DICTATION_OPEN_AI_SETTINGS]).toBeDefined());
     act(() => handlers[EVENTS.DICTATION_OPEN_AI_SETTINGS](undefined));
     expect(navigateTo).toHaveBeenCalledWith("settings");
+    expect(useAppStore.getState().settingsRequest).toBe("ai");
+  });
+});
+
+describe("rewriteFailureReason", () => {
+  const apiError = (status: number) =>
+    Object.assign(Object.create(OpenAI.APIError.prototype), { status, message: `${status} sk-secret` });
+
+  it("names the common failures in plain words", () => {
+    expect(rewriteFailureReason(apiError(401))).toBe("The API key was rejected.");
+    expect(rewriteFailureReason(apiError(403))).toBe("The API key was rejected.");
+    expect(rewriteFailureReason(apiError(404))).toBe("The model wasn't found.");
+    expect(rewriteFailureReason(apiError(429))).toBe("The provider is rate limiting.");
+    expect(
+      rewriteFailureReason(Object.create(OpenAI.APIConnectionError.prototype)),
+    ).toBe("Couldn't reach the provider.");
+  });
+
+  it("cuts anything else to a wing's length", () => {
+    const reason = rewriteFailureReason(new Error("x".repeat(200)));
+    expect(reason).toHaveLength(60);
+    expect(reason.endsWith("…")).toBe(true);
+    expect(rewriteFailureReason(new Error(""))).toBe("The AI rewrite failed.");
   });
 });
 

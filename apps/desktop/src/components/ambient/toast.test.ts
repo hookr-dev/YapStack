@@ -78,6 +78,7 @@ describe("issueToast", () => {
     [issue({ issue: "no-input", retry: null }), "No sound from the mic", null, FLASH_MS],
     [issue(), "Didn't catch that", "hold ⌃⇧D to try again", ATTENTION_MS],
     [issue({ issue: "error" }), "Dictation failed", "hold ⌃⇧D to try again", ATTENTION_MS],
+    [issue({ issue: "error", reason: "The API key was rejected." }), "Dictation failed", "The API key was rejected.", ATTENTION_MS],
     [issue({ issue: "error", retry: { keys: "Ctrl+Shift+D", hold: false } }), "Dictation failed", "press Ctrl+Shift+D to try again", ATTENTION_MS],
     [issue({ retry: null }), "Didn't catch that", null, ATTENTION_MS],
   ] as const)("says %j as %s", (flash, title, detail, ms) => {
