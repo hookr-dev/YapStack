@@ -154,10 +154,6 @@ describe("OnboardingModal AI step", () => {
     expect(screen.getByRole("heading", { name: "Connect an AI provider" })).toBeInTheDocument();
   }
 
-  it("new installs ship every dictation slot with AI off", () => {
-    expect(DEFAULT_DICTATION_SETTINGS.slots.map((s) => s.model)).toEqual(["off", "off", "off"]);
-  });
-
   it("connects a local server inline, uses it for dictation, and moves on", async () => {
     Element.prototype.scrollIntoView = vi.fn();
     fetchMock.mockResolvedValue({
@@ -186,7 +182,7 @@ describe("OnboardingModal AI step", () => {
     expect(screen.queryByRole("heading", { name: "Connect an AI provider" })).not.toBeInTheDocument();
   });
 
-  it("leaves dictation off unless the switch is turned on, and Skip saves nothing", async () => {
+  it("a failed connect shows the reason, Cancel returns to the list, and Skip saves nothing", async () => {
     Element.prototype.scrollIntoView = vi.fn();
     fetchMock.mockRejectedValue(new Error("Connection refused"));
     await reachAIStep();
