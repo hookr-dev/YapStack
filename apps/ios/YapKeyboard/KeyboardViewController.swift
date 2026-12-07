@@ -42,6 +42,10 @@ final class KeyboardViewController: UIInputViewController {
 
         let host = UIHostingController(rootView: YapKeyboardView(state: state))
         host.view.backgroundColor = .clear
+        // iOS 27 gives the input view a top safe-area inset of about 17pt. The keyboard draws its
+        // own fixed layout, so SwiftUI must not pad for it: the padding pushed the bar down into
+        // the system's glass edge and blurred it.
+        host.safeAreaRegions = []
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
         view.addSubview(host.view)

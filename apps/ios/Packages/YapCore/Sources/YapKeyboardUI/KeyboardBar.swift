@@ -148,8 +148,8 @@ private struct RecentChips: View {
             }
             .padding(.horizontal, 8)
         }
-        .mask(LinearGradient(stops: [.init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
-                             startPoint: .leading, endPoint: .trailing))
+        // No edge blur and no fade mask: either one smears the chips under the system glass.
+        .scrollEdgeEffectHidden(true, for: .all)
     }
 
     /// "now", "2m", "3h": the chip has room for the number and one letter.

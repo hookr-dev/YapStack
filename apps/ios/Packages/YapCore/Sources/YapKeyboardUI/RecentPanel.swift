@@ -47,6 +47,7 @@ struct RecentPanel: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .scrollEdgeEffectHidden(true, for: .all)
         }
     }
 }
