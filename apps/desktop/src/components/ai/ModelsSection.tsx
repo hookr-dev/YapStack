@@ -1,16 +1,15 @@
-import { Loader2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/appStore";
 import type { AIConfig, ModelChoice, ModelUsage } from "@/lib/ai";
 import { resolveModel, type ModelRequest } from "@/lib/ai-config";
 import { LocalityBadge, ModelPicker } from "./ModelPicker";
-import { useModelTest } from "./useModelTest";
+import { TestedChoice } from "./TestedChoice";
+import { USAGE_ROWS } from "./useModelTest";
 
-const USAGE_ROWS: { usage: ModelUsage; label: string; usedBy: string }[] = [
-  { usage: "actions", label: "AI actions & summaries", usedBy: "Summaries and chat-bar actions." },
-  { usage: "dictation", label: "Dictation AI rewrite", usedBy: "Dictation slots set to Use default." },
-  { usage: "insights", label: "Live insights", usedBy: "Insights set to Use default." },
-];
+const USED_BY: Record<ModelUsage, string> = {
+  actions: "Summaries and chat-bar actions.",
+  dictation: "Dictation slots set to Use default.",
+  insights: "Insights set to Use default.",
+};
 
 /** Settings → AI → Models: the main default and one optional default per usage. */
 export function ModelsSection() {
@@ -25,21 +24,20 @@ export function ModelsSection() {
   return (
     <div className="space-y-3">
       <div>
-        <h4 className="text-[11px] font-medium uppercase text-muted-foreground">Models</h4>
-        <p className="text-[11px] text-muted-foreground">
+        <h4 className="text-xs font-medium uppercase text-muted-foreground">Models</h4>
+        <p className="text-sm text-muted-foreground">
           Every AI feature uses the default model unless you choose another here.
         </p>
       </div>
       <div className="divide-y divide-border rounded-md border border-border bg-card">
-        {/* Keyed on the choices a row resolves through, so a stale Test result clears. */}
         <ModelRow
-          key={JSON.stringify(aiConfig.defaultModel)}
           label="Default model"
           subtitle={
             aiConfig.defaultModel
               ? "Chat, and everything left on Use default."
               : "Not set. AI features need a model."
           }
+          config={aiConfig}
           request={{ usage: "chat", override: null }}
         >
           <ModelPicker
@@ -50,18 +48,15 @@ export function ModelsSection() {
             onChange={(next) => setConfig({ defaultModel: next })}
           />
         </ModelRow>
-        {USAGE_ROWS.map(({ usage, label, usedBy }) => {
+        {USAGE_ROWS.map(({ usage, label, request }) => {
           const choice = aiConfig.usageDefaults[usage];
           return (
             <ModelRow
-              key={`${usage}:${JSON.stringify([choice, aiConfig.defaultModel])}`}
+              key={usage}
               label={label}
-              subtitle={choice === "inherit" ? `Follows Default model. ${usedBy}` : usedBy}
-              request={
-                usage === "actions"
-                  ? { usage, override: null }
-                  : { usage, choice: "inherit" }
-              }
+              subtitle={choice === "inherit" ? `Follows Default model. ${USED_BY[usage]}` : USED_BY[usage]}
+              config={aiConfig}
+              request={request}
             >
               <ModelPicker
                 ariaLabel={label}
@@ -82,50 +77,30 @@ export function ModelsSection() {
 function ModelRow({
   label,
   subtitle,
+  config,
   request,
   children,
 }: {
   label: string;
   subtitle: string;
+  config: AIConfig;
   /** What this row's feature asks the resolver, so Test runs what the feature would. */
   request: ModelRequest;
   children: React.ReactNode;
 }) {
-  const { state: test, run } = useModelTest();
-  const aiConfig = useAppStore((s) => s.settings.aiConfig);
-  const resolved = resolveModel(aiConfig, request);
-  const runTest = () => run(useAppStore.getState().settings.aiConfig, request);
-
+  const resolved = resolveModel(config, request);
   return (
-    <div className="space-y-1.5 px-3 py-2.5">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium">{label}</div>
-          <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
-          {resolved.status === "ready" && <LocalityBadge provider={resolved.provider} />}
-        </div>
-        <div className="w-72 shrink-0">{children}</div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-8 w-14 shrink-0 text-xs"
-          onClick={runTest}
-          disabled={test?.status === "running"}
-          aria-label={`Test ${label}`}
-        >
-          {test?.status === "running" ? <Loader2 className="size-3 animate-spin" /> : "Test"}
-        </Button>
+    <div className="flex items-start gap-3 px-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium">{label}</div>
+        <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+        {resolved.status === "ready" && <LocalityBadge provider={resolved.provider} />}
       </div>
-      {test && test.status !== "running" && (
-        <p
-          role="status"
-          className={
-            test.status === "ok" ? "text-[11px] text-muted-foreground" : "text-[11px] text-destructive"
-          }
-        >
-          {test.status === "ok" ? `${test.model} answered.` : test.message}
-        </p>
-      )}
+      <div className="w-[23rem] shrink-0">
+        <TestedChoice label={label} config={config} request={request}>
+          {children}
+        </TestedChoice>
+      </div>
     </div>
   );
 }

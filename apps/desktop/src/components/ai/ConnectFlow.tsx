@@ -6,8 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Switch } from "@/components/ui/switch";
 import { DEFAULT_DICTATION_SLOTS, useAppStore } from "@/stores/appStore";
-import { cn } from "@/lib/utils";
-import { resolveModel, type ModelRequest } from "@/lib/ai-config";
+import { resolveModel } from "@/lib/ai-config";
 import {
   UP_FRONT_GROUPS,
   catalogueFor,
@@ -22,13 +21,12 @@ import {
   uniqueProviderLabel,
   type AIConfig,
   type AIProviderKind,
-  type ModelListFailure,
-  type ModelUsage,
   type ModelRef,
   type Provider,
 } from "@/lib/ai";
 import { LocalityBadge, ModelPicker } from "./ModelPicker";
-import { useModelTest } from "./useModelTest";
+import { TestedChoice } from "./TestedChoice";
+import { USAGE_ROWS } from "./useModelTest";
 import { ProviderMark } from "./ProviderMark";
 
 /**
@@ -47,7 +45,7 @@ const SHIPPED_AI_SLOT_IDS: ReadonlySet<string> = new Set(
 type ConnectStatus =
   | { phase: "idle" }
   | { phase: "connecting" }
-  | { phase: "failed"; failure: ModelListFailure; summary: string; detail?: string };
+  | { phase: "failed"; summary: string; detail?: string };
 
 /** The model the "Use it" step offers first: the catalogue's default for the kind when listed. */
 function recommendedRef(provider: Provider): ModelRef | null {
@@ -70,12 +68,6 @@ function describeCatalogue(provider: Provider): string {
     rest > 0 ? `, and ${rest} more you can search` : ""
   }.`;
 }
-
-const USAGE_ROWS: { usage: ModelUsage; label: string; request: ModelRequest }[] = [
-  { usage: "actions", label: "AI actions & summaries", request: { usage: "actions", override: null } },
-  { usage: "dictation", label: "Dictation AI rewrite", request: { usage: "dictation", choice: "inherit" } },
-  { usage: "insights", label: "Live insights", request: { usage: "insights", choice: "inherit" } },
-];
 
 export interface ConnectFlowProps {
   request: ConnectRequest;
@@ -223,7 +215,7 @@ function ConnectStep({
 
   const keyField = (
     <div className="space-y-1.5">
-      <Label htmlFor="connect-key" className="text-xs text-muted-foreground">
+      <Label htmlFor="connect-key" className="text-sm text-muted-foreground">
         API key{!info.needsKey && <span className="text-muted-foreground/70"> (optional)</span>}
       </Label>
       <div className="relative">
@@ -233,7 +225,7 @@ function ConnectStep({
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
           placeholder={info.needsKey ? "sk-…" : "Leave blank if the server needs none"}
-          className="h-8 pr-8 text-xs"
+          className="pr-8"
           autoFocus={info.needsKey}
           autoComplete="off"
           spellCheck={false}
@@ -260,7 +252,7 @@ function ConnectStep({
 
   const addressField = (
     <div className="space-y-1.5">
-      <Label htmlFor="connect-address" className="text-xs text-muted-foreground">
+      <Label htmlFor="connect-address" className="text-sm text-muted-foreground">
         Address
       </Label>
       <Input
@@ -268,7 +260,6 @@ function ConnectStep({
         value={baseUrl}
         onChange={(e) => setBaseUrl(e.target.value)}
         placeholder="http://127.0.0.1:8000/v1"
-        className="h-8 text-xs"
         autoFocus={kind === "custom" && !existing}
         spellCheck={false}
       />
@@ -288,7 +279,7 @@ function ConnectStep({
           <ProviderMark kind={kind} label={existing?.label} className="size-4" />
           {title}
         </Title>
-        <Description className="text-xs text-muted-foreground">{description}</Description>
+        <Description className="text-sm text-muted-foreground">{description}</Description>
         {baseUrl.trim() !== "" && (
           <LocalityBadge provider={{ baseUrl, label: trimmedLabel || info.name }} />
         )}
@@ -296,7 +287,7 @@ function ConnectStep({
 
       {another && (
         <div className="space-y-1.5">
-          <Label htmlFor="connect-label" className="text-xs text-muted-foreground">
+          <Label htmlFor="connect-label" className="text-sm text-muted-foreground">
             Account name
           </Label>
           <Input
@@ -304,11 +295,10 @@ function ConnectStep({
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder={`${info.name} (work)`}
-            className="h-8 text-xs"
             aria-invalid={labelTaken}
           />
           {labelTaken && (
-            <p className="text-[11px] text-destructive">
+            <p className="text-xs text-destructive">
               Another {info.name} {noun} already uses this name.
             </p>
           )}
@@ -324,7 +314,7 @@ function ConnectStep({
       )}
       {kind !== "custom" && (
         <Collapsible defaultOpen={!!existing && local}>
-          <CollapsibleTrigger className="group flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground">
+          <CollapsibleTrigger className="group flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground">
             <ChevronRight className="size-3 transition-transform group-data-[state=open]:rotate-90" />
             Advanced
           </CollapsibleTrigger>
@@ -338,13 +328,13 @@ function ConnectStep({
       {status.phase === "failed" && (
         <div
           role="alert"
-          className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <div className="min-w-0 space-y-1">
             <p>{status.summary}</p>
             {status.detail && (
-              <details className="text-[11px] text-muted-foreground">
+              <details className="text-xs text-muted-foreground">
                 <summary className="cursor-default">Details</summary>
                 <p className="break-words pt-1">{status.detail}</p>
               </details>
@@ -426,10 +416,10 @@ function UseItStep({
           <ProviderMark kind={provider.kind} label={provider.label} className="size-4" />
           Use {provider.label}
         </Title>
-        <Description className="text-xs text-muted-foreground">{describeCatalogue(provider)}</Description>
+        <Description className="text-sm text-muted-foreground">{describeCatalogue(provider)}</Description>
       </div>
       <div className="space-y-1.5">
-        <Label className="text-xs text-muted-foreground">Default model</Label>
+        <Label className="text-sm text-muted-foreground">Default model</Label>
         <TestedChoice label="Default model" config={draft} request={{ usage: "chat", override: null }}>
           <ModelPicker
             ariaLabel="Default model"
@@ -439,19 +429,19 @@ function UseItStep({
             onChange={setDefaultModel}
           />
         </TestedChoice>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Chat and every AI feature use this model unless you pick another below.
         </p>
       </div>
       <div className="space-y-1.5">
-        <Label className="text-xs text-muted-foreground">Each feature</Label>
+        <Label className="text-sm text-muted-foreground">Each feature</Label>
         <div className="divide-y divide-border rounded-md border border-border">
           {USAGE_ROWS.map(({ usage, label, request }) => (
             <div key={usage} className="px-3 py-2">
               <TestedChoice label={label} config={draft} request={request} title={label}>
                 <ModelPicker
                   ariaLabel={label}
-                  variant="pill"
+                  variant="field"
                   modes="inherit"
                   value={usageDefaults[usage]}
                   inheritTarget={defaultModel}
@@ -465,10 +455,10 @@ function UseItStep({
       {offerDictation && (
         <label className="flex items-start gap-3 rounded-md border border-border px-3 py-2.5">
           <span className="min-w-0 flex-1 space-y-0.5">
-            <span className="block text-xs font-medium">
+            <span className="block text-sm font-medium">
               Turn on AI rewrite for {offerSlots.map((s) => s.name).join(" and ")}
             </span>
-            <span className="block text-[11px] text-muted-foreground">
+            <span className="block text-xs text-muted-foreground">
               {offerSlots.length === 1 ? "That slot sends" : "Those slots send"} what you dictate to{" "}
               {dictationModel.status === "ready" ? modelDisplayName(dictationModel.provider.kind, dictationModel.model) : "this model"}{" "}
               before pasting it.
@@ -482,66 +472,6 @@ function UseItStep({
           Done
         </Button>
       </div>
-    </div>
-  );
-}
-
-/**
- * A choice with a Test button beside it and the result under it. Test runs
- * what the feature would, against the choices on screen. A changed choice
- * clears a stale result.
- */
-function TestedChoice({
-  label,
-  title,
-  config,
-  request,
-  children,
-}: {
-  label: string;
-  /** A row title shown before the picker, for the per-feature rows. */
-  title?: string;
-  config: AIConfig;
-  request: ModelRequest;
-  children: React.ReactNode;
-}) {
-  const { state, run, reset } = useModelTest();
-  const resolved = resolveModel(config, request);
-  const resolvedKey =
-    resolved.status === "ready" ? `${resolved.provider.id}::${resolved.model}` : resolved.status;
-  const [testedKey, setTestedKey] = useState(resolvedKey);
-  if (testedKey !== resolvedKey) {
-    setTestedKey(resolvedKey);
-    reset();
-  }
-
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center gap-2">
-        {title && <span className="min-w-0 flex-1 text-xs">{title}</span>}
-        <div className={title ? "flex min-w-0 shrink justify-end" : "min-w-0 flex-1"}>{children}</div>
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          className="w-12 shrink-0"
-          onClick={() => void run(config, request)}
-          disabled={state?.status === "running"}
-          aria-label={`Test ${label}`}
-        >
-          {state?.status === "running" ? <Loader2 className="animate-spin" /> : "Test"}
-        </Button>
-      </div>
-      {state && state.status !== "running" && (
-        <p
-          role="status"
-          className={cn("text-[11px]", state.status === "ok" ? "text-muted-foreground" : "text-destructive")}
-        >
-          {state.status === "ok"
-            ? `${resolved.status === "ready" ? modelDisplayName(resolved.provider.kind, state.model) : state.model} answered. It works.`
-            : state.message}
-        </p>
-      )}
     </div>
   );
 }

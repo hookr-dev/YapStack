@@ -199,7 +199,7 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
             <AlertDialogHeader>
               <AlertDialogTitle>Remove “{removing.provider.label}”?</AlertDialogTitle>
               <AlertDialogDescription asChild>
-                <div className="space-y-2 text-xs">
+                <div className="space-y-2 text-sm">
                   <p>Its API key and model list are deleted from this computer.</p>
                   {removing.affected.length > 0 && (
                     <>
@@ -253,8 +253,8 @@ function KindRow({ kind, onConnect }: { kind: AIProviderKind; onConnect: () => v
     <li className="flex items-center gap-3 px-3 py-2.5">
       <ProviderMark kind={kind} className="size-4 text-muted-foreground" />
       <div className="min-w-0 flex-1">
-        <div className="text-xs font-medium">{info.name}</div>
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-sm font-medium">{info.name}</div>
+        <div className="text-xs text-muted-foreground">
           {kind === "custom" ? (
             "Any server that speaks the OpenAI API"
           ) : (
@@ -265,7 +265,7 @@ function KindRow({ kind, onConnect }: { kind: AIProviderKind; onConnect: () => v
       <Button
         size="sm"
         variant="outline"
-        className="h-7 shrink-0 text-xs"
+        className="shrink-0"
         onClick={onConnect}
         aria-label={`Connect ${info.name}`}
       >
@@ -341,15 +341,15 @@ function ProviderRow({
       />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-1.5">
-          <span className="truncate text-xs font-medium">{provider.label}</span>
+          <span className="truncate text-sm font-medium">{provider.label}</span>
           {provider.label !== info.name && (
-            <span className="shrink-0 text-[11px] text-muted-foreground">{info.name}</span>
+            <span className="shrink-0 text-xs text-muted-foreground">{info.name}</span>
           )}
         </div>
         <div
           role="status"
           aria-label={`${provider.label} status`}
-          className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground"
+          className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
         >
           <LocalityBadge provider={provider} />
           <span aria-hidden className="text-muted-foreground/50">
@@ -429,24 +429,23 @@ function RenameDialog({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5 py-2">
-            <Label htmlFor="rename-label" className="text-xs text-muted-foreground">
+            <Label htmlFor="rename-label" className="text-sm text-muted-foreground">
               Name
             </Label>
             <Input
               id="rename-label"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              className="h-8 text-xs"
               aria-invalid={taken}
               autoFocus
             />
             {taken ? (
-              <p className="text-[11px] text-destructive">
+              <p className="text-xs text-destructive">
                 Another {kindName} provider already uses this name.
               </p>
             ) : (
               changed && (
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   Model choices on this computer that use “{provider.label}” move to “{trimmed}”.
                 </p>
               )
