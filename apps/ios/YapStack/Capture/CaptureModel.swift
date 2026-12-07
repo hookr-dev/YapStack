@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import UIKit
 import YapCore
 import YapSpeech
 
@@ -84,7 +85,7 @@ final class CaptureModel {
     }
 
     let speechInstaller: ModelInstaller
-    let transcriber: any Transcriber
+    let transcription: TranscriptionScheduler
     let store: RecordingStore
     let journal: RecordingJournal
 
@@ -108,11 +109,11 @@ final class CaptureModel {
     private static let saveTickInterval: TimeInterval = 15
     static let silentLevels = [Double](repeating: 0, count: 32)
 
-    init(directory: URL, speechInstaller: ModelInstaller, transcriber: any Transcriber) {
+    init(directory: URL, speechInstaller: ModelInstaller, transcription: TranscriptionScheduler) {
         store = RecordingStore(directory: directory)
         journal = RecordingJournal(directory: directory)
         self.speechInstaller = speechInstaller
-        self.transcriber = transcriber
+        self.transcription = transcription
         speechModel = speechInstaller.isInstalled ? .ready : .notDownloaded
         notice.withdraw()
         do {
@@ -130,6 +131,13 @@ final class CaptureModel {
             recordings = try store.load()
         } catch {
             problem = .storageFailed
+        }
+        _ = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.releaseSpeechModel() }
         }
     }
 
@@ -298,8 +306,8 @@ final class CaptureModel {
         (try? journal.entries()) ?? []
     }
 
-    /// Marks the recording `transcribing` and runs the queue. One transcription at a time keeps
-    /// a single model in memory.
+    /// Marks the recording `transcribing` and runs the queue. Each recording waits in the shared
+    /// backlog lane, behind any dictation.
     private func enqueueTranscription(_ recording: Recording) {
         guard !transcriptionQueue.contains(recording.id) else { return }
         var recording = recording
@@ -321,7 +329,7 @@ final class CaptureModel {
     private func transcribe(_ recording: Recording) async {
         let state: RecordingState
         do {
-            state = .transcribed(text: try await transcriber.transcribe(audioAt: store.audioURL(for: recording)))
+            state = .transcribed(text: try await transcription.transcribe(audioAt: store.audioURL(for: recording), lane: .backlog))
             log(.transcribed, recording.id)
         } catch {
             state = .transcriptionFailed(error)
@@ -337,6 +345,13 @@ final class CaptureModel {
             .saved(duration: current.duration, transcript: transcript),
             dismissal: .after(Date().addingTimeInterval(CaptureActivity.savedCardLifetime))
         )
+    }
+
+    private func releaseSpeechModel() {
+        Task {
+            guard await transcription.unloadIfIdle() else { return }
+            log(.speechModelUnloadedForMemory, nil)
+        }
     }
 
     private func saveTick() {

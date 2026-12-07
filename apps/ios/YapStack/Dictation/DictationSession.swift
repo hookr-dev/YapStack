@@ -13,7 +13,7 @@ final class DictationSession {
     /// Nil while there is no session.
     private(set) var state: DictationSessionState?
 
-    private let transcriber: any Transcriber
+    private let transcription: TranscriptionScheduler
     @ObservationIgnored private let exchange: DictationExchange?
     @ObservationIgnored private let level = DarwinNotifyState(name: DictationSignal.level)
     @ObservationIgnored private let input = DictationInput()
@@ -22,8 +22,8 @@ final class DictationSession {
     @ObservationIgnored private var timeout: Task<Void, Never>?
     @ObservationIgnored private var levelTimer: Timer?
 
-    init(transcriber: any Transcriber, exchange: DictationExchange? = DictationExchange()) {
-        self.transcriber = transcriber
+    init(transcription: TranscriptionScheduler, exchange: DictationExchange? = DictationExchange()) {
+        self.transcription = transcription
         self.exchange = exchange
         // A session file left by a previous process describes a microphone nobody holds.
         exchange?.session.clear()
@@ -77,6 +77,7 @@ final class DictationSession {
         exchange?.session.clear()
         DarwinNotificationObserver.post(DictationSignal.sessionChanged)
         activity.end(nil, dismissal: .immediate)
+        transcription.keepModelLoaded(false)
     }
 
     // MARK: Session
@@ -102,6 +103,8 @@ final class DictationSession {
         activity = CaptureActivity()
         activity.start(kind: .dictation, startedAt: Date(), phase: .ready(until: Date()))
         becomeReady()
+        // Loaded for the whole session, so Stop goes straight to recognition.
+        transcription.keepModelLoaded(true)
         return true
     }
 
@@ -155,7 +158,7 @@ final class DictationSession {
             let url = audioURL(for: id)
             let outcome: DictationResult.Outcome
             do throws(TranscriptionFailure) {
-                outcome = .transcribed(try await transcriber.transcribe(audioAt: url))
+                outcome = .transcribed(try await transcription.transcribe(audioAt: url, lane: .urgent))
             } catch {
                 outcome = .failed(.transcription(error))
             }

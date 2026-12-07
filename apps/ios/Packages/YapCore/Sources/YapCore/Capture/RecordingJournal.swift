@@ -14,6 +14,7 @@ public enum JournalEvent: Codable, Sendable, Equatable {
     case recorderFailed
     case transcribed
     case transcriptionFailed(TranscriptionFailure)
+    case speechModelUnloadedForMemory
 
     public var phrase: String {
         switch self {
@@ -28,6 +29,7 @@ public enum JournalEvent: Codable, Sendable, Equatable {
         case .recorderFailed: "The recorder couldn't start"
         case .transcribed: "Transcribed"
         case .transcriptionFailed(let failure): "Not transcribed. \(failure.reason)"
+        case .speechModelUnloadedForMemory: "Speech recognition unloaded to free memory"
         }
     }
 }
