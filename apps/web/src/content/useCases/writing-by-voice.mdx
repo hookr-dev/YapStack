@@ -1,0 +1,69 @@
+---
+title: "Write Emails and Messages by Voice | YapStack"
+description: "Speak instead of typing in email, Slack or docs. YapStack's on-device dictation, with optional AI cleanup, turns rambling into clear text in any app."
+h1: "Write emails, messages and docs by voice"
+lede: "Talk where you would type. Pick raw dictation for chat, a cleanup preset for email, and let it paste straight into the app you are in."
+primaryKeyword: "write emails by voice"
+keywords: ["write emails by voice", "dictate slack messages", "voice writing app", "talk to type", "voice dictation Mac Windows", "offline dictation"]
+path: "/use-cases/writing-by-voice/"
+order: 6
+navLabel: "Writing by voice"
+summary: "Dictate emails, chat and long documents into any app."
+icon: "mic"
+screenshot: "dictation"
+faq:
+  - q: "Where does the text go?"
+    a: "By default it is pasted into the app that has focus. Dictation does this through the clipboard, so it replaces what you had copied. A slot can instead copy to the clipboard only, or save a new note."
+  - q: "Do I have to hold the key the whole time?"
+    a: "Not unless you want to. Hold mode records while you hold the shortcut. Toggle mode starts on one press and stops on the next. Switch in Settings."
+  - q: "Does it work offline?"
+    a: "Transcription does. AI cleanup needs the provider you assign, which can be a local model."
+  - q: "Does it adapt tone to the app I am in?"
+    a: "No. Each slot has one prompt, and you choose which slot to use by its shortcut."
+related: ["/features/voice-dictation/", "/features/ai-dictation-cleanup/", "/alternatives/wispr-flow/"]
+cta:
+  heading: "Dictate your next email"
+  body: "Download YapStack for macOS or Windows, hold the shortcut, and talk."
+updated: 2026-11-06
+ogType: "article"
+---
+
+Many people speak faster than they type, and many first drafts are better said aloud. If you want to **write emails by voice**, you need three things: fast recognition, text that lands in the right place, and a way to tidy what you said. YapStack recognizes speech and inserts the text on your device, in any app. The tidying uses an AI connection you choose, which can be a local model.
+
+## Pick the slot that fits the message
+
+YapStack has three dictation slots, each with its own shortcut:
+
+- **Raw Dictation** (<Kbd mac="⌃⇧D" win="Ctrl+Shift+D" />). Exactly what you said. Good for Slack, comments and quick replies.
+- **Clean & Focus** (<Kbd mac="⌃⇧C" win="Ctrl+Shift+C" />). Strips filler and false starts and tightens what you meant. Its default prompt is written for text headed to an LLM, so edit it if you want it tuned for email.
+- **Engineer** (<Kbd mac="⌃⇧X" win="Ctrl+Shift+X" />). Tuned for technical writing.
+
+The cleanup slots work once you assign an AI connection to them, hosted or local. With none, you get raw transcription. You can edit the prompts or add your own. Mechanics are on [AI dictation cleanup](/features/ai-dictation-cleanup/).
+
+<Screenshot name="dictation" caption="Each slot has a shortcut, an output and an optional AI profile." />
+
+## Short replies and long documents
+
+For a Slack message, hold the shortcut, say the sentence, let go. The text appears where your cursor is.
+
+For a long document, hold mode gets tiring. Switch the activation mode to **Toggle** in Settings: press once to start, talk for as long as you need, press again to stop. Then clean it up with Clean & Focus or edit it by hand. See [voice dictation](/features/voice-dictation/).
+
+<Demo name="dictation" caption="Hold, speak, release. The text is pasted into the focused app." />
+
+## Where the text goes
+
+Each slot has an **Output** setting: **Paste**, **Clipboard Only** or **New Note**. Paste inserts text by putting it on the clipboard and sending a paste, which replaces whatever you had copied. If that bothers you, use Clipboard Only or New Note.
+
+## Recover a lost draft
+
+Because the clipboard is overwritten, you may paste over your own dictation by accident. Every completed dictation is saved in Dictation History. Open it, find the entry, then replay it, copy it or turn it into a note. That also covers the case where you dictated into the wrong window.
+
+## Privacy
+
+Speech recognition runs on your device, so dictation works offline. If you assign a hosted AI provider to a cleanup slot, the dictated text goes to that provider for the cleanup. A local model keeps it on your machine.
+
+## Limits
+
+YapStack does not detect the app you are in or adjust tone. You choose the slot. It is available on macOS and Windows only, and it is alpha software. If you are comparing tools, see [YapStack vs Wispr Flow](/alternatives/wispr-flow/).
+
+<Download />

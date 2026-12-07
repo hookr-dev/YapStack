@@ -31,6 +31,7 @@ If you have one question, the answer is probably here. If not, follow the doc ro
 - [`docs/RELEASE.md`](docs/RELEASE.md) — release runbook (version-bump locations, CHANGELOG roll, tag/push, signing, hotfix path).
 - [`docs/adr/`](docs/adr/) — architecture decision records (append-only).
 - [`tools/asr-bench/README.md`](tools/asr-bench/README.md) — engine benchmarks and the app-style replay gate. Re-run the replay gate before changing VAD chunking, backfill, or the default engine.
+- [`apps/web/README.md`](apps/web/README.md) — marketing site (`@yapstack/web`, Astro static on Cloudflare Workers); content contract in [`apps/web/CONTENT_GUIDE.md`](apps/web/CONTENT_GUIDE.md).
 
 ## Build & test commands
 

@@ -1,0 +1,97 @@
+---
+title: "Live Insights: Live Meeting Summary Overlay"
+description: "A floating overlay keeps a live summary, action items, decisions and open questions while you talk. Uses your own model, local or cloud."
+h1: "Live Insights: a running summary while the meeting is still going"
+lede: "A small always-on-top overlay runs your chosen AI model over the live transcript, so you can glance at the summary instead of scrolling."
+primaryKeyword: "live meeting summary overlay"
+keywords: ["live meeting summary overlay", "real-time meeting action items", "live meeting assistant", "real-time meeting insights", "live transcript summary", "meeting decisions tracker", "open questions meeting"]
+path: "/features/live-insights/"
+order: 9
+navLabel: "Live Insights"
+summary: "A floating overlay with a running summary, actions and decisions during the call."
+icon: "panels-top-left"
+group: "ai"
+demo: "insights"
+badge: "Optional"
+faq:
+  - q: "Is Live Insights on by default?"
+    a: "No. Turn it on in Settings → Insights. It also needs an AI model, because the overlay is produced by running a model over your live transcript."
+  - q: "Does it work without an AI provider?"
+    a: "No. Assign a model to each Insight. A local model, served through Ollama or LM Studio for example, keeps the whole thing on your computer."
+  - q: "Are the results saved after the meeting?"
+    a: "No. The overlay shows the current result and the state is not persisted. If you want something to keep, ask the AI chat afterwards, which reads the saved transcript."
+  - q: "Does it join my meeting?"
+    a: "No. It is a window on your own display. YapStack captures audio from your microphone and system audio, with no bot in the call."
+  - q: "Can I choose how often it updates?"
+    a: "Yes. Pick Responsive, Balanced, Relaxed or Custom for each Insight."
+related: ["/features/ai-meeting-notes/", "/features/bring-your-own-ai/", "/guides/local-llm/", "/features/meeting-transcription/", "/changelog/"]
+cta:
+  heading: "Try a running summary on your next call"
+  body: "Download YapStack, connect a model, and turn on an Insight."
+updated: 2026-11-06
+ogType: "website"
+---
+
+Long calls have a familiar problem. You look away for a minute and lose the thread, or you try to remember every action item for the end. Live Insights is a live meeting summary overlay: a floating window that shows what a language model has pulled out of the transcript so far.
+
+It runs while you record, and it reads the same live transcript YapStack is already making on your device.
+
+<Demo name="insights" caption="An Insight overlay beside a call." />
+
+## What the overlay is
+
+Live Insights is a small, always-on-top window. It supports click-through, so it does not block the area beneath it. It resizes itself to fit its content, so there is no scrollbar to fight with.
+
+Each Insight is an instruction plus a schedule. YapStack collects new speech, waits for a natural pause, and sends the recent transcript to your model with your prompt. The result replaces what the overlay was showing.
+
+## Types of Insight
+
+When you create an Insight you pick a type. The type seeds a starter prompt that you can edit.
+
+- **Rolling Summary:** a short, updating summary of what has been said.
+- **Glossary:** terms and acronyms that came up, with brief definitions.
+- **Action Items:** tasks that were mentioned, with an owner when one is stated.
+- **Decisions:** what was agreed.
+- **Open Questions:** things raised but not answered.
+- **Current Topic:** a one-line view of what is being discussed now.
+- **Custom:** write your own prompt, for example "Flag any numbers that were quoted".
+
+You can have several Insights and switch the active one from the overlay header.
+
+## Cadence
+
+Cadence sets how often an Insight refreshes. It is separate from the type.
+
+| Cadence | Refreshes |
+|---|---|
+| Responsive | Most often |
+| Balanced | A middle pace |
+| Relaxed | Least often |
+| Custom | On thresholds you set |
+
+A refresh waits for enough new speech and a pause in the conversation. Faster cadences call your model more often, so they cost more on a paid API.
+
+## Setting it up
+
+1. Go to Settings → AI and add a connection, then a profile with a model. See [bring your own AI](/features/bring-your-own-ai/).
+2. Open Settings → Insights and turn Insights on.
+3. Add an Insight, choose a type and cadence, and assign it a model. The model picker reads "None — no model assigned" until you pick one.
+4. Optionally set a Default Insight to start automatically with each session. The default is "None — no auto-start".
+
+## Privacy
+
+Live Insights is off by default. When it is on, the text it sends goes to the provider behind the model you assigned. With a cloud model, recent transcript text leaves your computer on every refresh. With a local model, nothing does. The [local LLM guide](/guides/local-llm/) covers the setup.
+
+If the model errors, you see the error. YapStack does not switch to another model on its own.
+
+## Not saved after the meeting
+
+The overlay is a live view. Its result is runtime state and is not stored with the session. After the meeting, the full transcript is saved as usual, and you can ask for a summary, key points, action items or minutes with [AI meeting notes](/features/ai-meeting-notes/), which reads the saved transcript and cites it.
+
+## What it is not
+
+Live Insights is for you, on your own screen. It does not join your meeting, talk to other people, or pretend to be a participant. YapStack records through your microphone and system audio, with no bot in the call. See [meeting transcription](/features/meeting-transcription/).
+
+<FeatureLinks paths={["/features/ai-meeting-notes/", "/features/bring-your-own-ai/", "/guides/local-llm/"]} />
+
+<Download />

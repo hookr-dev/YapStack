@@ -1,0 +1,71 @@
+---
+title: "On-Device Speech to Text, Offline | YapStack"
+description: "YapStack turns speech into text on your own computer, offline, in 25 languages. No cloud after a one-time model download."
+h1: "On-device speech to text, with no cloud"
+lede: "YapStack transcribes on your own computer, using hardware acceleration where available. Audio is never uploaded."
+primaryKeyword: "on-device speech to text"
+keywords: ["on-device speech to text", "Parakeet TDT v3 app", "offline speech recognition", "local Whisper alternative", "private transcription", "speech to text 25 languages"]
+path: "/features/on-device-speech-to-text/"
+order: 4
+navLabel: "On-device speech to text"
+summary: "Offline speech recognition in 25 languages, accelerated on your hardware."
+icon: "cpu"
+group: "capture"
+demo: "privacy"
+faq:
+  - q: "Which languages are supported?"
+    a: "English and 24 other European languages, detected automatically. Other languages are not supported yet."
+  - q: "Does it use the internet?"
+    a: "Only to download the speech model once, on first use. After that transcription runs without a connection."
+  - q: "What happened to Whisper?"
+    a: "YapStack no longer offers Whisper and uses a single speech model. If you used Whisper before, the switch is automatic and the new model downloads on first launch."
+  - q: "Is it fast enough on an Intel Mac or older PC?"
+    a: "Intel Macs use the CPU. Windows uses the GPU when available and falls back to the CPU. Speed depends on your hardware."
+related: ["/features/meeting-transcription/", "/features/voice-dictation/", "/mac/", "/windows/", "/alternatives/superwhisper/", "/changelog/"]
+cta:
+  heading: "Try local transcription"
+  body: "Download YapStack. The model downloads once, then everything runs offline."
+updated: 2026-11-06
+ogType: "article"
+---
+
+On-device speech to text means the model that turns audio into words runs on your computer. YapStack uses it for live meeting transcription, Rewind backfill and dictation. There is no transcription server to send audio to.
+
+## The speech model
+
+YapStack uses NVIDIA's Parakeet TDT v3. It downloads once the first time you use YapStack, and each file is verified. After that, no network connection is needed to transcribe. If the download fails, the engine shows an error with a Retry button.
+
+It is the only engine. The older Whisper option was removed so accuracy work can focus on one model. If you used Whisper before, YapStack switches you over automatically.
+
+## Languages
+
+It transcribes English and 24 other European languages and detects which one is being spoken. There is no language picker to set. The supported languages are Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
+
+Languages outside this list, such as Japanese, Arabic or Hindi, are not supported yet.
+
+## Accuracy safeguards
+
+- Silence is detected per audio source and not sent to the engine.
+- A filter drops the stock phrases engines emit on near-silence.
+- Clear speech that comes back empty is retried.
+- Long speech is split at a quiet moment, not mid-word.
+
+## Hardware acceleration
+
+- **Apple silicon Macs** run on the Neural Engine, which uses far less energy than the CPU. If setup fails, YapStack keeps transcribing on the previous model and offers **Try again** in Settings → Transcription.
+- **Windows** uses the GPU when available and falls back to the CPU.
+- **Intel Macs** use the CPU.
+
+## Where this shows up
+
+- [Meeting transcription](/features/meeting-transcription/) with your side and theirs kept apart.
+- [Voice dictation](/features/voice-dictation/) into any app. Recognition is on-device, though the text is inserted by pasting through the clipboard.
+- [Rewind](/features/rewind/) backfill of audio from before you pressed record.
+
+If you are comparing with other local dictation tools, see [Superwhisper](/alternatives/superwhisper/). Platform specifics are on the [Mac](/mac/) and [Windows](/windows/) pages.
+
+<Callout kind="alpha" title="Alpha software">
+YapStack is in alpha. Engine behaviour and speeds are improving between releases. Check the [changelog](/changelog/) for what changed.
+</Callout>
+
+<Download />

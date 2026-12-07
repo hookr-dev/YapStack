@@ -1,0 +1,50 @@
+---
+/**
+ * <Demo name="rewind" caption="..." /> — dispatches to an animated
+ * recreation in components/demos. Names: see DEMOS in config/site.ts.
+ */
+import type { DemoName } from "../../config/site";
+import CitationsDemo from "../demos/CitationsDemo.astro";
+import DictationDemo from "../demos/DictationDemo.astro";
+import InsightsDemo from "../demos/InsightsDemo.astro";
+import PaletteDemo from "../demos/PaletteDemo.astro";
+import PrivacyDemo from "../demos/PrivacyDemo.astro";
+import ProvidersDemo from "../demos/ProvidersDemo.astro";
+import RewindDemo from "../demos/RewindDemo.astro";
+import ShortcutsDemo from "../demos/ShortcutsDemo.astro";
+import SyncDemo from "../demos/SyncDemo.astro";
+import TranscriptDemo from "../demos/TranscriptDemo.astro";
+import TrayDemo from "../demos/TrayDemo.astro";
+import WaveformDemo from "../demos/WaveformDemo.astro";
+
+interface Props {
+  name: DemoName;
+  caption?: string;
+  class?: string;
+  /** Rendered by a page hero (never skipped as a duplicate). */
+  hero?: boolean;
+}
+
+const MAP: Record<DemoName, (props: { caption?: string; class?: string }) => unknown> = {
+  transcript: TranscriptDemo,
+  rewind: RewindDemo,
+  dictation: DictationDemo,
+  citations: CitationsDemo,
+  palette: PaletteDemo,
+  privacy: PrivacyDemo,
+  tray: TrayDemo,
+  insights: InsightsDemo,
+  sync: SyncDemo,
+  waveform: WaveformDemo,
+  providers: ProvidersDemo,
+  shortcuts: ShortcutsDemo,
+};
+
+const { name, caption, class: className, hero = false } = Astro.props;
+// The page hero already shows this demo: skip the body copy.
+const skip = !hero && Astro.locals.claimed?.demo === name;
+const Cmp = MAP[name] as any;
+if (!Cmp) throw new Error(`[Demo] unknown demo "${name}". Known: ${Object.keys(MAP).join(", ")}`);
+---
+
+{!skip && <Cmp caption={caption} class={className} />}

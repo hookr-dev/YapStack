@@ -1,0 +1,38 @@
+---
+/** Small theme-aware screenshot for hub listings (lazy, both variants, CSS picks one). */
+import { Picture } from "astro:assets";
+import type { ImageMetadata } from "astro";
+import type { ScreenshotName } from "../../config/site";
+
+interface Props {
+  name: ScreenshotName;
+  alt?: string;
+  class?: string;
+}
+const { name, alt = "", class: className } = Astro.props;
+const files = import.meta.glob<{ default: ImageMetadata }>("../../assets/screenshots/*.webp", { eager: true });
+const pick = (t: "dark" | "light") => files[`../../assets/screenshots/${name}-${t}.webp`]?.default;
+const dark = pick("dark");
+const light = pick("light");
+const widths = [480, 720, 960].filter((w) => !dark || w <= dark.width);
+const sizes = "(min-width: 1024px) 420px, 90vw";
+---
+
+{
+  dark && light && (
+    <div class:list={["thumb", className]}>
+      <Picture src={dark} alt={alt} formats={["avif", "webp"]} fallbackFormat="webp" widths={widths} sizes={sizes} loading="lazy" decoding="async" pictureAttributes={{ class: "only-dark" }} />
+      <Picture src={light} alt={alt} formats={["avif", "webp"]} fallbackFormat="webp" widths={widths} sizes={sizes} loading="lazy" decoding="async" pictureAttributes={{ class: "only-light" }} />
+    </div>
+  )
+}
+
+<style>
+  .thumb {
+    margin-inline: -3.5%;
+  }
+  .thumb :global(img) {
+    width: 100%;
+    height: auto;
+  }
+</style>

@@ -1,0 +1,22 @@
+{
+  // yapstack.app on Cloudflare Workers Static Assets (no Worker script),
+  // the same setup as hookr-landing. dist/_headers and dist/_redirects apply.
+  //   production: worker "yapstack-web"          -> yapstack.app
+  //   staging:    worker "yapstack-web-staging"  -> staging.yapstack.app (built noindex)
+  // Deploy: `pnpm web:deploy:staging` / `pnpm web:deploy:prod`, or CI
+  // (.github/workflows/web.yml: main -> production, staging branch -> staging).
+  // Custom domains are attached in the dashboard (Worker -> Settings -> Domains
+  // & Routes), not here, so a deploy never takes over a hostname by itself.
+  "name": "yapstack-web",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "env": {
+    "staging": {
+      "name": "yapstack-web-staging"
+    }
+  }
+}

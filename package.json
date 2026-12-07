@@ -20,6 +20,11 @@
     "test:watch": "pnpm --filter @yapstack/desktop test:watch",
     "lint": "cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop lint",
     "typecheck": "pnpm --filter @yapstack/desktop typecheck",
+    "web:dev": "pnpm --filter @yapstack/web dev",
+    "web:build": "pnpm --filter @yapstack/web build",
+    "web:check": "pnpm --filter @yapstack/web check",
+    "web:deploy:staging": "pnpm --filter @yapstack/web run deploy:staging",
+    "web:deploy:prod": "pnpm --filter @yapstack/web run deploy:prod",
     "check": "cargo build --all && cargo test --all && cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop check"
   }
 }

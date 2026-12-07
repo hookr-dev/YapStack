@@ -1,0 +1,102 @@
+---
+title: "AI Meeting Notes with Citations You Can Click"
+description: "Summaries, action items and minutes from your own transcripts, with citations that jump to the moment. Changes the AI makes can be undone."
+h1: "AI meeting notes with citations you can click"
+lede: "Ask questions about any meeting, or run a one-click summary. Answers point to the moment in the transcript they came from."
+primaryKeyword: "AI meeting notes with citations"
+keywords: ["AI meeting notes with citations", "chat with meeting transcript", "AI meeting summary", "meeting action items AI", "AI meeting minutes", "ask questions about meetings", "private AI notetaker"]
+path: "/features/ai-meeting-notes/"
+order: 8
+navLabel: "AI meeting notes"
+summary: "Chat with transcripts, one-click summaries, clickable citations, undo for AI edits."
+icon: "sparkles"
+group: "ai"
+screenshot: "ai-chat"
+demo: "citations"
+badge: "Optional"
+faq:
+  - q: "Do I need an AI provider?"
+    a: "For the AI features, yes. AI is optional and off until you connect a model. Recording, transcription, notes and search work without one. Connect OpenAI, OpenRouter, or a local model through any OpenAI-compatible server."
+  - q: "Can the AI make things up?"
+    a: "Any language model can be wrong. Citations are there so you can check a claim against the transcript or audio. When a citation cannot be matched to a real moment, YapStack hides it in chat instead of showing a dead link."
+  - q: "Can I undo what the AI did?"
+    a: "Yes. When the assistant renames a session, saves to notes, pins, tags, files into a folder or replaces text, an Undo button appears for 10 seconds. Undo reverses every change from that reply."
+  - q: "What gets sent to the AI provider?"
+    a: "Only the text needed for your request, such as the transcript or the segments you scoped, goes to the provider you chose. With a local model, nothing leaves your computer."
+  - q: "Can I choose a different model for one chat?"
+    a: "Yes. The model pill in the chat bar picks the model for that chat, and the actions you start from the chat bar use it too."
+related: ["/features/live-insights/", "/features/bring-your-own-ai/", "/features/audio-playback/", "/features/notes-and-transcripts/", "/alternatives/granola/", "/alternatives/otter/"]
+cta:
+  heading: "Get notes you can check"
+  body: "Download YapStack, connect a model, and ask your first meeting a question."
+updated: 2026-11-06
+ogType: "website"
+---
+
+Many AI notetakers hand you a summary and ask you to trust it. YapStack gives you AI meeting notes with citations: each claim can link to the line in the transcript it came from, and one click plays the audio there.
+
+The transcript is made on your device from your own recordings. The AI part is optional and uses the model you connect, so you choose where the text goes.
+
+<Demo name="citations" caption="Citation chips jump to the moment." />
+
+## Chat with any meeting
+
+Open a session and press <Kbd mac="⌘J" win="Ctrl+J" /> to chat with it. Ask "What did we decide about the launch date?" or "List everything assigned to me". The assistant reads the transcript and answers with citations.
+
+<Screenshot name="ai-chat" caption="Chat with a session, with a model pill in the chat bar." />
+
+You can narrow what it reads:
+
+- **Selected segments.** Select part of the transcript and scope the chat to just those lines.
+- **A folder, Pinned, or everything.** Ask across many meetings, such as "What have customers said about pricing this quarter?"
+- **Attached files.** Add a text file to the chat for extra context, like an agenda.
+
+## One-click actions
+
+Four actions sit one click away: **Summarize**, **Key Points**, **Action Items** and **Meeting Minutes**. Each one saves its result to the session's notes, so you can edit it like any other text.
+
+Each uses the model assigned to AI actions, or the one picked in the chat bar if you started it from there.
+
+## Citations that go somewhere
+
+When the assistant cites a moment, you see a timestamp chip. Click it to jump to that point in the transcript, then play the audio from there. See [audio playback](/features/audio-playback/).
+
+Models do not always format citations correctly, so YapStack links one only when the match is certain. Anything it cannot match is hidden in chat. In saved notes it stays as a muted "source unavailable" marker. This makes citations easier to trust. It does not make the summary infallible, so use the chips to check anything important.
+
+## The assistant can act, and you can undo it
+
+Chat can do more than answer. With your request, the assistant can:
+
+- rename a session,
+- save text to the session's notes,
+- pin a session,
+- tag a session,
+- file sessions into folders,
+- search sessions, folders and dictations,
+- find and replace text in a transcript, for example to fix a misheard name.
+
+Each action shows in the chat as a block, so nothing happens out of sight. After a reply that changed something, an **Undo** button appears for 10 seconds and reverses those changes. Saved notes also keep earlier versions.
+
+## Pick the model per chat
+
+Cost and privacy trade off differently for each conversation. Use a cheap cloud model for routine summaries and a local model for a sensitive meeting. Set defaults in Settings → AI, then override the model for one chat from the chat bar. Details are on [bring your own AI](/features/bring-your-own-ai/).
+
+If a chat is set to a local model, its actions run on that local model too.
+
+## Who "Me" and "Them" are
+
+Transcripts label speech as "Me" (your microphone) and "Them" (system audio from the call). The AI sees the same split as "You" and "Other". This comes from which audio stream the speech arrived on. YapStack does not identify individual speakers by voice.
+
+## While the meeting is still running
+
+For a running summary during a call, see [Live Insights](/features/live-insights/). To keep audio from before you pressed record, see [Rewind](/features/rewind/).
+
+<Callout kind="privacy" title="What leaves your computer">
+Only the text you send to the AI provider you picked. Transcription never needs a provider. Use a local model and nothing leaves.
+</Callout>
+
+If you are comparing tools, see [YapStack vs Granola](/alternatives/granola/) and [vs Otter](/alternatives/otter/).
+
+<FeatureLinks paths={["/features/live-insights/", "/features/bring-your-own-ai/", "/features/notes-and-transcripts/"]} />
+
+<Download />

@@ -1,0 +1,193 @@
+---
+/**
+ * Real screenshots of the app (light/dark aware via <Screenshot>). Without
+ * JS every screenshot is shown in a column; with JS it becomes a tab set.
+ */
+import Screenshot from "../mdx/Screenshot.astro";
+import type { ScreenshotName } from "../../config/site";
+
+const shots: { name: ScreenshotName; tab: string; caption: string; href: string }[] = [
+  { name: "session", tab: "Session", caption: "A finished session: title, playback, and the full transcript.", href: "/features/notes-and-transcripts/" },
+  { name: "ai-chat", tab: "AI chat", caption: "Ask the meeting. Every answer cites the line it came from.", href: "/features/ai-meeting-notes/" },
+  { name: "search", tab: "Search", caption: "The command palette searching notes and transcripts at once.", href: "/features/search-and-organize/" },
+  { name: "dictation", tab: "Dictation", caption: "Every dictation, kept in a searchable history.", href: "/features/voice-dictation/" },
+  { name: "rewind", tab: "Rewind", caption: "The Rewind menu with five minutes of buffered audio.", href: "/features/rewind/" },
+];
+---
+
+<section class="sc container-site" aria-labelledby="sc-h" data-showcase>
+  <div class="sc-head">
+    <h2 id="sc-h" class="sc-h">Screenshots from the real app</h2>
+    <div class="sc-tabs" role="tablist" aria-label="Screenshots" data-tablist hidden>
+      {
+        shots.map((s, i) => (
+          <button
+            type="button"
+            role="tab"
+            id={`sc-tab-${s.name}`}
+            aria-controls={`sc-panel-${s.name}`}
+            aria-selected={i === 0 ? "true" : "false"}
+            tabindex={i === 0 ? 0 : -1}
+            class="sc-tab"
+          >
+            {s.tab}
+          </button>
+        ))
+      }
+    </div>
+  </div>
+
+  <div class="sc-panels">
+    {
+      shots.map((s) => (
+        <div class="sc-panel" id={`sc-panel-${s.name}`} role="tabpanel" aria-labelledby={`sc-tab-${s.name}`} data-panel>
+          <Screenshot name={s.name} caption={s.caption} class="sc-shot" />
+          <a href={s.href} class="sc-more">
+            More about {s.tab.toLowerCase()}
+          </a>
+        </div>
+      ))
+    }
+  </div>
+</section>
+
+<style>
+  .sc {
+    padding-top: clamp(5rem, 3rem + 6vw, 8.5rem);
+  }
+  .sc-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    justify-content: space-between;
+    gap: 1.25rem 2rem;
+  }
+  .sc-h {
+    max-width: 18ch;
+    font-family: var(--font-display);
+    font-size: clamp(2rem, 1.4rem + 2.2vw, 3.4rem);
+    line-height: 1.02;
+    letter-spacing: -0.035em;
+    font-weight: 640;
+  }
+  .sc-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 0.8rem;
+    border: 1px solid var(--hairline);
+    background: color-mix(in oklch, var(--card) 80%, transparent);
+  }
+  .sc-tabs:not([hidden]) {
+    display: inline-flex;
+  }
+  .sc-tab {
+    height: 2.1rem;
+    padding-inline: 0.9rem;
+    border-radius: 0.6rem;
+    font-size: 0.88rem;
+    font-weight: 540;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    transition:
+      background-color 160ms,
+      color 160ms;
+  }
+  .sc-tab:hover {
+    color: var(--foreground);
+  }
+  @media (width < 36rem) {
+    .sc-tabs:not([hidden]) {
+      display: flex;
+      width: 100%;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .sc-tab {
+      flex: 1 0 auto;
+      padding-inline: 0.55rem;
+      font-size: 0.84rem;
+    }
+  }
+  .sc-tab[aria-selected="true"] {
+    background: var(--accent);
+    color: var(--foreground);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+  }
+  .sc-panels {
+    display: grid;
+    margin-top: 2rem;
+  }
+  .sc-panel {
+    display: grid;
+    justify-items: center;
+  }
+  .sc-panel + .sc-panel {
+    margin-top: 3rem;
+  }
+  [data-enhanced] .sc-panels > .sc-panel {
+    grid-area: 1 / 1;
+    margin-top: 0;
+  }
+  [data-enhanced] .sc-panel[hidden] {
+    display: grid !important;
+    visibility: hidden;
+    opacity: 0;
+  }
+  [data-enhanced] .sc-panel {
+    transition:
+      opacity 360ms cubic-bezier(0.16, 1, 0.3, 1),
+      visibility 360ms;
+  }
+  .sc-panel :global(.sc-shot) {
+    width: 100%;
+    margin-block: 0;
+    justify-self: center;
+  }
+  .sc-panel :global(.sc-shot figcaption) {
+    margin-inline: auto;
+    text-align: center;
+  }
+  .sc-more {
+    margin-top: 0.5rem;
+    font-size: 0.88rem;
+    font-weight: 540;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--live) 65%, transparent);
+    text-underline-offset: 0.25em;
+  }
+</style>
+
+<script>
+  const root = document.querySelector<HTMLElement>("[data-showcase]");
+  const list = root?.querySelector<HTMLElement>("[data-tablist]");
+  if (root && list) {
+    const tabs = [...list.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+    const panels = [...root.querySelectorAll<HTMLElement>("[data-panel]")];
+    const select = (i: number, focus = false) => {
+      tabs.forEach((t, j) => {
+        t.setAttribute("aria-selected", String(i === j));
+        t.tabIndex = i === j ? 0 : -1;
+      });
+      panels.forEach((p, j) => (p.hidden = i !== j));
+      if (focus) tabs[i]!.focus();
+    };
+    tabs.forEach((t, i) => {
+      t.addEventListener("click", () => select(i));
+      t.addEventListener("keydown", (e) => {
+        const n = tabs.length;
+        const k = e.key;
+        if (k === "ArrowRight" || k === "ArrowLeft" || k === "Home" || k === "End") {
+          e.preventDefault();
+          select(k === "Home" ? 0 : k === "End" ? n - 1 : (i + (k === "ArrowRight" ? 1 : n - 1)) % n, true);
+        }
+      });
+    });
+    list.hidden = false;
+    root.dataset.enhanced = "";
+    select(0);
+  }
+</script>

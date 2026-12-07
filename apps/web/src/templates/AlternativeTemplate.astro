@@ -1,0 +1,174 @@
+---
+/**
+ * Alternative/comparison page: hero, body (with <CompareTable /> placed by
+ * the copywriter, or added before the body if missing), then the public
+ * sources with their checked-on date and a fair-comparison note.
+ */
+import { ExternalLink, Scale } from "@lucide/astro";
+import EntryShell from "./EntryShell.astro";
+import CompareTable from "../components/mdx/CompareTable.astro";
+import type { TemplateProps } from "./types";
+import { bodyUses } from "../lib/page";
+import { formatDay } from "../lib/date";
+import { SITE } from "../config/site";
+
+type Props = TemplateProps;
+const { entry, trail, headings, Content } = Astro.props;
+const d = entry.data as TemplateProps["entry"]["data"] & {
+  competitor: string;
+  competitorCheckedOn: string;
+  sources: { label: string; url: string }[];
+};
+const hub = trail.length > 2 ? trail[1] : undefined;
+const tableInBody = bodyUses(entry, "CompareTable");
+// The template sets Astro.locals.entry in EntryShell, but before-body renders
+// in the same pass, so set it here too for the fallback table.
+Astro.locals.entry = { collection: entry.collection, data: d as unknown as Record<string, unknown> };
+const checked = formatDay(d.competitorCheckedOn);
+const host = (u: string) => {
+  try {
+    return new URL(u).hostname.replace(/^www\./, "");
+  } catch {
+    return u;
+  }
+};
+---
+
+<EntryShell
+  entry={entry}
+  trail={trail}
+  headings={headings}
+  Content={Content}
+  note={`${d.competitor} details checked on ${checked}.`}
+  secondary={hub ? { href: hub.path, label: "All comparisons" } : undefined}
+  relatedHeading="Keep comparing"
+>
+  {!tableInBody && <div slot="before-body" class="max-w-[60rem]"><CompareTable /></div>}
+  <Fragment slot="after-body">
+    <section class="sources not-prose" aria-labelledby="sources-h">
+      <h2 id="sources-h">Sources</h2>
+      <p class="src-intro">
+        {`Every ${d.competitor} detail on this page comes from ${d.competitor}'s own public pages or other public sources, checked on `}<time datetime={d.competitorCheckedOn}>{checked}</time>{". Products change, so check the source before you decide."}
+      </p>
+      <ol class="src-list">
+        {
+          d.sources.map((s) => (
+            <li>
+              <a href={s.url} rel="noopener nofollow" target="_blank">
+                <span class="src-label">{s.label}</span>
+                <span class="src-host">
+                  {host(s.url)}
+                  <ExternalLink size={12} aria-hidden="true" />
+                </span>
+              </a>
+            </li>
+          ))
+        }
+      </ol>
+      <div class="fair">
+        <span class="fair-icon" aria-hidden="true"><Scale size={17} stroke-width={1.8} /></span>
+        <p>
+          <strong>How this comparison is written.</strong>{` It lists where ${d.competitor} is stronger as well as where YapStack differs, uses only documented facts, and gives no scores. YapStack is in alpha. If something here is wrong or out of date, `}<a href={`${SITE.issues}/new?title=${encodeURIComponent(`Website: comparison with ${d.competitor}`)}`}>open an issue</a>{" and it will be corrected."}
+        </p>
+      </div>
+    </section>
+  </Fragment>
+</EntryShell>
+
+<style>
+  .sources {
+    margin-top: 4rem;
+    max-width: 68ch;
+  }
+  .sources h2 {
+    font-size: clamp(1.5rem, 1.25rem + 0.9vw, 1.95rem);
+    line-height: 1.15;
+    letter-spacing: -0.024em;
+    font-weight: 620;
+  }
+  .src-intro {
+    margin-top: 0.8rem;
+    color: var(--muted-foreground);
+    line-height: 1.65;
+  }
+  .src-list {
+    list-style: none;
+    padding-left: 0;
+    margin-top: 1.25rem;
+    border-top: 1px solid var(--hairline);
+    counter-reset: src;
+  }
+  .src-list li {
+    margin: 0;
+    counter-increment: src;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .src-list a {
+    display: grid;
+    grid-template-columns: 2rem minmax(0, 1fr);
+    gap: 0.1rem 0.5rem;
+    padding: 0.75rem 0.25rem;
+    text-decoration: none;
+    border-radius: 6px;
+    transition: background-color 150ms;
+  }
+  .src-list a::before {
+    content: counter(src);
+    grid-row: span 2;
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    color: var(--faint);
+    padding-top: 0.15rem;
+  }
+  .src-list a:hover {
+    background: color-mix(in oklch, var(--foreground) 4%, transparent);
+  }
+  .src-label {
+    font-size: 0.95rem;
+    color: var(--foreground);
+  }
+  .src-list a:hover .src-label {
+    text-decoration: underline;
+    text-decoration-color: var(--live);
+    text-underline-offset: 0.2em;
+  }
+  .src-host {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    font-size: 0.78rem;
+    color: var(--muted-foreground);
+  }
+  .fair {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.85rem;
+    margin-top: 2rem;
+    padding: 1rem 1.15rem;
+    border: 1px solid var(--hairline);
+    border-radius: 0.9rem;
+    background: color-mix(in oklch, var(--card) 88%, transparent);
+    font-size: 0.94rem;
+    line-height: 1.6;
+    color: color-mix(in oklch, var(--foreground) 82%, var(--muted-foreground));
+  }
+  .fair-icon {
+    display: inline-flex;
+    width: 1.9rem;
+    height: 1.9rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.55rem;
+    background: color-mix(in oklch, var(--foreground) 6%, transparent);
+    color: var(--muted-foreground);
+  }
+  .fair strong {
+    color: var(--foreground);
+  }
+  .fair a {
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--live) 60%, transparent);
+    text-underline-offset: 0.2em;
+  }
+</style>

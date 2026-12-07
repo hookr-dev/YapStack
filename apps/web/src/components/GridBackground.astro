@@ -1,0 +1,43 @@
+---
+/**
+ * Fixed technical grid behind all content. The static CSS grid underneath is
+ * what no-JS and reduced-motion visitors see (and what shows before the
+ * canvas script runs); the canvas then draws the same 48px grid with the
+ * cursor light on top of it and hides the CSS version.
+ */
+---
+
+<div class="grid-bg" aria-hidden="true">
+  <canvas data-grid-canvas></canvas>
+</div>
+
+<style>
+  .grid-bg {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background-image:
+      linear-gradient(var(--grid-line) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size: 48px 48px;
+    background-position: -1px -1px;
+    mask-image: radial-gradient(130% 95% at 50% 0%, #000 45%, rgb(0 0 0 / 45%) 100%);
+  }
+  .grid-bg:has(canvas[data-ready]) {
+    background-image: none;
+  }
+  canvas {
+    width: 100%;
+    height: 100%;
+  }
+</style>
+
+<script>
+  import { initGrid } from "../scripts/grid";
+  const c = document.querySelector<HTMLCanvasElement>("[data-grid-canvas]");
+  if (c) {
+    initGrid(c);
+    c.dataset.ready = "";
+  }
+</script>

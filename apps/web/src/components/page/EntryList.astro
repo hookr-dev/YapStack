@@ -1,0 +1,217 @@
+---
+/**
+ * Hub listing. Features are grouped (frontmatter.group) into bands: the
+ * group's name and a representative screenshot on the left, its pages as an
+ * editorial list on the right. Other collections render as one list.
+ * Deliberately not a grid of same-size icon cards.
+ */
+import { ArrowRight } from "@lucide/astro";
+import LucideIcon from "../LucideIcon.astro";
+import ScreenshotThumb from "./ScreenshotThumb.astro";
+import { FEATURE_GROUPS, type ScreenshotName } from "../../config/site";
+import type { AnyEntry, CollectionName } from "../../lib/content";
+
+interface Props {
+  collection: CollectionName;
+  entries: AnyEntry[];
+}
+const { collection, entries } = Astro.props;
+
+type Row = { path: string; label: string; summary: string; icon: string; badge?: string; detail?: string };
+const row = (e: AnyEntry): Row => {
+  const d = e.data as AnyEntry["data"] & { competitor?: string };
+  return {
+    path: d.path,
+    label: d.navLabel,
+    summary: d.summary,
+    icon: d.icon,
+    badge: d.badge,
+    detail: collection === "alternatives" && d.competitor ? `YapStack compared with ${d.competitor}` : undefined,
+  };
+};
+
+const used = new Set<string>();
+const bands =
+  collection === "features"
+    ? FEATURE_GROUPS.map((g) => {
+        const items = entries.filter((e) => ((e.data as { group?: string }).group ?? "desktop") === g.id);
+        const shots = items.map((e) => e.data.screenshot).filter(Boolean) as ScreenshotName[];
+        const shot = shots.find((s) => !used.has(s)) ?? shots[0];
+        if (shot) used.add(shot);
+        return { id: g.id, label: g.label, rows: items.map(row), shot };
+      }).filter((b) => b.rows.length > 0)
+    : [{ id: collection, label: "", rows: entries.map(row), shot: undefined as ScreenshotName | undefined }];
+---
+
+<div class:list={["elist", { grouped: collection === "features" }]}>
+  {
+    bands.map((b) => (
+      <section class="band" aria-labelledby={b.label ? `band-${b.id}` : undefined}>
+        {b.label && (
+          <div class="band-head">
+            <h2 id={`band-${b.id}`} class="band-title">
+              {b.label}
+            </h2>
+            <p class="band-count">
+              {b.rows.length} {b.rows.length === 1 ? "page" : "pages"}
+            </p>
+            {b.shot && <ScreenshotThumb name={b.shot} class="band-shot" />}
+          </div>
+        )}
+        <ul class="rows">
+          {b.rows.map((r) => (
+            <li>
+              <a href={r.path} class="row">
+                <span class="row-icon" aria-hidden="true">
+                  <LucideIcon name={r.icon} size={18} />
+                </span>
+                <span class="row-text">
+                  <span class="row-label">
+                    {r.label}
+                    {r.badge && <span class="badge row-badge">{r.badge}</span>}
+                  </span>
+                  <span class="row-sum">{r.summary}</span>
+                  {r.detail && <span class="row-detail">{r.detail}</span>}
+                </span>
+                <ArrowRight size={18} class="row-arrow" aria-hidden="true" />
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+    ))
+  }
+</div>
+
+<style>
+  .elist {
+    display: grid;
+    gap: 3.5rem;
+  }
+  .band {
+    display: grid;
+    gap: 1.25rem 3rem;
+  }
+  .grouped .band {
+    padding-top: 2rem;
+    border-top: 1px solid var(--hairline);
+  }
+  @media (width >= 64rem) {
+    .grouped .band {
+      grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+    }
+  }
+  .band-title {
+    font-size: clamp(1.4rem, 1.2rem + 0.7vw, 1.8rem);
+    line-height: 1.15;
+    letter-spacing: -0.022em;
+    font-weight: 620;
+  }
+  .band-count {
+    margin-top: 0.3rem;
+    font-size: 0.85rem;
+    color: var(--muted-foreground);
+  }
+  .band-head :global(.band-shot) {
+    margin-top: 1.25rem;
+    max-width: 26rem;
+  }
+  @media (width < 64rem) {
+    .band-head :global(.band-shot) {
+      display: none;
+    }
+  }
+  .rows {
+    display: grid;
+    align-content: start;
+    border-top: 1px solid var(--hairline);
+  }
+  .grouped .rows {
+    border-top: 0;
+  }
+  @media (width >= 48rem) {
+    .elist:not(.grouped) .rows {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      column-gap: 2.5rem;
+    }
+  }
+  .rows li {
+    border-bottom: 1px solid var(--hairline);
+  }
+  .grouped .rows li:first-child {
+    border-top: 0;
+  }
+  .row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 1rem;
+    padding: 1.15rem 0.75rem;
+    margin-inline: -0.75rem;
+    border-radius: 0.8rem;
+    text-decoration: none;
+    transition: background-color 160ms;
+  }
+  .row:hover {
+    background: color-mix(in oklch, var(--foreground) 4.5%, transparent);
+  }
+  .row-icon {
+    display: inline-flex;
+    width: 2.4rem;
+    height: 2.4rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.65rem;
+    border: 1px solid var(--hairline);
+    background: var(--background);
+    color: var(--muted-foreground);
+    transition:
+      color 160ms,
+      border-color 160ms;
+  }
+  .row:hover .row-icon {
+    color: var(--foreground);
+    border-color: color-mix(in oklch, var(--foreground) 26%, transparent);
+  }
+  .row-text {
+    display: grid;
+    gap: 0.2rem;
+  }
+  .row-label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    font-family: var(--font-display);
+    font-size: 1.14rem;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--foreground);
+  }
+  .row-badge {
+    height: 1.25rem;
+    font-family: var(--font-sans);
+    font-size: 0.68rem;
+    letter-spacing: 0;
+  }
+  .row-sum {
+    font-size: 0.94rem;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+  }
+  .row-detail {
+    font-size: 0.8rem;
+    color: var(--faint);
+  }
+  .row :global(.row-arrow) {
+    margin-top: 0.6rem;
+    color: var(--faint);
+    transition:
+      transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 160ms;
+  }
+  .row:hover :global(.row-arrow) {
+    color: var(--live-ink);
+    transform: translateX(3px);
+  }
+</style>

@@ -1,0 +1,156 @@
+---
+/**
+ * <Screenshot name="rewind" caption="..." priority? />
+ * Real app screenshots (docs/screenshots, copied to src/assets/screenshots).
+ * Both theme variants are rendered; CSS shows the one matching the site
+ * theme, and the hidden one is lazy so it isn't fetched.
+ * Phones (max-width: 40rem) get a crop of the readable region instead of
+ * the whole window ({name}-{theme}-mobile.webp, from
+ * scripts/make-mobile-crops.mjs).
+ */
+import { getImage } from "astro:assets";
+import type { ImageMetadata } from "astro";
+import type { ScreenshotName } from "../../config/site";
+
+interface Props {
+  name: ScreenshotName;
+  caption?: string;
+  alt?: string;
+  priority?: boolean;
+  class?: string;
+  /** Rendered by a page hero (never skipped as a duplicate). */
+  hero?: boolean;
+}
+
+const ALT: Record<ScreenshotName, string> = {
+  session:
+    "YapStack session window: the live transcript with your words in right-hand bubbles and the other side on the left, next to rich-text notes with timestamp citations.",
+  "ai-chat": "YapStack AI chat summarizing a meeting into a decision and action items, each with timestamp citations back to the transcript.",
+  dictation: "YapStack dictation history: each on-device dictation with its time, preset (Clean & Focus, Quick Note, Create Spec) and AI cleanup marker.",
+  rewind: "YapStack Rewind menu offering Full buffer (300s), Last 30s, Last 60s and Last 120s to start a session from audio captured before you pressed record.",
+  search: "YapStack command palette searching for “workspaces” across notes and transcripts, with matches highlighted.",
+};
+
+const { name, caption, alt, priority = false, class: className, hero = false } = Astro.props;
+// The page hero already shows this screenshot: skip the body copy.
+const skip = !hero && Astro.locals.claimed?.screenshot === name;
+const files = import.meta.glob<{ default: ImageMetadata }>("../../assets/screenshots/*.webp", { eager: true });
+const pick = (theme: "dark" | "light") => files[`../../assets/screenshots/${name}-${theme}.webp`]?.default;
+const dark = pick("dark");
+const light = pick("light");
+if (!dark || !light) throw new Error(`[Screenshot] no screenshot named "${name}"`);
+const crop = (theme: "dark" | "light") => files[`../../assets/screenshots/${name}-${theme}-mobile.webp`]?.default;
+
+// The rewind capture is lower resolution: never show it wider than its pixels.
+const contained = dark.width < 1600;
+const maxW = contained ? Math.round(dark.width / 2) * 1.5 : 1100;
+const widths = [480, 720, 960, 1280, 1600, 2088].filter((w) => w <= dark.width);
+const sizes = `(min-width: 1200px) ${Math.round(maxW)}px, 100vw`;
+const text = caption;
+const altText = alt ?? ALT[name];
+
+const PHONE = "(max-width: 40rem)";
+const FORMATS = ["avif", "webp"] as const;
+type Src = { media?: string; type: string; srcset: string; sizes: string; width?: number; height?: number };
+async function variant(theme: "dark" | "light") {
+  const full = theme === "dark" ? dark! : light!;
+  const phone = crop(theme);
+  const sources: Src[] = [];
+  if (phone) {
+    const pw = [480, phone.width].filter((w, i, a) => w <= phone.width && a.indexOf(w) === i);
+    for (const format of FORMATS) {
+      const img = await getImage({ src: phone, format, widths: pw });
+      sources.push({ media: PHONE, type: `image/${format}`, srcset: img.srcSet.attribute, sizes: "100vw", width: phone.width, height: phone.height });
+    }
+  }
+  for (const format of FORMATS) {
+    const img = await getImage({ src: full, format, widths });
+    sources.push({ type: `image/${format}`, srcset: img.srcSet.attribute, sizes });
+  }
+  const fallback = await getImage({ src: full, format: "webp", widths });
+  return { sources, fallback, width: full.width, height: full.height };
+}
+const variants = [
+  { theme: "dark" as const, eager: priority, ...(await variant("dark")) },
+  { theme: "light" as const, eager: false, ...(await variant("light")) },
+];
+---
+
+{!skip && (
+<figure class:list={["shot not-prose", { contained }, className]} style={`--shot-max:${Math.round(maxW)}px`}>
+  <div class:list={["shot-frame", { "has-crop": !!crop("dark") }]}>
+    {
+      variants.map((v) => (
+        <picture class={`only-${v.theme}`}>
+          {v.sources.map((s) => (
+            <source media={s.media} type={s.type} srcset={s.srcset} sizes={s.sizes} width={s.width} height={s.height} />
+          ))}
+          <img
+            src={v.fallback.src}
+            srcset={v.fallback.srcSet.attribute}
+            sizes={sizes}
+            alt={altText}
+            width={v.width}
+            height={v.height}
+            loading={v.eager ? "eager" : "lazy"}
+            decoding="async"
+            fetchpriority={v.eager ? "high" : "auto"}
+            class={`only-${v.theme}`}
+          />
+        </picture>
+      ))
+    }
+  </div>
+  {text && <figcaption>{text}</figcaption>}
+</figure>
+)}
+
+<style>
+  .shot {
+    margin-block: 2.25rem;
+    max-width: var(--shot-max);
+  }
+  .shot-frame {
+    /* captures carry their own macOS frame + shadow inside transparent padding;
+       the bleed never exceeds the page gutter, so it can't widen the page */
+    margin-inline: max(-3.5%, -1rem);
+  }
+  @media (width >= 40rem) {
+    .shot-frame {
+      margin-inline: max(-3.5%, -1.5rem);
+    }
+  }
+  @media (width >= 64rem) {
+    .shot-frame {
+      margin-inline: max(-3.5%, -2rem);
+    }
+  }
+  @media (width >= 80rem) {
+    .shot-frame {
+      margin-inline: -3.5%;
+    }
+  }
+  .shot-frame :global(img) {
+    width: 100%;
+    height: auto;
+  }
+  /* Phone crops carry no window frame or padding: no bleed, and a frame of
+     their own so they read as part of a window. */
+  @media (width <= 40rem) {
+    .shot-frame.has-crop {
+      margin-inline: 0;
+    }
+    .shot-frame.has-crop :global(img) {
+      border-radius: 10px;
+      border: 1px solid var(--hairline);
+      box-shadow: 0 6px 18px -8px color-mix(in oklch, black 35%, transparent);
+    }
+  }
+  figcaption {
+    margin-top: 0.15rem;
+    font-size: 0.85rem;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+    max-width: 68ch;
+  }
+</style>

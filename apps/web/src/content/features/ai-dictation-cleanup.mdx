@@ -1,0 +1,101 @@
+---
+title: "AI Dictation Cleanup with Custom Presets"
+description: "Give each dictation shortcut its own prompt: raw, cleaned up, or rewritten for engineers. Use a local or cloud model, or none at all."
+h1: "Dictation presets with optional AI cleanup"
+lede: "Each dictation shortcut has its own prompt and its own model. Keep one raw, clean up another, and point a third at a local model."
+primaryKeyword: "AI dictation cleanup"
+keywords: ["AI dictation cleanup", "custom dictation prompts", "dictation presets", "voice to text formatting AI", "dictation with local LLM", "engineer dictation mode", "clean up dictated text"]
+path: "/features/ai-dictation-cleanup/"
+order: 7
+navLabel: "AI dictation cleanup"
+summary: "Per-shortcut prompts and models. Raw, cleaned up, or rewritten. AI is optional."
+icon: "wand-sparkles"
+group: "dictation"
+screenshot: "dictation"
+badge: "Optional"
+faq:
+  - q: "Does cleanup work without an AI provider?"
+    a: "No. Raw Dictation works with no AI at all. Clean & Focus and Engineer need a model: until you assign one to the slot, they paste the raw transcript."
+  - q: "Can cleanup run fully offline?"
+    a: "Yes, if you assign a profile that uses a local model such as Ollama, LM Studio, llama.cpp or vLLM. Then the transcript never leaves your computer. With a cloud profile, the dictated text is sent to that provider."
+  - q: "What happens if the AI model fails?"
+    a: "YapStack pastes the raw transcript instead, so you still get your words, and logs the error. It never sends your text to a different model or provider."
+  - q: "Can I write my own preset?"
+    a: "Yes. Add a slot, give it a name, a shortcut, a prompt and an output, and optionally a model."
+related: ["/features/voice-dictation/", "/features/bring-your-own-ai/", "/guides/local-llm/", "/use-cases/developers/", "/alternatives/wispr-flow/"]
+cta:
+  heading: "Set up your own presets"
+  body: "Download YapStack, connect a model if you want cleanup, and give each shortcut a job."
+updated: 2026-11-06
+ogType: "website"
+---
+
+Spoken sentences are messy. People say "um", restart a thought, and circle back to the same point twice. AI dictation cleanup fixes that after you speak: the transcript goes to a language model with a prompt, and the polished text is what gets pasted.
+
+In YapStack you decide when that happens. Each dictation shortcut is a **slot** with its own prompt and its own model, so the same voice can produce raw text, tidy prose, or a ready-to-send engineering prompt, depending on which keys you hold.
+
+## Slots: one shortcut, one job
+
+A slot is a name, a global shortcut, a prompt, an output action, and an optional model. You switch behaviour by choosing a different shortcut, not by opening settings.
+
+Three slots ship by default:
+
+| Slot | Shortcut | What it does |
+|---|---|---|
+| Raw Dictation | <Kbd mac="⌃⇧D" win="Ctrl+Shift+D" /> | Pastes the transcript as heard. No prompt. |
+| Clean & Focus | <Kbd mac="⌃⇧C" win="Ctrl+Shift+C" /> | Removes filler words and false starts, merges repeated ideas, fixes grammar, keeps your voice. |
+| Engineer | <Kbd mac="⌃⇧X" win="Ctrl+Shift+X" /> | Cleans up technical dictation and keeps code, paths, commands and names intact. |
+
+You can edit the prompts, rename the slots, change the shortcuts, and add more slots. For example, a Quick Note slot that sends the output to a new note, or a Create Spec slot with a prompt that structures a feature description.
+
+<Screenshot name="dictation" caption="Default slots next to custom ones." />
+
+## What the built-in prompts do
+
+Clean & Focus is told to remove disfluencies, consolidate repeated ideas, and fix grammar without making casual speech sound formal. It is told not to answer or act on what you said. It only cleans.
+
+Engineer goes further for technical text. It keeps identifiers, file paths and CLI commands exactly as spoken, corrects obvious mis-hearings of tool names from context (for instance "get hub" to "GitHub"), and organises the result so you can paste it into another LLM or send it to a colleague. It is told not to invent requirements you did not state.
+
+These are prompts, so results depend on the model you use. Treat them as a starting point and edit them.
+
+## Cleanup is off until you assign a model
+
+Out of the box, every slot is raw. To turn cleanup on for a slot, assign it a **profile**: a connection to a provider plus a specific model. In Settings → Dictation, each slot has a model picker. The default choice reads "None — raw transcription".
+
+That keeps the rule simple. No profile means no AI, no request, and no text leaving your computer from that slot.
+
+You can give different slots different models. A fast, cheap model for Clean & Focus, a stronger one for Engineer. Set up connections once under Settings → AI. See [bring your own AI](/features/bring-your-own-ai/).
+
+## A before and after
+
+Output varies by model and prompt.
+
+**Spoken, raw:**
+
+> so um I want to, I want to add a thing to the API that keeps the, uh, the jobs from running twice, like if the worker retries it
+
+**Engineer slot, cleaned:**
+
+> Add idempotency to the job API so a retried worker does not run the same job twice.
+
+Notice what changed. Filler and repetition are gone, and a vague description was replaced by the term it most likely meant. If the meaning is ambiguous, the prompt tells the model to preserve the ambiguity rather than guess.
+
+## Fully local cleanup
+
+If you do not want dictated text to reach a cloud provider, assign a local model. YapStack can talk to any OpenAI-compatible server, with presets for Ollama, LM Studio, llama.cpp and vLLM. Speech recognition is already on-device, so with a local model both steps stay on your computer. The [local LLM guide](/guides/local-llm/) walks through setup.
+
+## If the model fails
+
+If the model is unreachable or returns an error, YapStack delivers the raw transcript instead, so the dictation is not lost, and writes the error to the log. It does not switch to a different model or provider behind your back. Your text only goes to the model you assigned.
+
+## Related
+
+Cleanup sits on top of [voice dictation](/features/voice-dictation/), which handles the shortcut, the paste and the history. Developers who dictate prompts and tickets will find the Engineer slot most useful: see [voice dictation for developers](/use-cases/developers/).
+
+<Callout kind="note" title="Dictation replaces your clipboard">
+Like all YapStack dictation in Paste and Clipboard Only modes, cleaned text is delivered through the clipboard. Your previous clipboard contents are replaced.
+</Callout>
+
+<FeatureLinks paths={["/features/voice-dictation/", "/features/bring-your-own-ai/", "/guides/local-llm/"]} />
+
+<Download />

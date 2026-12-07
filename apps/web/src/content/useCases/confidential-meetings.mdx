@@ -1,0 +1,69 @@
+---
+title: "Confidential Meeting Notes, Kept Local | YapStack"
+description: "Notes for sensitive meetings: on-device transcription, local audio and optional local AI. You handle consent and compliance."
+h1: "Confidential meeting notes, kept on your device"
+lede: "Transcription runs on your machine, the audio and notes stay on your disk, and AI is optional and can be a local model. You do not need an account."
+primaryKeyword: "confidential meeting notes"
+keywords: ["confidential meeting notes", "private notetaker for lawyers", "consultant meeting notes local", "secure meeting transcription", "local meeting notes", "no meeting bot"]
+path: "/use-cases/confidential-meetings/"
+order: 5
+navLabel: "Confidential meetings"
+summary: "Local-first notes for sensitive conversations, with optional local AI."
+icon: "shield-check"
+screenshot: "session"
+faq:
+  - q: "Is YapStack compliant with a specific regulation?"
+    a: "YapStack makes no compliance claims. It is a local-first tool, and whether it fits your obligations is for you and your organization to decide."
+  - q: "Does anything leave my computer?"
+    a: "Audio and transcripts stay on your disk. A hosted AI provider receives the text you send it, and optional sync is end-to-end encrypted. See the privacy page for the full list."
+  - q: "How do I keep AI fully local?"
+    a: "Add a connection to a local server such as Ollama, LM Studio, llama.cpp or vLLM, or use no AI at all."
+  - q: "Do I need an account?"
+    a: "No. YapStack has no vendor account. Optional sync asks you to create an account on a relay you host yourself."
+related: ["/privacy/", "/guides/local-llm/", "/features/bring-your-own-ai/", "/features/encrypted-sync/"]
+cta:
+  heading: "Check the privacy facts, then try it"
+  body: "Read exactly what leaves your machine, then download YapStack."
+updated: 2026-11-06
+ogType: "article"
+---
+
+Consultants, lawyers, advisers and executives often cannot put a client conversation through a cloud note-taker. YapStack's answer is architectural. For **confidential meeting notes**, the recording, the transcription and the storage all happen on your device, and every cloud-facing piece is optional.
+
+This page describes how it works. It does not promise legal or regulatory outcomes.
+
+## How the data flows
+
+- **Capture.** YapStack records your microphone and your system audio. No bot joins the call, and other participants see nothing extra.
+- **Transcription.** It runs on-device. Audio is not sent to a transcription service.
+- **Storage.** Audio, transcripts and notes are saved on your disk. You do not need an account to use it.
+- **AI.** Optional. Connect a hosted provider, or connect a model on your own machine through Ollama, LM Studio, llama.cpp or vLLM. With a local model, the text stays on the device. See the [local LLM guide](/guides/local-llm/) and [bring your own AI](/features/bring-your-own-ai/).
+- **Sync.** Optional and off by default. If you use it, data is end-to-end encrypted and goes through a relay you host. See [encrypted sync](/features/encrypted-sync/).
+
+<Screenshot name="session" caption="Transcript, notes and audio stored together on your disk." />
+
+## What does leave your machine
+
+Precision matters here, so here is the list:
+
+- A hosted AI provider receives whatever transcript text you ask it to process.
+- The app checks for updates and downloads its speech model on first use.
+- Anonymous usage stats, with no content, unless you turn them off.
+
+The [privacy page](/privacy/) has the full table.
+
+## Control what the AI sees
+
+You can hide a segment of a transcript. A hidden segment is marked "Hidden from AI and exports" and is kept out of both. You choose when to run AI at all, and which connection each task uses.
+
+<Callout kind="privacy" title="Closing the window hides it to the tray">
+On both platforms, closing the YapStack window sends it to the tray instead of quitting. If you want it fully stopped, quit it from the tray menu.
+</Callout>
+
+## Your responsibilities
+
+Recording a conversation needs consent in many places, and some contracts and professional rules add their own limits. Obtaining consent and following those rules is your responsibility. YapStack makes no claim of compliance with any law, standard or certification, and it is not designed or marketed for clinical use.
+
+YapStack is also alpha software. Test it on low-stakes calls first and keep your own backups.
+
+<Download />

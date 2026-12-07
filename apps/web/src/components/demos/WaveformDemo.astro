@@ -1,0 +1,95 @@
+---
+import { Mic, Volume2 } from "@lucide/astro";
+import DemoShell from "./DemoShell.astro";
+import { bars } from "../../lib/demo-data";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+const mic = bars(64, 17);
+const sys = bars(64, 41, 0.12);
+---
+
+<DemoShell
+  name="waveform"
+  class={className}
+  caption={caption}
+  defaultCaption="Mic and system audio are captured as two separate streams."
+  description="Recreation of YapStack capturing live audio: a REC timer above two waveforms, one for your microphone and one for system audio."
+>
+  <div class="wf">
+    <div class="wf-head">
+      <span class="rec-pill" data-timer>REC 0:42</span>
+      <span class="wf-note">On-device · nothing leaves this machine</span>
+    </div>
+    <div class="wf-row">
+      <span class="wf-label"><Mic size={14} /> Mic</span>
+      <span class="wave wf-wave">{mic.map((s) => <i style={s} />)}</span>
+    </div>
+    <div class="wf-row">
+      <span class="wf-label"><Volume2 size={14} /> System</span>
+      <span class="wave wf-wave is-sys">{sys.map((s) => <i style={s} />)}</span>
+    </div>
+  </div>
+</DemoShell>
+
+<style>
+  .wf {
+    max-width: 40rem;
+    padding: 16px 18px;
+    border-radius: 14px;
+    border: 1px solid var(--hairline);
+    background: color-mix(in oklch, var(--card) 90%, transparent);
+    box-shadow: var(--shadow-pop);
+  }
+  .wf-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .wf-note {
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .wf-row {
+    display: grid;
+    grid-template-columns: 5rem 1fr;
+    align-items: center;
+    gap: 10px;
+  }
+  .wf-row + .wf-row {
+    margin-top: 6px;
+  }
+  .wf-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+  .wf-wave {
+    height: 34px;
+  }
+  .wf-wave.is-sys i {
+    background: color-mix(in oklch, var(--live) 55%, var(--muted-foreground));
+  }
+</style>
+
+<script>
+  import { $, registerDemo } from "../../scripts/demo-runtime";
+  registerDemo("waveform", (root) => {
+    const timer = $(root, "[data-timer]");
+    let s = 42;
+    return {
+      async run(clock) {
+        await clock.sleep(1000);
+        s = s >= 59 * 60 ? 0 : s + 1;
+        timer.textContent = `REC ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      },
+    };
+  });
+</script>

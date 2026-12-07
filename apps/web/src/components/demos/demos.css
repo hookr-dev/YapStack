@@ -1,0 +1,255 @@
+/*
+ * Shared styles for the animated app recreations. Imported once by
+ * DemoShell. Every rule that animates is scoped under [data-anim], which the
+ * runtime only sets when motion is allowed, so the default (no JS, reduced
+ * motion) is the static final frame.
+ */
+[data-demo][data-anim]:not([data-playing]) *,
+[data-demo][data-anim]:not([data-playing]) *::before,
+[data-demo][data-anim]:not([data-playing]) *::after {
+  animation-play-state: paused !important;
+}
+
+.demo {
+  margin-block: 2.25rem;
+}
+.demo-stage {
+  position: relative;
+  font-family: var(--font-sans);
+  color: var(--foreground);
+  font-size: 13px;
+  line-height: 1.45;
+  user-select: none;
+}
+.demo-cap {
+  margin-top: 0.75rem;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: var(--muted-foreground);
+  max-width: 68ch;
+}
+.demo-noise {
+  color: var(--faint);
+  opacity: 0.75;
+}
+
+/* macOS-style app window, drawn with the app's own tokens */
+.app-win {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: var(--background);
+  box-shadow: var(--shadow-window);
+}
+.app-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding-inline: 13px;
+  border-bottom: 1px solid var(--border);
+  background: var(--sidebar);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.app-bar .lights {
+  display: flex;
+  gap: 7px;
+  margin-right: 6px;
+}
+.app-bar .lights i {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #ff5f57;
+  box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 18%);
+}
+.app-bar .lights i:nth-child(2) {
+  background: #febc2e;
+}
+.app-bar .lights i:nth-child(3) {
+  background: #28c840;
+}
+.app-bar .title {
+  font-weight: 560;
+  color: var(--foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.app-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: oklch(0.72 0.17 150);
+}
+
+/* Live / REC */
+.rec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding-inline: 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in oklch, var(--live) 55%, transparent);
+  background: var(--live-soft);
+  color: var(--live-ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.rec-pill::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--live);
+  box-shadow: 0 0 8px var(--live);
+}
+[data-anim] .rec-pill::before {
+  animation: demo-pulse 1.6s ease-in-out infinite;
+}
+@keyframes demo-pulse {
+  50% {
+    opacity: 0.35;
+    box-shadow: 0 0 0 var(--live);
+  }
+}
+
+.wave {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+}
+.wave i {
+  flex: 1 1 0;
+  min-width: 2px;
+  height: calc(var(--h, 0.4) * 100%);
+  border-radius: 2px;
+  background: var(--live);
+  transform-origin: center;
+}
+[data-anim] .wave i {
+  animation: demo-wave var(--d, 1.1s) ease-in-out var(--delay, 0s) infinite alternate;
+}
+@keyframes demo-wave {
+  0% {
+    transform: scaleY(0.25);
+  }
+  100% {
+    transform: scaleY(1);
+  }
+}
+
+/* Transcript bubbles, as EditableSegment renders them */
+.seg {
+  display: flex;
+}
+.seg.mic {
+  justify-content: flex-end;
+}
+.seg-col {
+  max-width: 80%;
+}
+.bubble {
+  border-radius: 16px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.seg.mic .bubble {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-bottom-right-radius: 6px;
+}
+.seg.sys .bubble {
+  background: var(--muted);
+  color: var(--foreground);
+  border-bottom-left-radius: 6px;
+}
+.seg.mic .bubble .demo-noise {
+  color: color-mix(in oklch, var(--primary-foreground) 55%, transparent);
+}
+.seg-time {
+  margin-top: 2px;
+  font-size: 9px;
+  color: color-mix(in oklch, var(--muted-foreground) 70%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.seg.mic .seg-time {
+  text-align: right;
+}
+
+/* Citation chip, as AIChatMessage renders it (amber when active on the site) */
+.cite {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline: 2px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--accent-foreground);
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  vertical-align: baseline;
+  transition:
+    background-color 200ms,
+    color 200ms,
+    box-shadow 200ms;
+}
+.cite svg {
+  width: 10px;
+  height: 10px;
+}
+.cite.is-active {
+  background: var(--live-soft);
+  color: var(--live-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--live) 55%, transparent);
+}
+
+/* Small menu, as the app's dropdowns render */
+.menu {
+  min-width: 170px;
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  box-shadow: var(--shadow-pop);
+  font-size: 12.5px;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding-inline: 8px;
+  border-radius: 5px;
+  color: var(--popover-foreground);
+  white-space: nowrap;
+  transition: background-color 160ms;
+}
+.menu-item.is-hover {
+  background: var(--accent);
+}
+.menu-item.is-disabled {
+  color: var(--muted-foreground);
+}
+.menu-sep {
+  height: 1px;
+  margin: 4px -4px;
+  background: var(--border);
+}

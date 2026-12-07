@@ -1,0 +1,120 @@
+---
+title: "Offline Meeting Transcription for Windows | YapStack"
+description: "Free, open-source meeting transcription and voice dictation for Windows x64. Records system audio, transcribes on your PC, works offline."
+h1: "Offline meeting transcription for Windows"
+lede: "YapStack records your mic and your PC's audio, transcribes on your own hardware, and types what you say into any app. It's free, and nothing joins your call."
+primaryKeyword: "offline meeting transcription Windows"
+keywords: ["offline meeting transcription Windows", "windows voice typing app", "offline dictation windows", "windows speech to text app", "record teams meeting audio windows", "windows system tray recorder"]
+path: "/windows/"
+order: 2
+navLabel: "YapStack for Windows"
+summary: "Windows x64 installer, GPU transcription with CPU fallback, tray app."
+icon: "monitor"
+demo: "shortcuts"
+badge: "Windows x64"
+faq:
+  - q: "Which Windows PCs does YapStack support?"
+    a: "64-bit (x64) Windows. There is no ARM64 build. Transcription uses your GPU when it can and falls back to the CPU when it can't."
+  - q: "Why does SmartScreen warn me about the installer?"
+    a: "The Windows installer is not code-signed, so SmartScreen shows a warning. Choose More info, then Run anyway. You can check the file against the checksum published with each release first."
+  - q: "Do I need admin rights to install?"
+    a: "No. The installer sets YapStack up for your user account only."
+  - q: "Does it work offline on Windows?"
+    a: "Yes. After the speech model downloads on first launch, recording, transcription, dictation, notes and search run on your PC. Cloud AI and sync are optional."
+  - q: "Does a bot join my Teams or Zoom call?"
+    a: "No. YapStack captures your microphone and the audio your PC plays, so it works with any meeting app without adding a participant."
+related: ["/download/", "/features/meeting-transcription/", "/features/voice-dictation/", "/features/desktop-integration/", "/features/rewind/", "/changelog/"]
+cta:
+  heading: "Get YapStack for Windows"
+  body: "Download the x64 installer from GitHub Releases. Free, open source, no account."
+updated: 2026-11-06
+ogType: "website"
+---
+
+YapStack brings offline meeting transcription to Windows. It records your microphone and the audio your PC plays, so it captures both sides of a Teams, Zoom, Google Meet or Slack call with no bot in the meeting. Speech recognition runs on your own GPU or CPU, and your audio, transcripts and notes stay on your disk. It is also a Windows voice typing app: hold a shortcut, speak, release, and the text appears wherever your cursor is.
+
+It's free, open source under AGPL-3.0, and needs no account.
+
+<Demo name="shortcuts" caption="Windows shortcuts." />
+
+## What you need
+
+- **64-bit Windows on an x64 PC.** There is no ARM64 build.
+- **Under 1 GB of disk for the speech model,** downloaded the first time you open YapStack.
+- **A microphone.** If Windows blocks it, turn on microphone access for desktop apps in Windows privacy settings.
+
+The download is the `.exe` installer from [GitHub Releases](https://github.com/hookr-dev/YapStack/releases/latest). It installs for your user account, so it doesn't ask for admin rights.
+
+<Callout kind="alpha" title="YapStack is in alpha">
+Data formats may still change between releases. Read the [changelog](/changelog/) before you upgrade.
+</Callout>
+
+## About the SmartScreen warning
+
+The Windows installer is not code-signed. The first time you run it, Microsoft Defender SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
+
+If you want to check the file before you run it, each release publishes checksums. In PowerShell:
+
+```powershell
+Get-FileHash .\YapStack_*.exe -Algorithm SHA256
+```
+
+Compare the result with the checksum listed on the release page. In-app updates are signed and checked before they install.
+
+## Same app, Windows conventions
+
+YapStack on Windows has the same features as on macOS: recording, Rewind, dictation, notes, AI chat with citations, Live Insights, search, export and optional sync. A few things work the Windows way.
+
+- **It lives in the system tray.** Closing the window hides it to the tray instead of quitting. A recording in progress keeps going. Choose **Quit YapStack** from the tray menu to exit.
+- **One copy at a time.** Launching YapStack again brings the running window forward instead of opening a second app.
+- **Shortcuts use Ctrl.** Every one of them can be changed in Settings.
+
+| Action | Shortcut |
+|---|---|
+| New Session | <Kbd win="Ctrl+Alt+N" /> |
+| New Session (Rewind) | <Kbd win="Ctrl+Alt+R" /> |
+| Stop Recording | <Kbd win="Ctrl+Alt+S" /> |
+| Raw Dictation | <Kbd win="Ctrl+Shift+D" /> |
+| Clean & Focus dictation | <Kbd win="Ctrl+Shift+C" /> |
+| Engineer dictation | <Kbd win="Ctrl+Shift+X" /> |
+| Search | <Kbd win="Ctrl+K" /> |
+
+The [keyboard shortcuts guide](/guides/keyboard-shortcuts/) has the full list.
+
+## Recording system audio on Windows
+
+YapStack captures what your PC plays from your default output device, which is wherever your call audio plays. There is no extra permission to grant and no virtual audio driver to install.
+
+Your mic and the system audio are recorded as separate streams, so your side and the call side are kept apart: they sit on opposite sides of the transcript, and exports label them "Me" and "Them". Those labels come from which stream the audio arrived on. YapStack does not identify voices. See [meeting transcription](/features/meeting-transcription/) for how sessions work.
+
+## Transcription on your GPU, with a CPU fallback
+
+Speech recognition runs on your GPU when one is available, which is clearly faster than CPU. It handles English and 24 other European languages and detects which one is being spoken.
+
+If the GPU can't start, transcription falls back to the CPU. The status popover shows which one is in use.
+
+## Voice typing in any Windows app
+
+Hold <Kbd win="Ctrl+Shift+D" />, talk, and let go. YapStack transcribes on your PC and pastes the text into the app you're in: Outlook, Slack, VS Code, a browser field.
+
+- **Three slots ship by default.** Raw Dictation gives you exactly what you said. Clean & Focus and Engineer are AI cleanup presets that turn on when you assign them a model.
+- **It pastes through the clipboard,** which replaces what you had copied. You can set a slot to copy or save as a note instead.
+- **Lower Volume** can quiet system audio by a set percentage while you dictate. It's off by default and lives in Settings → Dictation.
+- **Every dictation is kept** in a searchable history you can replay or turn into a note.
+
+Read more on [offline voice dictation](/features/voice-dictation/).
+
+## Rewind on Windows
+
+While YapStack is listening, it keeps the last few minutes of audio in memory: 1, 2, 5 (the default) or 10 minutes, set in Settings → Audio. Press <Kbd win="Ctrl+Alt+R" /> when something worth keeping just happened, and the session starts from the past, audio and transcript included. Buffered audio you don't use is discarded and never written to disk. See [Rewind](/features/rewind/).
+
+## Install and first run
+
+1. Download the `.exe` from GitHub Releases and run it.
+2. Get past SmartScreen with **More info** and **Run anyway**.
+3. Open YapStack, choose Microphone, System Audio or Mixed, and let the speech model download.
+4. Start a session with <Kbd win="Ctrl+Alt+N" /> or try a dictation.
+
+The [getting started guide](/guides/getting-started/) covers your first session in detail.
+
+<Download />

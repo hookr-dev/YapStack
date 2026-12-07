@@ -1,0 +1,146 @@
+---
+/** The close: one heading, the downloads, and the alpha note. */
+import { Download, ArrowRight } from "@lucide/astro";
+import GithubMark from "../GithubMark.astro";
+import LogoMark from "../LogoMark.astro";
+import { home } from "../../data/home";
+
+const c = home.finalCta;
+const platformOf = (label: string) => (/mac/i.test(label) ? "mac" : /windows/i.test(label) ? "win" : undefined);
+---
+
+<section class="fc" aria-labelledby="fc-h">
+  <div class="container-site fc-inner">
+    <div class="fc-mark" aria-hidden="true" data-parallax="0.08" data-parallax-max="20">
+      <LogoMark class="fc-logo" />
+    </div>
+    <h2 id="fc-h" class="fc-h">{c.heading}</h2>
+    <p class="fc-body">{c.body}</p>
+    <div class="fc-btns">
+      {
+        c.buttons.map((b) => {
+          const platform = platformOf(b.label);
+          return (
+            <a href={b.href} class:list={["btn btn-lg fc-btn", `btn-${b.variant}`]} data-platform={platform}>
+              {platform ? <Download size={18} aria-hidden="true" /> : <GithubMark size={17} />}
+              {b.label}
+            </a>
+          );
+        })
+      }
+    </div>
+    <p class="fc-alpha">{c.alphaNote}</p>
+    <p class="fc-links">
+      {
+        c.links.map((l) => (
+          <a href={l.href}>
+            {l.label} <ArrowRight size={14} aria-hidden="true" />
+          </a>
+        ))
+      }
+    </p>
+  </div>
+</section>
+
+<style>
+  .fc {
+    position: relative;
+    margin-top: clamp(6rem, 3rem + 8vw, 10rem);
+    padding-block: clamp(4.5rem, 3rem + 5vw, 7.5rem);
+    border-top: 1px solid var(--hairline);
+    background:
+      radial-gradient(60% 80% at 50% 0%, var(--live-soft), transparent 70%),
+      linear-gradient(to bottom, color-mix(in oklch, var(--card) 70%, transparent), transparent);
+    overflow: hidden;
+  }
+  .fc-inner {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  .fc-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 4.75rem;
+    height: 4.75rem;
+    border-radius: 1.25rem;
+    background: var(--live);
+    color: var(--live-foreground);
+    box-shadow:
+      0 1px 0 oklch(1 0 0 / 30%) inset,
+      0 22px 50px -18px color-mix(in oklch, var(--live) 75%, transparent),
+      0 8px 18px -10px oklch(0 0 0 / 45%);
+  }
+  .fc :global(.fc-logo) {
+    height: 2.6rem;
+    width: auto;
+  }
+  .fc-h {
+    max-width: 16ch;
+    margin-top: 2rem;
+    font-family: var(--font-display);
+    font-size: clamp(2.3rem, 1.3rem + 3.6vw, 4.6rem);
+    line-height: 0.98;
+    letter-spacing: -0.04em;
+    font-weight: 660;
+  }
+  .fc-body {
+    max-width: 56ch;
+    margin-top: 1.25rem;
+    font-size: 1.06rem;
+    line-height: 1.6;
+    color: var(--muted-foreground);
+  }
+  .fc-btns {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem;
+    margin-top: 2rem;
+  }
+  :global(html[data-os="win"]) .fc-btn[data-platform="win"] {
+    order: -1;
+    background: var(--live);
+    color: var(--live-foreground);
+    border-color: transparent;
+  }
+  :global(html[data-os="win"]) .fc-btn[data-platform="mac"] {
+    background: var(--card);
+    color: var(--foreground);
+    border: 1px solid var(--hairline);
+    box-shadow: none;
+  }
+  .fc-alpha {
+    margin-top: 1.25rem;
+    font-size: 0.84rem;
+    color: var(--muted-foreground);
+  }
+  .fc-links {
+    display: flex;
+    gap: 1.5rem;
+    margin-top: 0.75rem;
+    font-size: 0.9rem;
+  }
+  .fc-links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--foreground) 25%, transparent);
+    text-underline-offset: 0.25em;
+  }
+  .fc-links a:hover {
+    text-decoration-color: var(--live);
+  }
+  @media (width < 40rem) {
+    .fc-btns {
+      flex-direction: column;
+      align-items: stretch;
+      width: 100%;
+    }
+  }
+</style>

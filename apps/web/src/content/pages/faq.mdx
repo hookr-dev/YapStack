@@ -1,0 +1,126 @@
+---
+title: "YapStack FAQ: Privacy, Platforms, AI and Dictation"
+description: "Answers about YapStack: offline use, what leaves your machine, bots, languages, Mac and Windows, local AI, sync, pricing and licensing."
+h1: "Frequently asked questions"
+lede: "Short answers about privacy, platforms, transcription, dictation, AI, sync and licensing. Each links to the page with the detail."
+primaryKeyword: "YapStack FAQ"
+keywords: ["YapStack FAQ", "is YapStack free", "does YapStack work offline", "YapStack Windows", "YapStack Mac", "offline transcription questions", "local AI meeting notes"]
+path: "/faq/"
+order: 2
+navLabel: "FAQ"
+summary: "Answers on privacy, platforms, AI, dictation, sync and licensing."
+icon: "circle-help"
+related: ["/privacy/", "/mac/", "/windows/", "/features/encrypted-sync/", "/open-source/", "/guides/local-llm/"]
+cta:
+  heading: "Still have a question?"
+  body: "Open an issue on GitHub or read the docs in the repository."
+updated: 2026-11-06
+ogType: "website"
+faq:
+  - q: "Is YapStack free?"
+    a: "Yes. It is free and open source under AGPL-3.0-only, and no feature is held back. There is no pricing and you don't need an account to use it."
+  - q: "Does YapStack work offline?"
+    a: "Yes. Recording, transcription, dictation, notes and search run locally. You need a connection once to download the speech model, and optionally for cloud AI or sync."
+  - q: "What leaves my machine?"
+    a: "Your audio, transcripts and notes stay on your disk. The app downloads speech models, checks for updates and sends anonymous usage stats you can turn off. See the privacy page."
+  - q: "Does a bot join my Zoom, Meet or Teams calls?"
+    a: "No. YapStack records your microphone and your computer's system audio, so nothing is added to the call and it works with any app that plays sound."
+  - q: "Which platforms are supported?"
+    a: "macOS 14 or later and 64-bit Windows. Linux and mobile are not supported."
+  - q: "Does it identify who is speaking?"
+    a: "No. The Me and Them labels come from your microphone versus system audio. YapStack does not recognize individual voices or name speakers."
+---
+
+These answers describe the current build. Each links to the page with more detail.
+
+## Privacy
+
+YapStack keeps audio, transcripts and notes on your disk. The [privacy page](/privacy/) lists exactly what leaves your machine and when.
+
+## Platforms and install
+
+YapStack ships for [Mac](/mac/) and [Windows](/windows/). The [getting started guide](/guides/getting-started/) walks through install and permissions.
+
+### Does it run on Intel Macs?
+
+The macOS download is built for Apple Silicon. Intel Macs are best-effort: you can build from source, with reduced performance and limited testing.
+
+### Why does macOS ask for screen-recording permission?
+
+macOS requires that permission for any app that captures system audio. YapStack uses it for audio only. Microphone access is a separate permission.
+
+### What happens when I close the window?
+
+It hides to the menu bar or system tray and keeps running, so shortcuts and recording keep working. Choose Quit YapStack from the tray menu to exit.
+
+## Recording
+
+### What if I forget to press record?
+
+Use [Rewind](/features/rewind/) (<Kbd mac="⌘⌥R" win="Ctrl+Alt+R" />). While listening, YapStack keeps a rolling buffer in memory (5 minutes by default, adjustable in Settings → Audio). It starts a session from that past audio only if you ask; otherwise the buffer is discarded and never written to disk.
+
+## Transcription
+
+Transcription runs on your device. See [on-device speech-to-text](/features/on-device-speech-to-text/).
+
+### Which speech model and languages does it use?
+
+YapStack uses NVIDIA Parakeet TDT v3 on your device. It handles English and 24 other European languages and detects the language automatically. Other languages are not supported yet.
+
+### Can I export a transcript?
+
+Yes. The session menu has Copy transcript and Export transcript, as Markdown or plain text. You can choose the full transcript, just your side, or just the other side.
+
+## Dictation
+
+[Voice dictation](/features/voice-dictation/) works in any app, with optional [AI cleanup](/features/ai-dictation-cleanup/).
+
+### Can I just use it for dictation?
+
+Yes. Global shortcuts let you dictate into any app without opening a meeting session. Speech recognition runs on your device.
+
+### Does dictation overwrite my clipboard?
+
+Yes. Dictation inserts text by pasting through the clipboard, which replaces whatever you had copied.
+
+### Can I clean up dictated text with AI?
+
+Yes. Assign an AI profile to a dictation slot to turn on cleanup, or write your own prompt. Cleanup is off until you do, and without it you get the raw transcription.
+
+## AI
+
+AI is optional and bring-your-own. See [Bring Your Own AI](/features/bring-your-own-ai/) and the [local LLM guide](/guides/local-llm/).
+
+### Do I need an OpenAI account?
+
+No. You can use OpenAI, OpenRouter, a vLLM server, or any OpenAI-compatible endpoint, including Ollama, LM Studio or llama.cpp on your own machine.
+
+### Can I use a local LLM instead of ChatGPT?
+
+Yes. Add an AI Connection that points to your local endpoint. Transcription never needs an AI provider.
+
+### Do AI answers point back to the transcript?
+
+Yes. Summaries and chat replies carry clickable citations that jump to the moment in the transcript.
+
+## Sync and open source
+
+[Encrypted sync](/features/encrypted-sync/) needs a relay you run. Read about the [open-source model](/open-source/) and the [self-hosting guide](/guides/self-host-sync-relay/).
+
+### Does YapStack sync between devices?
+
+Optionally. Sync is end-to-end encrypted and runs through a relay you host yourself. It is off until you turn it on in Settings → Sync.
+
+### Can the sync relay read my notes?
+
+No. The relay stores only ciphertext. A hostile relay can withhold or delete data but cannot decrypt it. If you lose both your password and recovery code, synced data cannot be recovered.
+
+### Is the source code available?
+
+Yes, under AGPL-3.0-only on [GitHub](https://github.com/hookr-dev/YapStack). Contributions use a DCO sign-off, with no CLA.
+
+### Is YapStack stable?
+
+It is in alpha. Data formats may change between releases, so read the [changelog](/changelog/) before upgrading.
+
+<Download />

@@ -1,0 +1,528 @@
+---
+/**
+ * "The Live Session": the chapters of home.ts scroll past a pinned app
+ * window whose state follows the chapter being read. Rail at the left edge,
+ * copy in the middle, window on the right (it starts full width under the
+ * hero headline and docks into its column as you scroll). Phones get a
+ * compact sticky window with the rail as a label strip above it.
+ *
+ * The hero goes in the default slot so the desktop rail can stay in view
+ * from the top of the page and leave with the end of the Sync chapter.
+ */
+import { ArrowRight } from "@lucide/astro";
+import SessionWindow from "./SessionWindow.astro";
+import Kbd from "../mdx/Kbd.astro";
+import { home } from "../../data/home";
+
+const chapters = home.chapters;
+const description =
+  "The YapStack desktop window following the chapters: a live recording with a REC timer, amber waveform and transcript bubbles (your microphone on the right, system audio on the left); the Rewind menu recovering earlier audio above a Processing prior audio divider; an AI answer with timestamp citations beside notes and action items; the command palette searching every session for workspaces; dictation pasting cleaned-up text into another app; the chat model switched to a local model; and two devices syncing an edited action item through a relay that stores only ciphertext.";
+---
+
+<div class="ls-wrap" data-ls>
+  <slot />
+
+  <nav class="ls-rail" aria-label="Chapters" data-rail>
+    <ol>
+      {
+        chapters.map((c, i) => (
+          <li>
+            <a href={`#${c.id}`} data-rail-link={c.id} aria-current={i === 0 ? "step" : undefined}>
+              <span class="ls-rail-bar">
+                <span class="ls-rail-fill" />
+              </span>
+              <span class="ls-rail-label">{c.railLabel}</span>
+            </a>
+          </li>
+        ))
+      }
+    </ol>
+  </nav>
+
+<section class="ls" aria-label="What YapStack does, chapter by chapter">
+  <div class="ls-stage-col">
+    <div class="ls-stage" data-stage>
+      <SessionWindow />
+    </div>
+    <p class="vh">{description}</p>
+  </div>
+
+  <div class="ls-copy">
+    {
+      chapters.map((c) => (
+        <article class="ch" id={c.id} data-chapter={c.id} aria-labelledby={`${c.id}-h`}>
+          <div class="ch-inner">
+            <h2 id={`${c.id}-h`} class="ch-h">
+              {c.title}
+            </h2>
+            <p class="ch-body">{c.body}</p>
+
+            {c.id === "record" && (
+              <div class="ch-works">
+                <p class="ch-works-line">{home.worksWith.line}</p>
+                <ul class="ch-apps" aria-label="Works with">
+                  {home.worksWith.apps.map((a) => (
+                    <li>{a}</li>
+                  ))}
+                </ul>
+                <p class="ch-foot">{home.worksWith.footnote}</p>
+              </div>
+            )}
+
+            {"shortcut" in c && c.shortcut && (
+              <p class="ch-sc">
+                <Kbd mac={c.shortcut.mac} win={c.shortcut.win} class="ch-kbd" />
+                <span>{c.id === "rewind" ? home.demoMeeting.rewind.shortcutLabel : "Search everything"}</span>
+              </p>
+            )}
+
+            {"shortcuts" in c && c.shortcuts && (
+              <table class="ch-slots">
+                <caption class="vh">Default dictation slots and their shortcuts</caption>
+                <tbody>
+                  {c.shortcuts.map((s) => (
+                    <tr>
+                      <th scope="row">{s.slot}</th>
+                      <td>
+                        <Kbd mac={s.mac} win={s.win} />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+
+            {"providers" in c && c.providers && (
+              <ul class="ch-prov" aria-label="Supported AI providers">
+                {c.providers.map((p) => (
+                  <li>{p}</li>
+                ))}
+              </ul>
+            )}
+
+            <ul class="ch-points">
+              {c.points.map((p) => (
+                <li>{p}</li>
+              ))}
+            </ul>
+
+            <p class="ch-links">
+              <a href={c.link.href} class="ch-link">
+                {c.link.label}
+                <ArrowRight size={15} aria-hidden="true" />
+              </a>
+              {"secondaryLink" in c && c.secondaryLink && (
+                <a href={c.secondaryLink.href} class="ch-link2">
+                  {c.secondaryLink.label}
+                </a>
+              )}
+            </p>
+          </div>
+        </article>
+      ))
+    }
+  </div>
+</section>
+</div>
+
+<style>
+  .ls-wrap {
+    --rail: 5.75rem;
+    --copy: 25.5rem;
+    --gap: 2.5rem;
+    --pad: 2rem;
+    --stage-top: 5rem;
+    --stage-h: clamp(32rem, calc(100svh - 6.25rem), 50rem);
+    position: relative;
+  }
+  .ls {
+    position: relative;
+    display: grid;
+    grid-template-columns: var(--rail) var(--copy) minmax(0, 1fr);
+    column-gap: var(--gap);
+    width: 100%;
+    max-width: 92rem;
+    margin-inline: auto;
+    padding-inline: var(--pad);
+  }
+
+  /* ---------- Rail ----------
+     Spans the hero and the chapters, at the left edge of the .ls grid's
+     first column, so it is in view from the top of the page (Record
+     current) and leaves with the end of the Sync chapter. */
+  .ls-rail {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(max(0px, (100% - 92rem) / 2) + var(--pad));
+    width: var(--rail);
+    z-index: 2;
+  }
+  .ls-rail ol {
+    position: sticky;
+    top: calc(50svh - 7rem);
+    display: grid;
+    gap: 2px;
+  }
+  .ls-rail a {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    padding: 0.42rem 0.25rem;
+    border-radius: 6px;
+    color: var(--muted-foreground);
+    font-size: 0.82rem;
+    font-weight: 520;
+    text-decoration: none;
+    transition: color 200ms;
+  }
+  .ls-rail a:hover {
+    color: var(--foreground);
+  }
+  .ls-rail-bar {
+    position: relative;
+    flex: none;
+    width: 2px;
+    height: 1.35rem;
+    border-radius: 2px;
+    background: color-mix(in oklch, var(--foreground) 16%, transparent);
+    overflow: hidden;
+  }
+  .ls-rail-fill {
+    position: absolute;
+    inset: 0;
+    background: var(--live);
+    transform-origin: top;
+    transform: scaleY(var(--p, 0));
+  }
+  .ls-rail a[aria-current] {
+    color: var(--live-ink);
+  }
+  .ls-rail a[aria-current] .ls-rail-bar {
+    background: color-mix(in oklch, var(--live) 30%, transparent);
+  }
+
+  /* ---------- Stage (sticky window) ---------- */
+  .ls-stage-col {
+    grid-column: 3;
+    grid-row: 1;
+    position: relative;
+    z-index: 1;
+  }
+  .ls-stage {
+    /* Hero frame: the window spans the site container (aligned with the
+       nav), kept clear of the rail, centred under the headline. Percentages
+       here are of the stage column, so --c is the whole .ls content box. */
+    --c: calc(100% + var(--rail) + var(--copy) + 2 * var(--gap));
+    --inset: max((var(--c) - min(72rem, var(--c) + 2 * var(--pad) - 4rem)) / 2, var(--rail) + 1.25rem);
+    --w0: calc(var(--c) - 2 * var(--inset));
+    --m0: calc(var(--inset) - var(--rail) - var(--copy) - 2 * var(--gap));
+    position: sticky;
+    top: var(--stage-top);
+    height: var(--stage-h);
+    margin-top: -0.25rem;
+  }
+  /* Full width under the headline at the top of the page, docked into its
+     column once reading starts. Reduced motion: docked from the start. */
+  @media (prefers-reduced-motion: no-preference) {
+    @supports (animation-timeline: scroll()) {
+      /* Timeline in its own, more specific rule: minifiers fold longhands
+         into the animation shorthand, which Chromium rejects with a timeline. */
+      .ls-stage {
+        animation: ls-dock 1ms linear both;
+      }
+      .ls .ls-stage {
+        animation-timeline: scroll(root block);
+        animation-range: 0 48svh;
+      }
+    }
+    /* Fallback: live-session.ts sets --dock-p from the scroll position. */
+    @supports not (animation-timeline: scroll()) {
+      .ls-stage {
+        width: calc(var(--w0) + (100% - var(--w0)) * var(--dock-p, 1));
+        margin-left: calc(var(--m0) * (1 - var(--dock-p, 1)));
+      }
+    }
+  }
+  @keyframes ls-dock {
+    from {
+      width: var(--w0);
+      margin-left: var(--m0);
+    }
+    to {
+      width: 100%;
+      margin-left: 0;
+    }
+  }
+
+  /* ---------- Copy ---------- */
+  .ls-copy {
+    grid-column: 2;
+    grid-row: 1;
+    padding-top: 52svh;
+  }
+  .ch {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: 92svh;
+    scroll-margin-top: 4rem;
+  }
+  .ch-h {
+    font-family: var(--font-display);
+    font-size: clamp(1.75rem, 1.3rem + 1.1vw, 2.4rem);
+    line-height: 1.06;
+    letter-spacing: -0.03em;
+    font-weight: 630;
+  }
+  .ch-body {
+    margin-top: 0.9rem;
+    font-size: 1rem;
+    line-height: 1.62;
+    color: color-mix(in oklch, var(--foreground) 84%, var(--muted-foreground));
+  }
+  .ch-points {
+    display: grid;
+    gap: 0.45rem;
+    margin-top: 1.25rem;
+    padding-top: 1.1rem;
+    border-top: 1px solid var(--hairline);
+    font-size: 0.9rem;
+    line-height: 1.55;
+    color: var(--muted-foreground);
+  }
+  .ch-points li {
+    position: relative;
+    padding-left: 1.1rem;
+  }
+  .ch-points li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.62em;
+    width: 0.5rem;
+    height: 1px;
+    background: var(--live);
+  }
+  .ch-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem 1.25rem;
+    margin-top: 1.5rem;
+  }
+  .ch-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-weight: 580;
+    font-size: 0.95rem;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--live) 70%, transparent);
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 0.25em;
+  }
+  .ch-link :global(svg) {
+    color: var(--live-ink);
+    transition: translate 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .ch-link:hover :global(svg) {
+    translate: 3px 0;
+  }
+  .ch-link2 {
+    font-size: 0.9rem;
+    color: var(--muted-foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--foreground) 25%, transparent);
+    text-underline-offset: 0.25em;
+  }
+  .ch-link2:hover {
+    color: var(--foreground);
+  }
+
+  .ch-works {
+    margin-top: 1.1rem;
+    font-size: 0.95rem;
+  }
+  .ch-works-line {
+    font-weight: 560;
+    color: var(--foreground);
+  }
+  .ch-apps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.7rem;
+  }
+  .ch-apps li,
+  .ch-prov li {
+    padding: 0.18rem 0.6rem;
+    border-radius: 999px;
+    border: 1px solid var(--hairline);
+    background: color-mix(in oklch, var(--card) 70%, transparent);
+    font-size: 0.8rem;
+    color: color-mix(in oklch, var(--foreground) 85%, var(--muted-foreground));
+  }
+  .ch-foot {
+    margin-top: 0.6rem;
+    font-size: 0.82rem;
+    color: var(--muted-foreground);
+  }
+  .ch-prov {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 1.1rem;
+  }
+  .ch-sc {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 1.25rem;
+    font-size: 0.88rem;
+    color: var(--muted-foreground);
+  }
+  .ch-sc :global(.ch-kbd) {
+    font-size: 1.2rem;
+  }
+  .ch-slots {
+    margin-top: 1.25rem;
+    border-collapse: collapse;
+    font-size: 0.92rem;
+  }
+  .ch-slots th {
+    padding: 0.45rem 1.5rem 0.45rem 0;
+    text-align: left;
+    font-weight: 560;
+  }
+  .ch-slots td {
+    padding: 0.45rem 0;
+  }
+  .ch-slots tr + tr {
+    border-top: 1px solid var(--hairline);
+  }
+
+  /* ---------- Mid widths: rail collapses to bars ---------- */
+  @media (width < 84rem) {
+    .ls-wrap {
+      --rail: 1.25rem;
+      --copy: 22rem;
+      --gap: 2rem;
+      --pad: 1.5rem;
+    }
+    .ls-rail-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+    .ls-rail a {
+      padding-inline: 0.5rem;
+    }
+  }
+
+  /* ---------- Phones and tablets: compact sticky window ---------- */
+  @media (width < 64rem) {
+    .ls {
+      display: block;
+      padding-inline: 1rem;
+    }
+    .ls-rail {
+      position: sticky;
+      top: 4rem;
+      bottom: auto;
+      left: auto;
+      width: auto;
+      z-index: 3;
+      padding: 0.5rem 1rem 0.4rem;
+      background: var(--background);
+    }
+    .ls-rail ol {
+      position: static;
+      display: flex;
+      gap: 0.25rem;
+      margin-top: 0;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .ls-rail a {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 0.3rem;
+      padding: 0.2rem 0.2rem;
+      font-size: 0.72rem;
+    }
+    .ls-rail li {
+      flex: 1 0 auto;
+    }
+    .ls-rail-bar {
+      width: auto;
+      height: 2px;
+    }
+    .ls-rail-fill {
+      transform-origin: left;
+      transform: scaleX(var(--p, 0));
+    }
+    .ls-rail-label {
+      position: static;
+      width: auto;
+      height: auto;
+      overflow: visible;
+      clip: auto;
+    }
+    .ls-stage-col {
+      position: sticky;
+      top: calc(4rem + 2.6rem);
+      z-index: 2;
+      margin-inline: -1rem;
+      padding: 0 1rem 1rem;
+      background: linear-gradient(to bottom, var(--background) calc(100% - 0.5rem), transparent);
+    }
+    .ls-stage {
+      position: relative;
+      top: 0;
+      height: min(42svh, 23rem);
+      margin-top: 0;
+      animation: none;
+    }
+    .ls-copy {
+      padding-top: 0.5rem;
+      padding-bottom: 4rem;
+    }
+    .ch {
+      min-height: 0;
+      justify-content: flex-start;
+      padding-block: 2.5rem 3.5rem;
+      scroll-margin-top: calc(4rem + 2.6rem + min(42svh, 23rem) + 1rem);
+    }
+    .ch + .ch {
+      border-top: 1px solid var(--hairline);
+    }
+    .ch-h {
+      font-size: 1.65rem;
+    }
+    .ch-body {
+      font-size: 1rem;
+    }
+  }
+  @media (width >= 40rem) and (width < 64rem) {
+    .ls {
+      padding-inline: 1.5rem;
+    }
+    .ls-rail {
+      padding-inline: 1.5rem;
+    }
+    .ls-copy {
+      max-width: 38rem;
+    }
+  }
+</style>
+
+<script>
+  import { initLiveSession } from "./live-session";
+  const root = document.querySelector<HTMLElement>("[data-ls]");
+  if (root) initLiveSession(root);
+</script>

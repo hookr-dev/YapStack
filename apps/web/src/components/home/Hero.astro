@@ -1,0 +1,210 @@
+---
+/**
+ * Homepage hero: the one H1, the promise, and the download. Renders entirely
+ * without JS; the visitor's OS (html[data-os], set before paint) decides
+ * which download is the amber one.
+ */
+import { Download } from "@lucide/astro";
+import GithubMark from "../GithubMark.astro";
+import { home } from "../../data/home";
+
+const h = home.hero;
+// Break the headline at its sentence boundary when it has room; each
+// sentence still wraps on its own on narrow screens.
+const lines = h.headline.split(/(?<=\.)\s+/);
+---
+
+<section class="hero container-site" aria-labelledby="hero-h">
+  <h1 id="hero-h" class="hero-h">
+    {lines.map((l, i) => (
+      <>
+        {i > 0 && " "}
+        <span class="hero-line">{l}</span>
+      </>
+    ))}
+  </h1>
+  <p class="hero-sub">{h.subhead}</p>
+
+  <div class="hero-ctas">
+    <div class="hero-dl" data-platform="mac">
+      <a href={h.primaryCta.href} class="btn btn-lg btn-primary hero-btn">
+        <Download size={18} aria-hidden="true" />
+        {h.primaryCta.label}
+      </a>
+      <span class="hero-sublabel">{h.primaryCta.sublabel}</span>
+    </div>
+    <div class="hero-dl" data-platform="win">
+      <a href={h.windowsCta.href} class="btn btn-lg btn-secondary hero-btn">
+        <Download size={18} aria-hidden="true" />
+        {h.windowsCta.label}
+      </a>
+      <span class="hero-sublabel">{h.windowsCta.sublabel}</span>
+    </div>
+  </div>
+
+  <div class="hero-meta">
+    <ul class="hero-trust" aria-label="At a glance">
+      {h.trustLine.map((t) => <li>{t}</li>)}
+    </ul>
+    <p class="hero-aux">
+      <a href={h.secondaryCta.href} class="hero-gh">
+        <GithubMark size={15} />
+        {h.secondaryCta.label}
+      </a>
+    </p>
+  </div>
+</section>
+
+<style>
+  .hero {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: clamp(2rem, 0.5rem + 3.2vw, 3.25rem);
+    padding-bottom: 1.75rem;
+    text-align: center;
+  }
+  .hero-h {
+    max-width: 22ch;
+    font-family: var(--font-display);
+    font-size: clamp(2.6rem, 1.2rem + 3.7vw, 4.75rem);
+    line-height: 0.98;
+    letter-spacing: -0.03em;
+    font-weight: 660;
+  }
+  .hero-line {
+    display: inline-block;
+  }
+  .hero-sub {
+    max-width: 60ch;
+    margin-top: 1.1rem;
+    font-size: clamp(1.05rem, 0.98rem + 0.3vw, 1.22rem);
+    line-height: 1.55;
+    color: var(--muted-foreground);
+  }
+  .hero-ctas {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.75rem 0.85rem;
+    margin-top: 1.6rem;
+  }
+  .hero-dl {
+    display: grid;
+    justify-items: center;
+    gap: 0.4rem;
+  }
+  .hero-btn {
+    min-width: 15.5rem;
+  }
+  .hero-sublabel {
+    font-size: 0.76rem;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  /* Windows visitors: Windows first and amber. */
+  :global(html[data-os="win"]) .hero-dl[data-platform="win"] {
+    order: -1;
+  }
+  :global(html[data-os="win"]) .hero-dl[data-platform="win"] .btn {
+    background: var(--live);
+    color: var(--live-foreground);
+    border-color: transparent;
+    box-shadow:
+      0 1px 0 oklch(1 0 0 / 28%) inset,
+      0 6px 18px -8px color-mix(in oklch, var(--live) 70%, transparent);
+  }
+  :global(html[data-os="win"]) .hero-dl[data-platform="mac"] .btn {
+    background: var(--card);
+    color: var(--foreground);
+    border: 1px solid var(--hairline);
+    box-shadow: none;
+  }
+  .hero-meta {
+    display: grid;
+    justify-items: center;
+    gap: 0.55rem;
+    margin-top: 1.1rem;
+  }
+  .hero-trust {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.25rem 0;
+    font-size: 0.84rem;
+    color: color-mix(in oklch, var(--foreground) 78%, var(--muted-foreground));
+  }
+  .hero-trust li {
+    display: inline-flex;
+    align-items: center;
+  }
+  .hero-trust li + li::before {
+    content: "";
+    width: 3px;
+    height: 3px;
+    margin-inline: 0.7rem;
+    border-radius: 50%;
+    background: color-mix(in oklch, var(--foreground) 35%, transparent);
+  }
+  .hero-trust li:last-child {
+    color: var(--live-ink);
+    font-weight: 560;
+  }
+  .hero-aux {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    gap: 0.4rem 1.4rem;
+    font-size: 0.84rem;
+    color: var(--muted-foreground);
+  }
+  .hero-gh {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: var(--foreground);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in oklch, var(--foreground) 28%, transparent);
+    text-underline-offset: 0.25em;
+  }
+  .hero-gh:hover {
+    text-decoration-color: var(--live);
+  }
+  @media (width < 40rem) {
+    .hero {
+      align-items: stretch;
+      text-align: left;
+      padding-top: 2rem;
+    }
+    .hero-h {
+      font-size: clamp(2.35rem, 1.2rem + 6vw, 3rem);
+      letter-spacing: -0.035em;
+    }
+    .hero-ctas {
+      flex-direction: column;
+      align-items: stretch;
+    }
+    .hero-dl {
+      justify-items: stretch;
+    }
+    .hero-btn {
+      width: 100%;
+    }
+    .hero-sublabel {
+      text-align: center;
+    }
+    .hero-trust {
+      gap: 0.3rem 1rem;
+    }
+    .hero-trust li + li::before {
+      display: none;
+    }
+    .hero-meta,
+    .hero-trust,
+    .hero-aux {
+      justify-items: start;
+      justify-content: flex-start;
+    }
+  }
+</style>

@@ -1,0 +1,167 @@
+---
+/**
+ * Not-found page. Copy comes from the pages entry with path "/404/" when it
+ * exists; Cloudflare serves dist/404.html (not_found_handling) for unknown paths.
+ */
+import { render } from "astro:content";
+import { ArrowRight, Download as DownloadIcon, Search } from "@lucide/astro";
+import BaseLayout from "../layouts/BaseLayout.astro";
+import FeatureLinks from "../components/mdx/FeatureLinks.astro";
+import { mdxComponents } from "../components/mdx";
+import { entryByPath, knownPaths } from "../lib/content";
+import { SITE } from "../config/site";
+
+const entry = await entryByPath("/404/");
+const d = entry?.data;
+const rendered = entry ? await render(entry) : undefined;
+const Content = rendered?.Content;
+const known = await knownPaths();
+const related = (d?.related ?? ["/features/", "/download/"]).filter((p) => p !== "/" && known.has(p)).slice(0, 3);
+const downloadHref = known.has("/download/") ? "/download/" : SITE.releases;
+---
+
+<BaseLayout
+  title={d?.title ?? "Page Not Found | YapStack"}
+  description={d?.description ?? "That page doesn't exist."}
+  path="/404/"
+  keywords={d?.keywords ?? []}
+  ogImage="/og/home.png"
+  noindex
+>
+  <section class="nf container-site">
+    <div class="nf-grid">
+      <div class="nf-copy">
+        <h1 class="text-display-lg max-w-[15ch]">{d?.h1 ?? "This page went off the record"}</h1>
+        <p class="text-lede mt-5 max-w-[52ch]">{d?.lede ?? "We could not find that page."}</p>
+        <div class="mt-8 flex flex-wrap gap-2.5">
+          <a href="/" class="btn btn-secondary">Back to the homepage <ArrowRight size={16} aria-hidden="true" /></a>
+          <a href={downloadHref} class="btn btn-ghost"><DownloadIcon size={16} aria-hidden="true" /> Download</a>
+        </div>
+      </div>
+      <div class="nf-panel" aria-hidden="true">
+        <p class="nf-code">
+          <span class="nf-rec"></span>
+          <span>404</span>
+          <span class="nf-dim">nothing recorded at this address</span>
+        </p>
+        <div class="nf-wave">
+          {Array.from({ length: 48 }, (_, i) => <i style={`--i:${i}`} />)}
+        </div>
+        <div class="nf-ticks">
+          <span>-5:00</span><span>-4:00</span><span>-3:00</span><span>-2:00</span><span>-1:00</span><span>Now</span>
+        </div>
+      </div>
+    </div>
+
+    {
+      Content && (
+        <div class="prose nf-body mt-16">
+          <Content components={mdxComponents} />
+        </div>
+      )
+    }
+
+    {!Content && related.length > 0 && <div class="mt-14"><FeatureLinks paths={related} heading="Popular pages" /></div>}
+    <p class="mt-10 flex items-center gap-2 text-sm text-muted-foreground">
+      <Search size={15} aria-hidden="true" />
+      <span>Looking for something specific? Every page is listed in the <a class="link" href="/sitemap-index.xml">sitemap</a>.</span>
+    </p>
+  </section>
+</BaseLayout>
+
+<style>
+  .nf {
+    padding-top: 5rem;
+  }
+  .nf-grid {
+    display: grid;
+    gap: 3rem;
+    align-items: center;
+  }
+  @media (width >= 64rem) {
+    .nf-grid {
+      grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    }
+  }
+  .nf-panel {
+    padding: 1rem 1.25rem 1.25rem;
+    border: 1px solid var(--hairline);
+    border-radius: 1.1rem;
+    background: color-mix(in oklch, var(--card) 80%, transparent);
+    box-shadow: var(--shadow-pop);
+  }
+  .nf-code {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    height: 1.9rem;
+    padding-inline: 0.75rem;
+    border: 1px solid var(--hairline);
+    border-radius: 999px;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .nf-ticks {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .nf-dim {
+    color: var(--muted-foreground);
+  }
+  @media (width < 30rem) {
+    .nf-dim {
+      display: none;
+    }
+  }
+  .nf-rec {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    border: 1.5px solid var(--muted-foreground);
+  }
+  /* A flatlined waveform: the recorder is listening, but nothing is here. */
+  .nf-wave {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 10rem;
+  }
+  .nf-wave i {
+    flex: 1;
+    height: 3px;
+    border-radius: 2px;
+    background: color-mix(in oklch, var(--foreground) 22%, transparent);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .nf-wave i {
+      animation: nf-blip 4.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+      animation-delay: calc(var(--i) * 45ms);
+    }
+  }
+  @keyframes nf-blip {
+    0%,
+    82%,
+    100% {
+      height: 3px;
+    }
+    88% {
+      height: calc(6px + 18px * sin(calc(var(--i) * 0.6rad)) * sin(calc(var(--i) * 0.6rad)));
+      background: var(--faint);
+    }
+  }
+  @media (width < 64rem) {
+    .nf-wave {
+      height: 6rem;
+    }
+  }
+  .nf-body :global(ul) {
+    columns: 2 18rem;
+    column-gap: 2.5rem;
+  }
+</style>

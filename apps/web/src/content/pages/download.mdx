@@ -1,0 +1,99 @@
+---
+title: "Download YapStack for macOS and Windows (Free)"
+description: "Download YapStack free for macOS 14+ and Windows x64. Open source, no account. Requirements, first-run steps, updates and how to verify the files."
+h1: "Download YapStack"
+lede: "Free and open source for macOS and Windows. Every build comes from GitHub Releases, and none of them need an account."
+primaryKeyword: "download YapStack"
+keywords: ["download YapStack", "YapStack mac download", "YapStack windows download", "free meeting transcription software download", "offline dictation app download", "YapStack dmg", "YapStack windows installer"]
+path: "/download/"
+order: 10
+navLabel: "Download"
+summary: "Get the macOS .dmg or the Windows x64 installer from GitHub Releases."
+icon: "download"
+screenshot: "session"
+faq:
+  - q: "Is YapStack free?"
+    a: "Yes. YapStack is free and open source under AGPL-3.0-only. There is no paid tier and no feature held back from the download."
+  - q: "Do I need an account?"
+    a: "No. YapStack works without any account. Sync is optional, off by default, and runs through a relay you host yourself."
+  - q: "Is there a Linux version?"
+    a: "No. YapStack supports macOS 14 or later and Windows x64. There is no Linux build."
+  - q: "How big is the download?"
+    a: "The app is small. The speech model it downloads on first launch is under 1 GB."
+  - q: "How do updates work?"
+    a: "YapStack checks GitHub for a new version shortly after launch and every few hours. When one is available, you choose when to install it. Updates are signed and checked before they install."
+related: ["/mac/", "/windows/", "/guides/getting-started/", "/changelog/", "/privacy/"]
+cta:
+  heading: "Ready for your first session?"
+  body: "The getting started guide takes you from install to your first transcript and dictation."
+updated: 2026-11-06
+ogType: "website"
+---
+
+Download YapStack free for macOS and Windows. The installers come straight from [GitHub Releases](https://github.com/hookr-dev/YapStack/releases/latest): a `.dmg` for macOS and a `.exe` for Windows x64. There is no account to create and no paid tier. After install, YapStack downloads its speech model once, then records, transcribes and dictates offline.
+
+<Download />
+
+<Callout kind="alpha" title="YapStack is in alpha">
+Data formats may still change between releases. Read the [changelog](/changelog/) before you upgrade, and expect rough edges.
+</Callout>
+
+## Pick your platform
+
+### macOS
+
+- **File:** `.dmg`
+- **Requires:** macOS 14 Sonoma or later. Recording system audio from calls needs macOS 14.2 or later.
+- **Best on Apple Silicon,** where transcription runs on the Neural Engine.
+- **Intel Macs:** no download. YapStack builds from source and runs best-effort on the CPU.
+- **Signed and notarized** by Apple.
+
+More on the [Mac page](/mac/).
+
+### Windows
+
+- **File:** `.exe` (x64)
+- **Requires:** 64-bit Windows on an x64 PC. There is no ARM64 build.
+- **Installs for your user only,** with no admin prompt.
+- **Not code-signed,** so SmartScreen warns on first run. Choose More info, then Run anyway.
+- Transcription uses your GPU when available, with a CPU fallback.
+
+More on the [Windows page](/windows/).
+
+### Linux
+
+There is no Linux build.
+
+## First run
+
+1. **Install.** On macOS, open the `.dmg` and drag YapStack to Applications. On Windows, run the installer.
+2. **Open YapStack** and follow onboarding. Pick a capture source: Microphone, System Audio, or Mixed (recommended for calls).
+3. **Let the speech model download.** It downloads once and is under 1 GB.
+4. **Grant permissions.** Microphone on both platforms. On macOS, also Screen Recording, which macOS requires for system audio.
+5. **Try it.** Start a session, or hold the Raw Dictation shortcut (⌃⇧D on Mac, Ctrl+Shift+D on Windows) and speak.
+
+On Apple Silicon, the first model load can take a minute. After that it loads in under a second.
+
+The [getting started guide](/guides/getting-started/) goes step by step.
+
+## Updates
+
+YapStack checks GitHub for a newer release shortly after launch and every four hours. If there is one, you see it in the app, and you decide when to install. You can also check by hand in Settings → General → **Check for Updates**. If a recording is running, YapStack warns you first, because installing restarts the app.
+
+Updates are signed, and the app verifies the signature before it installs one. The update check is one of the few network calls YapStack makes. The [privacy page](/privacy/) lists all of them.
+
+## Verify your download
+
+Each release publishes a `checksums-sha256.txt` file alongside the installers. Compare it with your download:
+
+- **macOS (Terminal):** `shasum -a 256 YapStack_*.dmg`
+- **Windows (PowerShell):** `Get-FileHash .\YapStack_*.exe -Algorithm SHA256`
+
+The hashes should match exactly.
+
+## Other ways to get it
+
+- **All releases and notes:** [github.com/hookr-dev/YapStack/releases](https://github.com/hookr-dev/YapStack/releases), or the [changelog](/changelog/) on this site.
+- **Build from source:** `pnpm install && pnpm dev`. Prerequisites are in [DEVELOPMENT.md](https://github.com/hookr-dev/YapStack/blob/main/docs/DEVELOPMENT.md). This is also the route for Intel Macs.
+
+Once it's installed, head to [getting started](/guides/getting-started/) for your first session.

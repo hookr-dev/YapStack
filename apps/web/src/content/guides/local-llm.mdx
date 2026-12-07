@@ -1,0 +1,98 @@
+---
+title: "Ollama Meeting Notes: Run YapStack on a Local LLM"
+description: "Connect YapStack to Ollama, LM Studio, llama.cpp or vLLM so summaries, chat and dictation cleanup run on your own machine."
+h1: "Ollama meeting notes: run YapStack's AI on a local LLM"
+lede: "YapStack talks to any OpenAI-compatible server, so Ollama meeting notes, LM Studio chat and llama.cpp summaries work with no cloud account and no API key."
+primaryKeyword: "Ollama meeting notes"
+keywords: ["Ollama meeting notes", "LM Studio transcription notes", "llama.cpp meeting summarizer", "offline AI note taker setup", "local LLM dictation cleanup", "vLLM"]
+path: "/guides/local-llm/"
+order: 3
+navLabel: "Local LLM setup"
+summary: "Connect Ollama, LM Studio, llama.cpp or vLLM."
+icon: "cpu"
+badge: "Offline"
+related: ["/features/bring-your-own-ai/", "/features/ai-dictation-cleanup/", "/features/ai-meeting-notes/", "/use-cases/developers/", "/privacy/"]
+cta:
+  heading: "Keep the whole pipeline on your machine"
+  body: "Transcription is already local. Add a local model and summaries and chat stay local too."
+updated: 2026-11-06
+ogType: "article"
+---
+
+For Ollama meeting notes, point YapStack at your Ollama server and you are done. The same steps work for LM Studio, llama.cpp and vLLM. Transcription already runs on your device, so a local model keeps the whole pipeline offline. YapStack does not bundle a model; you run the server.
+
+## How AI is set up in YapStack
+
+Settings, AI has three parts:
+
+- **Connections.** A server address plus an optional key. Choose Add Connection and set Provider to Custom (OpenAI-compatible).
+- **Profiles.** A connection paired with a model. Choose Add Profile.
+- **Assignments.** Which profile Chat and AI actions use by default. Each dictation slot picks its own profile in Settings, Dictation.
+
+Different features can use different models. Errors from a connection are shown to you; YapStack never silently falls back to another provider.
+
+## Default addresses
+
+The Custom connection offers these presets:
+
+| Server | Base URL |
+|---|---|
+| llama.cpp | `http://127.0.0.1:8080/v1` |
+| LM Studio | `http://127.0.0.1:1234/v1` |
+| Ollama | `http://127.0.0.1:11434/v1` |
+| vLLM | `http://127.0.0.1:8000/v1` |
+
+Leave the API key blank unless your server needs one.
+
+## Ollama
+
+```sh
+ollama pull llama3.1
+```
+
+Add a Connection with the Ollama preset, then a Profile whose model is the Ollama tag, for example `llama3.1`. Ollama's OpenAI-compatible layer has limited tool-calling support depending on the model, so tool actions (rename note, save to notes, pin) may not fire with every model.
+
+## LM Studio
+
+Load a model in LM Studio, start its local server, and use the LM Studio preset (`http://127.0.0.1:1234/v1`).
+
+## llama.cpp
+
+On macOS, `brew install llama.cpp`. Elsewhere, build from [the llama.cpp repository](https://github.com/ggerganov/llama.cpp). For chat plus YapStack's tool actions (rename note, save to notes, pin), pick a model whose chat template supports tool calls. The project docs suggest Qwen2.5-7B-Instruct, Llama-3.1-8B-Instruct or Mistral-Nemo-Instruct, as a GGUF from Hugging Face. A Q4_K_M quant is a good starting point.
+
+```sh
+llama-server -m /path/to/model.gguf -c 8192 --jinja --host 127.0.0.1 --port 8080
+```
+
+- `--jinja` enables proper chat templating, including tool calls. Without it, tool actions will not fire.
+- `-c 8192` is enough context for most transcripts. Raise it for long sessions if your model supports it.
+
+## Connect and test
+
+1. Open Settings, AI, and choose Add Connection.
+2. Set Provider to Custom (OpenAI-compatible) and pick your server's preset, or enter the Base URL.
+3. Choose Fetch models. If the server answers, its model list appears.
+4. Choose Add Profile, pick the connection, and choose a model from the list or type its name.
+5. Under Assignments, pick the profile for Chat or AI actions. For a dictation slot, pick it in Settings, Dictation.
+
+Setup also offers this during first launch: the AI step has a Test Connection button that reports "Connected successfully" when the server answers, and a "Skip — set up AI later" link.
+
+## Troubleshooting
+
+- **"fetch failed" or "ECONNREFUSED".** The server is not running, the port is wrong, or it listens on another interface. Check the host and port.
+- **Chat works but tool actions never fire.** The model's template does not support tool calls, or `llama-server` was started without `--jinja`. Try one of the models above.
+- **Responses are very slow.** Try a smaller model or a more aggressive quant such as Q3_K_M, and confirm GPU acceleration is active (Metal on macOS, CUDA on supported hardware).
+- **"HTTP 404" when fetching models.** Your server does not expose `/v1/models`. Type the model name by hand in the Profile; only the picker is lost.
+- **Ollama tool calls fail.** llama.cpp with `--jinja` is the most reliable option.
+
+Smaller local models may write plainer summaries than large cloud models. Try a few and compare on a real meeting.
+
+## What stays local
+
+With a local server, the transcript text YapStack sends for summaries, chat and cleanup goes to your own machine and nowhere else. See [bring your own AI](/features/bring-your-own-ai/), [AI dictation cleanup](/features/ai-dictation-cleanup/) and [AI meeting notes](/features/ai-meeting-notes/) for what each feature sends to the model.
+
+<Callout kind="privacy" title="Local means local">
+If you point a Connection at a remote address, transcript text goes there. Use `127.0.0.1` or a machine you control.
+</Callout>
+
+<Download />

@@ -1,0 +1,15 @@
+---
+/**
+ * Numbered step headings ("## 1. Install") get their number wrapped in
+ * <span class="step-n">, styled as a step marker. Done on the rendered HTML
+ * because Astro 7's default Markdown processor (Sätteri) runs no rehype
+ * plugins.
+ */
+const html = await Astro.slots.render("default");
+const out = html.replace(
+  /<(h[23])((?:\s[^>]*)?)>(\d{1,2})\.\s+/g,
+  (_, tag: string, attrs: string, n: string) => `<${tag}${attrs} data-step="${n}"><span class="step-n">${n}<span class="vh">.</span></span> `,
+);
+---
+
+<Fragment set:html={out} />

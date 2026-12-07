@@ -1,0 +1,237 @@
+---
+import DemoShell from "./DemoShell.astro";
+
+interface Props {
+  caption?: string;
+  class?: string;
+}
+const { caption, class: className } = Astro.props;
+
+/*
+ * Default bindings: apps/desktop/src/lib/shortcuts.ts (global recording
+ * shortcuts, mod+k) and the default dictation slots (appStore.ts).
+ * CommandOrControl is ⌘ on macOS and Ctrl on Windows; dictation slots use
+ * Control on macOS (⌃) and Ctrl on Windows.
+ */
+const SHORTCUTS = [
+  { label: "New Session", scope: "Global", mac: ["⌘", "⌥", "N"], win: ["Ctrl", "Alt", "N"], kMac: "meta alt n", kWin: "ctrl alt n" },
+  { label: "New Session (Rewind)", scope: "Global", mac: ["⌘", "⌥", "R"], win: ["Ctrl", "Alt", "R"], kMac: "meta alt r", kWin: "ctrl alt r" },
+  { label: "Stop Recording", scope: "Global", mac: ["⌘", "⌥", "S"], win: ["Ctrl", "Alt", "S"], kMac: "meta alt s", kWin: "ctrl alt s" },
+  { label: "Raw Dictation", scope: "Hold", mac: ["⌃", "⇧", "D"], win: ["Ctrl", "Shift", "D"], kMac: "ctrl shift d", kWin: "ctrl shift d" },
+  { label: "Clean & Focus", scope: "Hold", mac: ["⌃", "⇧", "C"], win: ["Ctrl", "Shift", "C"], kMac: "ctrl shift c", kWin: "ctrl shift c" },
+  { label: "Engineer", scope: "Hold", mac: ["⌃", "⇧", "X"], win: ["Ctrl", "Shift", "X"], kMac: "ctrl shift x", kWin: "ctrl shift x" },
+  { label: "Search", scope: "In app", mac: ["⌘", "K"], win: ["Ctrl", "K"], kMac: "meta k", kWin: "ctrl k" },
+];
+const ACTIVE = 1; // static frame: Rewind
+const rows = [
+  ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],
+  ["a", "s", "d", "f", "g", "h", "j", "k", "l"],
+  ["z", "x", "c", "v", "b", "n", "m", ".", "/"],
+];
+const has = (keys: string, k: string) => keys.split(" ").includes(k);
+const act = SHORTCUTS[ACTIVE]!;
+const on = (k: string, os: "mac" | "win") => has(os === "mac" ? act.kMac : act.kWin, k);
+---
+
+<DemoShell
+  name="shortcuts"
+  class={className}
+  caption={caption}
+  defaultCaption="Default shortcuts. Every one can be rebound in Settings → Shortcuts."
+  description="Recreation of a keyboard beside YapStack's default shortcut list. Global shortcuts: New Session Command Option N, New Session with Rewind Command Option R, Stop Recording Command Option S. Dictation, held down: Raw Dictation Control Shift D, Clean and Focus Control Shift C, Engineer Control Shift X. Search: Command K. On Windows, Command and Option are Ctrl and Alt, and Control Shift is Ctrl Shift."
+>
+  <div class="sk" data-active={ACTIVE}>
+    <div class="sk-board">
+      {
+        rows.map((r, i) => (
+          <div class="sk-row" style={`--indent:${i * 0.5}`}>
+            {i === 2 && (
+              <span class:list={["sk-key wide", { on: on("shift", "mac") }]} data-k="shift">
+                <span class="os-mac">⇧ shift</span>
+                <span class="os-win">Shift</span>
+              </span>
+            )}
+            {r.map((k) => (
+              <span class:list={["sk-key", { on: on(k, "mac") }]} data-k={k}>
+                {k.toUpperCase()}
+              </span>
+            ))}
+          </div>
+        ))
+      }
+      <div class="sk-row sk-mods os-mac">
+        <span class:list={["sk-key mod", { on: on("ctrl", "mac") }]} data-k="ctrl">⌃<small>control</small></span>
+        <span class:list={["sk-key mod", { on: on("alt", "mac") }]} data-k="alt">⌥<small>option</small></span>
+        <span class:list={["sk-key mod wide", { on: on("meta", "mac") }]} data-k="meta">⌘<small>command</small></span>
+        <span class="sk-key space"></span>
+        <span class="sk-key mod wide" data-k="meta-r">⌘<small>command</small></span>
+      </div>
+      <div class="sk-row sk-mods os-win">
+        <span class:list={["sk-key mod", { on: on("ctrl", "win") }]} data-k="ctrl">Ctrl</span>
+        <span class="sk-key mod" data-k="win">Win</span>
+        <span class:list={["sk-key mod", { on: on("alt", "win") }]} data-k="alt">Alt</span>
+        <span class="sk-key space"></span>
+        <span class="sk-key mod" data-k="alt-r">Alt</span>
+      </div>
+    </div>
+
+    <ul class="sk-legend">
+      {
+        SHORTCUTS.map((s, i) => (
+          <li class:list={["sk-item", { on: i === ACTIVE }]} data-mac={s.kMac} data-win={s.kWin}>
+            <span class="sk-label">
+              {s.label}
+              <span class="sk-scope">{s.scope}</span>
+            </span>
+            <span class="sk-chord os-mac">{s.mac.map((k) => <span class="kbd">{k}</span>)}</span>
+            <span class="sk-chord os-win">{s.win.map((k) => <span class="kbd">{k}</span>)}</span>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+</DemoShell>
+
+<style>
+  .sk {
+    display: grid;
+    gap: 18px;
+    max-width: 52rem;
+    padding: 18px;
+    border-radius: 14px;
+    border: 1px solid var(--hairline);
+    background: color-mix(in oklch, var(--card) 92%, transparent);
+    box-shadow: var(--shadow-pop);
+  }
+  @media (width >= 48rem) {
+    .sk {
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      align-items: center;
+    }
+  }
+  :global(html[data-os="win"]) .sk .os-mac,
+  :global(html:not([data-os="win"])) .sk .os-win {
+    display: none;
+  }
+  .sk-board {
+    display: grid;
+    gap: 5px;
+    padding: 10px;
+    border-radius: 10px;
+    background: var(--sidebar);
+    border: 1px solid var(--border);
+  }
+  .sk-row {
+    display: flex;
+    gap: 5px;
+    padding-left: calc(var(--indent, 0) * 1.1rem);
+  }
+  .sk-key {
+    display: inline-flex;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 30px;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border-radius: 6px;
+    border: 1px solid var(--hairline);
+    border-bottom-width: 2px;
+    background: var(--card);
+    color: var(--muted-foreground);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1;
+    transition:
+      background-color 220ms,
+      color 220ms,
+      border-color 220ms,
+      transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .sk-key small {
+    font-size: 8.5px;
+    letter-spacing: 0.01em;
+  }
+  .sk-key.wide {
+    flex-grow: 1.6;
+  }
+  .sk-key.mod {
+    flex-grow: 1.3;
+  }
+  .sk-key.space {
+    flex-grow: 5;
+  }
+  .sk-key.on {
+    background: var(--live);
+    border-color: color-mix(in oklch, var(--live) 70%, black);
+    color: var(--live-foreground);
+    transform: translateY(1px);
+  }
+  .sk-legend {
+    display: grid;
+    gap: 2px;
+  }
+  .sk-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    transition: background-color 220ms;
+  }
+  .sk-item.on {
+    background: var(--live-soft);
+  }
+  .sk-label {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 550;
+    color: var(--foreground);
+  }
+  .sk-scope {
+    font-size: 10.5px;
+    font-weight: 450;
+    color: var(--muted-foreground);
+  }
+  .sk-chord {
+    display: inline-flex;
+    gap: 3px;
+    font-size: 12px;
+  }
+  .sk-item.on .kbd {
+    border-color: color-mix(in oklch, var(--live) 55%, transparent);
+    color: var(--live-ink);
+  }
+  @media (width < 30rem) {
+    .sk-key small {
+      display: none;
+    }
+  }
+</style>
+
+<script>
+  import { $$, registerDemo } from "../../scripts/demo-runtime";
+  registerDemo("shortcuts", (root) => {
+    const items = $$(root, ".sk-item");
+    const keys = $$(root, ".sk-key[data-k]");
+    let i = 1;
+    const show = (n: number) => {
+      const os = document.documentElement.dataset.os === "win" ? "win" : "mac";
+      const want = new Set((items[n]?.dataset[os] ?? "").split(" "));
+      items.forEach((it, j) => it.classList.toggle("on", j === n));
+      for (const k of keys) k.classList.toggle("on", want.has(k.dataset.k ?? ""));
+    };
+    return {
+      async run(clock) {
+        show(i);
+        await clock.sleep(1700);
+        for (const k of keys) k.classList.remove("on");
+        await clock.sleep(260);
+        i = (i + 1) % items.length;
+      },
+    };
+  });
+</script>

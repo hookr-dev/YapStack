@@ -1,0 +1,1852 @@
+---
+/**
+ * The pinned app window of the homepage ("The Live Session").
+ *
+ * One faithful recreation of the YapStack desktop window whose state follows
+ * the chapter being read: `data-ch` on the root is one of the chapter ids in
+ * home.ts (record, rewind, ask, find, dictate, ai, sync). Every state ships
+ * as final, static HTML; CSS shows the parts that belong to it. The
+ * choreography in live-session.ts only animates the way into a state
+ * (text developing from noise, typing, the REC timer), so no-JS and
+ * reduced-motion visitors see complete frames.
+ *
+ * Elements carry `data-show="<ids>"` to appear only in those states.
+ * Decorative: aria-hidden, with a text description next to it.
+ */
+import {
+  Inbox, Pin, FolderPlus, ChevronDown, ChevronRight, Box, Wrench, Palette, MessageCircle, House, Settings, Plus,
+  Rewind, SquarePen, PanelLeft, Search, ArrowLeft, Ellipsis, Play, Bold, Italic, Underline, Strikethrough, Link,
+  List, ListOrdered, ListChecks, Quote, Code, WandSparkles, SendHorizontal, FileText, StickyNote, Paperclip, Tag,
+  NotebookPen, Undo2, Check, Laptop, Monitor, Server, Lock, Hash, Mic, Captions, AudioLines, PenLine, ArrowUp,
+  ArrowDown, CornerDownLeft, Sparkles, Minus, Square, X,
+} from "@lucide/astro";
+import LogoMark from "../LogoMark.astro";
+import { bars } from "../../lib/demo-data";
+import { home } from "../../data/home";
+import "../demos/demos.css";
+
+const m = home.demoMeeting;
+const wave = bars(38, 3, 0.42);
+const dictWave = bars(22, 9, 0.25);
+
+const LIVE_ONLY = "record rewind";
+const DONE = "ask find dictate ai sync";
+// Transcript: record streams the first four lines (to 2:01); rewind backfills
+// those same lines above the divider and keeps the live tail (4:12) below it.
+const segShow = (i: number) => (i < 4 ? undefined : i < 5 ? `rewind ${DONE}` : DONE);
+
+// Note lines in home.ts mark citations with "⏱ m:ss" and to-dos with "☐":
+// draw them as the app does (Quote chip, checkbox) instead of glyphs.
+const noteLines = m.ai.note.lines.map((raw) => {
+  const todo = raw.startsWith("☐");
+  const body = raw.replace(/^☐\s*/, "");
+  const [text, cite] = body.split(/\s*⏱\s*/);
+  return { todo, text: text!.trim(), cite: cite?.trim() };
+});
+
+const hl = (s: string, q: string) => {
+  const i = s.toLowerCase().indexOf(q.toLowerCase());
+  return i < 0 ? { pre: s, hit: "", post: "" } : { pre: s.slice(0, i), hit: s.slice(i, i + q.length), post: s.slice(i + q.length) };
+};
+const groupIcon: Record<string, typeof Mic> = { Sessions: Mic, Notes: PenLine, Transcripts: Captions, Dictations: AudioLines };
+const hits = m.search.hits.map((h) => ({ ...h, icon: groupIcon[h.group] ?? Search, t: hl(h.title, m.search.query), d: hl(h.detail, m.search.query) }));
+
+const folders = [
+  { name: "Engineering", icon: Wrench, n: 4 },
+  { name: "Design", icon: Palette, n: 1 },
+  { name: "1:1s", icon: MessageCircle, n: 2 },
+  { name: "Personal", icon: House, n: 0 },
+];
+const sessions = [m.title, "Mobile beta kickoff", "Workspaces design review"];
+const dictations = [m.dictation.cleaned, m.search.hits[3]!.detail, "Remember to send Priya the permissions doc"];
+const priya = noteLines.findIndex((l) => l.text.startsWith("Priya"));
+const cipher = ["xQ7f", "9Lw2", "Kd0=", "rT4m", "Zb8+", "Hs1/"];
+---
+
+<div class="sw" data-sw data-ch="record" data-phase="live" aria-hidden="true">
+  <div class="sw-tilt" data-tilt>
+    <!-- ========== The app window ========== -->
+    <div class="app-win sw-win">
+      <div class="app-bar sw-bar">
+        <span class="lights"><i></i><i></i><i></i></span>
+        <PanelLeft size={14} class="sw-dim" />
+        <span class="sw-bar-r">
+          <span class="app-pill"><span class="status-dot"></span>Listening</span>
+          <Search size={13} />
+        </span>
+      </div>
+
+      <div class="sw-body">
+        <!-- Sidebar -->
+        <aside class="sw-side">
+          <div class="sw-side-top">
+            <LogoMark class="sw-logo" />
+            <span class="sw-side-icons"><Plus size={13} /><Rewind size={13} /><SquarePen size={13} /></span>
+          </div>
+          <div class="sw-nav">
+            <span class="sw-row"><Inbox size={13} />All Sessions</span>
+            <span class="sw-row"><Pin size={13} />Pinned</span>
+          </div>
+          <p class="sw-label-sm">Folders <FolderPlus size={12} /></p>
+          <div class="sw-tree">
+            <span class="sw-row"><ChevronDown size={11} class="sw-chev" /><Box size={13} class="sw-ic-blue" />{m.folderPath[0]}<em>5</em></span>
+            <span class="sw-row sw-in1 is-sel"><ChevronDown size={11} class="sw-chev" /><Box size={13} class="sw-ic-amber" />{m.folderPath[1]}<em>3</em></span>
+            {
+              sessions.map((s, i) => (
+                <span class:list={["sw-row sw-in2 sw-sess", { "is-cur": i === 0 }]}>
+                  {i === 0 && <span class="sw-live-dot" data-show={LIVE_ONLY} />}
+                  <span class="truncate">{s}</span>
+                </span>
+              ))
+            }
+            {
+              folders.map((f) => (
+                <span class="sw-row">
+                  <ChevronRight size={11} class="sw-chev" />
+                  <f.icon size={13} />
+                  {f.name}
+                  {f.n > 0 && <em>{f.n}</em>}
+                </span>
+              ))
+            }
+          </div>
+          <div class="sw-dict-list">
+            <p class="sw-label-sm"><span><ChevronDown size={11} /> Dictation</span><span class="sw-viewall">View all</span></p>
+            {dictations.map((d) => <span class="sw-row sw-drow"><span class="truncate">{d}</span></span>)}
+          </div>
+          <span class="sw-row sw-settings"><Settings size={13} />Settings</span>
+        </aside>
+
+        <!-- Main -->
+        <section class="sw-main">
+          <div class="sw-head">
+            <ArrowLeft size={14} class="sw-dim" />
+            <span class="sw-title">{m.title}</span>
+            <span class="sw-meta" data-show={DONE}>8m 16s · {m.transcript.length} segments</span>
+            <Ellipsis size={14} class="sw-dim" />
+          </div>
+
+          <!-- Live: REC + waveform + Rewind -->
+          <div class="sw-player" data-show={LIVE_ONLY}>
+            <span class="rec-pill"><span data-rec-time>2:14</span></span>
+            <div class="wave sw-wave">{wave.map((s) => <i style={s} />)}</div>
+            <span class="sw-rw-btn" data-rw-btn>
+              <Rewind size={12} />
+              {m.rewind.button}
+            </span>
+          </div>
+          <!-- Rewind buffer timeline -->
+          <div class="sw-buffer" data-show="rewind">
+            <span class="sw-buf-t">0:00</span>
+            <span class="sw-buf-track" data-buf>
+              <span class="sw-buf-fill"></span>
+              <span class="sw-buf-head" data-buf-head></span>
+            </span>
+            <span class="sw-buf-t">now</span>
+          </div>
+          <!-- Done: audio player -->
+          <div class="sw-player sw-play" data-show={DONE}>
+            <span class="sw-recdot"></span>
+            <Play size={12} class="sw-dim" />
+            <span class="sw-time">5:17</span>
+            <span class="sw-scrub"><span class="sw-scrub-fill"></span><span class="sw-knob"></span></span>
+            <span class="sw-time">{m.duration}</span>
+            <span class="sw-time">1x</span>
+          </div>
+
+          <div class="sw-split">
+            <!-- Transcript -->
+            <div class="sw-tr" data-tr>
+              <div class="sw-tr-in" data-tr-in>
+                {
+                  m.transcript.map((s, i) => (
+                    <>
+                      {i === 4 && (
+                        <div class="sw-divider" data-show="rewind" data-divider>
+                          <span>{m.rewind.processingDivider}</span>
+                        </div>
+                      )}
+                      <div
+                        class:list={["seg", s.who === "Me" ? "mic" : "sys", { "is-cited": s.t === "5:17" }]}
+                        data-show={segShow(i)}
+                        data-seg={i}
+                        data-t={s.t}
+                      >
+                        <div class="seg-col">
+                          <div class="bubble" data-dv>{s.text}</div>
+                          <div class="seg-time">
+                            {s.t} · {s.who}
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  ))
+                }
+              </div>
+            </div>
+
+            <!-- Notes + chat -->
+            <div class="sw-notes">
+              <div class="sw-tools">
+                <Bold size={12} /><Italic size={12} /><Underline size={12} /><Strikethrough size={12} /><Link size={12} />
+                <span class="sw-normal">Normal <ChevronDown size={10} /></span>
+                <List size={12} /><ListOrdered size={12} /><ListChecks size={12} /><Quote size={12} /><Code size={12} />
+              </div>
+
+              <div class="sw-note">
+                <div class="sw-live-note" data-show={LIVE_ONLY}>
+                  <p class="sw-note-h">{m.liveNote.title}</p>
+                  <ul class="sw-note-ul">
+                    <li class="sw-bul"><span>{m.liveNote.bullet}<span class="sw-caret" /></span></li>
+                  </ul>
+                </div>
+                <div data-show={DONE}>
+                  <p class="sw-note-h" data-note-line>{m.ai.note.title}</p>
+                  <ul class="sw-note-ul">
+                    {
+                      noteLines.map((l, i) =>
+                        l.todo ? (
+                          <li class="sw-todo" data-note-line data-todo={i === priya ? "priya" : undefined}>
+                            <span class="sw-box" />
+                            <span>
+                              {l.text}
+                              {l.cite && (
+                                <span class="cite">
+                                  <Quote />
+                                  {l.cite}
+                                </span>
+                              )}
+                            </span>
+                          </li>
+                        ) : (
+                          <li class="sw-bul" data-note-line>
+                            <span>
+                              {l.text}
+                              {l.cite && (
+                                <span class:list={["cite", { "is-active": l.cite === "5:17" }]}>
+                                  <Quote />
+                                  {l.cite}
+                                </span>
+                              )}
+                            </span>
+                          </li>
+                        ),
+                      )
+                    }
+                  </ul>
+                </div>
+              </div>
+
+              <div class="sw-chat">
+                <div class="sw-thread" data-show="ask">
+                  <p class="sw-q" data-ask-q>{m.ai.question}</p>
+                  {
+                    m.ai.toolCalls.map((tc, i) => (
+                      <p class="sw-toolcall" data-ask-tool>
+                        {i === 0 ? <Tag size={11} /> : <NotebookPen size={11} />}
+                        <span class="truncate">{tc.label}</span>
+                        <span class="sw-undo">
+                          <Undo2 size={10} />
+                          {tc.undo}
+                        </span>
+                      </p>
+                    ))
+                  }
+                  <div class="sw-answer">
+                    {
+                      m.ai.answer.map((a) => (
+                        <p data-ask-a>
+                          <span data-dv>{a.text}</span>
+                          {a.cites.map((c) => (
+                            <span class:list={["cite", { "is-active": c === "5:17" }]} data-cite={c}>
+                              <Quote />
+                              {c}
+                            </span>
+                          ))}
+                        </p>
+                      ))
+                    }
+                    <ul class="sw-ai-items">
+                      {
+                        m.ai.actionItems.map((a) => (
+                          <li data-ask-item>
+                            <b>{a.owner}</b>: {a.task}
+                            {a.cites.map((c) => (
+                              <span class="cite">
+                                <Quote />
+                                {c}
+                              </span>
+                            ))}
+                          </li>
+                        ))
+                      }
+                    </ul>
+                  </div>
+                  <p class="sw-actions">
+                    {m.ai.oneClickActions.map((a, i) => (
+                      <span class:list={["sw-act", { "is-lit": i === 0 }]}>
+                        {i === 0 && <Sparkles size={10} />}
+                        {a}
+                      </span>
+                    ))}
+                  </p>
+                </div>
+
+                <div class="sw-input">
+                  <span class="sw-field">
+                    <WandSparkles size={13} class="sw-dim" />
+                    <span>Ask about your notes...</span>
+                    <SendHorizontal size={13} class="sw-dim sw-send" />
+                  </span>
+                  <span class="sw-pills">
+                    <span class="sw-pill sw-model" data-model-pill>
+                      <Sparkles size={10} />
+                      <span data-show="record rewind ask find dictate">Default</span>
+                      <span data-show="ai sync">Local Llama</span>
+                      <ChevronDown size={10} />
+                    </span>
+                    <span class="sw-pill is-on"><FileText size={10} />Transcript</span>
+                    <span class="sw-pill is-on"><StickyNote size={10} />Note</span>
+                    <span class="sw-pill sw-dashed"><Paperclip size={10} />Add file</span>
+                  </span>
+
+                  <div class="menu sw-model-menu sw-pop" data-show="ai" data-model-menu>
+                    <p class="sw-menu-h">AI profile for this chat</p>
+                    <span class="menu-item" data-model-opt>
+                      <span class="sw-mi"><b>Default</b><small>Your default profile</small></span>
+                    </span>
+                    <span class="menu-item" data-model-opt>
+                      <span class="sw-mi"><b>OpenAI</b><small>gpt-4.1-mini · api.openai.com</small></span>
+                    </span>
+                    <span class="menu-item is-hover is-sel" data-model-opt>
+                      <span class="sw-mi"><b>Local Llama</b><small>Ollama · http://127.0.0.1:11434/v1</small></span>
+                      <Check size={12} class="sw-check" />
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Rewind dropdown (BackfillDropdown strings) -->
+          <div class="menu sw-rw-menu sw-pop" data-show="rewind" data-rw-menu>
+            {
+              m.rewind.menu.map((it, i) => (
+                <span class:list={["menu-item", { "is-hover": i === 0 }]} data-rw-opt>
+                  <Rewind size={12} class="sw-dim" />
+                  {it}
+                </span>
+              ))
+            }
+            <span class="menu-sep"></span>
+            <span class="menu-item is-disabled">
+              {m.rewind.shortcutLabel}
+              <span class="sw-sc"><span class="os-mac">{m.rewind.shortcut.mac}</span><span class="os-win">{m.rewind.shortcut.win}</span></span>
+            </span>
+          </div>
+        </section>
+      </div>
+
+      <!-- ⌘K palette -->
+      <div class="sw-pal-layer" data-layer data-show="find">
+        <div class="sw-pal sw-pop">
+          <div class="sw-pal-in">
+            <Search size={15} />
+            <span class="sw-q-text"><span data-query>{m.search.query}</span><span class="sw-caret"></span></span>
+            <span class="sw-esc">esc</span>
+          </div>
+          <div class="sw-pal-res">
+            {
+              hits.map((h, i) => (
+                <div class="sw-pal-group" data-pal-group>
+                  <p class="sw-pal-h">{h.group}</p>
+                  <div class:list={["sw-pal-item", { "is-sel": i === 0 }]}>
+                    <h.icon size={14} class="sw-dim" />
+                    <span class="min-w-0">
+                      <span class="sw-pal-title">
+                        {h.t.pre}
+                        {h.t.hit && <mark>{h.t.hit}</mark>}
+                        {h.t.post}
+                      </span>
+                      <span class="sw-pal-detail">
+                        {h.d.pre}
+                        {h.d.hit && <mark>{h.d.hit}</mark>}
+                        {h.d.post}
+                      </span>
+                    </span>
+                  </div>
+                </div>
+              ))
+            }
+          </div>
+          <div class="sw-pal-foot">
+            <span><ArrowUp size={10} /><ArrowDown size={10} /> navigate</span>
+            <span><CornerDownLeft size={10} /> open</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ========== Dictate: another app in front ========== -->
+    <div class="sw-dict" data-layer data-show="dictate">
+      <div class="app-win sw-chatapp">
+        <div class="app-bar">
+          <span class="lights"><i></i><i></i><i></i></span>
+          <span class="title"><Hash size={12} class="inline" /> product</span>
+        </div>
+        <div class="sw-ca-body">
+          <p class="sw-ca-msg">
+            <span class="sw-av">P</span>
+            <span><b>Priya</b><span>I can have invite-and-roles flows ready for review by the fifteenth.</span></span>
+          </p>
+          <div class="sw-compose">
+            <span class="sw-compose-ph" data-compose-ph>{m.dictation.target}</span>
+            <span class="sw-compose-text" data-compose-text>{m.dictation.cleaned}</span><span class="sw-caret"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="sw-dbub sw-pop" data-dbub>
+        <span class="sw-dbub-head">
+          <span class="sw-ring"><LogoMark class="sw-ring-logo" /></span>
+          <b>{m.dictation.slot}</b>
+          <span class="wave sw-dwave">{dictWave.map((s) => <i style={s} />)}</span>
+        </span>
+        <span class="sw-dbub-raw" data-dv data-raw>{m.dictation.raw}</span>
+      </div>
+
+      <div class="sw-keys is-down" data-keys>
+        <span class="kbd"><span class="os-mac">⌃</span><span class="os-win">Ctrl</span></span>
+        <span class="kbd"><span class="os-mac">⇧</span><span class="os-win">Shift</span></span>
+        <span class="kbd">C</span>
+        <span class="sw-keys-l">held</span>
+      </div>
+    </div>
+
+    <!-- ========== Sync: two devices, one relay ========== -->
+    <div class="sw-sync" data-layer data-show="sync">
+      {
+        (["MacBook", "Windows PC"] as const).map((dev, d) => (
+          <div class:list={["sw-dev", d === 0 ? "is-mac" : "is-pc"]}>
+            <p class="sw-dev-l">
+              {d === 0 ? <Laptop size={13} /> : <Monitor size={13} />}
+              {dev}
+            </p>
+            <div class="app-win sw-dev-win">
+              <div class="app-bar">
+                {d === 0 && (
+                  <span class="lights">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                )}
+                <span class="title">{m.title}</span>
+                {d === 1 && (
+                  <span class="sw-wctl">
+                    <Minus size={11} />
+                    <Square size={9} />
+                    <X size={11} />
+                  </span>
+                )}
+              </div>
+              <ul class="sw-dev-list">
+                {noteLines
+                  .filter((l) => l.todo)
+                  .map((l) => (
+                    <li class:list={["sw-todo", { "is-done": l.text.startsWith("Priya") }]} data-sync-todo={l.text.startsWith("Priya") ? d : undefined}>
+                      <span class="sw-box">
+                        <Check size={9} />
+                      </span>
+                      <span>{l.text}</span>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          </div>
+        ))
+      }
+      <div class="sw-relay">
+        <span class="sw-track" data-track>
+          <span class="sw-packet" data-packet>
+            <Lock size={9} />
+            {cipher.map((c) => <span>{c}</span>)}
+          </span>
+        </span>
+        <span class="sw-relay-box">
+          <Server size={15} />
+          <b>Your relay</b>
+          <small>Stores ciphertext only</small>
+        </span>
+      </div>
+    </div>
+
+    <p class="sw-note-cap" data-show="rewind">Rewind reaches back as far as the buffer holds.</p>
+    <p class="sw-note-cap" data-show="dictate">Clean &amp; Focus with an AI profile assigned</p>
+  </div>
+</div>
+
+<style>
+  /* ---------- Frame ---------- */
+  .sw {
+    --sw-h: 40rem;
+    position: relative;
+    height: 100%;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--foreground);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .sw-tilt {
+    position: relative;
+    height: 100%;
+    padding-top: 1.6rem;
+    transform: perspective(2200px) rotateX(calc(var(--my, 0) * -1.1deg)) rotateY(calc(var(--mx, 0) * 1.5deg));
+    transform-style: preserve-3d;
+  }
+  .sw-pop {
+    translate: calc(var(--mx, 0) * 7px) calc(var(--my, 0) * 6px);
+  }
+  .sw-win {
+    height: calc(100% - 1.6rem);
+    display: flex;
+    flex-direction: column;
+    transition:
+      transform 600ms cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 400ms,
+      filter 500ms;
+  }
+  .sw-dim {
+    color: var(--muted-foreground);
+  }
+  .sw :global(svg) {
+    flex: none;
+  }
+  .sw-bar {
+    flex: none;
+  }
+  .sw-bar-r {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    margin-left: auto;
+  }
+  .sw-body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 11.75rem minmax(0, 1fr);
+  }
+
+  /* ---------- Sidebar ---------- */
+  .sw-side {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 10px 8px 8px;
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .sw-side-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px 8px;
+    color: var(--muted-foreground);
+  }
+  .sw-side-icons {
+    display: inline-flex;
+    gap: 9px;
+  }
+  .sw :global(.sw-logo) {
+    height: 17px;
+    width: auto;
+    color: var(--foreground);
+  }
+  .sw-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    height: 25px;
+    padding-inline: 7px;
+    border-radius: 6px;
+    color: color-mix(in oklch, var(--foreground) 82%, var(--muted-foreground));
+    white-space: nowrap;
+  }
+  .sw-row :global(svg) {
+    color: var(--muted-foreground);
+  }
+  .sw-row em {
+    margin-left: auto;
+    font-style: normal;
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .sw-nav .sw-row:first-child {
+    background: var(--accent);
+    color: var(--foreground);
+  }
+  .sw-label-sm {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 10px 0 3px;
+    padding: 8px 7px 0;
+    border-top: 1px solid var(--border);
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+  .sw-label-sm > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .sw-viewall {
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 500;
+  }
+  .sw :global(.sw-chev) {
+    margin-right: -3px;
+  }
+  .sw :global(.sw-ic-blue) {
+    color: oklch(0.7 0.12 250) !important;
+  }
+  .sw :global(.sw-ic-amber) {
+    color: var(--live-ink) !important;
+  }
+  .sw-in1 {
+    padding-left: 18px;
+  }
+  .sw-in2 {
+    padding-left: 38px;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+  .sw-row.is-sel {
+    background: color-mix(in oklch, var(--foreground) 6%, transparent);
+    color: var(--foreground);
+  }
+  .sw-sess.is-cur {
+    color: var(--foreground);
+    font-weight: 500;
+    background: var(--live-soft);
+  }
+  .sw-live-dot {
+    width: 6px;
+    height: 6px;
+    margin-left: -12px;
+    margin-right: -1px;
+    border-radius: 50%;
+    background: var(--live);
+    box-shadow: 0 0 6px var(--live);
+  }
+  .sw-dict-list {
+    margin-top: auto;
+  }
+  .sw-drow {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .sw-settings {
+    margin-top: 4px;
+    border-top: 1px solid var(--border);
+    border-radius: 0;
+    padding-top: 4px;
+    height: 30px;
+  }
+
+  /* ---------- Main ---------- */
+  .sw-main {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .sw-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 40px;
+    flex: none;
+    padding-inline: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .sw-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sw-meta {
+    margin-left: auto;
+    font-size: 11px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .sw-head > :last-child {
+    margin-left: 8px;
+  }
+  .sw-head > .sw-title + :global(svg) {
+    margin-left: auto;
+  }
+  .sw-player {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 40px;
+    flex: none;
+    padding-inline: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .sw-wave {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+  }
+  .sw-rw-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding-inline: 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--foreground);
+    transition:
+      background-color 200ms,
+      border-color 200ms;
+  }
+  .sw[data-ch="rewind"] .sw-rw-btn {
+    background: var(--live-soft);
+    border-color: color-mix(in oklch, var(--live) 55%, transparent);
+    color: var(--live-ink);
+  }
+  .sw-rw-btn.is-off {
+    background: transparent !important;
+    border-color: var(--border) !important;
+    color: var(--foreground) !important;
+  }
+  .sw-buffer {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 26px;
+    flex: none;
+    padding-inline: 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 10px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .sw-buf-track {
+    --head: 0%;
+    position: relative;
+    flex: 1;
+    height: 4px;
+    border-radius: 999px;
+    background: color-mix(in oklch, var(--foreground) 10%, transparent);
+  }
+  .sw-buf-fill {
+    position: absolute;
+    inset: 0 0 0 var(--head);
+    border-radius: inherit;
+    background: color-mix(in oklch, var(--live) 70%, transparent);
+  }
+  .sw-buf-head {
+    position: absolute;
+    top: 50%;
+    left: var(--head);
+    width: 10px;
+    height: 10px;
+    margin: -5px 0 0 -5px;
+    border-radius: 50%;
+    background: var(--live);
+    box-shadow: 0 0 0 3px var(--live-soft);
+  }
+  .sw-play {
+    gap: 10px;
+  }
+  .sw-recdot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: oklch(0.62 0.21 25);
+  }
+  .sw-time {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  .sw-scrub {
+    position: relative;
+    flex: 1;
+    height: 3px;
+    border-radius: 999px;
+    background: color-mix(in oklch, var(--foreground) 12%, transparent);
+  }
+  .sw-scrub-fill {
+    position: absolute;
+    inset: 0 36% 0 0;
+    border-radius: inherit;
+    background: var(--live);
+  }
+  .sw-knob {
+    position: absolute;
+    top: 50%;
+    left: 64%;
+    width: 11px;
+    height: 11px;
+    margin: -5.5px 0 0 -5.5px;
+    border-radius: 50%;
+    border: 2px solid var(--live);
+    background: var(--background);
+  }
+
+  .sw-split {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  }
+
+  /* ---------- Transcript ---------- */
+  .sw-tr {
+    position: relative;
+    min-height: 0;
+    overflow: hidden;
+    border-right: 1px solid var(--border);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 2.25rem, #000 calc(100% - 1rem), transparent);
+  }
+  /* Top-anchored; the script slides it up (--tr-y) once a live transcript
+     outgrows the pane, so the newest line stays in view. */
+  .sw-tr-in {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 7px;
+    min-height: 100%;
+    padding: 14px 12px 18px;
+    transition: transform 700ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .sw[data-phase="live"] .sw-tr-in {
+    transform: translateY(var(--tr-y, 0));
+  }
+  .sw[data-phase="done"] .sw-tr-in {
+    transform: translateY(var(--tr-y, -15.5rem));
+  }
+  /* Rewind: lines waiting for the prior audio to be processed. */
+  .sw .seg {
+    transition: opacity 400ms;
+  }
+  .sw .seg.is-dim {
+    opacity: 0.32;
+  }
+  .sw .seg-col {
+    max-width: 88%;
+  }
+  .sw .bubble {
+    font-size: 11.5px;
+    line-height: 1.5;
+    transition:
+      outline-color 300ms,
+      box-shadow 300ms;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+  }
+  .sw .seg-time {
+    font-size: 9.5px;
+    color: var(--muted-foreground);
+  }
+  .sw:is([data-ch="ask"], [data-ch="ai"]) .seg.is-cited:not(.is-off) .bubble {
+    outline-color: var(--live);
+    box-shadow: 0 0 0 6px var(--live-soft);
+  }
+  .sw-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-block: 4px;
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--live-ink);
+  }
+  .sw-divider::before,
+  .sw-divider::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: color-mix(in oklch, var(--live) 45%, transparent);
+  }
+
+  /* ---------- Notes ---------- */
+  .sw-notes {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: color-mix(in oklch, var(--card) 40%, var(--background));
+  }
+  .sw-tools {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 32px;
+    flex: none;
+    padding-inline: 12px;
+    border-bottom: 1px solid var(--border);
+    color: var(--muted-foreground);
+    overflow: hidden;
+  }
+  .sw-normal {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--foreground);
+    white-space: nowrap;
+  }
+  .sw-note {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    padding: 14px 16px 6px;
+  }
+  .sw[data-ch="ask"] .sw-note {
+    flex: 0 1 auto;
+  }
+  .sw-note-h {
+    font-family: var(--font-display);
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+  }
+  .sw-note-ul {
+    display: grid;
+    gap: 4px;
+    margin-top: 8px;
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .sw-bul {
+    position: relative;
+    padding-left: 12px;
+  }
+  .sw-bul::before {
+    content: "";
+    position: absolute;
+    left: 2px;
+    top: 0.6em;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--muted-foreground);
+  }
+  .sw-todo {
+    display: flex;
+    gap: 7px;
+  }
+  .sw-box {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+    margin-top: 2px;
+    border-radius: 3px;
+    border: 1px solid color-mix(in oklch, var(--foreground) 35%, transparent);
+    color: transparent;
+    transition:
+      background-color 250ms,
+      border-color 250ms,
+      color 250ms;
+  }
+  .sw-todo.is-done:not(.is-off) .sw-box {
+    background: var(--live);
+    border-color: var(--live);
+    color: var(--live-foreground);
+  }
+  .sw-todo.is-done:not(.is-off) > span:last-child {
+    color: var(--muted-foreground);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in oklch, var(--foreground) 40%, transparent);
+  }
+  .sw .cite {
+    font-size: 9.5px;
+  }
+  .sw .cite.is-active {
+    background: var(--live-soft);
+  }
+
+  /* ---------- Chat ---------- */
+  .sw-chat {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    min-height: 0;
+    margin: 0 10px 10px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    box-shadow: var(--shadow-pop);
+  }
+  .sw[data-ch="ask"] .sw-chat {
+    flex: 1 1 auto;
+  }
+  .sw-thread {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+    min-height: 0;
+    padding: 10px 10px 4px;
+    overflow: hidden;
+    mask-image: linear-gradient(to bottom, transparent 0, #000 1.25rem);
+    justify-content: flex-end;
+  }
+  .sw-q {
+    align-self: flex-end;
+    max-width: 88%;
+    padding: 5px 9px;
+    border-radius: 12px 12px 4px 12px;
+    background: var(--accent);
+    font-size: 11px;
+    line-height: 1.45;
+  }
+  .sw-toolcall {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 3px 4px 3px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    font-size: 10px;
+    color: var(--muted-foreground);
+  }
+  .sw-undo {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: none;
+    margin-left: auto;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--accent);
+    color: var(--foreground);
+    font-weight: 500;
+  }
+  .sw-answer {
+    display: grid;
+    gap: 5px;
+    font-size: 11px;
+    line-height: 1.5;
+  }
+  .sw-ai-items {
+    display: grid;
+    gap: 2px;
+    padding-left: 12px;
+  }
+  .sw-ai-items li {
+    list-style: disc;
+  }
+  .sw-ai-items li::marker {
+    color: var(--muted-foreground);
+  }
+  .sw-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 2px;
+  }
+  .sw-act {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    font-size: 10px;
+    color: var(--muted-foreground);
+  }
+  .sw-act.is-lit {
+    border-color: color-mix(in oklch, var(--live) 55%, transparent);
+    background: var(--live-soft);
+    color: var(--live-ink);
+  }
+  .sw-input {
+    position: relative;
+    flex: none;
+    padding: 8px;
+  }
+  .sw-field {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding-inline: 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--background);
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+  .sw :global(.sw-send) {
+    margin-left: auto;
+  }
+  .sw-pills {
+    display: flex;
+    gap: 5px;
+    margin-top: 6px;
+    overflow: hidden;
+  }
+  .sw-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding-inline: 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    font-size: 10px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+    transition:
+      border-color 200ms,
+      background-color 200ms,
+      color 200ms;
+  }
+  .sw-pill.is-on {
+    border-color: color-mix(in oklch, var(--live) 50%, transparent);
+    color: var(--foreground);
+  }
+  .sw-dashed {
+    border-style: dashed;
+  }
+  .sw[data-ch="ai"] .sw-model {
+    border-color: var(--live);
+    background: var(--live-soft);
+    color: var(--live-ink);
+  }
+  .sw-model-menu {
+    position: absolute;
+    left: 8px;
+    bottom: calc(100% - 4px);
+    width: min(17rem, calc(100% - 16px));
+    z-index: 3;
+  }
+  .sw-menu-h {
+    padding: 4px 8px 5px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+  }
+  .sw-model-menu .menu-item {
+    height: auto;
+    padding-block: 5px;
+  }
+  .sw-mi {
+    display: grid;
+    min-width: 0;
+  }
+  .sw-mi b {
+    font-weight: 550;
+    font-size: 11.5px;
+  }
+  .sw-mi small {
+    font-size: 10px;
+    color: var(--muted-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sw :global(.sw-check) {
+    margin-left: auto;
+    color: var(--live-ink);
+    opacity: 0;
+  }
+  .menu-item.is-sel :global(.sw-check) {
+    opacity: 1;
+  }
+
+  /* Rewind menu */
+  .sw-rw-menu {
+    position: absolute;
+    top: 76px;
+    right: 12px;
+    z-index: 4;
+    min-width: 13.5rem;
+    transform-origin: top right;
+  }
+  .sw-sc {
+    margin-left: auto;
+    padding-left: 12px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+  }
+
+  /* ---------- Palette ---------- */
+  .sw-pal-layer {
+    position: absolute;
+    inset: 36px 0 0;
+    z-index: 5;
+    display: flex;
+    justify-content: center;
+    padding-top: 9%;
+    background: color-mix(in oklch, var(--background) 55%, transparent);
+    backdrop-filter: blur(2px);
+  }
+  .sw-pal {
+    width: min(32rem, 90%);
+    align-self: flex-start;
+    border-radius: 12px;
+    border: 1px solid var(--hairline);
+    background: var(--popover);
+    box-shadow: var(--shadow-pop), 0 40px 80px -30px oklch(0 0 0 / 50%);
+    overflow: hidden;
+  }
+  .sw-pal-in {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 44px;
+    padding-inline: 14px;
+    border-bottom: 1px solid var(--border);
+    font-size: 14px;
+    color: var(--muted-foreground);
+  }
+  .sw-q-text {
+    color: var(--foreground);
+  }
+  .sw-caret {
+    display: inline-block;
+    width: 1.5px;
+    height: 1.1em;
+    margin-left: 1px;
+    vertical-align: -0.18em;
+    background: var(--live);
+  }
+  [data-anim] .sw-caret {
+    animation: sw-caret 1.05s steps(1) infinite;
+  }
+  @keyframes sw-caret {
+    50% {
+      opacity: 0;
+    }
+  }
+  .sw-esc {
+    margin-left: auto;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 10px;
+  }
+  .sw-pal-res {
+    padding: 4px 6px 6px;
+  }
+  .sw-pal-h {
+    padding: 8px 8px 3px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+  }
+  .sw-pal-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 6px 8px;
+    border-radius: 7px;
+  }
+  .sw-pal-item :global(svg) {
+    margin-top: 2px;
+  }
+  .sw-pal-item.is-sel {
+    background: var(--accent);
+  }
+  .sw-pal-title,
+  .sw-pal-detail {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sw-pal-title {
+    font-weight: 550;
+  }
+  .sw-pal-detail {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .sw mark {
+    background: var(--live-soft);
+    color: var(--live-ink);
+    border-radius: 3px;
+    padding-inline: 1px;
+    font-weight: 600;
+  }
+  .sw-pal-foot {
+    display: flex;
+    gap: 14px;
+    padding: 7px 14px;
+    border-top: 1px solid var(--border);
+    font-size: 10px;
+    color: var(--muted-foreground);
+  }
+  .sw-pal-foot span {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  /* ---------- Layers in front of the window ---------- */
+  .sw-dict,
+  .sw-sync {
+    position: absolute;
+    inset: 1.6rem 0 0;
+    z-index: 6;
+  }
+  .sw:is([data-ch="dictate"], [data-ch="sync"]) .sw-win {
+    transform: translateY(-14px) scale(0.93);
+    opacity: 0.32;
+    filter: blur(2px) saturate(0.7);
+  }
+
+  /* Dictate */
+  .sw-dict {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 4% 7% 15%;
+  }
+  .sw-chatapp {
+    width: min(34rem, 100%);
+    background: var(--card);
+  }
+  .sw-ca-body {
+    display: grid;
+    gap: 14px;
+    padding: 14px;
+  }
+  .sw-ca-msg {
+    display: flex;
+    gap: 9px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .sw-ca-msg > span:last-child {
+    display: grid;
+  }
+  .sw-av {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: oklch(0.62 0.1 200);
+    color: oklch(0.98 0 0);
+    font-weight: 600;
+  }
+  .sw-compose {
+    position: relative;
+    min-height: 66px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--hairline);
+    background: var(--background);
+    font-size: 12.5px;
+    line-height: 1.5;
+  }
+  .sw-compose-ph {
+    display: none;
+    color: var(--faint);
+  }
+  .sw-compose-text {
+    border-radius: 3px;
+    transition: background-color 1400ms ease-out;
+  }
+  .sw-compose-text.is-fresh {
+    background: color-mix(in oklch, var(--live) 30%, transparent);
+    transition: none;
+  }
+  .sw-compose:has(.sw-compose-text.is-pending) .sw-compose-ph {
+    display: inline;
+  }
+  .sw-compose:has(.sw-compose-text.is-pending) .sw-caret {
+    position: absolute;
+    left: 11px;
+    top: 11px;
+  }
+  .sw-dbub {
+    position: absolute;
+    left: 50%;
+    bottom: 7%;
+    display: grid;
+    gap: 6px;
+    width: min(23rem, 80%);
+    margin-left: min(-11.5rem, -40%);
+    padding: 9px 12px 10px;
+    border-radius: 14px;
+    border: 1px solid color-mix(in oklch, var(--live) 40%, var(--hairline));
+    background: color-mix(in oklch, var(--popover) 94%, transparent);
+    box-shadow: var(--shadow-pop);
+    backdrop-filter: blur(8px);
+    transition:
+      opacity 300ms,
+      transform 400ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .sw .sw-dict .sw-dbub.is-pending {
+    display: grid !important;
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  .sw-dbub-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+  .sw-ring {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--live);
+    color: var(--live-foreground);
+  }
+  .sw :global(.sw-ring-logo) {
+    height: 12px;
+    width: auto;
+  }
+  .sw-dwave {
+    flex: 1;
+    height: 16px;
+  }
+  .sw-dbub-raw {
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+    font-style: italic;
+  }
+  .sw-keys {
+    order: -1;
+    width: min(34rem, 100%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 14px;
+  }
+  .sw-keys .kbd {
+    min-width: 2.1em;
+    height: 2.1em;
+    justify-content: center;
+    transition:
+      transform 120ms,
+      border-bottom-width 120ms,
+      background-color 160ms,
+      border-color 160ms;
+  }
+  .sw-keys.is-down:not(.is-off) .kbd {
+    transform: translateY(1px);
+    border-bottom-width: 1px;
+    border-color: color-mix(in oklch, var(--live) 60%, transparent);
+    background: var(--live-soft);
+  }
+  .sw-keys-l {
+    margin-left: 4px;
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+  .sw-keys.is-off .sw-keys-l {
+    visibility: hidden;
+  }
+
+  /* Sync */
+  .sw-sync {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(7rem, 0.62fr) minmax(0, 1fr);
+    grid-template-areas: "mac relay pc";
+    align-items: center;
+    gap: 0;
+    padding: 4% 3%;
+  }
+  .sw-dev.is-mac {
+    grid-area: mac;
+  }
+  .sw-dev.is-pc {
+    grid-area: pc;
+  }
+  .sw-relay {
+    grid-area: relay;
+    position: relative;
+    display: grid;
+    justify-items: center;
+    gap: 12px;
+  }
+  .sw-dev-l {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 7px;
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .sw-dev-win {
+    background: var(--card);
+  }
+  .sw-dev-win .app-bar {
+    height: 30px;
+  }
+  .sw-wctl {
+    display: inline-flex;
+    gap: 12px;
+    margin-left: auto;
+    color: var(--muted-foreground);
+  }
+  .sw-dev-list {
+    display: grid;
+    gap: 6px;
+    padding: 12px;
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  .sw-track {
+    --x: 0.5;
+    position: relative;
+    width: calc(100% + 2rem);
+    height: 1px;
+    background-image: repeating-linear-gradient(90deg, color-mix(in oklch, var(--foreground) 40%, transparent) 0 4px, transparent 4px 8px);
+  }
+  .sw-packet {
+    position: absolute;
+    top: 50%;
+    left: calc(var(--x) * 100%);
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 3px 6px;
+    translate: -50% -50%;
+    border-radius: 6px;
+    border: 1px solid color-mix(in oklch, var(--live) 55%, transparent);
+    background: var(--popover);
+    color: var(--live-ink);
+    font-family: var(--font-mono);
+    font-size: 9px;
+    white-space: nowrap;
+    box-shadow: var(--shadow-pop);
+  }
+  .sw-packet span:nth-child(n + 5) {
+    display: none;
+  }
+  .sw-relay-box {
+    display: grid;
+    justify-items: center;
+    gap: 2px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px dashed color-mix(in oklch, var(--foreground) 35%, transparent);
+    background: var(--card);
+    text-align: center;
+    color: var(--muted-foreground);
+    box-shadow: var(--shadow-pop);
+  }
+  .sw-relay-box b {
+    color: var(--foreground);
+    font-size: 11.5px;
+  }
+  .sw-relay-box small {
+    font-size: 10px;
+  }
+
+  .sw-note-cap {
+    position: absolute;
+    left: 14.5rem;
+    bottom: 0.9rem;
+    z-index: 7;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--hairline);
+    background: color-mix(in oklch, var(--popover) 92%, transparent);
+    box-shadow: var(--shadow-pop);
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+  }
+  .sw-dict ~ .sw-note-cap[data-show="dictate"] {
+    left: 50%;
+    translate: -50% 0;
+  }
+
+  /* OS-specific key glyphs */
+  :global(html[data-os="win"]) .sw .os-mac,
+  :global(html:not([data-os="win"])) .sw .os-win {
+    display: none;
+  }
+
+  /* ---------- State visibility ---------- */
+  .sw[data-ch="record"] [data-show]:not([data-show~="record"]),
+  .sw[data-ch="rewind"] [data-show]:not([data-show~="rewind"]),
+  .sw[data-ch="ask"] [data-show]:not([data-show~="ask"]),
+  .sw[data-ch="find"] [data-show]:not([data-show~="find"]),
+  .sw[data-ch="dictate"] [data-show]:not([data-show~="dictate"]),
+  .sw[data-ch="ai"] [data-show]:not([data-show~="ai"]),
+  .sw[data-ch="sync"] [data-show]:not([data-show~="sync"]) {
+    display: none;
+  }
+  /* Layers crossfade instead of popping (display transitions where supported). */
+  [data-show] {
+    transition-property: opacity, display, transform;
+    transition-duration: 380ms;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    transition-behavior: allow-discrete;
+    @starting-style {
+      opacity: 0;
+    }
+  }
+  [data-layer],
+  .sw-pop {
+    @starting-style {
+      opacity: 0;
+      transform: translateY(6px) scale(0.985);
+    }
+  }
+  .sw .is-pending {
+    display: none !important;
+  }
+  .sw .menu-item.is-off {
+    background: transparent;
+  }
+
+  /* ---------- Motion (only with data-anim, set by the script) ---------- */
+  .sw:not([data-anim]) .wave i {
+    animation: none;
+  }
+  .sw[data-anim]:not([data-playing]) * {
+    animation-play-state: paused !important;
+  }
+  .sw[data-anim] .wave i {
+    animation-name: sw-wave;
+  }
+  .sw[data-phase="done"] .sw-wave i {
+    animation: none;
+  }
+  @keyframes sw-wave {
+    from {
+      transform: scaleY(0.5);
+    }
+    to {
+      transform: scaleY(1);
+    }
+  }
+  .sw[data-anim] .seg.is-in .bubble {
+    animation: sw-seg-in 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .sw[data-anim] .is-in:not(.seg) {
+    animation: sw-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .sw[data-anim] .seg.is-in .seg-time {
+    animation: sw-fade 400ms 350ms both;
+  }
+  @keyframes sw-seg-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.98);
+    }
+  }
+  @keyframes sw-in {
+    from {
+      opacity: 0;
+      transform: translateY(5px);
+    }
+  }
+  @keyframes sw-fade {
+    from {
+      opacity: 0;
+    }
+  }
+
+  /* Reduced motion: state changes crossfade; nothing moves. */
+  @media (prefers-reduced-motion: reduce) {
+    .sw-tilt,
+    .sw-pop {
+      transform: none !important;
+      translate: none !important;
+    }
+    .sw [data-show],
+    .sw .sw-win {
+      transition-property: opacity, display !important;
+      transition-duration: 320ms !important;
+    }
+    .sw:is([data-ch="dictate"], [data-ch="sync"]) .sw-win {
+      transform: none;
+      opacity: 0.18;
+      filter: none;
+    }
+    .sw-tr-in {
+      transition: none !important;
+    }
+    [data-layer],
+    .sw-pop {
+      @starting-style {
+        transform: none;
+      }
+    }
+  }
+
+  /* ---------- Compact window (phones, tablets) ---------- */
+  @media (width < 64rem) {
+    .sw {
+      font-size: 11px;
+    }
+    .sw-tilt {
+      padding-top: 0;
+      transform: none;
+    }
+    .sw-win {
+      height: 100%;
+    }
+    .sw-dict,
+    .sw-sync {
+      inset: 0;
+    }
+    .sw-body {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .sw-side {
+      display: none;
+    }
+    .sw-head {
+      height: 34px;
+    }
+    .sw-player {
+      height: 34px;
+    }
+    .sw-split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .sw-tr {
+      border-right: 0;
+    }
+    /* One pane at a time: transcript while recording and searching, notes + chat after. */
+    .sw:is([data-ch="ask"], [data-ch="ai"]) .sw-tr,
+    .sw:is([data-ch="record"], [data-ch="rewind"], [data-ch="find"], [data-ch="dictate"], [data-ch="sync"]) .sw-notes {
+      display: none;
+    }
+    .sw-tools {
+      display: none;
+    }
+    .sw[data-ch="ask"] .sw-note,
+    .sw[data-ch="ask"] .sw-actions,
+    .sw[data-ch="ask"] .sw-toolcall,
+    .sw[data-ch="ask"] .sw-ai-items,
+    .sw[data-ch="ask"] .sw-pills,
+    .sw[data-ch="ask"] .sw-player,
+    .sw[data-ch="ai"] .sw-player {
+      display: none;
+    }
+    .sw-chat {
+      margin: 8px;
+    }
+    .sw-rw-menu {
+      top: 72px;
+      right: 8px;
+    }
+    .sw-meta {
+      display: none;
+    }
+    .sw-pal-layer {
+      inset: 30px 0 0;
+      padding-top: 10px;
+    }
+    .sw-pal {
+      width: calc(100% - 16px);
+    }
+    .sw-pal-in {
+      height: 36px;
+      font-size: 13px;
+    }
+    .sw-pal-foot {
+      display: none;
+    }
+    .sw-pal-item {
+      padding-block: 4px;
+    }
+    .sw-pal-h {
+      padding-top: 5px;
+    }
+    .sw-dict {
+      padding: 10px 10px 4.5rem;
+    }
+    .sw-ca-msg {
+      display: none;
+    }
+    .sw-keys {
+      font-size: 12px;
+    }
+    .sw-dict {
+      justify-content: flex-start;
+      gap: 8px;
+    }
+    .sw-dbub {
+      bottom: 10px;
+      width: calc(100% - 20px);
+      margin-left: 0;
+      left: 10px;
+    }
+    .sw-sync {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-areas: "mac pc" "relay relay";
+      gap: 10px 8px;
+      padding: 10px;
+      align-content: center;
+    }
+    .sw-dev-list {
+      padding: 8px;
+      font-size: 10px;
+    }
+    .sw-dev-list li:not([data-sync-todo]) {
+      display: none;
+    }
+    .sw-relay {
+      grid-template-columns: 1fr auto;
+      align-items: center;
+    }
+    .sw-track {
+      width: 100%;
+    }
+    .sw-note-cap {
+      left: 50%;
+      bottom: 8px;
+      translate: -50% 0;
+      white-space: nowrap;
+      font-size: 9.5px;
+    }
+    .sw-note-cap[data-show="dictate"] {
+      display: none;
+    }
+  }
+</style>

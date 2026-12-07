@@ -1,0 +1,45 @@
+---
+/**
+ * Generic page. Hubs (frontmatter.listing) render the intro body, then the
+ * listing of that collection with ItemList JSON-LD. Other pages (legal,
+ * resources, download, FAQ, privacy) render the body with a TOC.
+ */
+import EntryShell from "./EntryShell.astro";
+import EntryList from "../components/page/EntryList.astro";
+import type { TemplateProps } from "./types";
+import { loadAll } from "../lib/content";
+import { itemList } from "../lib/seo";
+
+type Props = TemplateProps;
+const { entry, trail, headings, Content } = Astro.props;
+const listing = (entry.data as { listing?: "features" | "useCases" | "alternatives" | "guides" }).listing;
+const all = await loadAll();
+const entries = listing ? all[listing] : [];
+const ld = listing
+  ? [itemList(entry.data.h1, entries.map((e) => ({ name: e.data.navLabel, path: e.data.path, description: e.data.summary })))]
+  : [];
+const legal = ["/privacy-policy/"].includes(entry.data.path);
+---
+
+<EntryShell
+  entry={entry}
+  trail={trail}
+  headings={headings}
+  Content={Content}
+  toc={!listing}
+  extraJsonLd={ld}
+  heroSize={legal ? "md" : "lg"}
+  heroActions={legal ? "none" : "download"}
+  visuals={!legal}
+  note={legal ? `Last updated ${entry.data.updated}` : undefined}
+  relatedHeading={listing ? "Also useful" : "Related"}
+  proseClass={listing ? "prose-intro" : undefined}
+>
+  {
+    listing && (
+      <div slot="after" class="container-site mt-16">
+        <EntryList collection={listing} entries={entries} />
+      </div>
+    )
+  }
+</EntryShell>

@@ -1,0 +1,97 @@
+---
+title: "Meeting Notes Editor Beside Your Transcript | YapStack"
+description: "Rich-text notes beside the live transcript, with version history. Edit or hide transcript lines, copy them as Markdown, and export as .md or .txt."
+h1: "A meeting notes editor beside the transcript, and a transcript you can fix"
+lede: "Write your own notes while the transcript fills in next to them. Afterwards, correct the transcript, hide what should stay private, and copy or export it."
+primaryKeyword: "meeting notes editor"
+keywords: ["meeting notes editor", "edit meeting transcript", "notes beside transcript", "note version history", "hide transcript lines from AI", "export transcript markdown"]
+path: "/features/notes-and-transcripts/"
+order: 6
+navLabel: "Notes & transcripts"
+summary: "Rich-text notes beside the transcript, with edit, hide and export."
+icon: "notebook-pen"
+group: "notes"
+screenshot: "session"
+faq:
+  - q: "Can I export a transcript?"
+    a: "Yes. The session actions menu (the three-dot button) has Copy transcript and Export transcript. Each offers the full transcript, My side or Their side. Export saves the full transcript as Markdown and a single side as plain text."
+  - q: "What does Hide do?"
+    a: "A hidden line stays in the session but is marked \"Hidden from AI and exports\". It is excluded from AI chat context and from copied and exported transcripts."
+  - q: "Can I rename speakers?"
+    a: "No. Lines are split by audio source, your microphone or system audio, and exports mark them Me and Them. YapStack does not identify or name speakers."
+  - q: "Do notes have version history?"
+    a: "Yes. You can browse earlier versions of a note and restore one."
+related: ["/features/ai-meeting-notes/", "/features/search-and-organize/", "/features/audio-playback/", "/use-cases/journalists/", "/use-cases/user-research/"]
+cta:
+  heading: "Take your own notes, then keep a clean transcript"
+  body: "Download YapStack for macOS or Windows. Free, open source, alpha."
+updated: 2026-11-06
+ogType: "article"
+---
+
+A meeting notes editor is only useful if it stays out of the way during the call. In YapStack the session is a split pane: the transcript on one side, your notes on the other. You type what matters while the engine captures everything else.
+
+<Screenshot name="session" caption="Transcript on the left, notes on the right." />
+
+## Notes beside the transcript
+
+The notes pane is a rich-text editor. It supports:
+
+- Headings, bulleted and numbered lists, and checklists
+- Quotes and code blocks
+- Links
+- Five highlight colours
+- Markdown shortcuts as you type, and pasted Markdown keeps its formatting
+
+Any transcript line can be inserted into your notes from its right-click menu, so you can pin the exact wording of a decision next to your own summary.
+
+### Manual notes
+
+Not every note is a meeting. Press <Kbd mac="⌘N" win="Ctrl+N" /> in the app for a new note, or use the global shortcut <Kbd mac="⌘⌥." win="Ctrl+Alt+." /> from anywhere.
+
+### Version history
+
+Notes keep earlier versions. Open the history panel to see how a note looked before, and restore one if you deleted something you needed.
+
+## Fix the transcript
+
+Speech recognition is good, not perfect. Names, product terms and numbers are where it slips. Right-click a transcript line for:
+
+- **Edit**: correct the text. Play the [audio](/features/audio-playback/) first if you are unsure what was said.
+- **Copy**
+- **Insert into Notes**
+- **Hide**: the line is marked "Hidden from AI and exports".
+- **Delete**
+
+Hiding is the quiet option. It keeps a line in your record but takes it out of AI context and out of anything you copy or export. Use it for small talk, a name you would rather not share with a model, or a sensitive aside.
+
+## Select many lines
+
+Drag a marquee across the transcript to select several lines. While they are selected:
+
+- **Copy** puts them on the clipboard as Markdown, with each turn prefixed by its side (Me or Them).
+- **Hide** or **Delete** applies to all of them at once.
+- **The AI chat is scoped** to just those lines, so a question is answered from a specific passage.
+
+## Find and replace with AI
+
+If a name was misheard many times, ask the chat to replace it. You see the change and can **Undo** it. This needs a connected AI provider; see [AI meeting notes](/features/ai-meeting-notes/).
+
+## Copy and export
+
+The session actions menu has two entries for the transcript:
+
+- **Copy transcript**: to the clipboard.
+- **Export transcript**: save as Markdown or plain text.
+
+Both let you choose the full transcript, only your side, or only the other side. Export saves the full transcript as Markdown and a single side as plain text. Hidden lines are left out. PDF, Word and captions files are not available.
+
+<Callout kind="note" title="Me and Them, not names">
+Labels come from the audio source: your microphone is Me, system audio is Them. YapStack does not identify individual speakers, so exports carry only those two labels.
+</Callout>
+
+## Where it fits
+
+Notes and transcripts connect with the rest of a session. [Search](/features/search-and-organize/) finds text across both. [Audio playback](/features/audio-playback/) lets you check a line against the recording. [AI chat](/features/ai-meeting-notes/) can summarise and cite the transcript. People doing interviews find this combination useful: see [user research](/use-cases/user-research/) and [journalists](/use-cases/journalists/).
+
+<Download />

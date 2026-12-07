@@ -1,0 +1,85 @@
+---
+title: "Meeting Recorder with Audio Playback | YapStack"
+description: "YapStack saves every meeting's audio to your disk as MP3 or WAV. Play it back at 0.5x to 2x, or click a timestamp or citation to jump to it."
+h1: "A meeting recorder with audio playback: keep the recording, not just the summary"
+lede: "Summaries are useful until you need to check what was actually said. YapStack keeps the audio on your disk, next to the transcript, and plays it back from any line."
+primaryKeyword: "meeting recorder with audio playback"
+keywords: ["meeting recorder with audio playback", "save meeting audio locally", "local audio archive", "meeting recording mp3", "jump to timestamp in recording", "playback speed meeting recording"]
+path: "/features/audio-playback/"
+order: 5
+navLabel: "Audio playback"
+summary: "Audio saved as MP3 or WAV on your disk, with timestamp and citation jumps."
+icon: "play-circle"
+group: "notes"
+screenshot: "session"
+faq:
+  - q: "Where is the audio stored?"
+    a: "On your own disk. By default in YapStack's data folder, or in a location you choose in Settings → Audio. Audio is not uploaded unless you turn on optional self-hosted sync."
+  - q: "What formats and quality can I choose?"
+    a: "MP3 (default) or WAV. For MP3 you also choose a quality. The default suits speech and keeps files small."
+  - q: "Can I import an existing audio or video file?"
+    a: "No. YapStack records live audio and Rewind audio. It does not transcribe imported files."
+  - q: "Does it record video or the screen?"
+    a: "No. Audio only."
+related: ["/features/meeting-transcription/", "/features/ai-meeting-notes/", "/features/rewind/", "/alternatives/granola/", "/use-cases/journalists/", "/privacy/"]
+cta:
+  heading: "Keep the audio behind every note"
+  body: "Download YapStack for macOS or Windows. Free and open source."
+updated: 2026-11-06
+ogType: "article"
+---
+
+A meeting recorder with audio playback lets you check the source. Transcripts have errors, summaries compress, and tone does not survive either. YapStack saves each session's audio locally so you can listen again whenever it matters.
+
+## Audio saved on your disk
+
+Every recorded session keeps its audio. In Settings → Audio you choose:
+
+- **Export Format**: MP3 (default) or WAV.
+- **MP3 Quality**: the default suits speech and keeps files small.
+- **Save location**: the default data folder, or any folder you pick.
+
+Open a session's actions menu and choose **Show audio file** to reveal the file in your file manager. It is a normal MP3 or WAV file, so you can copy it, back it up or open it elsewhere.
+
+<Screenshot name="session" caption="The player bar sits under the session header." />
+
+## Playback at 0.5x to 2x
+
+The player runs from 0.5x to 2x. Slow down a fast speaker, or run a long meeting at 1.5x and slow down for the parts that count.
+
+## Click to jump
+
+Playback is connected to the transcript:
+
+- Click a line's timestamp and the audio jumps there.
+- The line being spoken is highlighted as the audio plays.
+- With a provider connected, [AI answers](/features/ai-meeting-notes/) carry citations. Click one and you land on the moment it refers to.
+
+This is the practical difference between a summary you have to trust and one you can verify in seconds.
+
+## Resume into a session
+
+If a conversation continues, resume the session and record more. The new audio and text are added to the same session.
+
+## Why keep audio
+
+- **Verify a quote** before you publish or send it. Journalists use this daily: [use cases for journalists](/use-cases/journalists/).
+- **Re-listen to tone** when a transcript reads flat.
+- **Fix the transcript.** If the engine misheard a name, listen, then [edit the line](/features/notes-and-transcripts/).
+- **Keep your own archive** instead of depending on a vendor's retention settings.
+
+Rewound audio from [Rewind](/features/rewind/) is saved the same way once you use it.
+
+## What is not included
+
+Audio only: no video or screen recording, and no importing existing files.
+
+<Callout kind="privacy" title="Your files, your disk">
+Audio stays on your machine. If you enable the optional self-hosted sync, audio is encrypted on your device before it is sent to a relay you run. See [privacy](/privacy/).
+</Callout>
+
+## Next
+
+Start with [meeting transcription](/features/meeting-transcription/), or compare how notetakers that discard audio differ in [Granola](/alternatives/granola/).
+
+<Download />

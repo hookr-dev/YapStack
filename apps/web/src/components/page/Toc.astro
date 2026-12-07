@@ -1,0 +1,110 @@
+---
+/**
+ * Sticky on-page table of contents for wide screens. A small script marks
+ * the section currently being read; without JS it is a plain link list.
+ */
+interface Props {
+  items: { slug: string; text: string; depth: number }[];
+  title?: string;
+}
+const { items, title = "On this page" } = Astro.props;
+---
+
+{
+  items.length > 1 && (
+    <nav class="toc" aria-label={title} data-toc>
+      <p class="toc-title">{title}</p>
+      <ol>
+        {items.map((h) => (
+          <li class:list={[{ sub: h.depth > 2 }]}>
+            <a href={`#${h.slug}`} data-toc-link={h.slug}>
+              {h.text}
+            </a>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  )
+}
+
+<style>
+  .toc {
+    position: sticky;
+    top: 6rem;
+    max-height: calc(100dvh - 8rem);
+    overflow-y: auto;
+    padding-left: 1rem;
+    border-left: 1px solid var(--hairline);
+    font-size: 0.85rem;
+    scrollbar-width: none;
+  }
+  .toc-title {
+    margin-bottom: 0.7rem;
+    font-weight: 600;
+    color: var(--foreground);
+    font-size: 0.8rem;
+  }
+  .toc ol {
+    display: grid;
+    gap: 0.1rem;
+  }
+  .toc a {
+    position: relative;
+    display: block;
+    padding: 0.28rem 0;
+    line-height: 1.4;
+    color: var(--muted-foreground);
+    text-decoration: none;
+    transition: color 160ms;
+  }
+  .toc a::before {
+    content: "";
+    position: absolute;
+    left: calc(-1rem - 1px);
+    top: 0.3rem;
+    bottom: 0.3rem;
+    width: 1px;
+    background: transparent;
+    transition: background-color 200ms;
+  }
+  .toc a:hover {
+    color: var(--foreground);
+  }
+  .toc a[aria-current="true"] {
+    color: var(--foreground);
+  }
+  .toc a[aria-current="true"]::before {
+    background: var(--live);
+  }
+  .toc .sub a {
+    padding-left: 0.8rem;
+    font-size: 0.8rem;
+  }
+</style>
+
+<script>
+  for (const toc of document.querySelectorAll<HTMLElement>("[data-toc]")) {
+    const links = [...toc.querySelectorAll<HTMLAnchorElement>("[data-toc-link]")];
+    const targets = links.map((a) => document.getElementById(a.dataset.tocLink || "")).filter((x): x is HTMLElement => !!x);
+    if (!targets.length) continue;
+    let current = "";
+    const mark = () => {
+      const line = window.innerHeight * 0.3;
+      let id = targets[0]!.id;
+      for (const t of targets) if (t.getBoundingClientRect().top <= line) id = t.id;
+      if (id === current) return;
+      current = id;
+      for (const a of links) a.setAttribute("aria-current", String(a.dataset.tocLink === id));
+    };
+    let raf = 0;
+    const onScroll = () => {
+      if (!raf)
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          mark();
+        });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    mark();
+  }
+</script>

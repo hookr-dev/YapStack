@@ -1,0 +1,116 @@
+---
+title: "Offline Transcription App for Mac | YapStack"
+description: "Free, open-source meeting transcription and voice dictation for macOS 14+. Works offline, no account."
+h1: "YapStack, the offline transcription app for Mac"
+lede: "Record calls, transcribe them on your Mac, and dictate into any app. No account and no meeting bot."
+primaryKeyword: "offline transcription app for Mac"
+keywords: ["offline transcription app for Mac", "mac meeting recorder system audio", "apple silicon speech to text", "mac dictation app", "record zoom audio mac", "menu bar transcription app"]
+path: "/mac/"
+order: 1
+navLabel: "YapStack for Mac"
+summary: "macOS 14+, on-device transcription, menu bar app."
+icon: "laptop"
+screenshot: "session"
+demo: "tray"
+badge: "Apple Silicon"
+faq:
+  - q: "Which macOS versions does YapStack support?"
+    a: "macOS 14 Sonoma or later. Recording system audio from calls needs macOS 14.2 or later. macOS 13 Ventura is not supported, so update macOS before you install."
+  - q: "Does YapStack run on Intel Macs?"
+    a: "Intel Macs are best-effort. There is no Intel download, but you can build YapStack from source. It runs on the CPU there, with reduced performance and limited testing."
+  - q: "Does it work offline?"
+    a: "Yes. Recording, transcription, dictation, notes and search all run on your Mac. You need a connection once to download the speech model, and later only if you choose a cloud AI provider or sync."
+  - q: "Why does YapStack need Screen Recording permission?"
+    a: "macOS gates system-audio capture behind the screen-recording permission. YapStack uses it to hear the other side of your calls. It records audio only."
+  - q: "Is the Mac app signed?"
+    a: "Yes. The macOS release build is code-signed and notarized by Apple, and in-app updates are signed as well."
+related: ["/download/", "/features/on-device-speech-to-text/", "/features/desktop-integration/", "/features/bot-free-recording/", "/guides/getting-started/", "/alternatives/superwhisper/"]
+cta:
+  heading: "Get YapStack for your Mac"
+  body: "Download the .dmg from GitHub Releases. It's free, open source and needs no account."
+updated: 2026-11-06
+ogType: "website"
+---
+
+YapStack is a free, open-source offline transcription app for Mac. It records your microphone and your Mac's system audio, so it captures both sides of a Zoom, Google Meet, Teams or Slack call without a bot joining. Speech-to-text runs on your Mac, not in a vendor cloud. The same app doubles as system-wide voice dictation: hold a shortcut, talk, let go, and the text lands where your cursor is.
+
+Your audio, transcripts and notes stay together on your disk. There is no YapStack account.
+
+<Screenshot name="session" caption="A session on macOS: transcript beside AI-organized notes with timestamp citations." />
+
+## What you need
+
+- **macOS 14 Sonoma or later.** macOS 13 Ventura is not supported. If you are on Ventura, update macOS first.
+- **macOS 14.2 or later to record system audio** from calls and videos. Microphone-only recording works on any supported version.
+- **Apple Silicon is recommended.** Intel Macs are best-effort: there is no Intel download, but YapStack builds from source and runs on the CPU there.
+- **Under 1 GB of disk for the speech model,** downloaded the first time you open the app.
+
+The download is a `.dmg` from [GitHub Releases](https://github.com/hookr-dev/YapStack/releases/latest). The macOS build is code-signed and notarized by Apple.
+
+<Callout kind="alpha" title="YapStack is in alpha">
+Data formats may still change between releases. Read the [changelog](/changelog/) before you upgrade.
+</Callout>
+
+## Transcription on the Apple Neural Engine
+
+On Apple Silicon, speech recognition runs on the Neural Engine, which is fast and easy on the battery during long meetings. It handles English and 24 other European languages and detects which one is spoken.
+
+- **The first load is slow.** macOS prepares the model for your Mac, and the status popover says "Preparing model…". Later loads take under a second.
+- **It falls back instead of failing.** If the Neural Engine model can't load, YapStack keeps transcribing on the CPU and tells you why once.
+
+Read more on [on-device speech to text](/features/on-device-speech-to-text/).
+
+## Permissions, step by step
+
+macOS asks for each permission the first time YapStack needs it.
+
+1. **Microphone.** Needed to record your voice and to dictate.
+2. **Screen Recording.** macOS requires this permission to capture system audio, which is how YapStack hears the other people on a call. YapStack records audio only.
+3. **Permission to paste.** Dictation types for you by putting the text on the clipboard and sending ⌘V to the app you're in. The first time it pastes, macOS may ask you to let YapStack control System Events, or to allow it under Privacy & Security. Grant it, or set a dictation slot to copy instead of paste.
+
+Because dictation pastes through the clipboard, it replaces whatever you had copied.
+
+## Built for the menu bar
+
+YapStack lives in the menu bar, so it is ready before a call starts.
+
+<Demo name="tray" caption="The menu bar menu." />
+
+- **Closing the window hides it to the menu bar.** The app keeps running, and a recording in progress continues. Choose **Quit YapStack** from the menu bar menu to exit.
+- **The menu bar menu** has Open YapStack, Start Listening, New Session, New Session with Rewind (30 Seconds up to All Available), Stop Session and Quit YapStack.
+- **A floating recording indicator** shows when YapStack is recording in the background. You can turn it off in Settings → General.
+- **Launch at Login** is a switch in Settings → General.
+
+See [menu bar and shortcuts](/features/desktop-integration/) for the full tour.
+
+## Mac keyboard shortcuts
+
+Global shortcuts work from any app. All of them can be changed in Settings.
+
+| Action | Shortcut |
+|---|---|
+| New Session | <Kbd mac="⌘⌥N" /> |
+| New Session (Rewind) | <Kbd mac="⌘⌥R" /> |
+| Stop Recording | <Kbd mac="⌘⌥S" /> |
+| Raw Dictation | <Kbd mac="⌃⇧D" /> |
+| Clean & Focus dictation | <Kbd mac="⌃⇧C" /> |
+| Engineer dictation | <Kbd mac="⌃⇧X" /> |
+| Search | <Kbd mac="⌘K" /> |
+
+The dictation shortcuts use Control (⌃), not Command. Hold to talk is the default, and tap to toggle is a setting. The [keyboard shortcuts guide](/guides/keyboard-shortcuts/) lists every in-app shortcut.
+
+## What you can do with it on a Mac
+
+- **Record a meeting without a bot.** Mic and system audio are captured as separate streams, so your side and the call side are kept apart: they sit on opposite sides of the transcript, and exports label them "Me" and "Them". That label comes from the audio source, not from identifying voices. See [bot-free recording](/features/bot-free-recording/).
+- **Rewind.** While listening, YapStack keeps the last few minutes of audio in memory: 1, 2, 5 (the default) or 10 minutes, set in Settings → Audio. Press ⌘⌥R and the session starts from the past. Buffered audio you never use is discarded and never written to disk. See [Rewind](/features/rewind/).
+- **Dictate into any app,** with optional AI cleanup through a model you choose. See [voice dictation](/features/voice-dictation/).
+- **Ask questions about a meeting** and get answers with citations back to the transcript moment. AI is optional, and it can be a local model. See [AI meeting notes](/features/ai-meeting-notes/).
+- **Export a transcript** to Markdown or plain text from the session's ⋮ menu.
+
+<Screenshot name="dictation" caption="Dictation history on macOS, with optional AI cleanup presets." />
+
+## Get started
+
+Install takes a few minutes. Drag YapStack to Applications, open it, pick your capture source, and let the speech model download. The [getting started guide](/guides/getting-started/) walks through your first session and first dictation.
+
+<Download />

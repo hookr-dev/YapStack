@@ -1,0 +1,73 @@
+---
+title: "Interview Transcription for Journalists | YapStack"
+description: "Transcribe interviews on your laptop without uploading your sources. Rewind catches unplanned quotes and citations jump to the exact moment in the audio."
+h1: "Interview transcription for journalists, without uploading your sources"
+lede: "Record a call or an in-person interview, get a transcript on your own machine, and check every quote against the audio."
+primaryKeyword: "interview transcription for journalists"
+keywords: ["interview transcription for journalists", "offline interview transcription", "protect sources transcription", "transcribe phone interview", "private transcription", "on-device transcription"]
+path: "/use-cases/journalists/"
+order: 2
+navLabel: "Journalists"
+summary: "Transcribe interviews on-device, verify quotes, hide off-the-record lines."
+icon: "newspaper"
+screenshot: "session"
+faq:
+  - q: "Does audio leave my computer?"
+    a: "Not for transcription. Speech recognition runs on your device. If you use AI features with a hosted provider, the transcript text you send to it goes to that provider. A local model avoids that."
+  - q: "Can it tell my sources apart?"
+    a: "No. The transcript labels your microphone \"You\" and everything from the system audio \"Other\". It does not identify individual speakers, so a three-way call needs your own attribution."
+  - q: "Can I keep off-the-record lines out of AI and exports?"
+    a: "Yes. You can hide a transcript segment. A hidden segment shows a marker whose tooltip reads \"Hidden from AI and exports\"."
+  - q: "Does this protect my sources legally?"
+    a: "No tool can promise that. YapStack keeps files on your disk and does not upload audio for transcription. Legal protection depends on your jurisdiction, your device security and your practices."
+related: ["/features/rewind/", "/features/audio-playback/", "/features/notes-and-transcripts/", "/features/ai-meeting-notes/", "/privacy/"]
+cta:
+  heading: "Run it on your next interview"
+  body: "Download YapStack for macOS or Windows. Free, open source, and in alpha."
+updated: 2026-11-06
+ogType: "article"
+---
+
+Most transcription services ask you to upload the recording. For a reporter with a confidential source, that is a real cost. YapStack handles **interview transcription for journalists** on your own laptop: the audio is recorded locally, transcribed locally, and stored in a folder you control.
+
+## Remote and in-person interviews
+
+For a phone or video interview, YapStack captures the system audio from whatever call app you use, plus your microphone. No bot joins the call and the other person sees nothing extra. For an in-person interview, it records the mic.
+
+The transcript labels your side "You" and the other side "Other". Those come from the mic and system streams. YapStack does not tell individual people apart, so a panel or a three-way call needs your own notes on who said what.
+
+<Screenshot name="session" caption="A session with the transcript, notes and audio together." />
+
+## Catch the quote nobody planned
+
+The best line often comes before you press record. Rewind keeps a rolling buffer of recent audio in memory. It is discarded unless you use it. Start a session with <Kbd mac="⌘⌥R" win="Ctrl+Alt+R" /> and the buffer becomes the beginning of your recording, transcribed. The buffer length is adjustable. Details are on the [Rewind page](/features/rewind/).
+
+<Demo name="rewind" caption="Rewind turns the last few minutes into the start of a session." />
+
+## Verify before you publish
+
+A transcript is a draft. YapStack keeps the audio next to it, so you can click a line's timestamp and hear it from there. When you ask the optional AI for a summary or a pull quote, its answers carry citations. Click one and the player jumps to that moment. See [audio playback](/features/audio-playback/) and [AI meeting notes](/features/ai-meeting-notes/).
+
+You can edit segments directly, and your notes sit beside the transcript. More on that in [notes and transcripts](/features/notes-and-transcripts/).
+
+## Off the record
+
+Mark a segment as hidden and it stays in your transcript for you, but is left out of AI context and exports. Its marker's tooltip reads "Hidden from AI and exports". That is useful when a source says something you want to remember and not feed to a model.
+
+You can copy or export a transcript as Markdown or plain text, including just your side or just the other side.
+
+## What does leave your machine
+
+Be precise about this when your sources depend on it:
+
+- Audio and transcripts stay on your disk unless you turn on optional sync, which is end-to-end encrypted and goes through a relay you host.
+- If you connect a hosted AI provider, the text you send to it leaves your machine. A local model keeps it in.
+- The app checks for updates and downloads its speech model on first use, and sends anonymous usage stats (no content) unless you turn them off.
+
+The full list is on the [privacy page](/privacy/).
+
+## Consent and recording law
+
+Laws about recording conversations differ by place and by whether the call crosses borders. Know the rules for you and for the person you are recording, and get consent where it is required. That is your responsibility, and this page is not legal advice.
+
+<Download />
