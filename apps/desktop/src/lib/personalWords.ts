@@ -2,6 +2,11 @@ import type { PersonalWord } from "@/stores/appStore";
 
 export const MAX_PERSONAL_WORDS = 500;
 
+/** Whether saving `spelling` fits under the limit. Without a spelling, whether a new word fits. */
+export function canAddWord(words: PersonalWord[], spelling?: string): boolean {
+  return words.length < MAX_PERSONAL_WORDS || words.some((w) => w.spelling === spelling);
+}
+
 const sameText = (a: string, b: string) =>
   a.localeCompare(b, undefined, { sensitivity: "accent" }) === 0;
 
