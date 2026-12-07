@@ -9,7 +9,7 @@ cargo run -p polish-eval -- score tools/polish-eval/fixtures/standard.jsonl
 cargo run -p polish-eval -- score ~/.yapstack-eval/dictations.jsonl --split dev --mismatches
 ```
 
-`cargo test -p polish-eval` requires every row in `fixtures/*.jsonl` to match its label exactly with no false positives, so a fixture row records behaviour the rules already meet.
+`cargo test -p polish-eval` requires every row in `fixtures/*.jsonl` to match its label exactly with no false positives, so a fixture row records behaviour the rules already meet. Known gap, not yet a fixture: a repeated content phrase such as "I think I think we should wait." is kept as said.
 
 Each line is `{"raw": "...", "expected": "...", "capability": "stutters", "split": "dev"}`. Only `raw` and `expected` are required. Words are compared after case folding and with edge punctuation stripped, so only word changes count.
 
