@@ -3,11 +3,6 @@ import Observation
 import YapCore
 import YapSpeech
 
-enum PauseReason {
-    case user
-    case interruption
-}
-
 struct ActiveCapture: Identifiable {
     var recording: Recording
     var pause: PauseReason?
@@ -314,13 +309,13 @@ final class CaptureModel {
     }
 
     private func handleInterruption(_ type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
-        switch type {
-        case .began where capture?.pause == nil:
+        switch InterruptionStep(began: type.map { $0 == .began }, shouldResume: shouldResume, pausedBy: capture?.pause) {
+        case .pause:
             capture?.pause = .interruption
             log(.pausedByInterruption, capture?.recording.id)
-        case .ended where shouldResume && capture?.pause == .interruption:
+        case .resume:
             resume()
-        default:
+        case .ignore:
             break
         }
     }
