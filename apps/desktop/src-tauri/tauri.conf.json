@@ -36,7 +36,7 @@
         "title": "YapStack - Dictation",
         "url": "index.html?window=dictation",
         "width": 220,
-        "height": 96,
+        "height": 104,
         "visible": false,
         "resizable": false,
         "decorations": false,
