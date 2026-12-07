@@ -632,23 +632,24 @@ export function useDictation() {
             setIdle();
           }, 1200);
         } else if (pasteBlocked) {
-          emitBubbleState("paste-blocked");
+          // The toast explains the copy and links the permission fix; a
+          // failed AI rewrite keeps its one surface, the bubble.
+          await emitEvent(
+            EVENTS.DICTATION_STATE,
+            aiFailureReason === null
+              ? { state: "paste-blocked" }
+              : { state: RAW_DELIVERY.copied, reason: aiFailureReason },
+          ).catch(() => {});
           await showBubble();
           toast.error(PASTE_BLOCKED_TITLE, {
             description: PASTE_BLOCKED_BODY,
             duration: 10_000,
             action: { label: PASTE_BLOCKED_ACTION, onClick: openPermissionHelper },
           });
-          if (aiFailureReason !== null) {
-            toast.error("AI rewrite didn't run", {
-              description: `${slot.name}: ${aiFailureReason} ${RAW_DELIVERY.copied.kept}`,
-              duration: 10_000,
-              action: { label: "Open AI settings", onClick: openAISettings },
-            });
-          }
+          const shownFor = dictationIdRef.current;
+          setIdle();
           setTimeout(() => {
-            hideBubble();
-            setIdle();
+            if (dictationIdRef.current === shownFor) hideBubble();
           }, AI_FAILED_DISPLAY_MS);
         } else if (aiFailureReason !== null) {
           // The bubble is the one surface for this outcome. Dictation is free

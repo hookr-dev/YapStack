@@ -40,7 +40,7 @@ vi.mock("@/lib/db", async () => {
 });
 
 import { listen, emit } from "@tauri-apps/api/event";
-import { toast } from "sonner";
+import { toast, type Action } from "sonner";
 import { commands } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import { EVENTS } from "@/lib/events";
