@@ -7,6 +7,7 @@ import { useAppStore, type DictationSlot } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { EVENTS, WINDOWS, listenEvent, emitEvent, type BubbleState } from "@/lib/events";
 import { formatGlobalShortcutDisplay } from "@/lib/utils";
+import { dictationBinding } from "@/lib/shortcuts";
 import { resolveAndCreateClient, markdownToBasicHtml } from "@/lib/ai";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
@@ -78,7 +79,7 @@ async function hideBubble() {
 
 async function emitBubbleState(state: BubbleState, slot: DictationSlot) {
   const { settings } = useAppStore.getState();
-  const binding = settings.shortcutBindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding;
+  const binding = dictationBinding(slot, settings.shortcutBindings);
   const shortcut = binding
     ? { keys: formatGlobalShortcutDisplay(binding), hold: settings.dictation.activationMode === "hold" }
     : undefined;
