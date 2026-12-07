@@ -36,8 +36,11 @@ public enum MinuteCountdown {
     }
 
     /// "9 min", "1 hr", "1 hr 5 min".
+    /// "9 min", "1 hr", "1 hr 5 min", or "less than a minute" once the deadline has passed, so it
+    /// never reads "0 sec".
     public static func text(until: Date, now: Date) -> String {
-        TimeInterval(minutesLeft(until: until, now: now) * 60).lengthText
+        let minutes = minutesLeft(until: until, now: now)
+        return minutes == 0 ? "less than a minute" : TimeInterval(minutes * 60).lengthText
     }
 
     /// The instants the text changes after `now`, up to and including `until`: one per minute,
