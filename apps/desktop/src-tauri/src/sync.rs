@@ -1948,7 +1948,7 @@ fn cutover_staging_path(live_db: &Path) -> PathBuf {
 /// Path of the durable cutover journal. Its presence at boot means a cutover was
 /// interrupted and must be recovered before the DB is opened.
 fn cutover_journal_path(live_db: &Path) -> PathBuf {
-    live_db.with_file_name("yapstack.db.cutover-journal")
+    live_db.with_file_name(yapstack_schema::paths::CUTOVER_JOURNAL_FILE)
 }
 
 const CUTOVER_JOURNAL_VERSION: u32 = 1;
@@ -8787,12 +8787,12 @@ mod tests {
 
     /// A `CreateSyncTable` of `shares` (the stand-in for a table added after cutover) with
     /// the given SQL.
-    fn shares_migration(sql: &'static str) -> crate::db::Migration {
-        crate::db::Migration {
+    fn shares_migration(sql: &'static str) -> yapstack_schema::Migration {
+        yapstack_schema::Migration {
             version: 990,
             description: "test: create sync table",
             sql,
-            kind: crate::db::MigrationKind::CreateSyncTable { table: "shares" },
+            kind: yapstack_schema::MigrationKind::CreateSyncTable { table: "shares" },
             schema_effects: &[],
         }
     }
