@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { DictationPill } from "@/components/DictationPill";
-import { RecordingIndicator } from "@/components/RecordingIndicator";
 import { RecordingBeacon } from "@/components/RecordingBeacon";
 import { TitleBar } from "@/components/TitleBar";
 import { NoteCardList } from "@/components/NoteCardList";
@@ -63,8 +62,6 @@ function bubble(id: string, label: string, state: BubbleState, slotName?: string
   };
 }
 
-const emitIndicatorActive = () => void emitEvent(EVENTS.RECORDING_INDICATOR_ACTIVE, true);
-
 const sessionList = (): ReactNode => (
   <div className="flex h-screen flex-col bg-background">
     <NoteCardList />
@@ -90,23 +87,6 @@ export const GALLERY: GalleryGroup[] = [
         bubble(`bubble-${s}`, bubbleLabels[s], s),
       ),
       bubble("bubble-recording-slot", "Recording, named slot", "recording", "Email"),
-    ],
-  },
-  {
-    title: "Recording indicator",
-    states: [
-      {
-        id: "indicator-active",
-        label: "Active",
-        width: 64,
-        height: 96,
-        render: () => (
-          <>
-            <RecordingIndicator />
-            <EmitOnMount run={emitIndicatorActive} />
-          </>
-        ),
-      },
     ],
   },
   {
