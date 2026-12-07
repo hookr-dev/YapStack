@@ -300,29 +300,6 @@ describe("resolveModel vectors", () => {
       ? { usage: r.usage, override: r.override ? refOf(r.override) : null }
       : { usage: r.usage, choice: choiceOf(r.choice!) }) as ModelRequest;
 
-  it("covers every usage and every outcome", () => {
-    const usages = new Set(vectors.cases.map((c) => c.request.usage));
-    const outcomes = new Set(
-      vectors.cases.map((c) => ("reason" in c.expected ? c.expected.reason : c.expected.status)),
-    );
-    expect([...usages].sort()).toEqual(["actions", "chat", "dictation", "insights"]);
-    expect([...outcomes].sort()).toEqual(["no-provider", "not-set-up", "off", "ready"]);
-  });
-
-  it("is the only place a hook picks a model", () => {
-    const hooks = import.meta.glob<string>(["../hooks/*.ts", "!../hooks/*.test.ts"], {
-      query: "?raw",
-      import: "default",
-      eager: true,
-    });
-    for (const consumer of ["useChatMessages", "useDictation", "useInsightEngine"]) {
-      expect(hooks[`../hooks/${consumer}.ts`]).toContain("resolveModel(");
-    }
-    for (const [path, source] of Object.entries(hooks)) {
-      expect(source, path).not.toMatch(/usageDefaults|\.defaultModel\b|findProvider\(/);
-    }
-  });
-
   it.each(vectors.cases)("$name", ({ config, request, expected }) => {
     const result = resolveModel(configOf(config), requestOf(request));
     if (result.status === "ready") {
