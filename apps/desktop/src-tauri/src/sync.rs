@@ -9034,8 +9034,7 @@ mod tests {
             assert!(aborted < 20, "the cutover never got past the reader: {e}");
         }
         stop.store(true, Ordering::Release);
-        let (read, updating) = reader.join().unwrap();
-        eprintln!("G2: {read} reads, {updating} updating, {aborted} aborted cutovers");
+        reader.join().unwrap();
 
         assert!(crr_prepared(&path));
         assert_eq!(all_user_table_row_counts(&path).unwrap(), pre);
