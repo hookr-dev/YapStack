@@ -265,6 +265,26 @@ describe("useDictation paste permission", () => {
     expect(useAppStore.getState().welcomeVisibility).toBe("open");
   });
 
+  it("keeps a failed AI rewrite on the bubble and toasts only the blocked paste", async () => {
+    setSlot("paste");
+    vi.mocked(commands.checkAccessibilityPermission).mockResolvedValueOnce({ status: "ok", data: "NotDetermined" });
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(401, { error: { message: "Incorrect API key provided" } }),
+    );
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, {
+        state: "copied-raw",
+        reason: "The API key was rejected.",
+      }),
+    );
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(PASTE_BLOCKED_TITLE, expect.anything());
+  });
+
   it("pastes when Accessibility is allowed and System Events hasn't been asked yet", async () => {
     setSlot("paste", "off");
     vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({
