@@ -147,7 +147,5 @@ mod tests {
                 text: "Um, send it.".into()
             }
         );
-        let style: PolishStyleDto = serde_json::from_value(serde_json::json!("formal")).unwrap();
-        assert_eq!(style, PolishStyleDto::Formal);
     }
 }

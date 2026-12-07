@@ -56,13 +56,38 @@ pub enum Stage {
     DropFinalPeriod,
 }
 
-const STANDARD: &[Stage] = &[
+const STANDARD: [Stage; 5] = [
     Stage::Commands,
     Stage::Hesitations,
     Stage::Stutters,
     Stage::PersonalWords,
     Stage::Numbers,
 ];
+
+const FORMAL: [Stage; 9] = standard_then([
+    Stage::ExpandInformal,
+    Stage::SentenceCase,
+    Stage::SingleExclamation,
+    Stage::AddFinalPeriod,
+]);
+
+const CASUAL: [Stage; 6] = standard_then([Stage::DropFinalPeriod]);
+
+/// [`STANDARD`] followed by `tail`. `N` must be the sum of the two lengths.
+const fn standard_then<const T: usize, const N: usize>(tail: [Stage; T]) -> [Stage; N] {
+    assert!(N == STANDARD.len() + T);
+    let mut out = [Stage::Commands; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = if i < STANDARD.len() {
+            STANDARD[i]
+        } else {
+            tail[i - STANDARD.len()]
+        };
+        i += 1;
+    }
+    out
+}
 
 /// How much a dictation is rewritten. `docs/DICTATION_STYLES.md` defines
 /// each style, and its examples are this crate's tests.
@@ -82,26 +107,9 @@ impl Style {
     pub fn stages(self) -> &'static [Stage] {
         match self {
             Style::Verbatim => &[Stage::PersonalSpellings],
-            Style::Standard => STANDARD,
-            Style::Formal => &[
-                Stage::Commands,
-                Stage::Hesitations,
-                Stage::Stutters,
-                Stage::PersonalWords,
-                Stage::Numbers,
-                Stage::ExpandInformal,
-                Stage::SentenceCase,
-                Stage::SingleExclamation,
-                Stage::AddFinalPeriod,
-            ],
-            Style::Casual => &[
-                Stage::Commands,
-                Stage::Hesitations,
-                Stage::Stutters,
-                Stage::PersonalWords,
-                Stage::Numbers,
-                Stage::DropFinalPeriod,
-            ],
+            Style::Standard => &STANDARD,
+            Style::Formal => &FORMAL,
+            Style::Casual => &CASUAL,
         }
     }
 }
@@ -134,7 +142,7 @@ pub struct PolishOptions<'a> {
 impl Default for PolishOptions<'_> {
     fn default() -> Self {
         Self {
-            stages: STANDARD,
+            stages: &STANDARD,
             lexicon: &personal::EMPTY,
         }
     }
