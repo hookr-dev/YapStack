@@ -32,6 +32,7 @@ const INPUTS = [
   "updateAvailable",
   "updateDismissedVersion",
   "settings",
+  "rewindError",
 ] as const satisfies readonly (keyof StoreState)[];
 
 /** The recording in progress, as the shell windows show it. */
@@ -85,6 +86,7 @@ export function projectTrayPanel(s: StoreState, now: number): TrayPanelSnapshot 
       !s.activeSessionId &&
       !s.creatingSession,
     session: activeSessionOf(s),
+    rewindError: s.rewindError,
     latest,
     recent,
     updateVersion:
@@ -139,9 +141,19 @@ export function useTrayPanelFeed() {
       listenEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, openMain),
       listenEvent(EVENTS.TRAY_PANEL_RUN, (action) => {
         const { autoSetup, startRewind } = useAppStore.getState();
-        if (action === "retry_speech") void autoSetup({ retry: true });
-        else if (action === "open_audio_settings") openMain("settings");
-        else if (action === "start_rewind") void startRewind();
+        switch (action) {
+          case "retry_speech":
+            void autoSetup({ retry: true });
+            break;
+          case "open_audio_settings":
+            openMain("settings");
+            break;
+          case "start_rewind":
+            void startRewind();
+            break;
+          default:
+            action satisfies never;
+        }
       }),
       listenEvent(EVENTS.TRAY_PANEL_SET_HIDE_TEXT, (hideText) => {
         useAppStore.getState().updateSettings({ hideText });
