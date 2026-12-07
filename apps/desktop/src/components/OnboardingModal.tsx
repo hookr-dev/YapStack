@@ -12,6 +12,8 @@ import {
   eventToGlobalBinding,
   shortcutCaptureActive,
   getBinding,
+  dictationBinding,
+  dictationShortcutId,
 } from "@/lib/shortcuts";
 import {
   suspendGlobalShortcuts,
@@ -749,9 +751,7 @@ function ReadyStep({ onFinish }: { onFinish: () => void }) {
   const [recording, setRecording] = useState(false);
 
   const defaultSlot = dictation.slots[0];
-  const defaultSlotBinding = defaultSlot
-    ? shortcutBindings[`global.dictation-${defaultSlot.id}`] ?? defaultSlot.defaultBinding ?? ""
-    : "";
+  const defaultSlotBinding = defaultSlot ? dictationBinding(defaultSlot, shortcutBindings) : "";
 
   const handleDictationToggle = useCallback(
     (checked: boolean) => {
@@ -769,7 +769,7 @@ function ReadyStep({ onFinish }: { onFinish: () => void }) {
       updateSettings({
         shortcutBindings: {
           ...shortcutBindings,
-          [`global.dictation-${defaultSlot.id}`]: binding,
+          [dictationShortcutId(defaultSlot.id)]: binding,
         },
       });
     },

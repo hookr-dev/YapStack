@@ -4,7 +4,7 @@ import { LogicalSize } from "@tauri-apps/api/dpi";
 import { ArrowDownToLine, ArrowUpToLine, GripVertical } from "lucide-react";
 import { EVENTS, emitEvent, listenEvent, type InsightStateEvent } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
-import { cn, isMac } from "@/lib/utils";
+import { cn, isMac, press } from "@/lib/utils";
 import {
   HudIconButton,
   InsightContent,
@@ -13,7 +13,6 @@ import {
   type InsightActions,
 } from "./InsightParts";
 import { INSIGHT_CARD_WIDTH, inDockZone } from "./dock";
-import { press } from "./util";
 
 /** How long the card has to stay put after a move before a drag counts as
  *  released. The window reports moves, not the end of a drag. */
@@ -90,7 +89,7 @@ export function InsightCard() {
       void emitEvent(EVENTS.INSIGHT_CHANGE_ACTIVE, { insightId });
     },
     off: () => void emitEvent(EVENTS.INSIGHT_HIDE_REQUEST),
-    openSettings: () => void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, "settings"),
+    openSettings: () => void emitEvent(EVENTS.SHELL_OPEN_MAIN, "settings"),
   };
   return (
     <div

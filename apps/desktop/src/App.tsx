@@ -5,7 +5,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { AppLayout } from "@/components/AppLayout";
 import { useAppStore } from "@/stores/appStore";
-import type { ThemeMode } from "@/stores/appStore";
+import { applyTheme } from "@/lib/theme";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useDictation } from "@/hooks/useDictation";
 import { useInsightEngine } from "@/hooks/useInsightEngine";
@@ -18,7 +18,6 @@ import { DictationPill } from "@/components/DictationPill";
 import { InsightCard } from "@/components/insight/InsightCard";
 import { QuitConfirmDialog } from "@/components/QuitConfirmDialog";
 import { FirstCloseNotice, type FirstCloseChoice } from "@/components/FirstCloseNotice";
-import { commands } from "@/lib/tauri";
 import { isMac } from "@/lib/utils";
 import { WINDOWS } from "@/lib/events";
 
@@ -29,21 +28,6 @@ interface WindowPosition {
   y: number;
   width: number;
   height: number;
-}
-
-function applyThemeClass(theme: ThemeMode) {
-  const root = document.documentElement;
-  if (theme === "dark") {
-    root.classList.add("dark");
-  } else if (theme === "light") {
-    root.classList.remove("dark");
-  } else {
-    const prefersDark = window.matchMedia(
-      "(prefers-color-scheme: dark)",
-    ).matches;
-    root.classList.toggle("dark", prefersDark);
-  }
-  syncWindowBackground();
 }
 
 /** Paints the native window in the theme's `--background`, so showing,
@@ -76,16 +60,7 @@ function MainApp() {
   useAmbientFeed();
 
   // Apply theme on mount and when setting changes
-  useEffect(() => {
-    applyThemeClass(theme);
-
-    if (theme === "system") {
-      const mq = window.matchMedia("(prefers-color-scheme: dark)");
-      const handler = () => applyThemeClass("system");
-      mq.addEventListener("change", handler);
-      return () => mq.removeEventListener("change", handler);
-    }
-  }, [theme]);
+  useEffect(() => applyTheme(theme, syncWindowBackground), [theme]);
 
   // Restore window position on mount, save on move/resize
   useEffect(() => {
@@ -181,7 +156,7 @@ function MainApp() {
       void exit(0);
       return;
     }
-    if (choice === "pause") void commands.stopCapture();
+    if (choice === "pause") void useAppStore.getState().pauseRewind();
     void getCurrentWindow().hide();
   };
 
