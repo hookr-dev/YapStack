@@ -134,7 +134,8 @@ struct DictationSettings: View {
     }
 
     private func aiSummary(_ slot: DictationSlot) -> String {
-        switch (slot.model, ai.resolve(.dictation(slot.model))) {
+        guard slot.rewritesText else { return slot.model == .off ? "Off" : "No instructions" }
+        return switch (slot.model, ai.resolve(.dictation(slot.model))) {
         case (.off, _): "Off"
         case (_, .unavailable): "Unavailable"
         case (.inherit, _): "Follows default"
