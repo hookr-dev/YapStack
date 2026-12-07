@@ -1,0 +1,49 @@
+{
+  "connections": [
+    { "id": "c-cloud", "name": "OpenAI", "kind": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-test" },
+    { "id": "c-local", "name": "Ollama", "kind": "custom", "baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "" }
+  ],
+  "profiles": [
+    { "id": "p-chat", "name": "Chat default", "connectionId": "c-cloud", "model": "gpt-chat" },
+    { "id": "p-actions", "name": "Actions default", "connectionId": "c-cloud", "model": "gpt-actions" },
+    { "id": "p-picked", "name": "Local llama", "connectionId": "c-local", "model": "llama-picked" },
+    { "id": "p-orphan", "name": "Orphan", "connectionId": "c-deleted", "model": "orphan-model" }
+  ],
+  "assignments": {
+    "both": { "chatProfileId": "p-chat", "aiActionsProfileId": "p-actions" },
+    "chatOnly": { "chatProfileId": "p-chat", "aiActionsProfileId": null },
+    "none": { "chatProfileId": null, "aiActionsProfileId": null },
+    "missingProfile": { "chatProfileId": "p-deleted", "aiActionsProfileId": "p-deleted" },
+    "missingConnection": { "chatProfileId": "p-orphan", "aiActionsProfileId": "p-orphan" }
+  },
+  "cases": [
+    { "name": "chat, no override, uses the main default", "assignments": "both", "request": { "usage": "chat", "override": null }, "expected": { "status": "ready", "source": "main-default", "connectionId": "c-cloud", "model": "gpt-chat" } },
+    { "name": "chat, valid override wins", "assignments": "both", "request": { "usage": "chat", "override": "p-picked" }, "expected": { "status": "ready", "source": "override", "connectionId": "c-local", "model": "llama-picked" } },
+    { "name": "chat, override whose Profile was deleted is skipped", "assignments": "both", "request": { "usage": "chat", "override": "p-deleted" }, "expected": { "status": "ready", "source": "main-default", "connectionId": "c-cloud", "model": "gpt-chat" } },
+    { "name": "chat, override whose Connection was deleted is unavailable, not skipped", "assignments": "both", "request": { "usage": "chat", "override": "p-orphan" }, "expected": { "status": "unavailable", "source": "override", "reason": "missing-connection", "message": "Profile \"Orphan\" points at a deleted Connection. Open Settings → AI to fix." } },
+    { "name": "chat, valid override with no defaults", "assignments": "none", "request": { "usage": "chat", "override": "p-picked" }, "expected": { "status": "ready", "source": "override", "connectionId": "c-local", "model": "llama-picked" } },
+    { "name": "chat, no override and no default is not set up", "assignments": "none", "request": { "usage": "chat", "override": null }, "expected": { "status": "unavailable", "source": null, "reason": "not-set-up", "message": "No AI Profile assigned. Open Settings → AI to set one up." } },
+    { "name": "chat, deleted override and no default is not set up", "assignments": "none", "request": { "usage": "chat", "override": "p-deleted" }, "expected": { "status": "unavailable", "source": null, "reason": "not-set-up", "message": "No AI Profile assigned. Open Settings → AI to set one up." } },
+    { "name": "chat, main default names a deleted Profile", "assignments": "missingProfile", "request": { "usage": "chat", "override": null }, "expected": { "status": "unavailable", "source": "main-default", "reason": "missing-profile", "message": "AI Profile \"p-deleted\" not found. Open Settings → AI to reassign." } },
+    { "name": "chat, main default names a deleted Connection", "assignments": "missingConnection", "request": { "usage": "chat", "override": null }, "expected": { "status": "unavailable", "source": "main-default", "reason": "missing-connection", "message": "Profile \"Orphan\" points at a deleted Connection. Open Settings → AI to fix." } },
+
+    { "name": "actions, no override, uses the actions default", "assignments": "both", "request": { "usage": "actions", "override": null }, "expected": { "status": "ready", "source": "usage-default", "connectionId": "c-cloud", "model": "gpt-actions" } },
+    { "name": "actions, valid override wins over the actions default", "assignments": "both", "request": { "usage": "actions", "override": "p-picked" }, "expected": { "status": "ready", "source": "override", "connectionId": "c-local", "model": "llama-picked" } },
+    { "name": "actions, override whose Profile was deleted is skipped", "assignments": "both", "request": { "usage": "actions", "override": "p-deleted" }, "expected": { "status": "ready", "source": "usage-default", "connectionId": "c-cloud", "model": "gpt-actions" } },
+    { "name": "actions, override whose Connection was deleted is unavailable", "assignments": "both", "request": { "usage": "actions", "override": "p-orphan" }, "expected": { "status": "unavailable", "source": "override", "reason": "missing-connection", "message": "Profile \"Orphan\" points at a deleted Connection. Open Settings → AI to fix." } },
+    { "name": "actions, no actions default does not borrow the chat default", "assignments": "chatOnly", "request": { "usage": "actions", "override": null }, "expected": { "status": "unavailable", "source": null, "reason": "not-set-up", "message": "No AI Profile assigned. Open Settings → AI to set one up." } },
+    { "name": "actions, actions default names a deleted Profile", "assignments": "missingProfile", "request": { "usage": "actions", "override": null }, "expected": { "status": "unavailable", "source": "usage-default", "reason": "missing-profile", "message": "AI Profile \"p-deleted\" not found. Open Settings → AI to reassign." } },
+    { "name": "actions, actions default names a deleted Connection", "assignments": "missingConnection", "request": { "usage": "actions", "override": null }, "expected": { "status": "unavailable", "source": "usage-default", "reason": "missing-connection", "message": "Profile \"Orphan\" points at a deleted Connection. Open Settings → AI to fix." } },
+
+    { "name": "dictation, slot with a Profile uses it", "assignments": "both", "request": { "usage": "dictation", "choice": "p-picked" }, "expected": { "status": "ready", "source": "item", "connectionId": "c-local", "model": "llama-picked" } },
+    { "name": "dictation, slot without a Profile is off, even with defaults set", "assignments": "both", "request": { "usage": "dictation", "choice": null }, "expected": { "status": "off" } },
+    { "name": "dictation, slot without a Profile is off with no defaults", "assignments": "none", "request": { "usage": "dictation", "choice": null }, "expected": { "status": "off" } },
+    { "name": "dictation, slot names a deleted Profile", "assignments": "both", "request": { "usage": "dictation", "choice": "p-deleted" }, "expected": { "status": "unavailable", "source": "item", "reason": "missing-profile", "message": "AI Profile \"p-deleted\" not found. Open Settings → AI to reassign." } },
+    { "name": "dictation, slot names a deleted Connection", "assignments": "both", "request": { "usage": "dictation", "choice": "p-orphan" }, "expected": { "status": "unavailable", "source": "item", "reason": "missing-connection", "message": "Profile \"Orphan\" points at a deleted Connection. Open Settings → AI to fix." } },
+
+    { "name": "insights, Insight with a Profile uses it", "assignments": "both", "request": { "usage": "insights", "choice": "p-picked" }, "expected": { "status": "ready", "source": "item", "connectionId": "c-local", "model": "llama-picked" } },
+    { "name": "insights, Insight without a Profile is not set up, even with defaults set", "assignments": "both", "request": { "usage": "insights", "choice": null }, "expected": { "status": "unavailable", "source": null, "reason": "not-set-up", "message": "No AI Profile assigned. Open Settings → AI to set one up." } },
+    { "name": "insights, Insight names a deleted Profile", "assignments": "both", "request": { "usage": "insights", "choice": "p-deleted" }, "expected": { "status": "unavailable", "source": "item", "reason": "missing-profile", "message": "AI Profile \"p-deleted\" not found. Open Settings → AI to reassign." } },
+    { "name": "insights, Insight names a deleted Connection", "assignments": "both", "request": { "usage": "insights", "choice": "p-orphan" }, "expected": { "status": "unavailable", "source": "item", "reason": "missing-connection", "message": "Profile \"Orphan\" points at a deleted Connection. Open Settings → AI to fix." } }
+  ]
+}

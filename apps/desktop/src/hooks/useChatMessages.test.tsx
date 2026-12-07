@@ -16,13 +16,13 @@ const {
   getChatMessagesMock,
   insertChatMessageMock,
   getChatContextProfileIdMock,
-  resolveAndCreateClientMock,
+  createAIClientForConnectionMock,
   streamChatWithToolsMock,
 } = vi.hoisted(() => ({
   getChatMessagesMock: vi.fn(),
   insertChatMessageMock: vi.fn(),
   getChatContextProfileIdMock: vi.fn(),
-  resolveAndCreateClientMock: vi.fn(),
+  createAIClientForConnectionMock: vi.fn(),
   streamChatWithToolsMock: vi.fn(),
 }));
 
@@ -52,7 +52,7 @@ vi.mock("@/lib/ai", async () => {
   const actual = await vi.importActual<typeof import("@/lib/ai")>("@/lib/ai");
   return {
     ...actual,
-    resolveAndCreateClient: resolveAndCreateClientMock,
+    createAIClientForConnection: createAIClientForConnectionMock,
     streamChatWithTools: streamChatWithToolsMock,
   };
 });
@@ -100,8 +100,20 @@ beforeEach(() => {
   getChatMessagesMock.mockResolvedValue([]);
   insertChatMessageMock.mockResolvedValue(undefined);
   getChatContextProfileIdMock.mockResolvedValue(null);
-  resolveAndCreateClientMock.mockReturnValue({ client: {}, model: "m" });
-  useAppStore.setState({ syncAppliedSeq: 0 });
+  createAIClientForConnectionMock.mockReturnValue({});
+  useAppStore.setState((s) => ({
+    syncAppliedSeq: 0,
+    settings: {
+      ...s.settings,
+      aiConfig: {
+        connections: [
+          { id: "c", name: "OpenAI", kind: "openai", baseUrl: "https://api.openai.com/v1", apiKey: "sk-x" },
+        ],
+        profiles: [{ id: "p", name: "Chat", connectionId: "c", model: "m" }],
+        assignments: { chatProfileId: "p", aiActionsProfileId: "p" },
+      },
+    },
+  }));
 });
 
 // B2: chat_messages is synced, but the hook only read it on context change —

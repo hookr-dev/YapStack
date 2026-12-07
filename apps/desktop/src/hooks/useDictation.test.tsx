@@ -115,7 +115,7 @@ async function dictate(slotId: string) {
   await waitFor(() => expect(insertDictationHistoryMock).toHaveBeenCalled(), { timeout: 3000 });
 }
 
-function setSlot(outputAction: "paste" | "clipboard") {
+function setSlot(outputAction: "paste" | "clipboard", profileId: string | null = "p-a") {
   useAppStore.setState((s) => ({
     enginePhase: "ready",
     captureStatus: { state: "Capturing" } as never,
@@ -133,7 +133,7 @@ function setSlot(outputAction: "paste" | "clipboard") {
             id: "slot-clean",
             name: "Clean & Focus",
             enabled: true,
-            profileId: "p-a",
+            profileId,
             prompt: "Clean this up.",
             outputAction,
             defaultBinding: "Control+Shift+C",
@@ -227,5 +227,33 @@ describe("useDictation AI rewrite failure", () => {
     expect(insertDictationHistoryMock).toHaveBeenCalledWith(
       expect.objectContaining({ ai_enabled: 1 }),
     );
+  });
+
+  it("surfaces an unavailable model and never falls back to the chat default", async () => {
+    setSlot("paste", "p-deleted");
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(providerFetchMock).not.toHaveBeenCalled();
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, true);
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, {
+        state: "pasted-raw",
+        reason: 'AI Profile "p-deleted" not found. Open Settings → AI to reassign.',
+      }),
+    );
+  });
+
+  it("sends nothing to a model when the slot's AI is off", async () => {
+    setSlot("paste", null);
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(providerFetchMock).not.toHaveBeenCalled();
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, true);
+    expect(bubbleStates()).not.toContain("processing");
+    expect(toast.error).not.toHaveBeenCalled();
   });
 });

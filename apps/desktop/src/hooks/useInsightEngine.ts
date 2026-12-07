@@ -3,8 +3,9 @@ import { useAppStore } from "@/stores/appStore";
 import {
   assembleTranscriptContext,
   isVisibleSegment,
-  resolveAndCreateClient,
+  createAIClientForConnection,
 } from "@/lib/ai";
+import { resolveModel } from "@/lib/ai-config";
 import {
   EMPTY_RESULT_PLACEHOLDER,
   PREVIOUS_CONTEXT_MAX_CHARS,
@@ -163,24 +164,22 @@ export function useInsightEngine() {
       insight: Insight,
       allSegments: DbSegment[],
     ) {
-      let client;
-      let model;
-      try {
-        ({ client, model } = resolveAndCreateClient(
-          state.settings.aiConfig,
-          insight.profileId,
-        ));
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        log.warn(`fire: profile resolution failed — ${msg}`, "insights");
+      const resolution = resolveModel(state.settings.aiConfig, {
+        usage: "insights",
+        choice: insight.profileId,
+      });
+      if (resolution.status === "unavailable") {
+        log.warn(`fire: profile resolution failed — ${resolution.message}`, "insights");
         // Back off to the ceiling: stamp the fire clock so the floor applies
         // and threshold fires stay suppressed until M elapses.
         lastFireAtRef.current = Date.now();
         erroredRef.current = true;
         state.setLiveInsightStatus("error");
-        state.setLiveInsightError(msg);
+        state.setLiveInsightError(resolution.message);
         return;
       }
+      const { model } = resolution;
+      const client = createAIClientForConnection(resolution.connection);
 
       // Only send *visible*, not-yet-sent segments (by id, order-independent).
       // The `visible` filter must match what assembleTranscriptContext emits and

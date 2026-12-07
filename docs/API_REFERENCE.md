@@ -1054,8 +1054,7 @@ Settings are stored via Zustand's `persist` middleware with `localStorage`. Sche
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `createAIClientForConnection` | `(connection: Connection) → OpenAI` | Creates an OpenAI client with kind-specific headers (blank key allowed for `custom`) |
-| `resolveProfile` | `(config: AIConfig, profileId: string \| null) → { profile, connection }` | Resolves a Profile id to its Profile + Connection (throws if missing/dangling) |
-| `resolveAndCreateClient` | `(config: AIConfig, profileId: string \| null) → { client: OpenAI, model: string }` | Resolves a Profile and builds its client + model in one call |
+| `resolveModel` (`lib/ai-config.ts`) | `(config: AIConfig, request: ModelRequest) → ModelResolution` | The one model resolver. `request` is `{ usage: "chat" \| "actions", override }` or `{ usage: "dictation" \| "insights", choice }`. Precedence: a chat-bar override whose Profile exists, then the item's choice, then the usage default (actions), then the main default (chat). Returns `ready` (`source`, `connection`, `model`), `unavailable` (`source`, `reason`: `not-set-up` \| `missing-profile` \| `missing-connection`, `message`), or `off` for a dictation slot with no Profile. An unresolvable choice never falls through to another model. Cases live in `lib/model-resolver-vectors.json` |
 | `fetchCustomModels` | `(baseUrl: string, apiKey?: string) → Promise<string[]>` | Fetches the `/models` catalog for a Connection |
 | `shouldAutoRefreshModels` | `(args) → boolean` | Whether the editor should re-fetch the catalog on save (endpoint or key changed) |
 | `chatContextKey` | `(ctx: ChatContext) → string` | Returns context identity string for chat message persistence |

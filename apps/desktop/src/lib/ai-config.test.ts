@@ -1,11 +1,13 @@
 import { describe, it, expect } from "vitest";
 import {
   migrateLegacyAISettings,
-  resolveProfile,
+  resolveModel,
   type LegacyAISettings,
   type LegacyDictationSlot,
+  type ModelRequest,
 } from "./ai-config";
 import type { AIConfig } from "./ai";
+import vectors from "./model-resolver-vectors.json";
 
 // Mirrors the pre-refactor default for the `custom` provider so the test
 // fixture matches what the migration's isProviderConfigured() check expects.
@@ -310,40 +312,27 @@ describe("migrateLegacyAISettings", () => {
   });
 });
 
-describe("resolveProfile", () => {
-  const config: AIConfig = {
-    connections: [
-      {
-        id: "conn-1",
-        name: "OpenAI",
-        kind: "openai",
-        baseUrl: "https://api.openai.com/v1",
-        apiKey: "sk-test",
-      },
-    ],
-    profiles: [
-      { id: "prof-1", name: "Fast", connectionId: "conn-1", model: "gpt-5.4-mini" },
-      { id: "prof-orphan", name: "Orphan", connectionId: "missing", model: "x" },
-    ],
-    assignments: { chatProfileId: "prof-1", aiActionsProfileId: "prof-1" },
-  };
+// The matrix lives as JSON so a later port of the resolver to another
+// language is held to the same cases.
+describe("resolveModel vectors", () => {
+  const assignments = vectors.assignments as Record<string, AIConfig["assignments"]>;
 
-  it("returns null for null profileId", () => {
-    expect(resolveProfile(config, null)).toBeNull();
-  });
-
-  it("returns null for a missing profileId", () => {
-    expect(resolveProfile(config, "does-not-exist")).toBeNull();
-  });
-
-  it("returns null when the profile's connectionId points at no connection", () => {
-    expect(resolveProfile(config, "prof-orphan")).toBeNull();
-  });
-
-  it("returns the resolved pair for a valid profileId", () => {
-    expect(resolveProfile(config, "prof-1")).toEqual({
-      connection: config.connections[0],
-      model: "gpt-5.4-mini",
-    });
+  it.each(vectors.cases)("$name", ({ assignments: key, request, expected }) => {
+    const config: AIConfig = {
+      connections: vectors.connections as AIConfig["connections"],
+      profiles: vectors.profiles,
+      assignments: assignments[key],
+    };
+    const result = resolveModel(config, request as ModelRequest);
+    if (result.status === "ready") {
+      expect({
+        status: result.status,
+        source: result.source,
+        connectionId: result.connection.id,
+        model: result.model,
+      }).toEqual(expected);
+    } else {
+      expect(result).toEqual(expected);
+    }
   });
 });
