@@ -8,3 +8,8 @@ YapWidgets/Info.plist
 YapWidgets/YapWidgets.entitlements
 .build/
 DerivedData/
+# Built by scripts/build-ios-ffi.sh.
+Packages/YapPolish/YapStackMobileFFI.xcframework/
+Packages/YapPolish/Sources/YapPolish/yapstack_mobile_ffi.swift
+Packages/YapLibrary/YapStackMobileFFIFull.xcframework/
+Packages/YapLibrary/Sources/YapMobileFFI/yapstack_mobile_ffi.swift

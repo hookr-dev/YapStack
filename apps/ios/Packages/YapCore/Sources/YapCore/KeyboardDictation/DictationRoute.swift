@@ -81,16 +81,24 @@ public struct InKeyboardReadiness: Equatable, Sendable {
 }
 
 extension InKeyboardReadiness.Blocker {
-    /// Why the keyboard's own speech can't run, in at most three short words so it fits an iPhone
-    /// SE's strip. Nil when opening the app is how the person set things up: the keyboard's speech
-    /// is off, or Full Access or the microphone still has to be allowed there.
-    public var handoffReason: String? {
+    /// Why the keyboard's own speech can't run: a label short enough for an iPhone SE's strip,
+    /// and the sentence VoiceOver and the compact face read.
+    public struct HandoffReason: Equatable, Sendable {
+        public let label: String
+        public let headline: String
+    }
+
+    /// Nil when opening the app is how the person set things up: the keyboard's speech is off,
+    /// or Full Access still has to be allowed.
+    public var handoffReason: HandoffReason? {
         switch self {
-        case .turnedOff, .noFullAccess, .microphoneNotGranted: nil
-        case .recognizerUnavailable: "Speech unavailable"
-        case .speechAssetNotInstalled: "Speech not installed"
-        case .lowMemory: "Low memory"
-        case .heldOffAfterFailures: "Failed twice"
+        case .turnedOff, .noFullAccess: nil
+        case .microphoneNotGranted: HandoffReason(label: "Needs microphone", headline: "The keyboard needs microphone access.")
+        case .recognizerUnavailable: HandoffReason(label: "Speech unavailable", headline: "Speech recognition isn't available here.")
+        case .speechAssetNotInstalled: HandoffReason(label: "Speech not installed", headline: "Speech for this language isn't installed.")
+        case .lowMemory: HandoffReason(label: "Low memory", headline: "The keyboard is low on memory.")
+        case .heldOffAfterFailures:
+            HandoffReason(label: "Dictation paused", headline: "Dictation failed twice, so it's paused for an hour.")
         }
     }
 }

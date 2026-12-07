@@ -21,7 +21,6 @@ struct DictationRouteTests {
         let gates: [(WritableKeyPath<InKeyboardReadiness, Bool>, InKeyboardReadiness.Blocker)] = [
             (\.isEnabled, .turnedOff),
             (\.hasFullAccess, .noFullAccess),
-            (\.microphoneGranted, .microphoneNotGranted),
         ]
         for (gate, blocker) in gates {
             var readiness = ready
@@ -33,16 +32,17 @@ struct DictationRouteTests {
 
     @Test func speechThatCantRunSaysWhyInsteadOfSwitchingEngines() {
         let gates: [(WritableKeyPath<InKeyboardReadiness, Bool>, InKeyboardReadiness.Blocker, String)] = [
+            (\.microphoneGranted, .microphoneNotGranted, "Needs microphone"),
             (\.recognizerAvailable, .recognizerUnavailable, "Speech unavailable"),
             (\.speechAssetInstalled, .speechAssetNotInstalled, "Speech not installed"),
-            (\.isHeldOff, .heldOffAfterFailures, "Failed twice"),
+            (\.isHeldOff, .heldOffAfterFailures, "Dictation paused"),
         ]
         for (gate, blocker, reason) in gates {
             var readiness = ready
             readiness[keyPath: gate] = gate == \.isHeldOff
             #expect(readiness.blocker == blocker)
             #expect(DictationRoute.decide(warmSessionReady: false, inKeyboard: readiness) == .cannotDictateHere(blocker))
-            #expect(blocker.handoffReason == reason)
+            #expect(blocker.handoffReason?.label == reason)
         }
     }
 
@@ -50,12 +50,18 @@ struct DictationRouteTests {
         var readiness = ready
         readiness.availableMemory = InKeyboardReadiness.minimumAvailableMemory - 1
         #expect(DictationRoute.decide(warmSessionReady: false, inKeyboard: readiness) == .cannotDictateHere(.lowMemory))
-        #expect(InKeyboardReadiness.Blocker.lowMemory.handoffReason == "Low memory")
+        #expect(InKeyboardReadiness.Blocker.lowMemory.handoffReason?.label == "Low memory")
         readiness.availableMemory = InKeyboardReadiness.minimumAvailableMemory
         #expect(readiness.blocker == nil)
     }
 
     @Test func nothingKnownOpensTheApp() {
         #expect(DictationRoute.decide(warmSessionReady: false, inKeyboard: .unknown) == .openApp)
+    }
+
+    @Test func theHoldOffSaysItIsTemporary() {
+        let reason = InKeyboardReadiness.Blocker.heldOffAfterFailures.handoffReason
+        #expect(reason?.headline == "Dictation failed twice, so it's paused for an hour.")
+        #expect(reason.map { $0.label.split(separator: " ").count <= 3 } == true)
     }
 }
