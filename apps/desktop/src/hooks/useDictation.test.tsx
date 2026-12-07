@@ -149,6 +149,10 @@ function setSlot(outputAction: "paste" | "clipboard", model: SlotModelChoice = M
   }));
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(emit).mockResolvedValue(undefined);
@@ -182,6 +186,27 @@ describe("useDictation AI rewrite failure", () => {
       );
     },
   );
+
+  it("leaves the bubble up when a new dictation starts before the failure bubble times out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(401, { error: { message: "Incorrect API key provided" } }),
+    );
+    renderHook(() => useDictation());
+    await dictate("slot-clean");
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, expect.objectContaining({ state: "pasted-raw" })),
+    );
+    const failedAt = Date.now();
+
+    vi.advanceTimersByTime(2000);
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }));
+    await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalledTimes(2));
+    vi.mocked(commands.hideOverlayPanel).mockClear();
+    vi.advanceTimersByTime(6000 - (Date.now() - failedAt));
+
+    expect(commands.hideOverlayPanel).not.toHaveBeenCalled();
+  });
 
   it("opens the AI settings tab when the bubble asks", async () => {
     renderHook(() => useDictation());
@@ -264,6 +289,26 @@ describe("useDictation paste permission", () => {
     expect(action.label).toBe(PASTE_BLOCKED_ACTION);
     action.onClick({} as never);
     expect(useAppStore.getState().welcomeVisibility).toBe("open-at-blocked");
+  });
+
+  it("keeps a failed AI rewrite on the bubble and toasts only the blocked paste", async () => {
+    setSlot("paste");
+    vi.mocked(commands.checkAccessibilityPermission).mockResolvedValueOnce({ status: "ok", data: "NotDetermined" });
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(401, { error: { message: "Incorrect API key provided" } }),
+    );
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, {
+        state: "copied-raw",
+        reason: "The API key was rejected.",
+      }),
+    );
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledWith(PASTE_BLOCKED_TITLE, expect.anything());
   });
 
   it("pastes when Accessibility is allowed and System Events hasn't been asked yet", async () => {
