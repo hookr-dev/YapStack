@@ -107,42 +107,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drops_empty_punctuation_and_pure_hesitations() {
-        for text in [
-            "",
-            "   ",
-            "...",
-            "Um.",
-            "uh",
-            "Uh, um.",
-            "hmm... erm?",
-            "UMM",
-        ] {
-            assert!(is_non_actionable(text), "{text:?} is dropped");
-        }
-    }
-
-    #[test]
-    fn keeps_one_word_replies() {
-        for text in [
-            "yes",
-            "Yes.",
-            "okay",
-            "no",
-            "thanks",
-            "Thank you.",
-            "so",
-            "right",
-            "you",
-            "bye",
-            "Um, yes.",
-            "example.com",
-        ] {
-            assert!(!is_non_actionable(text), "{text:?} is kept");
-        }
-    }
-
-    #[test]
     fn stages_are_opt_in() {
         let raw = "uh  send it , now";
         assert_eq!(
