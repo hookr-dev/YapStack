@@ -264,8 +264,8 @@ export function Ambient() {
       },
       installUpdate: () => void emitEvent(EVENTS.SHELL_RUN, "install_update"),
       // The toast has done its job once its fix is under way.
-      deliveryAction: (action) => {
-        void emitEvent(EVENTS.AMBIENT_DELIVERY_ACTION, action);
+      openAISettings: () => {
+        void emitEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS);
         const done = flashing.current?.flash;
         flashing.current = null;
         timers.clear("flash");

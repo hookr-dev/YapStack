@@ -96,8 +96,7 @@ const MENU_BAR: AmbientDisplay = { kind: "pill", anchor: "top" };
 const delivered = (d: Partial<DeliveryFlash> = {}): DeliveryFlash => ({
   kind: "delivered",
   delivery: "pasted",
-  aiFailed: false,
-  pasteBlocked: false,
+  reason: null,
   ...d,
 });
 
@@ -153,12 +152,13 @@ describe("Ambient", () => {
     expect(handlers[EVENTS.DICTATION_STATE]).toBeUndefined();
   });
 
-  it("toasts a delivery that needs the user for longer, with its fix", async () => {
+  it("toasts a failed AI rewrite for longer, with its reason and Open provider", async () => {
     await mount(NOTCH);
     vi.useFakeTimers();
-    await fire(EVENTS.AMBIENT_FLASH, delivered({ aiFailed: true }));
+    await fire(EVENTS.AMBIENT_FLASH, delivered({ reason: "The AI rewrite failed." }));
     expect(screen.getByText("Pasted as spoken")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "AI settings" })).toBeInTheDocument();
+    expect(screen.getByText("The AI rewrite failed.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open provider" })).toBeInTheDocument();
     await tick(FLASH_MS);
     expect(screen.getByText("Pasted as spoken")).toBeInTheDocument();
     await tick(ATTENTION_MS - FLASH_MS);
@@ -166,17 +166,17 @@ describe("Ambient", () => {
     expect(screen.queryByText("Pasted as spoken")).not.toBeInTheDocument();
   });
 
-  it("hands a toast's fix to main and closes the toast", async () => {
+  it("hands Open provider to main and closes the toast", async () => {
     await mount(NOTCH);
-    await fire(EVENTS.AMBIENT_FLASH, delivered({ delivery: "copied", pasteBlocked: true }));
-    expect(screen.getByText("Copied, not pasted")).toBeInTheDocument();
-    act(() => screen.getByRole("button", { name: "Allow paste" }).click());
+    await fire(EVENTS.AMBIENT_FLASH, delivered({ delivery: "copied", reason: "The AI rewrite failed." }));
+    expect(screen.getByText("Copied as spoken")).toBeInTheDocument();
+    act(() => screen.getByRole("button", { name: "Open provider" }).click());
     await flush();
     await endFades();
-    expect(emitted(EVENTS.AMBIENT_DELIVERY_ACTION)).toEqual(["paste-permission"]);
+    expect(emitted(EVENTS.DICTATION_OPEN_AI_SETTINGS)).toHaveLength(1);
     // The button press doesn't open the card underneath.
     expect(screen.queryByText("Open YapStack")).not.toBeInTheDocument();
-    expect(screen.queryByText("Copied, not pasted")).not.toBeInTheDocument();
+    expect(screen.queryByText("Copied as spoken")).not.toBeInTheDocument();
   });
 
   it("holds a toast while the pointer rests on it", async () => {

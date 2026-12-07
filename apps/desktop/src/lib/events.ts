@@ -197,7 +197,6 @@ export const EVENTS = {
   AMBIENT_SNAPSHOT: "ambient:snapshot",
   AMBIENT_REQUEST_SNAPSHOT: "ambient:request-snapshot",
   AMBIENT_FLASH: "ambient:flash",
-  AMBIENT_DELIVERY_ACTION: "ambient:delivery-action",
 
   /** Rust → every window: an overlay panel was shown or hidden. */
   OVERLAY_PANEL_VISIBILITY: "overlay-panel:visibility",
@@ -209,6 +208,9 @@ export const EVENTS = {
 
   // Dictation
   DICTATION_STATE: "dictation:state",
+  /** Any window → main: open the settings for the AI provider a dictation
+   *  rewrite failed on. */
+  DICTATION_OPEN_AI_SETTINGS: "dictation:open-ai-settings",
 
   // Live insights. Main owns the state and pushes it to the torn-off card
   // (and, docked, to the ambient surface inside its snapshot); the surfaces
@@ -305,19 +307,13 @@ export type AmbientFlash =
 /** Where a dictation's text went. */
 export type Delivery = "pasted" | "copied" | "note-created";
 
-/** A dictation was delivered. `aiFailed`: its AI rewrite didn't run, so the
- *  words went out as spoken. `pasteBlocked`: paste lacked the permission, so
- *  the text was copied instead. */
+/** A dictation was delivered. `reason`: why its AI rewrite failed, so the
+ *  words went out as spoken; null when the rewrite ran or wasn't asked for. */
 export interface DeliveryFlash {
   kind: "delivered";
   delivery: Delivery;
-  aiFailed: boolean;
-  pasteBlocked: boolean;
+  reason: string | null;
 }
-
-/** Payload for {@link EVENTS.AMBIENT_DELIVERY_ACTION}: the fix a delivery
- *  toast offered and the user pressed. Main carries it out. */
-export type DeliveryAction = "ai-settings" | "paste-permission";
 
 export interface OverlayPanelVisibility {
   label: string;
@@ -365,7 +361,7 @@ type EventPayloadMap = {
   [EVENTS.AMBIENT_SNAPSHOT]: AmbientSnapshot;
   [EVENTS.AMBIENT_REQUEST_SNAPSHOT]: void;
   [EVENTS.AMBIENT_FLASH]: AmbientFlash;
-  [EVENTS.AMBIENT_DELIVERY_ACTION]: DeliveryAction;
+  [EVENTS.DICTATION_OPEN_AI_SETTINGS]: void;
   [EVENTS.OVERLAY_PANEL_VISIBILITY]: OverlayPanelVisibility;
   [EVENTS.APP_CONFIRM_QUIT]: void;
   [EVENTS.APP_QUIT_CONFIRMED]: void;

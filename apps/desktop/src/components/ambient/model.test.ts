@@ -39,7 +39,7 @@ const presence = (p: Partial<ShellPresence>): ShellPresence => ({
 const IDLE: Activity = { kind: "idle", rewindOn: true };
 const RECORDING: Activity = { kind: "recording", startedAt: 1000, title: "Standup" };
 const SAVED: AmbientFlash = { kind: "saved", title: "Standup", seconds: 90 };
-const PASTED: AmbientFlash = { kind: "delivered", delivery: "pasted", aiFailed: false, pasteBlocked: false };
+const PASTED: AmbientFlash = { kind: "delivered", delivery: "pasted", reason: null };
 const state = (s: Partial<AmbientState>): AmbientState => ({ ...INITIAL, ...s });
 
 describe("activityOf", () => {

@@ -111,10 +111,15 @@ afterEach(() => {
 describe("useDictation outcome hold", () => {
   it("does not let the last dictation's outcome timer hide the next dictation's pill", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(commands.clipboardPaste).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Internal", message: "nope" },
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
     renderHook(() => useDictation());
     await dictate();
     await vi.advanceTimersByTimeAsync(0);
-    expect(pillStates()[pillStates().length - 1]).toBe("pasted");
+    expect(pillStates()[pillStates().length - 1]).toBe("error");
 
     start();
     await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalledTimes(2));

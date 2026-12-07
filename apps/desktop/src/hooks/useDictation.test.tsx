@@ -139,7 +139,7 @@ describe("useDictation delivery", () => {
     setup({ outputAction: "clipboard" });
     await dictate("hello there");
     await waitFor(() => expect(flashes()).toHaveLength(1));
-    expect(flashes()[0]).toMatchObject({ delivery: "copied", aiFailed: false });
+    expect(flashes()[0]).toMatchObject({ delivery: "copied", reason: null });
     expect(pill("show")).toBe(1);
     expect(pill("hide")).toBeGreaterThan(0);
   });
@@ -152,7 +152,7 @@ describe("useDictation delivery", () => {
     setup({ profileId: "p1", prompt: "Tidy this" });
     await dictate("hello there");
     await waitFor(() => expect(flashes()).toHaveLength(1));
-    expect(flashes()[0]).toMatchObject({ delivery: "pasted", aiFailed: true });
+    expect(flashes()[0]).toMatchObject({ delivery: "pasted", reason: "The AI rewrite failed." });
     expect(commands.clipboardPaste).toHaveBeenCalledWith("hello there", true);
     expect(pill("show")).toBe(1);
   });
@@ -170,12 +170,12 @@ describe("useDictation delivery", () => {
     expect(pill("show")).toBe(2);
   });
 
-  it("opens the AI settings when the toast's fix is pressed", async () => {
+  it("opens the AI settings when Open provider is pressed", async () => {
     const navigateTo = vi.fn();
     useAppStore.setState({ navigateTo });
     setup();
-    await waitFor(() => expect(handlers[EVENTS.AMBIENT_DELIVERY_ACTION]).toBeDefined());
-    act(() => handlers[EVENTS.AMBIENT_DELIVERY_ACTION]("ai-settings"));
+    await waitFor(() => expect(handlers[EVENTS.DICTATION_OPEN_AI_SETTINGS]).toBeDefined());
+    act(() => handlers[EVENTS.DICTATION_OPEN_AI_SETTINGS](undefined));
     expect(navigateTo).toHaveBeenCalledWith("settings");
   });
 });
