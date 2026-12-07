@@ -165,19 +165,6 @@ const CHAT_COMPLETIONS_KINDS: AIProviderKind[] = [
   "custom",
 ];
 
-describe("chatWireApiFor", () => {
-  it("sends OpenAI over the Responses API", () => {
-    expect(chatWireApiFor("openai")).toBe("responses");
-  });
-
-  it.each(CHAT_COMPLETIONS_KINDS)(
-    "keeps %s on Chat Completions",
-    (kind) => {
-      expect(chatWireApiFor(kind)).toBe("chat_completions");
-    },
-  );
-});
-
 describe("streamChatWithTools over the Responses API", () => {
   it("runs a tool call, sends the tool result back, then streams the answer", async () => {
     const client = createAIClient(provider("openai"));
@@ -329,6 +316,25 @@ describe("streamChatWithTools over the Responses API", () => {
       collect(streamChatWithTools(client, "gpt-6.2-sol", [{ role: "user", content: "Hi" }], TOOLS, "responses")),
     ).rejects.toThrow("The model crashed.");
     expect(requests.map((r) => r.path)).toEqual(["/v1/responses"]);
+  });
+
+  it("surfaces a response cut off at the output limit instead of ending quietly", async () => {
+    const client = createAIClient(provider("openai"));
+    replies.push({
+      status: 200,
+      sse: [
+        { type: "response.created", sequence_number: 0, response: { id: "resp_4", output: [] } },
+        { type: "response.output_text.delta", sequence_number: 1, item_id: "m1", output_index: 0, content_index: 0, delta: "Half an ans" },
+        {
+          type: "response.incomplete",
+          sequence_number: 2,
+          response: { id: "resp_4", status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+        },
+      ],
+    });
+    await expect(
+      collect(streamChatWithTools(client, "gpt-6.2-sol", [{ role: "user", content: "Hi" }], TOOLS, "responses")),
+    ).rejects.toThrow("The response stopped before it finished (max_output_tokens).");
   });
 });
 

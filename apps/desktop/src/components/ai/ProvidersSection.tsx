@@ -11,8 +11,8 @@ export function ProvidersSection() {
   return (
     <div className="space-y-2">
       <div>
-        <h4 className="text-[11px] font-medium uppercase text-muted-foreground">Providers</h4>
-        <p className="text-[11px] text-muted-foreground">
+        <h4 className="text-xs font-medium uppercase text-muted-foreground">Providers</h4>
+        <p className="text-sm text-muted-foreground">
           The AI services and local servers YapStack can use.
         </p>
       </div>

@@ -57,6 +57,15 @@ const RULES = Object.fromEntries(
   ]),
 ) as Record<AIProviderKind, { older: RegExp[]; notText: RegExp[] }>;
 
+/** What every model list calls each group. */
+export const GROUP_LABEL: Record<ModelGroup, string> = {
+  recommended: "Recommended",
+  added: "Added by you",
+  listed: "Listed",
+  more: "More models",
+  older: "Older models",
+};
+
 /** The groups a picker shows up front; the rest sit in collapsed groups. */
 export const UP_FRONT_GROUPS: ReadonlySet<ModelGroup> = new Set(["recommended", "added", "listed"]);
 
@@ -205,7 +214,7 @@ const GROUP_PENALTY: Record<ModelGroup, number> = { recommended: 0, added: 0, li
  * name or id wins outright; then matches at the start of a word, current
  * models before collapsed ones, and favorites get a lift.
  */
-export function searchScore(query: string, entry: SearchEntry): number | null {
+function searchScore(query: string, entry: SearchEntry): number | null {
   const q = query.trim().toLowerCase();
   if (q === "") return null;
   if (entry.name.toLowerCase() === q || entry.id.toLowerCase() === q) return 0;

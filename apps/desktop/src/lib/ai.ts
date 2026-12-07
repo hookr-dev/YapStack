@@ -500,27 +500,25 @@ export function describeModelListError(
   err: unknown,
   kind: AIProviderKind,
   baseUrl: string,
-): { failure: ModelListFailure; summary: string; detail?: string } {
+): { summary: string; detail?: string } {
   const failure = err instanceof ModelListError ? err.failure : "other";
   const host = displayAddress(baseUrl);
   switch (failure) {
     case "key-rejected":
-      return { failure, summary: "Key rejected. Check the key and try again." };
+      return { summary: "Key rejected. Check the key and try again." };
     case "unreachable":
       return {
-        failure,
         summary:
           PROVIDER_KINDS[kind].group === "local"
             ? `Can't reach ${host}. Is ${PROVIDER_KINDS[kind].name} running?`
             : `Can't reach ${host}. Check the address and your connection.`,
       };
     case "not-compatible":
-      return { failure, summary: `${host} didn't answer like an OpenAI-compatible server.` };
+      return { summary: `${host} didn't answer like an OpenAI-compatible server.` };
     case "timed-out":
-      return { failure, summary: `${host} took too long to answer.` };
+      return { summary: `${host} took too long to answer.` };
     case "other":
       return {
-        failure,
         summary: `Couldn't list models from ${host}.`,
         detail: err instanceof Error ? err.message : String(err),
       };
@@ -832,7 +830,7 @@ function messageText(content: ChatCompletionMessageParam["content"]): string {
 }
 
 /** Translate the loop's Chat Completions messages into Responses input items. */
-export function toResponsesInput(messages: ChatRequestMessage[]): ResponseInputItem[] {
+function toResponsesInput(messages: ChatRequestMessage[]): ResponseInputItem[] {
   const items: ResponseInputItem[] = [];
   for (const m of messages) {
     switch (m.role) {
@@ -866,16 +864,13 @@ export function toResponsesInput(messages: ChatRequestMessage[]): ResponseInputI
           output: messageText(m.content),
         });
         break;
-      case "function":
-        // Legacy role; the chat loop never produces it.
-        break;
     }
   }
   return items;
 }
 
 /** Translate Chat Completions tool definitions into Responses function tools. */
-export function toResponsesTools(tools: ChatCompletionTool[]): FunctionTool[] {
+function toResponsesTools(tools: ChatCompletionTool[]): FunctionTool[] {
   return tools.flatMap((t) =>
     t.type === "function"
       ? [
@@ -931,6 +926,10 @@ async function* streamResponsesWithTools(
         throw new Error(
           event.response.error?.message ?? "The AI server couldn't finish the response.",
         );
+      case "response.incomplete": {
+        const reason = event.response.incomplete_details?.reason;
+        throw new Error(`The response stopped before it finished${reason ? ` (${reason})` : ""}.`);
+      }
       case "error":
         throw new Error(event.message);
     }

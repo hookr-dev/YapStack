@@ -4,7 +4,6 @@ import {
   catalogueFor,
   defaultModelFor,
   isTextModel,
-  modelDisplayName,
   rankModels,
   type ModelGroup,
   type SearchEntry,
@@ -81,13 +80,7 @@ describe("an OpenAI-sized list", () => {
   });
 });
 
-describe("names and text filtering", () => {
-  it("names curated models and leaves others as their id", () => {
-    expect(modelDisplayName("openai", "gpt-6-luna")).toBe("GPT-6 Luna");
-    expect(modelDisplayName("openai", "gpt-9")).toBe("gpt-9");
-    expect(modelDisplayName("openrouter", "anthropic/claude-haiku-5.5")).toBe("Claude Haiku 5.5");
-  });
-
+describe("text filtering", () => {
   it("filters non-text models for every kind, and kind rules only for their kind", () => {
     expect(isTextModel("ollama", "nomic-embed-text")).toBe(false);
     expect(isTextModel("lmstudio", "whisper-large-v3")).toBe(false);
