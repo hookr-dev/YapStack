@@ -78,11 +78,10 @@ export function formatElapsed(ms: number): string {
 // a second `Z` to those would yield `Invalid Date`.
 const HAS_TZ = /Z$|[+-]\d{2}:?\d{2}$/;
 
-/** Format a date string to a relative time label (e.g. "Just now", "5m ago", "2d ago"). */
-export function formatRelativeTime(dateStr: string): string {
-  const date = new Date(HAS_TZ.test(dateStr) ? dateStr : dateStr + "Z");
-  const diff = Date.now() - date.getTime();
-  const seconds = Math.floor(diff / 1000);
+/** A relative time label for `at` (epoch ms) as seen at `now`
+ *  (e.g. "Just now", "5m ago", "2d ago"). */
+export function relativeTime(at: number, now: number): string {
+  const seconds = Math.floor((now - at) / 1000);
   if (seconds < 60) return "Just now";
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m ago`;
@@ -90,10 +89,16 @@ export function formatRelativeTime(dateStr: string): string {
   if (hours < 24) return `${hours}h ago`;
   const days = Math.floor(hours / 24);
   if (days < 7) return `${days}d ago`;
-  return date.toLocaleDateString(undefined, {
+  return new Date(at).toLocaleDateString(undefined, {
     month: "short",
     day: "numeric",
   });
+}
+
+/** {@link relativeTime} for a database date string, as of now. */
+export function formatRelativeTime(dateStr: string): string {
+  const date = new Date(HAS_TZ.test(dateStr) ? dateStr : dateStr + "Z");
+  return relativeTime(date.getTime(), Date.now());
 }
 
 /** Get a human-readable day label for a date string (e.g. "Today", "Yesterday"). */

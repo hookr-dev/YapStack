@@ -1,8 +1,6 @@
 //! Checks the level helpers against the shared vectors the Swift twin also
 //! loads. Regenerate them with `tests/fixtures/generate_level_vectors.py`.
 
-use std::time::Instant;
-
 use serde_json::Value;
 use yapstack_audio::levels::{
     level_from_amplitude, rms, waveform_summary, LevelEnvelope, ATTACK_SECS, FLOOR_DB,
@@ -74,7 +72,7 @@ fn envelope_matches_the_vectors() {
             .map(|frame| {
                 let samples = synth(frame);
                 let secs = samples.len() as f32 / f(&frame["sample_rate"]);
-                envelope.update(rms(&samples), secs)
+                envelope.update(rms(samples.iter().copied()), secs)
             })
             .collect();
         assert_close(
@@ -124,40 +122,4 @@ fn ring_buffer_summary_pads_missing_history_with_silence() {
     let ring = AudioRingBuffer::new(1000, 16000, 1);
     ring.write(&[1.0; 250]);
     assert_eq!(ring.waveform_summary(1000, 4), vec![0.0, 0.0, 0.0, 1.0]);
-}
-
-/// Cost of the helpers at realistic sizes. Run with
-/// `cargo test --release -p yapstack-audio --test level_vectors -- --ignored --nocapture`.
-#[test]
-#[ignore = "microbenchmark"]
-fn microbench() {
-    const RUNS: u32 = 50;
-    let tick: Vec<f32> = (0..48000 / UI_RATE_HZ as usize)
-        .map(|i| (i as f32 * 0.01).sin() * 0.3)
-        .collect();
-    let mut envelope = LevelEnvelope::new();
-    let start = Instant::now();
-    for _ in 0..RUNS * 100 {
-        std::hint::black_box(envelope.update(rms(std::hint::black_box(&tick)), 1.0 / 15.0));
-    }
-    let per_tick = start.elapsed() / (RUNS * 100);
-
-    // Five minutes of 48 kHz stereo Rewind, reduced to 120 bins.
-    let window = 5 * 60 * 48000 * 2;
-    let ring = AudioRingBuffer::new(window, 48000, 2);
-    ring.write(&vec![0.25; window]);
-    let mut times: Vec<_> = (0..RUNS)
-        .map(|_| {
-            let start = Instant::now();
-            std::hint::black_box(ring.waveform_summary(window, 120));
-            start.elapsed()
-        })
-        .collect();
-    times.sort();
-    println!(
-        "envelope tick (3200 samples): {per_tick:?}; summary of {window} samples: median {:?}, min {:?}, max {:?} over {RUNS} runs",
-        times[times.len() / 2],
-        times[0],
-        times[times.len() - 1],
-    );
 }

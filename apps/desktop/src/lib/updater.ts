@@ -24,12 +24,15 @@ export async function checkForUpdate(): Promise<UpdateStatus> {
 let downloaded: Update | null = null;
 
 /** Downloads the latest update without installing it, so the restart that
- *  installs it is quick. Returns the version, or null when there is none. */
+ *  installs it is quick. A version already downloaded is not fetched again.
+ *  Returns the version, or null when there is none. */
 export async function downloadUpdate(): Promise<{ version: string; body: string | undefined } | null> {
   const update = await check();
   if (!update) return null;
-  await update.download();
-  downloaded = update;
+  if (downloaded?.version !== update.version) {
+    await update.download();
+    downloaded = update;
+  }
   return { version: update.version, body: update.body ?? undefined };
 }
 
