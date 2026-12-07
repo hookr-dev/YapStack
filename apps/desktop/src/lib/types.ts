@@ -325,6 +325,50 @@ async requestScreenCapturePermission() : Promise<Result<ScreenCapturePermissionD
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * macOS reads the mic's authorization directly. Windows has no
+ * non-prompting check, so it reports from the last capture error.
+ */
+async checkMicrophonePermission() : Promise<Result<PermissionStatusDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_microphone_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether macOS lets YapStack send keystrokes. The OS reports only trusted
+ * or not, so "not trusted" is `NotDetermined`.
+ */
+async checkAccessibilityPermission() : Promise<Result<PermissionStatusDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_accessibility_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether macOS lets YapStack drive System Events, which paste goes
+ * through. Never prompts; the first paste does.
+ */
+async checkAutomationPermission() : Promise<Result<PermissionStatusDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_automation_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openPrivacySettings(pane: PrivacyPane) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_privacy_settings", { pane }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getAutostartEnabled() : Promise<Result<boolean, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_autostart_enabled") };
@@ -1264,6 +1308,7 @@ export type PresenceClaim = "speech_loading" | "speech_failed"
  * from highest: `NeedsYou` > `Capture` > `RewindOn` > `Idle`.
  */
 export type PresenceState = "idle" | "rewind_on" | "capture" | "needs_you"
+export type PrivacyPane = "Microphone" | "ScreenRecording" | "Accessibility" | "Automation"
 /**
  * The workspace's sync capability levels as lane status shows them.
  */

@@ -16,7 +16,8 @@ import { NoteDetailView } from "@/components/NoteDetailView";
 import { InterruptedRecordingNotice } from "@/components/InterruptedRecordingNotice";
 import { NoteCardList } from "@/components/NoteCardList";
 import { ListContextBar } from "@/components/ListContextBar";
-import { OnboardingModal } from "@/components/OnboardingModal";
+import { WelcomePage } from "@/components/welcome/WelcomePage";
+import { usePermissionRecheck } from "@/hooks/usePermissionRecheck";
 import {
   ResizablePanelGroup,
   ResizablePanel,
@@ -58,6 +59,7 @@ export function AppLayout() {
     activationConstraint: { distance: 5 },
   });
   const sensors = useSensors(pointerSensor);
+  usePermissionRecheck();
 
   const [activeSession, setActiveSession] = useState<{
     id: string;
@@ -207,7 +209,7 @@ export function AppLayout() {
 
   return (
     <>
-    <OnboardingModal />
+    <WelcomePage />
     <TooltipProvider>
       <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
         <div className="flex h-full flex-col select-none">

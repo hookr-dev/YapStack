@@ -200,6 +200,16 @@ export const tauriCommandsMock = () => ({
     requestScreenCapturePermission: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: "Granted" }),
+    checkMicrophonePermission: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: "Granted" }),
+    checkAccessibilityPermission: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: "Granted" }),
+    checkAutomationPermission: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: "Granted" }),
+    openPrivacySettings: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     deleteAudioFiles: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: null }),

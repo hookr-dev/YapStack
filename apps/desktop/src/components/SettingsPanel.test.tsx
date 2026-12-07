@@ -83,7 +83,7 @@ const INVENTORY: { control: string; page: Page; find: string | RegExp; fold?: bo
   { control: "System gain", page: "Recording", find: "Computer sound volume boost", fold: true },
   { control: "Languages", page: "Transcription", find: /European languages/ },
   { control: "How your words get here", page: "Transcription", find: "How your words get here" },
-  { control: "AI connections", page: "AI", find: "Connections" },
+  { control: "AI providers", page: "AI", find: "Providers" },
   { control: "Dictation switch", page: "Dictation", find: "Voice Dictation" },
   { control: "Activation mode", page: "Dictation", find: "Activation Mode" },
   { control: "Lower volume", page: "Dictation", find: "Lower volume while dictating" },

@@ -4,6 +4,13 @@ import { EVENTS, listenEvent, type BubbleState } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { useShellPresence } from "@/hooks/useShellPresence";
 
+// The text was delivered without its AI rewrite.
+const AI_FAILED_STYLE = {
+  ringColor: "ring-destructive",
+  textColor: "text-destructive",
+  glow: "shadow-[0_0_12px_color-mix(in_oklab,var(--destructive)_50%,transparent)]",
+};
+
 const stateConfig: Record<
   BubbleState,
   { label?: string; ringColor: string; textColor: string; animate?: string }
@@ -40,6 +47,14 @@ const stateConfig: Record<
     label: "Note Created",
     ringColor: "ring-foreground/60",
     textColor: "text-foreground",
+  },
+  "pasted-raw": { label: "AI failed · pasted as spoken", ...AI_FAILED_STYLE },
+  "copied-raw": { label: "AI failed · copied as spoken", ...AI_FAILED_STYLE },
+  "note-created-raw": { label: "AI failed · saved as spoken", ...AI_FAILED_STYLE },
+  "paste-blocked": {
+    label: "Paste needs permission · copied",
+    ringColor: "ring-destructive",
+    textColor: "text-destructive",
   },
   "no-speech": {
     label: "No Speech",

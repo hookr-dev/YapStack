@@ -26,7 +26,7 @@ const TEST_SLOT = {
   id: "test-slot-1",
   name: "Test Dictation",
   enabled: true,
-  profileId: null,
+  model: "off" as const,
   prompt: "",
   outputAction: "paste" as const,
 };

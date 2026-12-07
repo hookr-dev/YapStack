@@ -670,5 +670,18 @@ pub fn migrations() -> Vec<Migration> {
             kind: MigrationKind::Plain,
             schema_effects: &[SchemaObject::Column("segments", "speaker_id")],
         },
+        Migration {
+            version: 32,
+            description: "add chat_context_settings.model_ref (portable model reference)",
+            // ADR 0012: the per-chat override becomes a JSON model reference
+            // `{kind,label,model}`; NULL means the chat follows the defaults. The
+            // renderer backfills it once from `profile_id` after the settings
+            // migration, then nulls `profile_id`. Not a synced table.
+            sql: r#"
+            ALTER TABLE chat_context_settings ADD COLUMN model_ref TEXT NULL;
+        "#,
+            kind: MigrationKind::Plain,
+            schema_effects: &[],
+        },
     ]
 }
