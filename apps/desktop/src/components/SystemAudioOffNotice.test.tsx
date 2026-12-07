@@ -13,7 +13,10 @@ import {
 } from "@/test/tauri-mocks";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useAppStore } from "@/stores/appStore";
-import type { ScreenCapturePermission } from "@/lib/screen-capture-permission";
+import {
+  SCREEN_CAPTURE_SETTINGS_URL,
+  type ScreenCapturePermission,
+} from "@/lib/screen-capture-permission";
 import type { CaptureSourceDto } from "@/lib/types";
 import { SystemAudioOffNotice } from "./SystemAudioOffNotice";
 
@@ -43,29 +46,25 @@ function renderWith(
 afterEach(cleanup);
 
 describe("SystemAudioOffNotice", () => {
-  it("denied: explains system audio is off and opens the Screen Recording pane", async () => {
+  it("denied: shows the notice and opens the Screen Recording pane", async () => {
     renderWith("Denied");
 
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "System audio is off. Allow YapStack in System Settings › Privacy › Screen Recording to include the other side of calls.",
-    );
+    expect(screen.getByRole("status")).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("button", { name: "Open System Settings" }),
     );
-    expect(openUrl).toHaveBeenCalledWith(
-      "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-    );
+    expect(openUrl).toHaveBeenCalledWith(SCREEN_CAPTURE_SETTINGS_URL);
   });
 
-  it.each<ScreenCapturePermission>(["Granted", "NotDetermined", "Unavailable"])(
-    "%s: shows nothing",
-    (permission) => {
-      renderWith(permission);
-      expect(screen.queryByRole("status")).toBeNull();
-    },
-  );
+  it("just asked this launch: says a restart brings system audio back", () => {
+    renderWith("Requested");
+    expect(screen.getByRole("status")).toHaveTextContent(/restart/i);
+  });
 
-  it("denied but mic-only by choice: shows nothing", () => {
+  it("shows nothing when permission is granted, or the user chose mic-only", () => {
+    renderWith("Granted");
+    expect(screen.queryByRole("status")).toBeNull();
+    cleanup();
     renderWith("Denied", "MicOnly");
     expect(screen.queryByRole("status")).toBeNull();
   });

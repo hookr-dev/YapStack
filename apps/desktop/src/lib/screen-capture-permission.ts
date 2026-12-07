@@ -3,12 +3,15 @@ import type { CaptureSourceDto, ScreenCapturePermissionDto } from "@/lib/types";
 /**
  * macOS gates system-audio capture on the Screen Recording permission. The OS
  * only reports granted or not granted, so "Denied" is derived: not granted
- * after the app has already asked once. "Unavailable" is every other platform,
- * where system audio needs no permission.
+ * after the app has already asked once. "Requested" is in memory only: the
+ * prompt was shown this launch, and macOS applies a grant only after a
+ * relaunch. "Unavailable" is every other platform, where system audio needs no
+ * permission.
  */
 export type ScreenCapturePermission =
   | "Granted"
   | "NotDetermined"
+  | "Requested"
   | "Denied"
   | "Unavailable";
 
