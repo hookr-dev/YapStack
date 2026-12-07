@@ -75,6 +75,7 @@ struct MinuteCountdownTests {
         #expect(MinuteCountdown.text(until: now.addingTimeInterval(540), now: now) == "9 min")
         #expect(MinuteCountdown.text(until: now.addingTimeInterval(3_600), now: now) == "1 hr")
         #expect(MinuteCountdown.text(until: now.addingTimeInterval(3_900), now: now) == "1 hr 5 min")
+        #expect(MinuteCountdown.text(until: now.addingTimeInterval(-30), now: now) == "less than a minute")
     }
 
     @Test func changesFallOnMinuteBoundariesAlignedToTheDeadline() {
