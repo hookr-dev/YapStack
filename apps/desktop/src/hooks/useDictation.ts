@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import OpenAI from "openai";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor } from "@tauri-apps/api/window";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
@@ -84,22 +85,24 @@ async function hideBubble() {
   }
 }
 
-async function emitBubbleState(state: BubbleState, slot: DictationSlot) {
+async function emitBubbleState(state: BubbleState, slot: DictationSlot, reason?: string) {
   const { settings } = useAppStore.getState();
   const binding = dictationBinding(slot, settings.shortcutBindings);
   const shortcut = binding
     ? { keys: formatGlobalShortcutDisplay(binding), hold: settings.dictation.activationMode === "hold" }
     : undefined;
-  await emitEvent(EVENTS.DICTATION_STATE, { state, slotName: slot.name, shortcut }).catch(() => {});
+  await emitEvent(EVENTS.DICTATION_STATE, { state, slotName: slot.name, shortcut, reason }).catch(
+    () => {},
+  );
 }
 
 /** Closes the pill and tells the delivery on the ambient surface, the one
- *  place a failed AI rewrite shows its reason and Open provider. A plain
- *  paste gets no toast: the words appearing where the user is typing say it
- *  already. A copy or a note lands out of sight, so those still say where. */
+ *  place a failed AI rewrite shows its reason and Open provider. Otherwise
+ *  only a copy gets a toast, since it lands out of sight: pasted words appear
+ *  where the user is typing, and a note opens in the main window. */
 async function announceDelivery(delivery: Delivery, reason: string | null) {
   await hideBubble();
-  if (delivery === "pasted" && reason === null) return;
+  if (delivery !== "copied" && reason === null) return;
   await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
     kind: "delivered",
     delivery,
@@ -142,8 +145,27 @@ async function focusMainWindow() {
 }
 
 function openAISettings() {
-  useAppStore.getState().navigateTo("settings");
+  const store = useAppStore.getState();
+  store.setSettingsRequest("ai");
+  store.navigateTo("settings");
   void focusMainWindow();
+}
+
+const REASON_MAX = 60;
+
+/** A failed AI rewrite's reason in a few plain words, short enough for a
+ *  wing: the common failures by kind, anything else as its own message cut
+ *  to {@link REASON_MAX} characters. */
+export function rewriteFailureReason(err: unknown): string {
+  if (err instanceof OpenAI.APIConnectionError) return "Couldn't reach the provider.";
+  if (err instanceof OpenAI.APIError) {
+    if (err.status === 401 || err.status === 403) return "The API key was rejected.";
+    if (err.status === 404) return "The model wasn't found.";
+    if (err.status === 429) return "The provider is rate limiting.";
+  }
+  const message = (err instanceof Error ? err.message : String(err)).trim();
+  if (!message) return "The AI rewrite failed.";
+  return message.length > REASON_MAX ? `${message.slice(0, REASON_MAX - 1)}…` : message;
 }
 
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
@@ -522,7 +544,7 @@ export function useDictation() {
           } catch (aiErr) {
             if (abort.signal.aborted) return;
             console.error("AI processing failed, using raw text:", aiErr);
-            aiFailure = "The AI rewrite failed.";
+            aiFailure = rewriteFailureReason(aiErr);
           }
         }
 
@@ -573,7 +595,7 @@ export function useDictation() {
         // closes the pill and borrows the ambient surface; a failed paste
         // keeps the pill up with the way to try again.
         if (resultState === "error") {
-          emitBubbleState("error", slot);
+          emitBubbleState("error", slot, aiFailure ?? undefined);
           await showBubble();
         } else {
           await announceDelivery(resultState, aiFailure);

@@ -178,6 +178,12 @@ export function Ambient() {
     },
     [timers],
   );
+  const endFlash = useCallback(() => {
+    const done = flashing.current?.flash;
+    flashing.current = null;
+    timers.clear("flash");
+    if (done) dispatch({ type: "expire", flash: done });
+  }, [timers]);
 
   const hover = useCallback(
     (inside: boolean) => {
@@ -214,7 +220,11 @@ export function Ambient() {
       }),
       listenEvent(EVENTS.AMBIENT_FLASH, flash),
       listenEvent(EVENTS.OVERLAY_PANEL_VISIBILITY, (v) => {
-        if (v.label === WINDOWS.DICTATION) setDictationUp(v.visible);
+        if (v.label !== WINDOWS.DICTATION) return;
+        setDictationUp(v.visible);
+        // A new dictation makes the last one's delivery toast stale, so it
+        // must not come back when this pill closes.
+        if (v.visible && flashing.current?.flash.kind === "delivered") endFlash();
       }),
       listenEvent(EVENTS.AMBIENT_HOVER, hover),
     ];
@@ -226,7 +236,7 @@ export function Ambient() {
     return () => {
       for (const unlisten of unlisteners) void unlisten.then((fn) => fn());
     };
-  }, [runFlash, hover]);
+  }, [runFlash, hover, endFlash]);
 
   // A blocked mic opens the card once, then leaves a red wing until fixed.
   const blocked = activity.kind === "blocked";
@@ -266,10 +276,7 @@ export function Ambient() {
       // The toast has done its job once its fix is under way.
       openAISettings: () => {
         void emitEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS);
-        const done = flashing.current?.flash;
-        flashing.current = null;
-        timers.clear("flash");
-        if (done) dispatch({ type: "expire", flash: done });
+        endFlash();
       },
       collapse: () => dispatch({ type: "collapse" }),
       tearOff: () => void emitEvent(EVENTS.INSIGHT_PLACE, "torn"),
@@ -277,7 +284,7 @@ export function Ambient() {
       off: () => void emitEvent(EVENTS.INSIGHT_HIDE_REQUEST),
       openSettings: () => void emitEvent(EVENTS.SHELL_OPEN_MAIN, "settings"),
     }),
-    [timers],
+    [endFlash],
   );
 
   const face: Face = display
@@ -619,10 +626,14 @@ export function AmbientSurface({
           onAnimationEnd: onFaded,
           className: cn("pointer-events-none absolute inset-x-0 animate-morph-out", edge, order),
         };
+    // A flash is news, so its wings are announced; live parts (levels, a
+    // ticking timer) are not.
+    const announce = live && l.flash ? ({ role: "status", "aria-live": "polite" } as const) : {};
     if (notch) {
       return (
         <div key={live ? l.key : `out-${l.key}`} {...props}>
           <div
+            {...announce}
             className="flex items-center justify-between px-[13px] whitespace-nowrap"
             style={{ height: display.height }}
           >
@@ -641,6 +652,7 @@ export function AmbientSurface({
       <div key={live ? l.key : `out-${l.key}`} {...props}>
         <div
           ref={live ? rowRef : undefined}
+          {...announce}
           className="mx-auto flex h-8 w-max items-center gap-2 pr-[13px] pl-[11px] whitespace-nowrap"
         >
           <span className="flex items-center gap-[7px]">{lead}</span>

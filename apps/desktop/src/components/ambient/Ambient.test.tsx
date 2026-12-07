@@ -241,6 +241,17 @@ describe("Ambient", () => {
     expect(lastFit()?.[0]).toBeGreaterThan(0);
   });
 
+  it("drops a delivery toast once the next dictation's pill shows", async () => {
+    platform.isMac = false;
+    await mount(TASKBAR);
+    await fire(EVENTS.AMBIENT_FLASH, delivered({ reason: "The API key was rejected." }));
+    expect(screen.getByRole("button", { name: "Open provider" })).toBeInTheDocument();
+    await fire(EVENTS.OVERLAY_PANEL_VISIBILITY, { label: "dictation", visible: true });
+    await fire(EVENTS.OVERLAY_PANEL_VISIBILITY, { label: "dictation", visible: false });
+    await endFades();
+    expect(screen.queryByRole("button", { name: "Open provider" })).not.toBeInTheDocument();
+  });
+
   it("restarts into an update from the event's own button", async () => {
     await mount(NOTCH);
     await fire(EVENTS.AMBIENT_FLASH, { kind: "update" });

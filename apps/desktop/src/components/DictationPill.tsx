@@ -90,7 +90,9 @@ export function DictationPill() {
   }, []);
 
   const { glyph, text, note, retry } = STATES[event.state];
-  const detail = retry ? retryNote(event.shortcut) : note;
+  const detail =
+    [event.reason, retry ? retryNote(event.shortcut) : note].filter(Boolean).join(" · ") ||
+    undefined;
   // One key per glyph, so a new glyph fades in while a timer or label
   // update within the same glyph doesn't restart the fade.
   const content: ReactNode = (

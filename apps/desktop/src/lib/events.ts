@@ -133,6 +133,9 @@ export type DictationStateEvent = {
   slotName?: string;
   /** The slot's shortcut, display-formatted, for "try again" hints. */
   shortcut?: { keys: string; hold: boolean };
+  /** Why the AI rewrite failed, when it did and the pill stays up anyway
+   *  (a failed paste), so the reason isn't lost. */
+  reason?: string;
 };
 
 // --- Centralized window label constants ---
