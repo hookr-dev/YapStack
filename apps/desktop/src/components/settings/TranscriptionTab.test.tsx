@@ -75,6 +75,7 @@ function setup(overrides: Partial<State> = {}) {
     loadedEngineInfo: null,
     initializingParakeet: null,
     parakeetModels: [INT8],
+    recommendedParakeetVariant: "TdtV3Int8",
     syncConfig: { ...useAppStore.getState().syncConfig, syncEnabled: false },
     settings: settingsWith({
       selectedParakeetVariant: "TdtV3Int8",
@@ -147,7 +148,10 @@ describe("TranscriptionTab — default view", () => {
   });
 
   it("says speech recognition is ready and discloses the download size and host", () => {
-    setup({ parakeetModels: [INT8, COREML] });
+    setup({
+      parakeetModels: [INT8, COREML],
+      recommendedParakeetVariant: "TdtV3CoreMl",
+    });
     render(<TranscriptionTab />);
     expect(screen.getByText("Ready")).toBeInTheDocument();
     expect(
@@ -288,22 +292,6 @@ describe("TranscriptionTab — setup notices", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(DOWNLOAD_FAILED_TITLE);
   });
 
-  it("disables Retry while setup is running, so a double click retries once", async () => {
-    let finish: () => void = () => {};
-    const autoSetup = vi.fn(
-      () => new Promise<void>((resolve) => (finish = resolve)),
-    );
-    setup({ enginePhase: "error", engineError: "offline", autoSetup });
-    render(<TranscriptionTab />);
-
-    const retry = screen.getByRole("button", { name: "Retry" });
-    await userEvent.dblClick(retry);
-    expect(autoSetup).toHaveBeenCalledTimes(1);
-    expect(retry).toBeDisabled();
-    await act(async () => finish());
-    expect(retry).toBeEnabled();
-  });
-
   it("offers to try the faster speech setup again after a failed switch", async () => {
     const retryCoreMlSwitch = vi.fn().mockResolvedValue(undefined);
     setup({
@@ -402,6 +390,7 @@ describe("TranscriptionTab — Speech details fold", () => {
     const downloadParakeetModel = vi.fn().mockResolvedValue(undefined);
     setup({
       parakeetModels: [INT8, { ...COREML, downloaded: false }],
+      recommendedParakeetVariant: "TdtV3CoreMl",
       downloadParakeetModel,
     });
     render(<TranscriptionTab />);

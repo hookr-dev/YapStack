@@ -11,7 +11,7 @@ import { Progress } from "@/components/ui/progress";
 import { Notice } from "@/components/Notice";
 import { accelDisplayLabel } from "@/lib/accel";
 import type { ParakeetVariantDto } from "@/lib/tauri";
-import { formatModelSize, recommendedModel } from "./speech-model";
+import { formatModelSize } from "./speech-model";
 import {
   MODEL_ACTION_FAILED_BODY,
   MODEL_DELETE_FAILED_TITLE,
@@ -46,6 +46,7 @@ export function SpeechDetails() {
 function SpeechDetailsBody() {
   const selectedVariant = useAppStore((s) => s.settings.selectedParakeetVariant);
   const parakeetModels = useAppStore((s) => s.parakeetModels);
+  const recommendedVariant = useAppStore((s) => s.recommendedParakeetVariant);
   const modelDownloadProgress = useAppStore((s) => s.modelDownloadProgress);
   const enginePhase = useAppStore((s) => s.enginePhase);
   const loadedEngineInfo = useAppStore((s) => s.loadedEngineInfo);
@@ -56,7 +57,9 @@ function SpeechDetailsBody() {
   const [failure, setFailure] = useState<ModelActionFailure | null>(null);
 
   const isDownloading = modelDownloadProgress !== null;
-  const recommended = recommendedModel(parakeetModels, selectedVariant);
+  const recommended = parakeetModels.find(
+    (m) => m.variant === recommendedVariant,
+  );
   const models = parakeetModels.filter(
     (m) => m.downloaded || m.variant === recommended?.variant,
   );

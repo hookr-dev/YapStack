@@ -25,7 +25,7 @@ import {
   usePreparingModel,
 } from "@/hooks/usePreparingModel";
 import { SpeechDetails } from "./SpeechDetails";
-import { formatModelSize, recommendedModel } from "./speech-model";
+import { formatModelSize } from "./speech-model";
 import {
   DOWNLOAD_DISCLOSURE,
   DOWNLOAD_FAILED_TITLE,
@@ -185,7 +185,7 @@ function FlowSection() {
   const enginePhase = useAppStore((s) => s.enginePhase);
   const progress = useAppStore((s) => s.modelDownloadProgress);
   const recommended = useAppStore((s) =>
-    recommendedModel(s.parakeetModels, s.settings.selectedParakeetVariant),
+    s.parakeetModels.find((m) => m.variant === s.recommendedParakeetVariant),
   );
   const preparingModel = usePreparingModel();
 
