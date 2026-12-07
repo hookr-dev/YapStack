@@ -72,16 +72,7 @@ public struct LibrarySections: Sendable {
 
     /// A row's second line: "2h ago · 48 min".
     public func detail(for recording: Recording) -> String {
-        "\(relativeTime(recording.startedAt)) · \(Self.length(recording.duration))"
-    }
-
-    public static func length(_ duration: TimeInterval) -> String {
-        let seconds = Int(duration.rounded())
-        if seconds < 60 { return "\(seconds) sec" }
-        let minutes = seconds / 60
-        if minutes < 60 { return "\(minutes) min" }
-        let remainder = minutes % 60
-        return remainder == 0 ? "\(minutes / 60) hr" : "\(minutes / 60) hr \(remainder) min"
+        "\(relativeTime(recording.startedAt)) · \(recording.duration.lengthText)"
     }
 
     private var format: Date.FormatStyle {
