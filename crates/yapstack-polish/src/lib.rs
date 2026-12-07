@@ -10,6 +10,7 @@
 //! dictation's language from its words, and stages that only make sense in
 //! English are skipped for anything else.
 
+mod command;
 mod hesitation;
 mod language;
 mod stutter;
@@ -20,6 +21,9 @@ pub use language::Language;
 /// One rewriting pass over the token stream, run in the order given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
+    /// Turns spoken "comma", "period", "new line" and the like into the
+    /// mark or break. Runs first, so no later stage can undo a command.
+    Commands,
     /// Drops "um", "uh", "erm" and "hmm" used as fillers.
     Hesitations,
     /// Collapses restarts on function words ("I I think", "the the") and
@@ -32,7 +36,7 @@ impl Stage {
     /// safe in any language.
     fn language(self) -> Option<Language> {
         match self {
-            Stage::Hesitations | Stage::Stutters => Some(Language::English),
+            Stage::Commands | Stage::Hesitations | Stage::Stutters => Some(Language::English),
         }
     }
 }
@@ -45,7 +49,7 @@ pub struct PolishOptions<'a> {
 impl Default for PolishOptions<'static> {
     fn default() -> Self {
         Self {
-            stages: &[Stage::Hesitations, Stage::Stutters],
+            stages: &[Stage::Commands, Stage::Hesitations, Stage::Stutters],
         }
     }
 }
@@ -61,6 +65,7 @@ pub fn polish_text(input: &str, options: &PolishOptions<'_>) -> String {
             continue;
         }
         tokens = match stage {
+            Stage::Commands => command::apply(tokens),
             Stage::Hesitations => hesitation::remove(tokens),
             Stage::Stutters => stutter::collapse(tokens),
         };
@@ -80,7 +85,7 @@ pub fn is_non_actionable(text: &str) -> bool {
     token::tokenize(text).iter().all(|t| match t {
         token::Token::Space(_) | token::Token::Punct(_) => true,
         token::Token::Word(w) => hesitation::is_hesitation(w),
-        token::Token::Protected(_) => false,
+        token::Token::Protected(_) | token::Token::Command(_) => false,
     })
 }
 

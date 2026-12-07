@@ -10,6 +10,73 @@ pub(crate) enum Token<'a> {
     Punct(&'a str),
     /// URLs, emails, handles, paths and code-like tokens.
     Protected(&'a str),
+    /// A spoken formatting command. Like `Protected`, no stage can rewrite
+    /// or remove it.
+    Command(Command),
+}
+
+/// Formatting the speaker asked for by name ("comma", "new line").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Command {
+    Comma,
+    Period,
+    QuestionMark,
+    ExclamationMark,
+    Colon,
+    Semicolon,
+    OpenQuote,
+    CloseQuote,
+    NewLine,
+    NewParagraph,
+    /// "- " at the start of a line.
+    Bullet,
+}
+
+impl Command {
+    fn text(self) -> &'static str {
+        match self {
+            Command::Comma => ",",
+            Command::Period => ".",
+            Command::QuestionMark => "?",
+            Command::ExclamationMark => "!",
+            Command::Colon => ":",
+            Command::Semicolon => ";",
+            Command::OpenQuote | Command::CloseQuote => "\"",
+            Command::NewLine => "\n",
+            Command::NewParagraph => "\n\n",
+            Command::Bullet => "- ",
+        }
+    }
+
+    /// A mark written against the previous word, with no space before it.
+    pub(crate) fn is_mark(self) -> bool {
+        matches!(
+            self,
+            Command::Comma
+                | Command::Period
+                | Command::QuestionMark
+                | Command::ExclamationMark
+                | Command::Colon
+                | Command::Semicolon
+        )
+    }
+
+    /// Starts a new line; the recognizer's spaces around it are dropped.
+    pub(crate) fn is_break(self) -> bool {
+        matches!(
+            self,
+            Command::NewLine | Command::NewParagraph | Command::Bullet
+        )
+    }
+
+    /// The next word starts a sentence and is capitalized.
+    fn opens_sentence(self) -> bool {
+        self.is_break()
+            || matches!(
+                self,
+                Command::Period | Command::QuestionMark | Command::ExclamationMark
+            )
+    }
 }
 
 impl Token<'_> {
@@ -17,6 +84,7 @@ impl Token<'_> {
         match self {
             Token::Word(w) => w,
             Token::Space(s) | Token::Punct(s) | Token::Protected(s) => s,
+            Token::Command(c) => c.text(),
         }
     }
 
@@ -29,9 +97,14 @@ impl Token<'_> {
         matches!(self, Token::Punct(p) if p.chars().all(is_terminal_mark))
     }
 
-    /// Closing punctuation that finishes a sentence, quotes included: `."`.
+    /// Closing punctuation that finishes a sentence, quotes included: `."`,
+    /// or a command that does.
     pub(crate) fn ends_sentence(&self) -> bool {
-        matches!(self, Token::Punct(p) if p.chars().any(is_terminal_mark))
+        match self {
+            Token::Punct(p) => p.chars().any(is_terminal_mark),
+            Token::Command(c) => c.opens_sentence(),
+            _ => false,
+        }
     }
 }
 
@@ -116,34 +189,65 @@ fn is_camel_case(core: &str) -> bool {
 }
 
 /// Joins the stream back into text. Whitespace runs collapse to one space
-/// (or to their newlines), leading and trailing whitespace is dropped, and a
-/// comma or period never follows a space.
+/// (or to their newlines), spaces at the edges are dropped while newlines
+/// are kept, and a comma or period never follows a space.
 pub(crate) fn render(tokens: &[Token<'_>]) -> String {
     let mut out = String::with_capacity(tokens.iter().map(|t| t.as_str().len()).sum());
     let mut pending_space = false;
     let mut pending_newlines = 0;
+    let mut glue_next = false;
+    let mut capitalize_next = false;
     for token in tokens {
         if let Token::Space(s) = token {
             pending_space = true;
             pending_newlines += s.matches('\n').count();
             continue;
         }
-        if !out.is_empty() {
+        if let Token::Command(command) = token {
+            if command.is_break() {
+                if *command == Command::Bullet && !(out.is_empty() || out.ends_with('\n')) {
+                    out.push('\n');
+                }
+                out.push_str(command.text());
+                pending_space = false;
+                pending_newlines = 0;
+                glue_next = true;
+                capitalize_next = true;
+                continue;
+            }
+        }
+        if !glue_next {
             if pending_newlines > 0 {
                 out.extend(std::iter::repeat_n('\n', pending_newlines));
-            } else if pending_space && !joins_previous(token) {
+            } else if pending_space && !out.is_empty() && !joins_previous(token) {
                 out.push(' ');
             }
         }
         pending_space = false;
         pending_newlines = 0;
-        out.push_str(token.as_str());
+        glue_next = matches!(token, Token::Command(Command::OpenQuote));
+        match token {
+            Token::Word(word) if capitalize_next => out.push_str(&capitalize(word.clone())),
+            _ => out.push_str(token.as_str()),
+        }
+        // A quote keeps the flag: `He left. "Bye` capitalizes "Bye".
+        match token {
+            Token::Command(c) if c.opens_sentence() => capitalize_next = true,
+            Token::Command(c) if c.is_mark() => capitalize_next = false,
+            Token::Word(_) | Token::Protected(_) => capitalize_next = false,
+            _ => {}
+        }
     }
+    out.extend(std::iter::repeat_n('\n', pending_newlines));
     out
 }
 
 fn joins_previous(token: &Token<'_>) -> bool {
-    matches!(token, Token::Punct(p) if p.starts_with([',', '.']))
+    match token {
+        Token::Punct(p) => p.starts_with([',', '.']),
+        Token::Command(c) => c.is_mark() || *c == Command::CloseQuote,
+        _ => false,
+    }
 }
 
 /// Uppercases the first letter, for a word that now opens a sentence.

@@ -1,0 +1,26 @@
+{"capability": "commands", "raw": "Dear Sam comma thanks for the quick reply period", "expected": "Dear Sam, thanks for the quick reply."}
+{"capability": "commands", "raw": "Are we still on for lunch question mark", "expected": "Are we still on for lunch?"}
+{"capability": "commands", "raw": "We shipped it exclamation point", "expected": "We shipped it!"}
+{"capability": "commands", "raw": "Agenda colon budget, hiring and the roadmap", "expected": "Agenda: budget, hiring and the roadmap"}
+{"capability": "commands", "raw": "It works on my machine semicolon it fails in CI", "expected": "It works on my machine; it fails in CI"}
+{"capability": "commands", "raw": "Hi Alex new line the draft is attached", "expected": "Hi Alex\nThe draft is attached"}
+{"capability": "commands", "raw": "That covers the status new paragraph next we should plan the launch", "expected": "That covers the status\n\nNext we should plan the launch"}
+{"capability": "commands", "raw": "Things to buy colon bullet point bread bullet point coffee bullet point oat milk", "expected": "Things to buy:\n- Bread\n- Coffee\n- Oat milk"}
+{"capability": "commands", "raw": "The error says open quote access denied close quote and then it exits", "expected": "The error says \"access denied\" and then it exits"}
+{"capability": "commands", "raw": "I checked the logs, comma, and nothing stands out. Period.", "expected": "I checked the logs, and nothing stands out."}
+{"capability": "commands", "raw": "Can you review it today question mark thanks", "expected": "Can you review it today? Thanks"}
+{"capability": "commands", "raw": "That is all for now full stop", "expected": "That is all for now."}
+{"capability": "commands", "raw": "The the build is green new line new line ship it", "expected": "The build is green\n\nShip it"}
+{"capability": "commands", "raw": "The notice period is thirty days.", "expected": "The notice period is thirty days."}
+{"capability": "commands", "raw": "We saw a period of slow growth.", "expected": "We saw a period of slow growth."}
+{"capability": "commands", "raw": "You forgot a comma in the second line.", "expected": "You forgot a comma in the second line."}
+{"capability": "commands", "raw": "The new line of laptops is out.", "expected": "The new line of laptops is out."}
+{"capability": "commands", "raw": "Write a new paragraph about pricing.", "expected": "Write a new paragraph about pricing."}
+{"capability": "commands", "raw": "Each bullet point should be short.", "expected": "Each bullet point should be short."}
+{"capability": "commands", "raw": "The doctor checked his colon last year.", "expected": "The doctor checked his colon last year."}
+{"capability": "commands", "raw": "Colon cancer screening starts at forty five.", "expected": "Colon cancer screening starts at forty five."}
+{"capability": "commands", "raw": "In the first period we scored twice.", "expected": "In the first period we scored twice."}
+{"capability": "commands", "raw": "During that time period nothing changed.", "expected": "During that time period nothing changed."}
+{"capability": "commands", "raw": "Her period started on Monday.", "expected": "Her period started on Monday."}
+{"capability": "commands", "raw": "Use a semicolon instead of a comma.", "expected": "Use a semicolon instead of a comma."}
+{"capability": "commands", "raw": "Traffic came to a full stop on the bridge.", "expected": "Traffic came to a full stop on the bridge."}
