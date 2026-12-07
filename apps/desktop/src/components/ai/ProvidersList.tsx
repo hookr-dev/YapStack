@@ -46,15 +46,10 @@ import { LocalityBadge } from "./ModelPicker";
 import { ProviderModelsDialog } from "./ProviderModels";
 import { catalogueFor } from "@/lib/model-catalogue";
 import { ProviderMark } from "./ProviderMark";
+import { USAGE_ROWS } from "./useModelTest";
 
 /** Rows for kinds with nothing configured: local servers, then cloud, then custom. */
 const KIND_ORDER: AIProviderKind[] = ["ollama", "lmstudio", "llamacpp", "openai", "openrouter", "custom"];
-
-const USAGE_LABELS = {
-  actions: "AI actions & summaries",
-  dictation: "Dictation AI rewrite",
-  insights: "Live insights",
-} as const;
 
 type Row = { type: "provider"; provider: Provider } | { type: "kind"; kind: AIProviderKind };
 
@@ -82,8 +77,8 @@ function choicesUsing(provider: Provider): string[] {
   const { aiConfig, dictation, insights } = useAppStore.getState().settings;
   const names: string[] = [];
   if (choiceUsesProvider(aiConfig.defaultModel, provider)) names.push("Default model");
-  for (const usage of ["actions", "dictation", "insights"] as const) {
-    if (choiceUsesProvider(aiConfig.usageDefaults[usage], provider)) names.push(USAGE_LABELS[usage]);
+  for (const { usage, label } of USAGE_ROWS) {
+    if (choiceUsesProvider(aiConfig.usageDefaults[usage], provider)) names.push(label);
   }
   for (const s of dictation.slots) {
     if (choiceUsesProvider(s.model, provider)) names.push(`Dictation slot “${s.name}”`);
