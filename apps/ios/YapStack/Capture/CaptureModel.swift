@@ -264,6 +264,34 @@ final class CaptureModel {
         play(.discarded)
     }
 
+    /// Takes what the keyboard recorded but didn't turn into text (it was killed, or its
+    /// recognizer failed) and lists each as a keyboard recording, transcribed here.
+    func pickUpKeyboardCaptures(from inbox: SealedAudioInbox? = .keyboardCaptures()) {
+        guard let inbox else { return }
+        for audio in inbox.pending() {
+            let frames = inbox.frameCount(audio.id)
+            guard frames > 0 else {
+                inbox.discard(audio.id)
+                continue
+            }
+            let recording = Recording(
+                kind: .voiceNote, startedAt: audio.startedAt, duration: Double(frames) / Double(audio.sampleRate),
+                state: .transcribing, origin: .keyboard
+            )
+            do {
+                try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+                try inbox.exportCAF(audio, to: store.audioURL(for: recording))
+            } catch {
+                // Left in the inbox for the next launch.
+                continue
+            }
+            save(recording)
+            inbox.discard(audio.id)
+            log(.pickedUpFromKeyboard, recording.id)
+            enqueueTranscription(recording)
+        }
+    }
+
     func transcribeAgain(_ recording: Recording) {
         enqueueTranscription(recording)
     }

@@ -1,10 +1,13 @@
+import AVFoundation
 import SwiftUI
 import UIKit
+import os
 import YapCore
 import YapKeyboardUI
 
-/// The keyboard never records and never loads a model. It asks the app's warm session to
-/// dictate, shows the level the app publishes, and inserts the text the app posts back.
+/// Each tap takes one route (`DictationRoute`): the app's warm session dictates and posts the
+/// text back; otherwise the keyboard records through a web view and transcribes with Apple's
+/// on-device dictation model itself; otherwise YapStack opens. Every route inserts through `insert`.
 final class KeyboardViewController: UIInputViewController {
     private let state = KeyboardState()
     /// Nil without Full Access: the App Group is unreachable.
@@ -17,7 +20,13 @@ final class KeyboardViewController: UIInputViewController {
     /// Re-reads the session when its countdown runs out, in case the app isn't alive to say so.
     private var availabilityExpiry: Task<Void, Never>?
 
+    /// The keyboard's own dictation in progress.
+    private var ownDictation: InKeyboardDictation?
+    /// True while a tap is being routed, so a second tap can't start another.
+    private var isRouting = false
+
     private static let faceKey = "face"
+    private static let holdOffKey = "inKeyboardFailureHoldOff"
     /// How long a warm session has to confirm a request before the keyboard says it isn't running.
     private static let acknowledgementWindow: Duration = .milliseconds(300)
 
@@ -69,6 +78,8 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         stopLevel()
+        // The microphone never outlives the keyboard on screen; the audio waits for the app.
+        ownDictation?.abandon()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -113,6 +124,7 @@ final class KeyboardViewController: UIInputViewController {
         loadRecent()
         syncSession()
         collectResult()
+        Task { state.dictatesHere = await inKeyboardReadiness().blocker == nil }
     }
 
     private func syncWithDocument() {
@@ -174,7 +186,6 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: Route table
 
-    /// A warm session dictates without leaving the host app; otherwise the app opens to arm one.
     private func dictate() {
         // A tap means the keyboard is on screen, so the document is connected.
         if !documentConnected { connectDocument() }
@@ -182,13 +193,30 @@ final class KeyboardViewController: UIInputViewController {
             state.phase = .failed(.needsFullAccess)
             return
         }
-        guard acknowledgement == nil else { return }
+        guard acknowledgement == nil, ownDictation == nil, !isRouting else { return }
+        isRouting = true
+        Task { @MainActor in
+            let warm = if case .ready = exchange.session.read() { true } else { false }
+            let readiness = warm ? InKeyboardReadiness.unknown : await inKeyboardReadiness()
+            isRouting = false
+            state.dictatesHere = readiness.blocker == nil
+            switch DictationRoute.decide(warmSessionReady: warm, inKeyboard: readiness) {
+            case .warmSession: dictateThroughSession(exchange)
+            case .inKeyboard: dictateHere()
+            case let .cannotDictateHere(blocker): state.phase = .failed(.cannotDictateHere(blocker))
+            case .openApp:
+                let request = DictationRequest()
+                try? exchange.pendingRequest.write(request.id)
+                dictateInApp(request)
+            }
+        }
+    }
+
+    private func dictateThroughSession(_ exchange: DictationExchange) {
+        state.source = .app
+        state.liveText = LiveText()
         let request = DictationRequest()
         try? exchange.pendingRequest.write(request.id)
-        guard case .ready = exchange.session.read() else {
-            dictateInApp(request)
-            return
-        }
         DarwinNotificationObserver.post(DictationSignal.startRequested)
         acknowledgement = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.acknowledgementWindow)
@@ -199,12 +227,80 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    // MARK: Dictating in the keyboard
+
+    private func inKeyboardReadiness() async -> InKeyboardReadiness {
+        let defaults = KeyboardPreference.shared
+        var readiness = InKeyboardReadiness.unknown
+        readiness.isEnabled = KeyboardPreference.dictatesInKeyboard(in: defaults)
+        readiness.hasFullAccess = exchange != nil
+        readiness.microphoneGranted = AVAudioApplication.shared.recordPermission == .granted
+            || defaults?.bool(forKey: KeyboardPreference.microphoneGranted) == true
+        readiness.availableMemory = UInt64(os_proc_available_memory())
+        readiness.isHeldOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey).isHeldOff()
+        guard readiness.isEnabled, readiness.hasFullAccess else { return readiness }
+        let availability = await KeyboardTranscriber.availability()
+        readiness.recognizerAvailable = availability.recognizerAvailable
+        readiness.speechAssetInstalled = availability.assetInstalled
+        return readiness
+    }
+
+    private func dictateHere() {
+        guard let inbox = SealedAudioInbox.keyboardCaptures() else {
+            state.phase = .failed(.needsFullAccess)
+            return
+        }
+        let dictation = InKeyboardDictation(inbox: inbox)
+        dictation.onStarted = { [weak self] in
+            guard let self, state.phase == .starting else { return }
+            state.phase = .listening(startedAt: Date())
+        }
+        dictation.onLevel = { [weak self] in self?.state.appendLevel($0) }
+        dictation.onText = { [weak self] in self?.state.liveText = $0 }
+        dictation.onFinishing = { [weak self] in
+            guard let self, case .listening = state.phase else { return }
+            state.phase = .finishing(elapsed: elapsed)
+        }
+        ownDictation = dictation
+        state.source = .keyboard
+        state.liveText = LiveText()
+        state.clearLevels()
+        state.phase = .starting
+        Task { @MainActor in
+            let outcome = await dictation.run(in: view)
+            ownDictation = nil
+            finishHere(outcome)
+        }
+    }
+
+    private func finishHere(_ outcome: InKeyboardOutcome) {
+        var holdOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey)
+        defer { holdOff.save(to: .standard, key: Self.holdOffKey) }
+        state.liveText = LiveText()
+        holdOff.record(outcome)
+        switch outcome {
+        case let .text(text):
+            insert(text)
+        case .noSpeech:
+            state.phase = .failed(.dictation(.transcription(.noSpeech)))
+        case let .failed(failure):
+            state.phase = .failed(.inKeyboard(failure))
+        case .discarded, .setAside:
+            if state.phase != .idle { state.phase = .idle }
+        }
+    }
+
     private func dictateInApp(_ request: DictationRequest) {
         state.phase = .opening
         HostAppOpener.open(request.url, from: self)
     }
 
     private func stop() {
+        if let ownDictation {
+            state.phase = .finishing(elapsed: elapsed)
+            ownDictation.stop()
+            return
+        }
         DarwinNotificationObserver.post(DictationSignal.stopRequested)
         state.phase = .finishing(elapsed: elapsed)
         stopLevel()
@@ -212,6 +308,11 @@ final class KeyboardViewController: UIInputViewController {
 
     /// Discard never confirms: dictation is short.
     private func discard() {
+        if let ownDictation {
+            ownDictation.discard()
+            state.phase = .idle
+            return
+        }
         DarwinNotificationObserver.post(DictationSignal.discardRequested)
         exchange?.pendingRequest.clear()
         state.phase = .idle
@@ -377,7 +478,7 @@ final class KeyboardViewController: UIInputViewController {
 private extension DictationPhase {
     var isCapturing: Bool {
         switch self {
-        case .listening, .paused: true
+        case .starting, .listening, .paused: true
         default: false
         }
     }

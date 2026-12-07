@@ -125,3 +125,20 @@ struct RecordingJournalTests {
         #expect(try journal.fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 }
+
+struct RecordingOriginTests {
+    @Test func indexesWithoutAnOriginReadAsApp() throws {
+        let json = #"{"id":"\#(UUID().uuidString)","kind":"voiceNote","startedAt":"2026-12-04T10:00:00Z","duration":3,"state":{"interrupted":{}}}"#
+        let recording = try JSONDecoder.capture.decode(Recording.self, from: Data(json.utf8))
+        #expect(recording.origin == .app)
+    }
+
+    @Test func aKeyboardRecordingIsTitledAsOneUntilItHasWords() throws {
+        var recording = Recording(kind: .voiceNote, startedAt: Date(), state: .transcribing, origin: .keyboard)
+        #expect(recording.title.hasPrefix("Keyboard recording, "))
+        recording.state = .transcribed(text: "Pick up the prints")
+        #expect(recording.title == "Pick up the prints")
+        let decoded = try JSONDecoder.capture.decode(Recording.self, from: JSONEncoder.capture.encode(recording))
+        #expect(decoded.origin == .keyboard)
+    }
+}
