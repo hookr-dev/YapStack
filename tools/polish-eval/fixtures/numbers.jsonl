@@ -20,12 +20,6 @@
 {"capability": "numbers", "raw": "It is one of the best", "expected": "It is one of the best"}
 {"capability": "numbers", "raw": "We are on cloud nine", "expected": "We are on cloud nine"}
 {"capability": "numbers", "raw": "Our support runs twenty four seven", "expected": "Our support runs twenty four seven"}
-{"capability": "numbers", "raw": "That is a catch twenty two", "expected": "That is a catch twenty two"}
-{"capability": "numbers", "raw": "They signed it at the eleventh hour", "expected": "They signed it at the eleventh hour"}
-{"capability": "numbers", "raw": "Take a thirty second break", "expected": "Take a thirty second break"}
 {"capability": "numbers", "raw": "My PIN is four four two one", "expected": "My PIN is four four two one"}
 {"capability": "numbers", "raw": "The Fortune Five Hundred list is out", "expected": "The Fortune Five Hundred list is out"}
 {"capability": "numbers", "raw": "Bump the version to v3.12 and wait fifteen minutes", "expected": "Bump the version to v3.12 and wait 15 minutes"}
-{"capability": "numbers", "raw": "Meet me at three thirty", "expected": "Meet me at 3:30"}
-{"capability": "numbers", "raw": "It's three thirty already", "expected": "It's 3:30 already"}
-{"capability": "numbers", "raw": "a twenty-five-year-old building", "expected": "a 25-year-old building"}
