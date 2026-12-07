@@ -74,10 +74,16 @@ jobs:
         # exist before linking. Locally `scripts/build-transcription-sidecar.sh`
         # copies them from target/<triple>/<profile>/; in CI we just
         # need the files to exist so cargo check / clippy / test pass.
+        # yapstack-mcp is staged as a real debug build, not an empty file:
+        # tauri-build copies every externalBin to target/debug/<name>, the
+        # same path cargo writes the yapstack-mcp binary its stdio tests
+        # spawn, so a placeholder there would replace the binary under test.
         run: |
           mkdir -p apps/desktop/src-tauri/binaries
           touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-aarch64-apple-darwin
           touch apps/desktop/src-tauri/binaries/libwebgpu_dawn.dylib
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
 
       - name: Clippy
         run: cargo clippy --all -- -D warnings
@@ -127,6 +133,7 @@ jobs:
           mkdir -p apps/desktop/src-tauri/binaries
           touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-aarch64-apple-darwin
           touch apps/desktop/src-tauri/binaries/libwebgpu_dawn.dylib
+          touch apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
 
       - name: Clippy (desktop, sync)
         run: cargo clippy -p yapstack-desktop --features sync --all-targets -- -D warnings
@@ -226,12 +233,14 @@ jobs:
         # runtime set), and tauri-build HARD-FAILS on a glob that matches
         # zero files — release builds stage the real DLLs, this leg only
         # needs the glob to match. Mirrors the macOS leg's framework-dylib
-        # placeholder.
+        # placeholder. yapstack-mcp is a real debug build, as on the macOS leg.
         shell: bash
         run: |
           mkdir -p apps/desktop/src-tauri/binaries
           touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-x86_64-pc-windows-msvc.exe
           touch apps/desktop/src-tauri/binaries/webgpu_dawn.dll
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp.exe apps/desktop/src-tauri/binaries/yapstack-mcp-x86_64-pc-windows-msvc.exe
 
       - name: Clippy
         run: cargo clippy --all -- -D warnings

@@ -8988,6 +8988,62 @@ mod tests {
         assert!(crr_prepared(&path));
     }
 
+    /// Gate G2 (ADR 0009): an agent reader issues calls the whole time the CRR cutover
+    /// runs. The cutover completes, or aborts cleanly and succeeds on retry; no row is
+    /// lost; and the reader only ever gets the library or "updating".
+    #[test]
+    fn cutover_completes_while_an_agent_reads() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use yapstack_library::{Error, Library, SessionQuery, View};
+
+        let (_dir, path, svc) = cutover_fixture();
+        let pre = all_user_table_row_counts(&path).unwrap();
+        let library = Library::new(&path);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (first_call, first_call_done) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn({
+            let library = library.clone();
+            let stop = stop.clone();
+            move || {
+                let (mut read, mut updating) = (0, 0);
+                while !stop.load(Ordering::Acquire) {
+                    match library.list_sessions(&View::default(), &SessionQuery::default()) {
+                        Ok(page) => {
+                            assert_eq!(page.items.len(), 2, "the reader sees the whole library");
+                            read += 1;
+                        }
+                        Err(Error::Updating) => updating += 1,
+                        Err(e) => panic!("the reader got {e}"),
+                    }
+                    if read + updating == 1 {
+                        first_call.send(()).unwrap();
+                    }
+                }
+                (read, updating)
+            }
+        });
+        first_call_done.recv().unwrap();
+
+        let mut aborted = 0;
+        while let Err(e) = perform_cutover(&path, &svc) {
+            assert!(
+                e.starts_with("cutover could not quiesce"),
+                "only the checkpoint may abort: {e}"
+            );
+            aborted += 1;
+            assert!(aborted < 20, "the cutover never got past the reader: {e}");
+        }
+        stop.store(true, Ordering::Release);
+        reader.join().unwrap();
+
+        assert!(crr_prepared(&path));
+        assert_eq!(all_user_table_row_counts(&path).unwrap(), pre);
+        let after = library
+            .list_sessions(&View::default(), &SessionQuery::default())
+            .expect("the reader works on the CRR database");
+        assert_eq!(after.items.len(), 2);
+    }
+
     #[test]
     fn cutover_discards_legacy_copy_and_zeroes_watermarks() {
         let (_dir, path, svc) = cutover_fixture();
