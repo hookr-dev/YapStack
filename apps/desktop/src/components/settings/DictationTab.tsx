@@ -25,12 +25,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  eventToGlobalBinding,
+  dictationBinding,
+  dictationShortcutId,
   findShortcutConflict,
-  shortcutCaptureActive,
 } from "@/lib/shortcuts";
 import { toast } from "sonner";
-import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
+import { useShortcutCapture } from "@/hooks/useShortcutCapture";
 import { cn, formatGlobalShortcutDisplay, shortcutKeys } from "@/lib/utils";
 import { ChevronDown, Plus, Trash2 } from "lucide-react";
 import { Label } from "@/components/ui/label";
@@ -119,78 +119,10 @@ function KeybindCaptureInline({
   onCancel: (fromKeyboard: boolean) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const onCaptureRef = useRef(onCapture);
-  const onCancelRef = useRef(onCancel);
-  onCaptureRef.current = onCapture;
-  onCancelRef.current = onCancel;
-
-  const pendingRef = useRef<string | null>(null);
-  const [pendingDisplay, setPendingDisplay] = useState<string | null>(null);
+  const pendingDisplay = useShortcutCapture({ global: true, containerRef, onCapture, onCancel });
 
   useEffect(() => {
-    shortcutCaptureActive.current = true;
-    suspendGlobalShortcuts();
     containerRef.current?.focus();
-
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.repeat) return;
-      e.preventDefault();
-      e.stopPropagation();
-
-      if (e.key === "Escape") {
-        onCancelRef.current(true);
-        return;
-      }
-
-      const captured = eventToGlobalBinding(e);
-      if (captured) {
-        pendingRef.current = captured;
-        setPendingDisplay(formatGlobalShortcutDisplay(captured));
-      }
-    }
-
-    function onKeyUp(e: KeyboardEvent) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.shiftKey &&
-        !e.altKey &&
-        pendingRef.current
-      ) {
-        onCaptureRef.current(pendingRef.current);
-      }
-    }
-
-    function onMouseDown(e: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        onCancelRef.current(false);
-      }
-    }
-
-    function onWindowBlur() {
-      // If the user already pressed a combo, save it — blur may be
-      // involuntary (e.g. a global shortcut opened another window).
-      if (pendingRef.current) {
-        onCaptureRef.current(pendingRef.current);
-      } else {
-        onCancelRef.current(false);
-      }
-    }
-
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("mousedown", onMouseDown, true);
-    window.addEventListener("blur", onWindowBlur);
-    return () => {
-      shortcutCaptureActive.current = false;
-      resumeGlobalShortcuts();
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("mousedown", onMouseDown, true);
-      window.removeEventListener("blur", onWindowBlur);
-    };
   }, []);
 
   return (
@@ -419,7 +351,7 @@ function SlotItem({
             className="py-2"
             control={
               <KeybindRecorder
-                slotId={`global.dictation-${slot.id}`}
+                slotId={dictationShortcutId(slot.id)}
                 binding={binding}
                 onCapture={onKeybindCapture}
               />
@@ -534,7 +466,7 @@ export function DictationTab() {
   }, [focusAfterDelete]);
 
   const bindingFor = (slot: DictationSlot) =>
-    shortcutBindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? "";
+    dictationBinding(slot, shortcutBindings);
 
   const handleToggleEnabled = (checked: boolean) => {
     updateSettings({
@@ -628,7 +560,7 @@ export function DictationTab() {
     const index = current.slots.findIndex((s) => s.id === id);
     if (index === -1) return;
     const overrides = { ...bindings };
-    delete overrides[`global.dictation-${id}`];
+    delete overrides[dictationShortcutId(id)];
     updateSettings({
       dictation: { ...current, slots: current.slots.filter((s) => s.id !== id) },
       shortcutBindings: overrides,

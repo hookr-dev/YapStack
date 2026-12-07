@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { dictationBinding } from "@/lib/shortcuts";
 import { relaunch } from "@tauri-apps/plugin-process";
 import {
   ChartColumn,
@@ -281,7 +282,7 @@ function DoneStep({ askedSystemAudio }: { askedSystemAudio: boolean }) {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const bindings = useAppStore((s) => s.settings.shortcutBindings);
   const slot = useAppStore((s) => s.settings.dictation.slots[0]);
-  const dictate = slot ? (bindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? null) : null;
+  const dictate = slot ? dictationBinding(slot, bindings) || null : null;
   const paste = rows.find((r) => r.id === "paste")?.status;
 
   return (
