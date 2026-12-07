@@ -387,27 +387,25 @@ export function describeModelListError(
   err: unknown,
   kind: AIProviderKind,
   baseUrl: string,
-): { failure: ModelListFailure; summary: string; detail?: string } {
+): { summary: string; detail?: string } {
   const failure = err instanceof ModelListError ? err.failure : "other";
   const host = displayAddress(baseUrl);
   switch (failure) {
     case "key-rejected":
-      return { failure, summary: "Key rejected. Check the key and try again." };
+      return { summary: "Key rejected. Check the key and try again." };
     case "unreachable":
       return {
-        failure,
         summary:
           kind === "ollama" || kind === "lmstudio" || kind === "llamacpp"
             ? `Can't reach ${host}. Is ${PROVIDER_KINDS[kind].name} running?`
             : `Can't reach ${host}. Check the address and your connection.`,
       };
     case "not-compatible":
-      return { failure, summary: `${host} didn't answer like an OpenAI-compatible server.` };
+      return { summary: `${host} didn't answer like an OpenAI-compatible server.` };
     case "timed-out":
-      return { failure, summary: `${host} took too long to answer.` };
+      return { summary: `${host} took too long to answer.` };
     case "other":
       return {
-        failure,
         summary: `Couldn't list models from ${host}.`,
         detail: err instanceof Error ? err.message : String(err),
       };

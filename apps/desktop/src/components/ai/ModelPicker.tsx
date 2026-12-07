@@ -105,11 +105,11 @@ export function ModelPicker(props: ModelPickerProps) {
               : undefined
           }
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-md border text-xs transition-colors",
+            "inline-flex min-w-0 items-center gap-1.5 rounded-md border transition-colors",
             "hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             variant === "pill"
-              ? "h-6 max-w-[180px] border-border px-2"
-              : "h-8 w-full justify-between border-input bg-transparent px-2.5",
+              ? "h-6 max-w-[180px] border-border px-2 text-xs"
+              : "h-9 w-full justify-between border-input bg-transparent px-3 text-sm",
             (value === "off" || value === null) && "text-muted-foreground",
             unavailable && "border-destructive/50 text-destructive",
           )}
@@ -166,7 +166,7 @@ export function LocalityBadge({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 text-[11px] font-normal text-muted-foreground",
+        "inline-flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground",
         className,
       )}
     >
