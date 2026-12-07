@@ -183,9 +183,11 @@ export const EVENTS = {
   TRAY_PANEL_OPENED: "tray-panel:opened",
   TRAY_PANEL_CLOSED: "tray-panel:closed",
   TRAY_PANEL_SNAPSHOT: "tray-panel:snapshot",
-  TRAY_PANEL_OPEN_MAIN: "tray-panel:open-main",
-  TRAY_PANEL_RUN: "tray-panel:run",
   TRAY_PANEL_SET_HIDE_TEXT: "tray-panel:set-hide-text",
+
+  // Requests any shell window (tray panel, ambient) sends to main.
+  SHELL_OPEN_MAIN: "shell:open-main",
+  SHELL_RUN: "shell:run",
 
   // Ambient notch or pill. Rust reports hover (macOS); main pushes snapshots
   // and flashes, and answers the window's snapshot request when it loads.
@@ -330,8 +332,8 @@ type EventPayloadMap = {
   [EVENTS.TRAY_PANEL_OPENED]: void;
   [EVENTS.TRAY_PANEL_CLOSED]: void;
   [EVENTS.TRAY_PANEL_SNAPSHOT]: TrayPanelSnapshot;
-  [EVENTS.TRAY_PANEL_OPEN_MAIN]: TrayPanelDestination;
-  [EVENTS.TRAY_PANEL_RUN]: TrayPanelAction;
+  [EVENTS.SHELL_OPEN_MAIN]: TrayPanelDestination;
+  [EVENTS.SHELL_RUN]: TrayPanelAction;
   [EVENTS.TRAY_PANEL_SET_HIDE_TEXT]: boolean;
   [EVENTS.AMBIENT_HOVER]: boolean;
   [EVENTS.AMBIENT_SNAPSHOT]: AmbientSnapshot;

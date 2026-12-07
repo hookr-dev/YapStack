@@ -144,7 +144,7 @@ describe("Ambient", () => {
     expect(screen.getByText("Update ready")).toBeInTheDocument();
     act(() => screen.getByRole("button", { name: "Restart" }).click());
     await flush();
-    expect(emitted(EVENTS.TRAY_PANEL_RUN)).toEqual(["install_update"]);
+    expect(emitted(EVENTS.SHELL_RUN)).toEqual(["install_update"]);
     expect(screen.getByText("Update ready")).toBeInTheDocument();
   });
 
@@ -175,7 +175,7 @@ describe("Ambient", () => {
     });
     act(() => screen.getByRole("button", { name: "Retry" }).click());
     await flush();
-    expect(emitted(EVENTS.TRAY_PANEL_RUN)).toEqual(["retry_speech"]);
+    expect(emitted(EVENTS.SHELL_RUN)).toEqual(["retry_speech"]);
     expect(screen.getByText("Speech failed")).toBeInTheDocument();
   });
 

@@ -125,7 +125,7 @@ describe("TrayPanel", () => {
     await openPanel();
     await user.click(screen.getByRole("button", { name: /Record/ }));
     expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([0]);
-    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual([]);
+    expect(emitted(EVENTS.SHELL_OPEN_MAIN)).toEqual([]);
     expect(commands.hideTrayPanel).not.toHaveBeenCalled();
   });
 
@@ -178,7 +178,7 @@ describe("TrayPanel", () => {
     const user = userEvent.setup();
     await openPanel();
     await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
-    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual([{ session: "s1" }]);
+    expect(emitted(EVENTS.SHELL_OPEN_MAIN)).toEqual([{ session: "s1" }]);
     expect(commands.hideTrayPanel).toHaveBeenCalled();
   });
 
@@ -219,7 +219,7 @@ describe("TrayPanel", () => {
     );
     expect(screen.queryByRole("button", { name: /Record/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Open settings" }));
-    expect(emitted(EVENTS.TRAY_PANEL_RUN)).toEqual(["open_audio_settings"]);
+    expect(emitted(EVENTS.SHELL_RUN)).toEqual(["open_audio_settings"]);
   });
 
   it("offers Copy only off macOS", async () => {

@@ -206,7 +206,7 @@ describe("useTrayPanelFeed", () => {
 
     const { selectedMicDeviceId, captureSource, bufferMaxSeconds } =
       useAppStore.getState().settings;
-    act(() => handlers[EVENTS.TRAY_PANEL_RUN]("start_rewind"));
+    act(() => handlers[EVENTS.SHELL_RUN]("start_rewind"));
     expect(commands.startCapture).toHaveBeenCalledWith(
       selectedMicDeviceId,
       captureSource,
@@ -219,7 +219,7 @@ describe("useTrayPanelFeed", () => {
     await act(async () => {});
     const navigateTo = vi.fn();
     useAppStore.setState({ navigateTo });
-    act(() => handlers[EVENTS.TRAY_PANEL_OPEN_MAIN]({ session: "s1" }));
+    act(() => handlers[EVENTS.SHELL_OPEN_MAIN]({ session: "s1" }));
     expect(navigateTo).toHaveBeenCalledWith("note-detail", "s1");
   });
 });
