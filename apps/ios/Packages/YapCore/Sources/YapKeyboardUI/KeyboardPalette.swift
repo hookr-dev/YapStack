@@ -16,11 +16,10 @@ enum KeyboardPalette {
     static let functionKey = dynamic(light: 0xACB1BA, dark: 0x46464A)
     /// A pressed key lightens in dark, so it stays visible against the darker key fill.
     static let pressedLetterKey = dynamic(light: 0xACB1BA, dark: 0x6C6C70)
-    /// The strip's raised capsules and marked suggestion keep the lighter dark fill: against the
-    /// strip's glass the key fill would fall below 3:1.
-    static let stripControl = dynamic(light: 0xFFFFFF, dark: 0x6C6C70)
-    static let pressedStripControl = dynamic(light: 0xACB1BA, dark: 0x46464A)
-    static let pressedFunctionKey = dynamic(light: 0xFFFFFF, dark: 0x6C6C70)
+    /// A control raised off glass (the strip's capsules and marked suggestion) keeps the lighter
+    /// dark fill: against the glass the key fill would fall below 3:1.
+    static let raisedControl = dynamic(light: 0xFFFFFF, dark: 0x6C6C70)
+    static let pressedRaisedControl = dynamic(light: 0xACB1BA, dark: 0x46464A)
     static let keyShadow = dynamic(light: 0x898A8D, dark: 0x0B0B0C)
     static let glyph = Color(uiColor: .label)
     static let secondaryGlyph = Color(uiColor: .secondaryLabel)

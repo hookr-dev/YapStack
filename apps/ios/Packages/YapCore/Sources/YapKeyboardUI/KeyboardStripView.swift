@@ -638,7 +638,7 @@ private struct SuggestionRow: View {
                         .padding(.horizontal, Self.textInset)
                         // minWidth 0 makes the three slots equal, whatever their words.
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: KeyboardStripView.faceSize)
-                        .background(marked ? KeyboardPalette.stripControl : .clear,
+                        .background(marked ? KeyboardPalette.raisedControl : .clear,
                                     in: RoundedRectangle(cornerRadius: KeyboardStripView.faceRadius, style: .continuous))
                         .frame(minHeight: touchHeight)
                         .contentShape(.rect)
@@ -694,7 +694,7 @@ struct CapsuleAction: ButtonStyle {
             .fixedSize()
             .padding(.horizontal, 12)
             .frame(height: KeyboardStripView.faceSize)
-            .background(configuration.isPressed ? KeyboardPalette.pressedStripControl : KeyboardPalette.stripControl, in: .capsule)
+            .background(configuration.isPressed ? KeyboardPalette.pressedRaisedControl : KeyboardPalette.raisedControl, in: .capsule)
             .shadow(color: KeyboardPalette.keyShadow, radius: 0, x: 0, y: 1)
             .frame(minHeight: touchHeight)
             .contentShape(.capsule)
