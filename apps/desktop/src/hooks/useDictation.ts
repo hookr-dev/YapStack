@@ -71,7 +71,8 @@ export async function chooseDictationSurface(): Promise<DictationSurface> {
   try {
     const r = await commands.ambientDisplayUnderPointer();
     return r.status === "ok" && r.data.kind === "notch" ? "notch" : "pill";
-  } catch {
+  } catch (e) {
+    console.debug("Couldn't read the display under the pointer; using the pill:", e);
     return "pill";
   }
 }
