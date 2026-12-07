@@ -40,7 +40,7 @@ vi.mock("@/lib/db", async () => {
 });
 
 import { listen, emit } from "@tauri-apps/api/event";
-import { toast, type Action } from "sonner";
+import { toast } from "sonner";
 import { commands } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import { EVENTS } from "@/lib/events";
@@ -158,62 +158,39 @@ beforeEach(() => {
 });
 
 describe("useDictation AI rewrite failure", () => {
-  it("pastes the polished words, shows the failed bubble and toast, and never calls another provider", async () => {
-    providerFetchMock.mockImplementation(async () =>
-      jsonResponse(401, { error: { message: "Incorrect API key provided" } }),
-    );
+  it.each([
+    ["paste", 401, "Incorrect API key provided", true, "pasted-raw", "The API key was rejected."],
+    ["clipboard", 404, "model 'model-a' not found", false, "copied-raw", "The model wasn't found."],
+  ] as const)(
+    "%s slot delivers the polished words, shows the reason on the bubble only, and never calls another provider",
+    async (outputAction, status, message, paste, state, reason) => {
+      setSlot(outputAction);
+      providerFetchMock.mockImplementation(async () => jsonResponse(status, { error: { message } }));
+      renderHook(() => useDictation());
+
+      await dictate("slot-clean");
+
+      expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, paste);
+      await waitFor(() =>
+        expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, { state, reason }),
+      );
+      expect(toast.error).not.toHaveBeenCalled();
+      const urls = providerFetchMock.mock.calls.map(([url]) => String(url));
+      expect(urls.length).toBeGreaterThan(0);
+      expect(urls.every((u) => u.startsWith(PROVIDER_A))).toBe(true);
+      expect(insertDictationHistoryMock).toHaveBeenCalledWith(
+        expect.objectContaining({ input_text: SPOKEN, output_text: POLISHED, ai_enabled: 0 }),
+      );
+    },
+  );
+
+  it("opens the AI settings tab when the bubble asks", async () => {
     renderHook(() => useDictation());
 
-    await dictate("slot-clean");
-
-    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
-    await waitFor(() => expect(bubbleStates()).toContain("pasted-raw"));
-    expect(toast.error).toHaveBeenCalledWith(
-      "AI rewrite didn't run",
-      expect.objectContaining({
-        description:
-          "Clean & Focus: The API key was rejected. Your words were pasted as spoken.",
-        action: expect.objectContaining({ label: "Open AI settings" }),
-      }),
+    await waitFor(() =>
+      expect(listen).toHaveBeenCalledWith(EVENTS.DICTATION_OPEN_AI_SETTINGS, expect.any(Function)),
     );
-    const urls = providerFetchMock.mock.calls.map(([url]) => String(url));
-    expect(urls.length).toBeGreaterThan(0);
-    expect(urls.every((u) => u.startsWith(PROVIDER_A))).toBe(true);
-    expect(insertDictationHistoryMock).toHaveBeenCalledWith(
-      expect.objectContaining({ input_text: SPOKEN, output_text: POLISHED, ai_enabled: 0 }),
-    );
-  });
-
-  it("names a missing model and says the words were copied when the slot copies", async () => {
-    setSlot("clipboard");
-    providerFetchMock.mockImplementation(async () =>
-      jsonResponse(404, { error: { message: "model 'model-a' not found" } }),
-    );
-    renderHook(() => useDictation());
-
-    await dictate("slot-clean");
-
-    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, false);
-    await waitFor(() => expect(bubbleStates()).toContain("copied-raw"));
-    expect(toast.error).toHaveBeenCalledWith(
-      "AI rewrite didn't run",
-      expect.objectContaining({
-        description:
-          "Clean & Focus: The model wasn't found. Your words were copied as spoken.",
-      }),
-    );
-  });
-
-  it("opens the AI settings tab from the toast action", async () => {
-    providerFetchMock.mockImplementation(async () =>
-      jsonResponse(401, { error: { message: "Incorrect API key provided" } }),
-    );
-    renderHook(() => useDictation());
-
-    await dictate("slot-clean");
-    await waitFor(() => expect(toast.error).toHaveBeenCalled());
-    const action = vi.mocked(toast.error).mock.calls[0][1]?.action as Action;
-    action.onClick({} as never);
+    backendEmit(EVENTS.DICTATION_OPEN_AI_SETTINGS, undefined);
 
     expect(useAppStore.getState().currentView).toBe("settings");
     expect(useAppStore.getState().settingsRequest).toBe("ai");
@@ -245,12 +222,10 @@ describe("useDictation AI rewrite failure", () => {
 
     expect(providerFetchMock).not.toHaveBeenCalled();
     expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
-    await waitFor(() => expect(bubbleStates()).toContain("pasted-raw"));
-    expect(toast.error).toHaveBeenCalledWith(
-      "AI rewrite didn't run",
-      expect.objectContaining({
-        description:
-          'Clean & Focus: AI Profile "p-deleted" not found. Open Settings → AI to reassign. Your words were pasted as spoken.',
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, {
+        state: "pasted-raw",
+        reason: 'AI Profile "p-deleted" not found. Open Settings → AI to reassign.',
       }),
     );
   });
