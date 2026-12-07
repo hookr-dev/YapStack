@@ -32,6 +32,7 @@ import {
   type TrackFetch,
 } from "@/lib/sync";
 import { SessionHeader } from "@/components/SessionHeader";
+import { SystemAudioOffNotice } from "@/components/SystemAudioOffNotice";
 import { ChatView } from "@/components/ChatView";
 import { NoteEditor } from "@/components/NoteEditor";
 import { FloatingChatBar } from "@/components/FloatingChatBar";
@@ -885,6 +886,7 @@ export function NoteDetailView() {
     return (
       <div className="flex flex-1 flex-col min-h-0 view-enter">
         <SessionHeader session={session} segments={segments} />
+        <SystemAudioOffNotice />
         <AutoTagSuggestions
           suggestions={suggestions}
           folders={autoTagFolders}
