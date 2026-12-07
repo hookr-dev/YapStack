@@ -256,6 +256,8 @@ export interface TrayPanelSnapshot {
   /** The update pill, or null when no update is ready. `queued` once the
    *  user chose to update after the recording. */
   update: { label: string; queued: boolean } | null;
+  /** Why the last "Turn on Rewind" failed, or null. */
+  rewindError: string | null;
 }
 
 export type TrayPanelDestination = "app" | "settings" | { session: string };
