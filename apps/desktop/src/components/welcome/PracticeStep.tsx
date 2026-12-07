@@ -56,6 +56,7 @@ export function PracticeStep() {
   const [held, setHeld] = useState<ReadonlySet<number>>(new Set());
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const holdingRef = useRef(false);
+  const typingRef = useRef<number | undefined>(undefined);
 
   const tried = delivered || hasDictated;
   // Only a Mac asks for the mic first; Windows' block shows as denied.
@@ -75,9 +76,16 @@ export function PracticeStep() {
         setHud({ kind: "message", text: copy.HUD_PASTED, ok: true });
       }
     }, WORD_MS);
+    typingRef.current = timer;
   }, []);
 
-  useEffect(() => () => setDictationTarget(null), []);
+  useEffect(
+    () => () => {
+      window.clearInterval(typingRef.current);
+      setDictationTarget(null);
+    },
+    [],
+  );
 
   useEffect(() => {
     const unlisten = listenEvent(EVENTS.DICTATION_STATE, ({ state }) => {
