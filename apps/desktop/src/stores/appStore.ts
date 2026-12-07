@@ -670,6 +670,9 @@ interface AppState {
   // parakeetModels/sortformerStatus are the per-variant download status.
   engineCatalogue: EngineDescriptorDto[];
   parakeetModels: ParakeetModelInfoDto[];
+  /// The variant autoSetup set up: the backend's recommendation for this
+  /// host, or the selected variant when that lookup failed.
+  recommendedParakeetVariant: ParakeetVariantDto | null;
   sortformerStatus: SortformerModelInfoDto | null;
   /// What the sidecar reported about the live model right after the
   /// transcription client initialized — resolved acceleration provider
@@ -1271,6 +1274,7 @@ function createAppStore() {
       devices: [],
       engineCatalogue: [],
       parakeetModels: [],
+      recommendedParakeetVariant: null,
       sortformerStatus: null,
       loadedEngineInfo: null,
       showHiddenSegments: false,
@@ -2451,6 +2455,7 @@ function createAppStore() {
               recommendedRes.status === "ok"
                 ? recommendedRes.data
                 : settings.selectedParakeetVariant;
+            set({ recommendedParakeetVariant: recommended });
             // The model this host ran before `recommended` (int8, on a Mac
             // moving to CoreML). It stays the engine until `recommended` has
             // loaded once, and is deleted after that (ADR 0008).

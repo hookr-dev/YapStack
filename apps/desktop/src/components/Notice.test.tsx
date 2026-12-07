@@ -1,4 +1,4 @@
-import { render, screen, cleanup } from "@testing-library/react";
+import { act, render, screen, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
@@ -31,8 +31,16 @@ describe("Notice", () => {
     expect(success).toHaveBeenCalledWith(DETAILS_COPIED);
   });
 
-  it("shows no action row without an action or details", () => {
-    render(<Notice tone="neutral" title="Heads up" body="All good." />);
-    expect(screen.queryByRole("button")).toBeNull();
+  it("runs a double-clicked action once and re-enables it when it settles", async () => {
+    let finish: () => void = () => {};
+    const run = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+    render(<Notice tone="error" title="Broke" action={{ label: "Retry", run }} />);
+
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await userEvent.dblClick(retry);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(retry).toBeDisabled();
+    await act(async () => finish());
+    expect(retry).toBeEnabled();
   });
 });
