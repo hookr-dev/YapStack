@@ -71,11 +71,11 @@ export function ModelPicker(props: ModelPickerProps) {
           }`}
           title={shownProvider ? providerLocality(shownProvider) : undefined}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-md border text-xs transition-colors",
+            "inline-flex min-w-0 items-center gap-1.5 rounded-md border transition-colors",
             "hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             variant === "pill"
-              ? "h-6 max-w-[180px] border-border px-2"
-              : "h-8 w-full justify-between border-input bg-transparent px-2.5",
+              ? "h-6 max-w-[180px] border-border px-2 text-xs"
+              : "h-9 w-full justify-between border-input bg-transparent px-3 text-sm",
             (value === "off" || value === null) && "text-muted-foreground",
             unavailable && "border-destructive/50 text-destructive",
           )}
@@ -123,7 +123,7 @@ export function LocalityBadge({ provider, className }: { provider: Provider; cla
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 text-[11px] font-normal text-muted-foreground",
+        "inline-flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground",
         className,
       )}
     >
@@ -134,7 +134,7 @@ export function LocalityBadge({ provider, className }: { provider: Provider; cla
 }
 
 const ITEM =
-  "flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-xs outline-none data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground";
+  "flex cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm outline-none data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground";
 
 /**
  * The popover body. Radix mounts it only while open, so a closed picker does no
@@ -192,18 +192,18 @@ function ModelPickerList({
           value={search}
           onValueChange={setSearch}
           placeholder="Search models or type a model id"
-          className="h-9 w-full bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+          className="h-9 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
         />
       </div>
       <CommandPrimitive.List className="max-h-72 overflow-y-auto p-1">
         {(modes !== "none" || storedMissing) && (
           <CommandPrimitive.Group>
             {storedMissing && stored && (
-              <div role="note" className="flex items-center gap-2 px-2 py-1.5 text-xs text-destructive">
+              <div role="note" className="flex items-center gap-2 px-2 py-1.5 text-sm text-destructive">
                 <AlertTriangle className="size-3.5 shrink-0" />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{stored.model || "Unnamed model"} · Unavailable</span>
-                  <span className="block truncate text-[11px] text-muted-foreground">
+                  <span className="block truncate text-xs text-muted-foreground">
                     Needs a model on this device. Pick one below.
                   </span>
                 </span>
@@ -227,7 +227,7 @@ function ModelPickerList({
         )}
 
         {groups.length === 0 && (
-          <p className="px-2 py-4 text-center text-xs text-muted-foreground">
+          <p className="px-2 py-4 text-center text-sm text-muted-foreground">
             No providers yet. Add one to choose a model.
           </p>
         )}
@@ -249,7 +249,7 @@ function ModelPickerList({
                   <LocalityBadge provider={provider} className="ml-auto" />
                 </span>
               }
-              className="mt-1 border-t border-border pt-1 first:mt-0 first:border-t-0 first:pt-0 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:text-muted-foreground"
+              className="mt-1 border-t border-border pt-1 first:mt-0 first:border-t-0 first:pt-0 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-muted-foreground"
             >
               {provider.fetchError && (
                 <CommandPrimitive.Item
@@ -260,11 +260,11 @@ function ModelPickerList({
                   <AlertTriangle className="size-3.5 shrink-0" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">Couldn&rsquo;t list models</span>
-                    <span className="block truncate text-[11px] text-muted-foreground">
+                    <span className="block truncate text-xs text-muted-foreground">
                       {provider.fetchError}
                     </span>
                   </span>
-                  <span className="shrink-0 text-[11px] underline underline-offset-2">Set up</span>
+                  <span className="shrink-0 text-xs underline underline-offset-2">Set up</span>
                 </CommandPrimitive.Item>
               )}
               {models.map((model) => (
@@ -290,7 +290,7 @@ function ModelPickerList({
                 </CommandPrimitive.Item>
               )}
               {models.length === 0 && !offerCustom && !provider.fetchError && (
-                <p className="px-2 py-1.5 text-[11px] text-muted-foreground">
+                <p className="px-2 py-1.5 text-xs text-muted-foreground">
                   {needle ? "No matching models." : "No models listed. Type a model id above."}
                 </p>
               )}
@@ -301,7 +301,7 @@ function ModelPickerList({
       <button
         type="button"
         onClick={manageProviders}
-        className="border-t border-border px-3 py-2 text-left text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+        className="border-t border-border px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
       >
         Manage providers…
       </button>
