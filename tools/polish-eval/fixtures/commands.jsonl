@@ -23,3 +23,4 @@
 {"capability": "commands", "raw": "During that time period nothing changed.", "expected": "During that time period nothing changed."}
 {"capability": "commands", "raw": "Her period started on Monday.", "expected": "Her period started on Monday."}
 {"capability": "commands", "raw": "Use a semicolon instead of a comma.", "expected": "Use a semicolon instead of a comma."}
+{"capability": "commands", "raw": "Traffic came to a full stop on the bridge.", "expected": "Traffic came to a full stop on the bridge."}
