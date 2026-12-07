@@ -668,6 +668,13 @@ Writes `text` to system clipboard via `pbcopy` (macOS) or `clip` (Windows). If `
 
 Writes `contents` to `path` (the user's save-dialog choice) for transcript export. A trusted-renderer boundary: it refuses any path whose extension is not a text-export type (`md`/`markdown`/`txt`/`text`), and the `fs` plugin grant stays read-only so this is the only renderer-side write path.
 
+### Recording Journal (`recording_journal.rs`, `commands/logs.rs`)
+| Command | Args | Returns |
+|---------|------|---------|
+| `read_recording_journal` | — | `Vec<RecordingJournalEntry { ts_ms, session_id, elapsed_ms, event }>` |
+
+The live loop writes one `tracing` event per recording milestone on the `recording_journal` target: started, Rewind saved, device switched or kept, stream restarted, restart failed, fell behind, chunk failed, stopped (with a reason), audio saved, no audio, and interrupted (written by the launch sweep for recordings the app didn't finish). Each line body is JSON with the session id, the time since the recording started, and a typed `RecordingJournalEvent` that has no field for transcript text. Dictation runs are not journalled. The events live in the rotating daily `yapstack.log.*` files, so they share that retention; `read_recording_journal` scans those files and Settings › Advanced › Diagnostics shows one session at a time, with Copy.
+
 ### System Volume Commands (`commands/system_volume.rs`)
 | Command | Args | Returns |
 |---------|------|---------|
