@@ -27,6 +27,7 @@ If you have one question, the answer is probably here. If not, follow the doc ro
 - [`docs/IMPLEMENTATION_LOG.md`](docs/IMPLEMENTATION_LOG.md) — phase-by-phase build history. Use to understand *why*.
 - [`docs/GLOSSARY.md`](docs/GLOSSARY.md) — domain terms (session, segment, part, dictation, diarization).
 - [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md) — navigation and common task recipes for agents.
+- [`docs/WORKFLOW.md`](docs/WORKFLOW.md) — how work moves from plan to merged PR: stacked PRs, integration fold, review, owner rulings.
 - [`docs/LINEAR_TICKETS.md`](docs/LINEAR_TICKETS.md) — ticket structure for agent pickup.
 - [`docs/RELEASE.md`](docs/RELEASE.md) — release runbook (version-bump locations, CHANGELOG roll, tag/push, signing, hotfix path).
 - [`docs/adr/`](docs/adr/) — architecture decision records (append-only).
@@ -160,6 +161,7 @@ Run through this before declaring a task done.
 - [ ] `CHANGELOG.md` updated under `## [Unreleased]`, or change is genuinely not user-visible.
 - [ ] No new files in `.gitignore`-blocked categories accidentally tracked (`.env`, `*.db`, `*.p12`, etc.).
 - [ ] No personal paths, hostnames, or API tokens in diffs.
+- [ ] No names of reference products in code, docs, commits or PR text.
 - [ ] Tests added for behaviour changes.
 - [ ] Public API changes have matching `docs/` updates.
 - [ ] If touched a schema migration: ADR added.
