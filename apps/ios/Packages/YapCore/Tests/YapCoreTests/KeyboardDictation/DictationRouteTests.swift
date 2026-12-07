@@ -17,13 +17,11 @@ struct DictationRouteTests {
         #expect(DictationRoute.decide(warmSessionReady: false, inKeyboard: ready) == .inKeyboard)
     }
 
-    @Test func eachClosedGateOpensTheApp() {
+    @Test func setupGatesOpenTheApp() {
         let gates: [(WritableKeyPath<InKeyboardReadiness, Bool>, InKeyboardReadiness.Blocker)] = [
             (\.isEnabled, .turnedOff),
             (\.hasFullAccess, .noFullAccess),
             (\.microphoneGranted, .microphoneNotGranted),
-            (\.recognizerAvailable, .recognizerUnavailable),
-            (\.speechAssetInstalled, .speechAssetNotInstalled),
         ]
         for (gate, blocker) in gates {
             var readiness = ready
@@ -33,20 +31,28 @@ struct DictationRouteTests {
         }
     }
 
-    @Test func lowMemoryOpensTheApp() {
-        var readiness = ready
-        readiness.availableMemory = InKeyboardReadiness.minimumAvailableMemory - 1
-        #expect(readiness.blocker == .lowMemory)
-        #expect(DictationRoute.decide(warmSessionReady: false, inKeyboard: readiness) == .openApp)
-        readiness.availableMemory = InKeyboardReadiness.minimumAvailableMemory
-        #expect(readiness.blocker == nil)
+    @Test func speechThatCantRunSaysWhyInsteadOfSwitchingEngines() {
+        let gates: [(WritableKeyPath<InKeyboardReadiness, Bool>, InKeyboardReadiness.Blocker, String)] = [
+            (\.recognizerAvailable, .recognizerUnavailable, "Speech unavailable"),
+            (\.speechAssetInstalled, .speechAssetNotInstalled, "Speech not installed"),
+            (\.isHeldOff, .heldOffAfterFailures, "Failed twice"),
+        ]
+        for (gate, blocker, reason) in gates {
+            var readiness = ready
+            readiness[keyPath: gate] = gate == \.isHeldOff
+            #expect(readiness.blocker == blocker)
+            #expect(DictationRoute.decide(warmSessionReady: false, inKeyboard: readiness) == .cannotDictateHere(blocker))
+            #expect(blocker.handoffReason == reason)
+        }
     }
 
-    @Test func aHoldOffOpensTheApp() {
+    @Test func lowMemorySaysWhy() {
         var readiness = ready
-        readiness.isHeldOff = true
-        #expect(readiness.blocker == .heldOffAfterFailures)
-        #expect(DictationRoute.decide(warmSessionReady: false, inKeyboard: readiness) == .openApp)
+        readiness.availableMemory = InKeyboardReadiness.minimumAvailableMemory - 1
+        #expect(DictationRoute.decide(warmSessionReady: false, inKeyboard: readiness) == .cannotDictateHere(.lowMemory))
+        #expect(InKeyboardReadiness.Blocker.lowMemory.handoffReason == "Low memory")
+        readiness.availableMemory = InKeyboardReadiness.minimumAvailableMemory
+        #expect(readiness.blocker == nil)
     }
 
     @Test func nothingKnownOpensTheApp() {

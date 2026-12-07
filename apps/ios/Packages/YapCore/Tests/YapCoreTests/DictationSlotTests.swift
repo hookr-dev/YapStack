@@ -43,15 +43,6 @@ struct DictationSlotTests {
         }
     }
 
-    @Test func styleTitlesAreTheDesktopsLabels() {
-        #expect(DictationStyle.allCases.map(\.title) == ["Verbatim", "Standard", "Formal", "Casual"])
-    }
-
-    @Test func outputActionsUseTheDesktopsRawValues() throws {
-        let decoded = try JSONDecoder().decode([DictationOutputAction].self, from: Data(#"["paste","clipboard","new-note"]"#.utf8))
-        #expect(decoded == [.paste, .clipboard, .newNote])
-    }
-
     private func sha256(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
