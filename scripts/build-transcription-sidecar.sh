@@ -113,10 +113,10 @@ for target in "${TARGETS[@]}"; do
 
     # Determine source binary path
     if [[ "$target" == *"windows"* ]]; then
-        src="$PROJECT_ROOT/target/$target/$PROFILE_DIR/yapstack-transcription-sidecar.exe"
+        src="$TARGET_DIR/$target/$PROFILE_DIR/yapstack-transcription-sidecar.exe"
         dest="$BINARIES_DIR/yapstack-transcription-sidecar-${target}.exe"
     else
-        src="$PROJECT_ROOT/target/$target/$PROFILE_DIR/yapstack-transcription-sidecar"
+        src="$TARGET_DIR/$target/$PROFILE_DIR/yapstack-transcription-sidecar"
         dest="$BINARIES_DIR/yapstack-transcription-sidecar-${target}"
     fi
 
@@ -145,7 +145,7 @@ for target in "${TARGETS[@]}"; do
     #                next to it after `cargo build`
     #                resolved via @executable_path
     if [[ "$target" == *"apple"* ]] && [[ "$FEATURES" == *"webgpu"* ]]; then
-        dawn_src="$PROJECT_ROOT/target/$target/$PROFILE_DIR/libwebgpu_dawn.dylib"
+        dawn_src="$TARGET_DIR/$target/$PROFILE_DIR/libwebgpu_dawn.dylib"
         dawn_dest="$BINARIES_DIR/libwebgpu_dawn.dylib"
         if [ ! -f "$dawn_src" ]; then
             echo "ERROR: libwebgpu_dawn.dylib not found at $dawn_src" \
@@ -175,14 +175,14 @@ for target in "${TARGETS[@]}"; do
     # (tauri.windows.conf.json bundle.resources). No rpath dance: Windows
     # resolves DLLs from the exe's own directory first.
     if [[ "$target" == *"windows"* ]] && [[ "$FEATURES" == *"webgpu"* ]]; then
-        dawn_src="$PROJECT_ROOT/target/$target/$PROFILE_DIR/webgpu_dawn.dll"
+        dawn_src="$TARGET_DIR/$target/$PROFILE_DIR/webgpu_dawn.dll"
         if [ ! -f "$dawn_src" ]; then
             echo "ERROR: webgpu_dawn.dll not found at $dawn_src" \
                  "(expected because webgpu feature is enabled)"
             exit 1
         fi
         shopt -s nullglob
-        for dll in "$PROJECT_ROOT/target/$target/$PROFILE_DIR"/*.dll; do
+        for dll in "$TARGET_DIR/$target/$PROFILE_DIR"/*.dll; do
             install_file "$dll" "$BINARIES_DIR/$(basename "$dll")" 755
             echo "Copied $(basename "$dll") to $BINARIES_DIR"
         done
@@ -200,8 +200,8 @@ for target in "${TARGETS[@]}"; do
     # instead: `find_sidecar_path` picks it up first, and cargo never
     # writes to that path, so the mirror survives workspace rebuilds.
     if ! $RELEASE && [[ "$target" != *"windows"* ]]; then
-        dev_runtime_dest="$PROJECT_ROOT/target/debug/yapstack-transcription-sidecar-${target}"
-        if [ -d "$PROJECT_ROOT/target/debug" ]; then
+        dev_runtime_dest="$TARGET_DIR/debug/yapstack-transcription-sidecar-${target}"
+        if [ -d "$TARGET_DIR/debug" ]; then
             install_file "$dest" "$dev_runtime_dest" 755
             echo "Mirrored to $dev_runtime_dest (dev runtime path)"
             # Mirror the Dawn dylib next to it so the @executable_path
@@ -209,7 +209,7 @@ for target in "${TARGETS[@]}"; do
             # target/<triple>/debug/, not target/debug/).
             if [[ "$target" == *"apple"* ]] && [[ "$FEATURES" == *"webgpu"* ]]; then
                 install_file "$BINARIES_DIR/libwebgpu_dawn.dylib" \
-                   "$PROJECT_ROOT/target/debug/libwebgpu_dawn.dylib" 644
+                   "$TARGET_DIR/debug/libwebgpu_dawn.dylib" 644
                 echo "Mirrored Dawn dylib to target/debug/ (dev runtime path)"
             fi
             if [[ "$(uname -s)" == "Darwin" ]] && [[ "$target" == *"apple"* ]]; then

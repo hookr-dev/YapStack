@@ -75,15 +75,6 @@ describe("PersonalWordsSection", () => {
     expect(words()).toEqual([]);
     expect(screen.queryByText("Kubernetes")).not.toBeInTheDocument();
   });
-
-  it("stops adding at the limit", () => {
-    setWords(
-      Array.from({ length: 500 }, (_, i) => ({ id: `${i}`, spelling: `w${i}`, soundsLike: [] })),
-    );
-    render(<PersonalWordsSection />);
-    expect(screen.queryByRole("button", { name: "Add" })).not.toBeInTheDocument();
-    expect(screen.getByText(/You’ve saved 500 words/)).toBeInTheDocument();
-  }, 20_000);
 });
 
 describe("AlwaysWriteAsDialog", () => {

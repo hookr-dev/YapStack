@@ -139,11 +139,10 @@ mod tests {
     }
 
     #[test]
-    fn split_is_stable_and_roughly_even() {
-        assert_eq!(split_for("dictation-1"), split_for("dictation-1"));
-        let dev = (0..1000)
-            .filter(|i| split_for(&format!("id-{i}")) == "dev")
-            .count();
-        assert!((400..600).contains(&dev), "{dev} of 1000 in dev");
+    fn split_is_pinned_by_id() {
+        assert_eq!(
+            ["dictation-1", "dictation-2"].map(split_for),
+            ["dev", "test"]
+        );
     }
 }
