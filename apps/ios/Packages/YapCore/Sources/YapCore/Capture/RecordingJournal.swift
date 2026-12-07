@@ -27,7 +27,7 @@ public enum JournalEvent: Codable, Sendable, Equatable {
         case .microphoneDenied: "Microphone access is off"
         case .recorderFailed: "The recorder couldn't start"
         case .transcribed: "Transcribed"
-        case .transcriptionFailed(.engineNotInstalled): "Not transcribed. Speech recognition isn't installed"
+        case .transcriptionFailed(let failure): "Not transcribed. \(failure.reason)"
         }
     }
 }

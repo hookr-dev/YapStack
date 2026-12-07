@@ -16,16 +16,31 @@ struct RecordingDetailView: View {
                 }
 
                 Section("Transcript") {
-                    if case .transcribed(let text) = recording.state {
+                    switch recording.state {
+                    case .transcribed(let text):
                         Text(text)
+                            .foregroundStyle(.ink)
                             .textSelection(.enabled)
                         ShareLink("Share text", item: text)
-                    } else {
+                    case .transcribing:
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text(recording.state.statusLine)
+                                .foregroundStyle(.inkMuted)
+                        }
+                    case .transcriptionFailed(.speechModelMissing) where model.speechModel != .ready:
+                        SpeechDownloadCard()
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    case .interrupted, .transcriptionFailed:
                         Text(recording.state.statusLine)
                             .foregroundStyle(.inkMuted)
-                        if recording.state.needsTranscript {
-                            Button("Transcribe") { model.transcribeAgain(recording) }
+                        Button(recording.state == .interrupted ? "Transcribe" : "Retry") {
+                            model.transcribeAgain(recording)
                         }
+                    case .capturing:
+                        Text(recording.state.statusLine)
+                            .foregroundStyle(.inkMuted)
                     }
                 }
 
