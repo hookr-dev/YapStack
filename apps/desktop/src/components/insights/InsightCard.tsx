@@ -146,7 +146,7 @@ export function InsightCard({
           onChange={(e) => onUpdate(insight.id, { prompt: e.target.value, type: "custom" })}
           placeholder="System prompt — describe what this insight should extract from the live transcript (e.g. 'list any acronyms or jargon a non-specialist might miss')…"
           rows={3}
-          className="min-h-0 resize-none rounded-sm bg-card px-2 py-1.5 text-body shadow-none focus-visible:border-foreground/35 focus-visible:ring-0"
+          className="min-h-0 resize-none rounded-sm bg-card px-2 py-1.5 text-sm shadow-none focus-visible:border-foreground/35 focus-visible:ring-0"
         />
       </div>
     </>

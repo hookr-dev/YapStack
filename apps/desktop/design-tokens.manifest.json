@@ -366,20 +366,6 @@
       "why": "11px type floor: nothing renders below 11px. Replaces text-[9px] and text-[10px].",
       "decision": "#186"
     },
-    "--text-body": {
-      "values": {
-        "@theme inline": "14px"
-      },
-      "why": "Settings row text. 14px so settings rows are readable; it was 13px.",
-      "decision": "#230; owner ruling 8 (2026-12-04): settings rows are readable at 14px"
-    },
-    "--text-body--line-height": {
-      "values": {
-        "@theme inline": "20px"
-      },
-      "why": "Line height paired with --text-body: 20px for 14px text, as text-sm.",
-      "decision": "#230; owner ruling 8 (2026-12-04)"
-    },
     "--radius": {
       "values": {
         ":root": "0.625rem"
@@ -804,6 +790,18 @@
   "singleTheme": {
     "--overlay": "A scrim dims whatever is behind it, so it is the same warm charcoal in both themes."
   },
+  "removed": [
+    {
+      "token": "--text-body",
+      "why": "duplicate of text-sm",
+      "decision": "#230 review"
+    },
+    {
+      "token": "--text-body--line-height",
+      "why": "duplicate of text-sm",
+      "decision": "#230 review"
+    }
+  ],
   "literalAllowList": [
     {
       "selector": "[cmdk-item][aria-selected=\"true\"]",

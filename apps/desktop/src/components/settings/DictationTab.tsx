@@ -32,7 +32,7 @@ import {
 } from "@/lib/shortcuts";
 import { toast } from "sonner";
 import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
-import { formatGlobalShortcutDisplay, globalShortcutKeys } from "@/lib/utils";
+import { formatGlobalShortcutDisplay, shortcutKeys } from "@/lib/utils";
 import { Plus, Trash2 } from "lucide-react";
 import { PersonalWordsSection } from "./PersonalWordsSection";
 import { SettingRow, SettingsSection } from "./SettingRow";
@@ -82,7 +82,7 @@ function KeybindRecorder({
       className="min-w-22 justify-end px-1"
     >
       {binding ? (
-        <KbdKeys keys={globalShortcutKeys(binding)} />
+        <KbdKeys keys={shortcutKeys(binding)} />
       ) : (
         <span className="text-muted-foreground">Not set</span>
       )}
@@ -278,7 +278,7 @@ function SlotRows({
         description={summary}
         control={
           <>
-            {binding && <KbdKeys keys={globalShortcutKeys(binding)} />}
+            {binding && <KbdKeys keys={shortcutKeys(binding)} />}
             <Button
               variant="ghost"
               size="icon-xs"
@@ -353,7 +353,7 @@ function SlotRows({
             onChange={(e) => onUpdate(slot.id, { prompt: e.target.value })}
             placeholder="Instructions for the AI rewrite. With none, the rewrite is skipped."
             rows={3}
-            className="mt-2 min-h-0 resize-none rounded-sm bg-card px-2 py-1.5 text-body shadow-none focus-visible:border-foreground/35 focus-visible:ring-0"
+            className="mt-2 min-h-0 resize-none rounded-sm bg-card px-2 py-1.5 text-sm shadow-none focus-visible:border-foreground/35 focus-visible:ring-0"
           />
         )}
       </SettingRow>

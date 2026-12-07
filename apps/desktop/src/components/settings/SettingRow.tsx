@@ -79,7 +79,7 @@ export function SettingRow({
           {htmlFor ? (
             <Label
               htmlFor={htmlFor}
-              className="text-body leading-(--text-body--line-height) font-normal"
+              className="text-sm font-normal"
             >
               {label}
             </Label>
