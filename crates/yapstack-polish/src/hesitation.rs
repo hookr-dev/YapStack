@@ -69,7 +69,7 @@ pub(crate) fn remove(tokens: Vec<Token<'_>>) -> Vec<Token<'_>> {
                 capitalize_next = false;
                 out.push(Token::Word(capitalize(word)));
             }
-            Token::Protected(_) => {
+            Token::Protected(_) | Token::FixedWord(_) => {
                 capitalize_next = false;
                 out.push(token);
             }

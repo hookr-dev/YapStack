@@ -89,6 +89,7 @@ const FOCUSABLE = 'button, input, textarea, [role="switch"], [role="combobox"], 
 /// The page each deep link lands on.
 const REQUEST_PAGE: Record<NonNullable<SettingsRequest>, SettingsPageId> = {
   ai: "ai",
+  about: "about",
   sync: "sync",
   "sync-setup": "sync",
   audio: "recording",

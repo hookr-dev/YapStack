@@ -110,6 +110,32 @@ describe("persist v35: providers and model references", () => {
     expect(JSON.stringify(settings.chatOverrideBackfill)).not.toContain("sk-1");
   });
 
+  it.each([35, 34])("reloads already-migrated state unchanged (stored version %i)", async (stored) => {
+    const ref = { kind: "openai", label: "OpenAI", model: "gpt-fast" };
+    const aiConfig = {
+      providers: [
+        { id: "p-1", kind: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiKey: "sk-1" },
+      ],
+      defaultModel: ref,
+      usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },
+    };
+    seed(
+      {
+        aiConfig,
+        dictation: {
+          enabled: true,
+          activationMode: "hold",
+          slots: [{ id: "1", name: "Clean", enabled: true, model: ref, prompt: "x", outputAction: "paste" }],
+        },
+      },
+      stored,
+    );
+    const settings = await load();
+    expect(settings.aiConfig.providers).toEqual(aiConfig.providers);
+    expect(settings.aiConfig.defaultModel).toEqual(ref);
+    expect(settings.dictation.slots[0]!.model).toEqual(ref);
+  });
+
   it("starts a new install with no providers and every shipped slot's AI off", async () => {
     const settings = await load();
     expect(settings.aiConfig.providers).toEqual([]);
