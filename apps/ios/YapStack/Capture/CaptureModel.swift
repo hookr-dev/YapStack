@@ -623,7 +623,7 @@ final class CaptureModel {
         } catch {
             problem = .libraryFailed
         }
-        reloadSaved()
+        reloadLibrary()
     }
 
     private func log(_ event: JournalEvent, _ recordingID: UUID?) {

@@ -42,10 +42,9 @@ public struct DictationRecord: Codable, Equatable, Sendable {
     public init?(_ text: DictatedText, slot: DictationSlot, id: UUID = UUID(), createdAt: Date = Date()) {
         if case .privateField = text.ai { return nil }
         let rewrote = if case .rewritten = text.ai { true } else { false }
-        let prompt = slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         self.init(
             id: id, slotID: text.slotID, slotName: text.slotName, raw: text.raw, output: text.text,
-            aiPrompt: slot.model != .off && !prompt.isEmpty ? slot.prompt : nil, aiRewrote: rewrote,
+            aiPrompt: slot.rewritesText ? slot.prompt : nil, aiRewrote: rewrote,
             createdAt: createdAt
         )
     }
