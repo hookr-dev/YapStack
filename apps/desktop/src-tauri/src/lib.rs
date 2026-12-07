@@ -323,6 +323,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
             commands::health_check,
             commands::backend_ready,
+            commands::take_interrupted_recording,
             commands::audio::list_audio_devices,
             commands::audio::get_default_input_device,
             commands::audio::start_capture,
@@ -382,6 +383,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
             commands::health_check,
             commands::backend_ready,
+            commands::take_interrupted_recording,
             commands::audio::list_audio_devices,
             commands::audio::get_default_input_device,
             commands::audio::start_capture,
@@ -686,6 +688,7 @@ pub fn run() {
         .manage(Arc::new(StdMutex::new(None)) as commands::live_transcription::RestartIntentInbox)
         .manage(Arc::new(AtomicBool::new(false)) as commands::live_transcription::LiveSessionPresent)
         .manage(Arc::new(commands::BackendReadyFlag::new()) as commands::BackendReadyState)
+        .manage(Arc::new(StdMutex::new(None)) as commands::InterruptedRecordingInbox)
         .manage(Arc::new(StdMutex::new(HashSet::<PathBuf>::new())) as TrustedAudioDirs)
         .manage({
             let (tx, _) = watch::channel(false);
@@ -885,7 +888,10 @@ pub fn run() {
             let me = sync::current_device_fingerprint();
             #[cfg(not(feature = "sync"))]
             let me: Option<String> = None;
-            db::ensure_runtime_schema(&db_path, me.as_deref());
+            let interrupted = db::ensure_runtime_schema(&db_path, me.as_deref());
+            if let Ok(mut inbox) = app.state::<commands::InterruptedRecordingInbox>().lock() {
+                *inbox = interrupted;
+            }
 
             // Seed the trusted-audio-dirs set from existing parts rows + the
             // default audio dir, then sweep those dirs for orphan files left

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight, CircleAlert, Copy, Info } from "lucide-react";
+import { ChevronRight, CircleAlert, Copy, Info, X } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ export interface NoticeAction {
   run: () => Promise<void>;
 }
 
-interface NoticeProps {
+export interface NoticeProps {
   tone: "neutral" | "error";
   /// What happened, in the person's terms.
   title: string;
@@ -30,12 +30,21 @@ interface NoticeProps {
   action?: NoticeAction;
   /// The raw message for support, collapsed behind "Details".
   details?: string | null;
+  /// Shows a close button.
+  onDismiss?: () => void;
 }
 
 /// The four-part notice: what happened, what was kept, one action, and the
 /// raw details behind a toggle. Neutral reads as information; error uses the
 /// destructive token and is announced.
-export function Notice({ tone, title, body, action, details }: NoticeProps) {
+export function Notice({
+  tone,
+  title,
+  body,
+  action,
+  details,
+  onDismiss,
+}: NoticeProps) {
   const [pending, setPending] = useState(false);
   const Icon = tone === "error" ? CircleAlert : Info;
 
@@ -58,6 +67,7 @@ export function Notice({ tone, title, body, action, details }: NoticeProps) {
       role={tone === "error" ? "alert" : "status"}
       className={cn(
         "gap-y-1 px-3 py-2.5",
+        onDismiss && "pr-9",
         tone === "error"
           ? "border-destructive/40 bg-destructive/5"
           : "bg-muted/40",
@@ -113,6 +123,17 @@ export function Notice({ tone, title, body, action, details }: NoticeProps) {
             </Collapsible>
           )}
         </AlertDescription>
+      )}
+      {onDismiss && (
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          className="absolute top-1.5 right-1.5 text-muted-foreground"
+          aria-label="Dismiss"
+          onClick={onDismiss}
+        >
+          <X aria-hidden />
+        </Button>
       )}
     </Alert>
   );

@@ -26,9 +26,9 @@ const AUDIO_SAVE_LOCATIONS_DDL: &str = "CREATE TABLE IF NOT EXISTS audio_save_lo
 /// boot call site via `sync::current_device_fingerprint()`. `None` when sync is
 /// unconfigured, the identity is unloadable, or the build has no `sync` feature. It flows
 /// straight into [`close_orphaned_recordings`], which owner-scopes the sweep.
-pub fn ensure_runtime_schema(db_path: &Path, me: Option<&str>) {
+pub fn ensure_runtime_schema(db_path: &Path, me: Option<&str>) -> Option<InterruptedRecording> {
     if !db_path.exists() {
-        return;
+        return None;
     }
 
     // Routed through the shared connection helper so it runs on a
@@ -40,13 +40,13 @@ pub fn ensure_runtime_schema(db_path: &Path, me: Option<&str>) {
                 "ensure_runtime_schema: open({}) failed: {e}; skipping",
                 db_path.display()
             );
-            return;
+            return None;
         }
     };
     let conn = managed.conn();
 
     if !table_exists(conn, "segments") {
-        return;
+        return None;
     }
 
     // Out-of-band of the migration list so dev DBs whose `_sqlx_migrations`
@@ -54,7 +54,7 @@ pub fn ensure_runtime_schema(db_path: &Path, me: Option<&str>) {
     // if already created.
     let _ = conn.execute(AUDIO_SAVE_LOCATIONS_DDL, []);
 
-    close_orphaned_recordings(conn, me);
+    close_orphaned_recordings(conn, me)
 }
 
 /// Records `dir` in `audio_save_locations`. Called at recording start with
@@ -132,7 +132,10 @@ fn db_was_crr_prepared(conn: &rusqlite::Connection) -> bool {
 ///
 /// The full owner-scoped rule itself is [`sweep_orphaned_recordings`], exercised across
 /// the complete spec matrix by the unit tests with synthetic `me` values.
-fn close_orphaned_recordings(conn: &rusqlite::Connection, me: Option<&str>) {
+fn close_orphaned_recordings(
+    conn: &rusqlite::Connection,
+    me: Option<&str>,
+) -> Option<InterruptedRecording> {
     match me {
         // Sync configured + identity loaded: the real owner-scoped final rule. Safe on a
         // CRR-prepared DB — the ownership predicate never touches a foreign row.
@@ -144,10 +147,19 @@ fn close_orphaned_recordings(conn: &rusqlite::Connection, me: Option<&str>) {
                  fingerprint (sync unconfigured or identity unloadable); touching nothing \
                  (foreign-safe, own-crash finalize deferred). deleted 0, completed 0"
             );
+            None
         }
         // Never CRR-prepared: `me` is genuinely NULL (single-device / sync-off semantics).
         None => sweep_orphaned_recordings(conn, None),
     }
+}
+
+/// This device's most recent recording that was still running when the app last
+/// stopped, found by the boot sweep. `saved_seconds` is how much of it was kept.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, specta::Type)]
+pub struct InterruptedRecording {
+    pub session_id: String,
+    pub saved_seconds: f64,
 }
 
 /// Owner-scoped final boot sweep (LIVE_SESSION_STATE.md "Sweep rules — final").
@@ -170,10 +182,17 @@ fn close_orphaned_recordings(conn: &rusqlite::Connection, me: Option<&str>) {
 ///   peer during rollout). Owned rows are always crashes at the owner's own boot, so they
 ///   finalize regardless of staleness.
 ///
+/// Returns this device's most recent interrupted recording with saved content, if any.
+///
 /// The ownership predicate `(recording_device_id IS NULL OR recording_device_id = ?1)`
 /// matches own + NULL rows and excludes foreign in BOTH the `me`-set and `me`-NULL cases
 /// (`owner = NULL` is SQL-unknown → falsy), so foreign rows are protected even sync-off.
-fn sweep_orphaned_recordings(conn: &rusqlite::Connection, me: Option<&str>) {
+fn sweep_orphaned_recordings(
+    conn: &rusqlite::Connection,
+    me: Option<&str>,
+) -> Option<InterruptedRecording> {
+    use rusqlite::OptionalExtension;
+
     // A brand-new DB whose parts table hasn't landed yet: `empty`/duration key off
     // segments alone.
     let has_parts_table = table_exists(conn, "session_audio_parts");
@@ -226,6 +245,30 @@ fn sweep_orphaned_recordings(conn: &rusqlite::Connection, me: Option<&str>) {
             duration_seconds \
         )"
     };
+    // This device's own interrupted recording, read before the finalize below
+    // rewrites its status. `IS ?1` matches `owner = me`, or a NULL owner when sync is
+    // off. A fresh NULL-owner row on a sync-off device isn't finalized yet, but it is
+    // still this device's crash, so it is reported too.
+    let interrupted_sql = format!(
+        "SELECT id, {duration_expr} FROM sessions \
+         WHERE status = 'recording' \
+           AND recording_device_id IS ?1 \
+           AND NOT ({empty_clause}) \
+         ORDER BY created_at DESC LIMIT 1"
+    );
+    let interrupted = conn
+        .query_row(&interrupted_sql, rusqlite::params![me], |r| {
+            Ok(InterruptedRecording {
+                session_id: r.get(0)?,
+                saved_seconds: r.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
+            })
+        })
+        .optional()
+        .unwrap_or_else(|e| {
+            tracing::warn!("sweep_orphaned_recordings: interrupted lookup failed: {e}");
+            None
+        });
+
     let update_sql = format!(
         "UPDATE sessions SET \
             status = 'completed', \
@@ -248,6 +291,7 @@ fn sweep_orphaned_recordings(conn: &rusqlite::Connection, me: Option<&str>) {
         sync_off = me.is_none(),
         "sweep_orphaned_recordings: deleted {deleted}, completed {completed}"
     );
+    interrupted
 }
 
 fn table_exists(conn: &rusqlite::Connection, name: &str) -> bool {
@@ -1118,6 +1162,43 @@ mod tests {
         assert!(
             !session_exists(&conn, "own-empty"),
             "an owned empty recording row is delete-eligible on a sync-on device"
+        );
+    }
+
+    #[test]
+    fn sweep_reports_own_interrupted_recording_with_saved_length() {
+        let conn = migrated_conn();
+        insert_recording_owned(&conn, "peer-live", "datetime('now')", Some(PEER));
+        insert_segment(&conn, "sp", "peer-live", "datetime('now')");
+        insert_recording_owned(&conn, "own-empty", "datetime('now')", Some(ME));
+        insert_recording_owned(&conn, "own-crashed", "datetime('now')", Some(ME));
+        insert_segment(&conn, "so", "own-crashed", "datetime('now')");
+
+        assert_eq!(
+            sweep_orphaned_recordings(&conn, Some(ME)),
+            Some(InterruptedRecording {
+                session_id: "own-crashed".into(),
+                saved_seconds: 1.0,
+            })
+        );
+        assert_eq!(
+            sweep_orphaned_recordings(&conn, Some(ME)),
+            None,
+            "a finalized recording is not reported again"
+        );
+    }
+
+    #[test]
+    fn sweep_reports_fresh_interrupted_recording_sync_off() {
+        let conn = migrated_conn();
+        insert_recording_owned(&conn, "crashed", "datetime('now')", None);
+        insert_segment(&conn, "s1", "crashed", "datetime('now')");
+
+        let interrupted = sweep_orphaned_recordings(&conn, None);
+
+        assert_eq!(
+            interrupted.map(|r| r.session_id),
+            Some("crashed".to_string())
         );
     }
 

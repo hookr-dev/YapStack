@@ -11,6 +11,13 @@ async healthCheck() : Promise<HealthStatus> {
 async backendReady() : Promise<boolean> {
     return await TAURI_INVOKE("backend_ready");
 },
+/**
+ * Hands over the recording the last run left unfinished, once per launch: a
+ * second call returns `None`.
+ */
+async takeInterruptedRecording() : Promise<InterruptedRecording | null> {
+    return await TAURI_INVOKE("take_interrupted_recording");
+},
 async listAudioDevices() : Promise<Result<AudioDeviceInfoDto[], CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_audio_devices") };
@@ -1102,6 +1109,11 @@ export type HandshakeVerdict =
  */
 { verdict: "noAnswer" }
 export type HealthStatus = { status: string; version: string }
+/**
+ * This device's most recent recording that was still running when the app last
+ * stopped, found by the boot sweep. `saved_seconds` is how much of it was kept.
+ */
+export type InterruptedRecording = { session_id: string; saved_seconds: number }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
  * Routing identity of a live-transcription runtime. `Session` is the
