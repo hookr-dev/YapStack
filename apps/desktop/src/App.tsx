@@ -18,7 +18,6 @@ import { RecordingIndicator } from "@/components/RecordingIndicator";
 import { InsightOverlay } from "@/components/InsightOverlay";
 import { QuitConfirmDialog } from "@/components/QuitConfirmDialog";
 import { FirstCloseNotice, type FirstCloseChoice } from "@/components/FirstCloseNotice";
-import { commands } from "@/lib/tauri";
 import { isMac } from "@/lib/utils";
 import { WINDOWS } from "@/lib/events";
 
@@ -143,7 +142,7 @@ function MainApp() {
       void exit(0);
       return;
     }
-    if (choice === "pause") void commands.stopCapture();
+    if (choice === "pause") void useAppStore.getState().pauseRewind();
     void getCurrentWindow().hide();
   };
 

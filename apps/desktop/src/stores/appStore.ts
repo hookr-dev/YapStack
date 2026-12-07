@@ -651,6 +651,8 @@ interface AppState {
   autoSetup: (opts?: { retry?: boolean }) => Promise<void>;
   /// Starts Rewind capture with the saved mic, source and length.
   startRewind: () => Promise<void>;
+  /// Stops Rewind capture.
+  pauseRewind: () => Promise<void>;
   loadSessions: () => Promise<void>;
   loadFolders: () => Promise<void>;
   /**
@@ -2242,6 +2244,13 @@ function createAppStore() {
         );
         if (result.status === "error") {
           toast.error(`Couldn't start Rewind: ${commandErrorMessage(result.error)}`);
+        }
+      },
+
+      pauseRewind: async () => {
+        const result = await commands.stopCapture();
+        if (result.status === "error") {
+          toast.error(`Couldn't pause Rewind: ${commandErrorMessage(result.error)}`);
         }
       },
 
