@@ -1,4 +1,5 @@
 import SwiftUI
+import YapKeyboardUI
 
 /// Monochrome system colours plus one hue. Capture (amber) marks a recording in progress and
 /// nothing else. Failure (red) marks errors only. Success is a checkmark in ink, never green.
@@ -10,7 +11,7 @@ extension ShapeStyle where Self == Color {
     /// Text and glyphs on an ink-filled primary button.
     static var onInk: Color { Color(.systemBackground) }
     static var controlFill: Color { Color(.tertiarySystemFill) }
-    static var capture: Color { Color("Capture") }
+    static var capture: Color { .captureAmber }
     static var failure: Color { Color(.systemRed) }
 }
 
@@ -72,18 +73,5 @@ private struct PressScale: ViewModifier {
 extension View {
     func pressScale(_ isPressed: Bool) -> some View {
         modifier(PressScale(isPressed: isPressed))
-    }
-}
-
-extension TimeInterval {
-    var clockText: String {
-        let duration = Duration.seconds(self)
-        return self >= 3_600
-            ? duration.formatted(.time(pattern: .hourMinuteSecond))
-            : duration.formatted(.time(pattern: .minuteSecond))
-    }
-
-    var lengthText: String {
-        Duration.seconds(self).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2))
     }
 }

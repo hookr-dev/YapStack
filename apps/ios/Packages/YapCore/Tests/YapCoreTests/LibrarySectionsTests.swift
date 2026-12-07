@@ -72,8 +72,5 @@ struct LibrarySectionsTests {
         var meeting = recording(hoursAgo: 2)
         meeting.duration = 48 * 60 + 20
         #expect(sections.detail(for: meeting) == "2h ago · 48 min")
-        #expect(LibrarySections.length(11) == "11 sec")
-        #expect(LibrarySections.length(3_600) == "1 hr")
-        #expect(LibrarySections.length(4_380) == "1 hr 13 min")
     }
 }

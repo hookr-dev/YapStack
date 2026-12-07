@@ -158,7 +158,6 @@ public final class KeyboardState {
     @ObservationIgnored public var onDictate: () -> Void = {}
     @ObservationIgnored public var onStop: () -> Void = {}
     @ObservationIgnored public var onDiscard: () -> Void = {}
-    @ObservationIgnored public var onCancel: () -> Void = {}
     /// Ends the warm session, releasing the microphone.
     @ObservationIgnored public var onEndSession: () -> Void = {}
     @ObservationIgnored public var onUndo: () -> Void = {}
