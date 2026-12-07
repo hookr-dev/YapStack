@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import YapCore
@@ -5,20 +6,53 @@ import YapCore
 import UIKit
 #endif
 
-public enum ShiftState: Sendable {
-    case off, once, locked
+/// Under the strip: the full typing keyboard (the default), or the compact dictation face the
+/// user can fold it into. The choice persists in the App Group.
+public enum KeyboardFace: String, Sendable {
+    case typing
+    case compact
 }
 
-/// The dictation face replaces the letter rows at the same height; the letters face is the
-/// ordinary keyboard with the mark in its bar.
-public enum KeyboardFace: String, Sendable {
-    case dictation
-    case letters
+/// A panel that takes the key area's place while the strip stays.
+public enum KeyboardPanel: Equatable, Sendable {
+    case recents
+    case menu
+}
+
+/// What the fingers are doing on the keys: which keys are down, which one shows its balloon, and
+/// the long-press alternates or space-bar trackpad when one is active.
+public struct KeyPress: Equatable, Sendable {
+    public struct Alternates: Equatable, Sendable {
+        public let key: KeyGrid.Key
+        public let options: [String]
+        public var selected: Int
+
+        public init(key: KeyGrid.Key, options: [String], selected: Int) {
+            self.key = key
+            self.options = options
+            self.selected = selected
+        }
+    }
+
+    public var down: Set<KeyGrid.Key> = []
+    public var balloon: KeyGrid.Key?
+    public var alternates: Alternates?
+    public var isTrackpad = false
+
+    public init() {}
+}
+
+/// A dictation that finished while the keyboard was away, waiting in the strip for one tap.
+public struct RescuedDictation: Equatable, Sendable {
+    public let text: String
+
+    public init(text: String) {
+        self.text = text
+    }
 }
 
 public enum DictationPhase: Equatable, Sendable {
     case idle
-    case recent
     /// The app was asked to open and arm a warm session.
     case opening
     /// The keyboard is opening its own microphone.
@@ -28,13 +62,14 @@ public enum DictationPhase: Equatable, Sendable {
     case paused(elapsed: TimeInterval)
     case finishing(elapsed: TimeInterval)
     case inserted(text: String)
+    /// Undo removed the insert; Redo puts it back.
+    case undone(text: String)
     /// Undo was refused because the text before the cursor no longer ends with the insertion.
     case kept
     case failed(KeyboardFailure)
 }
 
 public enum KeyboardFailure: Equatable, Sendable {
-    case needsFullAccess
     /// The session file said ready, but the app didn't acknowledge the request in time.
     case appNotRunning
     case dictation(DictationFailure)
@@ -47,13 +82,11 @@ public enum KeyboardFailure: Equatable, Sendable {
         /// Open the app with a fresh dictation request, so it arms a warm session.
         case dictateInApp
         case openApp
-        case openSettings
         case retry
     }
 
     var headline: String {
         switch self {
-        case .needsFullAccess: "Full Access is off."
         case .appNotRunning: "YapStack isn't running."
         case .dictation(.captureInProgress): "YapStack is recording."
         case .dictation(.microphoneUnavailable): "YapStack couldn't use the microphone."
@@ -67,7 +100,6 @@ public enum KeyboardFailure: Equatable, Sendable {
 
     var detail: String {
         switch self {
-        case .needsFullAccess: "Allow it in Settings to dictate."
         case .appNotRunning: "Open it, then come back."
         case .dictation(.captureInProgress): "Stop that recording to dictate."
         case .dictation(.microphoneUnavailable): "Open it to check."
@@ -81,7 +113,6 @@ public enum KeyboardFailure: Equatable, Sendable {
 
     public var action: Action {
         switch self {
-        case .needsFullAccess: .openSettings
         case .appNotRunning: .dictateInApp
         case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)): .retry
         case .dictation: .openApp
@@ -131,9 +162,20 @@ public struct KeyboardHapticCue: Equatable, Sendable {
 @Observable
 public final class KeyboardState {
     public var phase: DictationPhase = .idle {
-        didSet { haptic(for: oldValue) }
+        didSet {
+            haptic(for: oldValue)
+            // An armed Discard belongs to the moment it was armed in.
+            if !Self.sameStage(oldValue, phase) { discardConfirmation.reset() }
+        }
     }
-    public var face: KeyboardFace = .dictation
+    public var face: KeyboardFace = .typing {
+        didSet { if face != oldValue { onLayoutChange() } }
+    }
+    public var panel: KeyboardPanel? {
+        didSet { if panel != oldValue { onLayoutChange() } }
+    }
+    /// The width the keyboard lays out for; the controller sets it from its view.
+    public var width: CGFloat = 402
     /// Whether a warm session holds the microphone, so a tap dictates here instead of opening YapStack.
     public var availability: DictationAvailability = .cold
     /// With no warm session, whether a tap dictates in the keyboard itself rather than opening YapStack.
@@ -145,12 +187,76 @@ public final class KeyboardState {
     public private(set) var levels: [Double] = []
     public var recent: [RecentDictation] = []
     public var showsGlobeKey = true
-    public var shift: ShiftState = .once
+    public var shift = ShiftLatch(.once)
+    public var layer: TypingRules.Layer = .letters
+    public var suggestions: SuggestionSlots = .empty
+    public var rescued: RescuedDictation?
+    public var warning: KeyboardStrip.Warning?
+    /// Cancel while capturing needs a second tap within a few seconds.
+    public var discardConfirmation = DiscardConfirmation()
+    /// The key under each finger, and what its long press offers.
+    public var press = KeyPress()
     /// Title for the return key when the field asks for one ("send", "go"); nil shows "return".
     public var returnKeyTitle: String?
     public private(set) var hapticCue: KeyboardHapticCue?
 
     public static let levelHistory = 64
+    public static let stripHeight: CGFloat = 40
+    /// The compact face's area under the strip.
+    public static let compactHeight: CGFloat = 84
+
+    /// Strip plus the key area, or the compact area. A panel needs the key area's height.
+    public var height: CGFloat {
+        let grid = KeyGrid.Metrics.forWidth(width).height
+        return Self.stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
+    }
+
+    /// The strip's slots, from the resolver in YapCore.
+    public var strip: KeyboardStrip {
+        KeyboardStrip.resolve(KeyboardStrip.Input(
+            dictation: stripStatus,
+            hasRescued: rescued != nil || failure != nil,
+            warning: warning,
+            hasSuggestions: !suggestions.isEmpty,
+            isComposingWord: !suggestions.typed.isEmpty
+        ))
+    }
+
+    /// A failure shown as a chip in the strip; Full Access is a warning instead.
+    public var failure: KeyboardFailure? {
+        if case let .failed(failure) = phase { failure } else { nil }
+    }
+
+    var stripStatus: KeyboardStrip.DictationStatus {
+        switch phase {
+        case .idle, .failed: .idle
+        case .opening: .opening
+        case .starting: .starting
+        case .listening: .recording(pausable: source == .app)
+        case .paused: .paused
+        case .finishing: .transcribing
+        case .inserted: .inserted
+        case .undone: .undone
+        case .kept: .kept
+        }
+    }
+
+    public var isUppercase: Bool { shift.state != .off }
+
+    /// A character key's text as it types now: upper case while shifted, on the letters.
+    public func displayed(_ character: String) -> String {
+        layer == .letters && isUppercase ? character.uppercased() : character
+    }
+
+    /// A keystroke clears the receipt of the last insert and any waiting chip, as typing past a
+    /// suggestion does.
+    public func typed() {
+        switch phase {
+        case .inserted, .undone, .kept, .failed: phase = .idle
+        default: break
+        }
+        rescued = nil
+    }
 
     @ObservationIgnored public var onDictate: () -> Void = {}
     @ObservationIgnored public var onStop: () -> Void = {}
@@ -160,11 +266,20 @@ public final class KeyboardState {
     @ObservationIgnored public var onUndo: () -> Void = {}
     @ObservationIgnored public var onFailureAction: (KeyboardFailure.Action) -> Void = { _ in }
     @ObservationIgnored public var onInsertRecent: (RecentDictation) -> Void = { _ in }
-    @ObservationIgnored public var onText: (String) -> Void = { _ in }
-    @ObservationIgnored public var onDeleteBackward: () -> Void = {}
     @ObservationIgnored public var onFaceChange: (KeyboardFace) -> Void = { _ in }
-    /// Plays the system key click; every key calls it.
-    @ObservationIgnored public var onKeyClick: () -> Void = {}
+    /// The keyboard's height changes with the face or a panel; the controller animates it.
+    @ObservationIgnored public var onLayoutChange: () -> Void = {}
+    @ObservationIgnored public var onKey: (KeyGrid.Key, String?) -> Void = { _, _ in }
+    @ObservationIgnored public var onDelete: (DeleteRepeat.Unit) -> Void = { _ in }
+    @ObservationIgnored public var onMoveCursor: (Int) -> Void = { _ in }
+    /// The space-bar trackpad was released: the cursor may now be in another word.
+    @ObservationIgnored public var onTrackpadEnd: () -> Void = {}
+    @ObservationIgnored public var onSuggestion: (SuggestionSlots.Slot) -> Void = { _ in }
+    @ObservationIgnored public var onRedo: () -> Void = {}
+    @ObservationIgnored public var onInsertRescued: () -> Void = {}
+    @ObservationIgnored public var onOpenApp: () -> Void = {}
+    @ObservationIgnored public var onOpenSettings: () -> Void = {}
+    @ObservationIgnored public var onPause: () -> Void = {}
     #if canImport(UIKit)
     /// The globe key sends its touches here, so a long press shows the system keyboard list.
     @ObservationIgnored public weak var inputModeController: UIInputViewController?
@@ -192,13 +307,20 @@ public final class KeyboardState {
         hapticCue = KeyboardHapticCue(haptic: haptic, serial: (hapticCue?.serial ?? 0) + 1)
     }
 
+    private static func sameStage(_ a: DictationPhase, _ b: DictationPhase) -> Bool {
+        switch (a, b) {
+        case (.starting, .starting), (.listening, .listening), (.paused, .paused): true
+        default: false
+        }
+    }
+
     /// The start cue plays when the app confirms the microphone is open, never on the tap.
     private func haptic(for previous: DictationPhase) {
         switch (previous, phase) {
         case (.listening, _), (.paused, _):
             if case .finishing = phase { play(.stopped) }
         case (_, .listening): play(.started)
-        case (.inserted, .inserted), (.failed, .failed): break
+        case (.inserted, .inserted), (.failed, .failed), (.undone, .inserted): break
         case (_, .inserted): play(.inserted)
         case (_, .failed): play(.failed)
         default: break

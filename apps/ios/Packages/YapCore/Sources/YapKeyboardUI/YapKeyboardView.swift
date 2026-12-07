@@ -1,35 +1,41 @@
 #if canImport(UIKit)
 import SwiftUI
+import YapCore
 
-/// The keyboard: a 48pt bar over a 216pt face, either the dictation face or the letters. The
-/// background stays clear so the system keyboard material shows through.
+/// The keyboard: the 40pt strip over the typing keys (or the compact face), with a panel taking
+/// the keys' place when the clock or the mark opens one. The background stays clear so the
+/// system keyboard glass shows through.
 public struct YapKeyboardView: View {
     let state: KeyboardState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    public static let height = KeyboardBar.height + DictationFace.height
 
     public init(state: KeyboardState) {
         self.state = state
     }
 
     public var body: some View {
-        Group {
-            if state.phase == .recent {
-                RecentPanel(state: state)
-            } else {
-                VStack(spacing: 0) {
-                    KeyboardBar(state: state)
+        VStack(spacing: 0) {
+            KeyboardStripView(state: state, showsMic: state.face == .typing || state.panel != nil)
+            Group {
+                switch state.panel {
+                case .recents: RecentPanel(state: state)
+                case .menu: MenuPanel(state: state)
+                case nil:
                     switch state.face {
-                    case .dictation: DictationFace(state: state)
-                    case .letters: TypingKeys(state: state)
+                    case .typing: KeyGridView(state: state)
+                    case .compact: CompactFace(state: state)
                     }
                 }
             }
+            .frame(maxHeight: .infinity, alignment: .top)
         }
-        .frame(height: Self.height)
+        .overlay(alignment: .topLeading) {
+            if state.panel == nil, state.face == .typing {
+                KeyPopover(state: state, gridTop: KeyboardState.stripHeight)
+            }
+        }
+        .frame(width: state.width, height: state.height, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(duration: 0.42, bounce: 0.12), value: state.face)
         .sensoryFeedback(trigger: state.hapticCue) { _, cue in cue?.haptic.feedback }
     }
 }

@@ -110,6 +110,8 @@ public enum KeyboardPreference {
     public static let dictatesInKeyboardDefault = true
     /// The app's microphone permission as the app last saw it, for the keyboard's gate.
     public static let microphoneGranted = "microphoneGranted"
+    /// The keyboard's face, "typing" or "compact", written by the keyboard itself.
+    public static let keyboardFace = "keyboardFace"
 
     /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.
     public static var shared: UserDefaults? { UserDefaults(suiteName: AppGroup.identifier) }

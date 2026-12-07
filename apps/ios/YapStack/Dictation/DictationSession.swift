@@ -117,6 +117,9 @@ final class DictationSession {
             DarwinNotificationObserver(name: DictationSignal.discardRequested) { [weak self] in
                 Task { @MainActor in self?.discard() }
             },
+            DarwinNotificationObserver(name: DictationSignal.pauseToggleRequested) { [weak self] in
+                Task { @MainActor in self?.togglePause() }
+            },
             DarwinNotificationObserver(name: DictationSignal.endRequested) { [weak self] in
                 Task { @MainActor in self?.end() }
             },

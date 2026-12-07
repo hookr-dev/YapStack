@@ -22,6 +22,9 @@ targets:
       - Shared
       # Debug builds render the Lock Screen card in the app for design review; Release excludes it.
       - YapWidgets/CaptureLiveActivity.swift
+      # Shown in Settings › About › Acknowledgements.
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
     dependencies:
       - package: YapCore
       - package: YapCore

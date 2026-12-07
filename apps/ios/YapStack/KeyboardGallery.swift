@@ -4,11 +4,13 @@ import YapCore
 import YapKeyboardUI
 
 /// Renders the keyboard in a fixed state for design review screenshots: launch with
-/// `-galleryPhase idle|idleHere|ready|readyOpenEnded|recent|opening|starting|listening|listeningHere|paused|finishing|finishingHere|inserted|kept|error|errorHere|fullAccess|letters|homeButton`.
+/// `-galleryPhase idle|idleHere|ready|readyOpenEnded|typing|keyPop|accents|numbers|symbols|shifted|recent|menu|opening|starting|listening|listeningHere|paused|finishing|finishingHere|inserted|undone|kept|rescued|error|errorHere|fullAccess|compact|compactListening|homeButton`.
 struct KeyboardGallery: View {
     let state: KeyboardState
+    let phaseName: String
 
     init(phaseName: String) {
+        self.phaseName = phaseName
         let state = KeyboardState()
         let now = Date()
         state.showsGlobeKey = phaseName == "homeButton"
@@ -18,25 +20,46 @@ struct KeyboardGallery: View {
             RecentDictation(text: "Thanks, that works for me.", createdAt: now.addingTimeInterval(-3 * 3_600)),
         ]
         state.phase = switch phaseName {
-        case "recent": .recent
         case "opening": .opening
         case "starting": .starting
-        case "listening", "listeningHere": .listening(startedAt: now.addingTimeInterval(-7))
+        case "listening", "listeningHere", "compactListening": .listening(startedAt: now.addingTimeInterval(-7))
         case "paused": .paused(elapsed: 7)
         case "finishing", "finishingHere": .finishing(elapsed: 9)
         case "inserted": .inserted(text: "I'll bring them. Running about ten minutes late, so start without me.")
+        case "undone": .undone(text: "I'll bring them.")
         case "kept": .kept
         case "error": .failed(.appNotRunning)
         case "errorHere": .failed(.inKeyboard(.recognition))
-        case "fullAccess": .failed(.needsFullAccess)
         default: .idle
         }
         state.availability = switch phaseName {
         case "ready": .ready(until: now.addingTimeInterval(9 * 60 - 5))
-        case "readyOpenEnded", "listening", "paused", "finishing", "inserted", "kept": .ready(until: nil)
+        case "readyOpenEnded", "listening", "compactListening", "paused", "finishing", "inserted", "undone", "kept": .ready(until: nil)
         default: .cold
         }
-        state.face = phaseName == "letters" ? .letters : .dictation
+        state.face = phaseName.hasPrefix("compact") ? .compact : .typing
+        state.panel = switch phaseName {
+        case "recent": .recents
+        case "menu": .menu
+        default: nil
+        }
+        state.layer = switch phaseName {
+        case "numbers": .numbers
+        case "symbols": .symbols
+        default: .letters
+        }
+        state.shift = ShiftLatch(phaseName == "shifted" ? .locked : ["typing", "keyPop", "accents"].contains(phaseName) ? .off : .once)
+        if phaseName == "fullAccess" { state.warning = .fullAccess }
+        if phaseName == "rescued" {
+            state.rescued = RescuedDictation(text: "Pick up milk and the printouts on the way in.")
+        }
+        if phaseName == "keyPop" { state.press.balloon = .character("g") }
+        if phaseName == "accents" {
+            state.press.alternates = KeyPress.Alternates(key: .character("e"), options: KeyAlternates.alternates(for: "e") ?? [], selected: 2)
+        }
+        if phaseName == "typing" {
+            state.suggestions = SuggestionSlots.arrange(typed: "printuots", isMisspelled: true, guesses: ["printouts", "printout"], completions: [])
+        }
         state.dictatesHere = ["idleHere", "starting", "listeningHere", "finishingHere", "errorHere"].contains(phaseName)
         if state.dictatesHere { state.source = .keyboard }
         switch phaseName {
@@ -55,7 +78,7 @@ struct KeyboardGallery: View {
                 Bubble(text: "Are you still good for the 9:30? I booked the small room.", incoming: true)
                 Bubble(text: "Yes, see you there", incoming: false)
                 Bubble(text: "Great. Can you bring the printouts from yesterday?", incoming: true)
-                Text("Sure,")
+                Text(phaseName == "typing" ? "Sure, I'll bring the printuots" : "Sure,")
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -63,6 +86,7 @@ struct KeyboardGallery: View {
             }
             .padding()
             YapKeyboardView(state: state)
+                .frame(height: state.height)
                 .padding(.bottom, 34)
                 .background(.bar)
         }

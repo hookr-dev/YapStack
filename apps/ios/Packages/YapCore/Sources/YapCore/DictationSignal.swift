@@ -4,6 +4,8 @@ public enum DictationSignal {
     /// The keyboard wrote its pending request and asks the warm session to start it.
     public static let startRequested = "dev.yapstack.dictation.start-requested"
     public static let stopRequested = "dev.yapstack.dictation.stop-requested"
+    /// Pauses the warm session's dictation, or resumes it if paused.
+    public static let pauseToggleRequested = "dev.yapstack.dictation.pause-toggle-requested"
     public static let discardRequested = "dev.yapstack.dictation.discard-requested"
     /// The keyboard asks the app to end the warm session and release the microphone.
     public static let endRequested = "dev.yapstack.dictation.end-requested"
