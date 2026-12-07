@@ -9,19 +9,28 @@ enum PreferenceKey {
 
 @main
 struct YapStackApp: App {
-    @State private var model: CaptureModel = {
+    @State private var model: CaptureModel
+    private let router: CaptureRouter
+    @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
+    @AppStorage(PreferenceKey.firstRunDone) private var firstRunDone = false
+
+    /// Builds the recorders here rather than in a view, because an intent can launch the app in
+    /// the background, where no view appears.
+    init() {
         let installer = ModelInstaller(
             manifest: .parakeetTdtV3CoreML,
             parentDirectory: .applicationSupportDirectory.appending(path: "SpeechModels", directoryHint: .isDirectory)
         )
-        return CaptureModel(
+        let transcriber = FluidAudioTranscriber(installer: installer)
+        let model = CaptureModel(
             directory: .applicationSupportDirectory.appending(path: "Recordings", directoryHint: .isDirectory),
             speechInstaller: installer,
-            transcriber: FluidAudioTranscriber(installer: installer)
+            transcriber: transcriber
         )
-    }()
-    @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
-    @AppStorage(PreferenceKey.firstRunDone) private var firstRunDone = false
+        router = CaptureRouter(capture: model, dictation: DictationSession(transcriber: transcriber))
+        CaptureCommands.handler = router
+        _model = State(initialValue: model)
+    }
 
     private var root: some View {
         Group {
@@ -38,6 +47,10 @@ struct YapStackApp: App {
         }
         .environment(model)
         .tint(.ink)
+        .onOpenURL { url in
+            guard let request = DictationRequest(url: url) else { return }
+            Task { await router.dictate(request) }
+        }
         .sensoryFeedback(trigger: model.hapticCue) { _, cue in
             hapticsEnabled ? cue?.haptic.feedback : nil
         }
@@ -51,11 +64,18 @@ struct YapStackApp: App {
             if let kind = defaults.string(forKey: "captureOnLaunch").flatMap(RecordingKind.init) {
                 await model.start(kind)
                 if defaults.bool(forKey: "pauseOnLaunch") { model.pause() }
+                if defaults.bool(forKey: "expandActivityOnLaunch") {
+                    try? await Task.sleep(for: .seconds(5))
+                    model.presentActivityExpanded()
+                }
                 if defaults.bool(forKey: "interruptOnLaunch") { model.simulateInterruption() }
                 if defaults.bool(forKey: "resumeOnLaunch") {
                     try? await Task.sleep(for: .seconds(2))
                     model.resume()
                 }
+            }
+            if let id = defaults.string(forKey: "dictateOnLaunch").flatMap(UUID.init(uuidString:)) {
+                await router.dictate(DictationRequest(id: id))
             }
             if defaults.bool(forKey: "downloadSpeechModel") {
                 await model.downloadSpeechModel()
@@ -78,6 +98,10 @@ struct YapStackApp: App {
             #if DEBUG
             if let phase = UserDefaults.standard.string(forKey: "galleryPhase") {
                 KeyboardGallery(phaseName: phase)
+            } else if UserDefaults.standard.bool(forKey: "keyboardHost") {
+                KeyboardHost()
+            } else if let name = UserDefaults.standard.string(forKey: "activityGallery") {
+                LiveActivityGallery(name: name)
             } else {
                 root
             }

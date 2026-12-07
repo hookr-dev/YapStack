@@ -99,6 +99,11 @@ final class CaptureModel {
     @ObservationIgnored private var transcriptionQueue: [Recording.ID] = []
     @ObservationIgnored private var isDrainingQueue = false
     private let notice = InterruptionNotice()
+    @ObservationIgnored private var activity = CaptureActivity()
+    /// Stopped recordings whose Live Activity waits for the transcript.
+    @ObservationIgnored private var savedActivities: [Recording.ID: CaptureActivity] = [:]
+    /// Runs before a recording takes the microphone, so the dictation session can release it.
+    @ObservationIgnored var onWillCapture: () -> Void = {}
 
     private static let saveTickInterval: TimeInterval = 15
     static let silentLevels = [Double](repeating: 0, count: 32)
@@ -143,6 +148,7 @@ final class CaptureModel {
             problem = .microphoneDenied
             return
         }
+        onWillCapture()
         let recording = Recording(kind: kind, startedAt: Date())
         do {
             recordings = try store.upsert(recording)
@@ -175,6 +181,9 @@ final class CaptureModel {
         capture = ActiveCapture(recording: recording)
         log(.started(kind), recording.id)
         play(.captureStarted)
+        activity = CaptureActivity()
+        activity.start(kind: kind.activityKind, startedAt: recording.startedAt, phase: .live(since: Date()))
+        MeetingControl.isRecording = kind == .meeting
         observeInterruptions()
         notice.arm()
         saveTimer = Timer.scheduledTimer(withTimeInterval: Self.saveTickInterval, repeats: true) { [weak self] _ in
@@ -192,6 +201,7 @@ final class CaptureModel {
         guard let recorder, capture?.pause == nil else { return }
         recorder.pause()
         capture?.pause = .user
+        activity.update(.paused(elapsed: elapsed))
         log(.pausedByUser, capture?.recording.id)
         play(.pauseToggled)
     }
@@ -214,6 +224,7 @@ final class CaptureModel {
         interruptionBegan = nil
         capture?.pause = nil
         envelope = LevelEnvelope()
+        activity.update(.live(since: Date().addingTimeInterval(-elapsed)))
         log(.resumed, capture?.recording.id)
         play(.pauseToggled)
     }
@@ -222,6 +233,8 @@ final class CaptureModel {
         guard var recording = capture?.recording, let recorder else { return }
         recording.duration = recorder.currentTime
         recorder.stop()
+        activity.update(.saved(duration: recording.duration, transcript: .transcribing))
+        savedActivities[recording.id] = activity
         endCapture()
         log(.stopped, recording.id)
         play(.captureStopped)
@@ -232,6 +245,7 @@ final class CaptureModel {
     func cancel() {
         guard let recording = capture?.recording, let recorder else { return }
         recorder.stop()
+        activity.end(nil, dismissal: .immediate)
         endCapture()
         do {
             recordings = try store.delete(recording)
@@ -318,6 +332,11 @@ final class CaptureModel {
         guard var current = recordings.first(where: { $0.id == recording.id }) else { return }
         current.state = state
         save(current)
+        let transcript: CaptureActivityAttributes.TranscriptStatus = if case .transcribed = state { .ready } else { .failed }
+        savedActivities.removeValue(forKey: recording.id)?.end(
+            .saved(duration: current.duration, transcript: transcript),
+            dismissal: .after(Date().addingTimeInterval(CaptureActivity.savedCardLifetime))
+        )
     }
 
     private func saveTick() {
@@ -335,6 +354,7 @@ final class CaptureModel {
         let rms = pow(10, Double(recorder.averagePower(forChannel: 0)) / 20)
         levels.removeFirst()
         levels.append(envelope.feed(rms: rms, seconds: AudioLevel.uiSampleInterval))
+        activity.feed(levels[levels.count - 1], at: Date())
     }
 
     private func play(_ haptic: Haptic) {
@@ -354,6 +374,7 @@ final class CaptureModel {
         }
         interruptionObserver = nil
         notice.withdraw()
+        MeetingControl.isRecording = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         recorder = nil
         capture = nil
@@ -379,6 +400,7 @@ final class CaptureModel {
         case .pause:
             interruptionBegan = (elapsed, Date())
             capture?.pause = .interruption
+            activity.update(.paused(elapsed: elapsed))
             log(.pausedByInterruption, capture?.recording.id)
             play(.interrupted)
         case .resume:
@@ -422,6 +444,11 @@ extension CaptureModel {
     /// Plays the audio session's interruption, as a phone call would, for simulator runs.
     func simulateInterruption() {
         handleInterruption(.began, shouldResume: false)
+    }
+
+    /// Expands the recording's island, for simulator screenshots.
+    func presentActivityExpanded() {
+        activity.presentExpanded()
     }
 
     /// Fills an empty library with one recording in each state, for screenshots.

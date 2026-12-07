@@ -10,30 +10,23 @@ struct DictationMailboxTests {
     @Test func takeReturnsThePostedResultOnce() throws {
         let result = DictationResult(
             requestID: UUID(),
-            rawText: "um so lets meet tuesday",
-            cleanedText: "So let's meet Tuesday.",
-            cleanupFailure: nil,
+            outcome: .transcribed("So let's meet Tuesday."),
             createdAt: Date(timeIntervalSince1970: 1_800_000_000)
         )
         try mailbox.post(result)
 
-        #expect(try mailbox.take(requestID: result.requestID) == result)
-        #expect(try mailbox.take(requestID: result.requestID) == nil)
+        #expect(mailbox.take(requestID: result.requestID) == result)
+        #expect(mailbox.take(requestID: result.requestID) == nil)
     }
 
     @Test func takeIgnoresOtherRequests() throws {
-        try mailbox.post(DictationResult(requestID: UUID(), rawText: "a", cleanedText: nil, cleanupFailure: nil))
-        #expect(try mailbox.take(requestID: UUID()) == nil)
+        try mailbox.post(DictationResult(requestID: UUID(), outcome: .transcribed("a")))
+        #expect(mailbox.take(requestID: UUID()) == nil)
     }
 
-    @Test func preservesCleanupFailure() throws {
-        let result = DictationResult(
-            requestID: UUID(),
-            rawText: "hello",
-            cleanedText: nil,
-            cleanupFailure: "OpenRouter returned 401"
-        )
+    @Test func preservesTheFailure() throws {
+        let result = DictationResult(requestID: UUID(), outcome: .failed(.transcription(.speechModelMissing)))
         try mailbox.post(result)
-        #expect(try mailbox.take(requestID: result.requestID)?.cleanupFailure == "OpenRouter returned 401")
+        #expect(mailbox.take(requestID: result.requestID)?.outcome == .failed(.transcription(.speechModelMissing)))
     }
 }

@@ -8,42 +8,18 @@ public struct DictationMailbox: Sendable {
         self.directory = directory
     }
 
-    public init?(fileManager: FileManager = .default) {
-        guard let container = AppGroup.containerURL(fileManager: fileManager) else { return nil }
-        self.init(directory: container.appending(path: "Dictation/Results", directoryHint: .isDirectory))
-    }
-
     public func post(_ result: DictationResult) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let data = try JSONEncoder.mailbox.encode(result)
-        try data.write(to: fileURL(for: result.requestID), options: .atomic)
+        try file(for: result.requestID).write(result)
     }
 
-    public func take(requestID: UUID) throws -> DictationResult? {
-        let url = fileURL(for: requestID)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let result = try JSONDecoder.mailbox.decode(DictationResult.self, from: Data(contentsOf: url))
-        try FileManager.default.removeItem(at: url)
+    public func take(requestID: UUID) -> DictationResult? {
+        let file = file(for: requestID)
+        guard let result = file.read() else { return nil }
+        file.clear()
         return result
     }
 
-    private func fileURL(for requestID: UUID) -> URL {
-        directory.appending(path: "\(requestID.uuidString).json", directoryHint: .notDirectory)
-    }
-}
-
-private extension JSONEncoder {
-    static var mailbox: JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }
-}
-
-private extension JSONDecoder {
-    static var mailbox: JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return decoder
+    private func file(for requestID: UUID) -> SharedFile<DictationResult> {
+        SharedFile(url: directory.appending(path: "\(requestID.uuidString).json", directoryHint: .notDirectory))
     }
 }
