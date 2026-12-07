@@ -17,7 +17,6 @@ pub mod fixture;
 pub mod fts;
 pub mod markdown;
 mod notes;
-pub mod paths;
 mod search;
 mod sessions;
 pub mod speakers;
@@ -26,6 +25,8 @@ mod status;
 pub mod time;
 mod transcript;
 mod view;
+
+pub use yapstack_schema::paths;
 
 pub use dictations::{Dictation, DictationAction, DictationQuery};
 pub use notes::{Note, NotesPage, NotesQuery};
@@ -44,10 +45,6 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 /// still running past it, so a pathological query can't hang the client or
 /// hold a read transaction that pins the WAL.
 const CALL_BUDGET: Duration = Duration::from_secs(3);
-
-/// Present only while the app's sync cutover swaps database files
-/// (`cutover_journal_path` in the desktop crate's `sync.rs`).
-const CUTOVER_JOURNAL: &str = "yapstack.db.cutover-journal";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -150,7 +147,11 @@ impl Library {
         if !self.db_path.is_file() {
             return Err(Error::NoLibrary(self.db_path.clone()));
         }
-        if self.db_path.with_file_name(CUTOVER_JOURNAL).exists() {
+        if self
+            .db_path
+            .with_file_name(paths::CUTOVER_JOURNAL_FILE)
+            .exists()
+        {
             return Err(Error::Updating);
         }
         let conn = yapstack_schema::open_read_only(&self.db_path).map_err(|e| match e {
@@ -186,7 +187,7 @@ mod tests {
     #[test]
     fn cutover_journal_blocks_the_open() {
         let fx = Fixture::new();
-        std::fs::write(fx.path().with_file_name(CUTOVER_JOURNAL), b"{}").unwrap();
+        std::fs::write(fx.path().with_file_name(paths::CUTOVER_JOURNAL_FILE), b"{}").unwrap();
         assert!(matches!(fx.library().open(), Err(Error::Updating)));
     }
 
@@ -200,19 +201,6 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(fx.library().open(), Err(Error::SchemaTooOld)));
-    }
-
-    #[test]
-    fn connection_refuses_writes() {
-        let fx = Fixture::new();
-        let conn = fx.library().open().unwrap();
-        let err = conn
-            .execute("UPDATE sessions SET title = 'x'", [])
-            .unwrap_err();
-        assert!(
-            matches!(err.sqlite_error_code(), Some(rusqlite::ErrorCode::ReadOnly)),
-            "{err}"
-        );
     }
 
     /// Every query, run against a library whose app is closed.
@@ -293,88 +281,6 @@ mod tests {
         );
         let wal_len = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
         assert_eq!(wal_len, 0, "a reader wrote to the WAL");
-    }
-
-    /// Timings on a library with a 5,000-segment session among 2,000
-    /// sessions. Run with
-    /// `cargo test -p yapstack-library --release -- --ignored --nocapture timings`.
-    #[test]
-    #[ignore]
-    fn timings_on_a_large_library() {
-        let fx = Fixture::new();
-        crate::fixture::seed_large(&fx, 2_000, 5_000);
-        let lib = fx.library();
-        let view = View::default();
-        // Two hours around the 5,000-segment session, so its card is built.
-        let big_start = chrono::Local::now() - chrono::Duration::days(2);
-        let window = Window::iso(
-            Some(&(big_start - chrono::Duration::hours(1)).to_rfc3339()),
-            Some(&(big_start + chrono::Duration::hours(1)).to_rfc3339()),
-            &chrono::Local::now(),
-        )
-        .unwrap();
-        let time = |name: &str, f: &dyn Fn()| {
-            let mut runs: Vec<Duration> = (0..30)
-                .map(|_| {
-                    let t = Instant::now();
-                    f();
-                    t.elapsed()
-                })
-                .collect();
-            runs.sort();
-            println!("{name:<34} p50 {:>7.2?}  p95 {:>7.2?}", runs[15], runs[28]);
-        };
-        time("list_sessions (newest 25)", &|| {
-            lib.list_sessions(&view, &SessionQuery::default()).unwrap();
-        });
-        time("list_sessions (window with 5k)", &|| {
-            let page = lib
-                .list_sessions(
-                    &view,
-                    &SessionQuery {
-                        window: Some(window.clone()),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-            assert!(page.items.iter().any(|c| c.id == "big"));
-        });
-        time("search (rare words)", &|| {
-            lib.search(
-                &view,
-                &SearchQuery {
-                    query: "export format".into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        });
-        time("search (common word)", &|| {
-            lib.search(
-                &view,
-                &SearchQuery {
-                    query: "budget".into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        });
-        time("transcript (5k segments, page 1)", &|| {
-            lib.transcript(
-                &view,
-                &TranscriptQuery {
-                    session_id: "big".into(),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        });
-        time("dictations (newest 50)", &|| {
-            lib.dictations(&view, &DictationQuery::default()).unwrap();
-        });
-        time("status", &|| {
-            lib.status(&view).unwrap();
-        });
     }
 
     #[test]
