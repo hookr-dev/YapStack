@@ -21,8 +21,10 @@ import {
   getChatContextModelRef,
 } from "@/lib/db";
 import {
+  chatWireApiFor,
   createAIClient,
   streamChatWithTools,
+  type ChatRequestMessage,
   chatContextTypeFromKey,
 } from "@/lib/ai";
 import { resolveModel } from "@/lib/ai-config";
@@ -407,6 +409,7 @@ export function useChatMessages(
         });
         if (resolution.status === "unavailable") throw new Error(resolution.message);
         const client = createAIClient(resolution.provider);
+        const wireApi = chatWireApiFor(resolution.provider.kind);
         const resolvedModel = resolution.model;
         const abort = new AbortController();
         abortRef.current = abort;
@@ -479,19 +482,21 @@ export function useChatMessages(
         // synthesize a textual answer over the accumulated observations
         // instead of leaving the user with a row of tool badges and no prose.
         const MAX_TOOL_ROUNDS = 5;
-        let turnMessages = chatMessages;
+        let turnMessages: ChatRequestMessage[] = chatMessages;
 
         for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
           const allowToolsThisRound = round < MAX_TOOL_ROUNDS;
           const turnTools = allowToolsThisRound ? tools : [];
           let turnText = "";
           let turnToolCalls: ToolCallResult[] = [];
+          let turnResponsesOutput: ChatRequestMessage["responsesOutput"];
 
           for await (const event of streamChatWithTools(
             client,
             resolvedModel,
             turnMessages,
             turnTools,
+            wireApi,
             abort.signal,
           )) {
             if (event.type === "token") {
@@ -500,6 +505,7 @@ export function useChatMessages(
               needsFlush = true;
             } else if (event.type === "tool_calls") {
               turnToolCalls = event.calls;
+              turnResponsesOutput = event.responsesOutput;
             }
           }
 
@@ -571,6 +577,7 @@ export function useChatMessages(
               role: "assistant" as const,
               content: turnText || null,
               tool_calls: assistantToolCalls,
+              responsesOutput: turnResponsesOutput,
             },
           ];
 
