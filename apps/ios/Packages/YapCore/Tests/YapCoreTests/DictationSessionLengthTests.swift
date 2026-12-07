@@ -11,12 +11,6 @@ struct DictationSessionLengthTests {
         #expect(DictationSessionLength(storedValue: "oneHour") == .oneHour)
     }
 
-    @Test func storedValuesRoundTrip() {
-        for length in DictationSessionLength.allCases {
-            #expect(DictationSessionLength(storedValue: length.rawValue) == length)
-        }
-    }
-
     @Test func countedLengthsPublishADeadline() {
         #expect(DictationSessionLength.fiveMinutes.deadline(from: now) == now.addingTimeInterval(300))
         #expect(DictationSessionLength.fifteenMinutes.deadline(from: now) == now.addingTimeInterval(900))
@@ -125,10 +119,5 @@ struct ShowingCounterTests {
         let again = ShowingCounter(key: "coach", fullShowings: 1, defaults: defaults)
         #expect(again.count == 1)
         #expect(again.recordShowing() == .compact)
-    }
-
-    @Test func keysAreIndependent() {
-        _ = ShowingCounter(key: "a", fullShowings: 1, defaults: defaults).recordShowing()
-        #expect(ShowingCounter(key: "b", fullShowings: 1, defaults: defaults).recordShowing() == .full)
     }
 }

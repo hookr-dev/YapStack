@@ -29,7 +29,7 @@ struct KeyboardBar: View {
                     .frame(height: 16)
                     .foregroundStyle(KeyboardPalette.glyph)
             } action: {
-                Button("Cancel", action: state.onCancel)
+                Button("Cancel", action: state.onDiscard)
                     .buttonStyle(TextAction())
             }
         case .starting:
