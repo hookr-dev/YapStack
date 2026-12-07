@@ -402,7 +402,7 @@ Every error or warning is a `Notice` with four slots:
 3. **One action**: Retry, Open settings, or Try again.
 4. **Details** (collapsed): the raw `e.message`, plus "Copy details" for support.
 
-The tone maps to the shell workstream's status tokens (SH1, which lands before UX1): neutral (muted) or error (`--destructive`). The shell adds no warning or info token in v1, because amber means capture in progress. Red is used only for errors. Extracting one `Notice` composite is justified: `TranscriptionTab.tsx` alone has three hand-rolled copies of it.
+The tone is neutral (muted) or error (`--destructive`), per [`DESIGN.md`](../DESIGN.md), which owns the colour rules. There is no warning or info tone. Extracting one `Notice` composite is justified: `TranscriptionTab.tsx` alone has three hand-rolled copies of it.
 
 ### 7.2 Rules
 
@@ -550,7 +550,7 @@ Copy PRs wait for the owner's copy ruling on their **[copy]** lines; the copy is
   - The decision 6 warning ("the user sees why") is kept as the CoreML-failed Notice.
   - The decision 3 truthful label is kept, in Diagnostics.
 - **Q-A4** (read-only language list + unsupported notice): kept as the Languages card.
-- **AI workstream:** consumes the voice guide, Notice, row/(i) pattern, search index and the checklist's AI row. AIP0 (surface dictation AI failure) uses the §7 pattern for its bubble and toast copy. Its locality badges feed About › What leaves this computer.
+- **AI workstream:** consumes the voice guide, Notice, row/(i) pattern, search index and the checklist's AI row. AIP0 (surface dictation AI failure) uses the §7 pattern for its pill/bubble copy; it shows no toast. Its locality badges feed About › What leaves this computer.
 - **Shell workstream:**
   - supplies the presence value and its words (SH2), and status tokens (Notice tones; no raw `amber-500` / `green-500` in new code);
   - changes the tray strings (SH2 only);

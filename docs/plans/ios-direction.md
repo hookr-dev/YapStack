@@ -224,10 +224,10 @@ Phone meetings appear on the desktop as completed sessions when they sync. Follo
 
 | Decision | iOS | Desktop |
 |---|---|---|
-| Palette | Desktop warm neutrals, translated to an asset catalog from **one token source** (generated, or hand-mirrored with a diff test). No hex in views | SH1 status tokens |
-| Accent | Amber marks **capture in progress** only: the meter, ring, meeting edge and Live Activity. Red is for errors only (O-4) | Same rule (shell O1/O-4) |
-| Light mode | Warm paper with near-black ink; amber stays the capture colour in both themes | Primary is ink in both themes |
-| Type | SF Pro with Dynamic Type; nothing below 12 pt | 11 px floor, 12 px meta, 14 px body |
+| Palette | Desktop warm neutrals, translated to an asset catalog from **one token source** (generated, or hand-mirrored with a diff test). No hex in views | [`DESIGN.md`](../DESIGN.md) tokens |
+| Accent | The [`DESIGN.md`](../DESIGN.md) colour rules, applied to the meter, ring, meeting edge and Live Activity | Same rules |
+| Light mode | Warm paper with near-black ink, per [`DESIGN.md`](../DESIGN.md) | Same |
+| Type | SF Pro with Dynamic Type; nothing below 12 pt | The [`DESIGN.md`](../DESIGN.md) type floor and scale |
 | Motion | One state-change duration, 0.2 s; springs only for the note card and page swipe; Reduce Motion gives static rings and brightness-only meters | Same constant |
 | Shape | Native iOS 26 materials and controls; Apple-faithful keys if the keyboard ships | — |
 | Copy | Plain verbs, outcome first; status copy from **one unit-tested table** so Home, the checklist and the island can't contradict each other | Same rule (presence words in Rust, O-11) |

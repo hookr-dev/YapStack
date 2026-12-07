@@ -25,7 +25,7 @@ The fix is one rule set instead of per-component taste:
 - **A menu-bar panel that is a place to work from and says each thing once**, opens instantly, and never steals focus from the app you're typing in.
 - **A recording pill shown only when the recording's own surface is off-screen**, and an update pill that never reads as an alarm.
 
-The headline for YapStack: **one presence model, derived once, rendered everywhere.** One function in Rust decides "what is the microphone doing and does the user need to act", and one Rust table says it in words. The menu bar icon, the tray panel header, the title-bar chip, the sidebar beacon and the floating indicator all render that one value. Then one colour rule: **amber means capture is in progress (recording or dictating). Red means something failed. Rewind on is a quiet neutral state** (O-4, taken).
+The headline for YapStack: **one presence model, derived once, rendered everywhere.** One function in Rust decides "what is the microphone doing and does the user need to act", and one Rust table says it in words. The menu bar icon, the tray panel header, the title-bar chip, the sidebar beacon and the floating indicator all render that one value. Then one colour rule, owned by [`DESIGN.md`](../DESIGN.md): **amber means capture is in progress (recording or dictating). Red means something failed. Rewind on is a quiet neutral state.**
 
 ---
 
@@ -259,7 +259,7 @@ Windows, taskbar at the bottom (the panel rises from the icon and is clamped to 
 |---|---|---|
 | Menu bar / tray icon | Always | §4. The only surface that is always present. |
 | Tray panel status line | Panel open | Words from the presence payload; the only place with full detail. |
-| Dictation bubble | Dictation non-idle | Unchanged lifecycle and Escape contract. Restyled to tokens (§7). The capturing state uses the capture token. Working states (transcribing, processing) become neutral with a spinner, not blue and amber. Outcome states: success token for Pasted/Copied/Note created, neutral for No speech, destructive for Failed. The AI-failure state is the AI workstream's (AIP0). The bubble just renders it. |
+| Dictation bubble | Dictation non-idle | Unchanged lifecycle and Escape contract. Restyled to tokens (§7). The capturing state uses the capture token. Working states (transcribing, processing) become neutral with a spinner, not blue and amber. Outcome states: ink (`foreground`) for Pasted/Copied/Note created and for No speech, destructive for Failed. No success hue. The AI-failure state is the AI workstream's (AIP0). The bubble just renders it. |
 | Floating recording indicator | Session recording **and** the main window is unfocused or hidden (today's rule, `useRecordingIndicator.ts`) | Keep it, rule unchanged. It is the reliable presence surface on Windows, where the tray icon is often in overflow. Recolour to the capture token. Pulse becomes the duty-cycled presence animation. Default on for both platforms in v1 (O8). |
 | Sidebar beacon | Session recording or saving | **Hidden while the active session is the open view.** The transcript view already shows recording there. "Finalizing…" becomes "Saving…" in neutral. |
 | Title-bar chip | Always (main window) | Replaces the raw dot. Payload words: "Ready", "Rewind on", "Recording 12:04", "Saving…", "Needs you". Rewind on is neutral; only Recording uses amber. Opens the plain status card (§8.1). |
@@ -268,7 +268,7 @@ Windows, taskbar at the bottom (the panel rises from the icon and is clamped to 
 
 **Global rules:**
 
-- **Amber means capture is in progress** (O-4, taken). Recording and dictation dots, rings and the elapsed time use `--recording`. Rewind on is a quiet neutral state (muted ink), not amber. Red (`--destructive`) is for failures and destructive actions only. macOS draws its own orange mic dot while the mic is open (including Rewind); our own UI reserves amber for capture.
+- **Colour follows [`DESIGN.md`](../DESIGN.md)**, the single source for colour and type rules. In short: amber (`--capture`) means capture in progress, Rewind on is a quiet neutral state, `--destructive` is for failures, `--record` is the Record control, and `--ready` green marks only the Ready dot. macOS draws its own orange mic dot while the mic is open (including Rewind); our own UI reserves amber for capture.
 - **One pulse, duty-cycled.** One `presence-pulse` keyframe using `steps()` (a handful of frames per cycle), used by the bubble ring, the indicator and the beacon. It replaces `animate-ping` and `animate-pulse` on presence surfaces. `prefers-reduced-motion: reduce` makes it static.
 - **Quit is guarded only while it can lose work.** ⌘Q, tray Quit and panel Quit go through `RunEvent::ExitRequested` → `prevent_exit` when a session is recording or saving, then show "Stop recording and quit?" (main window if visible, else a panel-hosted confirm). Otherwise quit is immediate (O9). Before SH5, verify what quitting mid-session does today. If it already finalizes safely, the confirm is a courtesy. If it doesn't, the confirm is a guard and the fix belongs to the session owner.
 - **Degraded capture during a meeting** (silence, device loss) is reported through presence sub-details and the status card (O-1); the shell owns surfacing it, the capture-health work (roadmap C1) owns detecting it.
@@ -277,42 +277,35 @@ Windows, taskbar at the bottom (the panel rises from the icon and is clamped to 
 
 ## 7. Design-token refresh
 
-### 7.1 Status tokens (new, in `index.css`, light + dark, OKLch)
+### 7.1 Status tokens, accent and type floor
 
-| Token (+ `-foreground`) | Use | Value direction |
-|---|---|---|
-| `--recording` | Capture in progress (recording or dictating): dots, rings, elapsed time, the recording icon on Windows. Never Rewind on. | The brand amber already in `--ring` / `--chart-1` (`oklch(0.68 0.15 65)` light, `0.78 0.14 65` dark), checked for 3:1 against the surface as a non-text indicator |
-| `--success` | Brief outcomes only: Pasted, Copied, Saved | A quiet green, used sparingly |
-| `--destructive` (exists) | Errors, failed states, needs-you badge, destructive hover | Unchanged |
-| `--update` → alias of `--primary` | Update pill | An update never reads as an alarm |
+[`DESIGN.md`](../DESIGN.md) owns the token names, values and the rules for using them; this plan does not restate them. The shell consumes:
 
-Rewind on and Saving use the existing neutral muted tokens; they need no token of their own.
+- `--capture` for capture in progress (recording or dictating): dots, rings, the elapsed time and the recording icon on Windows. Never Rewind on.
+- `--record` for the Record control only.
+- `--ready` for the Ready dot only. Outcomes such as Pasted and Copied are ink, not green.
+- `--destructive` for errors, failed states and the needs-you badge.
+- Neutral muted tokens for Rewind on, Saving and No speech.
+- The neutral `--ring` for every focus ring. Search-match highlight is neutral too; amber stays off both.
+- `--primary` as ink in both themes.
+- The type floor and scale as DESIGN.md states them.
 
-**No `--warning` and no `--info` in v1.** Every current amber/yellow/blue status in the shell maps to recording, success, destructive or neutral muted (e.g. "No speech" is a fact, not a warning). Adding a warning token that sits next to capture-amber would bring back the ambiguity this plan removes. If another workstream needs one later, it adds it with a hue clearly away from 65.
+Any token this plan needs that DESIGN.md lacks goes through DESIGN.md's *Changing the system* with a written why and the owner's review.
 
-Each token also gets a `-surface` tint via `color-mix` in the `@theme` binding, so `bg-recording/10`-style tints stay token-driven.
+Shell-specific cleanup that follows from those rules:
 
-### 7.2 Accent rule
-
-- **One chromatic accent: amber.** It is used for capture in progress, the focus ring, the brand mark and search-match highlight, and for nothing else. Rewind on is not capture and never uses it.
-- **`--primary` becomes monochrome ink in both themes** (O-4, taken): near-black in light (as today), near-white warm ink in dark, replacing the dark-mode amber (`index.css:97`). Primary buttons then have one personality across themes, and amber keeps its single meaning. Sidebar primary follows.
-- Inline `rgba()` glows (`DictationBubble.tsx:12-68`, `RecordingIndicator.tsx:39`) go. A glow is `shadow-[0_0_12px_var(--recording)]`-style via a utility in `index.css`, or dropped.
+- Inline `rgba()` glows (`DictationBubble.tsx:12-68`, `RecordingIndicator.tsx:39`) go. A glow is a `--capture`-based utility in `index.css`, or dropped.
 - `border-white/[0.08]` on overlays becomes `border-border`.
+- Settings typography inside tabs belongs to the settings workstream. This plan sweeps only shell surfaces.
 
-### 7.3 Type scale floor
-
-- **Floor: 11 px** (O-4, taken). Add `--text-2xs: 11px` (with line height) to `@theme`. Ban `text-[9px]` and `text-[10px]`. Today `components/` has about 190 uses of sub-12 px arbitrary sizes, 88 of them at 9–10 px.
-- Ladder: 11 px = badges, kbd and tabular meta only. 12 px (`text-xs`) = secondary text and meta. 14 px (`text-sm`) = row text and body, including the tray panel rows. Headings are unchanged.
-- Settings typography inside tabs belongs to the settings workstream. This plan sets the floor and the lint rule, and sweeps only shell surfaces.
-
-### 7.4 Motion tokens
+### 7.2 Motion tokens
 
 - `--duration-state: 200ms` and `--ease-state: cubic-bezier(0.32, 0.72, 0, 1)`. One duration for every state change on shell surfaces (bubble label/ring swaps, the card's "Copied" flip, chip text), replacing the bubble's `duration-300`.
 - Panels and popovers **open instantly**. Existing view fades (`viewFadeIn` 150 ms) move to the token.
 - `presence-pulse`: duty-cycled with `steps()`. It is the only looping animation on presence surfaces.
 - `@media (prefers-reduced-motion: reduce)` disables `presence-pulse` and state transitions.
 
-### 7.5 Enforcement
+### 7.3 Enforcement
 
 An ESLint rule (`no-restricted-syntax` over JSX `className` string and template literals) that flags:
 - raw palette status classes: `(red|amber|emerald|green|blue|yellow|zinc)-\d{2,3}`
@@ -380,7 +373,7 @@ Each PR: one logical change, `pnpm check` green, Windows CI leg green, a changel
 | **SH-S1** (spike branch, not merged) | macOS key-capable non-activating panel from the tray `rect`: open, resign-key dismissal, gesture-snapshot toggle, hide-then-paste into TextEdit/Notes/Slack/VS Code/Chrome, behaviour over full-screen apps and Spaces, template flag after `set_icon`, memory cost of the extra webview, whether panel snapshots ever reorder | none | — |
 | **SH-S2** (spike, CI-built canary) | Windows panel anchoring on bottom/top/left taskbars at 100/150% DPI, blur-dismiss with toggle snapshot. No paste work. Run in SH3's canary rather than as a separate gate. | none | — |
 | **SH-S3** (optional, unscheduled) | `set_content_protected` against macOS 14/15/26 screen share (Zoom, Meet in Chrome, QuickTime) and Windows 11 Teams/Zoom | none | — |
-| **SH1 Tokens** | Status tokens, monochrome primary, `--text-2xs`, motion tokens, `presence-pulse`, reduced-motion block, lint rule at warn + allow-list; migrate the bubble, indicator, beacon, update pill and title-bar dot to tokens | none | — |
+| **SH1 Tokens** | Adopt the DESIGN.md status tokens and type floor on shell surfaces, motion tokens, `presence-pulse`, reduced-motion block, lint rule at warn + allow-list; migrate the bubble, indicator, beacon, update pill and title-bar dot to tokens | none | — |
 | **SH2 Presence** | Rust `Presence` pure derivation + table tests; leased claims for renderer-owned inputs (dictation lifecycle, engine phase, session stop) with heartbeat renewal and generation checks; mic truth Rust-only; edge-driven recompute; `shell-presence` event with `seq` + getter (listen-then-get); the Rust words table carried in the payload; 4-state tray icons (mac template, Windows `.ico`) + tooltips; tray menu and tray strings as a pure model of presence (the only PR that edits those strings); left-click no longer opens the menu (`show_menu_on_left_click(false)`, inert until SH3); title-bar chip consumes presence | `get_shell_presence` and `claim_shell_presence` commands | SH1 |
 | **SH3 Panel** | `tray-panel` window + capability entry; the macOS panel class; Windows window (anchoring per the SH-S2 canary); positioning; toggle snapshot; keyboard; contents §5.2 minus Paste and Hide text; main→panel snapshot; actions over the `tray:*` events; Record doesn't open main | `show_tray_panel` / `hide_tray_panel` (or extend the overlay allow-list); `tray-panel` window + capability entry | SH-S1, SH2 |
 | **SH4 Paste + Hide text** | `paste_from_panel` (macOS: hide then paste; Windows: control absent, Copy only); Accessibility fallback sentence; Hide text toggle (one persisted boolean) applied to the panel and insight overlay | `paste_from_panel` | SH3 |
@@ -419,7 +412,7 @@ Gates are owner-ratified once and then not relaxed. If one fails, report the hon
 
 **AG-4 Tokens and type:**
 - At the end of SH7, no 9/10 px remains in shell components, and the lint rule (at warn) reports nothing in the files this plan migrated.
-- Status text tokens meet 4.5:1 on their surfaces in light and dark. `--recording` meets 3:1 as a non-text indicator. Ratios are computed and listed in the PR.
+- Status text tokens meet 4.5:1 on their surfaces in light and dark. `--capture` meets 3:1 as a non-text indicator. Ratios are computed and listed in the PR.
 - Rewind on renders no amber on any surface (fixture test).
 - Reduced Motion produces no looping animation on any presence surface.
 
@@ -433,8 +426,8 @@ Taken decisions are marked "Taken (overturnable)" and can be overturned in PR re
 
 | # | Decision | Recommendation |
 |---|---|---|
-| O1 | Capture colour: amber (accent) or red | **Taken (overturnable), O-4.** Amber for capture in progress (recording or dictating). Rewind on is neutral. Red stays errors-only, because red reads as alarm in long recordings. |
-| O2 | `--primary` in dark mode: keep amber, or monochrome ink in both themes | **Taken (overturnable), O-4.** Monochrome ink in both. Amber gets one meaning. |
+| O1 | Capture colour: amber (accent) or red | **Ruled; see [`DESIGN.md`](../DESIGN.md).** Amber (`--capture`) for capture in progress. Rewind on is neutral. Red is for errors and the Record control (`--record`). |
+| O2 | `--primary` in dark mode: keep amber, or monochrome ink in both themes | **Ruled; see [`DESIGN.md`](../DESIGN.md).** Ink in both themes. |
 | O3 | Does dictation flip the menu bar icon to recording? | **Taken (overturnable), O-5.** Yes. The icon reports the mic. |
 | O4 | Left click = panel, right click = native menu, on both platforms | **Yes.** It's the Windows convention, and on macOS it keeps a fast native menu for power users. |
 | O5 | Record from the panel or tray: open the main window, or record in the background | **Background.** Presence surfaces show it, and an "Open" link is one click away. |
@@ -442,7 +435,7 @@ Taken decisions are marked "Taken (overturnable)" and can be overturned in PR re
 | O7 | Elapsed time as menu bar title text while recording (macOS) | **Off in v1.** It costs menu bar width and a per-second update. The time is in the panel and indicator. Revisit after UAT. |
 | O8 | Floating recording indicator default | **On for both platforms in v1.** It is essential on Windows (tray overflow). Revisit a macOS default-off after UAT with the new icon. |
 | O9 | Quit while recording: confirm dialog or hold-⌘Q | **Confirm only while recording or saving.** No friction otherwise, and it covers tray and panel Quit too, which hold-⌘Q wouldn't. |
-| O10 | Type floor | **Taken (overturnable), O-4.** 11 px floor, 12 px meta, 14 px body/rows. |
+| O10 | Type floor | **Ruled; see [`DESIGN.md`](../DESIGN.md).** |
 | O11 | Windows caption: keep custom buttons (no Snap Layouts flyout), or adopt a third-party caption plugin or native decorations | **Keep custom in v1.** A new third-party dep is ask-first. Evaluate after the panel ships. |
 | O12 | Global shortcut to open the panel | **Ship it unbound.** Users bind it in Shortcuts. |
 | O13 | Shell copy: "Listening" → "Rewind on" / "Rewind paused", Rewind action "Start from earlier" | **Taken (overturnable), O-5.** Same decision as D-UX12 in `desktop-ux-simplification.md`. The words live in the Rust table (§3.3). |

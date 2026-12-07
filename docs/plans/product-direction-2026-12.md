@@ -19,7 +19,7 @@ The iPhone app's first job is capture: meetings and voice notes, transcribed on 
 3. **Never silently fall back or re-route.** A failed provider, route or engine is surfaced with one action. No retry on another provider, recognizer or engine, on any platform.
 4. **Rules before AI.** Deterministic, on-device polish runs first. The AI rewrite is optional, sees polished text, and on failure the polished text is delivered and the failure shown.
 5. **Honest presence.** The mic state is derived once, in Rust, and every surface renders that one value. Mic truth beats everything. "Listening" is retired as a user word.
-6. **One accent, one meaning.** Amber means capture is in progress: recording or dictating. Rewind on is a quiet neutral state. Red means something failed. Primary buttons are ink in both themes.
+6. **One accent, one meaning.** Amber means capture is in progress: recording or dictating. Rewind on is a quiet neutral state. [`DESIGN.md`](../DESIGN.md) holds the full colour and type rules.
 7. **Say what leaves this computer.** Every AI choice is labelled "On this computer" or "Sent to <provider>", and one sheet explains every flow: speech, AI, sync, the model download and analytics.
 8. **Calm by default, Advanced on fold.** Folds open closed, settings search knows the old technical words, and nothing support needs is deleted.
 9. **Setup is derived from state.** Checklists are computed, resumable and never nag. Permissions are requested when the feature needs them, not at every launch.
@@ -156,7 +156,7 @@ The owner asked for the plans to be built without stopping for directional calls
 | O-1 | The Q4 meeting-memory loop stays the headline. Meeting-experience gaps go to their natural owners (§4) |
 | O-2 | iOS v1 is a capture device that feeds the desktop library. The keyboard comes only if G0.6 proves in-keyboard recording |
 | O-3 | All six plans run in wave order. The overbuild cuts (§8) are deferred, not built |
-| O-4 | Amber means capture in progress. Rewind on is a quiet neutral state. Red is for errors only. Primary is ink in both themes. The type floor is 11 px |
+| O-4 | Colour and type follow [`DESIGN.md`](../DESIGN.md): amber means capture in progress, Rewind on is a quiet neutral state |
 | O-5 | "Listening" is retired: "Rewind on", "Rewind paused", "Start from earlier". Dictation flips the menu-bar icon to recording |
 | O-6 | The Transcription page says "Speech recognition on this computer". The model is named in its (i) sheet, Advanced › Speech details and About. The jargon gate bans engine and brand names in default views, not the word "model" |
 | O-7 | ADR 0012 uses portable model references (provider kind plus account identity, resolved on each device), settled before persist v35 |

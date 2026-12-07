@@ -165,7 +165,7 @@ raw ──► polish(style) ──► AI rewrite? ──ok──► post-AI spel
                               └─fail──► deliver polished text + surface failure
 ```
 
-- Failure shows as a bubble end state in the destructive token ("Pasted cleaned text — AI rewrite failed" [copy], shared with [`ai-providers-and-models.md`](./ai-providers-and-models.md) §6) plus a toast with the reason. It never routes to another provider and never retries silently.
+- Failure shows on one surface, the red pill/bubble end state with the short reason and **Open provider**, and the full reason on the history row (the rule and copy live in [`ai-providers-and-models.md`](./ai-providers-and-models.md) §6). No toast. It never routes to another provider and never retries silently.
 - AIP0 ships first and delivers raw text with the failure surfaced. When PL6 lands, the delivered fallback becomes the polished text.
 - iOS follows the same rule (PD2, taken; [`ios-direction.md`](./ios-direction.md) §6).
 - Personal words are **not** sent to the provider. Stage 12 restores their spellings in the AI output.
