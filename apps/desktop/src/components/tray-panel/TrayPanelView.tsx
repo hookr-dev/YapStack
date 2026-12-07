@@ -19,7 +19,7 @@ import { RedactedText } from "@/components/RedactedText";
 import { YapStackIcon } from "@/components/YapStackIcon";
 import { BACKFILL_STEPS_SECONDS } from "@/lib/backfill";
 import { rewindKeeping } from "@/lib/rewind-copy";
-import { cn, formatElapsed, formatTime } from "@/lib/utils";
+import { cn, formatElapsed, formatTime, relativeTime } from "@/lib/utils";
 import type { PresenceState, ShellPresence } from "@/lib/tauri";
 import type {
   TrayPanelAction,
@@ -75,13 +75,6 @@ const EARLIER_LABEL: Record<(typeof BACKFILL_STEPS_SECONDS)[number], string> = {
   120: "2 min",
   300: "5 min",
 };
-
-function relativeTime(at: number, now: number): string {
-  const minutes = Math.floor((now - at) / 60_000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  return clockTime(at, now);
-}
 
 function clockTime(at: number, now: number): string {
   const date = new Date(at);
