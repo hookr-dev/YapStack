@@ -760,9 +760,10 @@ pub async fn fit_ambient(
 }
 
 /// The display under the pointer, where the surface would appear now. Main
-/// asks as a dictation starts: a notch shows the dictation in its wings,
-/// any other display uses the dictation pill. Reads the screens only; the
-/// window and its placement are untouched.
+/// asks as a dictation starts on macOS: a notch shows the dictation in its
+/// wings, any other display uses the dictation pill. Reads the screens only;
+/// the window and its placement are untouched. Elsewhere there is no notch,
+/// so main never asks and this reports an error.
 #[tauri::command]
 #[specta::specta]
 pub async fn ambient_display_under_pointer(app: AppHandle) -> Result<AmbientDisplay, CommandError> {
@@ -784,8 +785,10 @@ pub async fn ambient_display_under_pointer(app: AppHandle) -> Result<AmbientDisp
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let (targets, pointer) = screen_targets(&app)?;
-        Ok(targets[pointer].display)
+        let _ = app;
+        Err(CommandError::Internal {
+            message: "only macOS has a notch to show a dictation in".into(),
+        })
     }
 }
 
