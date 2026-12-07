@@ -83,3 +83,6 @@ docs/plans/ENTITLEMENTS_SEAM.md
 docs/plans/research/
 scripts/spike-crsqlite/
 scripts/spike-dbswap/
+
+# State gallery screenshots (scripts/gallery-screenshots.mjs)
+/gallery-screenshots/

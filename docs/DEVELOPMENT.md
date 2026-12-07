@@ -67,6 +67,39 @@ pnpm check
 #   (which runs tsc --noEmit && eslint . && vitest run)
 ```
 
+## Dev Rig (no mic, model or AI key)
+
+### State gallery
+
+`pnpm dev:frontend`, then open `http://localhost:5173/?window=gallery`. The page renders the real components in each named state, in light and dark: the dictation bubble, the recording indicator and beacon, title bar status, session list empty states, the seeded session and dictation lists, and toasts. It runs in a plain browser with no Tauri.
+
+- Each state is a row in `apps/desktop/src/dev/gallery/states.tsx`, and its anchor id (`#bubble-error`) is stable. A state renders alone at `?window=gallery&state=<id>&theme=<light|dark>`, so its store and events can't leak into another state's.
+- `dev/gallery/ipc.ts` stands in for the Tauri runtime with `@tauri-apps/api/mocks`. Events round-trip in-page, `db_select` list queries read from the fixture library, and every other command resolves to null.
+- `dev/gallery/library.ts` is the seeded library: sessions, segments, notes and dictations, timestamped relative to now.
+- The gallery is DEV-only. `main.tsx` imports it behind `import.meta.env.DEV`, so `vite build` drops it.
+- When you add a component state, add a row. `dev/gallery/gallery.test.tsx` mounts every row, so a state that stops rendering fails `pnpm check`.
+
+### Gallery screenshots
+
+```bash
+pnpm gallery:screenshots                    # every state, light and dark
+pnpm gallery:screenshots --only bubble-     # ids containing "bubble-"
+pnpm gallery:screenshots --url http://localhost:5173   # reuse a running dev server
+```
+
+`scripts/gallery-screenshots.mjs` starts its own Vite server on a free port, then writes `<id>.<theme>.png` to the gitignored `gallery-screenshots/`. Playwright isn't a dependency: the script runs through `npx -p playwright`, with the installed Google Chrome. Set `GALLERY_BROWSER_CHANNEL=` (empty) to use Playwright's own Chromium (`npx playwright install chromium`). Attach the PNGs to UI PRs as evidence and for copy review. They are not pixel-diff assertions.
+
+### Fake AI server
+
+```bash
+pnpm fake-ai                                # http://127.0.0.1:8787/v1, mode ok
+pnpm fake-ai --mode 401 --port 8788
+pnpm fake-ai --text "Scripted reply" --delay 2000
+curl 'http://127.0.0.1:8787/__fake/mode?set=timeout'   # switch modes while it runs
+```
+
+`scripts/fake-ai-server.mjs` is an OpenAI-compatible server with `/v1/models` and `/v1/chat/completions` (streaming too). Add it as a connection with base URL `http://127.0.0.1:8787/v1` and any key. Modes: `ok`, `empty` (an empty reply), `401` (bad key), `404` (wrong base URL), `model-missing` (models list, but chat says the model doesn't exist) and `timeout` (never answers).
+
 ## Feature Flags
 
 ### yapstack-transcription-sidecar

@@ -234,5 +234,6 @@ export const tauriCommandsMock = () => ({
     clearLogs: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     getLogDir: vi.fn().mockResolvedValue({ status: "ok", data: "/mock/logs" }),
     revealLogDir: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+    readRecordingJournal: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
   },
 });
