@@ -323,11 +323,23 @@ function pickRef(
     if (request.choice === "off") return "off";
     if (request.choice !== "inherit") return { source: "item", ref: request.choice };
   }
-  if (request.usage !== "chat") {
-    const usageDefault = config.usageDefaults[request.usage];
+  return inheritStage(config, request.usage);
+}
+
+function inheritStage(
+  config: AIConfig,
+  usage: ModelRequest["usage"],
+): { source: ModelSource; ref: ModelRef } | null {
+  if (usage !== "chat") {
+    const usageDefault = config.usageDefaults[usage];
     if (usageDefault !== "inherit") return { source: "usage-default", ref: usageDefault };
   }
   return config.defaultModel ? { source: "main-default", ref: config.defaultModel } : null;
+}
+
+/** The model a choice of `inherit` runs on for a usage now: its usage default, else the main default. */
+export function inheritTarget(config: AIConfig, usage: ModelRequest["usage"]): ModelRef | null {
+  return inheritStage(config, usage)?.ref ?? null;
 }
 
 /**

@@ -13,7 +13,6 @@ import {
   fetchModelList,
   uniqueProviderLabel,
   type AIProviderKind,
-  type ModelListFailure,
   type ModelRef,
   type Provider,
 } from "@/lib/ai";
@@ -35,7 +34,7 @@ const SHIPPED_AI_SLOT_IDS: ReadonlySet<string> = new Set(
 type ConnectStatus =
   | { phase: "idle" }
   | { phase: "connecting" }
-  | { phase: "failed"; failure: ModelListFailure; summary: string; detail?: string };
+  | { phase: "failed"; summary: string; detail?: string };
 
 /** The model the "Use it" step offers first: the kind's pick when listed, else the first listed. */
 function recommendedRef(provider: Provider): ModelRef | null {
@@ -188,7 +187,7 @@ function ConnectStep({
 
   const keyField = (
     <div className="space-y-1.5">
-      <Label htmlFor="connect-key" className="text-xs text-muted-foreground">
+      <Label htmlFor="connect-key" className="text-sm text-muted-foreground">
         API key{!info.needsKey && <span className="text-muted-foreground/70"> (optional)</span>}
       </Label>
       <div className="relative">
@@ -198,7 +197,7 @@ function ConnectStep({
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
           placeholder={info.needsKey ? "sk-…" : "Leave blank if the server needs none"}
-          className="h-8 pr-8 text-xs"
+          className="pr-8"
           autoFocus={info.needsKey}
           autoComplete="off"
           spellCheck={false}
@@ -225,7 +224,7 @@ function ConnectStep({
 
   const addressField = (
     <div className="space-y-1.5">
-      <Label htmlFor="connect-address" className="text-xs text-muted-foreground">
+      <Label htmlFor="connect-address" className="text-sm text-muted-foreground">
         Address
       </Label>
       <Input
@@ -233,7 +232,6 @@ function ConnectStep({
         value={baseUrl}
         onChange={(e) => setBaseUrl(e.target.value)}
         placeholder="http://127.0.0.1:8000/v1"
-        className="h-8 text-xs"
         autoFocus={kind === "custom" && !existing}
         spellCheck={false}
       />
@@ -250,7 +248,7 @@ function ConnectStep({
     >
       <div className="space-y-1">
         <Title className="text-sm font-semibold">{title}</Title>
-        <Description className="text-xs text-muted-foreground">{description}</Description>
+        <Description className="text-sm text-muted-foreground">{description}</Description>
         {baseUrl.trim() !== "" && (
           <LocalityBadge provider={{ baseUrl, label: trimmedLabel || info.name }} />
         )}
@@ -258,7 +256,7 @@ function ConnectStep({
 
       {another && (
         <div className="space-y-1.5">
-          <Label htmlFor="connect-label" className="text-xs text-muted-foreground">
+          <Label htmlFor="connect-label" className="text-sm text-muted-foreground">
             Account name
           </Label>
           <Input
@@ -266,11 +264,10 @@ function ConnectStep({
             value={label}
             onChange={(e) => setLabel(e.target.value)}
             placeholder={`${info.name} (work)`}
-            className="h-8 text-xs"
             aria-invalid={labelTaken}
           />
           {labelTaken && (
-            <p className="text-[11px] text-destructive">
+            <p className="text-xs text-destructive">
               Another {info.name} {noun} already uses this name.
             </p>
           )}
@@ -286,7 +283,7 @@ function ConnectStep({
       )}
       {kind !== "custom" && (
         <Collapsible defaultOpen={!!existing && local}>
-          <CollapsibleTrigger className="group flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground">
+          <CollapsibleTrigger className="group flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground">
             <ChevronRight className="size-3 transition-transform group-data-[state=open]:rotate-90" />
             Advanced
           </CollapsibleTrigger>
@@ -300,13 +297,13 @@ function ConnectStep({
       {status.phase === "failed" && (
         <div
           role="alert"
-          className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          className="flex gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive"
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <div className="min-w-0 space-y-1">
             <p>{status.summary}</p>
             {status.detail && (
-              <details className="text-[11px] text-muted-foreground">
+              <details className="text-xs text-muted-foreground">
                 <summary className="cursor-default">Details</summary>
                 <p className="break-words pt-1">{status.detail}</p>
               </details>
@@ -380,14 +377,14 @@ function UseItStep({
     <div className="flex flex-col gap-4">
       <div className="space-y-1">
         <Title className="text-sm font-semibold">Use {provider.label}</Title>
-        <Description className="text-xs text-muted-foreground">
+        <Description className="text-sm text-muted-foreground">
           {count > 0
             ? `${provider.label} is connected and lists ${count} model${count === 1 ? "" : "s"}.`
             : `${provider.label} is connected but lists no models. Type a model id in the picker.`}
         </Description>
       </div>
       <div className="space-y-1.5">
-        <Label className="text-xs text-muted-foreground">Default model</Label>
+        <Label className="text-sm text-muted-foreground">Default model</Label>
         <ModelPicker
           ariaLabel="Default model"
           variant="field"
@@ -395,17 +392,17 @@ function UseItStep({
           value={defaultModel}
           onChange={setDefaultModel}
         />
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Chat and every AI feature use this model unless you pick another.
         </p>
       </div>
       {offerDictation && (
         <label className="flex items-start gap-3 rounded-md border border-border px-3 py-2.5">
           <span className="min-w-0 flex-1 space-y-0.5">
-            <span className="block text-xs font-medium">
+            <span className="block text-sm font-medium">
               Use this model for dictation AI rewrite ({offerSlots.map((s) => s.name).join(", ")})
             </span>
-            <span className="block text-[11px] text-muted-foreground">
+            <span className="block text-xs text-muted-foreground">
               Those slots send what you dictate to this model before pasting it.
             </span>
           </span>

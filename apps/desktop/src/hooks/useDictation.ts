@@ -26,15 +26,15 @@ const CANCEL_DISPLAY_MS = 450;
 // How long to wait after stopLiveTranscription for the part to be finalized
 // (session-part-ready) so we can delete it on cancel. Past this we give up.
 const CANCEL_WAV_GRACE_MS = 1500;
-// Held longer than a plain failure so the user can read it after the paste lands.
-const AI_FAILED_DISPLAY_MS = 3000;
+// Long enough to read the reason and reach "Open provider" after the paste lands.
+const AI_FAILED_DISPLAY_MS = 6000;
 
 type DeliveredState = "pasted" | "copied" | "note-created";
 
-const RAW_DELIVERY: Record<DeliveredState, { bubble: BubbleState; kept: string }> = {
-  pasted: { bubble: "pasted-raw", kept: "Your words were pasted as spoken." },
-  copied: { bubble: "copied-raw", kept: "Your words were copied as spoken." },
-  "note-created": { bubble: "note-created-raw", kept: "Your note was saved as spoken." },
+const RAW_DELIVERY: Record<DeliveredState, BubbleState> = {
+  pasted: "pasted-raw",
+  copied: "copied-raw",
+  "note-created": "note-created-raw",
 };
 
 const BUBBLE_WIDTH = 220;
@@ -161,6 +161,16 @@ export function useDictation() {
   // awaits any pending restore before invoking the backend.
   const pendingDuckRef = useRef<Promise<unknown> | null>(null);
   const pendingRestoreRef = useRef<Promise<void> | null>(null);
+
+  useEffect(() => {
+    const unlisten = listenEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS, () => {
+      hideBubble();
+      openAISettings();
+    });
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, []);
 
   useEffect(() => {
     // Typed read defeats TS control-flow narrowing of stateRef.current after
@@ -641,17 +651,17 @@ export function useDictation() {
             setIdle();
           }, AI_FAILED_DISPLAY_MS);
         } else if (aiFailureReason !== null) {
-          const raw = RAW_DELIVERY[resultState];
-          emitBubbleState(raw.bubble);
+          // The bubble is the one surface for this outcome. Dictation is free
+          // again at once; the bubble stays up unless a new dictation took it.
+          await emitEvent(EVENTS.DICTATION_STATE, {
+            state: RAW_DELIVERY[resultState],
+            reason: aiFailureReason,
+          }).catch(() => {});
           await showBubble();
-          toast.error("AI rewrite didn't run", {
-            description: `${slot.name}: ${aiFailureReason} ${raw.kept}`,
-            duration: 10_000,
-            action: { label: "Open AI settings", onClick: openAISettings },
-          });
+          const shownFor = dictationIdRef.current;
+          setIdle();
           setTimeout(() => {
-            hideBubble();
-            setIdle();
+            if (dictationIdRef.current === shownFor) hideBubble();
           }, AI_FAILED_DISPLAY_MS);
         } else {
           // Success: hide immediately. Paste path already hid the bubble
