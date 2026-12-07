@@ -25,8 +25,8 @@ describe("state gallery", () => {
   });
 
   it("drives the bubble through its event", async () => {
-    mountState("bubble-pasted");
-    expect(await screen.findByText("Pasted")).toBeInTheDocument();
+    mountState("bubble-transcribing");
+    expect(await screen.findByText("Transcribing")).toBeInTheDocument();
   });
 
   it("shows its toast", async () => {
