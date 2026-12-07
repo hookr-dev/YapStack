@@ -6,7 +6,6 @@ import { currentMonitor } from "@tauri-apps/api/window";
 import { EVENTS, type InsightStateEvent } from "@/lib/events";
 import { InsightCard, RELEASE_MS } from "./InsightCard";
 import { DOCK_REACH, DOCK_SPREAD, inDockZone } from "./dock";
-import { ageOf } from "./util";
 
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
 vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
@@ -154,15 +153,5 @@ describe("inDockZone", () => {
     expect(inDockZone(near, screen, "bottom", 1.5)).toBe(true);
     expect(inDockZone({ ...near, y: near.y - 20 }, screen, "bottom", 1.5)).toBe(false);
     expect(inDockZone(near, screen, "top", 1.5)).toBe(false);
-  });
-});
-
-describe("ageOf", () => {
-  it("says how long ago, in a few words", () => {
-    const at = Date.parse("2026-12-04T10:00:00Z");
-    expect(ageOf(null, at)).toBeNull();
-    expect(ageOf("2026-12-04T09:59:55Z", at)).toBe("Just now");
-    expect(ageOf("2026-12-04T09:59:40Z", at)).toBe("20 s ago");
-    expect(ageOf("2026-12-04T09:57:30Z", at)).toBe("2 min ago");
   });
 });

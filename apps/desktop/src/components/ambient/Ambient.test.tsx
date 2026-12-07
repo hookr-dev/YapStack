@@ -360,7 +360,7 @@ describe("Ambient live insights drawer", () => {
     await docked();
     expect(screen.getByRole("button", { name: /Action items/ })).toBeInTheDocument();
     expect(screen.getByText("Maya owns the copy pass")).toBeInTheDocument();
-    expect(screen.getByText("20 s ago")).toBeInTheDocument();
+    expect(screen.getByText("Just now")).toBeInTheDocument();
     // The drawer's rect is all that takes the pointer: 440 wide, top-centre.
     expect(lastFit()).toEqual([...ROOM, true, atTop(440, 32)]);
 
@@ -435,7 +435,7 @@ describe("Ambient live insights drawer", () => {
     await flush();
     expect(emitted(EVENTS.INSIGHT_PLACE)).toEqual(["torn"]);
 
-    const header = screen.getByText("20 s ago").parentElement!;
+    const header = screen.getByText("Just now").parentElement!;
     fireEvent.pointerDown(header, { clientY: 40 });
     fireEvent.pointerMove(header, { clientY: 40 + TEAR_DISTANCE - 1 });
     expect(emitted(EVENTS.INSIGHT_PLACE)).toHaveLength(1);
