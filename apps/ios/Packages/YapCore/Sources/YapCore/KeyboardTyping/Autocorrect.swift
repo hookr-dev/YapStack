@@ -328,8 +328,6 @@ public struct WordFrequencies: @unchecked Sendable {
         self.init(data: data)
     }
 
-    public var count: Int { lineStarts.count }
-
     public func contains(_ word: String) -> Bool {
         find(word) != nil
     }

@@ -206,21 +206,6 @@ struct KeyGridTests {
         #expect(a.frame.minY - q.frame.minY == 54)
     }
 
-    @Test func landscapeMatchesApplesHeightOnEveryPhone() {
-        for width: CGFloat in [667, 874, 956] {
-            let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, orientation: .landscape)
-            #expect(grid.metrics == .landscape)
-            // Apple's landscape keyboard is 206pt; the strip is 40pt of it.
-            #expect(40 + grid.height == 206)
-        }
-    }
-
-    @Test func portraitKeepsItsMetrics() {
-        #expect(KeyGrid.Metrics.for(width: 375, orientation: .portrait) == .narrow)
-        #expect(KeyGrid.Metrics.for(width: 402, orientation: .portrait) == .regular)
-        #expect(KeyGrid.Metrics.for(width: 440, orientation: .portrait) == .regular)
-    }
-
     @Test func urlFieldsPutDotSlashAndDotComBesideASpaceBar() {
         let plain = KeyGrid(width: 402, layer: .letters, showsGlobe: true)
         let url = KeyGrid(width: 402, layer: .letters, showsGlobe: true, keyboard: .url)

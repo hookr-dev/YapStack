@@ -1,20 +1,25 @@
 import Foundation
 
 /// Where a dictation tap goes. Decided once per tap, before any audio is captured; a failure on
-/// the chosen route is shown, never retried on another route.
+/// the chosen route is shown, never retried on another route. The keyboard never switches speech
+/// engines by itself: when its own speech is chosen but can't run, it says why.
 public enum DictationRoute: Equatable, Sendable {
     /// The app's warm session records and transcribes, and posts the text back.
     case warmSession
     /// The keyboard records and transcribes by itself.
     case inKeyboard
+    /// The keyboard's own speech is chosen but can't run; the strip shows why and opens the app
+    /// only when asked.
+    case cannotDictateHere(InKeyboardReadiness.Blocker)
     /// The app opens to arm a warm session.
     case openApp
 
-    /// First match wins: a live warm session, then the keyboard when every gate passes, then the app.
+    /// First match wins: a live warm session, then the keyboard when every gate passes, then the
+    /// reason it can't, then the app.
     public static func decide(warmSessionReady: Bool, inKeyboard: InKeyboardReadiness) -> DictationRoute {
         if warmSessionReady { return .warmSession }
-        if inKeyboard.blocker == nil { return .inKeyboard }
-        return .openApp
+        guard let blocker = inKeyboard.blocker else { return .inKeyboard }
+        return blocker.handoffReason == nil ? .openApp : .cannotDictateHere(blocker)
     }
 }
 

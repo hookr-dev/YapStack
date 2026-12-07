@@ -68,7 +68,7 @@ struct SlotSettings {
     }
 
     private func aiSummary(_ slot: DictationSlot) -> String {
-        guard slot.model != .off, !slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "No AI" }
+        guard slot.rewritesText else { return "No AI" }
         return switch ModelResolver.resolve(config, .dictation(slot.model)) {
         case .off: "No AI"
         case let .ready(_, provider, _): provider.kind.isOnDevice ? "AI on this iPhone" : "AI with \(provider.label)"

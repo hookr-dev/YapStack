@@ -29,8 +29,6 @@ struct DictationDetailView: View {
     @State private var showsHeard = false
     @State private var confirmation: String?
 
-    enum Version: Hashable { case output, heard }
-
     var body: some View {
         if let dictation = model.dictations.first(where: { $0.id == id }) {
             content(dictation)

@@ -18,6 +18,41 @@ final class AppCaptureTests: XCTestCase {
         return true
     }
 
+    static func openDictation(_ app: XCUIApplication) -> Bool {
+        let segment = app.buttons["Dictations"].firstMatch
+        guard segment.waitForExistence(timeout: 5) else { return false }
+        segment.tap()
+        let row = app.staticTexts["Add the idempotency guard to the export worker so jobs can't run twice."]
+        guard row.waitForExistence(timeout: 5) else { return false }
+        row.tap()
+        return app.buttons["As heard"].waitForExistence(timeout: 5)
+    }
+
+    /// A new note with a heading, inline styles, a checklist and a link, left in editing.
+    static func writeNote(_ app: XCUIApplication) -> Bool {
+        let new = app.navigationBars.buttons["New note"].firstMatch
+        guard new.waitForExistence(timeout: 5) else { return false }
+        new.tap()
+        // A fresh simulator's keyboard shows its swipe-typing tip once.
+        if app.buttons["Continue"].waitForExistence(timeout: 2) { app.buttons["Continue"].tap() }
+        let editor = app.textViews["noteEditor"]
+        guard editor.waitForExistence(timeout: 5) else { return false }
+        app.buttons["Heading level"].tap()
+        app.buttons["Heading 2"].tap()
+        editor.typeText("Decisions\nWe ship the ")
+        app.buttons["Italic"].tap()
+        editor.typeText("editor")
+        app.buttons["Italic"].tap()
+        editor.typeText(" on ")
+        app.buttons["Bold"].tap()
+        editor.typeText("Friday")
+        app.buttons["Bold"].tap()
+        editor.typeText(".\n")
+        app.buttons["Checklist"].tap()
+        editor.typeText("Draft the changelog\nBook the review\n\nSee [the spec](https://yapstack.dev/spec).")
+        return true
+    }
+
     /// Searching its transcript brings the meeting to the top, on screen even on a small phone.
     static let meetingSearch = ["-libraryQuery", "onboarding"]
 
@@ -32,14 +67,11 @@ final class AppCaptureTests: XCTestCase {
                 segment.tap()
                 return true
             },
-            Screen(name: "dictation-detail") { app in
-                let segment = app.buttons["Dictations"].firstMatch
-                guard segment.waitForExistence(timeout: 5) else { return false }
-                segment.tap()
-                let row = app.staticTexts["Add the idempotency guard to the export worker so jobs can't run twice."]
-                guard row.waitForExistence(timeout: 5) else { return false }
-                row.tap()
-                return app.buttons["As heard"].waitForExistence(timeout: 5)
+            Screen(name: "dictation-detail", reach: openDictation),
+            Screen(name: "dictation-heard") { app in
+                guard openDictation(app) else { return false }
+                app.buttons["As heard"].tap()
+                return true
             },
             Screen(name: "recording-detail", arguments: ["-openRecording", "0"]),
             Screen(name: "notes-editor") { app in
@@ -48,6 +80,28 @@ final class AppCaptureTests: XCTestCase {
                 new.tap()
                 if app.buttons["Continue"].waitForExistence(timeout: 2) { app.buttons["Continue"].tap() }
                 return app.textViews["noteEditor"].waitForExistence(timeout: 5)
+            },
+            Screen(name: "notes-editor-written", reach: writeNote),
+            Screen(name: "notes-reading") { app in
+                guard writeNote(app) else { return false }
+                app.buttons["Done"].firstMatch.tap()
+                return true
+            },
+            Screen(name: "notes-export") { app in
+                guard writeNote(app) else { return false }
+                app.buttons["Done"].firstMatch.tap()
+                app.buttons["More"].tap()
+                app.buttons["Export Markdown"].tap()
+                Capture.settle(2.0)
+                return true
+            },
+            Screen(name: "notes-share") { app in
+                guard writeNote(app) else { return false }
+                app.buttons["Done"].firstMatch.tap()
+                let share = app.navigationBars.buttons["Share"]
+                guard share.waitForExistence(timeout: 5) else { return false }
+                share.tap()
+                return true
             },
             Screen(name: "transcript-detail", arguments: meetingSearch, reach: openTranscribedMeeting),
             Screen(name: "ai-chat", arguments: meetingSearch + ["-openChat", "YES", "-seedChat", "YES", "-chatStub", "reply"], reach: openTranscribedMeeting),

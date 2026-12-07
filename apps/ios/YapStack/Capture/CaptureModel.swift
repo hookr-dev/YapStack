@@ -5,11 +5,6 @@ import YapCore
 import YapLibrary
 import YapSpeech
 
-enum PauseReason {
-    case user
-    case interruption
-}
-
 /// The stretch an interruption took out of a recording, named after recording resumes.
 struct CaptureGap: Equatable {
     let at: TimeInterval
@@ -371,7 +366,7 @@ final class CaptureModel {
         } catch {
             problem = .libraryFailed
         }
-        reloadSaved()
+        reloadLibrary()
     }
 
     func delete(_ item: LibraryEntry) {
@@ -384,7 +379,7 @@ final class CaptureModel {
         } catch {
             problem = .libraryFailed
         }
-        reloadSaved()
+        reloadLibrary()
     }
 
     func delete(_ recording: Recording) {
@@ -515,16 +510,16 @@ final class CaptureModel {
     }
 
     private func handleInterruption(_ type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
-        switch type {
-        case .began where capture?.pause == nil:
+        switch InterruptionStep(began: type.map { $0 == .began }, shouldResume: shouldResume, pausedBy: capture?.pause) {
+        case .pause:
             interruptionBegan = (elapsed, Date())
             capture?.pause = .interruption
             activity.update(.paused(elapsed: elapsed))
             log(.pausedByInterruption, capture?.recording.id)
             play(.interrupted)
-        case .ended where shouldResume && capture?.pause == .interruption:
+        case .resume:
             resume()
-        default:
+        case .ignore:
             break
         }
     }
@@ -548,7 +543,7 @@ final class CaptureModel {
             return false
         }
         recordings = (try? store.load()) ?? recordings.filter { $0.id != recording.id }
-        reloadSaved()
+        reloadLibrary()
         return true
     }
 
@@ -560,7 +555,7 @@ final class CaptureModel {
             problem = .libraryFailed
         }
         recordings = (try? store.load()) ?? recordings
-        reloadSaved()
+        reloadLibrary()
     }
 
     /// Creates a typed note and returns its id, or nil when the library couldn't take it.
@@ -571,7 +566,7 @@ final class CaptureModel {
         }
         do {
             let id = try library.createTypedNote()
-            reloadSaved()
+            reloadLibrary()
             return id
         } catch {
             problem = .libraryFailed
@@ -585,15 +580,11 @@ final class CaptureModel {
         } catch {
             problem = .libraryFailed
         }
-        reloadSaved()
+        reloadLibrary()
     }
 
-    /// Reads the library again after a write elsewhere, such as a saved note.
+    /// Reads the library again, after a write here or elsewhere, such as a saved note.
     func reloadLibrary() {
-        reloadSaved()
-    }
-
-    private func reloadSaved() {
         guard let library else { return }
         importDictations(into: library)
         do {
@@ -632,7 +623,7 @@ final class CaptureModel {
         } catch {
             problem = .libraryFailed
         }
-        reloadSaved()
+        reloadLibrary()
     }
 
     private func log(_ event: JournalEvent, _ recordingID: UUID?) {
@@ -656,16 +647,6 @@ extension CaptureModel {
         save(recording)
         enqueueTranscription(recording)
         return recording.id
-    }
-
-    /// Plays the audio session's interruption, as a phone call would, for simulator runs.
-    func simulateInterruption() {
-        handleInterruption(.began, shouldResume: false)
-    }
-
-    /// Expands the recording's island, for simulator screenshots.
-    func presentActivityExpanded() {
-        activity.presentExpanded()
     }
 
     /// Fills an empty library with one recording in each state, for screenshots.
