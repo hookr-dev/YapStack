@@ -1,4 +1,5 @@
 import { act, render, screen, cleanup } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   tauriCoreMock,
@@ -10,7 +11,7 @@ import {
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
 import { PRESENCE_FIXTURES } from "@/test/presence-fixtures";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { commands } from "@/lib/tauri";
 import { EVENTS, type DictationStateEvent } from "@/lib/events";
 import { DictationBubble } from "./DictationBubble";
@@ -60,17 +61,16 @@ describe("DictationBubble", () => {
     expect(screen.getByText("Raw Dictation")).toBeInTheDocument();
   });
 
-  it.each([
-    ["pasted-raw", "AI failed · pasted as spoken"],
-    ["copied-raw", "AI failed · copied as spoken"],
-    ["note-created-raw", "AI failed · saved as spoken"],
-  ] as const)("tells the user when %s text went out without its AI rewrite", async (state, label) => {
+  it("shows why the AI rewrite failed and asks main to open the provider", async () => {
     vi.mocked(commands.getShellPresence).mockResolvedValue(
       PRESENCE_FIXTURES.Dictating,
     );
     render(<DictationBubble />);
     await screen.findByText("Dictating");
-    act(() => emitDictation({ state }));
-    expect(screen.getByText(label)).toHaveClass("text-destructive");
+    act(() => emitDictation({ state: "pasted-raw", reason: "The API key was rejected." }));
+
+    expect(screen.getByText("The API key was rejected.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open provider" }));
+    expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_OPEN_AI_SETTINGS, undefined);
   });
 });

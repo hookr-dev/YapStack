@@ -121,6 +121,8 @@ export type BubbleState =
 export type DictationStateEvent = {
   state: BubbleState;
   slotName?: string;
+  /** Why the AI rewrite failed, on the `-raw` states. */
+  reason?: string;
 };
 
 // --- Centralized window label constants ---
@@ -166,6 +168,7 @@ export const EVENTS = {
 
   // Dictation
   DICTATION_STATE: "dictation:state",
+  DICTATION_OPEN_AI_SETTINGS: "dictation:open-ai-settings",
 
   // Recording indicator
   RECORDING_INDICATOR_ACTIVE: "recording-indicator:active",
@@ -232,6 +235,7 @@ type EventPayloadMap = {
   [EVENTS.TRAY_NEW_SESSION_ALL]: void;
   [EVENTS.TRAY_STOP_SESSION]: void;
   [EVENTS.DICTATION_STATE]: DictationStateEvent;
+  [EVENTS.DICTATION_OPEN_AI_SETTINGS]: void;
   [EVENTS.RECORDING_INDICATOR_ACTIVE]: boolean;
   [EVENTS.RECORDING_INDICATOR_OPEN_MAIN]: void;
   [EVENTS.INSIGHT_STATE]: InsightStateEvent;
