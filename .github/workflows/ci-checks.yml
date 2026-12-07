@@ -51,18 +51,11 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Check Tauri npm/Rust version alignment
-        # `tauri build` rejects npm/Rust plugin pairs whose major.minor differ.
-        run: node scripts/check-tauri-versions.mjs
-
-      - name: Check lockfile singleton packages
-        # ProseMirror and React break at runtime when two versions are loaded.
-        run: node scripts/check-lockfile-singletons.mjs
-
-      - name: Check numbered ledgers
-        # ADR, migration and persisted-settings numbers that two branches
-        # both claimed merge without a git conflict.
-        run: node scripts/check-ledgers.mjs
+      - name: Repo-hygiene checks
+        # The MECHANICAL list in scripts/check-changed.mjs, the same one
+        # `pnpm check` runs: the path-scope test, Tauri version alignment,
+        # lockfile singletons and numbered-ledger uniqueness.
+        run: node scripts/check-changed.mjs --mechanical
 
   rust:
     name: Rust (macos-latest)

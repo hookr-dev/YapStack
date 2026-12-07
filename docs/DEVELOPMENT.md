@@ -64,7 +64,7 @@ pnpm --filter @yapstack/desktop lint         # Frontend linting only
 pnpm check:changed            # checks for the diff vs the merge-base with origin/main, plus local changes
 pnpm check:changed --dry-run  # print what it would run and why
 ```
-Frontend changes run the desktop package's typecheck, ESLint and vitest. Rust changes run `cargo build`, `test` and `clippy` for the touched crates and the workspace crates that depend on them, plus `cargo fmt --all -- --check`; a Rust path outside any crate (`Cargo.lock`, `rust-toolchain.toml`, `vendor/`, a workflow) runs the whole workspace. Every run starts with the mechanical checks (`check-tauri-versions`, `check-lockfile-singletons`, `check-ledgers`). CI's path filter uses the same table.
+Frontend changes run the desktop package's typecheck, ESLint and vitest. Rust changes run `cargo build`, `test` and `clippy` for the touched crates and the workspace crates that depend on them, plus `cargo fmt --all -- --check`; a Rust path outside any crate (`Cargo.lock`, `rust-toolchain.toml`, `vendor/`, a workflow) runs the whole workspace. Every run starts with the mechanical checks (`pnpm check:repo`: the path-scope test, `check-tauri-versions`, `check-lockfile-singletons`, `check-ledgers`), which `pnpm check` also runs. CI's path filter uses the same table.
 
 ### Full Verification (run before committing)
 ```bash

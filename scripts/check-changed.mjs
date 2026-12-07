@@ -6,6 +6,7 @@
 //
 //   node scripts/check-changed.mjs                 run the scoped checks
 //   node scripts/check-changed.mjs --dry-run       print the plan only
+//   node scripts/check-changed.mjs --mechanical    run only the repo-hygiene checks (pnpm check, CI)
 //   node scripts/check-changed.mjs --print-scopes  print rust=/frontend= lines (CI)
 //   node scripts/check-changed.mjs --base <ref>    diff against <ref> instead of origin/main
 //   node scripts/check-changed.mjs --files a b     use these paths instead of git
@@ -38,7 +39,10 @@ const SCOPES = {
 };
 const FRONTEND_EXCLUDED = "apps/desktop/src-tauri/";
 
+// The one registry of repo-hygiene checks. `pnpm check` (via `check:repo`),
+// `check:changed` and CI's Rust Format job all run this list.
 const MECHANICAL = [
+  ["node", "--test", "scripts/check-changed.test.mjs"],
   ["node", "scripts/check-tauri-versions.mjs"],
   ["node", "scripts/check-lockfile-singletons.mjs"],
   ["node", "scripts/check-ledgers.mjs"],
@@ -103,10 +107,11 @@ function affectedCrates(files) {
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
+const mechanicalOnly = flag("--mechanical");
 const baseIndex = args.indexOf("--base");
 const base = baseIndex === -1 ? "origin/main" : args[baseIndex + 1];
 const filesIndex = args.indexOf("--files");
-const files = filesIndex === -1 ? changedFiles(base) : args.slice(filesIndex + 1);
+const files = mechanicalOnly ? [] : filesIndex === -1 ? changedFiles(base) : args.slice(filesIndex + 1);
 
 const rustFiles = files.filter((f) => scopesOf(f).rust);
 const frontendFiles = files.filter((f) => scopesOf(f).frontend);
@@ -144,7 +149,9 @@ if (rustFiles.length > 0) {
   }
 }
 
-console.log(`${files.length} changed file(s) against ${filesIndex === -1 ? base : "--files"}.`);
+if (!mechanicalOnly) {
+  console.log(`${files.length} changed file(s) against ${filesIndex === -1 ? base : "--files"}.`);
+}
 for (const step of plan) {
   console.log(`\n> ${step.why}`);
   for (const command of step.commands) {
@@ -158,5 +165,5 @@ for (const step of plan) {
   }
   if (step.note) console.log(`  note: ${step.note}`);
 }
-if (plan.length === 1) console.log("\nNo Rust or frontend files changed; nothing else to run.");
+if (plan.length === 1 && !mechanicalOnly) console.log("\nNo Rust or frontend files changed; nothing else to run.");
 console.log(flag("--dry-run") ? "\nDry run: nothing was executed." : "\nAll scoped checks passed.");

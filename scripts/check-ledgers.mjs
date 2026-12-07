@@ -3,7 +3,7 @@
 // ledger and both merged: ADRs, desktop SQLite migrations, server Postgres
 // migrations, and the persisted-settings version in appStore.ts. Git merges
 // these without a conflict when the two entries land on different lines.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 const problems = [];
 
@@ -30,10 +30,7 @@ const server = duplicates(
 
 const lineOf = (text, index) => `line ${text.slice(0, index).split("\n").length}`;
 
-// The list moves to the schema crate (ADR 0014); read whichever file holds it.
-const migrationsPath = existsSync("crates/yapstack-schema/src/migrations.rs")
-  ? "crates/yapstack-schema/src/migrations.rs"
-  : "apps/desktop/src-tauri/src/db.rs";
+const migrationsPath = "apps/desktop/src-tauri/src/db.rs";
 const dbRs = readFileSync(migrationsPath, "utf8");
 const listStart = dbRs.indexOf("pub fn migrations()");
 const listEnd = dbRs.indexOf("#[cfg(test)]", listStart);
