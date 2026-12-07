@@ -1,160 +1,115 @@
 {
-  "$comment": "Every CSS custom property declared in apps/desktop/src/index.css, with its value in each block, why it exists and the decision it came from. src/design-tokens.test.ts fails when index.css and this file disagree. To add, change or remove a token, update this file in the same PR with a `why` and a `decision` (PR number or owner decision) and get the owner's review. See docs/DESIGN.md, section Changing the system.",
-  "baseline": "origin/main @ 80f6a6d",
+  "$comment": "Every CSS custom property declared in apps/desktop/src/index.css, with its value in each block. src/design-tokens.test.ts fails when index.css and this file disagree. An entry with no `why` and `decision` must match design-tokens.baseline.json, the tokens as main shipped them at the lock (80f6a6d). To add, change or remove a token, update this file in the same PR, give the entry a `why` and a `decision` (PR number or owner decision) and get the owner's review. See docs/DESIGN.md, section Changing the system.",
   "tokens": {
     "--radius-sm": {
       "values": {
         "@theme inline": "calc(var(--radius) - 4px)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--radius-md": {
       "values": {
         "@theme inline": "calc(var(--radius) - 2px)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--radius-lg": {
       "values": {
         "@theme inline": "var(--radius)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--radius-xl": {
       "values": {
         "@theme inline": "calc(var(--radius) + 4px)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--radius-2xl": {
       "values": {
         "@theme inline": "calc(var(--radius) + 8px)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--radius-3xl": {
       "values": {
         "@theme inline": "calc(var(--radius) + 12px)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--radius-4xl": {
       "values": {
         "@theme inline": "calc(var(--radius) + 16px)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-background": {
       "values": {
         "@theme inline": "var(--background)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-foreground": {
       "values": {
         "@theme inline": "var(--foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-card": {
       "values": {
         "@theme inline": "var(--card)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-card-foreground": {
       "values": {
         "@theme inline": "var(--card-foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-popover": {
       "values": {
         "@theme inline": "var(--popover)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-popover-foreground": {
       "values": {
         "@theme inline": "var(--popover-foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-primary": {
       "values": {
         "@theme inline": "var(--primary)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-primary-foreground": {
       "values": {
         "@theme inline": "var(--primary-foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-secondary": {
       "values": {
         "@theme inline": "var(--secondary)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-secondary-foreground": {
       "values": {
         "@theme inline": "var(--secondary-foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-muted": {
       "values": {
         "@theme inline": "var(--muted)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-muted-foreground": {
       "values": {
         "@theme inline": "var(--muted-foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-accent": {
       "values": {
         "@theme inline": "var(--accent)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-accent-foreground": {
       "values": {
         "@theme inline": "var(--accent-foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-destructive": {
       "values": {
         "@theme inline": "var(--destructive)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-capture": {
       "values": {
@@ -250,114 +205,82 @@
     "--color-border": {
       "values": {
         "@theme inline": "var(--border)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-input": {
       "values": {
         "@theme inline": "var(--input)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-ring": {
       "values": {
         "@theme inline": "var(--ring)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-chart-1": {
       "values": {
         "@theme inline": "var(--chart-1)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-chart-2": {
       "values": {
         "@theme inline": "var(--chart-2)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-chart-3": {
       "values": {
         "@theme inline": "var(--chart-3)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-chart-4": {
       "values": {
         "@theme inline": "var(--chart-4)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-chart-5": {
       "values": {
         "@theme inline": "var(--chart-5)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-sidebar": {
       "values": {
         "@theme inline": "var(--sidebar)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-sidebar-foreground": {
       "values": {
         "@theme inline": "var(--sidebar-foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-sidebar-primary": {
       "values": {
         "@theme inline": "var(--sidebar-primary)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-sidebar-primary-foreground": {
       "values": {
         "@theme inline": "var(--sidebar-primary-foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-sidebar-accent": {
       "values": {
         "@theme inline": "var(--sidebar-accent)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-sidebar-accent-foreground": {
       "values": {
         "@theme inline": "var(--sidebar-accent-foreground)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-sidebar-border": {
       "values": {
         "@theme inline": "var(--sidebar-border)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--color-sidebar-ring": {
       "values": {
         "@theme inline": "var(--sidebar-ring)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--text-2xs": {
       "values": {
@@ -369,57 +292,43 @@
     "--radius": {
       "values": {
         ":root": "0.625rem"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--background": {
       "values": {
         ":root": "oklch(0.97 0.008 65)",
         ".dark": "oklch(0.16 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--foreground": {
       "values": {
         ":root": "oklch(0.22 0.010 65)",
         ".dark": "oklch(0.96 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--card": {
       "values": {
         ":root": "oklch(0.985 0.006 65)",
         ".dark": "oklch(0.20 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--card-foreground": {
       "values": {
         ":root": "oklch(0.22 0.010 65)",
         ".dark": "oklch(0.96 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--popover": {
       "values": {
         ":root": "oklch(0.985 0.006 65)",
         ".dark": "oklch(0.20 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--popover-foreground": {
       "values": {
         ":root": "oklch(0.22 0.010 65)",
         ".dark": "oklch(0.96 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--primary": {
       "values": {
@@ -433,65 +342,49 @@
       "values": {
         ":root": "oklch(0.98 0.006 65)",
         ".dark": "oklch(0.18 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--secondary": {
       "values": {
         ":root": "oklch(0.93 0.012 65)",
         ".dark": "oklch(0.24 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--secondary-foreground": {
       "values": {
         ":root": "oklch(0.22 0.010 65)",
         ".dark": "oklch(0.96 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--muted": {
       "values": {
         ":root": "oklch(0.94 0.010 65)",
         ".dark": "oklch(0.24 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--muted-foreground": {
       "values": {
         ":root": "oklch(0.50 0.012 65)",
         ".dark": "oklch(0.68 0.004 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--accent": {
       "values": {
         ":root": "oklch(0.91 0.014 65)",
         ".dark": "oklch(0.26 0.004 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--accent-foreground": {
       "values": {
         ":root": "oklch(0.22 0.010 65)",
         ".dark": "oklch(0.96 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--destructive": {
       "values": {
         ":root": "oklch(0.577 0.245 27.325)",
         ".dark": "oklch(0.704 0.191 22.216)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--capture": {
       "values": {
@@ -600,17 +493,13 @@
       "values": {
         ":root": "oklch(0.87 0.012 65)",
         ".dark": "oklch(0.30 0.004 60 / 60%)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--input": {
       "values": {
         ":root": "oklch(0.88 0.010 65)",
         ".dark": "oklch(0.30 0.004 60 / 70%)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--ring": {
       "values": {
@@ -624,57 +513,43 @@
       "values": {
         ":root": "oklch(0.68 0.15 65)",
         ".dark": "oklch(0.78 0.14 65)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--chart-2": {
       "values": {
         ":root": "oklch(0.62 0.10 200)",
         ".dark": "oklch(0.70 0.10 200)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--chart-3": {
       "values": {
         ":root": "oklch(0.60 0.13 20)",
         ".dark": "oklch(0.68 0.13 20)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--chart-4": {
       "values": {
         ":root": "oklch(0.62 0.08 150)",
         ".dark": "oklch(0.68 0.08 150)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--chart-5": {
       "values": {
         ":root": "oklch(0.50 0.012 65)",
         ".dark": "oklch(0.68 0.004 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--sidebar": {
       "values": {
         ":root": "oklch(0.945 0.012 65)",
         ".dark": "oklch(0.18 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--sidebar-foreground": {
       "values": {
         ":root": "oklch(0.22 0.010 65)",
         ".dark": "oklch(0.96 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--sidebar-primary": {
       "values": {
@@ -688,33 +563,25 @@
       "values": {
         ":root": "oklch(0.98 0.006 65)",
         ".dark": "oklch(0.18 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--sidebar-accent": {
       "values": {
         ":root": "oklch(0.91 0.014 65)",
         ".dark": "oklch(0.26 0.004 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--sidebar-accent-foreground": {
       "values": {
         ":root": "oklch(0.22 0.010 65)",
         ".dark": "oklch(0.96 0.003 60)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--sidebar-border": {
       "values": {
         ":root": "oklch(0.87 0.012 65)",
         ".dark": "oklch(0.30 0.004 60 / 60%)"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--sidebar-ring": {
       "values": {
@@ -743,41 +610,31 @@
       "values": {
         ":root": "#fef3a3",
         ".dark": "#6b5a1c"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--tt-color-highlight-green": {
       "values": {
         ":root": "#d4f5dd",
         ".dark": "#1f5536"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--tt-color-highlight-blue": {
       "values": {
         ":root": "#d4ebff",
         ".dark": "#1f3f66"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--tt-color-highlight-purple": {
       "values": {
         ":root": "#ecd9ff",
         ".dark": "#4a2a6e"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--tt-color-highlight-red": {
       "values": {
         ":root": "#ffd6d4",
         ".dark": "#6b2a26"
-      },
-      "why": "baseline on main",
-      "decision": "main @ 80f6a6d"
+      }
     },
     "--reveal-tint": {
       "values": {

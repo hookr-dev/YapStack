@@ -57,6 +57,7 @@ describe("deriveSetupChecklist rows", () => {
     ["system audio not asked", { systemAudio: "NotDetermined" }, "system-audio", "open"],
     ["system audio allowed", { systemAudio: "Granted" }, "system-audio", "done"],
     ["system audio denied", { systemAudio: "Denied" }, "system-audio", "blocked"],
+    ["system audio asked this launch", { systemAudio: "Requested" }, "system-audio", "blocked"],
     ["paste not yet allowed", {}, "paste", "open"],
     ["paste allowed, System Events not yet asked", { accessibility: "Granted" }, "paste", "done"],
     ["paste allowed", { accessibility: "Granted", automation: "Granted" }, "paste", "done"],
