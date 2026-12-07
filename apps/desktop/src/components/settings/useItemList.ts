@@ -38,10 +38,11 @@ export function useItemList(listId: string, revealId: string | undefined) {
       setNewId(id);
     }, []),
     clearNew: useCallback(() => setNewId(null), []),
-    /** Closes the editor and moves focus to `nextId`'s row, or to the add button. */
-    closeAndFocusNeighbour: useCallback((nextId: string | undefined) => {
+    /** Closes the editor of `items[index]`, which is being deleted, and moves
+     *  focus to the row after it, else the row before, else the add button. */
+    closeAndFocusNeighbour: useCallback((items: readonly { id: string }[], index: number) => {
       setOpenId(null);
-      setFocusTarget(nextId ?? "");
+      setFocusTarget((items[index + 1] ?? items[index - 1])?.id ?? "");
     }, []),
   };
 }

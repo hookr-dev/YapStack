@@ -73,9 +73,8 @@ export function InsightsTab() {
     if (useAppStore.getState().currentInsightId === id) {
       setCurrentInsightId(null);
     }
-    list.closeAndFocusNeighbour((insights.slots[index + 1] ?? insights.slots[index - 1])?.id);
+    list.closeAndFocusNeighbour(insights.slots, index);
   };
-
 
   const hasSlots = insights.slots.length > 0;
 
@@ -125,49 +124,46 @@ export function InsightsTab() {
       </SettingsSection>
 
       {insights.enabled && (
-        <>
-          <div ref={list.ref} data-setting-id="insight-list" className="mt-8">
-            <SettingsSection
-              className="first:mt-0"
-              title="Insights"
-              footer={
-                hasSlots ? (
-                  <Button data-item-add variant="secondary" size="compact" onClick={handleAddSlot}>
-                    <Plus />
-                    Add insight
-                  </Button>
-                ) : (
-                  <Button data-item-add size="compact" onClick={handleAddSlot}>
-                    <Plus />
-                    Add your first insight
-                  </Button>
-                )
-              }
-            >
-              {hasSlots ? (
-                insights.slots.map((insight) => (
-                  <InsightItem
-                    key={insight.id}
-                    insight={insight}
-                    open={list.openId === insight.id}
-                    isDefault={insights.defaultInsightId === insight.id}
-                    autoFocusName={list.newId === insight.id}
-                    onNameFocused={list.clearNew}
-                    onToggle={list.toggle}
-                    onUpdate={handleSlotUpdate}
-                    onDelete={handleDeleteSlot}
-                  />
-                ))
+        <div ref={list.ref} data-setting-id="insight-list" className="mt-8">
+          <SettingsSection
+            className="first:mt-0"
+            title="Insights"
+            footer={
+              hasSlots ? (
+                <Button data-item-add variant="secondary" size="compact" onClick={handleAddSlot}>
+                  <Plus />
+                  Add insight
+                </Button>
               ) : (
-                <SettingDescription className="py-2">
-                  No insights yet. An insight is a prompt that runs on the live
-                  transcript as you record.
-                </SettingDescription>
-              )}
-            </SettingsSection>
-
-          </div>
-        </>
+                <Button data-item-add size="compact" onClick={handleAddSlot}>
+                  <Plus />
+                  Add your first insight
+                </Button>
+              )
+            }
+          >
+            {hasSlots ? (
+              insights.slots.map((insight) => (
+                <InsightItem
+                  key={insight.id}
+                  insight={insight}
+                  open={list.openId === insight.id}
+                  isDefault={insights.defaultInsightId === insight.id}
+                  autoFocusName={list.newId === insight.id}
+                  onNameFocused={list.clearNew}
+                  onToggle={list.toggle}
+                  onUpdate={handleSlotUpdate}
+                  onDelete={handleDeleteSlot}
+                />
+              ))
+            ) : (
+              <SettingDescription className="py-2">
+                No insights yet. An insight is a prompt that runs on the live
+                transcript as you record.
+              </SettingDescription>
+            )}
+          </SettingsSection>
+        </div>
       )}
     </>
   );

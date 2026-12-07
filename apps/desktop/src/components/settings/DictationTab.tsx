@@ -441,10 +441,9 @@ export function DictationTab() {
       dictation: { ...current, slots: current.slots.filter((s) => s.id !== id) },
       shortcutBindings: overrides,
     });
-    list.closeAndFocusNeighbour((current.slots[index + 1] ?? current.slots[index - 1])?.id);
+    list.closeAndFocusNeighbour(current.slots, index);
     trackDictationSlotDeleted();
   };
-
 
   return (
     <>
@@ -567,7 +566,6 @@ export function DictationTab() {
               )}
             </SettingsSection>
           </div>
-
 
           <PersonalWordsSection />
         </>
