@@ -45,7 +45,7 @@ struct LibraryStoreTests {
         #expect(item.isPinned)
         #expect(item.kind == .voiceNote)
         #expect(item.status == .saved)
-        #expect(try library.transcriptText(of: note.sessionID) == "Tell Sam the venue moved to the east hall.")
+        #expect(try library.transcript(of: note.sessionID).map(\.text) == ["Tell Sam the venue moved to the east hall."])
         #expect(library.audioURL(of: note.sessionID) == recordings.audioURL(for: note))
     }
 
@@ -84,7 +84,7 @@ struct LibraryStoreTests {
         let note = recording("Words.")
         try library.save(note)
         #expect(try library.notes(of: note.sessionID) == nil)
-        try library.database.upsertNote(sessionId: note.sessionID, html: "<h2>Plan</h2><p>Ship <strong>Friday</strong></p>")
+        _ = try library.saveNotes("## Plan\n\nShip **Friday**", sessionID: note.sessionID, keepingPreviousVersion: false)
         #expect(try library.notes(of: note.sessionID) == "## Plan\n\nShip **Friday**")
     }
 
@@ -125,7 +125,7 @@ struct LibraryStoreTests {
         #expect(saved.map(\.kind) == [.voiceNote, .voiceNote, .meeting])
         #expect(saved.map(\.isPinned) == [false, true, false])
         #expect(try second.transcript(of: committed.sessionID).count == 1)
-        #expect(try second.transcriptText(of: kindOnly.sessionID) == "Only its kind was written.")
+        #expect(try second.transcript(of: kindOnly.sessionID).map(\.text) == ["Only its kind was written."])
         for r in all {
             #expect(FileManager.default.fileExists(atPath: recordings.audioURL(for: r).path))
         }
