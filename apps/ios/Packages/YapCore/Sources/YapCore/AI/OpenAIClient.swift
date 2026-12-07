@@ -146,37 +146,18 @@ public struct OpenAICompatibleClient: Sendable {
         instructions: String,
         text: String
     ) async throws(AIRequestFailure) -> String {
-        guard let url = endpoint(provider.baseURL, "chat/completions") else {
-            throw .other("The provider's address isn't a URL.")
-        }
-        var request = URLRequest(url: url, timeoutInterval: Self.completionTimeout)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        authorize(&request, key: key)
-        if provider.kind == .openrouter {
-            request.setValue("https://yapstack.app", forHTTPHeaderField: "HTTP-Referer")
-            request.setValue("YapStack", forHTTPHeaderField: "X-Title")
-        }
-        struct Message: Encodable { let role: String; let content: String }
-        struct Body: Encodable { let model: String; let messages: [Message] }
-        request.httpBody = try? JSONEncoder().encode(Body(model: model, messages: [
-            Message(role: "system", content: instructions),
-            Message(role: "user", content: text),
-        ]))
-
+        let request = try chatRequest(provider: provider, key: key, model: model, messages: [
+            ChatMessage(role: "system", content: instructions),
+            ChatMessage(role: "user", content: text),
+        ], stream: false)
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
-        } catch let error as URLError {
-            throw error.code == .timedOut ? .timedOut : .unreachable
         } catch {
-            throw .other(error.localizedDescription)
+            throw Self.failure(error)
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 401 || status == 403 { throw .keyRejected }
-        if status == 404 { throw .modelNotFound }
-        guard (200..<300).contains(status) else { throw .server(status: status) }
+        try Self.check(status: (response as? HTTPURLResponse)?.statusCode ?? 0)
         struct Completion: Decodable {
             struct Message: Decodable { let content: String? }
             struct Choice: Decodable { let message: Message? }
@@ -189,7 +170,46 @@ public struct OpenAICompatibleClient: Sendable {
         return content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func endpoint(_ baseURL: String, _ path: String) -> URL? {
+    struct ChatMessage: Encodable { let role: String; let content: String }
+
+    /// The chat-completions request every call makes: the endpoint, JSON, the key, and
+    /// OpenRouter's attribution headers.
+    func chatRequest(
+        provider: AIProvider, key: String?, model: String, messages: [ChatMessage], stream: Bool
+    ) throws(AIRequestFailure) -> URLRequest {
+        guard let url = endpoint(provider.baseURL, "chat/completions") else {
+            throw .other("The provider's address isn't a URL.")
+        }
+        var request = URLRequest(url: url, timeoutInterval: Self.completionTimeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if stream { request.setValue("text/event-stream", forHTTPHeaderField: "Accept") }
+        authorize(&request, key: key)
+        if provider.kind == .openrouter {
+            request.setValue("https://yapstack.app", forHTTPHeaderField: "HTTP-Referer")
+            request.setValue("YapStack", forHTTPHeaderField: "X-Title")
+        }
+        struct Body: Encodable { let model: String; let messages: [ChatMessage]; let stream: Bool? }
+        request.httpBody = try? JSONEncoder().encode(Body(model: model, messages: messages, stream: stream ? true : nil))
+        return request
+    }
+
+    /// A chat response's HTTP status, as the failure it means.
+    static func check(status: Int) throws(AIRequestFailure) {
+        if status == 401 || status == 403 { throw .keyRejected }
+        if status == 404 { throw .modelNotFound }
+        guard (200..<300).contains(status) else { throw .server(status: status) }
+    }
+
+    /// A transport error, as the failure it means.
+    static func failure(_ error: any Error) -> AIRequestFailure {
+        if let error = error as? URLError {
+            return error.code == .timedOut ? .timedOut : .unreachable
+        }
+        return .other(error.localizedDescription)
+    }
+
+    private func endpoint(_ baseURL: String, _ path: String) -> URL? {
         var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         guard let url = URL(string: "\(base)/\(path)"), url.scheme == "http" || url.scheme == "https", url.host() != nil
@@ -202,7 +222,7 @@ public struct OpenAICompatibleClient: Sendable {
         return key
     }
 
-    func authorize(_ request: inout URLRequest, key: String?) {
+    private func authorize(_ request: inout URLRequest, key: String?) {
         guard let key = trimmed(key) else { return }
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     }

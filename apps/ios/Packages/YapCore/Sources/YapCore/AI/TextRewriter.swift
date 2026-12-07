@@ -42,16 +42,10 @@ public struct TextRewriter: Sendable {
         self.onDevice = onDevice
     }
 
-    public func rewrite(
-        _ text: String,
-        instructions: String,
-        choice: SlotModelChoice,
-        config: AIConfig
-    ) async -> RewriteOutcome {
-        guard choice != .off, !instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .skipped
-        }
-        switch ModelResolver.resolve(config, .dictation(choice)) {
+    public func rewrite(_ text: String, with slot: DictationSlot, config: AIConfig) async -> RewriteOutcome {
+        guard slot.rewritesText else { return .skipped }
+        let instructions = slot.prompt
+        switch ModelResolver.resolve(config, .dictation(slot.model)) {
         case .off:
             return .skipped
         case let .unavailable(unavailable):

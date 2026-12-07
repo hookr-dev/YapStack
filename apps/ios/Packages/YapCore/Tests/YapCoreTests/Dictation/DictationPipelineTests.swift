@@ -71,7 +71,7 @@ struct DictationPipelineTests {
         let fixture = try await Fixture(aStatus: 200)
         defer { fixture.stop() }
 
-        let result = try #require(await fixture.pipeline.run(
+        let result = try #require(await fixture.pipeline.polishAndRewrite(
             "deploy cooper netties", slot: Self.slot(style, model: .off), words: Self.words, config: fixture.config
         ))
 
@@ -86,7 +86,7 @@ struct DictationPipelineTests {
         let fixture = try await Fixture(aStatus: 200)
         defer { fixture.stop() }
 
-        let result = try #require(await fixture.pipeline.run(
+        let result = try #require(await fixture.pipeline.polishAndRewrite(
             "the text", slot: Self.slot(.standard, model: .inherit), words: [], config: fixture.config
         ))
 
@@ -102,7 +102,7 @@ struct DictationPipelineTests {
         defer { fixture.stop() }
         let slot = Self.slot(.formal, model: .inherit, prompt: " ")
 
-        let result = try #require(await fixture.pipeline.run("the text", slot: slot, words: [], config: fixture.config))
+        let result = try #require(await fixture.pipeline.polishAndRewrite("the text", slot: slot, words: [], config: fixture.config))
 
         #expect(result.ai == .off)
         #expect(result.text == "formal[]: the text")
@@ -115,7 +115,7 @@ struct DictationPipelineTests {
         let fixture = try await Fixture(aStatus: status)
         defer { fixture.stop() }
 
-        let result = try #require(await fixture.pipeline.run(
+        let result = try #require(await fixture.pipeline.polishAndRewrite(
             "the text", slot: Self.slot(.casual, model: .inherit), words: [], config: fixture.config
         ))
 
@@ -134,7 +134,7 @@ struct DictationPipelineTests {
         config.providers[0].enabled = false
         let slot = Self.slot(.standard, model: .inherit)
 
-        let result = try #require(await fixture.pipeline.run("the text", slot: slot, words: [], config: config))
+        let result = try #require(await fixture.pipeline.polishAndRewrite("the text", slot: slot, words: [], config: config))
 
         guard case let .failed(failure) = result.ai else { Issue.record("Expected a failure"); return }
         #expect(failure.provider == nil)
@@ -158,7 +158,7 @@ struct DictationPipelineTests {
         let slot = Self.slot(.standard, model: .inherit)
         let isPrivate = SuggestionPolicy(field).isPrivateField
 
-        let result = try #require(await fixture.pipeline.run(
+        let result = try #require(await fixture.pipeline.polishAndRewrite(
             "the text", slot: slot, words: [], config: fixture.config, isPrivateField: isPrivate
         ))
 
@@ -172,7 +172,7 @@ struct DictationPipelineTests {
         let fixture = try await Fixture(aStatus: 200)
         defer { fixture.stop() }
 
-        #expect(await fixture.pipeline.run("um", slot: Self.slot(.standard, model: .inherit), words: [], config: fixture.config) == nil)
+        #expect(await fixture.pipeline.polishAndRewrite("um", slot: Self.slot(.standard, model: .inherit), words: [], config: fixture.config) == nil)
         #expect(fixture.a.requests.isEmpty)
     }
 }
@@ -288,7 +288,7 @@ struct HeldRewriteTests {
         let held = Self.held(startedPrivate: true, config: fixture.config)
 
         #expect(!held.rewritesOnInsert(of: "Hi.", fieldNowPrivate: false))
-        let result = await fixture.pipeline.rewrite(held, fieldNowPrivate: false)
+        let result = await fixture.pipeline.rewrite(held)
 
         #expect(result.ai == .privateField)
         #expect(result.text == "Hi.")
@@ -299,7 +299,7 @@ struct HeldRewriteTests {
         let fixture = try await DictationPipelineTests.Fixture(aStatus: 200)
         defer { fixture.stop() }
 
-        let result = await fixture.pipeline.rewrite(Self.held(config: fixture.config), fieldNowPrivate: false)
+        let result = await fixture.pipeline.rewrite(Self.held(config: fixture.config))
 
         #expect(result.text == "Rewritten by A.")
         #expect(fixture.a.requests.count == 1)
@@ -332,5 +332,15 @@ struct HeldRewriteTests {
 
     @Test func anotherDictationInTheChipIsNotRewritten() {
         #expect(!Self.held().rewritesOnInsert(of: "Something else.", fieldNowPrivate: false))
+    }
+}
+
+private extension DictationPipeline {
+    /// Polish, then the rewrite, as a dictation runs them. Nil when only hesitations were heard.
+    func polishAndRewrite(
+        _ raw: String, slot: DictationSlot, words: [PersonalWord], config: AIConfig, isPrivateField: Bool = false
+    ) async -> DictatedText? {
+        guard let polished = polish(raw, slot: slot, words: words) else { return nil }
+        return await rewrite(polished, raw: raw, slot: slot, config: config, isPrivateField: isPrivateField)
     }
 }
