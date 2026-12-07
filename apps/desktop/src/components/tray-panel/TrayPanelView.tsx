@@ -17,7 +17,7 @@ import { Separator } from "@/components/ui/separator";
 import { LevelBars } from "@/components/LevelBars";
 import { RedactedText } from "@/components/RedactedText";
 import { rewindKeeping } from "@/lib/rewind-copy";
-import { cn, formatElapsed } from "@/lib/utils";
+import { cn, formatElapsed, relativeTime } from "@/lib/utils";
 import type { PresenceState, ShellPresence } from "@/lib/tauri";
 import type {
   TrayPanelAction,
@@ -86,13 +86,6 @@ const ROW =
 /** Quiet text buttons (Open, Settings, Quit, update): the ghost Button in
  *  muted ink, as in the sidebar's footer. */
 const QUIET = "text-muted-foreground hover:text-foreground dark:hover:bg-accent";
-
-function relativeTime(at: number, now: number): string {
-  const minutes = Math.floor((now - at) / 60_000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  return clockTime(at, now);
-}
 
 function clockTime(at: number, now: number): string {
   const date = new Date(at);
@@ -277,7 +270,7 @@ export function TrayPanelView({
     <div
       className={cn(
         "flex max-h-[560px] w-full select-none flex-col overflow-hidden border border-border bg-background text-sm text-foreground",
-        // The native window's own corner: the 12 pt popover on macOS, Windows 11's 8 px.
+        // A native popover's corner: 12 pt on macOS, Windows 11's 8 px.
         isMac ? "rounded-[12px]" : "rounded-[8px]",
       )}
     >

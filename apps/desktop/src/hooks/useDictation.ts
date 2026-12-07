@@ -13,11 +13,11 @@ import {
   emitEventTo,
   type BubbleState,
   type Delivery,
-  type DeliveryAction,
   type DictationIssueFlash,
   type DictationPhase,
 } from "@/lib/events";
 import { formatGlobalShortcutDisplay, isMac } from "@/lib/utils";
+import { dictationBinding } from "@/lib/shortcuts";
 import { resolveAndCreateClient, markdownToBasicHtml } from "@/lib/ai";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
@@ -128,7 +128,7 @@ async function hideBubble(surface: DictationSurface) {
 /** The slot's shortcut, display-formatted, for a "try again" hint. */
 function retryShortcut(slot: DictationSlot): { keys: string; hold: boolean } | undefined {
   const { settings } = useAppStore.getState();
-  const binding = settings.shortcutBindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding;
+  const binding = dictationBinding(slot, settings.shortcutBindings);
   return binding
     ? { keys: formatGlobalShortcutDisplay(binding), hold: settings.dictation.activationMode === "hold" }
     : undefined;
@@ -161,23 +161,17 @@ async function emitBubbleState(state: BubbleState, slot: DictationSlot, surface:
   }
 }
 
-/** Closes the pill and tells the delivery on the ambient surface, which
- *  shows it as a toast with the fix when something needs the user. A plain
+/** Closes the pill and tells the delivery on the ambient surface, the one
+ *  place a failed AI rewrite shows its reason and Open provider. A plain
  *  paste gets no toast: the words appearing where the user is typing say it
  *  already. A copy or a note lands out of sight, so those still say where. */
-async function announceDelivery(
-  surface: DictationSurface,
-  delivery: Delivery,
-  aiFailed: boolean,
-  pasteBlocked = false,
-) {
+async function announceDelivery(surface: DictationSurface, delivery: Delivery, reason: string | null) {
   await hideBubble(surface);
-  if (delivery === "pasted" && !aiFailed && !pasteBlocked) return;
+  if (delivery === "pasted" && reason === null) return;
   await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
     kind: "delivered",
     delivery,
-    aiFailed,
-    pasteBlocked,
+    reason,
   }).catch(() => {});
 }
 
@@ -215,16 +209,8 @@ async function focusMainWindow() {
   }
 }
 
-/** Carries out the fix a delivery toast offered. */
-function runDeliveryAction(action: DeliveryAction) {
-  switch (action) {
-    case "ai-settings":
-      useAppStore.getState().navigateTo("settings");
-      break;
-    case "paste-permission":
-      // The app window carries the permission help.
-      break;
-  }
+function openAISettings() {
+  useAppStore.getState().navigateTo("settings");
   void focusMainWindow();
 }
 
@@ -570,9 +556,9 @@ export function useDictation() {
         if (phase() === "cancelling") return;
 
         let text = accumulatedTextRef.current.trim();
-        // The rewrite failed and the words go out as spoken; the delivery
-        // toast says so and offers the AI settings.
-        let aiFailed = false;
+        // Why the rewrite failed, when it did; the words then go out as
+        // spoken and the delivery toast shows the reason.
+        let aiFailure: string | null = null;
         const inputText = text; // Capture raw transcription before AI
 
         if (isNonActionable(text)) {
@@ -610,11 +596,11 @@ export function useDictation() {
             );
             const processed = response.choices[0]?.message?.content?.trim();
             if (processed) text = processed;
-            else aiFailed = true;
+            else aiFailure = "The model returned no text.";
           } catch (aiErr) {
             if (abort.signal.aborted) return;
             console.error("AI processing failed, using raw text:", aiErr);
-            aiFailed = true;
+            aiFailure = "The AI rewrite failed.";
           }
         }
 
@@ -668,7 +654,7 @@ export function useDictation() {
           bubble("error", slot);
           await show();
         } else {
-          await announceDelivery(await surfaceRef.current, resultState, aiFailed);
+          await announceDelivery(await surfaceRef.current, resultState, aiFailure);
         }
 
         trackDictationCompleted({
@@ -824,7 +810,7 @@ export function useDictation() {
       setIdle();
     }
 
-    const unlistenDeliveryAction = listenEvent(EVENTS.AMBIENT_DELIVERY_ACTION, runDeliveryAction);
+    const unlistenOpenAISettings = listenEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS, openAISettings);
     window.addEventListener("yapstack:dictation-start", handleStart);
     window.addEventListener("yapstack:dictation-stop", handleStop);
     window.addEventListener("yapstack:dictation-cancel", handleCancel);
@@ -833,7 +819,7 @@ export function useDictation() {
       window.removeEventListener("yapstack:dictation-start", handleStart);
       window.removeEventListener("yapstack:dictation-stop", handleStop);
       window.removeEventListener("yapstack:dictation-cancel", handleCancel);
-      void unlistenDeliveryAction.then((fn) => fn());
+      void unlistenOpenAISettings.then((fn) => fn());
       abortRef.current?.abort();
       endOutcome();
       if (stateRef.current !== "idle" && stateRef.current !== "done") {

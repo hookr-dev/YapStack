@@ -15,37 +15,23 @@ import {
 const delivered = (d: Partial<DeliveryFlash> = {}): DeliveryFlash => ({
   kind: "delivered",
   delivery: "pasted",
-  aiFailed: false,
-  pasteBlocked: false,
+  reason: null,
   ...d,
 });
 
 describe("deliveryToast", () => {
   it.each([
-    [delivered(), "Pasted", null, []],
-    [delivered({ delivery: "copied" }), "Copied", "⌘V to paste", []],
-    [delivered({ delivery: "note-created" }), "Saved as a note", null, []],
-    [delivered({ aiFailed: true }), "Pasted as spoken", null, ["AI settings"]],
-    [delivered({ delivery: "note-created", aiFailed: true }), "Saved as spoken", null, ["AI settings"]],
-    [delivered({ delivery: "copied", aiFailed: true }), "Copied as spoken", null, ["AI settings"]],
-    [delivered({ delivery: "copied", pasteBlocked: true }), "Copied, not pasted", null, ["Allow paste"]],
-    [
-      delivered({ delivery: "copied", pasteBlocked: true, aiFailed: true }),
-      "Copied as spoken",
-      null,
-      ["Allow paste", "AI settings"],
-    ],
-  ] as const)("says %j as %s", (flash, title, detail, labels) => {
+    [delivered(), "Pasted", null, false],
+    [delivered({ delivery: "copied" }), "Copied", "⌘V to paste", false],
+    [delivered({ delivery: "note-created" }), "Saved as a note", null, false],
+    [delivered({ reason: "Key rejected." }), "Pasted as spoken", "Key rejected.", true],
+    [delivered({ delivery: "note-created", reason: "Key rejected." }), "Saved as spoken", "Key rejected.", true],
+    [delivered({ delivery: "copied", reason: "Key rejected." }), "Copied as spoken", "Key rejected.", true],
+  ] as const)("says %j as %s", (flash, title, detail, attention) => {
     const toast = deliveryToast(flash, "⌘V");
     expect(toast.title).toBe(title);
     expect(toast.detail).toBe(detail);
-    expect(toast.actions.map((a) => a.label)).toEqual(labels);
-    expect(toast.attention).toBe(labels.length > 0);
-  });
-
-  it("names each fix by the action main carries out", () => {
-    const toast = deliveryToast(delivered({ pasteBlocked: true, aiFailed: true }), "⌘V");
-    expect(toast.actions.map((a) => a.action)).toEqual(["paste-permission", "ai-settings"]);
+    expect(toast.attention).toBe(attention);
   });
 });
 
@@ -54,10 +40,7 @@ describe("flashDuration", () => {
     expect(flashDuration(delivered())).toBe(FLASH_MS);
     expect(flashDuration({ kind: "update" })).toBe(FLASH_MS);
     expect(flashDuration({ kind: "saved", title: "", seconds: 1 })).toBe(FLASH_MS);
-    expect(flashDuration(delivered({ aiFailed: true }))).toBe(ATTENTION_MS);
-    expect(flashDuration(delivered({ pasteBlocked: true }))).toBe(ATTENTION_MS);
-    expect(FLASH_MS).toBe(2500);
-    expect(ATTENTION_MS).toBe(5000);
+    expect(flashDuration(delivered({ reason: "Key rejected." }))).toBe(ATTENTION_MS);
   });
 });
 

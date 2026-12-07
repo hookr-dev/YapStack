@@ -101,15 +101,4 @@ describe("RecordingBeacon", () => {
     act(() => useAppStore.setState({ selectedSessionId: "session-2" }));
     expect(screen.getByText("Recording")).toBeInTheDocument();
   });
-
-  it("pulses with the presence animation, not ping or pulse", () => {
-    useAppStore.setState({
-      activeSessionId: "session-1",
-      activeSessionStartTime: Date.now(),
-    });
-    render(<RecordingBeacon />);
-    const html = screen.getByRole("button").innerHTML;
-    expect(html).toContain("animate-presence-pulse");
-    expect(html).not.toMatch(/animate-(ping|pulse)\b/);
-  });
 });

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { ChevronDown, ChevronUp, SquareArrowOutUpRight } from "lucide-react";
 import type { InsightStateEvent } from "@/lib/events";
-import { cn } from "@/lib/utils";
+import { cn, press } from "@/lib/utils";
 import {
   HudIconButton,
   InsightContent,
@@ -9,7 +9,6 @@ import {
   InsightPicker,
   type InsightActions,
 } from "@/components/insight/InsightParts";
-import { press } from "@/components/insight/util";
 import { DRAWER_BODY_MAX } from "./model";
 
 export interface DrawerActions extends InsightActions {

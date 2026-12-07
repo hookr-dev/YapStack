@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useAppStore } from "@/stores/appStore";
 import { updatePillLabel } from "@/hooks/useUpdateCheck";
 import { insightView } from "@/hooks/useInsightController";
+import { activeSessionOf } from "@/hooks/useTrayPanelFeed";
 import {
   EVENTS,
   WINDOWS,
@@ -15,9 +16,8 @@ type StoreState = ReturnType<typeof useAppStore.getState>;
 
 /** The recording in progress, until it starts stopping. */
 function session(s: StoreState): AmbientSnapshot["session"] {
-  if (!s.activeSessionId || s.sessionStopping) return null;
-  const active = s.sessions.find((x) => x.id === s.activeSessionId);
-  return { title: active?.title ?? "", startedAt: s.activeSessionStartTime };
+  const active = activeSessionOf(s);
+  return active && !active.saving ? { title: active.title, startedAt: active.startedAt } : null;
 }
 
 /** What just happened between two store states, if it is worth a flash. */

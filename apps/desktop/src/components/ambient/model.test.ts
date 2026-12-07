@@ -45,7 +45,7 @@ const RECORDING: Activity = { kind: "recording", startedAt: 1000, title: "Standu
 const DICTATING: Activity = { kind: "dictating", startedAt: 1000, slotName: "Email" };
 const NO_SOUND: AmbientFlash = { kind: "dictation-issue", issue: "no-input", retry: null };
 const SAVED: AmbientFlash = { kind: "saved", title: "Standup", seconds: 90 };
-const PASTED: AmbientFlash = { kind: "delivered", delivery: "pasted", aiFailed: false, pasteBlocked: false };
+const PASTED: AmbientFlash = { kind: "delivered", delivery: "pasted", reason: null };
 const state = (s: Partial<AmbientState>): AmbientState => ({ ...INITIAL, ...s });
 
 describe("activityOf", () => {

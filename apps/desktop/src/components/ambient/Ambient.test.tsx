@@ -102,8 +102,7 @@ const MENU_BAR: AmbientDisplay = { kind: "pill", anchor: "top" };
 const delivered = (d: Partial<DeliveryFlash> = {}): DeliveryFlash => ({
   kind: "delivered",
   delivery: "pasted",
-  aiFailed: false,
-  pasteBlocked: false,
+  reason: null,
   ...d,
 });
 
@@ -148,12 +147,13 @@ describe("Ambient", () => {
     expect(screen.queryByText("Pasted")).not.toBeInTheDocument();
   });
 
-  it("toasts a delivery that needs the user for longer, with its fix", async () => {
+  it("toasts a failed AI rewrite for longer, with its reason and Open provider", async () => {
     await mount(NOTCH);
     vi.useFakeTimers();
-    await fire(EVENTS.AMBIENT_FLASH, delivered({ aiFailed: true }));
+    await fire(EVENTS.AMBIENT_FLASH, delivered({ reason: "The AI rewrite failed." }));
     expect(screen.getByText("Pasted as spoken")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "AI settings" })).toBeInTheDocument();
+    expect(screen.getByText("The AI rewrite failed.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open provider" })).toBeInTheDocument();
     await tick(FLASH_MS);
     expect(screen.getByText("Pasted as spoken")).toBeInTheDocument();
     await tick(ATTENTION_MS - FLASH_MS);
@@ -161,17 +161,17 @@ describe("Ambient", () => {
     expect(screen.queryByText("Pasted as spoken")).not.toBeInTheDocument();
   });
 
-  it("hands a toast's fix to main and closes the toast", async () => {
+  it("hands Open provider to main and closes the toast", async () => {
     await mount(NOTCH);
-    await fire(EVENTS.AMBIENT_FLASH, delivered({ delivery: "copied", pasteBlocked: true }));
-    expect(screen.getByText("Copied, not pasted")).toBeInTheDocument();
-    act(() => screen.getByRole("button", { name: "Allow paste" }).click());
+    await fire(EVENTS.AMBIENT_FLASH, delivered({ delivery: "copied", reason: "The AI rewrite failed." }));
+    expect(screen.getByText("Copied as spoken")).toBeInTheDocument();
+    act(() => screen.getByRole("button", { name: "Open provider" }).click());
     await flush();
     await endFades();
-    expect(emitted(EVENTS.AMBIENT_DELIVERY_ACTION)).toEqual(["paste-permission"]);
+    expect(emitted(EVENTS.DICTATION_OPEN_AI_SETTINGS)).toHaveLength(1);
     // The button press doesn't open the card underneath.
     expect(screen.queryByText("Open YapStack")).not.toBeInTheDocument();
-    expect(screen.queryByText("Copied, not pasted")).not.toBeInTheDocument();
+    expect(screen.queryByText("Copied as spoken")).not.toBeInTheDocument();
   });
 
   it("holds a toast while the pointer rests on it", async () => {
@@ -242,7 +242,7 @@ describe("Ambient", () => {
     expect(screen.getByText("Update ready")).toBeInTheDocument();
     act(() => screen.getByRole("button", { name: "Restart" }).click());
     await flush();
-    expect(emitted(EVENTS.TRAY_PANEL_RUN)).toEqual(["install_update"]);
+    expect(emitted(EVENTS.SHELL_RUN)).toEqual(["install_update"]);
     expect(screen.getByText("Update ready")).toBeInTheDocument();
   });
 
@@ -273,7 +273,7 @@ describe("Ambient", () => {
     });
     act(() => screen.getByRole("button", { name: "Retry" }).click());
     await flush();
-    expect(emitted(EVENTS.TRAY_PANEL_RUN)).toEqual(["retry_speech"]);
+    expect(emitted(EVENTS.SHELL_RUN)).toEqual(["retry_speech"]);
     expect(screen.getByText("Speech failed")).toBeInTheDocument();
   });
 
@@ -630,7 +630,7 @@ describe("Ambient live insights drawer", () => {
     await docked();
     expect(screen.getByRole("button", { name: /Action items/ })).toBeInTheDocument();
     expect(screen.getByText("Maya owns the copy pass")).toBeInTheDocument();
-    expect(screen.getByText("20 s ago")).toBeInTheDocument();
+    expect(screen.getByText("Just now")).toBeInTheDocument();
     // The drawer's rect is all that takes the pointer: 440 wide, top-centre.
     expect(lastFit()).toEqual([...ROOM, true, atTop(440, 32)]);
 
@@ -705,7 +705,7 @@ describe("Ambient live insights drawer", () => {
     await flush();
     expect(emitted(EVENTS.INSIGHT_PLACE)).toEqual(["torn"]);
 
-    const header = screen.getByText("20 s ago").parentElement!;
+    const header = screen.getByText("Just now").parentElement!;
     fireEvent.pointerDown(header, { clientY: 40 });
     fireEvent.pointerMove(header, { clientY: 40 + TEAR_DISTANCE - 1 });
     expect(emitted(EVENTS.INSIGHT_PLACE)).toHaveLength(1);
@@ -740,7 +740,7 @@ describe("Ambient live insights drawer", () => {
     expect(screen.getByText("Couldn't update the insight.")).toHaveClass("text-hud-destructive");
     act(() => screen.getByRole("button", { name: "Open Settings" }).click());
     await flush();
-    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual(["settings"]);
+    expect(emitted(EVENTS.SHELL_OPEN_MAIN)).toEqual(["settings"]);
   });
 
   it("dims the last result while the next is written, and hides text on request", async () => {
