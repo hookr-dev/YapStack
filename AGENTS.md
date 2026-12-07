@@ -134,7 +134,7 @@ A fragment holds one or more [Keep a Changelog](https://keepachangelog.com/en/1.
 - **Fixed** — bug fixes worth surfacing.
 - **Security** — vulnerability fixes.
 
-When cutting a release, run `pnpm changelog:assemble`, edit the release summary, remove the fragments, then rename `[Unreleased]` to the new version with the date (`## [1.0.0-alpha.6] - YYYY-MM-DD`) and start a fresh empty `[Unreleased]` block above it. CI runs `node scripts/assemble-changelog.mjs --check` and fails on a fragment with an unknown heading.
+When cutting a release, run `pnpm changelog:assemble`, edit the release summary, remove the fragments, then rename `[Unreleased]` to the new version with the date (`## [1.0.0-alpha.6] - YYYY-MM-DD`) and start a fresh empty `[Unreleased]` block above it. `pnpm check` and CI both run `changelog:check`, which fails on a fragment with an unknown heading.
 
 **Skip the changelog** for: pure refactors, internal test changes, formatting, doc-only edits that don't affect APIs, dependency bumps that don't change behaviour. When in doubt, add an entry — it's cheap.
 

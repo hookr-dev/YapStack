@@ -34,9 +34,8 @@ jobs:
         run: node scripts/check-lockfile-singletons.mjs
 
       - name: Check changelog fragments
-        run: |
-          node --test scripts/assemble-changelog.test.mjs
-          node scripts/assemble-changelog.mjs --check
+        # The same `changelog:check` script `pnpm check` runs.
+        run: npm run --silent changelog:check
 
   rust:
     name: Rust (macos-latest)
