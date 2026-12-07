@@ -35,7 +35,6 @@ Debug builds take launch arguments for screenshots and simulator runs:
 - `-coachGallery full|compact` shows the swipe-back sheet the app presents when the keyboard opened it;
 - `-downloadSpeechModel YES` starts the speech model download, as the Download button does;
 - `-transcribeFile <path>` saves a 16 kHz mono `.caf` from the Mac as a voice note, transcribes it and opens it. The simulator can read Mac paths, so `say -o note.caf --data-format=LEI16@16000 "…"` makes a test recording.
-- `-benchmarkTranscription <path> -benchmarkModels 1|2` times the shared transcriber on a clip, cold and with the model kept loaded, and prints the peak memory. With `2` it loads two model copies at once instead, as the app did before one scheduler owned the model. Use a new launch for each mode, because peak memory never falls.
 
 `swift test` also runs a real transcription when `YAPSTACK_SPEECH_MODELS` names a folder holding `parakeet-tdt-v3-coreml` (the desktop's lives in `~/Library/Application Support/dev.yapstack.app/models`) and `YAPSTACK_SPEECH_FIXTURE` is a recording of "the quick brown fox jumps over the lazy dog".
 
