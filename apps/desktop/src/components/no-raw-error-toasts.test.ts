@@ -4,7 +4,8 @@ const SOURCES = import.meta.glob<string>(
   [
     "./settings/**/*.{ts,tsx}",
     "./TitleBar.tsx",
-    "./StatusPopover.tsx",
+    "./StatusCard.tsx",
+    "./StatusItem.tsx",
     "./RecordingIndicator.tsx",
     "./RecordingBeacon.tsx",
     "./DictationBubble.tsx",
