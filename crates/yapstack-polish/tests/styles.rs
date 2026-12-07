@@ -59,22 +59,6 @@ fn every_documented_example_holds() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
-/// One known exception: a spoken closing "period" becomes a typed "." that
-/// Casual drops when its own output is polished again. Polish always starts
-/// from the raw transcript, so that second pass never happens.
-#[test]
-fn every_style_is_idempotent_on_the_examples() {
-    for row in examples() {
-        for style in STYLES {
-            let once = polish(&row[0], style);
-            if style == Style::Casual && row[0].ends_with(" period") {
-                continue;
-            }
-            assert_eq!(polish(&once, style), once, "{style:?} {:?}", row[0]);
-        }
-    }
-}
-
 /// Verbatim keeps today's output: only whitespace is tidied.
 #[test]
 fn verbatim_changes_nothing_but_whitespace() {

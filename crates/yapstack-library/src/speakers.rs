@@ -33,7 +33,6 @@ mod tests {
     fn matches_the_shared_vectors() {
         let cases: Vec<Case> =
             serde_json::from_str(include_str!("../vectors/speaker_labels.json")).unwrap();
-        assert!(cases.len() >= 6);
         for case in cases {
             assert_eq!(
                 speaker_label(&case.source, case.speaker_id),

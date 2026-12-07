@@ -25,9 +25,6 @@ enum Repeatable {
 }
 
 fn repeatable(word: &str) -> Option<Repeatable> {
-    if word.len() > 9 {
-        return None;
-    }
     match word.to_ascii_lowercase().replace('’', "'").as_str() {
         "the" | "a" | "an" | "and" | "but" | "or" | "because" | "if" | "i" | "i'm" | "i've"
         | "i'll" | "i'd" | "you're" | "we're" | "they're" | "it's" | "there's" | "that's" => {
