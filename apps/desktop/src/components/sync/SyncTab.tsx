@@ -275,7 +275,7 @@ export function SyncTab() {
         {/* Pinned verbatim connection error (never auto-routed, must-preserve). The drain
             leaves out only the capability refusals the notice below already shows. */}
         {status.lastError && !authExpired && (
-          <Alert variant="destructive" className="text-body">
+          <Alert variant="destructive" className="text-sm">
             <AlertTriangle className="h-4 w-4" />
             <AlertTitle>Connection problem</AlertTitle>
             <AlertDescription>{status.lastError}</AlertDescription>
@@ -295,7 +295,7 @@ export function SyncTab() {
         )}
 
         {status.removed && (
-          <Alert className="text-body">
+          <Alert className="text-sm">
             <ShieldAlert className="h-4 w-4" />
             <AlertTitle>This device was removed</AlertTitle>
             <AlertDescription className="flex items-center justify-between gap-3 text-xs/4">
@@ -310,7 +310,7 @@ export function SyncTab() {
           </Alert>
         )}
         {status.versionAdvisory && (
-          <Alert className="text-body">
+          <Alert className="text-sm">
             <ShieldAlert className="h-4 w-4" />
             <AlertTitle>A newer YapStack is available for this relay</AlertTitle>
             <AlertDescription className="text-xs/4">{status.versionAdvisory.raw}</AlertDescription>
@@ -321,7 +321,7 @@ export function SyncTab() {
           onRemove={status.removed ? undefined : handleRemoveDevice}
         />
         {(status.syncTableSetupFailures?.length ?? 0) > 0 && (
-          <Alert className="text-body">
+          <Alert className="text-sm">
             <ShieldAlert className="h-4 w-4" />
             <AlertTitle>Part of this device's sync setup didn't finish</AlertTitle>
             <AlertDescription className="text-xs/4">
@@ -575,7 +575,7 @@ function SyncCapabilityNoticeRow({
   if (!notice) return null;
   if (notice.kind === "update-required") {
     return (
-      <Alert className="text-body">
+      <Alert className="text-sm">
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Update YapStack to keep syncing</AlertTitle>
         <AlertDescription className="text-xs/4">
@@ -587,7 +587,7 @@ function SyncCapabilityNoticeRow({
   }
   if (notice.kind === "another-device-needs-update") {
     return (
-      <Alert className="text-body">
+      <Alert className="text-sm">
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Another device needs you to update YapStack</AlertTitle>
         <AlertDescription className="text-xs/4">
@@ -599,7 +599,7 @@ function SyncCapabilityNoticeRow({
   }
   if (notice.kind === "relay-needs-update") {
     return (
-      <Alert className="text-body">
+      <Alert className="text-sm">
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Your sync server needs an update</AlertTitle>
         <AlertDescription className="text-xs/4">
@@ -610,7 +610,7 @@ function SyncCapabilityNoticeRow({
     );
   }
   return (
-    <Alert className="text-body">
+    <Alert className="text-sm">
       <ShieldAlert className="h-4 w-4" />
       <AlertTitle>Waiting for other devices to update</AlertTitle>
       <AlertDescription className="space-y-2 text-xs/4">
@@ -888,7 +888,7 @@ function UnreadableChangesWarning({ status, onRetried }: { status: SyncStatus; o
   if (n === 0) return null;
 
   return (
-    <Alert variant="destructive" className="text-body">
+    <Alert variant="destructive" className="text-sm">
       <AlertTriangle className="h-4 w-4" />
       <AlertTitle>{n === 1 ? "1 change couldn't be read" : `${n} changes couldn't be read`}</AlertTitle>
       <AlertDescription className="space-y-2 text-xs/4">

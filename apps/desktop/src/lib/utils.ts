@@ -1,9 +1,9 @@
 import { clsx, type ClassValue } from "clsx"
 import { extendTailwindMerge } from "tailwind-merge"
 
-// Our custom font sizes, so `cn` doesn't read them as text colors and drop
+// Our custom font size, so `cn` doesn't read it as a text color and drop
 // one when a color class follows.
-const twMerge = extendTailwindMerge({ extend: { theme: { text: ["2xs", "body"] } } })
+const twMerge = extendTailwindMerge({ extend: { theme: { text: ["2xs"] } } })
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -150,31 +150,49 @@ export const SOURCE_LABELS_FULL = {
 /** Whether the current platform is macOS. */
 export const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.userAgent);
 
-const MAC_KEY: Record<string, string> = {
-  mod: "⌘",
-  shift: "⇧",
-  alt: "⌥",
-  backspace: "⌫",
-  escape: "⎋",
+/** One key of a shortcut as a keycap shows it. `word` is the modifier's
+ *  name under its symbol on a Mac keycap, and empty everywhere else. */
+export interface KeyPart {
+  glyph: string;
+  word: string;
+}
+
+const MAC_KEY: Record<string, KeyPart> = {
+  mod: { glyph: "⌘", word: "command" },
+  ctrl: { glyph: "⌃", word: "control" },
+  shift: { glyph: "⇧", word: "shift" },
+  alt: { glyph: "⌥", word: "option" },
+  backspace: { glyph: "⌫", word: "" },
+  escape: { glyph: "⎋", word: "" },
 };
 const OTHER_KEY: Record<string, string> = {
   mod: "Ctrl",
+  ctrl: "Ctrl",
   shift: "Shift",
   alt: "Alt",
   backspace: "Backspace",
   escape: "Esc",
 };
+/** Global-shortcut names ("CommandOrControl", "Control") as app-binding names. */
+const KEY_ALIAS: Record<string, string> = { commandorcontrol: "mod", control: "ctrl" };
 
 /**
- * The keys of a binding like "mod+shift+n", one label per key: ["⌘", "⇧", "N"]
- * on Mac, ["Ctrl", "Shift", "N"] elsewhere.
+ * The keys of a binding, app ("mod+shift+n") or global
+ * ("CommandOrControl+Shift+N"): ⌘ ⇧ N on a Mac, Ctrl Shift N elsewhere.
  */
+export function shortcutKeyParts(binding: string, mac: boolean = isMac): KeyPart[] {
+  return binding.split("+").map((part) => {
+    const lower = part.toLowerCase();
+    const name = KEY_ALIAS[lower] ?? lower;
+    if (mac && MAC_KEY[name]) return MAC_KEY[name];
+    const glyph = (!mac && OTHER_KEY[name]) || part.charAt(0).toUpperCase() + part.slice(1);
+    return { glyph, word: "" };
+  });
+}
+
+/** The glyph of each key of a binding, as `shortcutKeyParts` names them. */
 export function shortcutKeys(binding: string): string[] {
-  const names = isMac ? MAC_KEY : OTHER_KEY;
-  return binding
-    .toLowerCase()
-    .split("+")
-    .map((p) => names[p] ?? p.toUpperCase());
+  return shortcutKeyParts(binding).map((k) => k.glyph);
 }
 
 /** Whether the current platform is Windows. */
@@ -194,27 +212,5 @@ export function formatShortcutDisplay(binding: string): string {
  */
 export function formatGlobalShortcutDisplay(binding: string): string {
   if (!binding) return "Not set";
-  return globalShortcutKeys(binding).join(isMac ? "" : "+");
-}
-
-const MAC_GLOBAL_KEY: Record<string, string> = {
-  CommandOrControl: "⌘",
-  Control: "⌃",
-  Shift: "⇧",
-  Alt: "⌥",
-  Backspace: "⌫",
-  Escape: "⎋",
-};
-
-/** The keys of a global-shortcut binding, one label per key. */
-export function globalShortcutKeys(binding: string): string[] {
-  return binding
-    .split("+")
-    .map((p) =>
-      isMac
-        ? (MAC_GLOBAL_KEY[p] ?? p.toUpperCase())
-        : p === "CommandOrControl" || p === "Control"
-          ? "Ctrl"
-          : p,
-    );
+  return shortcutKeys(binding).join(isMac ? "" : "+");
 }

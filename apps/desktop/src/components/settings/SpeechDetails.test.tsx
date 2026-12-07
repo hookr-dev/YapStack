@@ -50,6 +50,7 @@ function setup(overrides: Partial<State> = {}) {
     loadedEngineInfo: null,
     initializingParakeet: null,
     parakeetModels: [INT8],
+    recommendedParakeetVariant: "TdtV3Int8",
     settings: settingsWith({
       selectedParakeetVariant: "TdtV3Int8",
       coreMlSwitchFailure: null,
@@ -102,6 +103,7 @@ describe("SpeechDetails", () => {
     const downloadParakeetModel = vi.fn().mockResolvedValue(undefined);
     setup({
       parakeetModels: [INT8, { ...COREML, downloaded: false }],
+      recommendedParakeetVariant: "TdtV3CoreMl",
       downloadParakeetModel,
     });
     render(<SpeechDetails />);
