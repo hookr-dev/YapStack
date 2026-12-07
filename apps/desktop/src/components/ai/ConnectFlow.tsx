@@ -399,10 +399,10 @@ function UseItStep({
       {offerDictation && (
         <label className="flex items-start gap-3 rounded-md border border-border px-3 py-2.5">
           <span className="min-w-0 flex-1 space-y-0.5">
-            <span className="block text-xs font-medium">
+            <span className="block text-sm font-medium">
               Use this model for dictation AI rewrite ({offerSlots.map((s) => s.name).join(", ")})
             </span>
-            <span className="block text-[11px] text-muted-foreground">
+            <span className="block text-xs text-muted-foreground">
               Those slots send what you dictate to this model before pasting it.
             </span>
           </span>
