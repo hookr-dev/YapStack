@@ -126,7 +126,13 @@ export function DictationBubble() {
       ) : (
         <div className="flex max-w-[212px] flex-col items-start gap-1 rounded-2xl bg-background p-2 shadow-lg border border-border">
           {status}
-          <p className="line-clamp-2 px-0.5 text-[11px] leading-snug text-muted-foreground">{reason}</p>
+          <p
+            role="status"
+            aria-live="polite"
+            className="line-clamp-2 w-full min-w-0 break-words px-0.5 text-[11px] leading-snug text-muted-foreground"
+          >
+            {reason}
+          </p>
           <button
             type="button"
             className="h-5 rounded-full bg-secondary px-2 text-[11px] font-medium text-secondary-foreground hover:bg-secondary/80"
