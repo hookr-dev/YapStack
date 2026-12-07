@@ -30,8 +30,8 @@ export function ModelsSection() {
   return (
     <div data-setting-id="models" className="space-y-3">
       <div>
-        <h4 className="text-[11px] font-medium uppercase text-muted-foreground">Models</h4>
-        <p className="text-[11px] text-muted-foreground">
+        <h4 className="text-xs font-medium uppercase text-muted-foreground">Models</h4>
+        <p className="text-sm text-muted-foreground">
           Every AI feature uses the default model unless you choose another here.
         </p>
       </div>
@@ -120,15 +120,15 @@ function ModelRow({
     <div className="space-y-1.5 px-3 py-2.5">
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium">{label}</div>
-          <p className="truncate text-[11px] text-muted-foreground">{subtitle}</p>
+          <div className="text-sm font-medium">{label}</div>
+          <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
           {resolved.status === "ready" && <LocalityBadge provider={resolved.provider} />}
         </div>
         <div className="w-72 shrink-0">{children}</div>
         <Button
           variant="outline"
           size="sm"
-          className="h-8 w-14 shrink-0 text-xs"
+          className="h-9 w-16 shrink-0"
           onClick={runTest}
           disabled={test?.status === "running"}
           aria-label={`Test ${label}`}
@@ -140,7 +140,7 @@ function ModelRow({
         <p
           role="status"
           className={
-            test.status === "ok" ? "text-[11px] text-muted-foreground" : "text-[11px] text-destructive"
+            test.status === "ok" ? "text-xs text-muted-foreground" : "text-xs text-destructive"
           }
         >
           {test.status === "ok" ? `${test.model} answered.` : test.message}
