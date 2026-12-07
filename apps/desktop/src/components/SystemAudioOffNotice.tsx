@@ -1,0 +1,36 @@
+import { VolumeOff } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useAppStore } from "@/stores/appStore";
+import { includesSystemAudio } from "@/lib/screen-capture-permission";
+import { openPrivacyPane } from "@/lib/os-permissions";
+
+/** Shown on a live recording that runs mic-only because macOS Screen Recording is off. */
+export function SystemAudioOffNotice() {
+  const show = useAppStore(
+    (s) =>
+      s.screenCapturePermission === "Denied" &&
+      includesSystemAudio(s.settings.captureSource),
+  );
+  if (!show) return null;
+
+  return (
+    <div
+      role="status"
+      className="flex items-center gap-3 border-b bg-muted/40 px-4 py-1.5 text-xs text-muted-foreground"
+    >
+      <VolumeOff className="size-3.5 shrink-0" aria-hidden />
+      <p className="min-w-0 flex-1">
+        System audio is off. Allow YapStack in System Settings › Privacy ›
+        Screen Recording to include the other side of calls.
+      </p>
+      <Button
+        variant="outline"
+        size="xs"
+        className="shrink-0"
+        onClick={() => void openPrivacyPane("ScreenRecording")}
+      >
+        Open System Settings
+      </Button>
+    </div>
+  );
+}

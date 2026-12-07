@@ -19,7 +19,7 @@ import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
 
 const BUFFER_OPTIONS = [60, 120, 300, 600].map((d) => ({
   value: String(d),
-  label: `${d / 60}m`,
+  label: `${d / 60} min`,
 }));
 
 const FORMAT_OPTIONS = [
@@ -34,6 +34,14 @@ const BITRATE_OPTIONS = [
   { kbps: 128, label: "128 kbps" },
   { kbps: 192, label: "192 kbps" },
 ] as const;
+import { InfoSheet } from "./InfoSheet";
+import {
+  REWIND_DEFINITION,
+  REWIND_SHEET_DICTATION,
+  REWIND_SHEET_LEAD,
+  REWIND_SHEET_MIC_DOT,
+  REWIND_SHEET_PAUSE,
+} from "@/lib/backfill";
 
 export function RecordingTab() {
   const captureSource = useAppStore((s) => s.settings.captureSource);
@@ -122,7 +130,17 @@ export function RecordingTab() {
         <SettingRow
           id="buffer-size"
           label="Rewind length"
-          description="How far back a recording can start, kept in memory."
+          aside={
+            <InfoSheet label="About Rewind">
+              <p className="leading-relaxed text-foreground">{REWIND_SHEET_LEAD}</p>
+              <ul className="list-disc space-y-1.5 pl-4 leading-relaxed text-muted-foreground">
+                <li>{REWIND_SHEET_MIC_DOT}</li>
+                <li>{REWIND_SHEET_PAUSE}</li>
+                <li>{REWIND_SHEET_DICTATION}</li>
+              </ul>
+            </InfoSheet>
+          }
+          description={REWIND_DEFINITION(bufferMaxSeconds / 60)}
           control={
             <SegmentedControl
               aria-label="Rewind length"

@@ -38,6 +38,7 @@ import { sidebarRowClass } from "@/components/sidebar-row";
 import { BackfillDropdown } from "@/components/BackfillDropdown";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { SyncStatusGlyph } from "@/components/SyncStatusGlyph";
+import { FinishSetupEntry } from "@/components/welcome/FinishSetupEntry";
 
 export function AppSidebar() {
   const navigateTo = useAppStore((s) => s.navigateTo);
@@ -213,6 +214,7 @@ export function AppSidebar() {
       {/* Footer */}
       <div className="border-t border-sidebar-border px-2 py-2">
         <UpdateBanner />
+        <FinishSetupEntry />
         <div className="flex items-center gap-1">
           <button
             className={sidebarRowClass(false, "flex-1")}
