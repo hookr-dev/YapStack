@@ -120,11 +120,8 @@ export function TrayPanel() {
         void commands.pasteFromPanel(item.text).then((r) => {
           if (r.status === "error") {
             flash({ id: item.id, ok: false, label: "Couldn't paste" });
-          } else if (r.data === "needs_accessibility") {
-            setNeedsAccessibility(true);
           } else {
-            setNeedsAccessibility(false);
-            flash({ id: item.id, ok: true, label: "Pasted" });
+            setNeedsAccessibility(r.data === "needs_accessibility");
           }
         });
       },
