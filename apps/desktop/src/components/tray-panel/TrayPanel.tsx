@@ -10,6 +10,7 @@ import {
 import { useShellPresence } from "@/hooks/useShellPresence";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { isMac } from "@/lib/utils";
+import { applyTheme } from "@/lib/theme";
 import {
   TrayPanelView,
   type ItemOutcome,
@@ -21,19 +22,6 @@ const OUTCOME_MS = 1500;
 
 const ACCESSIBILITY_SETTINGS =
   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
-
-function applyTheme(theme: TrayPanelSnapshot["theme"]) {
-  const query = window.matchMedia("(prefers-color-scheme: dark)");
-  const apply = () =>
-    document.documentElement.classList.toggle(
-      "dark",
-      theme === "dark" || (theme === "system" && query.matches),
-    );
-  apply();
-  if (theme !== "system") return;
-  query.addEventListener("change", apply);
-  return () => query.removeEventListener("change", apply);
-}
 
 function availableSeconds(buffer: BufferStatusDto): number {
   return Math.max(

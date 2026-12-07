@@ -646,6 +646,8 @@ interface AppState {
   // Actions
   /// `retry`: an explicit user Retry, which ignores `coreMlSwitchFailure`.
   autoSetup: (opts?: { retry?: boolean }) => Promise<void>;
+  /// Starts Rewind capture with the saved mic, source and length.
+  startRewind: () => Promise<void>;
   loadSessions: () => Promise<void>;
   loadFolders: () => Promise<void>;
   /**
@@ -2225,6 +2227,18 @@ function createAppStore() {
             : "Selected microphone disappeared — using system default",
           { id: "mic-disappeared" },
         );
+      },
+
+      startRewind: async () => {
+        const { selectedMicDeviceId, captureSource, bufferMaxSeconds } = get().settings;
+        const result = await commands.startCapture(
+          selectedMicDeviceId,
+          captureSource,
+          bufferMaxSeconds,
+        );
+        if (result.status === "error") {
+          toast.error(`Couldn't start Rewind: ${commandErrorMessage(result.error)}`);
+        }
       },
 
       autoSetup: (opts) => {
