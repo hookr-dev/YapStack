@@ -9,16 +9,10 @@ export function formatClock(seconds: number): string {
 /// Rewind copy, shared by the Rewind button, its menu, Settings › Recording
 /// and the shortcut list.
 export const START_FROM_EARLIER = "Start from earlier";
-export const START_FROM_FULL = "Start from as far back as possible";
 export const startFromEarlierTooltip = (availableSeconds: number) =>
   `${START_FROM_EARLIER} · ${formatClock(availableSeconds)} available`;
-export const startFromStep = (seconds: number) =>
-  seconds < 60
-    ? `Start from ${seconds} seconds ago`
-    : `Start from ${seconds / 60} minute${seconds === 60 ? "" : "s"} ago`;
 
-/// The menu's visible labels, read under its "Start from" heading. The full
-/// sentences above stay as each item's accessible name.
+/// The menu's labels, read under its "Start from" heading.
 export const START_FROM_HEADING = "Start from";
 export const START_FROM_EARLIEST = "Earliest";
 export const stepLabel = (seconds: number) =>
