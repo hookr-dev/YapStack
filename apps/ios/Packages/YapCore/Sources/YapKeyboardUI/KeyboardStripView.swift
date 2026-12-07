@@ -264,7 +264,7 @@ private struct DictationStatusLine: View {
             case .opening:
                 label("Opening YapStack…")
                 Spacer(minLength: 0)
-                Button("Cancel", action: state.onCancel).buttonStyle(TextAction())
+                Button("Cancel", action: state.onDiscard).buttonStyle(TextAction())
             case .starting:
                 CancelButton(state: state)
                 label("Starting…")

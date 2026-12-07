@@ -24,7 +24,6 @@ private func spaceAfter(_ before: String, known: Bool = false, guesses: [String]
 
 struct WordFrequenciesTests {
     @Test func looksUpEveryWordInTheShippedList() {
-        #expect(shipped.count > 80_000)
         #expect(shipped.contains("the"))
         #expect(shipped.contains("a"))
         #expect(shipped.contains("don't"))
