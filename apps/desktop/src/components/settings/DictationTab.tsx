@@ -4,7 +4,8 @@ import { useAppStore } from "@/stores/appStore";
 import type { DictationSlot, DictationOutputAction, DictationActivationMode } from "@/stores/appStore";
 import { trackDictationSlotCreated, trackDictationSlotDeleted, trackDictationSlotConfigured } from "@/lib/analytics";
 import { Switch } from "@/components/ui/switch";
-import { ProfilePicker } from "@/components/ai/ProfilePicker";
+import { ModelPicker } from "@/components/ai/ModelPicker";
+import { inheritTarget } from "@/lib/ai-config";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
@@ -170,7 +171,7 @@ function SlotCard({
   onKeybindCapture: (slotId: string, binding: string) => void;
   onDelete: (id: string) => void;
 }) {
-  const aiConfig = useAppStore((s) => s.settings.aiConfig);
+  const inheritModel = useAppStore((s) => inheritTarget(s.settings.aiConfig, "dictation"));
   return (
     <div className="rounded-lg border p-3 space-y-2">
       {/* Row 1: name input + delete */}
@@ -228,27 +229,24 @@ function SlotCard({
             </SelectContent>
           </Select>
         </div>
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex min-w-0 items-center gap-1.5">
           <span className="text-[11px] text-muted-foreground">AI</span>
-          <ProfilePicker
-            profiles={aiConfig.profiles}
-            connections={aiConfig.connections}
-            value={slot.profileId}
-            onChange={(next) => onUpdate(slot.id, { profileId: next })}
-            allowNone
-            noneLabel="None — raw transcription"
-            unassignedLabel="None"
-            variant="pill"
+          <ModelPicker
+            ariaLabel={`AI rewrite model for ${slot.name}`}
+            modes="off-or-inherit"
+            value={slot.model}
+            inheritTarget={inheritModel}
+            onChange={(next) => onUpdate(slot.id, { model: next })}
           />
         </div>
       </div>
 
-      {/* Row 3 (conditional): AI prompt (shown only when a Profile is assigned) */}
-      {slot.profileId !== null && (
+      {/* Row 3 (conditional): AI rewrite instructions, shown unless AI is off */}
+      {slot.model !== "off" && (
         <textarea
           value={slot.prompt}
           onChange={(e) => onUpdate(slot.id, { prompt: e.target.value })}
-          placeholder="System prompt for AI processing..."
+          placeholder="Instructions for the AI rewrite. With none, the rewrite is skipped."
           rows={3}
           className="w-full rounded-md border bg-muted/50 px-2.5 py-1.5 text-xs outline-none resize-none focus:border-primary transition-colors placeholder:text-muted-foreground/50"
         />
@@ -336,7 +334,7 @@ export function DictationTab() {
       id: crypto.randomUUID(),
       name: `Slot ${dictation.slots.length + 1}`,
       enabled: true,
-      profileId: null,
+      model: "off",
       prompt: "",
       outputAction: "paste",
     };

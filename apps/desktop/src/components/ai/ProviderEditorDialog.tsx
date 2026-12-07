@@ -30,10 +30,12 @@ import {
   fetchCustomModels,
   shouldAutoRefreshModels,
   type AIProviderKind,
-  type Connection,
+  PROVIDER_KIND_NAMES,
+  uniqueProviderLabel,
+  type Provider,
 } from "@/lib/ai";
 import { CustomBaseUrlField } from "./CustomProviderFields";
-import { useRefreshConnectionModels } from "@/hooks/useRefreshConnectionModels";
+import { useRefreshProviderModels } from "@/hooks/useRefreshProviderModels";
 
 const KIND_LABELS: Record<AIProviderKind, string> = {
   openai: "OpenAI",
@@ -58,21 +60,24 @@ const API_KEY_DOC_URLS: Partial<Record<AIProviderKind, { label: string; url: str
   },
 };
 
-export interface ConnectionEditorDialogProps {
+export interface ProviderEditorDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   mode: "create" | "edit";
-  initial?: Connection;
-  onSubmit: (connection: Connection) => void;
+  initial?: Provider;
+  /** Every provider on this device, to keep labels unique per kind. */
+  providers: Provider[];
+  onSubmit: (provider: Provider) => void;
 }
 
-export function ConnectionEditorDialog({
+export function ProviderEditorDialog({
   open,
   onOpenChange,
   mode,
   initial,
+  providers,
   onSubmit,
-}: ConnectionEditorDialogProps) {
+}: ProviderEditorDialogProps) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<AIProviderKind>("openai");
   const [apiKey, setApiKey] = useState("");
@@ -80,7 +85,7 @@ export function ConnectionEditorDialog({
   const [showKey, setShowKey] = useState(false);
 
   // Local model-catalog state. Seeded from `initial` on open. Mutated by
-  // explicit refresh in the dialog; committed to the Connection on save.
+  // explicit refresh in the dialog; committed to the provider on save.
   const [localModels, setLocalModels] = useState<string[] | undefined>(undefined);
   const [localFetchedAt, setLocalFetchedAt] = useState<string | undefined>(undefined);
   const [localFetchError, setLocalFetchError] = useState<string | undefined>(undefined);
@@ -93,11 +98,11 @@ export function ConnectionEditorDialog({
   const [baseUrlAtOpen, setBaseUrlAtOpen] = useState("");
   const [apiKeyAtOpen, setApiKeyAtOpen] = useState("");
 
-  const { refresh: refreshPersistedConnection } = useRefreshConnectionModels();
+  const { refresh: refreshPersistedProvider } = useRefreshProviderModels();
 
   useEffect(() => {
     if (!open) return;
-    setName(initial?.name ?? "");
+    setName(initial?.label ?? "");
     setKind(initial?.kind ?? "openai");
     setApiKey(initial?.apiKey ?? "");
     const seedBaseUrl = initial?.baseUrl ?? DEFAULT_BASE_URLS[initial?.kind ?? "openai"];
@@ -130,10 +135,10 @@ export function ConnectionEditorDialog({
       setApiKeyAtOpen(apiKey);
       if (models.length === 0) {
         toast.warning(
-          "Server reported no models. You can still type a model name manually in a Profile.",
+          "Server reported no models. You can still type a model id in the model picker.",
         );
       } else {
-        toast.success(`Cached ${models.length} model${models.length === 1 ? "" : "s"}.`);
+        toast.success(`${models.length} model${models.length === 1 ? "" : "s"} available.`);
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -144,8 +149,17 @@ export function ConnectionEditorDialog({
     }
   }
 
+  // The label is what model references name, so it must be unique per kind.
+  // A blank name takes the kind's name, numbered when that is taken.
+  const typedLabel = name.trim();
+  const label =
+    typedLabel || uniqueProviderLabel(providers, kind, PROVIDER_KIND_NAMES[kind], initial?.id);
+  const labelTaken =
+    typedLabel !== "" && uniqueProviderLabel(providers, kind, typedLabel, initial?.id) !== typedLabel;
+  const renamed =
+    mode === "edit" && initial !== undefined && (initial.label !== label || initial.kind !== kind);
+
   function handleSubmit() {
-    const trimmedName = name.trim() || KIND_LABELS[kind].split(" ")[0]!;
     const id = initial?.id ?? crypto.randomUUID();
 
     // Background refresh: on create with no fetched catalog, OR on edit when
@@ -163,13 +177,13 @@ export function ConnectionEditorDialog({
     });
 
     // When a refresh is about to fire, the in-dialog catalog belongs to the
-    // OLD endpoint/key — don't persist it, or Profile creation could offer
+    // OLD endpoint/key — don't persist it, or the model pickers could offer
     // models from the previous server and a failed refresh would leave the
     // stale list attached. Commit a clean slate; the refresh repopulates it.
-    const next: Connection = {
+    const next: Provider = {
       id,
-      name: trimmedName,
       kind,
+      label,
       baseUrl,
       apiKey: apiKey.trim(),
       ...(!shouldAutoRefresh &&
@@ -185,7 +199,7 @@ export function ConnectionEditorDialog({
     if (shouldAutoRefresh) {
       // Defer one tick so the store update lands before the hook reads it.
       queueMicrotask(() => {
-        refreshPersistedConnection(id);
+        refreshPersistedProvider(id);
       });
     }
   }
@@ -193,10 +207,11 @@ export function ConnectionEditorDialog({
   const apiKeyOptional = kind === "custom";
   const apiKeyDoc = API_KEY_DOC_URLS[kind];
   // Custom (local) servers may need no key; OpenAI/OpenRouter always do —
-  // require one at save time so a Connection can't look configured and then
-  // only fail when a Profile actually uses it.
+  // require one at save time so a provider can't look configured and then
+  // only fail when a feature actually uses it.
   const canSubmit =
     !fetching &&
+    !labelTaken &&
     baseUrl.trim().length > 0 &&
     (apiKeyOptional || apiKey.trim().length > 0);
 
@@ -205,12 +220,12 @@ export function ConnectionEditorDialog({
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>
-            {mode === "create" ? "Add Connection" : "Edit Connection"}
+            {mode === "create" ? "Add provider" : "Edit provider"}
           </DialogTitle>
           {mode === "create" && (
             <DialogDescription>
-              Connect an AI provider. Profiles you create later can target
-              this connection.
+              Connect an AI service or a server on this computer, then choose
+              its models anywhere YapStack uses AI.
             </DialogDescription>
           )}
         </DialogHeader>
@@ -221,10 +236,23 @@ export function ConnectionEditorDialog({
             <Input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={KIND_LABELS[kind]}
+              placeholder={label}
               className="h-8 text-xs"
+              aria-invalid={labelTaken}
               autoFocus
             />
+            {labelTaken ? (
+              <p className="text-[11px] text-destructive">
+                Another {PROVIDER_KIND_NAMES[kind]} provider already uses this name.
+              </p>
+            ) : (
+              renamed && (
+                <p className="text-[11px] text-muted-foreground">
+                  Model choices on this computer that use &ldquo;{initial.label}&rdquo; move
+                  to &ldquo;{label}&rdquo;.
+                </p>
+              )
+            )}
           </div>
 
           <div className="space-y-2">
@@ -312,7 +340,7 @@ export function ConnectionEditorDialog({
             Cancel
           </Button>
           <Button size="sm" onClick={handleSubmit} disabled={!canSubmit}>
-            {mode === "create" ? "Add Connection" : "Save"}
+            {mode === "create" ? "Add provider" : "Save"}
           </Button>
         </DialogFooter>
       </DialogContent>

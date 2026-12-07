@@ -6,7 +6,7 @@ import { register as registerGlobalShortcut, unregister as unregisterGlobalShort
 import { useAppStore } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { EVENTS, WINDOWS, listenEvent, emitEvent, type BubbleState } from "@/lib/events";
-import { createAIClientForConnection, markdownToBasicHtml, describeAIRequestError } from "@/lib/ai";
+import { createAIClient, markdownToBasicHtml, describeAIRequestError } from "@/lib/ai";
 import { resolveModel } from "@/lib/ai-config";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
@@ -274,7 +274,7 @@ export function useDictation() {
 
       trackDictationStarted({
         slot_id: slot.id,
-        ai_enabled: slot.profileId !== null ? 1 : 0,
+        ai_enabled: slot.model !== "off" ? 1 : 0,
         has_prompt: slot.prompt ? 1 : 0,
         output_action: slot.outputAction ?? "paste",
       });
@@ -479,11 +479,11 @@ export function useDictation() {
         // The AI rewrite runs when the slot isn't off and has a prompt to
         // apply. On any failure, an unavailable model included, the raw
         // transcription is still delivered and the failure is surfaced after
-        // delivery. Never retried through another Profile or provider.
+        // delivery. Never retried through another model or provider.
         let aiFailureReason: string | null = null;
         const rewriteModel = resolveModel(s.settings.aiConfig, {
           usage: "dictation",
-          choice: slot.profileId,
+          choice: slot.model,
         });
         if (rewriteModel.status !== "off" && slot.prompt) {
           stateRef.current = "processing";
@@ -493,7 +493,7 @@ export function useDictation() {
             aiFailureReason = rewriteModel.message;
           } else {
             try {
-              const client = createAIClientForConnection(rewriteModel.connection);
+              const client = createAIClient(rewriteModel.provider);
               const response = await client.chat.completions.create(
                 {
                   model: rewriteModel.model,
@@ -562,7 +562,7 @@ export function useDictation() {
         if (phase() === "cancelling") return;
 
         const aiRewritten =
-          slot.profileId !== null && !!slot.prompt && aiFailureReason === null;
+          slot.model !== "off" && !!slot.prompt && aiFailureReason === null;
 
         trackDictationCompleted({
           slot_id: slotIdRef.current,
@@ -588,7 +588,7 @@ export function useDictation() {
             input_text: inputText,
             output_text: text,
             ai_enabled: aiRewritten ? 1 : 0,
-            ai_prompt: slot.profileId !== null ? slot.prompt : null,
+            ai_prompt: slot.model !== "off" ? slot.prompt : null,
             output_action: action,
             wav_file_path: wavInfoRef.current?.path ?? null,
             wav_duration_seconds: wavInfoRef.current?.duration ?? null,

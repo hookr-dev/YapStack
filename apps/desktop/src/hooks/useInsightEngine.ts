@@ -3,7 +3,7 @@ import { useAppStore } from "@/stores/appStore";
 import {
   assembleTranscriptContext,
   isVisibleSegment,
-  createAIClientForConnection,
+  createAIClient,
 } from "@/lib/ai";
 import { resolveModel } from "@/lib/ai-config";
 import {
@@ -109,7 +109,7 @@ export function useInsightEngine() {
   // transcript) without the OLD insight's content bleeding into the new
   // insight's prompt-context block or overlay render.
   //
-  // Deliberately keyed on `currentInsightId` only — NOT on prompt / profile /
+  // Deliberately keyed on `currentInsightId` only — NOT on prompt / model /
   // preset edits. Editing the active insight mid-session takes effect on the
   // next tick (the scheduler re-reads the slot fresh), but we do NOT reset the
   // watermark or clear the previous result: doing so on every keystroke would
@@ -166,10 +166,10 @@ export function useInsightEngine() {
     ) {
       const resolution = resolveModel(state.settings.aiConfig, {
         usage: "insights",
-        choice: insight.profileId,
+        choice: insight.model,
       });
       if (resolution.status === "unavailable") {
-        log.warn(`fire: profile resolution failed — ${resolution.message}`, "insights");
+        log.warn(`fire: model resolution failed — ${resolution.message}`, "insights");
         // Back off to the ceiling: stamp the fire clock so the floor applies
         // and threshold fires stay suppressed until M elapses.
         lastFireAtRef.current = Date.now();
@@ -179,7 +179,7 @@ export function useInsightEngine() {
         return;
       }
       const { model } = resolution;
-      const client = createAIClientForConnection(resolution.connection);
+      const client = createAIClient(resolution.provider);
 
       // Only send *visible*, not-yet-sent segments (by id, order-independent).
       // The `visible` filter must match what assembleTranscriptContext emits and

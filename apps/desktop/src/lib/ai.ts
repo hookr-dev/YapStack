@@ -59,14 +59,27 @@ export function chatContextKey(ctx: ChatContext): string {
   }
 }
 
-// ----- Connection / Profile -----
+// ----- Providers and model references -----
 
 export type AIProviderKind = "openai" | "openrouter" | "custom";
 
-export interface Connection {
+/** What each kind is called in the UI. */
+export const PROVIDER_KIND_NAMES: Record<AIProviderKind, string> = {
+  openai: "OpenAI",
+  openrouter: "OpenRouter",
+  custom: "Custom server",
+};
+
+/**
+ * One configured AI backend on this device: a cloud account or a local
+ * server. Records are device-local and never sync, because they hold keys.
+ */
+export interface Provider {
+  /** Device-local opaque id. Never stored inside a `ModelRef`. */
   id: string;
-  name: string;
   kind: AIProviderKind;
+  /** Account label, unique among this device's providers of the same kind. */
+  label: string;
   baseUrl: string;
   apiKey: string;
   availableModels?: string[];
@@ -74,32 +87,103 @@ export interface Connection {
   fetchError?: string;
 }
 
-export interface Profile {
-  id: string;
-  name: string;
-  connectionId: string;
+/**
+ * A portable model reference: "this provider kind and account, this model".
+ * It is a value stored inline wherever a choice lives, with no identity of its
+ * own, and it never carries a device-local provider id. A reference that
+ * crosses devices (a synced slot, a settings export) means the same thing on
+ * both.
+ *
+ * Resolution rule: on each device a reference resolves to the one provider
+ * with the same `kind` and the same `label`. Labels are unique per kind, so the
+ * match is exact. No match makes the choice Unavailable. A reference never
+ * matches on kind alone and never falls back to another provider.
+ */
+export interface ModelRef {
+  kind: AIProviderKind;
+  label: string;
   model: string;
 }
 
-export interface AIAssignments {
-  chatProfileId: string | null;
-  aiActionsProfileId: string | null;
-}
+/** A choice that can follow its parent default instead of naming a model. */
+export type ModelChoice = ModelRef | "inherit";
+
+/**
+ * A dictation slot's AI rewrite choice. `"off"` is a stored fact: this slot
+ * never sends dictated text to a model, whatever the defaults say.
+ */
+export type SlotModelChoice = ModelChoice | "off";
+
+/** The usages with their own default. Chat uses the main default directly. */
+export type ModelUsage = "actions" | "dictation" | "insights";
 
 export interface AIConfig {
-  connections: Connection[];
-  profiles: Profile[];
-  assignments: AIAssignments;
+  providers: Provider[];
+  /** The main default. `null` means AI isn't set up. */
+  defaultModel: ModelRef | null;
+  usageDefaults: Record<ModelUsage, ModelChoice>;
 }
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
-  connections: [],
-  profiles: [],
-  assignments: {
-    chatProfileId: null,
-    aiActionsProfileId: null,
-  },
+  providers: [],
+  defaultModel: null,
+  usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },
 };
+
+export function sameModelRef(a: ModelRef, b: ModelRef): boolean {
+  return a.kind === b.kind && a.label === b.label && a.model === b.model;
+}
+
+/** The provider on this device that a reference names, by kind and label. */
+export function findProvider(
+  providers: Provider[],
+  ref: Pick<ModelRef, "kind" | "label">,
+): Provider | undefined {
+  return providers.find((p) => p.kind === ref.kind && p.label === ref.label);
+}
+
+/**
+ * `desired` when no other provider of `kind` uses it, otherwise the first free
+ * `desired (2)`, `desired (3)`, and so on. `exceptId` skips the provider being
+ * edited.
+ */
+export function uniqueProviderLabel(
+  providers: Provider[],
+  kind: AIProviderKind,
+  desired: string,
+  exceptId?: string,
+): string {
+  const taken = new Set(
+    providers.filter((p) => p.kind === kind && p.id !== exceptId).map((p) => p.label),
+  );
+  if (!taken.has(desired)) return desired;
+  let n = 2;
+  while (taken.has(`${desired} (${n})`)) n++;
+  return `${desired} (${n})`;
+}
+
+/** True when the address points at this computer (a local server). */
+export function isLoopbackAddress(baseUrl: string): boolean {
+  let host: string;
+  try {
+    host = new URL(baseUrl).hostname;
+  } catch {
+    return false;
+  }
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "[::1]" ||
+    /^127(\.\d{1,3}){3}$/.test(host)
+  );
+}
+
+/** Where a provider's requests go, in the words every picker shows. */
+export function providerLocality(provider: Provider): string {
+  return isLoopbackAddress(provider.baseUrl)
+    ? "On this computer"
+    : `Sent to ${provider.label}`;
+}
 
 // ----- Vault-wrapping AI connection secrets (CRYPTO_SPEC §4, sync deliverable E) -----
 
@@ -137,23 +221,23 @@ export type AIActionType = string;
 // ----- Client -----
 
 /**
- * Construct an OpenAI client from a Connection. Local OpenAI-compatible
+ * Construct an OpenAI client for a provider. Local OpenAI-compatible
  * servers (custom kind) accept a blank apiKey; the placeholder satisfies
  * the SDK constructor without misleading the remote server.
  */
-export function createAIClientForConnection(connection: Connection): OpenAI {
+export function createAIClient(provider: Provider): OpenAI {
   const headers: Record<string, string> = {};
-  if (connection.kind === "openrouter") {
+  if (provider.kind === "openrouter") {
     headers["HTTP-Referer"] = "https://yapstack.app";
     headers["X-Title"] = "YapStack";
   }
   const apiKey =
-    connection.kind === "custom" && !connection.apiKey
+    provider.kind === "custom" && !provider.apiKey
       ? "sk-no-key-required"
-      : connection.apiKey;
+      : provider.apiKey;
   return new OpenAI({
     apiKey,
-    baseURL: connection.baseUrl,
+    baseURL: provider.baseUrl,
     dangerouslyAllowBrowser: true,
     defaultHeaders: Object.keys(headers).length > 0 ? headers : undefined,
     fetch: tauriFetch,
@@ -204,7 +288,7 @@ export async function fetchCustomModels(
 }
 
 /**
- * Decide whether the Connection editor should kick off a background model
+ * Decide whether the provider editor should kick off a background model
  * re-fetch when the dialog is saved.
  *
  *  - On create: refresh only if the user hasn't already fetched a catalog in
@@ -500,27 +584,25 @@ export async function* streamChatWithTools(
   yield { type: "done" };
 }
 
-// ----- Connection Test -----
+// ----- Model Test -----
 
 /**
- * Issue a minimal chat completion against a Connection to confirm it
- * reaches a working server with valid credentials. Used by both the
- * Connection editor's "Test Connection" affordance and the onboarding
- * AI step.
+ * Send a tiny completion to confirm a provider answers for a model with
+ * valid credentials. Used by the Models section's Test buttons and the
+ * onboarding AI step.
  */
-export async function testConnection(
-  connection: Connection,
+export async function testModel(
+  provider: Provider,
   model: string,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const client = createAIClientForConnection(connection);
-    await client.chat.completions.create({
+    await createAIClient(provider).chat.completions.create({
       model,
       messages: [{ role: "user", content: "Hi" }],
     });
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return { ok: false, error: describeAIRequestError(e) };
   }
 }
 
