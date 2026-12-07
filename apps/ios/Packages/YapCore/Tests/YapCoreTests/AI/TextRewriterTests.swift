@@ -8,6 +8,13 @@ import Testing
 struct TextRewriterTests {
     static let completion = #"{"choices":[{"message":{"content":"Rewritten by B."}}]}"#
 
+    static func slot(_ prompt: String, _ model: SlotModelChoice) -> DictationSlot {
+        var slot = DictationSlot.defaults[0]
+        slot.prompt = prompt
+        slot.model = model
+        return slot
+    }
+
     /// Provider A answers every completion with `status`; provider B would answer fine.
     struct TwoProviders {
         let a: StubHTTPServer
@@ -51,7 +58,7 @@ struct TextRewriterTests {
 
         for choice: SlotModelChoice in [.inherit, .model(ModelRef(kind: .custom, label: "Server A", model: "a-model"))] {
             let outcome = await servers.rewriter.rewrite(
-                "um the polished text", instructions: "Clean it.", choice: choice, config: servers.config
+                "um the polished text", with: Self.slot("Clean it.", choice), config: servers.config
             )
             guard case let .failed(failure) = outcome else {
                 Issue.record("Expected a failure, got \(outcome)")
@@ -71,7 +78,7 @@ struct TextRewriterTests {
         servers.a.stop()
         try await Task.sleep(for: .milliseconds(100))
 
-        let outcome = await servers.rewriter.rewrite("text", instructions: "Clean it.", choice: .inherit, config: servers.config)
+        let outcome = await servers.rewriter.rewrite("text", with: Self.slot("Clean it.", .inherit), config: servers.config)
 
         #expect(outcome == .failed(RewriteFailure(
             message: "Server A: Couldn't reach the AI server.", provider: servers.config.providers[0]
@@ -85,7 +92,7 @@ struct TextRewriterTests {
         var config = servers.config
         config.providers[0].enabled = false
 
-        let outcome = await servers.rewriter.rewrite("text", instructions: "Clean it.", choice: .inherit, config: config)
+        let outcome = await servers.rewriter.rewrite("text", with: Self.slot("Clean it.", .inherit), config: config)
 
         guard case let .failed(failure) = outcome else { Issue.record("Expected a failure"); return }
         #expect(failure.provider == nil)
@@ -98,8 +105,8 @@ struct TextRewriterTests {
         let servers = try await TwoProviders(aStatus: 200)
         defer { servers.stop() }
 
-        #expect(await servers.rewriter.rewrite("t", instructions: "Clean it.", choice: .off, config: servers.config) == .skipped)
-        #expect(await servers.rewriter.rewrite("t", instructions: "  \n", choice: .inherit, config: servers.config) == .skipped)
+        #expect(await servers.rewriter.rewrite("t", with: Self.slot("Clean it.", .off), config: servers.config) == .skipped)
+        #expect(await servers.rewriter.rewrite("t", with: Self.slot("  \n", .inherit), config: servers.config) == .skipped)
         #expect(servers.a.requests.isEmpty)
         #expect(servers.b.requests.isEmpty)
     }
@@ -109,7 +116,7 @@ struct TextRewriterTests {
         defer { servers.stop() }
         let choice = SlotModelChoice.model(ModelRef(kind: .custom, label: "Server B", model: "b-model"))
 
-        let outcome = await servers.rewriter.rewrite("text", instructions: "Clean it.", choice: choice, config: servers.config)
+        let outcome = await servers.rewriter.rewrite("text", with: Self.slot("Clean it.", choice), config: servers.config)
 
         #expect(outcome == .rewritten("Rewritten by B.", provider: servers.config.providers[1], model: "b-model"))
         #expect(servers.b.requests.first?.headers["authorization"] == "Bearer key-b")

@@ -46,6 +46,11 @@ public struct DictationSlot: Codable, Identifiable, Equatable, Sendable {
     /// The shipped "Dictate" slot.
     public static let defaultID = "1"
 
+    /// Whether dictating with this slot sends the text to a model: AI is on and has instructions.
+    public var rewritesText: Bool {
+        model != .off && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public static let defaults: [DictationSlot] = [
         DictationSlot(
             id: defaultID, name: "Dictate", enabled: true, style: .standard, model: .off,

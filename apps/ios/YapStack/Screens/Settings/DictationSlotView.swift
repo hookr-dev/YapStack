@@ -46,7 +46,7 @@ struct DictationSlotView: View {
                 )
                 if slot.model != .off {
                     InstructionsEditor(text: Binding(get: { slot.prompt }, set: { ai.setSlotPrompt(id, $0) }))
-                    if slot.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if !slot.rewritesText {
                         LocalityNote(text: "Add instructions or turn AI off. With none, the rewrite is skipped.", symbol: "info.circle")
                     }
                 }
@@ -176,13 +176,6 @@ private struct TryRewriteSection: View {
         } footer: {
             Text("Rewrites the text as typed here, without the style. Dictations in the keyboard get the style first, then this rewrite.")
         }
-        #if DEBUG
-        .task {
-            if let seeded = UserDefaults.standard.string(forKey: "rewriteFailure") {
-                outcome = .failed(RewriteFailure(message: seeded, provider: nil))
-            }
-        }
-        #endif
     }
 
     private var buttonTitle: String {

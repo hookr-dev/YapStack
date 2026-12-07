@@ -4,6 +4,7 @@ enum KeyboardSeedNames {
     static let errors = [
         "appNotRunning", "captureInProgress", "microphoneUnavailable", "noSpeech", "recognitionFailed",
         "speechModelMissing", "appClosed", "kbMicrophone", "kbRecognition", "kbStoppedEarly",
+        "lowMemory", "speechNotInstalled", "speechUnavailable", "failedTwice",
     ].map { "error-\($0)" }
 
     static let typingFace = [

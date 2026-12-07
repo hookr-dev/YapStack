@@ -95,9 +95,6 @@ struct HomeView: View {
         }
         .onChange(of: model.capture?.id) {
             isMeetingMinimized = false
-            #if DEBUG
-            isMeetingMinimized = UserDefaults.standard.bool(forKey: "minimizeRecorder")
-            #endif
         }
         .alert(item: $model.problem) { problem in
             Alert(

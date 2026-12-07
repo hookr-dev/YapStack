@@ -288,7 +288,7 @@ private struct DictationStatusLine: View {
                     FittingLabel(["Opening YapStack…", "Opening…"]).accessibilityLabel("Opening YapStack")
                 }
                 Spacer(minLength: 0)
-                Button("Cancel", action: state.onCancel).buttonStyle(TextAction())
+                Button("Cancel", action: state.onDiscard).buttonStyle(TextAction())
             case .starting:
                 CancelButton(state: state)
                 if showsProgress { label("Starting…") }

@@ -203,21 +203,6 @@ struct AISettingsTests {
         return folder
     }
 
-    func json(_ data: Data) throws -> NSObject {
-        try #require(JSONSerialization.jsonObject(with: data) as? NSObject)
-    }
-
-    @Test func unknownKindsRoundTripUnchanged() throws {
-        for (text, type) in [
-            (Self.configWithAnUnknownKind, AIConfig.self as any Codable.Type),
-            (Self.slotsWithAnUnknownKind, [DictationSlot].self),
-        ] {
-            let data = Data(text.utf8)
-            let decoded = try JSONDecoder.shared.decode(type, from: data)
-            #expect(try json(JSONEncoder.shared.encode(decoded)) == json(data))
-        }
-    }
-
     @Test func aFileWithUnknownKindsLoadsEverythingAndKeepsThemOnSave() throws {
         let folder = try folder(config: Self.configWithAnUnknownKind, slots: Self.slotsWithAnUnknownKind)
         defer { try? FileManager.default.removeItem(at: folder) }

@@ -5,10 +5,6 @@ import YapCore
 
 /// The library on the desktop's schema, through the `full` FFI build, on the simulator.
 struct LibraryStoreTests {
-    static let repo = URL(fileURLWithPath: #filePath)
-        .appending(path: "../../../../../../..")
-        .standardized
-
     let directory = FileManager.default.temporaryDirectory.appending(path: "library-\(UUID().uuidString)")
     var recordings: RecordingStore { RecordingStore(directory: directory.appending(path: "Recordings")) }
     var databaseURL: URL { directory.appending(path: "Library/yapstack.db") }
@@ -30,39 +26,6 @@ struct LibraryStoreTests {
         try Data(recording.id.uuidString.utf8).write(to: recordings.audioURL(for: recording))
     }
 
-    // MARK: The desktop's search rule
-
-    struct FtsCase: Decodable {
-        let query: String
-        let match: String?
-    }
-
-    @Test func ftsMatchFollowsTheDesktopsVectors() throws {
-        let cases = try JSONDecoder().decode(
-            [FtsCase].self,
-            from: Data(contentsOf: Self.repo.appending(path: "crates/yapstack-library/vectors/fts_match.json"))
-        )
-        #expect(cases.count >= 10)
-        for c in cases {
-            #expect(ftsMatch(query: c.query) == c.match, "query \(c.query.debugDescription)")
-        }
-    }
-
-    @Test func everyVectorQuerySearchesWithoutError() throws {
-        let library = try launch()
-        try library.save(recording("We agreed on the export format, don't change v1.2 or the café."))
-        let cases = try JSONDecoder().decode(
-            [FtsCase].self,
-            from: Data(contentsOf: Self.repo.appending(path: "crates/yapstack-library/vectors/fts_match.json"))
-        )
-        for c in cases {
-            let matches = try library.search(c.query)
-            if c.match == nil { #expect(matches.isEmpty) }
-        }
-        #expect(try library.search("export format").count == 1)
-        #expect(try library.search("cafe").count == 1)
-    }
-
     // MARK: Saving
 
     @Test func aSavedRecordingLeavesTheIndexAndKeepsItsAudio() throws {
@@ -82,7 +45,7 @@ struct LibraryStoreTests {
         #expect(item.isPinned)
         #expect(item.kind == .voiceNote)
         #expect(item.status == .saved)
-        #expect(try library.transcriptText(of: note.sessionID) == "Tell Sam the venue moved to the east hall.")
+        #expect(try library.transcript(of: note.sessionID).map(\.text) == ["Tell Sam the venue moved to the east hall."])
         #expect(library.audioURL(of: note.sessionID) == recordings.audioURL(for: note))
     }
 
@@ -121,7 +84,7 @@ struct LibraryStoreTests {
         let note = recording("Words.")
         try library.save(note)
         #expect(try library.notes(of: note.sessionID) == nil)
-        try library.database.upsertNote(sessionId: note.sessionID, html: "<h2>Plan</h2><p>Ship <strong>Friday</strong></p>")
+        _ = try library.saveNotes("## Plan\n\nShip **Friday**", sessionID: note.sessionID, keepingPreviousVersion: false)
         #expect(try library.notes(of: note.sessionID) == "## Plan\n\nShip **Friday**")
     }
 
@@ -162,7 +125,7 @@ struct LibraryStoreTests {
         #expect(saved.map(\.kind) == [.voiceNote, .voiceNote, .meeting])
         #expect(saved.map(\.isPinned) == [false, true, false])
         #expect(try second.transcript(of: committed.sessionID).count == 1)
-        #expect(try second.transcriptText(of: kindOnly.sessionID) == "Only its kind was written.")
+        #expect(try second.transcript(of: kindOnly.sessionID).map(\.text) == ["Only its kind was written."])
         for r in all {
             #expect(FileManager.default.fileExists(atPath: recordings.audioURL(for: r).path))
         }

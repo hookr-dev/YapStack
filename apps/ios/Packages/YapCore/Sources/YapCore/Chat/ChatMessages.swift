@@ -135,7 +135,7 @@ public enum ChatCitations {
         let pattern = /\[\[seg:([^\]\s]+)\]\]/
         return text.replacing(pattern) { match in
             guard let offset = citations[String(match.1)] else { return "" }
-            return "`\(ChatPrompt.clock(offset))`"
+            return "`\(offset.clockText)`"
         }
     }
 }

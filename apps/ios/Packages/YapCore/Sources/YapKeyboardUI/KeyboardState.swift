@@ -207,7 +207,7 @@ public final class KeyboardState {
             warning: warning,
             hasSuggestions: !suggestions.isEmpty,
             isComposingWord: !suggestions.typed.isEmpty,
-            slot: slot.map { $0.isUntouchedDefault ? .untouchedDefault : .other } ?? .unknown,
+            namesSlot: slot.map { !$0.isUntouchedDefault } ?? false,
             // A panel hides the compact face, so the strip carries the whole status again.
             face: panel == nil ? face : .typing
         ))
@@ -259,7 +259,6 @@ public final class KeyboardState {
     @ObservationIgnored public var onDictate: () -> Void = {}
     @ObservationIgnored public var onStop: () -> Void = {}
     @ObservationIgnored public var onDiscard: () -> Void = {}
-    @ObservationIgnored public var onCancel: () -> Void = {}
     /// Ends the warm session, releasing the microphone.
     @ObservationIgnored public var onEndSession: () -> Void = {}
     @ObservationIgnored public var onUndo: () -> Void = {}

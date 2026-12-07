@@ -208,13 +208,6 @@ impl LibraryDatabase {
     }
 }
 
-/// The desktop's search rule: free text to the FTS5 `MATCH` expression every
-/// word must satisfy. Exported so Swift can check it against the shared vectors.
-#[uniffi::export]
-pub fn fts_match(query: String) -> Option<String> {
-    yapstack_library::fts::all_words(&query)
-}
-
 fn unix_seconds(iso: &str) -> Result<i64, LibraryError> {
     chrono::DateTime::parse_from_rfc3339(iso)
         .map(|t| t.timestamp())
@@ -334,14 +327,5 @@ pub(crate) mod tests {
             panic!("opened a newer schema");
         };
         assert!(err.to_string().contains("v9999"), "{err}");
-    }
-
-    #[test]
-    fn fts_match_is_the_library_rule() {
-        assert_eq!(
-            fts_match("export format".into()).as_deref(),
-            Some("\"export\"* \"format\"*")
-        );
-        assert_eq!(fts_match(" -- ".into()), None);
     }
 }

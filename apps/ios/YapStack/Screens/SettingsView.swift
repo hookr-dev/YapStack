@@ -19,11 +19,6 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search settings")
-        #if DEBUG
-        .task {
-            if let seeded = UserDefaults.standard.string(forKey: "settingsSearch") { query = seeded }
-        }
-        #endif
     }
 
     @ViewBuilder

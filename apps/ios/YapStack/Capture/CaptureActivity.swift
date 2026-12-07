@@ -88,15 +88,3 @@ final class CaptureActivity {
         Activity<CaptureActivityAttributes>.activities.first { $0.id == id }
     }
 }
-
-#if DEBUG
-extension CaptureActivity {
-    /// Shows the expanded island, as an alerting update does, for simulator screenshots.
-    func presentExpanded() {
-        guard let activityID, let phase else { return }
-        let content = content(phase)
-        let alert = AlertConfiguration(title: "YapStack", body: "Recording", sound: .default)
-        Task { await Self.activity(activityID)?.update(content, alertConfiguration: alert) }
-    }
-}
-#endif

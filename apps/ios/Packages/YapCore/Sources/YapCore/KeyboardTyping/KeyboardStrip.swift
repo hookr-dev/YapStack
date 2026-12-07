@@ -67,12 +67,14 @@ public struct KeyboardStrip: Equatable, Sendable {
         public var hasSuggestions: Bool
         /// The cursor sits at the end of a partly typed word.
         public var isComposingWord: Bool
-        public var slot: SlotChoice
+        /// The mic dictates with a slot the person set up, so an empty strip names it. False for
+        /// the shipped "Dictate" slot as it ships, and when the keyboard can't read the slots.
+        public var namesSlot: Bool
         public var face: KeyboardFace
 
         public init(
             dictation: DictationStatus = .idle, hasRescued: Bool = false, warning: Warning? = nil,
-            hasSuggestions: Bool = false, isComposingWord: Bool = false, slot: SlotChoice = .unknown,
+            hasSuggestions: Bool = false, isComposingWord: Bool = false, namesSlot: Bool = false,
             face: KeyboardFace = .typing
         ) {
             self.dictation = dictation
@@ -80,18 +82,9 @@ public struct KeyboardStrip: Equatable, Sendable {
             self.warning = warning
             self.hasSuggestions = hasSuggestions
             self.isComposingWord = isComposingWord
-            self.slot = slot
+            self.namesSlot = namesSlot
             self.face = face
         }
-    }
-
-    /// The slot the mic dictates with, as far as the strip cares.
-    public enum SlotChoice: Equatable, Sendable {
-        /// The keyboard can't read the slots (it needs Full Access).
-        case unknown
-        /// The shipped "Dictate" slot, as it ships (`DictationSlot.isUntouchedDefault`).
-        case untouchedDefault
-        case other
     }
 
     public enum DictationStatus: Equatable, Sendable {
@@ -124,11 +117,6 @@ public struct KeyboardStrip: Equatable, Sendable {
         /// microphone permission or speech model isn't a warning: the tap opens YapStack, which
         /// asks for it.
         case fullAccess
-
-        /// Typing works without any of these, so a warning steps aside while a word is being typed
-        /// and comes back at the next word boundary. Typing must never lose its suggestions to a
-        /// dictation setting.
-        public var yieldsToTyping: Bool { true }
     }
 
     public static func resolve(_ input: Input) -> KeyboardStrip {
@@ -143,9 +131,11 @@ public struct KeyboardStrip: Equatable, Sendable {
         if input.face == .compact, input.dictation == .transcribing { return .empty }
         if input.dictation != .idle { return .dictation }
         if input.hasRescued { return .rescued }
-        if let warning = input.warning, !(warning.yieldsToTyping && input.isComposingWord) { return .warning }
+        // Typing works without what a warning names, so a warning steps aside while a word is being
+        // typed and comes back at the next word boundary.
+        if input.warning != nil, !input.isComposingWord { return .warning }
         if input.hasSuggestions { return .suggestions }
-        return input.slot == .other ? .slot : .empty
+        return input.namesSlot ? .slot : .empty
     }
 
     private static func mic(_ dictation: DictationStatus) -> MicKey {

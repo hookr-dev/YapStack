@@ -2,6 +2,11 @@
 import SwiftUI
 import UIKit
 
+public extension Color {
+    /// Capture in progress, and nothing else. The app and the keyboard both read this one value.
+    static let captureAmber = Color(red: 0xE9 / 255, green: 0xA2 / 255, blue: 0x4A / 255)
+}
+
 /// The system keyboard's key fills, resolved against the host's keyboard appearance (the
 /// controller sets the interface style from it). Glyphs are `label` or `secondaryLabel`, so
 /// vibrancy holds over the system keyboard material, which shows through behind the keys.
@@ -26,7 +31,7 @@ enum KeyboardPalette {
     static let onInk = dynamic(light: 0xFFFFFF, dark: 0x000000)
 
     /// The one hue: capture in progress, and nothing else.
-    static let capture = Color(red: 0xE9 / 255, green: 0xA2 / 255, blue: 0x4A / 255)
+    static let capture = Color.captureAmber
     static let failure = Color(uiColor: .systemRed)
 
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
