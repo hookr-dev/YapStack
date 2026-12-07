@@ -34,7 +34,7 @@ Debug builds take launch arguments for screenshots and simulator runs:
 - `-dictateOnLaunch <uuid>` starts a dictation as `yapstack://dictate?id=<uuid>` does, without the simulator's "Open in YapStack?" prompt;
 - `-coachGallery full|compact` shows the swipe-back sheet the app presents when the keyboard opened it;
 - `-openSettings root|providers|<page>` opens Settings, the AI providers list, or one page (`general`, `recording`, `speechRecognition`, `keyboard`, `dictation`, `ai`, `sync`, `about`), and `-settingsSearch <text>` fills the settings search;
-- `-seedAI YES` fills the AI settings in memory with a working, a failing and a turned-off provider. Then `-openSettings provider-<id>|slot-<id>|picker-<slot id>` opens a provider (`seed-ollama`), a slot or a slot's model picker; `-connectKind <kind>` (with `-openSettings providers`) opens Connect, `-connectFailure <text>` shows a Connect failure, and `-rewriteFailure <text>` shows a failed Try it on a slot;
+- `-seedAI YES` fills the AI settings in memory with a working, a failing and a turned-off provider. Then `-openSettings provider-<id>|slot-<id>|picker-<slot id>` opens a provider (`seed-ollama`), a slot or a slot's model picker; `-connectKind <kind>` (with `-openSettings providers`) opens Connect, `-connectKey <text>` types a key into it, `-connectFailure <text>` shows a Connect failure, and `-rewriteFailure <text>` shows a failed Try it on a slot;
 - `-downloadSpeechModel YES` starts the speech model download, as the Download button does;
 - `-transcribeFile <path>` saves a 16 kHz mono `.caf` from the Mac as a voice note, transcribes it and opens it. The simulator can read Mac paths, so `say -o note.caf --data-format=LEI16@16000 "…"` makes a test recording.
 

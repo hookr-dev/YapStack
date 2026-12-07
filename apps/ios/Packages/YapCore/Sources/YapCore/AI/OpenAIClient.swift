@@ -71,8 +71,8 @@ public func displayAddress(_ baseURL: String) -> String {
     return url.port.map { "\(host):\($0)" } ?? host
 }
 
-/// One client for every OpenAI-compatible server: OpenAI, OpenRouter, Ollama, LM Studio and
-/// llama.cpp on the computer, and custom servers. It makes exactly the request it's asked for,
+/// One client for every OpenAI-compatible server: OpenAI, Anthropic, Google Gemini and
+/// OpenRouter, Ollama, LM Studio and llama.cpp on the computer, and custom servers. It makes exactly the request it's asked for,
 /// to the one address it's given.
 public struct OpenAICompatibleClient: Sendable {
     public static let listTimeout: TimeInterval = 10
@@ -85,13 +85,24 @@ public struct OpenAICompatibleClient: Sendable {
     }
 
     /// Lists the models a server offers. This is how Connect validates a provider and how
-    /// Refresh checks it. The key goes in `Authorization: Bearer` when there is one.
-    public func listModels(baseURL: String, key: String?) async throws(ModelListError) -> [String] {
-        guard let url = endpoint(baseURL, "models") else {
+    /// Refresh checks it. The key goes in `Authorization: Bearer` when there is one, except for
+    /// Anthropic.
+    public func listModels(kind: AIProviderKind, baseURL: String, key: String?) async throws(ModelListError) -> [String] {
+        // Anthropic pages its list at 20 models.
+        guard let url = endpoint(baseURL, kind == .anthropic ? "models?limit=1000" : "models") else {
             throw ModelListError(.notCompatible, "The address isn't a URL")
         }
         var request = URLRequest(url: url, timeoutInterval: Self.listTimeout)
-        authorize(&request, key: key)
+        if kind == .anthropic {
+            // Anthropic's model list is its own API, which takes the key in x-api-key. Chat goes
+            // through its OpenAI-compatible endpoint, which takes Bearer.
+            if let key = trimmed(key) {
+                request.setValue(key, forHTTPHeaderField: "x-api-key")
+                request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            }
+        } else {
+            authorize(&request, key: key)
+        }
         let data: Data
         let response: URLResponse
         do {
@@ -103,6 +114,11 @@ public struct OpenAICompatibleClient: Sendable {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { throw ModelListError(.keyRejected, "HTTP \(status)") }
+        // Gemini answers a bad key with 400 INVALID_ARGUMENT, not 401.
+        if status == 400, kind == .gemini,
+           String(decoding: data, as: UTF8.self).range(of: "api key", options: .caseInsensitive) != nil {
+            throw ModelListError(.keyRejected, "HTTP 400")
+        }
         if status == 404 { throw ModelListError(.notCompatible, "HTTP 404") }
         guard (200..<300).contains(status) else { throw ModelListError(.other, "HTTP \(status)") }
         struct List: Decodable {
@@ -115,7 +131,11 @@ public struct OpenAICompatibleClient: Sendable {
         guard let models = list.data else {
             throw ModelListError(.notCompatible, "The response has no model list")
         }
-        return models.compactMap(\.id).filter { !$0.isEmpty }
+        // Gemini lists "models/gemini-…"; chat takes the bare id.
+        let bare = { (id: String) in
+            kind == .gemini && id.hasPrefix("models/") ? String(id.dropFirst("models/".count)) : id
+        }
+        return models.compactMap(\.id).map(bare).filter { !$0.isEmpty }
     }
 
     /// One chat completion: the instructions as the system message, the text as the user's.
@@ -197,8 +217,13 @@ public struct OpenAICompatibleClient: Sendable {
         return url
     }
 
+    private func trimmed(_ key: String?) -> String? {
+        guard let key = key?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return nil }
+        return key
+    }
+
     private func authorize(_ request: inout URLRequest, key: String?) {
-        guard let key = key?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty else { return }
+        guard let key = trimmed(key) else { return }
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
     }
 }

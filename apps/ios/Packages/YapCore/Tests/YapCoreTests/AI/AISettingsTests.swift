@@ -181,6 +181,70 @@ struct AISettingsTests {
         let onDisk = try String(contentsOf: folder.appending(path: "ai-config.json"), encoding: .utf8)
         #expect(!onDisk.contains("sk-secret"))
     }
+
+    static let configWithAnUnknownKind = #"""
+    {"providers":[\#
+    {"id":"p1","kind":"mistral","label":"Mistral","baseUrl":"https://api.mistral.ai/v1","enabled":true},\#
+    {"id":"p2","kind":"openai","label":"OpenAI","baseUrl":"https://api.openai.com/v1","enabled":true}],\#
+    "defaultModel":{"kind":"mistral","label":"Mistral","model":"mistral-large"},\#
+    "usageDefaults":{"actions":"inherit","dictation":{"kind":"openai","label":"OpenAI","model":"gpt-5.4"},"insights":"inherit"}}
+    """#
+    static let slotsWithAnUnknownKind = #"""
+    [{"id":"1","name":"Dictate","enabled":true,"style":"standard",\#
+    "model":{"kind":"mistral","label":"Mistral","model":"mistral-small"},\#
+    "prompt":"Tidy it.","outputAction":"paste"}]
+    """#
+
+    func folder(config: String?, slots: String?) throws -> URL {
+        let folder = URL.temporaryDirectory.appending(path: "AISettingsTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try config?.write(to: folder.appending(path: "ai-config.json"), atomically: true, encoding: .utf8)
+        try slots?.write(to: folder.appending(path: "dictation-slots.json"), atomically: true, encoding: .utf8)
+        return folder
+    }
+
+    @Test func aFileWithUnknownKindsLoadsEverythingAndKeepsThemOnSave() throws {
+        let folder = try folder(config: Self.configWithAnUnknownKind, slots: Self.slotsWithAnUnknownKind)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let ai = settings(folder: folder)
+
+        #expect(ai.config.providers.map(\.kind) == [.unknown("mistral"), .openai])
+        #expect(ai.config.usageDefaults.dictation == .model(ModelRef(kind: .openai, label: "OpenAI", model: "gpt-5.4")))
+        #expect(ai.slots.first?.model.ref?.kind == .unknown("mistral"))
+        ai.setEnabled("p2", false)
+        ai.setSlotPrompt("1", "Tidy it more.")
+        let reopened = settings(folder: folder)
+        #expect(reopened.config.providers.map(\.kind) == [.unknown("mistral"), .openai])
+        #expect(reopened.config.defaultModel?.kind.rawValue == "mistral")
+        #expect(reopened.slots.first?.model.ref?.kind.rawValue == "mistral")
+        #expect(reopened.slots.first?.prompt == "Tidy it more.")
+    }
+
+    @Test func anUnreadableFileIsNeverSavedOver() throws {
+        let corrupt = #"{"providers": [ not json"#
+        let folder = try folder(config: corrupt, slots: corrupt)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let ai = settings(folder: folder)
+        #expect(ai.config == .empty)
+        #expect(ai.slots == DictationSlot.defaults)
+        ai.setDefaultModel(ModelRef(kind: .openai, label: "OpenAI", model: "gpt-5.4"))
+        ai.setSlotPrompt("1", "Changed")
+
+        for name in ["ai-config.json", "dictation-slots.json"] {
+            #expect(try String(contentsOf: folder.appending(path: name), encoding: .utf8) == corrupt)
+        }
+    }
+
+    @Test func missingFilesAreCreatedOnSave() throws {
+        let folder = try folder(config: nil, slots: nil)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        settings(folder: folder).setSlotPrompt("1", "Changed")
+
+        #expect(settings(folder: folder).slots.first?.prompt == "Changed")
+    }
 }
 
 struct ProviderKeychainTests {

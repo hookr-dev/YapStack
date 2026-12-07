@@ -62,8 +62,8 @@ struct AISettingsPage: View {
     }
 }
 
-/// Every provider kind, connected ones first. Connecting validates by listing the provider's
-/// models; nothing is saved until that works.
+/// Connected providers first, then every kind grouped by where its requests go. Connecting
+/// validates by listing the provider's models; nothing is saved until that works.
 struct AIProvidersView: View {
     @Environment(AISettings.self) private var ai
     @State private var connecting: AIProviderKind?
@@ -90,29 +90,34 @@ struct AIProvidersView: View {
                 }
             }
 
-            Section {
-                ForEach(AIProviderKind.listOrder) { kind in
-                    HStack(spacing: 12) {
-                        ProviderMarkView(kind: kind)
-                            .foregroundStyle(.inkSecondary)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(kind.name)
-                                .foregroundStyle(.ink)
-                            Text(kind.detail)
-                                .font(.subheadline)
+            ForEach(ProviderGroup.allCases, id: \.self) { group in
+                Section {
+                    ForEach(AIProviderKind.kinds(in: group)) { kind in
+                        HStack(spacing: 12) {
+                            ProviderMarkView(kind: kind)
                                 .foregroundStyle(.inkSecondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(kind.name)
+                                    .foregroundStyle(.ink)
+                                Text(kind.tagline)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.inkSecondary)
+                            }
+                            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                            Spacer(minLength: 8)
+                            Button(isConnected(kind) ? "Add" : "Connect") { connecting = kind }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .accessibilityLabel(isConnected(kind) ? "Add another \(kind.name) account" : "Connect \(kind.name)")
                         }
-                        Spacer(minLength: 8)
-                        Button(isConnected(kind) ? "Add" : "Connect") { connecting = kind }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .accessibilityLabel(isConnected(kind) ? "Add another \(kind.name) account" : "Connect \(kind.name)")
+                    }
+                } header: {
+                    Text(group.title)
+                } footer: {
+                    if group == .cloud {
+                        Text("Keys stay in this iPhone’s Keychain and never sync.")
                     }
                 }
-            } header: {
-                Text(ai.config.providers.isEmpty ? "Providers" : "Connect a provider")
-            } footer: {
-                Text("Keys stay in this iPhone’s Keychain and never sync.")
             }
         }
         .navigationTitle("Providers")
@@ -123,7 +128,7 @@ struct AIProvidersView: View {
         #if DEBUG
         .task {
             // `-connectKind <kind>` opens Connect, for screenshots.
-            connecting = UserDefaults.standard.string(forKey: "connectKind").flatMap(AIProviderKind.init)
+            connecting = AIProviderKind.allCases.first { $0.rawValue == UserDefaults.standard.string(forKey: "connectKind") }
         }
         #endif
     }
@@ -133,12 +138,14 @@ struct AIProvidersView: View {
     }
 }
 
-extension AIProviderKind {
-    var detail: String {
-        if isOnDevice { return "On this iPhone" }
-        if isLocalServer { return "Runs on your computer" }
-        if needsKey { return "Needs an API key" }
-        return "Any server that speaks the OpenAI API"
+extension ProviderGroup {
+    var title: String {
+        switch self {
+        case .onDevice: "On this iPhone"
+        case .cloud: "Cloud"
+        case .local: "On your computer"
+        case .custom: "Other"
+        }
     }
 }
 
