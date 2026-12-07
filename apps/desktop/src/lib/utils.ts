@@ -150,28 +150,46 @@ export const SOURCE_LABELS_FULL = {
 /** Whether the current platform is macOS. */
 export const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.userAgent);
 
-/** One key of a shortcut as a keycap shows it. `word` is the modifier's
- *  name under its symbol on a Mac keycap, and empty everywhere else. */
+/** One key of a shortcut as a keycap shows it. `word` names a symbol glyph
+ *  under it on the keycap (a Mac modifier, an arrow), and is empty when the
+ *  glyph is already a word. */
 export interface KeyPart {
   glyph: string;
   word: string;
 }
 
-const MAC_KEY: Record<string, KeyPart> = {
-  mod: { glyph: "⌘", word: "command" },
-  ctrl: { glyph: "⌃", word: "control" },
-  shift: { glyph: "⇧", word: "shift" },
-  alt: { glyph: "⌥", word: "option" },
-  backspace: { glyph: "⌫", word: "" },
-  escape: { glyph: "⎋", word: "" },
+const key = (glyph: string, word = ""): KeyPart => ({ glyph, word });
+/** Named keys that read the same on every platform. */
+const SHARED_KEY: Record<string, KeyPart> = {
+  arrowup: key("↑", "up"),
+  arrowdown: key("↓", "down"),
+  arrowleft: key("←", "left"),
+  arrowright: key("→", "right"),
+  space: key("Space"),
+  " ": key("Space"),
+  tab: key("Tab"),
+  escape: key("Esc"),
+  esc: key("Esc"),
 };
-const OTHER_KEY: Record<string, string> = {
-  mod: "Ctrl",
-  ctrl: "Ctrl",
-  shift: "Shift",
-  alt: "Alt",
-  backspace: "Backspace",
-  escape: "Esc",
+const MAC_KEY: Record<string, KeyPart> = {
+  ...SHARED_KEY,
+  mod: key("⌘", "command"),
+  ctrl: key("⌃", "control"),
+  shift: key("⇧", "shift"),
+  alt: key("⌥", "option"),
+  backspace: key("⌫", "delete"),
+  enter: key("↩", "return"),
+  return: key("↩", "return"),
+};
+const OTHER_KEY: Record<string, KeyPart> = {
+  ...SHARED_KEY,
+  mod: key("Ctrl"),
+  ctrl: key("Ctrl"),
+  shift: key("Shift"),
+  alt: key("Alt"),
+  backspace: key("Backspace"),
+  enter: key("Enter"),
+  return: key("Enter"),
 };
 /** Global-shortcut names ("CommandOrControl", "Control") as app-binding names. */
 const KEY_ALIAS: Record<string, string> = { commandorcontrol: "mod", control: "ctrl" };
@@ -184,9 +202,7 @@ export function shortcutKeyParts(binding: string, mac: boolean = isMac): KeyPart
   return binding.split("+").map((part) => {
     const lower = part.toLowerCase();
     const name = KEY_ALIAS[lower] ?? lower;
-    if (mac && MAC_KEY[name]) return MAC_KEY[name];
-    const glyph = (!mac && OTHER_KEY[name]) || part.charAt(0).toUpperCase() + part.slice(1);
-    return { glyph, word: "" };
+    return (mac ? MAC_KEY : OTHER_KEY)[name] ?? key(part.charAt(0).toUpperCase() + part.slice(1));
   });
 }
 

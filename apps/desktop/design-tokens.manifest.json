@@ -790,18 +790,6 @@
   "singleTheme": {
     "--overlay": "A scrim dims whatever is behind it, so it is the same warm charcoal in both themes."
   },
-  "removed": [
-    {
-      "token": "--text-body",
-      "why": "duplicate of text-sm",
-      "decision": "#230 review"
-    },
-    {
-      "token": "--text-body--line-height",
-      "why": "duplicate of text-sm",
-      "decision": "#230 review"
-    }
-  ],
   "literalAllowList": [
     {
       "selector": "[cmdk-item][aria-selected=\"true\"]",
