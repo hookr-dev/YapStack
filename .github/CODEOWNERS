@@ -7,4 +7,5 @@
 # explicit lines keep the lock visible if the default rule ever changes.
 /apps/desktop/src/index.css @Claytonn
 /apps/desktop/design-tokens.manifest.json @Claytonn
+/apps/desktop/design-tokens.baseline.json @Claytonn
 /docs/DESIGN.md @Claytonn
