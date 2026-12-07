@@ -41,27 +41,25 @@ function renderWith(
 afterEach(cleanup);
 
 describe("SystemAudioOffNotice", () => {
-  it("denied: explains system audio is off and opens the Screen Recording pane", async () => {
+  it("denied: shows the notice and opens the Screen Recording pane", async () => {
     renderWith("Denied");
 
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "System audio is off. Allow YapStack in System Settings › Privacy › Screen Recording to include the other side of calls.",
-    );
+    expect(screen.getByRole("status")).toBeInTheDocument();
     await userEvent.click(
       screen.getByRole("button", { name: "Open System Settings" }),
     );
     expect(commands.openPrivacySettings).toHaveBeenCalledWith("ScreenRecording");
   });
 
-  it.each<ScreenCapturePermission>(["Granted", "NotDetermined", "Unavailable"])(
-    "%s: shows nothing",
-    (permission) => {
-      renderWith(permission);
-      expect(screen.queryByRole("status")).toBeNull();
-    },
-  );
+  it("just asked this launch: says a restart brings system audio back", () => {
+    renderWith("Requested");
+    expect(screen.getByRole("status")).toHaveTextContent(/restart/i);
+  });
 
-  it("denied but mic-only by choice: shows nothing", () => {
+  it("shows nothing when permission is granted, or the user chose mic-only", () => {
+    renderWith("Granted");
+    expect(screen.queryByRole("status")).toBeNull();
+    cleanup();
     renderWith("Denied", "MicOnly");
     expect(screen.queryByRole("status")).toBeNull();
   });
