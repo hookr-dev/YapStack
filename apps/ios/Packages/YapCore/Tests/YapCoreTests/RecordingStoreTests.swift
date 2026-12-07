@@ -65,6 +65,35 @@ struct RecordingStoreTests {
         #expect(try store.load().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: store.audioURL(for: recording).path))
     }
+
+    @Test func pinSurvivesTheIndexRoundTrip() throws {
+        var recording = Recording(kind: .meeting, startedAt: Date(timeIntervalSince1970: 1_800_000_000), duration: 60, state: .transcribed(text: "hi"))
+        try store.upsert(recording)
+        #expect(try store.load().first?.isPinned == false)
+
+        recording.isPinned = true
+        try store.upsert(recording)
+        #expect(try store.load() == [recording])
+
+        recording.isPinned = false
+        try store.upsert(recording)
+        #expect(try store.load().first?.isPinned == false)
+    }
+
+    @Test func indexWrittenBeforePinningLoadsUnpinned() throws {
+        let legacy = """
+        [{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","kind":"voiceNote","startedAt":"2027-01-15T08:00:00Z",\
+        "duration":12,"state":{"transcribed":{"text":"Buy milk"}}}]
+        """
+        try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+        try Data(legacy.utf8).write(to: store.directory.appending(path: "recordings.json"))
+
+        let loaded = try store.load()
+        #expect(loaded.count == 1)
+        #expect(loaded.first?.isPinned == false)
+        #expect(loaded.first?.state == .transcribed(text: "Buy milk"))
+        #expect(loaded.first?.duration == 12)
+    }
 }
 
 struct RecordingJournalTests {

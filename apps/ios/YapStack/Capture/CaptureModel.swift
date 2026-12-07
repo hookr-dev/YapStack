@@ -294,6 +294,12 @@ final class CaptureModel {
         }
     }
 
+    func setPinned(_ isPinned: Bool, _ recording: Recording) {
+        guard var current = recordings.first(where: { $0.id == recording.id }) else { return }
+        current.isPinned = isPinned
+        save(current)
+    }
+
     func delete(_ recording: Recording) {
         do {
             recordings = try store.delete(recording)
@@ -481,6 +487,8 @@ extension CaptureModel {
         finishes? The audio keeps, and the transcript catches up once it's ready.
         """
         let seeds = [
+            Recording(kind: .voiceNote, startedAt: at(-6, 8, 40), duration: 38, state: .transcribed(text: "Ask the landlord about the boiler service before the cold snap.")),
+            Recording(kind: .meeting, startedAt: at(-4, 16, 0), duration: 2_710, state: .transcribed(text: "Quarterly planning. Hiring stays flat; the launch moves to March."), isPinned: true),
             Recording(kind: .meeting, startedAt: at(-1, 10, 2), duration: 1_864, state: .transcriptionFailed(.recognitionFailed)),
             Recording(kind: .meeting, startedAt: at(-1, 15, 30), duration: 3_100, state: .interrupted),
             Recording(kind: .voiceNote, startedAt: at(-1, 18, 14), duration: 11, state: .transcribed(text: "Tell Sam the venue moved to the east hall.")),
