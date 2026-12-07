@@ -160,9 +160,6 @@ fn ends_clause(tokens: &[Token<'_>], end: usize) -> bool {
 /// Words that, right before a cue, make it the name of the thing rather than
 /// a request for it.
 fn makes_cue_a_noun(word: &str) -> bool {
-    if word.len() > 8 {
-        return false;
-    }
     matches!(
         word.to_ascii_lowercase().replace('’', "'").as_str(),
         "a" | "an"
@@ -190,27 +187,10 @@ fn makes_cue_a_noun(word: &str) -> bool {
             | "third"
             | "next"
             | "last"
-            | "final"
-            | "same"
-            | "whole"
-            | "entire"
-            | "single"
-            | "extra"
             | "missing"
-            | "trailing"
             | "oxford"
             | "trial"
-            | "grace"
             | "time"
-            | "waiting"
-            | "billing"
             | "notice"
-            | "short"
-            | "long"
-            | "of"
-            | "per"
-            | "what"
-            | "which"
-            | "whose"
     )
 }

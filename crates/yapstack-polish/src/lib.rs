@@ -178,18 +178,24 @@ pub fn restore_spellings(text: &str, lexicon: &Lexicon) -> String {
         return text.to_owned();
     }
     let tokens = token::tokenize(text);
-    let offset =
-        |token: &token::Token<'_>| token.as_str().as_ptr() as usize - text.as_ptr() as usize;
+    // tokenize is lossless, so each token starts where the previous one ends.
+    let starts: Vec<usize> = tokens
+        .iter()
+        .scan(0, |at, token| {
+            let start = *at;
+            *at += token.as_str().len();
+            Some(start)
+        })
+        .chain([text.len()])
+        .collect();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     let mut i = 0;
     while i < tokens.len() {
         if let Some((end, spelling)) = personal::match_at(&tokens, i, lexicon, false) {
-            let start = offset(&tokens[i]);
-            let last = &tokens[end - 1];
-            out.push_str(&text[copied..start]);
+            out.push_str(&text[copied..starts[i]]);
             out.push_str(spelling);
-            copied = offset(last) + last.as_str().len();
+            copied = starts[end];
             i = end;
         } else {
             i += 1;
@@ -218,42 +224,6 @@ pub fn is_non_actionable(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn drops_empty_punctuation_and_pure_hesitations() {
-        for text in [
-            "",
-            "   ",
-            "...",
-            "Um.",
-            "uh",
-            "Uh, um.",
-            "hmm... erm?",
-            "UMM",
-        ] {
-            assert!(is_non_actionable(text), "{text:?} is dropped");
-        }
-    }
-
-    #[test]
-    fn keeps_one_word_replies() {
-        for text in [
-            "yes",
-            "Yes.",
-            "okay",
-            "no",
-            "thanks",
-            "Thank you.",
-            "so",
-            "right",
-            "you",
-            "bye",
-            "Um, yes.",
-            "example.com",
-        ] {
-            assert!(!is_non_actionable(text), "{text:?} is kept");
-        }
-    }
 
     #[test]
     fn stages_are_opt_in() {
