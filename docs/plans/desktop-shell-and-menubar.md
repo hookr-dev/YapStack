@@ -259,7 +259,7 @@ Windows, taskbar at the bottom (the panel rises from the icon and is clamped to 
 |---|---|---|
 | Menu bar / tray icon | Always | §4. The only surface that is always present. |
 | Tray panel status line | Panel open | Words from the presence payload; the only place with full detail. |
-| Dictation bubble | Dictation non-idle | Unchanged lifecycle and Escape contract. Restyled to tokens (§7). The capturing state uses the capture token. Working states (transcribing, processing) become neutral with a spinner, not blue and amber. Outcome states: ink (`foreground`) for Pasted/Copied/Note created and for No speech, destructive for Failed. No success hue. The AI-failure state is the AI workstream's (AIP0). The bubble just renders it. |
+| Dictation bubble | Dictation non-idle | Unchanged lifecycle and Escape contract. Restyled to tokens (§7). The capturing state uses the capture token. Working states (transcribing, processing) become neutral with a spinner, not blue and amber. Outcome states: ink (`foreground`) for Pasted/Copied/Note created and for No speech, destructive for Failed. No success hue: the only green anywhere is the single `--ready` dot beside the word Ready. The AI-failure state is the AI workstream's (AIP0). The bubble just renders it. |
 | Floating recording indicator | Session recording **and** the main window is unfocused or hidden (today's rule, `useRecordingIndicator.ts`) | Keep it, rule unchanged. It is the reliable presence surface on Windows, where the tray icon is often in overflow. Recolour to the capture token. Pulse becomes the duty-cycled presence animation. Default on for both platforms in v1 (O8). |
 | Sidebar beacon | Session recording or saving | **Hidden while the active session is the open view.** The transcript view already shows recording there. "Finalizing…" becomes "Saving…" in neutral. |
 | Title-bar chip | Always (main window) | Replaces the raw dot. Payload words: "Ready", "Rewind on", "Recording 12:04", "Saving…", "Needs you". Rewind on is neutral; only Recording uses amber. Opens the plain status card (§8.1). |
@@ -279,14 +279,15 @@ Windows, taskbar at the bottom (the panel rises from the icon and is clamped to 
 
 ### 7.1 Status tokens, accent and type floor
 
-[`DESIGN.md`](../DESIGN.md) owns the token names, values and the rules for using them; this plan does not restate them. The shell consumes:
+[`DESIGN.md`](../DESIGN.md) owns the token names, values and the rules for using them; this plan does not restate them. `--capture`, `--record`, `--ready`, the neutral `--ring` and the `--text-2xs` 11px floor land with #186's DESIGN.md, so the merge order is #240 (the lock), then #186 (the tokens), then this plan (#185). The shell consumes:
 
 - `--capture` for capture in progress (recording or dictating): dots, rings, the elapsed time and the recording icon on Windows. Never Rewind on.
 - `--record` for the Record control only.
-- `--ready` for the Ready dot only. Outcomes such as Pasted and Copied are ink, not green.
+- `--ready` for the single Ready dot only, the one allowed green. Outcomes such as Pasted and Copied are ink, not green.
 - `--destructive` for errors, failed states and the needs-you badge.
 - Neutral muted tokens for Rewind on, Saving and No speech.
-- The neutral `--ring` for every focus ring. Search-match highlight is neutral too; amber stays off both.
+- The neutral `--ring` for every focus ring.
+- A neutral search-match highlight. **Planned, not yet in DESIGN.md:** #186 still allow-lists the command palette's amber highlight literal, so SH1 makes this change through DESIGN.md's *Changing the system*.
 - `--primary` as ink in both themes.
 - The type floor and scale as DESIGN.md states them.
 
@@ -333,7 +334,7 @@ It lands as **warn** in SH1 with an allow-list of the files not yet migrated, an
 
 ### 8.3 Update UX
 
-- Sidebar pill (`UpdateBanner.tsx`) restyled to the `--update` (= primary) token, with an outline-quiet look, not emerald.
+- Sidebar pill (`UpdateBanner.tsx`) restyled to `--primary` (ink), with an outline-quiet look, not emerald. There is no `--update` token.
 - Split **download** from **install**. The updater plugin's `Update` exposes `download()` and `install()` separately. Download in the background after the check. The pill then reads "Update ready · Restart".
 - **While recording**, the action reads "Update after this recording". It queues an in-memory intent that runs `install()` when the session finishes saving. That replaces today's "Install Anyway" dialog. The intent is not persisted: if the app quits first, the next launch's check finds the update again.
 - The same pill appears in the tray panel footer. That makes the panel the update surface for users who live in the menu bar.

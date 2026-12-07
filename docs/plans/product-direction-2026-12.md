@@ -19,7 +19,7 @@ The iPhone app's first job is capture: meetings and voice notes, transcribed on 
 3. **Never silently fall back or re-route.** A failed provider, route or engine is surfaced with one action. No retry on another provider, recognizer or engine, on any platform.
 4. **Rules before AI.** Deterministic, on-device polish runs first. The AI rewrite is optional, sees polished text, and on failure the polished text is delivered and the failure shown.
 5. **Honest presence.** The mic state is derived once, in Rust, and every surface renders that one value. Mic truth beats everything. "Listening" is retired as a user word.
-6. **One accent, one meaning.** Amber means capture is in progress: recording or dictating. Rewind on is a quiet neutral state. [`DESIGN.md`](../DESIGN.md) holds the full colour and type rules.
+6. **One accent, one meaning.** Amber means capture is in progress: recording or dictating. Rewind on is a quiet neutral state. [`DESIGN.md`](../DESIGN.md) holds the full colour and type rules; the capture, record and ready tokens and the 11px floor land with #186, so #240 merges first, then #186, then this plan set.
 7. **Say what leaves this computer.** Every AI choice is labelled "On this computer" or "Sent to <provider>", and one sheet explains every flow: speech, AI, sync, the model download and analytics.
 8. **Calm by default, Advanced on fold.** Folds open closed, settings search knows the old technical words, and nothing support needs is deleted.
 9. **Setup is derived from state.** Checklists are computed, resumable and never nag. Permissions are requested when the feature needs them, not at every launch.
