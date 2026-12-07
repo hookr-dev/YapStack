@@ -39,6 +39,9 @@ public enum KeyboardFailure: Equatable, Sendable {
     case appNotRunning
     case dictation(DictationFailure)
     case inKeyboard(InKeyboardFailure)
+    /// The keyboard's own speech is chosen but can't run. The app uses a different speech
+    /// engine, so the keyboard opens it only when asked.
+    case cannotDictateHere(InKeyboardReadiness.Blocker)
 
     public enum Action: Sendable {
         /// Open the app with a fresh dictation request, so it arms a warm session.
@@ -58,6 +61,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .inKeyboard(.microphone): "The keyboard couldn't use the microphone."
         case .inKeyboard(.recognition): "The keyboard couldn't transcribe that."
         case .inKeyboard(.stoppedEarly): "Recording stopped early."
+        case let .cannotDictateHere(blocker): "\(blocker.handoffReason ?? "Can't dictate here")."
         }
     }
 
@@ -71,6 +75,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .dictation(.transcription): "Open YapStack to fix it."
         case .inKeyboard(.microphone): "Dictate in YapStack instead."
         case .inKeyboard(.recognition), .inKeyboard(.stoppedEarly): "The audio is saved in YapStack."
+        case .cannotDictateHere: "Open YapStack to dictate there."
         }
     }
 
@@ -82,17 +87,9 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .dictation: .openApp
         case .inKeyboard(.microphone): .dictateInApp
         case .inKeyboard: .openApp
+        case .cannotDictateHere: .dictateInApp
         }
     }
-}
-
-/// Why the keyboard's own dictation produced no text. Audio that was captured is sealed for the
-/// app, which lists it as a keyboard recording and transcribes it.
-public enum InKeyboardFailure: Equatable, Sendable {
-    case microphone
-    case recognition
-    /// The page stopped the microphone itself, or another app took it.
-    case stoppedEarly
 }
 
 /// Who is recording the current dictation, so the keyboard names the right one.

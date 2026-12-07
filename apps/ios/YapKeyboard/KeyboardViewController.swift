@@ -203,6 +203,7 @@ final class KeyboardViewController: UIInputViewController {
             switch DictationRoute.decide(warmSessionReady: warm, inKeyboard: readiness) {
             case .warmSession: dictateThroughSession(exchange)
             case .inKeyboard: dictateHere()
+            case let .cannotDictateHere(blocker): state.phase = .failed(.cannotDictateHere(blocker))
             case .openApp:
                 let request = DictationRequest()
                 try? exchange.pendingRequest.write(request.id)
@@ -272,18 +273,17 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func finishHere(_ outcome: InKeyboardDictation.Outcome) {
+    private func finishHere(_ outcome: InKeyboardOutcome) {
         var holdOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey)
         defer { holdOff.save(to: .standard, key: Self.holdOffKey) }
         state.liveText = LiveText()
+        holdOff.record(outcome)
         switch outcome {
         case let .text(text):
-            holdOff.recordSuccess()
             insert(text)
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech)))
         case let .failed(failure):
-            holdOff.recordFailure()
             state.phase = .failed(.inKeyboard(failure))
         case .discarded, .setAside:
             if state.phase != .idle { state.phase = .idle }
