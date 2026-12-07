@@ -307,14 +307,27 @@ fn sweep_orphaned_recordings(conn: &rusqlite::Connection, me: Option<&str>) {
          WHERE status = 'recording' \
            AND {not_foreign} \
            AND NOT (({empty_clause}) AND {delete_eligible}) \
-           AND ((?1 IS NOT NULL AND recording_device_id IS ?1) OR ({stale_clause}))"
+           AND ((?1 IS NOT NULL AND recording_device_id IS ?1) OR ({stale_clause})) \
+         RETURNING id"
     );
-    let completed = conn
-        .execute(&update_sql, rusqlite::params![me, stale_modifier])
+    let interrupted: Vec<String> = conn
+        .prepare(&update_sql)
+        .and_then(|mut stmt| {
+            stmt.query_map(rusqlite::params![me, stale_modifier], |row| row.get(0))?
+                .collect()
+        })
         .unwrap_or_else(|e| {
             tracing::warn!("sweep_orphaned_recordings: finalize failed: {e}");
-            0
+            Vec::new()
         });
+    for id in &interrupted {
+        crate::recording_journal::record(
+            id,
+            None,
+            crate::recording_journal::RecordingJournalEvent::Interrupted,
+        );
+    }
+    let completed = interrupted.len();
 
     tracing::info!(
         sync_off = me.is_none(),

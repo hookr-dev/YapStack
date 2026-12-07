@@ -1,0 +1,228 @@
+import type { ReactNode } from "react";
+import { toast } from "sonner";
+import { DictationBubble } from "@/components/DictationBubble";
+import { RecordingIndicator } from "@/components/RecordingIndicator";
+import { RecordingBeacon } from "@/components/RecordingBeacon";
+import { TitleBar } from "@/components/TitleBar";
+import { NoteCardList } from "@/components/NoteCardList";
+import { Toaster } from "@/components/ui/sonner";
+import { EVENTS, emitEvent, type BubbleState } from "@/lib/events";
+import type { useAppStore } from "@/stores/appStore";
+import { seededLibrary, type Library } from "./library";
+import { EmitOnMount } from "./EmitOnMount";
+
+type AppState = ReturnType<typeof useAppStore.getState>;
+
+/** One named UI state. A frame renders it in isolation: `store` is merged into
+ *  the app store and `library` backs the database before `render` mounts. */
+export interface GalleryState {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  store?: () => Partial<AppState>;
+  library?: (now: number) => Library;
+  render: () => ReactNode;
+}
+
+export interface GalleryGroup {
+  title: string;
+  states: GalleryState[];
+}
+
+const capturing = { state: "Capturing", mic_active: true, system_audio_active: true, error_message: null } as const;
+const engineReady: () => Partial<AppState> = () => ({ enginePhase: "ready", captureStatus: capturing });
+
+// Keyed by BubbleState so a new bubble state fails typecheck until it is added here.
+const bubbleLabels: Record<BubbleState, string> = {
+  recording: "Recording",
+  transcribing: "Transcribing",
+  processing: "Processing (AI rewrite)",
+  pasted: "Pasted",
+  copied: "Copied",
+  "note-created": "Note created",
+  "no-speech": "No speech",
+  "no-input": "No audio input",
+  error: "Failed",
+  cancelled: "Cancelled",
+};
+
+function bubble(id: string, label: string, state: BubbleState, slotName?: string): GalleryState {
+  const emit = () => void emitEvent(EVENTS.DICTATION_STATE, { state, slotName });
+  return {
+    id,
+    label,
+    width: 240,
+    height: 64,
+    render: () => (
+      <>
+        <DictationBubble />
+        <EmitOnMount run={emit} />
+      </>
+    ),
+  };
+}
+
+const emitIndicatorActive = () => void emitEvent(EVENTS.RECORDING_INDICATOR_ACTIVE, true);
+
+const sessionList = (): ReactNode => (
+  <div className="flex h-screen flex-col bg-background">
+    <NoteCardList />
+  </div>
+);
+
+function showToast(fire: () => void): () => ReactNode {
+  return () => (
+    <>
+      <Toaster position="top-center" offset={16} />
+      <EmitOnMount run={fire} />
+    </>
+  );
+}
+
+const persistent = { duration: Infinity } as const;
+
+export const GALLERY: GalleryGroup[] = [
+  {
+    title: "Dictation bubble",
+    states: [
+      ...(Object.keys(bubbleLabels) as BubbleState[]).map((s) =>
+        bubble(`bubble-${s}`, bubbleLabels[s], s),
+      ),
+      bubble("bubble-recording-slot", "Recording, named slot", "recording", "Email"),
+    ],
+  },
+  {
+    title: "Recording indicator",
+    states: [
+      {
+        id: "indicator-active",
+        label: "Active",
+        width: 64,
+        height: 96,
+        render: () => (
+          <>
+            <RecordingIndicator />
+            <EmitOnMount run={emitIndicatorActive} />
+          </>
+        ),
+      },
+    ],
+  },
+  {
+    title: "Recording beacon",
+    states: [
+      {
+        id: "beacon-recording",
+        label: "Recording",
+        width: 280,
+        height: 64,
+        store: () => ({ activeSessionId: "ses-live", activeSessionStartTime: Date.now() - 754_000 }),
+        render: () => <div className="p-2"><RecordingBeacon /></div>,
+      },
+      {
+        id: "beacon-finalizing",
+        label: "Finalizing",
+        width: 280,
+        height: 64,
+        store: () => ({ activeSessionId: "ses-live", activeSessionStartTime: Date.now(), sessionStopping: true }),
+        render: () => <div className="p-2"><RecordingBeacon /></div>,
+      },
+    ],
+  },
+  {
+    title: "Title bar status",
+    states: ([
+      { id: "titlebar-setting-up", label: "Setting up", store: () => ({ enginePhase: "idle" }) },
+      { id: "titlebar-downloading", label: "Downloading model", store: () => ({ enginePhase: "downloading", modelDownloadProgress: 42 }) },
+      { id: "titlebar-loading", label: "Loading engine", store: () => ({ enginePhase: "initializing" }) },
+      {
+        id: "titlebar-preparing",
+        label: "Preparing model (first load)",
+        store: () => ({
+          enginePhase: "initializing",
+          initializingParakeet: { variant: "TdtV3CoreMl", startedAt: Date.now() - 10_000 },
+        }),
+      },
+      { id: "titlebar-engine-error", label: "Engine error", store: () => ({ enginePhase: "error", engineError: "Couldn't load the speech model" }) },
+      { id: "titlebar-ready", label: "Engine ready, capture off", store: () => ({ enginePhase: "ready" }) },
+      { id: "titlebar-listening", label: "Listening (Rewind on)", store: engineReady },
+      {
+        id: "titlebar-capture-error",
+        label: "Capture error",
+        store: () => ({
+          enginePhase: "ready",
+          captureStatus: { ...capturing, state: "Error", error_message: "Microphone access was denied" },
+        }),
+      },
+    ] satisfies Omit<GalleryState, "width" | "height" | "render">[]).map((s) => ({
+      ...s,
+      width: 760,
+      height: 38,
+      render: () => <TitleBar />,
+    })),
+  },
+  {
+    title: "Session list",
+    states: ([
+      { id: "list-waiting", label: "Empty, engine not ready", render: sessionList },
+      { id: "list-empty", label: "Empty, ready", store: engineReady, render: sessionList },
+      {
+        id: "list-empty-rewind",
+        label: "Empty, ready with Rewind buffer",
+        store: () => ({
+          ...engineReady(),
+          bufferInfo: {
+            mic: {
+              capacity_samples: 0,
+              samples_written: 0,
+              available_samples: 0,
+              capacity_seconds: 300,
+              available_seconds: 300,
+              sample_rate: 16_000,
+              channels: 1,
+            },
+            system: null,
+          },
+        }),
+        render: sessionList,
+      },
+      { id: "list-pinned-empty", label: "No pinned notes", store: () => ({ listFilter: { type: "pinned" } }), render: sessionList },
+      {
+        id: "list-seeded",
+        label: "Seeded library",
+        library: seededLibrary,
+        store: () => ({ ...engineReady(), sessions: seededLibrary(Date.now()).sessions }),
+        render: sessionList,
+      },
+      { id: "dictations-empty", label: "Dictation history, empty", store: () => ({ listFilter: { type: "dictation" } }), render: sessionList },
+      {
+        id: "dictations-seeded",
+        label: "Dictation history, seeded",
+        library: seededLibrary,
+        store: () => ({ listFilter: { type: "dictation" } }),
+        render: sessionList,
+      },
+    ] satisfies Omit<GalleryState, "width" | "height">[]).map((s) => ({ ...s, width: 380, height: 460 })),
+  },
+  {
+    title: "Toasts",
+    states: ([
+      { id: "toast-success", label: "Success", render: showToast(() => toast.success("Saved to notes", persistent)) },
+      { id: "toast-info", label: "Info", render: showToast(() => toast.info("Note updated on another device — your version was saved", persistent)) },
+      {
+        id: "toast-warning",
+        label: "Warning with description",
+        render: showToast(() =>
+          toast.warning("Some shortcuts couldn't be registered", {
+            ...persistent,
+            description: "Dictate — likely claimed by another app. Rebind in Settings > Shortcuts.",
+          }),
+        ),
+      },
+      { id: "toast-error", label: "Error", render: showToast(() => toast.error("Transcription engine is not ready.", persistent)) },
+    ] satisfies Omit<GalleryState, "width" | "height">[]).map((s) => ({ ...s, width: 420, height: 120 })),
+  },
+];
+
+export const STATES_BY_ID = new Map(GALLERY.flatMap((g) => g.states).map((s) => [s.id, s]));
