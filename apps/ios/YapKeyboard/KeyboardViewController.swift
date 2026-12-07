@@ -156,7 +156,6 @@ final class KeyboardViewController: UIInputViewController {
         state.onDictate = { [weak self] in self?.dictate() }
         state.onStop = { [weak self] in self?.stop() }
         state.onDiscard = { [weak self] in self?.discard() }
-        state.onCancel = { [weak self] in self?.discard() }
         state.onEndSession = { [weak self] in self?.endSession() }
         state.onUndo = { [weak self] in self?.undo() }
         state.onInsertRecent = { [weak self] item in self?.insert(item.text) }
@@ -301,7 +300,7 @@ final class KeyboardViewController: UIInputViewController {
         guard
             let exchange,
             let pending = exchange.pendingRequest.read(),
-            let result = try? exchange.mailbox.take(requestID: pending)
+            let result = exchange.mailbox.take(requestID: pending)
         else { return }
         exchange.pendingRequest.clear()
         stopLevel()
