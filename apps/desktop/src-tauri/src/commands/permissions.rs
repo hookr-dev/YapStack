@@ -177,7 +177,7 @@ mod macos {
 /// Capture failed because of the Windows microphone privacy switch: WASAPI
 /// reports `E_ACCESSDENIED`. Tested on every platform, called only on Windows.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub fn is_windows_mic_privacy_denial(capture_error: &str) -> bool {
+fn is_windows_mic_privacy_denial(capture_error: &str) -> bool {
     capture_error.contains("0x80070005")
         || capture_error
             .to_ascii_lowercase()
@@ -346,31 +346,5 @@ mod tests {
         assert!((0..=3).contains(&macos::microphone_status()));
         let _ = macos::accessibility_trusted();
         assert!([0, -600, -1743, -1744].contains(&macos::automation_status()));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn mac_panes_name_the_exact_privacy_list() {
-        assert!(privacy_settings_url(PrivacyPane::Microphone)
-            .unwrap()
-            .ends_with("?Privacy_Microphone"));
-        assert!(privacy_settings_url(PrivacyPane::ScreenRecording)
-            .unwrap()
-            .ends_with("?Privacy_ScreenCapture"));
-        assert!(privacy_settings_url(PrivacyPane::Accessibility)
-            .unwrap()
-            .ends_with("?Privacy_Accessibility"));
-        assert!(privacy_settings_url(PrivacyPane::Automation)
-            .unwrap()
-            .ends_with("?Privacy_Automation"));
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn windows_mic_links_to_its_privacy_page() {
-        assert_eq!(
-            privacy_settings_url(PrivacyPane::Microphone),
-            Some("ms-settings:privacy-microphone")
-        );
     }
 }

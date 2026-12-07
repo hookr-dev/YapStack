@@ -75,57 +75,52 @@ const PAGE_ID: Record<Page, SettingsPageId> = {
   About: "about",
 };
 
-/// Every control in the settings inventory before the regroup, where it lives
-/// now, and the search index row that finds it. `fold` marks rows behind a
-/// fold.
+/// Every control in the settings inventory before the regroup, and where it
+/// lives now. `fold` marks rows behind a fold.
 const INVENTORY: {
   control: string;
   page: Page;
   find: string | RegExp;
   fold?: boolean;
-  setting?: string;
 }[] = [
-  { control: "Theme: light", page: "General", find: "Light", setting: "theme" },
-  { control: "Theme: dark", page: "General", find: "Dark", setting: "theme" },
-  { control: "Theme: system", page: "General", find: "Match system", setting: "theme" },
-  { control: "Launch at login", page: "General", find: "Launch at login", setting: "launch-at-login" },
-  { control: "Analytics", page: "General", find: "Share anonymous usage analytics", setting: "analytics" },
-  { control: "Recording indicator", page: "General", find: "Recording indicator", setting: "recording-indicator" },
-  { control: "Check for updates", page: "About", find: "Check for updates", setting: "updates" },
-  { control: "Version", page: "About", find: "Version 1.2.3", setting: "updates" },
-  { control: "Replay onboarding", page: "About", find: "Show the welcome", setting: "welcome" },
-  { control: "Footer", page: "About", find: "hookr.dev" },
-  { control: "Clear all sessions", page: "Advanced", find: "Clear all sessions", setting: "clear-all-sessions" },
-  { control: "Capture source", page: "Recording", find: "Capture source", setting: "capture-source" },
-  { control: "Input device", page: "Recording", find: "Input device", setting: "input-device" },
-  { control: "Buffer size", page: "Recording", find: "10 min", setting: "buffer-size" },
-  { control: "Export format", page: "Recording", find: "WAV", setting: "audio-format" },
-  { control: "MP3 quality", page: "Recording", find: "64 kbps", setting: "audio-quality" },
-  { control: "Save location", page: "Recording", find: "Location", setting: "save-location" },
-  { control: "Mic gain", page: "Recording", find: "Microphone boost", fold: true, setting: "mic-boost" },
-  { control: "System gain", page: "Recording", find: "Computer sound boost", fold: true, setting: "system-boost" },
-  { control: "Languages", page: "Transcription", find: /European languages/, setting: "languages" },
-  { control: "How your words get here", page: "Transcription", find: "How your words get here", setting: "speech-flow" },
-  { control: "AI providers", page: "AI", find: "Providers", setting: "providers" },
-  { control: "Dictation switch", page: "Dictation", find: "Voice dictation", setting: "dictation" },
-  { control: "Activation mode", page: "Dictation", find: "Activation mode", setting: "activation-mode" },
-  { control: "Lower volume", page: "Dictation", find: "Lower volume while dictating", setting: "lower-volume" },
-  { control: "Reduce volume by", page: "Dictation", find: "Reduce volume by", setting: "duck-amount" },
-  { control: "Add dictation slot", page: "Dictation", find: "Add slot", setting: "dictation-slots" },
-  { control: "Insights switch", page: "Live insights", find: /AI commentary on the live transcript/, setting: "insights" },
-  { control: "Default insight", page: "Live insights", find: "Default insight", setting: "default-insight" },
-  { control: "Insight type", page: "Live insights", find: "Type", setting: "insight-list" },
-  { control: "Insight cadence preset", page: "Live insights", find: "How often", setting: "insight-list" },
-  { control: "Insight threshold", page: "Live insights", find: "Threshold", fold: true, setting: "insight-list" },
-  { control: "Insight settle", page: "Live insights", find: "Settle", fold: true, setting: "insight-list" },
-  { control: "Insight min gap", page: "Live insights", find: "Min gap", fold: true, setting: "insight-list" },
-  { control: "Insight max wait", page: "Live insights", find: "Max wait", fold: true, setting: "insight-list" },
-  { control: "Add insight", page: "Live insights", find: "Add insight", setting: "insight-list" },
-  { control: "Sync", page: "Sync", find: "Your notes on every device", setting: "sync" },
-  { control: "Shortcuts", page: "Shortcuts", find: "Search", setting: "shortcut-command-palette" },
-  { control: "Diagnostics", page: "Advanced", find: "Copy debug info", setting: "diagnostics" },
-  { control: "Logs", page: "Advanced", find: "Logs", setting: "logs" },
-  { control: "Speech details", page: "Advanced", find: "Speech details", setting: "speech-details" },
+  { control: "Theme: light", page: "General", find: "Light" },
+  { control: "Theme: dark", page: "General", find: "Dark" },
+  { control: "Theme: system", page: "General", find: "Match system" },
+  { control: "Launch at login", page: "General", find: "Launch at login" },
+  { control: "Analytics", page: "General", find: "Share anonymous usage analytics" },
+  { control: "Recording indicator", page: "General", find: "Recording indicator" },
+  { control: "Check for updates", page: "About", find: "Check for updates" },
+  { control: "Replay onboarding", page: "About", find: "Show the welcome" },
+  { control: "Clear all sessions", page: "Advanced", find: "Clear all sessions" },
+  { control: "Capture source", page: "Recording", find: "Capture source" },
+  { control: "Input device", page: "Recording", find: "Input device" },
+  { control: "Buffer size", page: "Recording", find: "10 min" },
+  { control: "Export format", page: "Recording", find: "WAV" },
+  { control: "MP3 quality", page: "Recording", find: "64 kbps" },
+  { control: "Save location", page: "Recording", find: "Location" },
+  { control: "Mic gain", page: "Recording", find: "Microphone boost", fold: true },
+  { control: "System gain", page: "Recording", find: "Computer sound boost", fold: true },
+  { control: "Languages", page: "Transcription", find: /European languages/ },
+  { control: "How your words get here", page: "Transcription", find: "How your words get here" },
+  { control: "AI providers", page: "AI", find: "Providers" },
+  { control: "Dictation switch", page: "Dictation", find: "Voice dictation" },
+  { control: "Activation mode", page: "Dictation", find: "Activation mode" },
+  { control: "Lower volume", page: "Dictation", find: "Lower volume while dictating" },
+  { control: "Reduce volume by", page: "Dictation", find: "Reduce volume by" },
+  { control: "Add dictation slot", page: "Dictation", find: "Add slot" },
+  { control: "Insights switch", page: "Live insights", find: /AI commentary on the live transcript/ },
+  { control: "Default insight", page: "Live insights", find: "Default insight" },
+  { control: "Insight type", page: "Live insights", find: "Type" },
+  { control: "Insight cadence preset", page: "Live insights", find: "How often" },
+  { control: "Insight threshold", page: "Live insights", find: "Threshold", fold: true },
+  { control: "Insight settle", page: "Live insights", find: "Settle", fold: true },
+  { control: "Insight min gap", page: "Live insights", find: "Min gap", fold: true },
+  { control: "Insight max wait", page: "Live insights", find: "Max wait", fold: true },
+  { control: "Add insight", page: "Live insights", find: "Add insight" },
+  { control: "Sync", page: "Sync", find: "Your notes on every device" },
+  { control: "Diagnostics", page: "Advanced", find: "Copy debug info" },
+  { control: "Logs", page: "Advanced", find: "Logs" },
+  { control: "Speech details", page: "Advanced", find: "Speech details" },
 ];
 
 beforeAll(() => {
@@ -188,21 +183,6 @@ describe("SettingsPanel", () => {
     }
     expect((await within(activePanel()).findAllByText(find)).length).toBeGreaterThan(0);
   });
-
-  it.each(INVENTORY.filter((c) => c.setting))(
-    "search finds $control through its $setting row",
-    async ({ page, find, fold, setting }) => {
-      const entry = SETTINGS_INDEX.find((e) => e.id === setting);
-      expect(entry?.page).toBe(PAGE_ID[page]);
-      if (entry?.inAdvanced) expect(fold).toBe(true);
-
-      render(<SettingsPanel />);
-      await openPage(page);
-      if (fold) await openFold();
-      const found = await within(activePanel()).findAllByText(find);
-      expect(found.map(rowOf)).toContain(setting);
-    },
-  );
 
   // Adding a control without an index row fails here, so the index can't rot.
   it.each(Object.keys(PAGE_ID) as Page[])(

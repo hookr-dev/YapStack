@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { SetupRow, SetupStepId } from "@/lib/setup-checklist";
-import { isMac } from "@/lib/utils";
+import { isMac, shortcutKeyParts, type KeyPart } from "@/lib/utils";
 
 /// What every step can read about the flow and do to move through it.
 export interface SetupFlow {
@@ -23,37 +23,30 @@ export function useSetupFlow(): SetupFlow {
   return flow;
 }
 
-export interface ShortcutKey {
-  glyph: string;
-  /// The modifier's name under its symbol on a Mac keycap.
-  word: string;
+export interface ShortcutKey extends KeyPart {
   matches: (e: KeyboardEvent) => boolean;
 }
 
+/// The `KeyboardEvent.key` of each global-shortcut modifier.
+const MODIFIER_EVENT_KEY: Record<string, string> = {
+  Control: "Control",
+  CommandOrControl: isMac ? "Meta" : "Control",
+  Shift: "Shift",
+  Alt: "Alt",
+};
+
 /// A global shortcut binding ("Control+Shift+D") as keycaps, and how to spot
 /// each key being pressed.
-export function shortcutKeys(binding: string): ShortcutKey[] {
-  return binding.split("+").map((part) => {
-    const modifier = (symbol: string, word: string, name: string, eventKey: string) => ({
-      glyph: isMac ? symbol : name,
-      word: isMac ? word : "",
-      matches: (e: KeyboardEvent) => e.key === eventKey,
-    });
-    switch (part) {
-      case "Control":
-        return modifier("⌃", "control", "Ctrl", "Control");
-      case "CommandOrControl":
-        return isMac ? modifier("⌘", "command", "", "Meta") : modifier("", "", "Ctrl", "Control");
-      case "Shift":
-        return modifier("⇧", "shift", "Shift", "Shift");
-      case "Alt":
-        return modifier("⌥", "option", "Alt", "Alt");
-      default:
-        return {
-          glyph: part,
-          word: "",
-          matches: (e: KeyboardEvent) => e.code === part || e.code === `Key${part}` || e.code === `Digit${part}`,
-        };
-    }
+export function shortcutKeycaps(binding: string): ShortcutKey[] {
+  const parts = shortcutKeyParts(binding);
+  return binding.split("+").map((part, i) => {
+    const eventKey = MODIFIER_EVENT_KEY[part];
+    return {
+      ...parts[i],
+      matches: eventKey
+        ? (e: KeyboardEvent) => e.key === eventKey
+        : (e: KeyboardEvent) =>
+            e.code === part || e.code === `Key${part}` || e.code === `Digit${part}`,
+    };
   });
 }

@@ -14,7 +14,6 @@ import type { ShortcutDefinition } from "@/lib/shortcuts";
 import {
   formatGlobalShortcutDisplay,
   formatShortcutDisplay,
-  globalShortcutKeys,
   shortcutKeys,
 } from "@/lib/utils";
 import { Globe, RotateCcw } from "lucide-react";
@@ -56,9 +55,7 @@ function ShortcutRow({
     ? formatGlobalShortcutDisplay(binding)
     : formatShortcutDisplay(binding);
 
-  const keys = shortcut.isGlobal
-    ? globalShortcutKeys(binding)
-    : shortcutKeys(binding);
+  const keys = shortcutKeys(binding);
 
   return (
     <SettingRow

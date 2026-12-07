@@ -63,7 +63,7 @@ export function TitleBar() {
             >
               <ArrowLeft className="size-3.75" />
             </Button>
-            <span className="ml-1.5 text-body font-semibold" data-tauri-drag-region>
+            <span className="ml-1.5 text-sm font-semibold" data-tauri-drag-region>
               Settings
             </span>
           </>

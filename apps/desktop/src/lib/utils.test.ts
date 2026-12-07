@@ -5,11 +5,13 @@ import {
   formatTime,
   formatElapsed,
   formatShortcutDisplay,
+  formatGlobalShortcutDisplay,
   formatRelativeTime,
   getDayLabel,
   groupSessionsByDay,
   countWords,
   cn,
+  shortcutKeyParts,
 } from "./utils";
 
 describe("countWords", () => {
@@ -177,7 +179,38 @@ describe("formatShortcutDisplay", () => {
   });
 });
 
+describe("shortcutKeyParts", () => {
+  const key = (glyph: string, word = "") => ({ glyph, word });
+  it.each([
+    ["mod+shift+n", true, [key("⌘", "command"), key("⇧", "shift"), key("N")]],
+    ["mod+shift+n", false, [key("Ctrl"), key("Shift"), key("N")]],
+    ["CommandOrControl+Alt+Space", true, [key("⌘", "command"), key("⌥", "option"), key("Space")]],
+    ["CommandOrControl+Alt+Space", false, [key("Ctrl"), key("Alt"), key("Space")]],
+    ["Control+Shift+D", true, [key("⌃", "control"), key("⇧", "shift"), key("D")]],
+    ["Control+Shift+D", false, [key("Ctrl"), key("Shift"), key("D")]],
+    ["mod+backspace", true, [key("⌘", "command"), key("⌫")]],
+    ["mod+backspace", false, [key("Ctrl"), key("Backspace")]],
+    ["Escape", true, [key("⎋")]],
+    ["escape", false, [key("Esc")]],
+  ] as const)("%s on mac=%s", (binding, mac, parts) => {
+    expect(shortcutKeyParts(binding, mac)).toEqual(parts);
+  });
+});
+
+describe("formatGlobalShortcutDisplay", () => {
+  // jsdom isn't a Mac, so keys join with "+".
+  it("joins a global binding's keys, or says it is unset", () => {
+    expect(formatGlobalShortcutDisplay("CommandOrControl+Shift+N")).toBe("Ctrl+Shift+N");
+    expect(formatGlobalShortcutDisplay("")).toBe("Not set");
+  });
+});
+
 describe("cn", () => {
+  it("keeps a custom font size next to a text colour, and merges two sizes", () => {
+    expect(cn("text-2xs", "text-muted-foreground")).toBe("text-2xs text-muted-foreground");
+    expect(cn("text-sm", "text-2xs")).toBe("text-2xs");
+  });
+
   it("merges class names", () => {
     expect(cn("foo", "bar")).toBe("foo bar");
   });

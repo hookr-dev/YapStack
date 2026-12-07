@@ -52,7 +52,9 @@ pub async fn test_agent_connection(client: AgentClient) -> Result<HandshakeVerdi
     })
 }
 
-/// What one app may read. Mirrors `yapstack_library::View`.
+/// What one app may read, as the frontend sees it. Mirrors
+/// `yapstack_library::View`, whose snake_case serde form is the `agents.json`
+/// file format, so the camelCase IPC shape needs its own type.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentView {
@@ -218,4 +220,35 @@ pub async fn get_agent_activity(app: AppHandle) -> Result<AgentActivity, Command
 #[specta::specta]
 pub fn clear_agent_activity(app: AppHandle) -> Result<(), CommandError> {
     activity::clear(&app_dir(&app)?).map_err(io_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_view_carries_each_view_field_under_its_camel_case_name() {
+        let view = View {
+            transcripts: false,
+            notes: true,
+            dictations: false,
+            dictations_sent_elsewhere: true,
+            raw_dictation_text: true,
+            hidden_folders: vec!["f1".into()],
+        };
+        let json = serde_json::to_value(AgentView::from(view.clone())).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "transcripts": false,
+                "notes": true,
+                "dictations": false,
+                "dictationsSentElsewhere": true,
+                "rawDictationText": true,
+                "hiddenFolders": ["f1"],
+            })
+        );
+        let back: AgentView = serde_json::from_value(json).unwrap();
+        assert_eq!(View::from(back), view);
+    }
 }

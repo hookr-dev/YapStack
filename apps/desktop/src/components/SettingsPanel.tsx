@@ -163,7 +163,7 @@ export function SettingsPanel() {
   }, [settingsRequest, setSettingsRequest]);
 
   return (
-    <div ref={rootRef} className="flex min-h-0 flex-1 text-body">
+    <div ref={rootRef} className="flex min-h-0 flex-1 text-sm">
       <Tabs
         value={page}
         onValueChange={(v) => openPage(v as SettingsPageId)}

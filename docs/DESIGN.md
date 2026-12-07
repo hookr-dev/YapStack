@@ -140,7 +140,7 @@ These are debt, recorded so nobody copies them. They are not part of the system 
 **Character:** native and compact. Hierarchy comes from weight (`font-medium` is the workhorse, `font-semibold` for headings) and ink level (`foreground` vs `muted-foreground`), rarely from size.
 
 ### Hierarchy
-Tailwind's default scale plus two tokens: `--text-2xs` (11px), the floor, and `--text-body` (14px / 20px), the settings row size (owner ruling 8: settings rows are readable at 14px).
+Tailwind's default scale plus one token: `--text-2xs` (11px), the floor. Settings rows use `text-sm` (14px / 20px) (owner ruling 8: settings rows are readable at 14px). `--text-body` was removed: duplicate of text-sm.
 - **Title** (600, `text-lg` 18/28): dialog and view titles.
 - **Body** (400 to 500, `text-sm` 14/20): buttons, inputs, select items, settings rows.
 - **UI text** (400 to 500, `text-xs` 12/16): the dominant size, about 260 uses: lists, menus, metadata, badges.
@@ -265,7 +265,7 @@ The owner ruled on the design-audit questions. Each ruling is recorded in the `d
 5. **Resume recording uses `--record`.** The session list's live dot stays `--capture`.
 6. **`--success` is deleted.** It had no lasting consumer; brief outcomes (Pasted, Copied) are ink.
 7. **No amber for warnings.** Warnings are neutral ink with an icon, or `destructive` for failures. Speakers and badges use the `--category-*` set.
-8. **Settings rows are readable at 14px** (`--text-body`, added with the settings refresh).
+8. **Settings rows are readable at 14px** (`text-sm`; the `--text-body` token added with the settings refresh was removed as a duplicate of text-sm).
 
 9. **Green Ready dot restored (2026-12-04, later the same day).** The on-and-healthy status dot is green again, on every surface that shows Rewind's status, and its label is "Ready"; hovering it or opening the status card says what Rewind is keeping. This narrows ruling 6: there is still no general success hue, but `--ready` exists for this one state only, never for warnings, buttons or text.
 
