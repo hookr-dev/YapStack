@@ -67,6 +67,8 @@ export function PracticeStep() {
   // Words dictated here are typed into the field rather than pasted.
   const typeIn = useCallback((dictated: string) => {
     const words = dictated.split(/\s+/).filter(Boolean);
+    if (words.length === 0) return;
+    window.clearInterval(typingRef.current);
     let i = 0;
     const timer = window.setInterval(() => {
       const word = words[i++];

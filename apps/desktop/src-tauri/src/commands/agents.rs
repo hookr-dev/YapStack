@@ -226,29 +226,73 @@ pub fn clear_agent_activity(app: AppHandle) -> Result<(), CommandError> {
 mod tests {
     use super::*;
 
+    /// One fixture per privacy toggle, each with only that toggle on, so
+    /// swapping any two fields in either `From` impl fails.
     #[test]
     fn agent_view_carries_each_view_field_under_its_camel_case_name() {
-        let view = View {
+        let off = View {
             transcripts: false,
-            notes: true,
+            notes: false,
             dictations: false,
-            dictations_sent_elsewhere: true,
-            raw_dictation_text: true,
-            hidden_folders: vec!["f1".into()],
+            dictations_sent_elsewhere: false,
+            raw_dictation_text: false,
+            hidden_folders: vec![],
         };
-        let json = serde_json::to_value(AgentView::from(view.clone())).unwrap();
-        assert_eq!(
-            json,
-            serde_json::json!({
+        let one_on: [(&str, View); 5] = [
+            (
+                "transcripts",
+                View {
+                    transcripts: true,
+                    ..off.clone()
+                },
+            ),
+            (
+                "notes",
+                View {
+                    notes: true,
+                    ..off.clone()
+                },
+            ),
+            (
+                "dictations",
+                View {
+                    dictations: true,
+                    ..off.clone()
+                },
+            ),
+            (
+                "dictationsSentElsewhere",
+                View {
+                    dictations_sent_elsewhere: true,
+                    ..off.clone()
+                },
+            ),
+            (
+                "rawDictationText",
+                View {
+                    raw_dictation_text: true,
+                    ..off.clone()
+                },
+            ),
+        ];
+        for (name, view) in one_on {
+            let view = View {
+                hidden_folders: vec![name.into()],
+                ..view
+            };
+            let json = serde_json::to_value(AgentView::from(view.clone())).unwrap();
+            let mut expected = serde_json::json!({
                 "transcripts": false,
-                "notes": true,
+                "notes": false,
                 "dictations": false,
-                "dictationsSentElsewhere": true,
-                "rawDictationText": true,
-                "hiddenFolders": ["f1"],
-            })
-        );
-        let back: AgentView = serde_json::from_value(json).unwrap();
-        assert_eq!(View::from(back), view);
+                "dictationsSentElsewhere": false,
+                "rawDictationText": false,
+                "hiddenFolders": [name],
+            });
+            expected[name] = serde_json::Value::Bool(true);
+            assert_eq!(json, expected, "{name}");
+            let back: AgentView = serde_json::from_value(json).unwrap();
+            assert_eq!(View::from(back), view, "{name}");
+        }
     }
 }
