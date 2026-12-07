@@ -238,6 +238,9 @@ final class KeyboardViewController: UIInputViewController {
     /// Ends the warm session from the keyboard. The app confirms by clearing the session file.
     private func endSession() {
         DarwinNotificationObserver.post(DictationSignal.endRequested)
+        // The app clears the session when it ends it. If the app is gone, the file would keep
+        // the keyboard showing Ready, so End clears it too.
+        exchange?.session.clear()
         state.availability = .cold
     }
 
