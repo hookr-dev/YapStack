@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { YapStackIcon } from "@/components/YapStackIcon";
-import { EVENTS, listenEvent, type BubbleState } from "@/lib/events";
+import { EVENTS, emitEvent, listenEvent, type BubbleState } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { useShellPresence } from "@/hooks/useShellPresence";
 
@@ -83,11 +83,13 @@ export function DictationBubble() {
   const [state, setState] = useState<BubbleState>("recording");
   const [slotName, setSlotName] = useState<string>("");
   const presence = useShellPresence();
+  const [reason, setReason] = useState<string | null>(null);
   useOverlayStyles();
 
   useEffect(() => {
     const unlisten = listenEvent(EVENTS.DICTATION_STATE, (payload) => {
       setState(payload.state);
+      setReason(payload.reason ?? null);
       if (payload.slotName) {
         setSlotName(payload.slotName);
       }
@@ -102,20 +104,38 @@ export function DictationBubble() {
   const label =
     state === "recording" ? slotName || presence?.title : config.label;
 
+  const status = (
+    <div className="flex items-center gap-2.5">
+      <div
+        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full ring-2 ${config.ringColor} ${config.animate ?? ""} transition-colors duration-(--duration-state) ease-(--ease-state)`}
+      >
+        <YapStackIcon className="h-3.5 w-3.5 text-foreground translate-y-[0.5px]" />
+      </div>
+      <span
+        className={`text-[11px] font-medium ${config.textColor} whitespace-nowrap pr-1 transition-colors duration-(--duration-state) ease-(--ease-state)`}
+      >
+        {label}
+      </span>
+    </div>
+  );
+
   return (
     <div className="flex h-screen w-screen items-center justify-center bg-transparent">
-      <div className="flex items-center gap-2.5 rounded-full bg-background p-2 shadow-lg border border-border">
-        <div
-          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full ring-2 ${config.ringColor} ${config.animate ?? ""} transition-colors duration-(--duration-state) ease-(--ease-state)`}
-        >
-          <YapStackIcon className="h-3.5 w-3.5 text-foreground translate-y-[0.5px]" />
+      {reason === null ? (
+        <div className="rounded-full bg-background p-2 shadow-lg border border-border">{status}</div>
+      ) : (
+        <div className="flex max-w-[212px] flex-col items-start gap-1 rounded-2xl bg-background p-2 shadow-lg border border-border">
+          {status}
+          <p className="line-clamp-2 px-0.5 text-[11px] leading-snug text-muted-foreground">{reason}</p>
+          <button
+            type="button"
+            className="h-5 rounded-full bg-secondary px-2 text-[11px] font-medium text-secondary-foreground hover:bg-secondary/80"
+            onClick={() => emitEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS)}
+          >
+            Open provider
+          </button>
         </div>
-        <span
-          className={`text-[11px] font-medium ${config.textColor} whitespace-nowrap pr-1 transition-colors duration-(--duration-state) ease-(--ease-state)`}
-        >
-          {label}
-        </span>
-      </div>
+      )}
     </div>
   );
 }

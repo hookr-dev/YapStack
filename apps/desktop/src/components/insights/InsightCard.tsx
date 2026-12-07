@@ -11,6 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ModelPicker } from "@/components/ai/ModelPicker";
+import { inheritTarget } from "@/lib/ai-config";
 import { SettingRow } from "@/components/settings/SettingRow";
 import { Trash2 } from "lucide-react";
 import {
@@ -34,8 +35,7 @@ export function InsightCard({
   onUpdate: (id: string, updates: Partial<Insight>) => void;
   onDelete: (id: string) => void;
 }) {
-  const insightsDefault = useAppStore((s) => s.settings.aiConfig.usageDefaults.insights);
-  const defaultModel = useAppStore((s) => s.settings.aiConfig.defaultModel);
+  const inheritModel = useAppStore((s) => inheritTarget(s.settings.aiConfig, "insights"));
 
   const handleTypeChange = (next: InsightType) => {
     if (next === "custom") {
@@ -133,7 +133,7 @@ export function InsightCard({
             variant="field"
             modes="inherit"
             value={insight.model}
-            inheritTarget={insightsDefault === "inherit" ? defaultModel : insightsDefault}
+            inheritTarget={inheritModel}
             onChange={(next) => onUpdate(insight.id, { model: next })}
           />
         }

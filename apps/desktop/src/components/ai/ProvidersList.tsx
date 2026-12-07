@@ -191,7 +191,7 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
             <AlertDialogHeader>
               <AlertDialogTitle>Remove “{removing.provider.label}”?</AlertDialogTitle>
               <AlertDialogDescription asChild>
-                <div className="space-y-2 text-xs">
+                <div className="space-y-2 text-sm">
                   <p>Its API key and model list are deleted from this computer.</p>
                   {removing.affected.length > 0 && (
                     <>
@@ -425,24 +425,23 @@ function RenameDialog({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5 py-2">
-            <Label htmlFor="rename-label" className="text-xs text-muted-foreground">
+            <Label htmlFor="rename-label" className="text-sm text-muted-foreground">
               Name
             </Label>
             <Input
               id="rename-label"
               value={label}
               onChange={(e) => setLabel(e.target.value)}
-              className="h-8 text-xs"
               aria-invalid={taken}
               autoFocus
             />
             {taken ? (
-              <p className="text-[11px] text-destructive">
+              <p className="text-xs text-destructive">
                 Another {kindName} provider already uses this name.
               </p>
             ) : (
               changed && (
-                <p className="text-[11px] text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   Model choices on this computer that use “{provider.label}” move to “{trimmed}”.
                 </p>
               )
