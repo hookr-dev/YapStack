@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { dictationBinding } from "@/lib/shortcuts";
 import { relaunch } from "@tauri-apps/plugin-process";
 import {
   ChartColumn,
@@ -17,7 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import { YapStackIcon } from "@/components/YapStackIcon";
 import { ConnectFlow, type ConnectRequest } from "@/components/ai/ConnectFlow";
 import { ProvidersList } from "@/components/ai/ProvidersList";
-import { formatModelSize, recommendedModel } from "@/components/settings/speech-model";
+import { formatModelSize } from "@/components/settings/speech-model";
 import { SPEECH_MODEL_HOST, SPEECH_MODEL_NAME } from "@/components/settings/speech-copy";
 import { ANALYTICS_LABEL, ANALYTICS_SUMMARY } from "@/components/settings/privacy-copy";
 import { useSetupChecklist } from "@/hooks/useSetupChecklist";
@@ -42,7 +43,7 @@ import {
   Status,
   StepScreen,
 } from "./SetupFrame";
-import { SetupFlowContext, shortcutKeys, useSetupFlow, type SetupFlow } from "./setup-flow";
+import { SetupFlowContext, shortcutKeycaps, useSetupFlow, type SetupFlow } from "./setup-flow";
 import * as copy from "./welcome-copy";
 
 const ENTRY: Record<Exclude<WelcomeVisibility, "closed">, SetupEntry> = {
@@ -176,7 +177,9 @@ function SpeechStep() {
   const percent = useAppStore((s) => Math.round(s.modelDownloadProgress ?? 0));
   const engineError = useAppStore((s) => s.engineError);
   const autoSetup = useAppStore((s) => s.autoSetup);
-  const model = useAppStore((s) => recommendedModel(s.parakeetModels, s.settings.selectedParakeetVariant));
+  const model = useAppStore((s) =>
+    s.parakeetModels.find((m) => m.variant === s.recommendedParakeetVariant),
+  );
   const size = model ? formatModelSize(model.approximate_size_bytes) : null;
 
   let status = null;
@@ -279,7 +282,7 @@ function DoneStep({ askedSystemAudio }: { askedSystemAudio: boolean }) {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const bindings = useAppStore((s) => s.settings.shortcutBindings);
   const slot = useAppStore((s) => s.settings.dictation.slots[0]);
-  const dictate = slot ? (bindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? null) : null;
+  const dictate = slot ? dictationBinding(slot, bindings) || null : null;
   const paste = rows.find((r) => r.id === "paste")?.status;
 
   return (
@@ -306,7 +309,7 @@ function DoneStep({ askedSystemAudio }: { askedSystemAudio: boolean }) {
             title={
               <>
                 <span className="mr-1 inline-flex gap-[3px] align-[-3px]">
-                  {shortcutKeys(dictate).map((k, i) => (
+                  {shortcutKeycaps(dictate).map((k, i) => (
                     <kbd
                       key={i}
                       className="inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] bg-card px-[5px] font-sans text-2xs font-medium shadow-[0_0_0_0.5px_var(--border),0_1px_0_var(--border)]"

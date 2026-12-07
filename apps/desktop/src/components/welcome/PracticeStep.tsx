@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { dictationBinding } from "@/lib/shortcuts";
 import { Check, Keyboard } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { openPrivacyPane } from "@/lib/os-permissions";
 import { stepStatus } from "@/lib/setup-checklist";
 import { cn, isMac } from "@/lib/utils";
 import { DrawnCheck, ProgressBar, SMALL_BUTTON, Spinner, Status, StepScreen } from "./SetupFrame";
-import { shortcutKeys, useSetupFlow } from "./setup-flow";
+import { shortcutKeycaps, useSetupFlow } from "./setup-flow";
 import * as copy from "./welcome-copy";
 
 /// How long the field's pill holds a finished or failed state.
@@ -47,8 +48,8 @@ export function PracticeStep() {
   const hasDictated = stepStatus(rows, "practice") === "done";
 
   const slot = dictation.slots[0];
-  const binding = slot ? (bindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? "") : "";
-  const keys = useMemo(() => shortcutKeys(binding), [binding]);
+  const binding = slot ? dictationBinding(slot, bindings) : "";
+  const keys = useMemo(() => shortcutKeycaps(binding), [binding]);
 
   const [text, setText] = useState("");
   const [delivered, setDelivered] = useState(false);
@@ -56,6 +57,7 @@ export function PracticeStep() {
   const [held, setHeld] = useState<ReadonlySet<number>>(new Set());
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const holdingRef = useRef(false);
+  const typingRef = useRef<number | undefined>(undefined);
 
   const tried = delivered || hasDictated;
   // Only a Mac asks for the mic first; Windows' block shows as denied.
@@ -75,9 +77,16 @@ export function PracticeStep() {
         setHud({ kind: "message", text: copy.HUD_PASTED, ok: true });
       }
     }, WORD_MS);
+    typingRef.current = timer;
   }, []);
 
-  useEffect(() => () => setDictationTarget(null), []);
+  useEffect(
+    () => () => {
+      window.clearInterval(typingRef.current);
+      setDictationTarget(null);
+    },
+    [],
+  );
 
   useEffect(() => {
     const unlisten = listenEvent(EVENTS.DICTATION_STATE, ({ state }) => {
