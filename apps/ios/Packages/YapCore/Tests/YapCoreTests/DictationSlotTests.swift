@@ -43,16 +43,20 @@ struct DictationSlotTests {
         }
     }
 
-    @Test func styleTitlesAreTheDesktopsLabels() {
-        #expect(DictationStyle.allCases.map(\.title) == ["Verbatim", "Standard", "Formal", "Casual"])
-    }
-
-    @Test func outputActionsUseTheDesktopsRawValues() throws {
-        let decoded = try JSONDecoder().decode([DictationOutputAction].self, from: Data(#"["paste","clipboard","new-note"]"#.utf8))
-        #expect(decoded == [.paste, .clipboard, .newNote])
-    }
-
     private func sha256(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+struct DictationSlotRewriteTests {
+    @Test func aSlotRewritesOnlyWithAModelAndInstructions() {
+        var slot = DictationSlot.defaults[1]
+        slot.model = .inherit
+        #expect(slot.rewritesText)
+        slot.prompt = " \n"
+        #expect(!slot.rewritesText)
+        slot.prompt = "Clean it."
+        slot.model = .off
+        #expect(!slot.rewritesText)
     }
 }

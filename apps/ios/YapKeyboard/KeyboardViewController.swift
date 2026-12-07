@@ -369,7 +369,6 @@ final class KeyboardViewController: UIInputViewController {
         state.onDictate = { [weak self] in self?.dictate() }
         state.onStop = { [weak self] in self?.stop() }
         state.onDiscard = { [weak self] in self?.discard() }
-        state.onCancel = { [weak self] in self?.discard() }
         state.onEndSession = { [weak self] in self?.endSession() }
         state.onUndo = { [weak self] in self?.undo() }
         state.onInsertRecent = { [weak self] item in self?.insert(item.text) }
@@ -480,6 +479,7 @@ final class KeyboardViewController: UIInputViewController {
             switch DictationRoute.decide(warmSessionReady: warm, inKeyboard: readiness) {
             case .warmSession: dictateThroughSession(exchange, startedPrivate: startedPrivate)
             case .inKeyboard: dictateHere(startedPrivate: startedPrivate)
+            case let .cannotDictateHere(blocker): state.phase = .failed(.cannotDictateHere(blocker))
             case .openApp:
                 let request = DictationRequest()
                 writePending(request, startedPrivate: startedPrivate)
@@ -559,18 +559,17 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func finishHere(_ outcome: InKeyboardDictation.Outcome, startedPrivate: Bool) {
+    private func finishHere(_ outcome: InKeyboardOutcome, startedPrivate: Bool) {
         var holdOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey)
         defer { holdOff.save(to: .standard, key: Self.holdOffKey) }
         state.liveText = LiveText()
+        holdOff.record(outcome)
         switch outcome {
         case let .text(text):
-            holdOff.recordSuccess()
             deliver(text, startedPrivate: startedPrivate)
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech)))
         case let .failed(failure):
-            holdOff.recordFailure()
             state.phase = .failed(.inKeyboard(failure))
         case .discarded, .setAside:
             if state.phase != .idle { state.phase = .idle }
@@ -624,6 +623,9 @@ final class KeyboardViewController: UIInputViewController {
     /// Ends the warm session from the keyboard. The app confirms by clearing the session file.
     private func endSession() {
         DarwinNotificationObserver.post(DictationSignal.endRequested)
+        // The app clears the session when it ends it. If the app is gone, the file would keep
+        // the keyboard showing Ready, so End clears it too.
+        exchange?.session.clear()
         state.availability = .cold
     }
 
@@ -687,7 +689,7 @@ final class KeyboardViewController: UIInputViewController {
         guard
             let exchange,
             let pending = exchange.pendingRequest.read(),
-            let result = try? exchange.mailbox.take(requestID: pending)
+            let result = exchange.mailbox.take(requestID: pending)
         else { return }
         exchange.pendingRequest.clear()
         let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: exchange.origin.read())
@@ -770,7 +772,7 @@ final class KeyboardViewController: UIInputViewController {
         let snapshot = DocumentSnapshot(ProxyDocument(proxy: textDocumentProxy), edits: edits)
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            let result = await pipeline.rewrite(input, fieldNowPrivate: false)
+            let result = await pipeline.rewrite(input)
             guard !Task.isCancelled, rewrite?.token == token else { return }
             rewrite = nil
             memory.sample("rewrite end")
