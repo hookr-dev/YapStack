@@ -25,8 +25,7 @@ import {
   type SetupRowStatus,
 } from "@/lib/setup-checklist";
 import { getBinding } from "@/lib/shortcuts";
-import { openPrivacyPane } from "@/lib/os-permissions";
-import { PermissionHelper } from "./PermissionHelper";
+import { PermissionHelper, PrivacyPaneButton } from "./PermissionHelper";
 import { cn, formatGlobalShortcutDisplay } from "@/lib/utils";
 import * as copy from "./welcome-copy";
 
@@ -123,9 +122,7 @@ function ChecklistRow({
       return (
         <RowShell status={row.status} current={current} title={copy.WINDOWS_MIC_TITLE}>
           <p>{copy.WINDOWS_MIC_BODY}</p>
-          <Button size="xs" variant="outline" onClick={() => void openPrivacyPane("Microphone")}>
-            {copy.OPEN_WINDOWS_SETTINGS}
-          </Button>
+          <PrivacyPaneButton pane="Microphone" />
         </RowShell>
       );
     case "dictation":

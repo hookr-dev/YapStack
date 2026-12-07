@@ -5,13 +5,10 @@ import { Notice } from "@/components/Notice";
 import { PRESENCE_DOT } from "@/components/presence-dot";
 import { useCaptureLevelHistory } from "@/hooks/useCaptureLevels";
 import type { PresenceActionKind, ShellPresence } from "@/lib/tauri";
-import { cn, isWindows } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import { openPrivacyPane } from "@/lib/os-permissions";
-import {
-  HELPER_STEP,
-  OPEN_SYSTEM_SETTINGS,
-  OPEN_WINDOWS_SETTINGS,
-} from "@/components/welcome/welcome-copy";
+import { HELPER_STEP } from "@/components/welcome/welcome-copy";
+import { OPEN_PRIVACY_SETTINGS } from "@/components/welcome/PermissionHelper";
 import { rewindKeeping } from "@/lib/rewind-copy";
 import {
   BACKGROUND_CATCHING_UP,
@@ -123,7 +120,7 @@ function NeedsYou({
         title={presence.title}
         body={HELPER_STEP}
         action={{
-          label: isWindows ? OPEN_WINDOWS_SETTINGS : OPEN_SYSTEM_SETTINGS,
+          label: OPEN_PRIVACY_SETTINGS,
           run: () => openPrivacyPane("Microphone"),
         }}
         details={captureError}
