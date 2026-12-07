@@ -188,10 +188,21 @@ describe("shortcutKeyParts", () => {
     ["CommandOrControl+Alt+Space", false, [key("Ctrl"), key("Alt"), key("Space")]],
     ["Control+Shift+D", true, [key("⌃", "control"), key("⇧", "shift"), key("D")]],
     ["Control+Shift+D", false, [key("Ctrl"), key("Shift"), key("D")]],
-    ["mod+backspace", true, [key("⌘", "command"), key("⌫")]],
     ["mod+backspace", false, [key("Ctrl"), key("Backspace")]],
-    ["Escape", true, [key("⎋")]],
+    ["Escape", true, [key("Esc")]],
     ["escape", false, [key("Esc")]],
+    ["mod+backspace", true, [key("⌘", "command"), key("⌫", "delete")]],
+    ["Alt+ArrowUp", true, [key("⌥", "option"), key("↑", "up")]],
+    ["alt+arrowdown", false, [key("Alt"), key("↓", "down")]],
+    ["mod+arrowleft", false, [key("Ctrl"), key("←", "left")]],
+    ["mod+ArrowRight", true, [key("⌘", "command"), key("→", "right")]],
+    ["mod+space", true, [key("⌘", "command"), key("Space")]],
+    ["mod+ ", false, [key("Ctrl"), key("Space")]],
+    ["Shift+Enter", true, [key("⇧", "shift"), key("↩", "return")]],
+    ["shift+enter", false, [key("Shift"), key("Enter")]],
+    ["Control+Tab", true, [key("⌃", "control"), key("Tab")]],
+    ["ctrl+tab", false, [key("Ctrl"), key("Tab")]],
+    ["F5", false, [key("F5")]],
   ] as const)("%s on mac=%s", (binding, mac, parts) => {
     expect(shortcutKeyParts(binding, mac)).toEqual(parts);
   });
