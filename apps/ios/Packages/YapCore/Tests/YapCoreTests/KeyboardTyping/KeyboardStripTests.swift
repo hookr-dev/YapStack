@@ -30,20 +30,20 @@ struct KeyboardStripTests {
     }
 
     @Test func aChosenSlotFillsTheLaneOnlyWhenNothingElseNeedsIt() {
-        #expect(KeyboardStrip.resolve(Input(slot: .other)).lane == .slot)
-        #expect(KeyboardStrip.resolve(Input(hasSuggestions: true, slot: .other)).lane == .suggestions)
-        #expect(KeyboardStrip.resolve(Input(warning: .fullAccess, slot: .other)).lane == .warning)
-        #expect(KeyboardStrip.resolve(Input(dictation: .rewriting, slot: .other)).lane == .dictation)
+        #expect(KeyboardStrip.resolve(Input(namesSlot: true)).lane == .slot)
+        #expect(KeyboardStrip.resolve(Input(hasSuggestions: true, namesSlot: true)).lane == .suggestions)
+        #expect(KeyboardStrip.resolve(Input(warning: .fullAccess, namesSlot: true)).lane == .warning)
+        #expect(KeyboardStrip.resolve(Input(dictation: .rewriting, namesSlot: true)).lane == .dictation)
     }
 
     @Test func theUntouchedDefaultSlotShowsNoChipOnEitherFace() {
-        #expect(KeyboardStrip.resolve(Input(slot: .untouchedDefault)).lane == .empty)
-        #expect(KeyboardStrip.resolve(Input(slot: .untouchedDefault, face: .compact)).lane == .empty)
-        #expect(KeyboardStrip.resolve(Input(slot: .other, face: .compact)).lane == .slot)
+        #expect(KeyboardStrip.resolve(Input(namesSlot: false)).lane == .empty)
+        #expect(KeyboardStrip.resolve(Input(namesSlot: false, face: .compact)).lane == .empty)
+        #expect(KeyboardStrip.resolve(Input(namesSlot: true, face: .compact)).lane == .slot)
     }
 
     @Test func theMicWaitsWhileTheRewriteRuns() {
-        let strip = KeyboardStrip.resolve(Input(dictation: .rewriting, slot: .other))
+        let strip = KeyboardStrip.resolve(Input(dictation: .rewriting, namesSlot: true))
         #expect(strip.mic == .processing)
         #expect(strip.companion == .none)
     }
@@ -60,7 +60,7 @@ struct KeyboardStripTests {
     }
 
     @Test func errorsStayInTheCompactLane() {
-        #expect(KeyboardStrip.resolve(Input(hasRescued: true, slot: .other, face: .compact)).lane == .rescued)
+        #expect(KeyboardStrip.resolve(Input(hasRescued: true, namesSlot: true, face: .compact)).lane == .rescued)
         #expect(KeyboardStrip.resolve(Input(warning: .fullAccess, face: .compact)).lane == .warning)
     }
 

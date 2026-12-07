@@ -199,7 +199,7 @@ public final class KeyboardState {
             warning: warning,
             hasSuggestions: !suggestions.isEmpty,
             isComposingWord: !suggestions.typed.isEmpty,
-            slot: slot.map { $0.isUntouchedDefault ? .untouchedDefault : .other } ?? .unknown,
+            namesSlot: slot.map { !$0.isUntouchedDefault } ?? false,
             // A panel hides the compact face, so the strip carries the whole status again.
             face: panel == nil ? face : .typing
         ))
