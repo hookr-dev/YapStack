@@ -234,7 +234,7 @@ final class KeyboardCaptureTests: XCTestCase {
             if variant.usesSystemKeyboard {
                 XCTAssertTrue(app.keyboards.firstMatch.exists, "Apple's keyboard isn't up for \(variant.label)")
             } else {
-                XCTAssertTrue(app.buttons["YapStack menu"].exists, "The YapStack keyboard isn't up for \(variant.label)")
+                XCTAssertTrue(Self.yapStackIsUp(in: app, timeout: 2), "The YapStack keyboard isn't up for \(variant.label)")
             }
             if [.numberPad, .decimalPad].contains(variant.keyboardType) {
                 let letters = app.buttons["q"].exists || app.buttons["Q"].exists
