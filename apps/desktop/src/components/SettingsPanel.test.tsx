@@ -183,14 +183,14 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("explains Rewind in Recording, at the length the person chose", async () => {
+  it("explains Rewind in Recording", async () => {
     render(<SettingsPanel />);
     await openPage("Recording");
-    expect(screen.getByText(REWIND_DEFINITION(5))).toBeInTheDocument();
+    expect(screen.getByText(REWIND_DEFINITION)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "10 min" }));
     expect(useAppStore.getState().settings.bufferMaxSeconds).toBe(600);
-    expect(screen.getByText(REWIND_DEFINITION(10))).toBeInTheDocument();
+    expect(screen.getByText(REWIND_DEFINITION)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "About Rewind" }));
     for (const line of [REWIND_SHEET_MIC_DOT, REWIND_SHEET_PAUSE, REWIND_SHEET_DICTATION]) {
