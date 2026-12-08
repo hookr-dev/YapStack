@@ -370,8 +370,7 @@ public struct ReturnKeyFace: Equatable, Sendable {
     public static let plain = ReturnKeyFace(label: "Return", symbol: "return")
     public static let go = ReturnKeyFace(label: "go", symbol: "arrow.right", isAction: true)
 
-    /// Apple's iOS 27 return key for a `UIReturnKeyType` raw value, as the capture harness's
-    /// `returnkeys` pass shot it in light and dark. Nil for the default type.
+    /// Apple's iOS 27 return key for a `UIReturnKeyType` raw value. Nil for the default type.
     public static func forReturnKeyType(_ rawValue: Int) -> ReturnKeyFace? {
         let search = ReturnKeyFace(label: "search", symbol: "magnifyingglass", isAction: true)
         return switch rawValue {
