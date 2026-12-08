@@ -9,7 +9,13 @@ import "./index.css";
 // rest of bootstrap, plus any subsequent `console.error`, `window.onerror`,
 // and `unhandledrejection`. Routes everything into the same Rust tracing
 // subscriber that owns the rolling log file under `app_log_dir()`.
-installFrontendLogger();
+// The DEV-only state gallery (`?window=gallery`) runs without Tauri, so it
+// skips the bridge. Release builds compile `import.meta.env.DEV` to false,
+// which drops the gallery import below.
+const isGallery =
+  import.meta.env.DEV &&
+  new URLSearchParams(window.location.search).get("window") === "gallery";
+if (!isGallery) installFrontendLogger();
 
 // Suppress the WebView's native right-click menu (Reload / Inspect Element
 // in dev, Save Image As / Look Up / etc. in production) so the app feels
@@ -38,25 +44,29 @@ window.addEventListener("contextmenu", (e) => {
   e.preventDefault();
 });
 
-// On Vite HMR the root element already holds a mounted React tree. Calling
-// createRoot a second time silently creates a second root and leaks the first
-// (double listeners, duplicate event handlers, stale refs). Reuse the existing
-// root across reloads by stashing it on the element itself.
-const rootEl = document.getElementById("root")!;
-type HmrRoot = ReactDOM.Root;
-type RootElement = HTMLElement & { __yapstackRoot__?: HmrRoot };
-const el = rootEl as RootElement;
-const root = el.__yapstackRoot__ ?? ReactDOM.createRoot(rootEl);
-el.__yapstackRoot__ = root;
+if (isGallery) {
+  void import("./dev/gallery/entry");
+} else {
+  // On Vite HMR the root element already holds a mounted React tree. Calling
+  // createRoot a second time silently creates a second root and leaks the first
+  // (double listeners, duplicate event handlers, stale refs). Reuse the existing
+  // root across reloads by stashing it on the element itself.
+  const rootEl = document.getElementById("root")!;
+  type HmrRoot = ReactDOM.Root;
+  type RootElement = HTMLElement & { __yapstackRoot__?: HmrRoot };
+  const el = rootEl as RootElement;
+  const root = el.__yapstackRoot__ ?? ReactDOM.createRoot(rootEl);
+  el.__yapstackRoot__ = root;
 
-root.render(
-  <React.StrictMode>
-    <App />
-    <Toaster
-      position="top-center"
-      closeButton
-      offset={46}
-      duration={2500}
-    />
-  </React.StrictMode>,
-);
+  root.render(
+    <React.StrictMode>
+      <App />
+      <Toaster
+        position="top-center"
+        closeButton
+        offset={46}
+        duration={2500}
+      />
+    </React.StrictMode>,
+  );
+}
