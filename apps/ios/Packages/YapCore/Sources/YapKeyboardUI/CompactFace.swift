@@ -23,12 +23,11 @@ struct CompactFace: View {
                 CompactDeleteKey(state: state)
                 Button { state.onKey(.return, nil) } label: {
                     Image(systemName: state.returnKey.symbol).font(.system(size: 17))
-                    .foregroundStyle(state.returnKey.isAction ? KeyboardPalette.onActionKey : KeyboardPalette.glyph)
+                    .foregroundStyle(returnGlyph)
                     .frame(width: 76, height: 34)
                 }
-                .buttonStyle(state.returnKey.isAction
-                    ? KeyFace(fill: KeyboardPalette.actionKey, pressedFill: KeyboardPalette.pressedActionKey)
-                    : KeyFace(fill: KeyboardPalette.letterKey, pressedFill: KeyboardPalette.pressedLetterKey))
+                .buttonStyle(returnFace)
+                .disabled(!state.returnKeyEnabled)
                 .frame(width: 76, height: 34)
                 .accessibilityLabel(state.returnKey.label)
             }
@@ -38,6 +37,18 @@ struct CompactFace: View {
         .frame(maxWidth: .infinity)
         .frame(height: KeyboardState.compactHeight)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.26), value: state.phase)
+    }
+
+    private var returnGlyph: Color {
+        if !state.returnKeyEnabled { return KeyboardPalette.tertiaryGlyph }
+        return state.returnKey.isAction ? KeyboardPalette.onActionKey : KeyboardPalette.glyph
+    }
+
+    private var returnFace: KeyFace {
+        if !state.returnKeyEnabled { return KeyFace(fill: KeyboardPalette.disabledKey, pressedFill: KeyboardPalette.disabledKey) }
+        return state.returnKey.isAction
+            ? KeyFace(fill: KeyboardPalette.actionKey, pressedFill: KeyboardPalette.pressedActionKey)
+            : KeyFace(fill: KeyboardPalette.letterKey, pressedFill: KeyboardPalette.pressedLetterKey)
     }
 }
 
