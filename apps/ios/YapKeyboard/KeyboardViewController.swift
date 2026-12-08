@@ -509,8 +509,12 @@ final class KeyboardViewController: UIInputViewController {
     private func origin(of requestID: UUID, startedPrivate: Bool) -> DictationOrigin {
         DictationOrigin(
             requestID: requestID, startedInPrivateField: startedPrivate,
-            document: DocumentFingerprint(ProxyDocument(proxy: textDocumentProxy))
+            document: fingerprint
         )
+    }
+
+    private var fingerprint: DocumentFingerprint {
+        DocumentFingerprint(ProxyDocument(proxy: textDocumentProxy), traits: InputTraits(textDocumentProxy))
     }
 
     private func dictateThroughSession(_ exchange: DictationExchange, startedPrivate: Bool) {
@@ -574,21 +578,25 @@ final class KeyboardViewController: UIInputViewController {
             let outcome = await dictation.run(in: view)
             memory.sample("dictation end")
             ownDictation = nil
-            finishHere(outcome, origin: origin)
+            finishHere(outcome, of: dictation, origin: origin)
         }
     }
 
-    private func finishHere(_ outcome: InKeyboardOutcome, origin: DictationOrigin) {
+    private func finishHere(_ outcome: InKeyboardOutcome, of dictation: InKeyboardDictation, origin: DictationOrigin) {
         var holdOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey)
         defer { holdOff.save(to: .standard, key: Self.holdOffKey) }
         holdOff.record(outcome)
+        state.liveText = LiveText()
         guard documentConnected else {
-            handOff(outcome, from: origin)
+            // iOS can bring this same controller back, so its bar can't stay mid-dictation. The
+            // result shows when a document connects (`collectResult`).
+            state.phase = .idle
+            handOff(outcome, of: dictation, from: origin)
             return
         }
-        state.liveText = LiveText()
         switch outcome {
         case let .text(text):
+            dictation.discardCapture()
             deliver(text, startedPrivate: origin.startedInPrivateField)
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech)))
@@ -604,10 +612,15 @@ final class KeyboardViewController: UIInputViewController {
     /// app's results; a failure's reason shows on the next appearance.
     private static var failureWhileAway: KeyboardFailure?
 
-    private func handOff(_ outcome: InKeyboardOutcome, from origin: DictationOrigin) {
+    private func handOff(_ outcome: InKeyboardOutcome, of dictation: InKeyboardDictation, from origin: DictationOrigin) {
         switch outcome {
         case let .text(text):
-            try? exchange?.handOff(.transcribed(text), from: origin)
+            if let exchange, (try? exchange.handOff(.transcribed(text), from: origin)) != nil {
+                dictation.discardCapture()
+            } else {
+                // The words couldn't be passed on; their audio stays saved for the app.
+                Self.failureWhileAway = .inKeyboard(.stoppedEarly)
+            }
         case let .failed(failure):
             Self.failureWhileAway = .inKeyboard(failure)
         case .noSpeech, .discarded:
@@ -741,9 +754,7 @@ final class KeyboardViewController: UIInputViewController {
         exchange.pendingRequest.clear()
         let origin = exchange.origin.read()
         let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: origin)
-        let inPlace = DictationOrigin.insertsInPlace(
-            pending, stored: origin, document: DocumentFingerprint(ProxyDocument(proxy: textDocumentProxy))
-        )
+        let inPlace = DictationOrigin.insertsInPlace(pending, stored: origin, document: fingerprint)
         stopLevel()
         switch result.outcome {
         case let .transcribed(text):

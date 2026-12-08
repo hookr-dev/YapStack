@@ -102,3 +102,15 @@ struct ProxyDocument: DictationDocument {
     var contextBefore: String? { proxy.documentContextBeforeInput }
     var contextAfter: String? { proxy.documentContextAfterInput }
 }
+
+extension InputTraits {
+    init(_ proxy: any UITextDocumentProxy) {
+        self.init(
+            keyboardType: proxy.keyboardType?.rawValue ?? -1,
+            returnKeyType: proxy.returnKeyType?.rawValue ?? -1,
+            autocapitalizationType: proxy.autocapitalizationType?.rawValue ?? -1,
+            textContentType: (proxy.textContentType ?? nil)?.rawValue,
+            isSecureTextEntry: proxy.isSecureTextEntry ?? false
+        )
+    }
+}

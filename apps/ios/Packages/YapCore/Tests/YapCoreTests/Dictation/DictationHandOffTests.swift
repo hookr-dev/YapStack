@@ -10,6 +10,13 @@ struct DictationHandOffTests {
         var contextAfter: String?
     }
 
+    static let compose = InputTraits(keyboardType: 0, returnKeyType: 0, autocapitalizationType: 2, textContentType: nil, isSecureTextEntry: false)
+    static let search = InputTraits(keyboardType: 10, returnKeyType: 6, autocapitalizationType: 0, textContentType: nil, isSecureTextEntry: false)
+
+    func fingerprint(_ before: String?, _ after: String?, traits: InputTraits = compose) -> DocumentFingerprint {
+        DocumentFingerprint(Field(contextBefore: before, contextAfter: after), traits: traits)
+    }
+
     let exchange = DictationExchange(
         directory: FileManager.default.temporaryDirectory.appending(path: "handoff-\(UUID().uuidString)")
     )
@@ -17,23 +24,31 @@ struct DictationHandOffTests {
     @Test func aFieldKeepsItsFingerprintAcrossAppearances() {
         let before = Field(contextBefore: "Sure, ", contextAfter: "")
         let afterUnlock = Field(identifier: UUID(), contextBefore: "Sure, ", contextAfter: "")
-        #expect(DocumentFingerprint(before) == DocumentFingerprint(afterUnlock))
-        #expect(DocumentFingerprint(Field(contextBefore: nil, contextAfter: nil)) == DocumentFingerprint(Field(contextBefore: "", contextAfter: "")))
+        #expect(DocumentFingerprint(before, traits: Self.compose) == DocumentFingerprint(afterUnlock, traits: Self.compose))
+        #expect(fingerprint(nil, nil) == fingerprint("", ""))
+    }
+
+    @Test func twoEmptyFieldsWithDifferentTraitsDoNotMatch() {
+        #expect(fingerprint("", "", traits: Self.compose) != fingerprint("", "", traits: Self.search))
+        #expect(fingerprint("", "", traits: Self.search) == fingerprint("", "", traits: Self.search))
+        var secure = Self.compose
+        secure.isSecureTextEntry = true
+        #expect(fingerprint("", "", traits: secure) != fingerprint("", ""))
     }
 
     @Test func theFingerprintChangesWithTheTextAroundTheCursor() {
-        let field = DocumentFingerprint(Field(contextBefore: "Sure, ", contextAfter: ""))
-        #expect(field != DocumentFingerprint(Field(contextBefore: "Sure, t", contextAfter: "")))
-        #expect(field != DocumentFingerprint(Field(contextBefore: "Sure,", contextAfter: " ")))
+        let field = fingerprint("Sure, ", "")
+        #expect(field != fingerprint("Sure, t", ""))
+        #expect(field != fingerprint("Sure,", " "))
         #expect(!field.digest.contains("Sure"))
     }
 
     @Test func aResultGoesInOnlyWhereItsDictationStarted() {
         let request = UUID()
-        let field = DocumentFingerprint(Field(contextBefore: "Sure, ", contextAfter: ""))
+        let field = fingerprint("Sure, ", "")
         let origin = DictationOrigin(requestID: request, startedInPrivateField: false, document: field)
         #expect(DictationOrigin.insertsInPlace(request, stored: origin, document: field))
-        let elsewhere = DocumentFingerprint(Field(contextBefore: "Dear team,", contextAfter: ""))
+        let elsewhere = fingerprint("Dear team,", "")
         #expect(!DictationOrigin.insertsInPlace(request, stored: origin, document: elsewhere))
         #expect(!DictationOrigin.insertsInPlace(UUID(), stored: origin, document: field))
         #expect(!DictationOrigin.insertsInPlace(request, stored: nil, document: field))
@@ -49,7 +64,7 @@ struct DictationHandOffTests {
     }
 
     @Test func aHandedOffResultIsTakenExactlyOnce() throws {
-        let field = DocumentFingerprint(Field(contextBefore: "Sure, ", contextAfter: ""))
+        let field = fingerprint("Sure, ", "")
         let origin = DictationOrigin(requestID: UUID(), startedInPrivateField: false, document: field)
         try exchange.handOff(.transcribed("see you at six"), from: origin)
 

@@ -179,11 +179,13 @@ final class InKeyboardDictation {
             return
         }
         let outcome = InKeyboardOutcome.finished(text: text, peak: peak)
-        if !outcome.keepsAudio { discardCapture() }
+        // Text keeps its audio until the keyboard has placed it, so words it can't place stay
+        // saved for the app.
+        if outcome == .noSpeech { discardCapture() }
         complete(outcome)
     }
 
-    private func discardCapture() {
+    func discardCapture() {
         if let id = writer?.audio.id { inbox.discard(id) }
     }
 
