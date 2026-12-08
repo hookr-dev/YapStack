@@ -550,20 +550,14 @@
     box-shadow: 0 0 0 6px var(--reveal-tint);
   }
   /* Inside a group card the tint spans the card edge to edge (its px-4
-     padding) and stops at the row's own height, so it never crosses the
-     card's border; the card clips it to its rounded corners. */
+     padding, which an item editor's well matches) and stops at the row's
+     own height, so it never crosses the card's border; the card clips it
+     to its rounded corners. */
   [data-settings-card] [data-setting-revealed] {
     border-radius: 0;
     box-shadow:
       calc(-1 * var(--spacing) * 4) 0 0 0 var(--reveal-tint),
       calc(var(--spacing) * 4) 0 0 0 var(--reveal-tint);
-  }
-  /* A field in an item editor's well tints only to the well's own padding. */
-  [data-settings-card] [data-item-field][data-setting-revealed] {
-    border-radius: var(--radius-sm);
-    box-shadow:
-      calc(-1 * var(--spacing) * 2) 0 0 0 var(--reveal-tint),
-      calc(var(--spacing) * 2) 0 0 0 var(--reveal-tint);
   }
 
   /* FloatingChatBar collapsible animations */

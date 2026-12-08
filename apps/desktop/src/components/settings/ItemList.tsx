@@ -38,9 +38,9 @@ const ITEM_EDITOR_CONTROLS = [
 
 /// One item of a settings list: a row that opens its editor in place. The row
 /// shows the name, a one-line summary and a trailing hint (a shortcut, a
-/// badge); the open editor sits in a muted well under it. The row's hover fill
-/// and the well run edge to edge across the card's padding, and the card clips
-/// them to its corners.
+/// badge); the open editor sits in a muted well under it. The item bleeds
+/// across the card's padding, so its hairline, hover fill and well all run edge
+/// to edge and the card clips them to its corners.
 export function ItemRow({
   id,
   name,
@@ -69,38 +69,36 @@ export function ItemRow({
   }, [open]);
 
   return (
-    <div ref={itemRef} data-item-id={id}>
-      <div className="-mx-4">
-        <button
-          type="button"
-          data-item-header={id}
-          aria-expanded={open}
-          aria-controls={panelId}
-          aria-label={`Edit ${name}`}
-          aria-description={trailingText ? `${summary} · ${trailingText}` : summary}
-          onClick={() => onToggle(id)}
-          className="flex min-h-16 w-full items-center gap-4 px-4 py-3 text-left outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
-        >
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium">{name}</span>
-            <span className="mt-0.5 block truncate text-xs/4 text-muted-foreground">{summary}</span>
-          </span>
-          {trailing}
-          <ChevronDown
-            aria-hidden
-            className={cn(
-              "size-4 shrink-0 text-muted-foreground transition-transform duration-(--duration-state) ease-(--ease-state)",
-              open && "rotate-180",
-            )}
-          />
-        </button>
-      </div>
+    <div ref={itemRef} data-item-id={id} className="-mx-4">
+      <button
+        type="button"
+        data-item-header={id}
+        aria-expanded={open}
+        aria-controls={panelId}
+        aria-label={`Edit ${name}`}
+        aria-description={trailingText ? `${summary} · ${trailingText}` : summary}
+        onClick={() => onToggle(id)}
+        className="flex min-h-16 w-full items-center gap-4 px-4 py-3 text-left outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
+      >
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-medium">{name}</span>
+          <span className="mt-0.5 block truncate text-xs/4 text-muted-foreground">{summary}</span>
+        </span>
+        {trailing}
+        <ChevronDown
+          aria-hidden
+          className={cn(
+            "size-4 shrink-0 text-muted-foreground transition-transform duration-(--duration-state) ease-(--ease-state)",
+            open && "rotate-180",
+          )}
+        />
+      </button>
       {open && (
         <div
           id={panelId}
           role="group"
           aria-label={`${name} settings`}
-          className={cn("-mx-4 bg-muted/50 px-4 py-1.5", ITEM_EDITOR_CONTROLS)}
+          className={cn("bg-muted/50 px-4 py-1.5", ITEM_EDITOR_CONTROLS)}
         >
           {children}
         </div>
