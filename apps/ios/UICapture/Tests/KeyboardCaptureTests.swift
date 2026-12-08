@@ -188,6 +188,33 @@ final class KeyboardCaptureTests: XCTestCase {
         safari.terminate()
     }
 
+    /// Settings › Keyboard › Try the keyboard, opened on the first variant through `-tryoutVariant`
+    /// and stepped with its › button, so each shot shows the live keyboard redrawn in place.
+    func testCaptureTryout() throws {
+        let namer = try ShotNamer()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: true), "The YapStack keyboard never showed")
+        let app = XCUIApplication(bundleIdentifier: "dev.yapstack.app")
+        app.launchArguments = ["-firstRunDone", "YES", "-tryoutVariant", "1"]
+        app.launch()
+        guard app.textFields["tryoutField"].waitForExistence(timeout: 8) else {
+            XCTFail("Try the keyboard didn't open\n\(app.debugDescription)")
+            return
+        }
+        Capture.settle(2)
+        for (offset, variant) in TextInputVariant.all.enumerated() {
+            if offset > 0 {
+                app.buttons["tryoutNext"].tap()
+                Capture.settle(1.2)
+            }
+            XCTAssertTrue(app.staticTexts[variant.label].exists, "\(variant.label) isn't showing")
+            XCTAssertTrue(app.keyboards.firstMatch.exists || app.buttons["YapStack menu"].exists, "No keyboard up for \(variant.label)")
+            let slug = variant.label.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "-")
+            namer.shot(group: "tryout", state: String(format: "%02d-", offset + 1) + slug, host: "app")
+        }
+        app.terminate()
+    }
+
     /// States whose accessibility tree is saved beside the shot, for the VoiceOver review.
     static let accessibilityStates: Set<String> = ["idle", "typing", "recording", "error-noSpeech", "inserted", "compact", "compactRecording", "slots"]
 

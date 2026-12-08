@@ -56,6 +56,8 @@ struct HomeView: View {
                 .navigationDestination(item: $settingsOnLaunch) { name in
                     if let page = SettingsPage(rawValue: name) {
                         SettingsPageView(page: page)
+                    } else if name == "keyboard-tryout" {
+                        KeyboardTryout()
                     } else if name == "providers" {
                         AIProvidersView()
                     } else if name.hasPrefix("slot-") {
@@ -74,6 +76,7 @@ struct HomeView: View {
         #if DEBUG
         .task {
             settingsOnLaunch = UserDefaults.standard.string(forKey: "openSettings")
+                ?? UserDefaults.standard.string(forKey: "tryoutVariant").map { _ in "keyboard-tryout" }
             if let file = UserDefaults.standard.string(forKey: "transcribeFile"),
                let id = model.importForTranscription(from: URL(filePath: file)) {
                 path = [id.uuidString.lowercased()]
