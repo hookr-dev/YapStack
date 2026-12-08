@@ -88,6 +88,11 @@ export const GALLERY: GalleryGroup[] = [
       ),
       bubble("bubble-recording-slot", "Recording, named slot", { state: "recording", slotName: "Clean up" }),
       bubble("bubble-transcribing-slot", "Transcribing, named slot", { state: "transcribing", slotName: "Clean up" }),
+      bubble("bubble-error-reason-slot", "Failed with a reason, named slot", {
+        state: "error",
+        slotName: "Clean up",
+        reason: "The API key was rejected.",
+      }),
     ],
   },
   {
