@@ -62,7 +62,7 @@ struct DictationDetailView: View {
                 }
                 Button("Re-insert from the keyboard", systemImage: "keyboard") {
                     model.offerToKeyboard(text)
-                    confirmation = "First in the keyboard's Recents"
+                    confirmation = "First in Recent dictations"
                 }
             } footer: {
                 if let confirmation { Text(confirmation) }

@@ -34,7 +34,7 @@ struct AISettingsPage: View {
             } header: {
                 Text("Models")
             } footer: {
-                Text("Slots set to Follow dictation default use the dictation model. It follows the default model unless you pick another.")
+                Text("The model slots use unless they pick their own. Unset, it follows the default model.")
             }
         }
     }
@@ -212,7 +212,7 @@ struct ProviderDetailView: View {
             Section {
                 Toggle("On", isOn: Binding(get: { provider.enabled }, set: { ai.setEnabled(id, $0) }))
                 ProviderStatusLine(provider: provider)
-                LabeledContent("Text goes", value: provider.kind.isOnDevice ? "Nowhere: it stays on this iPhone" : "To \(provider.label)")
+                LabeledContent("Text goes", value: provider.kind.isOnDevice ? "Stays on this iPhone" : "To \(provider.label)")
                 if !provider.kind.isOnDevice {
                     LabeledContent("Address", value: displayAddress(provider.baseURL))
                 }
@@ -264,7 +264,7 @@ struct ProviderDetailView: View {
         .alert("That name is taken", isPresented: $renameTaken) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Another \(provider.kind.name) provider on this iPhone already uses it.")
+            Text("Another \(provider.kind.name) provider already uses it.")
         }
         .confirmationDialog("Remove \(provider.label)?", isPresented: $isConfirmingRemove, titleVisibility: .visible) {
             Button("Remove", role: .destructive) {
@@ -278,7 +278,7 @@ struct ProviderDetailView: View {
 
     private func removeMessage(_ provider: AIProvider) -> String {
         let uses = ai.uses(of: provider)
-        let base = "Its key and model list are deleted from this iPhone."
+        let base = "Its key and model list are deleted."
         return uses.isEmpty ? base : "\(base) These will read Unavailable until you pick another model: \(uses.joined(separator: ", "))."
     }
 }

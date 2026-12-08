@@ -8,7 +8,7 @@ enum ModelPickerModes {
     case modelOnly
     /// A usage default: a model or "Use default".
     case inherit
-    /// A dictation slot: Off, Follow dictation default, or a model.
+    /// A dictation slot: Off, Use default, or a model.
     case offOrInherit
 }
 
@@ -109,7 +109,7 @@ struct ModelPickerList: View {
                         option("Off — no AI rewrite", selected: choice == .off) { choice = .off }
                     }
                     option(
-                        modes == .offOrInherit ? "Follow dictation default" : "Use default",
+                        "Use default",
                         detail: inheritTarget.map(displayName) ?? "Not set",
                         selected: choice == .inherit
                     ) { choice = .inherit }
@@ -328,7 +328,7 @@ struct ModelPickerList: View {
 
 /// The on-device model has an internal id; people see its name.
 func displayName(_ model: String) -> String {
-    model == OnDeviceModel.modelID ? "Apple on-device model" : model.isEmpty ? "Unnamed model" : model
+    model == OnDeviceModel.modelID ? "Apple Intelligence" : model.isEmpty ? "Unnamed model" : model
 }
 
 /// A reference's name: the catalogue's display name for its kind, else as `displayName(_:)`.

@@ -20,8 +20,7 @@ struct SettingsSearchTests {
     }
 
     @Test func ranksATitleMatchAboveAKeywordMatch() {
-        // "Microphone" starts with "mic", "Keep microphone ready" contains it, and nothing else
-        // has it in the title.
+        // "Microphone" starts with "mic" in its title; "Stay ready for" has it only in a keyword.
         #expect(ids("mic") == ["microphone", "keep-microphone-ready"])
         #expect(ids("sync").first == "sync")
     }

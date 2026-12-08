@@ -57,14 +57,14 @@ struct MenuPanel: View {
                         switch state.availability {
                         case let .ready(until):
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Dictation session on").font(.body).foregroundStyle(KeyboardPalette.glyph)
+                                Text("Ready to dictate").font(.body).foregroundStyle(KeyboardPalette.glyph)
                                 Group {
                                     if let until {
                                         TimelineView(.explicit(MinuteCountdown.timeline(until: until, now: Date()))) { context in
-                                            Text("The microphone stays ready for \(MinuteCountdown.text(until: until, now: context.date))")
+                                            Text("For \(MinuteCountdown.text(until: until, now: context.date))")
                                         }
                                     } else {
-                                        Text("The microphone stays ready until you end it")
+                                        Text("Until you end it")
                                     }
                                 }
                                 .font(.footnote)
@@ -73,14 +73,16 @@ struct MenuPanel: View {
                             Spacer(minLength: 8)
                             Button("End", action: state.onEndSession)
                                 .buttonStyle(CapsuleAction())
-                                .accessibilityLabel("End dictation session")
-                                .accessibilityHint("Releases the microphone")
+                                .accessibilityLabel("End keyboard dictation")
+                                .accessibilityHint("Turns off the microphone")
                         case .cold:
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(state.dictatesHere ? "Dictates on this iPhone" : "Dictation opens YapStack once")
+                                Text(state.dictatesHere ? "Dictates in the keyboard" : "Dictation opens YapStack once")
                                     .font(.body).foregroundStyle(KeyboardPalette.glyph)
-                                Text(state.dictatesHere ? "Apple speech recognition, in the keyboard" : "or start a session from Control Center")
-                                    .font(.footnote).foregroundStyle(KeyboardPalette.secondaryGlyph)
+                                if !state.dictatesHere {
+                                    Text("or start it from Control Center")
+                                        .font(.footnote).foregroundStyle(KeyboardPalette.secondaryGlyph)
+                                }
                             }
                             Spacer(minLength: 0)
                         }
@@ -131,7 +133,6 @@ struct SlotPanel: View {
                 Button("Edit", action: state.onOpenApp)
                     .buttonStyle(TextAction())
                     .accessibilityLabel("Edit slots in YapStack")
-                    .accessibilityHint("Opens YapStack")
             }
             ScrollView {
                 VStack(spacing: 0) {

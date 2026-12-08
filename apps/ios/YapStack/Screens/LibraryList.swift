@@ -230,7 +230,7 @@ private struct EmptyLibrary: View {
                 Text("Nothing recorded yet")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.ink)
-                Text("Record a meeting in the room, or a quick voice note. Audio saves on this iPhone as you record, and the transcript appears here.")
+                Text("Record a meeting or a quick voice note. Transcripts appear here.")
                     .font(.body)
                     .foregroundStyle(.inkSecondary)
                 if model.speechModel != .ready {

@@ -74,7 +74,7 @@ private struct PendingRecordingDetail: View {
                 dismiss()
             }
         } message: {
-            Text("The audio and transcript will be deleted from this iPhone.")
+            Text("The audio and transcript will be deleted.")
         }
     }
 
@@ -95,7 +95,7 @@ private struct PendingRecordingDetail: View {
                 .textSelection(.enabled)
         case .transcribing:
             VStack(alignment: .leading, spacing: 8) {
-                Text("Transcribing on this iPhone. You can leave this screen.")
+                Text("Transcribing. You can leave this screen.")
                     .font(.footnote)
                     .foregroundStyle(.inkSecondary)
                 IndeterminateLine()
@@ -107,7 +107,7 @@ private struct PendingRecordingDetail: View {
                 Label("Couldn't transcribe this recording.", systemImage: "exclamationmark.circle")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.failure)
-                Text("\(failure.reason). The audio is safe on this iPhone.")
+                Text("\(failure.reason). The audio is safe.")
                     .font(.subheadline)
                     .foregroundStyle(.inkSecondary)
                 Button("Try again") { model.transcribeAgain(recording) }
@@ -137,8 +137,8 @@ extension LibraryEntry {
     var deleteButton: String { isTypedNote ? "Delete note" : "Delete recording" }
     var deleteMessage: String {
         isTypedNote
-            ? "The note will be deleted from this iPhone."
-            : "The audio and transcript will be deleted from this iPhone."
+            ? "The note will be deleted."
+            : "The audio and transcript will be deleted."
     }
 }
 

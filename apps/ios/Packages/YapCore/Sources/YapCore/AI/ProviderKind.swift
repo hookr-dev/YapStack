@@ -95,11 +95,11 @@ public enum AIProviderKind: Hashable, Codable, CaseIterable, RawRepresentable, I
                 keyURL: "https://openrouter.ai/settings/keys", keyPrefix: "sk-or-"
             )
         case .ollama:
-            Info(name: "Ollama", group: .local, tagline: "Runs models on your computer", defaultPort: 11434)
+            Info(name: "Ollama", group: .local, tagline: "Port 11434", defaultPort: 11434)
         case .lmstudio:
-            Info(name: "LM Studio", group: .local, tagline: "Runs models on your computer", defaultPort: 1234)
+            Info(name: "LM Studio", group: .local, tagline: "Port 1234", defaultPort: 1234)
         case .llamacpp:
-            Info(name: "llama.cpp", group: .local, tagline: "Runs models on your computer", defaultPort: 8080)
+            Info(name: "llama.cpp", group: .local, tagline: "Port 8080", defaultPort: 8080)
         case .custom:
             Info(
                 name: "Custom server", group: .custom,

@@ -58,8 +58,11 @@ public enum SettingsIndex {
             keywords: ["language", "english", "multilingual", "supported languages", "accuracy"]
         ),
         SettingEntry(
-            id: "keep-microphone-ready", page: .keyboard, title: "Keep microphone ready",
-            keywords: ["keyboard", "dictate", "voice typing", "live activity", "session", "minutes", "warm"]
+            id: "keep-microphone-ready", page: .keyboard, title: "Stay ready for",
+            keywords: [
+                "keyboard dictation", "keep microphone ready", "ready", "dictate", "voice typing", "live activity",
+                "session", "minutes", "warm",
+            ]
         ),
         SettingEntry(
             id: "dictation-slots", page: .dictation, title: "Dictation slots",

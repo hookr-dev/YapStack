@@ -64,8 +64,8 @@ struct ActivityPresentation {
     var title: String {
         switch (kind, phase) {
         case (_, let .saved(duration, _)): "Saved · \(duration.clockText)"
-        case (.dictation, .ready) where isStale: "Dictation ended"
-        case (.dictation, .ready): "Dictation ready"
+        case (.dictation, .ready) where isStale: "Keyboard dictation ended"
+        case (.dictation, .ready): "Keyboard dictation"
         case (.dictation, _): "Dictating"
         case (.meeting, _): "Meeting"
         case (.voiceNote, _): "Voice note"
@@ -141,13 +141,13 @@ private struct ActivityTitle: View {
     @ViewBuilder private var subtitle: some View {
         switch (presentation.kind, presentation.phase) {
         case (_, .ready) where presentation.isStale:
-            Text("Microphone released")
+            Text("Microphone off")
         case let (_, .ready(until?)):
-            Text("Microphone held · ends in \(Text(timerInterval: Date()...until, countsDown: true))")
+            Text("Ready · ends in \(Text(timerInterval: Date()...until, countsDown: true))")
         case (_, .ready(nil)):
-            Text("Microphone held · until you end it")
+            Text("Ready · until you end it")
         case (_, .saved(_, .transcribing)):
-            Text("Transcribing on this iPhone")
+            Text("Transcribing")
         case (_, .saved(_, .ready)):
             Text("Transcript ready")
         case (_, .saved(_, .failed)):
@@ -162,8 +162,8 @@ private struct ActivityTitle: View {
     }
 }
 
-/// The level strip plus the single interactive element: Pause/Resume while recording, End Session
-/// while the dictation session waits.
+/// The level strip plus the single interactive element: Pause/Resume while recording, End while
+/// keyboard dictation is ready.
 private struct ActivityControls: View {
     let presentation: ActivityPresentation
 
@@ -185,7 +185,7 @@ private struct ActivityControls: View {
                     .foregroundStyle(.white.opacity(0.6))
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(intent: EndDictationSessionIntent()) {
-                    Label("End Session", systemImage: "xmark")
+                    Label("End", systemImage: "xmark")
                 }
                 .buttonStyle(IslandCapsule())
             case .live, .paused:

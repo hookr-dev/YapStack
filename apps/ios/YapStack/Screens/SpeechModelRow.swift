@@ -15,7 +15,7 @@ struct SpeechModelRow: View {
             VStack(alignment: .leading, spacing: 4) {
                 switch model.speechModel {
                 case .notDownloaded, .ready:
-                    Text("Speech recognition isn't on this iPhone yet. Recordings keep their audio until it is.")
+                    Text("The speech model isn't downloaded yet. Recordings keep their audio until it is.")
                         .font(.subheadline)
                         .foregroundStyle(.ink)
                     Text("\(model.speechInstaller.manifest.sizeText) from \(model.speechInstaller.manifest.host)")
@@ -23,7 +23,7 @@ struct SpeechModelRow: View {
                         .foregroundStyle(.inkSecondary)
                     downloadButton("Download · \(model.speechInstaller.manifest.sizeText)")
                 case .downloading(let fraction):
-                    Text("Downloading speech recognition")
+                    Text("Downloading the speech model")
                         .font(.subheadline)
                         .foregroundStyle(.ink)
                     ProgressView(value: fraction)
@@ -66,7 +66,7 @@ extension ModelInstallFailure {
     func message(manifest: ModelManifest) -> String {
         switch self {
         case .unreachable: "Couldn't reach \(manifest.host). Check your connection, then try again."
-        case .notEnoughSpace: "Not enough free space. Speech recognition needs \(manifest.sizeText)."
+        case .notEnoughSpace: "Not enough free space. The speech model needs \(manifest.sizeText)."
         case .damaged: "The download was damaged. Try again."
         case .couldNotSave: "Couldn't save the download on this iPhone. Try again."
         }

@@ -15,11 +15,11 @@ struct KeyboardSettings: View {
             Section {
                 NavigationLink("Try the keyboard") { KeyboardTryout() }
             } footer: {
-                Text("Steps one field through the kinds apps ask for, such as search, web address and email.")
+                Text("Try search, web address, email and other fields.")
             }
 
             Section {
-                Picker("Keep microphone ready", selection: $sessionLength) {
+                Picker("Stay ready for", selection: $sessionLength) {
                     ForEach(DictationSessionLength.allCases, id: \.self) { length in
                         Text(length.title).tag(length)
                     }
@@ -31,7 +31,7 @@ struct KeyboardSettings: View {
             Section {
                 Toggle("Dictate in the keyboard", isOn: $dictatesInKeyboard)
             } footer: {
-                Text("When the microphone isn't ready, the keyboard records and transcribes by itself with Apple's speech recognition, on this iPhone, instead of opening YapStack. If it can't finish, the recording appears in your library.")
+                Text("When keyboard dictation isn't ready, the keyboard uses Apple speech recognition instead of opening YapStack. If it can't finish, the recording goes to your library.")
             }
 
             Section {
@@ -49,9 +49,9 @@ struct KeyboardSettings: View {
     }
 
     private var sessionLengthFooter: String {
-        let base = "How long the keyboard can dictate without opening YapStack. A Live Activity shows while the microphone is ready, and nothing is kept until you tap the mic."
+        let base = "How long the keyboard dictates without opening YapStack. Nothing is recorded until you tap the mic."
         return sessionLength == .untilEnded
             ? base + " iOS ends it after 8 hours."
-            : base + " Each dictation starts the time again."
+            : base + " Each dictation restarts the timer."
     }
 }

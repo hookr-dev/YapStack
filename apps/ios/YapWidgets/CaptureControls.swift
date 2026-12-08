@@ -52,7 +52,7 @@ struct KeyboardDictationControl: ControlWidget {
             }
         }
         .displayName("Keyboard dictation")
-        .description("Keeps the microphone ready so the YapStack keyboard dictates without opening the app.")
+        .description("Keeps the microphone on so the YapStack keyboard dictates in any app.")
     }
 }
 

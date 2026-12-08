@@ -36,8 +36,8 @@ public enum TranscriptionFailure: String, Codable, Sendable, Error, CaseIterable
 
     public var reason: String {
         switch self {
-        case .speechModelMissing: "Speech recognition isn't downloaded yet"
-        case .speechModelUnusable: "Speech recognition couldn't start on this iPhone"
+        case .speechModelMissing: "The speech model isn't downloaded yet"
+        case .speechModelUnusable: "The speech model couldn't start"
         case .noSpeech: "No speech recognized"
         case .recognitionFailed: "Transcription stopped with an error"
         case .appClosed: "YapStack closed before the transcript was done"
@@ -59,7 +59,7 @@ public enum RecordingState: Codable, Sendable, Equatable {
     public var statusLine: String {
         switch self {
         case .capturing: "Recording"
-        case .transcribing: "Transcribing on this iPhone"
+        case .transcribing: "Transcribing"
         case .interrupted: "Recovered after YapStack closed. Audio saved."
         case .transcriptionFailed(let failure): "\(failure.reason). Audio saved."
         case .transcribed: "Transcribed"

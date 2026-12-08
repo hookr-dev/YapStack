@@ -20,12 +20,12 @@ struct DictationSlotView: View {
         return List {
             Section {
                 SlotNameField(id: id, saved: slot.name)
-                Toggle("In the keyboard", isOn: Binding(get: { slot.enabled }, set: { ai.setSlotEnabled(id, $0) }))
+                Toggle("Show in keyboard", isOn: Binding(get: { slot.enabled }, set: { ai.setSlotEnabled(id, $0) }))
                     .disabled(slot.enabled && ai.slots.filter(\.enabled).count == 1)
             } footer: {
                 Text(slot.enabled && ai.slots.filter(\.enabled).count == 1
-                    ? "This is the only slot that's on, so the keyboard keeps it."
-                    : "Slots that are on are listed when you hold the keyboard's microphone.")
+                    ? "The keyboard needs at least one slot."
+                    : "Shown in the keyboard's slot list.")
             }
 
             Section {
@@ -71,17 +71,17 @@ struct DictationSlotView: View {
 
     private func aiFooter(_ slot: DictationSlot, _ resolution: ModelResolution) -> String {
         guard slot.rewritesText else {
-            return "This slot never sends what you dictate to a model. Its style still applies."
+            return "Nothing is sent to a model. The style still applies."
         }
         switch resolution {
         case .off:
-            return "This slot never sends what you dictate to a model. Its style still applies."
+            return "Nothing is sent to a model. The style still applies."
         case let .ready(_, provider, _):
             return provider.kind.isOnDevice
-                ? "What you dictate with this slot is rewritten on this iPhone."
-                : "What you dictate with this slot is sent to \(provider.label) before it’s inserted. If the rewrite fails, you get the text without it and see why."
+                ? "Rewritten on this iPhone."
+                : "Sent to \(provider.label) before it’s inserted. If the rewrite fails, you get the plain text and the reason."
         case .unavailable:
-            return "If the rewrite can’t run, you get the text without it and see why. YapStack never tries another provider."
+            return "If the rewrite can’t run, you get the plain text and the reason. YapStack never switches providers."
         }
     }
 }
@@ -177,7 +177,7 @@ private struct TryRewriteSection: View {
         } header: {
             Text("Try it")
         } footer: {
-            Text("Rewrites the text as typed here, without the style. Dictations in the keyboard get the style first, then this rewrite.")
+            Text("Tests the rewrite alone. Dictations get the style first.")
         }
     }
 
