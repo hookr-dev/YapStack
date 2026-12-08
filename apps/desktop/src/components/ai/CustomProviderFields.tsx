@@ -11,7 +11,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Loader2 } from "lucide-react";
-import { fetchCustomModels } from "@/lib/ai";
+import { fetchModelList } from "@/lib/ai";
 
 const CUSTOM_URL_PRESETS: { label: string; url: string }[] = [
   { label: "llama.cpp", url: "http://127.0.0.1:8080/v1" },
@@ -78,7 +78,7 @@ export function CustomModelField({
     setFetching(true);
     setError(null);
     try {
-      const ids = await fetchCustomModels(baseUrl, apiKey);
+      const ids = await fetchModelList(baseUrl, apiKey);
       onFetchedModelsChange(ids);
       if (ids.length > 0 && !ids.includes(model)) {
         onModelChange(ids[0]!);

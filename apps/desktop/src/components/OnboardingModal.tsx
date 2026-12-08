@@ -2,8 +2,10 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useAppStore } from "@/stores/appStore";
 import type { ThemeMode } from "@/stores/appStore";
 import { getActiveFlow, type StepNav } from "./onboarding-utils";
-import { testModel, fetchCustomModels, uniqueProviderLabel } from "@/lib/ai";
-import type { AIProviderKind, Provider } from "@/lib/ai";
+import { testModel, fetchModelList, uniqueProviderLabel } from "@/lib/ai";
+import type { Provider } from "@/lib/ai";
+
+type OnboardingKind = "openai" | "openrouter" | "custom";
 import {
   CustomBaseUrlField,
   CustomModelField,
@@ -327,7 +329,7 @@ function AudioStep({
 
 // --- Step 3: AI Assistant ---
 
-const PROVIDER_LABELS: Record<AIProviderKind, string> = {
+const PROVIDER_LABELS: Record<OnboardingKind, string> = {
   openai: "OpenAI",
   openrouter: "OpenRouter",
   custom: "Custom",
@@ -336,7 +338,7 @@ const PROVIDER_LABELS: Record<AIProviderKind, string> = {
 // Default baseUrls per kind. Mirrors the values used elsewhere
 // (ProviderEditorDialog) — kept inline to avoid coupling onboarding to a
 // shared catalog that exists only for this purpose.
-const DEFAULT_BASE_URLS: Record<AIProviderKind, string> = {
+const DEFAULT_BASE_URLS: Record<OnboardingKind, string> = {
   openai: "https://api.openai.com/v1",
   openrouter: "https://openrouter.ai/api/v1",
   custom: "http://127.0.0.1:8080/v1",
@@ -347,7 +349,7 @@ const DEFAULT_BASE_URLS: Record<AIProviderKind, string> = {
 // short, opinionated list so the user can move on without inspecting
 // hundreds of model ids.
 const STARTER_MODELS: Record<
-  AIProviderKind,
+  OnboardingKind,
   { id: string; label: string; recommended?: boolean }[]
 > = {
   openai: [
@@ -372,7 +374,7 @@ function AIStep({
 }) {
   const aiConfig = useAppStore((s) => s.settings.aiConfig);
   const updateSettings = useAppStore((s) => s.updateSettings);
-  const [kind, setKind] = useState<AIProviderKind>("openai");
+  const [kind, setKind] = useState<OnboardingKind>("openai");
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState(DEFAULT_BASE_URLS.openai);
   const [model, setModel] = useState(STARTER_MODELS.openai[0]!.id);
@@ -385,7 +387,7 @@ function AIStep({
     { ok: true } | { ok: false; error: string } | null
   >(null);
 
-  function handleKindChange(next: AIProviderKind) {
+  function handleKindChange(next: OnboardingKind) {
     setKind(next);
     setBaseUrl(DEFAULT_BASE_URLS[next]);
     setModel(STARTER_MODELS[next][0]?.id ?? "");
@@ -402,6 +404,7 @@ function AIStep({
       label: PROVIDER_LABELS[kind],
       baseUrl,
       apiKey,
+      enabled: true,
     };
     setTestResult(await testModel(probe, model));
     setTesting(false);
@@ -418,7 +421,7 @@ function AIStep({
     let available: string[] | undefined = fetchedModels;
     if (available === undefined) {
       try {
-        available = await fetchCustomModels(baseUrl, apiKey);
+        available = await fetchModelList(baseUrl, apiKey);
       } catch {
         available = undefined;
       }
@@ -429,6 +432,7 @@ function AIStep({
       label: uniqueProviderLabel(aiConfig.providers, kind, PROVIDER_LABELS[kind]),
       baseUrl,
       apiKey: apiKey.trim(),
+      enabled: true,
       ...(available !== undefined && { availableModels: available }),
       ...(available !== undefined && { fetchedAt: new Date().toISOString() }),
     };
@@ -478,13 +482,13 @@ function AIStep({
           <Label className="text-xs text-muted-foreground">Provider</Label>
           <Select
             value={kind}
-            onValueChange={(v) => handleKindChange(v as AIProviderKind)}
+            onValueChange={(v) => handleKindChange(v as OnboardingKind)}
           >
             <SelectTrigger className="h-8 text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {(Object.keys(PROVIDER_LABELS) as AIProviderKind[]).map((p) => (
+              {(Object.keys(PROVIDER_LABELS) as OnboardingKind[]).map((p) => (
                 <SelectItem key={p} value={p} className="text-xs">
                   {PROVIDER_LABELS[p]}
                 </SelectItem>

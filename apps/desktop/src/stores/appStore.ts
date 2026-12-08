@@ -298,9 +298,9 @@ export const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
 /**
  * One-shot deep links into Settings. `"sync"` lands on the Sync tab; `"sync-setup"`
  * lands there AND opens the setup wizard (from first-run onboarding or the not-set-up
- * hero); `"ai"` lands on the AI tab; `"ai-add-provider"` also opens the provider editor.
+ * hero); `"ai"` lands on the AI tab.
  */
-export type SettingsRequest = "ai" | "ai-add-provider" | "sync" | "sync-setup" | null;
+export type SettingsRequest = "ai" | "sync" | "sync-setup" | null;
 
 export interface OnboardingState {
   completedFlows: Record<string, string>; // flowId → ISO timestamp
@@ -665,7 +665,7 @@ interface AppState {
   ) => void;
   /**
    * One-shot signal from anywhere in the app to land the user on a specific
-   * Settings location. Consumed by SettingsPanel + AITab + ProvidersSection
+   * Settings location. Consumed by SettingsPanel and SyncTab
    * on mount, then cleared. `"sync"` (from the ambient sidebar glyph) opens the
    * Sync tab and is cleared by SettingsPanel itself. Single-value rather than a
    * queue — only the most recent intent matters. Cleared after consumption.

@@ -309,7 +309,7 @@ describe("resolveModel vectors", () => {
         providerId: result.provider.id,
         model: result.model,
       }).toEqual(expected);
-    } else if (result.status === "unavailable" && result.reason === "no-provider") {
+    } else if (result.status === "unavailable" && result.source !== null) {
       const { ref: _, ...rest } = result;
       expect(rest).toEqual(expected);
     } else {
@@ -597,14 +597,14 @@ describe("portable references across devices", () => {
   const ref: ModelRef = { kind: "openai", label: "OpenAI (work)", model: "gpt-work" };
   const device = (providers: Provider[]): AIConfig => ({ ...DEFAULT_AI_CONFIG, providers });
   const desktop = device([
-    { id: "desk-1", kind: "openai", label: "OpenAI", baseUrl: OPENAI_URL, apiKey: "sk-desk-personal" },
-    { id: "desk-2", kind: "openai", label: "OpenAI (work)", baseUrl: OPENAI_URL, apiKey: "sk-desk-work" },
+    { id: "desk-1", kind: "openai", label: "OpenAI", baseUrl: OPENAI_URL, apiKey: "sk-desk-personal", enabled: true },
+    { id: "desk-2", kind: "openai", label: "OpenAI (work)", baseUrl: OPENAI_URL, apiKey: "sk-desk-work", enabled: true },
   ]);
   const laptop = device([
-    { id: "lap-9", kind: "openai", label: "OpenAI (work)", baseUrl: OPENAI_URL, apiKey: "sk-lap-work" },
+    { id: "lap-9", kind: "openai", label: "OpenAI (work)", baseUrl: OPENAI_URL, apiKey: "sk-lap-work", enabled: true },
   ]);
   const phone = device([
-    { id: "ph-1", kind: "openai", label: "OpenAI", baseUrl: OPENAI_URL, apiKey: "sk-ph" },
+    { id: "ph-1", kind: "openai", label: "OpenAI", baseUrl: OPENAI_URL, apiKey: "sk-ph", enabled: true },
   ]);
 
   it("resolves on each device to its own provider with the same kind and label", () => {
@@ -646,7 +646,7 @@ describe("moveChoice", () => {
 
 // G-ROUTE: a choice that can't run never becomes a call to another provider.
 describe("G-ROUTE: no re-routing", () => {
-  const working: Provider = { id: "b", kind: "openai", label: "Backup", baseUrl: OPENAI_URL, apiKey: "sk-b" };
+  const working: Provider = { id: "b", kind: "openai", label: "Backup", baseUrl: OPENAI_URL, apiKey: "sk-b", enabled: true };
   const removed: ModelRef = { kind: "openai", label: "Primary", model: "m-a" };
   const config: AIConfig = {
     providers: [working],

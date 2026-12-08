@@ -6,7 +6,7 @@
  * feature calls `resolveModel` to pick its provider and model.
  */
 import {
-  PROVIDER_KIND_NAMES,
+  PROVIDER_KINDS,
   findProvider,
   sameModelRef,
   uniqueProviderLabel,
@@ -194,13 +194,14 @@ export function migrateProfilesToModelRefs(
 ): ModelRefMigration {
   const providers: Provider[] = [];
   for (const c of old.connections) {
-    const desired = c.name.trim() || PROVIDER_KIND_NAMES[c.kind];
+    const desired = c.name.trim() || PROVIDER_KINDS[c.kind].name;
     const provider: Provider = {
       id: c.id,
       kind: c.kind,
       label: uniqueProviderLabel(providers, c.kind, desired),
       baseUrl: c.baseUrl,
       apiKey: c.apiKey,
+      enabled: true,
     };
     if (c.availableModels !== undefined) provider.availableModels = c.availableModels;
     if (c.fetchedAt !== undefined) provider.fetchedAt = c.fetchedAt;
@@ -290,7 +291,7 @@ export type ModelResolution =
   | {
       status: "unavailable";
       source: ModelSource;
-      reason: "no-provider";
+      reason: "no-provider" | "provider-off";
       ref: ModelRef;
       message: string;
     };
@@ -302,9 +303,14 @@ export const NOT_SET_UP_MESSAGE =
 export function unavailableMessage(ref: ModelRef): string {
   const model = ref.model || "This choice";
   const why = ref.label
-    ? `no ${PROVIDER_KIND_NAMES[ref.kind]} provider named "${ref.label}" is set up on this computer`
+    ? `no ${PROVIDER_KINDS[ref.kind].name} provider named "${ref.label}" is set up on this computer`
     : "its provider was removed";
   return `${model} is unavailable: ${why}. Open Settings → AI to pick a model.`;
+}
+
+/** Why a reference names a provider that is turned off. */
+export function providerOffMessage(ref: ModelRef): string {
+  return `${ref.model || "This choice"} is unavailable: ${ref.label} is turned off. Turn it on in Settings → AI, or pick another model.`;
 }
 
 function pickRef(
@@ -340,8 +346,9 @@ export function inheritTarget(config: AIConfig, usage: ModelRequest["usage"]): M
  * The one answer to "which (provider, model) does this feature use now".
  * Precedence: the chat-bar override, the item's choice, the usage default,
  * the main default. A stage hands over to the next only when it holds no
- * choice (`inherit`). A reference with no matching provider on this device is
- * `unavailable`, never a fall-through to another model. Only a dictation slot
+ * choice (`inherit`). A reference with no matching provider on this device,
+ * or whose provider is off, is `unavailable`, never a fall-through to another
+ * model. Only a dictation slot
  * can be `off`: it never sends text to a model.
  */
 export function resolveModel(
@@ -374,6 +381,15 @@ export function resolveModel(
       reason: "no-provider",
       ref,
       message: unavailableMessage(ref),
+    };
+  }
+  if (!provider.enabled) {
+    return {
+      status: "unavailable",
+      source,
+      reason: "provider-off",
+      ref,
+      message: providerOffMessage(ref),
     };
   }
   return { status: "ready", source, provider, model: ref.model };

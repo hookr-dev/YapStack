@@ -51,8 +51,8 @@ const PROVIDER_B = "https://provider-b.test/v1";
 
 const CONFIG: AIConfig = {
   providers: [
-    { id: "c-a", kind: "openai", label: "Provider A", baseUrl: PROVIDER_A, apiKey: "sk-bad" },
-    { id: "c-b", kind: "openai", label: "Provider B", baseUrl: PROVIDER_B, apiKey: "sk-good" },
+    { id: "c-a", kind: "openai", label: "Provider A", baseUrl: PROVIDER_A, apiKey: "sk-bad", enabled: true },
+    { id: "c-b", kind: "openai", label: "Provider B", baseUrl: PROVIDER_B, apiKey: "sk-good", enabled: true },
   ],
   defaultModel: { kind: "openai", label: "Provider B", model: "model-b" },
   usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },

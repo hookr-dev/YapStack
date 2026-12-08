@@ -44,7 +44,7 @@ export function ModelPicker(props: ModelPickerProps) {
   const shown: ModelRef | null =
     value === "inherit" ? inheritTarget : value === "off" ? null : value;
   const shownProvider = shown ? findProvider(providers, shown) : undefined;
-  const unavailable = shown !== null && !shownProvider;
+  const unavailable = shown !== null && !shownProvider?.enabled;
   const Icon = shown ? PROVIDER_KIND_ICONS[shown.kind] : null;
 
   let label: string;
@@ -117,7 +117,13 @@ export function ModelPicker(props: ModelPickerProps) {
 }
 
 /** "On this computer" for a loopback address, otherwise "Sent to <label>". */
-export function LocalityBadge({ provider, className }: { provider: Provider; className?: string }) {
+export function LocalityBadge({
+  provider,
+  className,
+}: {
+  provider: Pick<Provider, "baseUrl" | "label">;
+  className?: string;
+}) {
   const local = isLoopbackAddress(provider.baseUrl);
   const Icon = local ? Laptop : Cloud;
   return (
@@ -162,18 +168,19 @@ function ModelPickerList({
   const groups = useMemo(
     () =>
       providers.map((provider) => {
-        const catalogue = provider.availableModels ?? [];
+        const catalogue = provider.enabled ? (provider.availableModels ?? []) : [];
         return {
           provider,
           models: needle ? catalogue.filter((m) => m.toLowerCase().includes(needle)) : catalogue,
-          offerCustom: query !== "" && !catalogue.includes(query),
+          offerCustom: provider.enabled && query !== "" && !catalogue.includes(query),
         };
       }),
     [providers, needle, query],
   );
 
   const stored = typeof value === "object" && value !== null ? value : null;
-  const storedMissing = stored !== null && !findProvider(providers, stored);
+  const storedProvider = stored ? findProvider(providers, stored) : undefined;
+  const storedMissing = stored !== null && !storedProvider?.enabled;
   const isSelected = (ref: ModelRef) => stored !== null && sameModelRef(stored, ref);
 
   const manageProviders = () => {
@@ -204,7 +211,9 @@ function ModelPickerList({
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{stored.model || "Unnamed model"} · Unavailable</span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    Needs a model on this device. Pick one below.
+                    {storedProvider
+                      ? `${storedProvider.label} is off. Turn it on, or pick a model below.`
+                      : "Pick a model below."}
                   </span>
                 </span>
               </div>
@@ -251,7 +260,17 @@ function ModelPickerList({
               }
               className="mt-1 border-t border-border pt-1 first:mt-0 first:border-t-0 first:pt-0 [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-muted-foreground"
             >
-              {provider.fetchError && (
+              {!provider.enabled && (
+                <CommandPrimitive.Item
+                  value={`${provider.id}::__off__`}
+                  onSelect={manageProviders}
+                  className={cn(ITEM, "text-muted-foreground")}
+                >
+                  <span className="min-w-0 flex-1 truncate">Off</span>
+                  <span className="shrink-0 text-xs underline underline-offset-2">Set up</span>
+                </CommandPrimitive.Item>
+              )}
+              {provider.enabled && provider.fetchError && (
                 <CommandPrimitive.Item
                   value={`${provider.id}::__setup__`}
                   onSelect={manageProviders}
@@ -259,7 +278,7 @@ function ModelPickerList({
                 >
                   <AlertTriangle className="size-3.5 shrink-0" />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate">Couldn&rsquo;t list models</span>
+                    <span className="block truncate">Last check failed</span>
                     <span className="block truncate text-xs text-muted-foreground">
                       {provider.fetchError}
                     </span>
@@ -289,7 +308,7 @@ function ModelPickerList({
                   </span>
                 </CommandPrimitive.Item>
               )}
-              {models.length === 0 && !offerCustom && !provider.fetchError && (
+              {provider.enabled && models.length === 0 && !offerCustom && !provider.fetchError && (
                 <p className="px-2 py-1.5 text-xs text-muted-foreground">
                   {needle ? "No matching models." : "No models listed. Type a model id above."}
                 </p>
