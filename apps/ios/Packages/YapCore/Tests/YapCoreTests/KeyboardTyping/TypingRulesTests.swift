@@ -189,8 +189,11 @@ struct SuggestionTests {
         #expect(KeyAlternates.alternates(for: "$")?.contains("€") == true)
     }
 
-    @Test func theDotComKeyOffersTheOtherEndings() {
-        #expect(KeyAlternates.alternates(for: ".com") == [".com", ".org", ".net", ".edu"])
+    @Test func aFieldsDotOffersTheDomainEndings() {
+        for keyboard in [FieldTraits.Keyboard.url, .webSearch, .email] {
+            #expect(KeyAlternates.alternates(for: ".", in: keyboard) == [".", ".com", ".org", ".net", ".edu"])
+        }
+        #expect(KeyAlternates.alternates(for: ".") == [".", "…"])
     }
 }
 
@@ -221,13 +224,14 @@ struct KeyGridTests {
         #expect(KeyGrid.Metrics.for(width: 440, orientation: .portrait) == .regular)
     }
 
-    @Test func urlFieldsPutDotSlashAndDotComBesideASpaceBar() {
-        let plain = KeyGrid(width: 402, layer: .letters, showsGlobe: true)
+    @Test func urlFieldsPutDotAndSlashBesideTheSpaceBar() {
         let url = KeyGrid(width: 402, layer: .letters, showsGlobe: true, keyboard: .url)
-        #expect(bottomRow(url) == [.layer(.numbers), .globe, .space, .character("."), .character("/"), .character(".com"), .return])
-        #expect(url.slot(for: .space)!.frame.width < plain.slot(for: .space)!.frame.width)
-        #expect(url.slot(for: .space)!.frame.width >= 40)
-        #expect(bottomRow(KeyGrid(width: 402, layer: .letters, showsGlobe: false, keyboard: .webSearch)) == [.layer(.numbers), .space, .character("."), .character("/"), .character(".com"), .return])
+        #expect(bottomRow(url) == [.layer(.numbers), .globe, .space, .character("."), .character("/"), .return])
+    }
+
+    @Test func webSearchFieldsPutADotBesideTheSpaceBar() {
+        let search = KeyGrid(width: 402, layer: .letters, showsGlobe: false, keyboard: .webSearch)
+        #expect(bottomRow(search) == [.layer(.numbers), .space, .character("."), .return])
     }
 
     @Test func emailFieldsPutAtAndDotBesideSpace() {
@@ -235,11 +239,31 @@ struct KeyGridTests {
         #expect(bottomRow(email) == [.layer(.numbers), .globe, .space, .character("@"), .character("."), .return])
     }
 
-    @Test func theSpaceBarStaysUsableOnTheNarrowestEmailRow() {
-        let email = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .email)
-        #expect(email.slot(for: .space)!.frame.width >= 80)
-        let url = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .url)
-        #expect(url.slot(for: .space)!.frame.width >= 40)
+    /// The field's keys come out of return first: space keeps its left edge and at least three
+    /// quarters of its usual width, and every extra key is a letter key wide. Only Home button
+    /// phones (the 375pt and 667pt widths) put the globe in the row.
+    @Test(arguments: [
+        (CGFloat(375), KeyGrid.Orientation.portrait, true),
+        (402, .portrait, false),
+        (440, .portrait, false),
+        (667, .landscape, true),
+        (874, .landscape, false),
+        (956, .landscape, false),
+    ])
+    func everyFieldKeepsAWideSpaceBarWhereItIs(width: CGFloat, orientation: KeyGrid.Orientation, globe: Bool) {
+        let plain = KeyGrid(width: width, layer: .letters, showsGlobe: globe, orientation: orientation)
+        let plainSpace = plain.slot(for: .space)!.frame
+        let letter = plain.slot(for: .character("q"))!.frame.width
+        for keyboard in [FieldTraits.Keyboard.url, .webSearch, .email] {
+            let grid = KeyGrid(width: width, layer: .letters, showsGlobe: globe, orientation: orientation, keyboard: keyboard)
+            let space = grid.slot(for: .space)!.frame
+            #expect(space.minX == plainSpace.minX, "\(keyboard)")
+            #expect(space.width >= plainSpace.width * 0.75, "\(keyboard)")
+            for extra in KeyGrid.bottomRowExtras(for: keyboard) {
+                #expect(abs(grid.slot(for: .character(extra))!.frame.width - letter) <= 1, "\(keyboard) \(extra)")
+            }
+            #expect(grid.slot(for: .return)!.frame.width >= letter * 1.7, "\(keyboard)")
+        }
     }
 
     @Test func onlyTheLettersGetTheFieldsKeys() {
@@ -307,29 +331,29 @@ struct KeyGridTests {
 }
 
 struct AlternatesLayoutTests {
-    static let endings = [".com", ".org", ".net", ".edu"]
+    static let endings = [".", ".com", ".org", ".net", ".edu"]
 
     @Test(arguments: [CGFloat(375), 402])
-    func dotComOpensLeftwardWithItsOwnEndingUnderTheFinger(width: CGFloat) {
+    func aFieldsDotOpensLeftwardWithItselfUnderTheFinger(width: CGFloat) {
         let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, keyboard: .url)
-        let key = grid.slot(for: .character(".com"))!.frame
+        let key = grid.slot(for: .character("."))!.frame
         let layout = AlternatesLayout(options: Self.endings, key: key, width: width)
         #expect(layout.opensLeftward)
         #expect(layout.frame.minX >= 2 && layout.frame.maxX <= width - 2)
         #expect(layout.option(atX: key.midX) == 0)
-        #expect(layout.drawOrder == [3, 2, 1, 0])
+        #expect(layout.drawOrder == [4, 3, 2, 1, 0])
     }
 
     @Test(arguments: [CGFloat(375), 402])
     func jitterKeepsTheKeysOwnOptionAndACellOfTravelMovesOne(width: CGFloat) {
         let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, keyboard: .url)
-        let key = grid.slot(for: .character(".com"))!.frame
+        let key = grid.slot(for: .character("."))!.frame
         let layout = AlternatesLayout(options: Self.endings, key: key, width: width)
         let start = key.midX + 9
         #expect(layout.option(atX: start + 3, anchoredAt: start) == 0)
         #expect(layout.option(atX: start - 3, anchoredAt: start) == 0)
         #expect(layout.option(atX: start - layout.cellWidth, anchoredAt: start) == 1)
-        #expect(layout.option(atX: start - 10 * layout.cellWidth, anchoredAt: start) == 3)
+        #expect(layout.option(atX: start - 10 * layout.cellWidth, anchoredAt: start) == 4)
         #expect(layout.option(atX: start + 10 * layout.cellWidth, anchoredAt: start) == 0)
     }
 

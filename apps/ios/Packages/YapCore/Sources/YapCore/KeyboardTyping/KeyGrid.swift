@@ -7,7 +7,8 @@ import Foundation
 /// narrower than 380pt get 38pt keys on a 50pt pitch. In landscape every phone gets the same
 /// short rows, so the keyboard, strip included, is as tall as Apple's: 206pt.
 ///
-/// URL, web search and email fields put Apple's extra keys beside a shorter space bar.
+/// URL, web search and email fields put their extra keys between space and return. The return key
+/// gives up width for them first, so the space bar stays wide and keeps its left edge.
 ///
 /// Every key has a hit frame as well as its drawn frame. Hit frames tile the whole grid, so a
 /// touch in the gap between two keys goes to the nearer one and no touch is dead.
@@ -80,15 +81,22 @@ public struct KeyGrid: Equatable, Sendable {
         [".", ",", "?", "!", "'"],
     ]
 
-    /// The letters' bottom row keys between space and return, with their widths in letter keys.
-    /// The other layers keep the plain row: their punctuation already holds these characters.
-    public static func bottomRowExtras(for keyboard: FieldTraits.Keyboard) -> [(text: String, units: CGFloat)] {
+    /// The letters' bottom row keys between space and return, each one letter key wide. Holding
+    /// `.` offers the common domain endings (`KeyAlternates`). The other layers keep the plain row:
+    /// their punctuation already holds these characters.
+    public static func bottomRowExtras(for keyboard: FieldTraits.Keyboard) -> [String] {
         switch keyboard {
-        case .url, .webSearch: [(".", 1), ("/", 1), (".com", 1.6)]
-        case .email: [("@", 1), (".", 1)]
+        case .url: [".", "/"]
+        case .webSearch: ["."]
+        case .email: ["@", "."]
         case .other: []
         }
     }
+
+    /// The return key's width in letter keys: its usual width, and the narrowest it gets when the
+    /// field's extra keys need the room.
+    static let returnUnits: CGFloat = 2.78
+    static let narrowReturnUnits: CGFloat = 1.8
 
     public init(
         width: CGFloat,
@@ -149,7 +157,12 @@ public struct KeyGrid: Equatable, Sendable {
         rowFrames.append(row3)
 
         // Row 4: layer, globe when the system asks for one, space, the field's extras, return.
-        let returnWidth = (unit * 2.78).rounded()
+        // The extras take their room from return first, down to its narrowest, then from space.
+        let extras = layer == .letters ? Self.bottomRowExtras(for: keyboard) : []
+        let extraWidth = unit.rounded()
+        let extrasWidth = CGFloat(extras.count) * (extraWidth + metrics.keyGap)
+        let fullReturn = (unit * Self.returnUnits).rounded()
+        let returnWidth = max(fullReturn - extrasWidth, (unit * Self.narrowReturnUnits).rounded())
         var row4: [(Key, CGRect)] = []
         x = metrics.sideInset
         row4.append((.layer(layer == .letters ? .numbers : .letters), rect(x, 3, sideKey)))
@@ -159,13 +172,10 @@ public struct KeyGrid: Equatable, Sendable {
             x += sideKey + metrics.keyGap
         }
         let returnX = width - metrics.sideInset - returnWidth
-        let extras = layer == .letters ? Self.bottomRowExtras(for: keyboard) : []
-        let extraWidths = extras.map { ($0.units * unit).rounded() }
-        let extrasWidth = extraWidths.reduce(0) { $0 + $1 + metrics.keyGap }
         row4.append((.space, rect(x, 3, returnX - metrics.keyGap - extrasWidth - x)))
         x = returnX - extrasWidth
-        for (extra, extraWidth) in zip(extras, extraWidths) {
-            row4.append((.character(extra.text), rect(x, 3, extraWidth)))
+        for extra in extras {
+            row4.append((.character(extra), rect(x, 3, extraWidth)))
             x += extraWidth + metrics.keyGap
         }
         row4.append((.return, rect(returnX, 3, returnWidth)))
