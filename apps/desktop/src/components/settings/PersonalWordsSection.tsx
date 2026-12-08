@@ -88,7 +88,6 @@ export function PersonalWordsSection() {
       title="Your words"
       description="Dictation writes these exactly as you spell them. Add what it mishears under “sounds like”. Kept on this device only."
     >
-
       {full ? (
         <SettingDescription className="py-3">
           You’ve saved {MAX_PERSONAL_WORDS} words, the most dictation can hold.
