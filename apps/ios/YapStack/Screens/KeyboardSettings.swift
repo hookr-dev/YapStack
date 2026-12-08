@@ -10,9 +10,9 @@ struct KeyboardSettings: View {
     private var autocorrects = true
     @AppStorage(KeyboardPreference.haptics, store: KeyboardPreference.shared)
     private var haptics = true
-    @AppStorage(KeyboardPreference.forgetLearnedWords, store: KeyboardPreference.shared)
-    private var forgetLearnedWords = false
     @State private var confirmsReset = false
+    /// Set once Reset learned words is tapped here, for the footer.
+    @State private var didReset = false
 
     var body: some View {
         List {
@@ -41,7 +41,7 @@ struct KeyboardSettings: View {
             Section {
                 Toggle("Autocorrect", isOn: $autocorrects)
             } footer: {
-                Text("Fixes a misspelled word when you type a space or punctuation. Off, suggestions still show.")
+                Text("Fixes misspellings when you type a space or punctuation. When it's off, your text replacements still apply and suggestions still show.")
             }
 
             Section {
@@ -52,15 +52,17 @@ struct KeyboardSettings: View {
 
             Section {
                 Button("Reset learned words", role: .destructive) { confirmsReset = true }
-                    .disabled(forgetLearnedWords)
+                    .disabled(KeyboardPreference.shared == nil)
                     .confirmationDialog("Forget the words the keyboard learned?", isPresented: $confirmsReset, titleVisibility: .visible) {
                         Button("Reset learned words", role: .destructive) {
+                            guard let shared = KeyboardPreference.shared else { return }
+                            KeyboardPreference.raiseLearnedWordsReset(in: shared)
                             LearnedPhrasesFile.shared?.clear()
-                            forgetLearnedWords = true
+                            didReset = true
                         }
                     }
             } footer: {
-                Text(forgetLearnedWords
+                Text(didReset
                     ? "The keyboard forgets them the next time it opens."
                     : "The keyboard learns the words you keep and the words you type next, on this iPhone only. Resetting forgets them.")
             }

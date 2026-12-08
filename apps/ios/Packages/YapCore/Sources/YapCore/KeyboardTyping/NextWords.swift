@@ -34,12 +34,16 @@ public enum PhraseContext: Equatable, Sendable {
         self = .words(words)
     }
 
-    /// The word a token holds once trailing punctuation and closing quotes are dropped, if it is
-    /// made only of letters and apostrophes.
+    /// The word a token holds once opening quotes and brackets, and trailing punctuation and closing
+    /// ones, are dropped, if it is made only of letters and apostrophes. A curly apostrophe is stored
+    /// straight, so "don’t" and "don't" are one word.
     static func word(in token: Substring) -> String? {
-        let core = token.reversed().drop(while: {
-            Self.pauses.contains($0) || Self.sentenceEnds.contains($0) || AutoCapitalization.closers.contains($0)
-        }).reversed()
+        let core = token
+            .drop(while: { Self.openers.contains($0) })
+            .reversed().drop(while: {
+                Self.pauses.contains($0) || Self.sentenceEnds.contains($0) || AutoCapitalization.closers.contains($0)
+            }).reversed()
+            .map { $0 == "’" ? "'" : $0 }
         guard !core.isEmpty, core.count <= LearnedPhrases.maxWordLength,
               core.allSatisfy({ $0.isLetter || $0 == "'" || $0 == "’" })
         else { return nil }
@@ -53,6 +57,7 @@ public enum PhraseContext: Equatable, Sendable {
         text.reversed().drop(while: { AutoCapitalization.closers.contains($0) }).first.map(sentenceEnds.contains) ?? false
     }
     static let pauses: Set<Character> = [",", ";", ":"]
+    static let openers: Set<Character> = ["\"", "'", "(", "[", "“", "‘"]
 
     /// The lookup keys, longest first: the two words, then the last one.
     var keys: [String] {
@@ -99,11 +104,25 @@ public struct TypedRun: Equatable, Sendable {
     private var pending = 0
     /// False when the token being typed began in the document's own text.
     private var pendingIsOurs = true
+    /// The field the run is in. A run never spans two fields, and nothing typed in a field that
+    /// refuses learning (`SuggestionPolicy.allowsLearning`) is kept, even as context.
+    private var field: FieldTraits?
 
     public init() {}
 
+    private var learnsHere: Bool { field.map { SuggestionPolicy($0).allowsLearning } ?? false }
+
+    /// The host field, read again whenever the document changes. Another field, or the same field
+    /// with other traits, ends the run.
+    public mutating func observe(_ field: FieldTraits) {
+        guard field != self.field else { return }
+        breakRun()
+        self.field = field
+    }
+
     /// A character key typed `text` at the end of `before`.
     public mutating func typed(_ text: String, before: String) {
+        guard learnsHere else { return breakRun() }
         if lead == .idle {
             lead = AutoCapitalization.startsSentence(before) ? .known(.sentenceStart) : .unknown
             pending = 0
@@ -123,6 +142,10 @@ public struct TypedRun: Equatable, Sendable {
     /// A space or return closed `token`, the document's text since the previous space after any
     /// autocorrection. Returns what to learn, if anything.
     public mutating func ended(_ token: String) -> PhraseExample? {
+        guard learnsHere else {
+            breakRun()
+            return nil
+        }
         let previous = lead
         guard previous != .idle else { return nil }
         defer {
@@ -169,13 +192,18 @@ public struct LearnedPhrases: Codable, Equatable, Sendable {
     /// Context key ("^", "word" or "word word") → next word → how often and how lately.
     private(set) var followers: [String: [String: Use]] = [:]
     private var clock = 0
+    /// The Reset learned words this was learned after (`KeyboardPreference.learnedWordsReset`). A
+    /// model from before the latest reset is dropped wherever it turns up.
+    public private(set) var resetToken = 0
 
     public static let sentenceStartKey = "^"
     public static let maxContexts = 2_000
     public static let maxFollowers = 6
     public static let maxWordLength = 24
 
-    public init() {}
+    public init(resetToken: Int = 0) {
+        self.resetToken = resetToken
+    }
 
     public var isEmpty: Bool { followers.isEmpty }
     public var contextCount: Int { followers.count }
@@ -195,9 +223,23 @@ public struct LearnedPhrases: Codable, Equatable, Sendable {
         if followers.count > Self.maxContexts { evictOldContexts() }
     }
 
-    public mutating func removeAll() {
-        followers = [:]
-        clock = 0
+    /// Adds `other`'s counts to these, as when the file is read after some words were learned in
+    /// memory. A model from another reset is ignored.
+    public mutating func merge(_ other: LearnedPhrases) {
+        guard other.resetToken == resetToken else { return }
+        for (key, next) in other.followers {
+            var mine = followers[key] ?? [:]
+            for (word, use) in next {
+                let current = mine[word]
+                mine[word] = Use(count: (current?.count ?? 0) + use.count, lastUsed: max(current?.lastUsed ?? 0, use.lastUsed))
+            }
+            while mine.count > Self.maxFollowers, let weakest = mine.min(by: { Self.rank($0.value, $0.key) < Self.rank($1.value, $1.key) }) {
+                mine[weakest.key] = nil
+            }
+            followers[key] = mine
+        }
+        clock = max(clock, other.clock)
+        if followers.count > Self.maxContexts { evictOldContexts() }
     }
 
     /// The next words seen after `key`, most used first, then most recent.
@@ -288,9 +330,10 @@ public struct NextWordPredictor: Sendable {
     }
 
     /// The predictions to show at the end of `before`, cased as the field's auto-capitalization
-    /// would type them; empty mid-word and where no next word fits.
-    public func predictions(before: String, capitalization: AutoCapitalization.Mode) -> [String] {
-        guard let context = PhraseContext(before: before) else { return [] }
+    /// would type them; empty mid-word and where no next word fits. With `atSentenceStart` false,
+    /// none at the start of a sentence or an empty field, where the strip names the user's slot.
+    public func predictions(before: String, capitalization: AutoCapitalization.Mode, atSentenceStart: Bool = true) -> [String] {
+        guard let context = PhraseContext(before: before), atSentenceStart || context != .sentenceStart else { return [] }
         let ahead = before + Self.spaceNeeded(before: before)
         return words(after: context).map { Self.cased($0, mode: capitalization, before: ahead) }
     }
@@ -327,9 +370,11 @@ public struct LearnedPhrasesFile: Sendable {
         AppGroup.containerURL().map { LearnedPhrasesFile(url: $0.appending(path: "Keyboard/learned-phrases.json")) }
     }
 
-    /// An unreadable file reads as nothing learned.
-    public func read() -> LearnedPhrases {
-        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(LearnedPhrases.self, from: $0) } ?? LearnedPhrases()
+    /// An unreadable file, or one written before the latest reset, reads as nothing learned.
+    public func read(resetToken: Int) -> LearnedPhrases {
+        let stored = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(LearnedPhrases.self, from: $0) }
+        guard let stored, stored.resetToken == resetToken else { return LearnedPhrases(resetToken: resetToken) }
+        return stored
     }
 
     public func write(_ learned: LearnedPhrases) throws {
@@ -339,5 +384,26 @@ public struct LearnedPhrasesFile: Sendable {
 
     public func clear() {
         try? FileManager.default.removeItem(at: url)
+    }
+}
+
+/// One keyboard process's side of Settings' Reset learned words. The app raises a token in the
+/// App Group; every process, whenever it appears, drops a model learned before the latest token.
+/// A process that was alive at the reset can't write its old model back, since the file read
+/// ignores a model stamped with an older token.
+public struct LearnedPhrasesReset: Sendable {
+    /// The token this process last applied; nil until it first looks.
+    public private(set) var applied: Int?
+
+    public init() {}
+
+    /// Returns true when `learned` was dropped.
+    @discardableResult
+    public mutating func apply(token: Int, to learned: inout LearnedPhrases) -> Bool {
+        guard applied != token else { return false }
+        applied = token
+        guard learned.resetToken != token else { return false }
+        learned = LearnedPhrases(resetToken: token)
+        return true
     }
 }

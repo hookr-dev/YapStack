@@ -1,11 +1,10 @@
 import UIKit
 import YapCore
 
-/// Suggestions and autocorrection from the system spell checker, the user's lexicon (text
-/// replacements and contact names) and a bundled word-frequency list, and next words from the
-/// user's own typing and a bundled table of common ones. Everything stays on the phone. The checker's dictionary lives in the system frameworks; the lexicon and the frequency
-/// list's index are built once per process off the main thread, and the list itself is
-/// memory-mapped.
+/// Suggestions, autocorrection and next words, all on the phone: the system spell checker, the
+/// user's lexicon (text replacements and contact names), a bundled word-frequency list, and next
+/// words learned from the user's typing over a bundled table. The lexicon and the list's index
+/// are built once per process off the main thread; the list itself is memory-mapped.
 @MainActor
 final class TypingSuggestions {
     /// Created on the first typed word. Dropped while the keyboard dictates by itself and on a
@@ -28,12 +27,22 @@ final class TypingSuggestions {
     private static var predictor = NextWordPredictor()
     /// Whether `predictor.learned` has changes the file doesn't have yet.
     private static var learnedChanged = false
+    /// Words learned since the last save. Saving every `saveEvery` loses little if the system ends
+    /// the keyboard without warning.
+    private static var unsaved = 0
+    private static let saveEvery = 20
+    /// This process's side of Reset learned words.
+    private static var reset = LearnedPhrasesReset()
+    /// The reset the keyboard's container last unlearned the checker's words for. The checker keeps
+    /// them per container, not per process, so this lives in the keyboard's own defaults.
+    private static let checkerResetKey = "keyboardCheckerResetApplied"
 
     /// - Parameter loaded: called on the main actor once the frequency list, the next-word table and
     ///   the learned next words are in memory.
     func load(from controller: UIInputViewController, loaded: @escaping @MainActor () -> Void = {}) {
         guard !Self.loaded else { return }
         Self.loaded = true
+        let token = Self.predictor.learned.resetToken
         // UIKit calls back on a background queue: index there, publish on the main actor.
         controller.requestSupplementaryLexicon { @Sendable lexicon in
             let (replacements, names) = Self.index(lexicon.entries.map { ($0.userInput, $0.documentText) })
@@ -46,12 +55,13 @@ final class TypingSuggestions {
             let frequencies = Bundle.main.url(forResource: "word-frequencies-en", withExtension: "txt")
                 .flatMap(WordFrequencies.init(contentsOf:))
             let common = Bundle.main.url(forResource: "next-words-en", withExtension: "txt").flatMap(CommonPhrases.init(contentsOf:))
-            let learned = LearnedPhrasesFile.shared?.read() ?? LearnedPhrases()
+            let learned = LearnedPhrasesFile.shared?.read(resetToken: token)
             await MainActor.run {
                 Self.autocorrector = Autocorrector(frequencies: frequencies)
                 Self.predictor.common = common
-                // Anything learned while the file was being read stays, ahead of the file's.
-                if Self.predictor.learned.isEmpty, !Self.forgettingIsAsked { Self.predictor.learned = learned }
+                // Words learned while the file was being read add to the file's; a reset since makes
+                // the merge a no-op.
+                if let learned { Self.predictor.learned.merge(learned) }
                 loaded()
             }
         }
@@ -74,8 +84,10 @@ final class TypingSuggestions {
         checker = nil
     }
 
-    /// - Parameter autoApplies: false when the document isn't in English.
-    func slots(in context: DocumentContext, autoApplies: Bool) -> SuggestionSlots {
+    /// - Parameters:
+    ///   - autoApplies: false when the document isn't in English.
+    ///   - correctsSpelling: false when Autocorrect is off.
+    func slots(in context: DocumentContext, autoApplies: Bool, correctsSpelling: Bool) -> SuggestionSlots {
         let word = SuggestionSlots.currentWord(before: context.before)
         guard !word.isEmpty else { return .empty }
         let checker = spellChecker
@@ -92,27 +104,32 @@ final class TypingSuggestions {
         )
         return Self.autocorrector.slots(
             for: evidence, before: context.before, rejected: Self.session.rejected, autoApplies: autoApplies,
+            correctsSpelling: correctsSpelling,
             original: Self.session.original(at: context)?.typed
         )
     }
 
-    /// Up to three next words at the end of `before`; empty mid-word.
-    func predictions(before: String, capitalization: AutoCapitalization.Mode) -> [String] {
-        Self.predictor.predictions(before: before, capitalization: capitalization)
+    /// Up to three next words at the end of `before`; empty mid-word, and at a sentence start
+    /// unless `atSentenceStart`.
+    func predictions(before: String, capitalization: AutoCapitalization.Mode, atSentenceStart: Bool) -> [String] {
+        Self.predictor.predictions(before: before, capitalization: capitalization, atSentenceStart: atSentenceStart)
     }
 
-    /// Learns a word the user typed with the keys or picked. Without Full Access nothing is
-    /// learned, since it couldn't be kept or reset.
+    /// Learns a word the user typed with the keys or picked. The caller checks Full Access; the
+    /// App Group must be reachable too, or the words couldn't be kept or reset.
     func learn(_ example: PhraseExample) {
         guard LearnedPhrasesFile.shared != nil else { return }
         Self.predictor.learned.learn(example)
         Self.learnedChanged = true
+        Self.unsaved += 1
+        if Self.unsaved >= Self.saveEvery { saveLearned() }
     }
 
     /// Writes the learned next words to the App Group, off the main thread, if they changed.
     func saveLearned() {
         guard Self.learnedChanged, let file = LearnedPhrasesFile.shared else { return }
         Self.learnedChanged = false
+        Self.unsaved = 0
         let learned = Self.predictor.learned
         Task.detached(priority: .utility) { try? file.write(learned) }
     }
@@ -127,22 +144,22 @@ final class TypingSuggestions {
         if !learned.contains(word) { defaults.set(learned + [word], forKey: KeyboardPreference.learnedWords) }
     }
 
-    private static var forgettingIsAsked: Bool {
-        KeyboardPreference.shared?.bool(forKey: KeyboardPreference.forgetLearnedWords) == true
-    }
-
-    /// Settings › Keyboard › Reset learned words, carried out when the keyboard next opens: the
-    /// spell checker unlearns the words it was taught, and the next words learned are dropped.
-    static func forgetLearnedWordsIfAsked() {
-        guard forgettingIsAsked, let defaults = KeyboardPreference.shared else { return }
-        for word in defaults.stringArray(forKey: KeyboardPreference.learnedWords) ?? [] {
-            UITextChecker.unlearnWord(word)
+    /// Settings › Keyboard › Reset learned words, applied whenever the keyboard appears: a raise of
+    /// the reset token drops this process's next words, and the spell checker unlearns the words
+    /// the reset took away, once per container.
+    static func applyLearnedWordsReset() {
+        guard let defaults = KeyboardPreference.shared else { return }
+        let token = defaults.integer(forKey: KeyboardPreference.learnedWordsReset)
+        if UserDefaults.standard.integer(forKey: checkerResetKey) < token {
+            for word in defaults.stringArray(forKey: KeyboardPreference.wordsToUnlearn) ?? [] {
+                UITextChecker.unlearnWord(word)
+            }
+            UserDefaults.standard.set(token, forKey: checkerResetKey)
         }
-        defaults.removeObject(forKey: KeyboardPreference.learnedWords)
-        predictor.learned.removeAll()
-        learnedChanged = false
-        LearnedPhrasesFile.shared?.clear()
-        defaults.set(false, forKey: KeyboardPreference.forgetLearnedWords)
+        if reset.apply(token: token, to: &predictor.learned) {
+            learnedChanged = false
+            unsaved = 0
+        }
     }
 
     private var spellChecker: UITextChecker {

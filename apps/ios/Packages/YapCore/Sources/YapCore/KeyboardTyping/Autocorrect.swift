@@ -45,9 +45,11 @@ public struct Autocorrector: Sendable {
     ///   - before: the document text before the cursor, ending with `evidence.typed`.
     ///   - rejected: lowercased words the user kept as typed this session.
     ///   - autoApplies: false when the document isn't in English: suggestions only.
+    ///   - correctsSpelling: false when Autocorrect is off: only the user's text replacements apply.
     ///   - original: what was typed before `evidence.typed` was a correction, offered to put back.
     public func slots(
-        for evidence: WordEvidence, before: String, rejected: Set<String> = [], autoApplies: Bool = true, original: String? = nil
+        for evidence: WordEvidence, before: String, rejected: Set<String> = [], autoApplies: Bool = true,
+        correctsSpelling: Bool = true, original: String? = nil
     ) -> SuggestionSlots {
         let typed = evidence.typed
         guard !typed.isEmpty else { return .empty }
@@ -59,6 +61,8 @@ public struct Autocorrector: Sendable {
             nil
         } else if let replacement = evidence.replacement {
             replacement
+        } else if !correctsSpelling {
+            nil
         } else if let contraction = Self.contractions[lower] {
             contraction
         } else if let best = candidates.first, isConfident(best, typed: lower) {

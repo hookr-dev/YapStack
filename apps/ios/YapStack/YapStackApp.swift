@@ -27,6 +27,9 @@ struct YapStackApp: App {
             for key in [KeyboardPreference.sessionLength, KeyboardPreference.haptics] {
                 KeyboardPreference.moveStoredValue(forKey: key, from: .standard, to: shared)
             }
+            if shared.bool(forKey: KeyboardPreference.forgetLearnedWords) {
+                KeyboardPreference.raiseLearnedWordsReset(in: shared)
+            }
         }
         CaptureActivity.endLeftovers()
         let installer = ModelInstaller(
