@@ -33,6 +33,8 @@ struct TextInputVariant {
 
     private static let sentence = "Meet at the cafe on Main St at 6"
 
+    /// Neighbours, the last and first included, have different samples: a keyboard reads new
+    /// traits when the text changes, so an unchanged sample would leave it on the old ones.
     static let all: [TextInputVariant] = [
         TextInputVariant(title: "Message", sample: sentence),
         TextInputVariant(title: "Search", sample: "cafes near me", keyboardType: .webSearch, returnKeyType: .search, autocapitalization: .none),
@@ -44,11 +46,11 @@ struct TextInputVariant {
         TextInputVariant(title: "Password", sample: "cafe-at-6", textContentType: .password, autocapitalization: .none, autocorrection: .no, isSecure: true),
         TextInputVariant(title: "Name", sample: "Sam Rivera", textContentType: .name, autocapitalization: .words),
         TextInputVariant(title: "Text", sample: sentence, returnKeyType: .go),
-        TextInputVariant(title: "Text", sample: sentence, returnKeyType: .send),
-        TextInputVariant(title: "Text", sample: sentence, returnKeyType: .done),
-        TextInputVariant(title: "Text", sample: sentence, returnKeyType: .next),
-        TextInputVariant(title: "Text", sample: sentence, returnKeyType: .join),
-        TextInputVariant(title: "Text", sample: sentence, returnKeyType: .continue),
+        TextInputVariant(title: "Text", sample: "On my way, see you at 6", returnKeyType: .send),
+        TextInputVariant(title: "Text", sample: "Pick up coffee beans", returnKeyType: .done),
+        TextInputVariant(title: "Text", sample: "Cafe on Main St", returnKeyType: .next),
+        TextInputVariant(title: "Text", sample: "Team standup", returnKeyType: .join),
+        TextInputVariant(title: "Text", sample: "Book a table for two", returnKeyType: .continue),
     ]
 }
 

@@ -30,6 +30,7 @@ struct KeyboardTryout: View {
             }
 
             TraitSwitchingField(variant: variant, index: index)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 48)
                 .background(.controlFill, in: .rect(cornerRadius: 12))
@@ -96,20 +97,21 @@ private struct TraitSwitchingField: UIViewRepresentable {
         field.accessibilityIdentifier = "tryoutField"
         field.delegate = context.coordinator
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        show(in: field, context: context)
+        context.coordinator.shownIndex = index
+        variant.apply(to: field)
+        field.text = variant.sample
         return field
     }
 
     func updateUIView(_ field: FocusOnAppearField, context: Context) {
         guard context.coordinator.shownIndex != index else { return }
-        show(in: field, context: context)
-        field.reloadInputViews()
-    }
-
-    private func show(in field: UITextField, context: Context) {
         context.coordinator.shownIndex = index
         variant.apply(to: field)
-        field.text = variant.sample
+        field.reloadInputViews()
+        // A keyboard reads the field's traits when told the text changed. Changing the text before
+        // the reload hands it the previous field's traits, so the text changes on the next turn.
+        let sample = variant.sample
+        DispatchQueue.main.async { field.text = sample }
     }
 
     @MainActor final class Coordinator: NSObject, UITextFieldDelegate {

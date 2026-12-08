@@ -224,8 +224,16 @@ final class KeyboardCaptureTests: XCTestCase {
             }
             XCTAssertTrue(app.staticTexts[variant.label].exists, "\(variant.label) isn't showing")
             XCTAssertTrue(app.keyboards.firstMatch.exists || app.buttons["YapStack menu"].exists, "No keyboard up for \(variant.label)")
+            // A web search field asking for Search reaches the keyboard as Go: the keyboard draws
+            // Search for the same return key on the default keyboard type.
+            if variant.hasReturnKey, !variant.usesSystemKeyboard, variant.keyboardType != .webSearch {
+                let returnKey = app.buttons.matching(NSPredicate(format: "label ==[c] %@", variant.returnKeyType.title)).firstMatch
+                XCTAssertTrue(returnKey.exists, "The keyboard's return key isn't \(variant.returnKeyType.title) for \(variant.label)")
+            }
             let slug = variant.label.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "-")
-            namer.shot(group: "tryout", state: String(format: "%02d-", offset + 1) + slug, host: "app")
+            let state = String(format: "%02d-", offset + 1) + slug
+            namer.shot(group: "tryout", state: state, host: "app")
+            namer.accessibilityTree(of: app, state: state, host: "app")
         }
         app.terminate()
     }
