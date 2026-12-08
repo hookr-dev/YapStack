@@ -64,6 +64,7 @@ final class KeyboardCaptureTests: XCTestCase {
         let orientations = Capture.list("ORIENTATIONS", default: ["portrait", "landscape"])
         let everyState = KeyboardSeedNames.typingFace + KeyboardSeedNames.errors + KeyboardSeedNames.compactFace
         let hostStates = ["idle", "typing", "autocorrect", "recording", "error-noSpeech", "inserted", "recents", "slots", "compact", "compactRecording"]
+        let onlyStates = Capture.env["CAPTURE_STATES"].flatMap { $0.isEmpty ? nil : Set($0.split(separator: ",").map(String.init)) }
         let landscapeStates = ["idle", "typing", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "menu", "slots", "numbers", "compact", "compactRecording", "compactError"]
 
         // The keyboard choice persists across apps, so it is switched once, in portrait, for each pass.
@@ -79,7 +80,7 @@ final class KeyboardCaptureTests: XCTestCase {
                 }
                 if let inset = Self.topInset { Capture.post("dev.yapstack.harness.topInset.\(inset)") }
                 let states = orientation == "landscape" ? landscapeStates : (host == "message" ? everyState : hostStates)
-                for state in states {
+                for state in states where onlyStates?.contains(state) ?? true {
                     guard seed(state) else { continue }
                     Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
                     namer.shot(group: "keyboard", state: state, host: label(host))
@@ -107,6 +108,9 @@ final class KeyboardCaptureTests: XCTestCase {
                     let app = launchHost(host, orientation: orientation)
                     Capture.settle(0.5)
                     namer.shot(group: "keyboard", state: "apple", host: host)
+                    if orientation == "portrait" {
+                        namer.accessibilityTree(of: app, state: "apple", host: host)
+                    }
                     app.terminate()
                 }
             }
