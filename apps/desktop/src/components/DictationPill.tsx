@@ -3,7 +3,9 @@ import { X } from "lucide-react";
 import { EVENTS, listenEvent, type BubbleState, type DictationStateEvent } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { LevelBars } from "@/components/LevelBars";
-import { formatTime, isMac } from "@/lib/utils";
+import { CaptureDot, Elapsed } from "@/components/ambient/parts";
+import { TAB_FILLET, tabSegments } from "@/lib/tab-path";
+import { isMac } from "@/lib/utils";
 
 type Glyph = "live" | "spinner" | "check" | "xmark" | "none";
 
@@ -22,16 +24,11 @@ const STATES: Record<BubbleState, { glyph: Glyph; text?: string; note?: string; 
   cancelled: { glyph: "none", note: "Cancelled" },
 };
 
+const CAPSULE_HEIGHT = 32;
 const CAPSULE_RADIUS = 16;
-
-function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(since);
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(timer);
-  }, []);
-  return <span className="tabular-nums text-hud-muted">{formatTime((now - since) / 1000)}</span>;
-}
+const TAB_HEIGHT = 18;
+/** The 360px window less the shadow's reach at each side. */
+const MAX_WIDTH = 336;
 
 function Spinner() {
   return (
@@ -63,8 +60,8 @@ function Glyph({ glyph }: { glyph: Glyph }) {
     case "live":
       return (
         <>
-          <span className="size-[7px] shrink-0 rounded-full bg-hud-capture" aria-hidden />
-          <LevelBars count={9} className="text-hud-foreground" />
+          <CaptureDot />
+          <LevelBars count={7} className="text-hud-foreground" />
         </>
       );
     case "spinner":
@@ -84,9 +81,25 @@ function retryNote(shortcut: DictationStateEvent["shortcut"]): string | undefine
   return `${shortcut.hold ? "hold" : "press"} ${shortcut.keys} to try again`;
 }
 
+/** The pill's outline: a `w`-wide capsule, with a `tab`-wide name tab
+ *  standing on its top edge when `tab` is not 0. */
+function silhouette(w: number, tab: number): string {
+  const top = tab ? TAB_HEIGHT : 0;
+  const bottom = top + CAPSULE_HEIGHT;
+  const r = CAPSULE_RADIUS;
+  return [
+    `M${r} ${top}`,
+    ...(tab ? tabSegments((w - tab) / 2, tab, top, TAB_HEIGHT, -1) : []),
+    `L${w - r} ${top}`,
+    `A${r} ${r} 0 0 1 ${w - r} ${bottom}`,
+    `L${r} ${bottom}`,
+    `A${r} ${r} 0 0 1 ${r} ${top}Z`,
+  ].join(" ");
+}
+
 /** The floating dictation pill: a dark capsule that shows what the active
- *  dictation is doing, with the slot's name in a small tab on top. The
- *  capsule's width follows its content on a spring. */
+ *  dictation is doing, with the slot's name in a tab on top, drawn as one
+ *  outlined shape. The capsule's width follows its content on a spring. */
 export function DictationPill() {
   const [event, setEvent] = useState<DictationStateEvent>({ state: "recording" });
   const [startedAt, setStartedAt] = useState(() => Date.now());
@@ -110,57 +123,87 @@ export function DictationPill() {
   // One key per glyph, so a new glyph fades in while a timer or label
   // update within the same glyph doesn't restart the fade.
   const content: ReactNode = (
-    <span key={glyph} className="flex items-center gap-2 animate-in fade-in duration-(--duration-state)">
+    <span key={glyph} className="flex min-w-0 items-center gap-2 animate-in fade-in duration-(--duration-state)">
       <Glyph glyph={glyph} />
       {text ? (
-        <span>
+        <span className="min-w-0 truncate">
           {text}
           {detail && <span className="text-hud-muted"> · {detail}</span>}
         </span>
       ) : (
-        detail && <span className="text-hud-muted">{detail}</span>
+        detail && <span className="min-w-0 truncate text-hud-muted">{detail}</span>
       )}
-      {glyph === "live" && !note && <Elapsed since={startedAt} />}
+      {glyph === "live" && !note && (
+        <span aria-hidden>
+          <Elapsed since={startedAt} className="text-hud-muted" />
+        </span>
+      )}
     </span>
   );
 
-  // The capsule fits its content, and stays wide enough for the tab to sit
-  // on its straight top edge, clear of the rounded ends.
+  // The capsule fits its content up to the window's width, and stays wide
+  // enough for the tab and its fillets to sit on its straight top edge. The
+  // outline is redrawn at the capsule's actual width on every resize, so it
+  // follows the width's spring frame by frame.
+  const shapeRef = useRef<HTMLDivElement>(null);
+  const outlineRef = useRef<SVGPathElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const tabRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState<number>();
   useLayoutEffect(() => {
-    const measure = () => {
-      const content = contentRef.current?.scrollWidth ?? 0;
-      const tab = tabRef.current ? tabRef.current.offsetWidth + CAPSULE_RADIUS * 2 : 0;
-      setWidth(Math.ceil(Math.max(content, tab)));
+    const layout = () => {
+      const tab = tabRef.current?.getBoundingClientRect().width ?? 0;
+      const content = contentRef.current?.getBoundingClientRect().width ?? 0;
+      const fitsTab = tab ? tab + 2 * (CAPSULE_RADIUS + TAB_FILLET) : 0;
+      setWidth(Math.min(MAX_WIDTH, Math.ceil(Math.max(content, fitsTab))));
+      const shape = shapeRef.current?.getBoundingClientRect().width ?? 0;
+      outlineRef.current?.setAttribute("d", silhouette(shape, tab));
     };
-    const observer = new ResizeObserver(measure);
-    for (const el of [contentRef.current, tabRef.current]) if (el) observer.observe(el);
-    measure();
+    const observer = new ResizeObserver(layout);
+    for (const el of [contentRef.current, tabRef.current, shapeRef.current]) if (el) observer.observe(el);
+    layout();
     return () => observer.disconnect();
   }, [event.slotName]);
 
   return (
-    <div className="flex h-screen w-screen flex-col items-center justify-end bg-transparent pb-5 font-medium text-hud-foreground select-none">
-      {event.slotName && (
-        <div
-          ref={tabRef}
-          className="flex h-[18px] max-w-48 items-center rounded-t-lg bg-hud px-2.5 text-2xs text-hud-muted backdrop-blur-xl backdrop-saturate-150"
-        >
-          <span className="truncate">{event.slotName}</span>
-        </div>
-      )}
+    <div className="flex h-screen w-screen flex-col items-center justify-end bg-transparent pb-6 font-medium text-hud-foreground select-none">
       <div
-        role="status"
-        className="h-8 overflow-hidden rounded-full bg-hud shadow-[0_4px_16px_oklch(0_0_0/25%),inset_0_0_0_0.5px_var(--hud-edge)] backdrop-blur-xl backdrop-saturate-150 transition-[width] duration-(--duration-spring) ease-(--ease-spring)"
+        ref={shapeRef}
+        className="relative flex flex-col items-center transition-[width] duration-(--duration-spring) ease-(--ease-spring)"
         style={{ width }}
       >
-        <div
-          ref={contentRef}
-          className="mx-auto flex h-8 w-max items-center whitespace-nowrap pr-3 pl-2.5 text-xs leading-4"
+        {/* One fill, one shadow, and a two-part edge: a dark line outside
+            (its inner half hidden under the fill) and a light line inside
+            (clipped to the shape). The shadow is the ambient pill's
+            `0 6px 18px` box-shadow; a drop-shadow's blur is a standard
+            deviation, half a box-shadow's blur radius. */}
+        <svg
+          aria-hidden
+          className="absolute inset-0 size-full overflow-visible drop-shadow-[0_6px_9px_oklch(0_0_0/28%)]"
         >
-          {content}
+          <defs>
+            <path id="pill-outline" ref={outlineRef} />
+            <clipPath id="pill-inside">
+              <use href="#pill-outline" />
+            </clipPath>
+          </defs>
+          <use href="#pill-outline" className="fill-none stroke-[oklch(0_0_0/45%)]" />
+          <use href="#pill-outline" className="fill-hud" />
+          <use href="#pill-outline" className="fill-none stroke-hud-edge" clipPath="url(#pill-inside)" />
+        </svg>
+        {event.slotName && (
+          <div ref={tabRef} className="relative flex h-[18px] max-w-48 items-center px-2.5 text-2xs text-hud-muted">
+            <span className="truncate">{event.slotName}</span>
+          </div>
+        )}
+        <div role="status" className="relative h-8 w-full overflow-hidden rounded-full">
+          <div
+            ref={contentRef}
+            className="mx-auto flex h-8 w-max items-center whitespace-nowrap pr-3 pl-2.5 text-xs leading-4"
+            style={{ maxWidth: MAX_WIDTH }}
+          >
+            {content}
+          </div>
         </div>
       </div>
     </div>

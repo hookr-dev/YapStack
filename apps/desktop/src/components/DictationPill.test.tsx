@@ -37,6 +37,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -48,10 +49,8 @@ async function renderPill() {
   await act(async () => {});
 }
 
-function barScales() {
-  return screen
-    .getAllByTestId("level-bar")
-    .map((bar) => Number(bar.style.transform.match(/scaleY\(([\d.]+)\)/)![1]));
+function barHeights() {
+  return screen.getAllByTestId("level-bar").map((bar) => parseFloat(bar.style.height));
 }
 
 describe("DictationPill", () => {
@@ -73,22 +72,23 @@ describe("DictationPill", () => {
   it("drives the bars from the mic level, newest in the middle", async () => {
     await renderPill();
     act(() => emitDictation({ state: "recording" }));
-    expect(new Set(barScales())).toEqual(new Set([0.18]));
+    // Silent bars rest as 3px dots.
+    expect(new Set(barHeights())).toEqual(new Set([3]));
 
     act(() => emitLevel({ source: "mic", level: 0.9, seq: 1 }));
-    const scales = barScales();
-    expect(scales[4]).toBeCloseTo(0.9);
-    expect(scales[0]).toBe(0.18);
+    const heights = barHeights();
+    expect(heights[3]).toBeCloseTo(0.9 * 18);
+    expect(heights[0]).toBe(3);
 
     act(() => emitLevel({ source: "system", level: 0.1, seq: 1 }));
-    expect(barScales()).toEqual(scales);
+    expect(barHeights()).toEqual(heights);
   });
 
   it("says when the mic hears nothing, still capturing", async () => {
     await renderPill();
     act(() => emitDictation({ state: "no-input" }));
     expect(screen.getByText("No sound from the mic")).toBeInTheDocument();
-    expect(screen.getAllByTestId("level-bar")).toHaveLength(9);
+    expect(screen.getAllByTestId("level-bar")).toHaveLength(7);
   });
 
   it.each([
@@ -118,5 +118,12 @@ describe("DictationPill", () => {
     expect(screen.getByText("· press ⌃⇧D to try again")).toBeInTheDocument();
     act(() => emitDictation({ state: "error" }));
     expect(screen.getByRole("status")).toHaveTextContent(/^Dictation failed$/);
+  });
+
+  it("never grows wider than its window allows", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 500 } as DOMRect);
+    await renderPill();
+    act(() => emitDictation({ state: "error", shortcut: SHORTCUT }));
+    expect(screen.getByRole("status").parentElement).toHaveStyle({ width: "336px" });
   });
 });
