@@ -219,7 +219,7 @@ export function AgentsTab() {
             ))}
           </ol>
         ) : (
-          <p className="py-2 text-muted-foreground">
+          <p className="py-3 text-muted-foreground">
             No app has read your library yet. Requests show up here once a
             connected app uses it.
           </p>

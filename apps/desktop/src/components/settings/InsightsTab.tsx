@@ -148,7 +148,7 @@ export function InsightsTab() {
                   </div>
                 ))
               ) : (
-                <SettingDescription className="py-2">
+                <SettingDescription className="py-3">
                   No insights yet. An insight is a prompt that runs on the live
                   transcript as you record.
                 </SettingDescription>
