@@ -266,6 +266,10 @@ struct KeyGridTests {
         let mini = KeyGrid.Phone(screenSize: CGSize(width: 375, height: 812), scale: 3, nativeScale: 2.88)
         #expect(mini.systemRowBelow)
         #expect(abs(mini.rowScale - 3 / 2.88) < 0.0001)
+        // Display Zoom raises the native scale above the scale; the keys must not shrink.
+        let zoomed = KeyGrid.Phone(screenSize: CGSize(width: 320, height: 693), scale: 3, nativeScale: 3.68)
+        #expect(zoomed.systemRowBelow)
+        #expect(zoomed.rowScale == 1)
         #expect(KeyGrid.Phone(screenSize: CGSize(width: 402, height: 874), scale: 3, nativeScale: 3) == .faceID)
         #expect(KeyGrid.Phone(screenSize: CGSize(width: 414, height: 896), scale: 2, nativeScale: 2) == .faceID)
         #expect(KeyGrid.Metrics.for(width: 375, orientation: .portrait, phone: .homeButton) != KeyGrid.Metrics.for(width: 375, orientation: .portrait, phone: .faceID))
