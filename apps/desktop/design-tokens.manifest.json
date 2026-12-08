@@ -716,7 +716,7 @@
       "values": {
         ":root": "oklch(0.235 0.004 60 / 90%)"
       },
-      "why": "Fill of the floating heads-up surfaces (the dictation pill, and later the ambient pill and insights): dark in both themes so it reads over any app. Warm hue 60 like the app's dark neutrals, not the cool 286 first proposed. 90%, not the first 80%: the overlay windows are plain transparent webviews with no native vibrancy, so a backdrop blur never samples the desktop and the translucency only cost contrast. --hud-muted text composited over a white window is 3.93:1 at 80% and about 4.95:1 at 90%.",
+      "why": "Fill of the floating heads-up surfaces that sit over other apps: dark in both themes so it reads over any app. Warm hue 60 like the app's dark neutrals, not the cool 286 first proposed. 90%, not the first 80%: the overlay windows are plain transparent webviews with no native vibrancy, so a backdrop blur never samples the desktop and the translucency only cost contrast. --hud-muted text composited over a white window is 3.93:1 at 80% and about 4.95:1 at 90%.",
       "decision": "#228; owner ruling 3 (2026-12-04): floating surfaces stay dark in both themes on warm hue 60; owner choice 2026-12-07 (pill option B): 80% to 90%"
     },
     "--hud-foreground": {
