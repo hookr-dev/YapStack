@@ -2,8 +2,8 @@ import SwiftUI
 import UIKit
 
 /// A plain app with one focused field, so UI capture can show any keyboard in a known host.
-/// Launch with `-host message|notes|search|websearch|url|email|returnkey`; `returnkey` takes
-/// `-returnKeyType <UIReturnKeyType raw value>`.
+/// Launch with `-host message|notes|search|websearch|searchfield|url|email|numberpad|decimalpad|asciinumberpad|returnkey`;
+/// `returnkey` takes `-returnKeyType <UIReturnKeyType raw value>`.
 @main
 struct CaptureHostApp: App {
     var body: some Scene {
@@ -22,8 +22,14 @@ enum HostKind: String {
     case search
     /// A text field that takes a web address or a search, as a browser's address bar does.
     case websearch
+    /// An empty web search field asking for Search, which greys its return key until it has text.
+    case searchfield
     case url
     case email
+    /// Empty digit fields: `.numberPad`, `.decimalPad` and `.asciiCapableNumberPad`.
+    case numberpad
+    case decimalpad
+    case asciinumberpad
     /// A plain text field with the return key type from `-returnKeyType`, already holding text so
     /// a key that waits for text is enabled.
     case returnkey
@@ -92,6 +98,24 @@ final class HostViewController: UIViewController {
             text.accessibilityIdentifier = "hostField"
             control = text
             field = text
+        case .searchfield, .numberpad, .decimalpad, .asciinumberpad:
+            let text = UITextField()
+            text.borderStyle = .roundedRect
+            text.keyboardType = switch kind {
+            case .numberpad: .numberPad
+            case .decimalpad: .decimalPad
+            case .asciinumberpad: .asciiCapableNumberPad
+            default: .webSearch
+            }
+            if kind == .searchfield {
+                text.returnKeyType = .search
+                text.enablesReturnKeyAutomatically = true
+                text.autocapitalizationType = .none
+            }
+            text.placeholder = kind == .searchfield ? "Search" : "0"
+            text.accessibilityIdentifier = "hostField"
+            control = text
+            field = text
         case .websearch, .url, .email:
             let text = UITextField()
             text.borderStyle = .roundedRect
@@ -121,7 +145,7 @@ final class HostViewController: UIViewController {
             constraints += [control.bottomAnchor.constraint(equalTo: guide.topAnchor, constant: -8), control.heightAnchor.constraint(equalToConstant: 40)]
         case .notes:
             constraints += [control.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 8), control.bottomAnchor.constraint(equalTo: guide.topAnchor)]
-        case .search, .websearch, .url, .email, .returnkey:
+        case .search, .websearch, .searchfield, .url, .email, .numberpad, .decimalpad, .asciinumberpad, .returnkey:
             constraints += [control.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12)]
         }
         NSLayoutConstraint.activate(constraints)
