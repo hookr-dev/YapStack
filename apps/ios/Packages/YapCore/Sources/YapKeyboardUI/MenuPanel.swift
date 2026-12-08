@@ -46,6 +46,8 @@ struct MenuPanel: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollEdgeEffectHidden(true, for: .all)
+        // Rows scrolled past the top would otherwise draw over the strip.
+        .clipped()
     }
 
     // MARK: Keyboard dictation

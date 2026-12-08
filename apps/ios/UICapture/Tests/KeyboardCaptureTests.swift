@@ -84,6 +84,9 @@ final class KeyboardCaptureTests: XCTestCase {
                     guard seed(state) else { continue }
                     Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "menuReady", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
                     namer.shot(group: "keyboard", state: state, host: label(host))
+                    if state.hasPrefix("menu"), orientation == "portrait", scrollMenu(in: app) {
+                        namer.shot(group: "keyboard", state: state + "Scrolled", host: label(host))
+                    }
                     if state == "idle" || (orientation == "portrait" && host == "message" && Self.accessibilityStates.contains(state)) {
                         namer.accessibilityTree(of: app, state: state, host: label(host))
                     }
@@ -285,6 +288,19 @@ final class KeyboardCaptureTests: XCTestCase {
         let applied = Capture.post(KeyboardHarnessChannel.seed + name, awaiting: KeyboardHarnessChannel.applied + name, timeout: 3)
         XCTAssertTrue(applied, "The keyboard never applied seed \(name)")
         return applied
+    }
+
+    /// Drags the menu up through SpringBoard, as a finger would, to show its lower sections. Portrait
+    /// only, where SpringBoard and the host share coordinates.
+    private func scrollMenu(in app: XCUIApplication) -> Bool {
+        let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Keyboard dictation'")).firstMatch
+        guard title.waitForExistence(timeout: 2) else { return false }
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let origin = springboard.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: title.frame.midX, dy: title.frame.maxY + 120))
+        start.press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: title.frame.midX, dy: title.frame.minY - 120)))
+        Capture.settle(1.0)
+        return true
     }
 
     /// Turns the phone with the keyboard up, then back, so the keyboard lays out again for each.
