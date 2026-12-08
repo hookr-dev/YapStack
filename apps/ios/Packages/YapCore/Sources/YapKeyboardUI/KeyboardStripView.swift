@@ -48,7 +48,8 @@ struct KeyboardStripView: View {
                 state.panel = nil
                 state.show(state.face == .typing ? .compact : .typing)
             }
-            if !showsMic, state.showsGlobeKey {
+            // A decimal pad has no free corner for the globe, so the strip carries it there.
+            if !showsMic || state.fieldKeyboard == .decimalPad, state.showsGlobeKey {
                 GlobeKey(state: state, width: Self.faceSize, height: Self.faceSize)
                     .frame(width: Self.hitSize, height: state.stripHeight)
             }
