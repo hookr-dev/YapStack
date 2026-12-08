@@ -175,6 +175,7 @@ struct KeyboardSeed: Sendable {
             SlotOption(id: "3", name: "Engineer", detail: "Formal · AI with Gemini"),
         ]
         state.slotID = "1"
+        state.playsHaptics = true
         state.sessionLength = .fifteenMinutes
         state.dictatesInKeyboardSetting = true
     }
@@ -256,6 +257,12 @@ struct KeyboardSeed: Sendable {
                 $0.panel = .menu
             },
             KeyboardSeed(name: "slots") { $0.panel = .slots },
+            KeyboardSeed(name: "predictions") { $0.suggestions = .predicted(["you", "if", "the"]) },
+            KeyboardSeed(name: "memory") { _ in
+                for (moment, megabytes) in TypingSuggestions.measureMemory(footprint: MemoryFootprint.current) {
+                    KeyboardHarness.log.notice("footprint \(moment, privacy: .public): \(megabytes ?? -1, format: .fixed(precision: 2), privacy: .public) MB")
+                }
+            },
             KeyboardSeed(name: "slotsAIFailed") { aiFailed($0); $0.panel = .slots },
         ]
         seeds += failures.map { name, failure in KeyboardSeed(name: "error-\(name)") { $0.phase = .failed(failure) } }

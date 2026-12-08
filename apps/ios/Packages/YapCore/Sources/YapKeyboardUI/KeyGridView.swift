@@ -346,8 +346,7 @@ final class KeyTouchView: UIView {
                 commit(tracked)
                 self.touches[id] = nil
             }
-            haptics.impactOccurred()
-            haptics.prepare()
+            tap()
             UIDevice.current.playInputClick()
             var tracked = Tracked(key: slot.key, start: touch.location(in: self))
             switch slot.key {
@@ -479,7 +478,7 @@ final class KeyTouchView: UIView {
         touches[id] = tracked
         state.press.balloon = nil
         state.press.alternates = KeyPress.Alternates(key: tracked.key, options: options, selected: 0)
-        haptics.impactOccurred(intensity: 0.5)
+        tap(intensity: 0.5)
     }
 
     private func startTrackpad(for touch: UITouch) {
@@ -489,7 +488,14 @@ final class KeyTouchView: UIView {
         tracked.longPress = nil
         touches[id] = tracked
         state.press.isTrackpad = true
-        haptics.impactOccurred(intensity: 0.5)
+        tap(intensity: 0.5)
+    }
+
+    /// A key's tap, unless Settings › Haptics is off.
+    private func tap(intensity: CGFloat = 1) {
+        guard state?.playsHaptics != false else { return }
+        haptics.impactOccurred(intensity: intensity)
+        haptics.prepare()
     }
 
     private func startDeleteRepeat() {

@@ -89,6 +89,10 @@ public enum KeyboardPreference {
     /// How long Keyboard dictation stays Ready (`DictationSessionLength`), set in Settings or the
     /// keyboard's menu.
     public static let sessionLength = "dictationSessionLength"
+    /// Settings › Keyboard › Autocorrect (`TypingPreferences.autocorrects`); on by default.
+    public static let autocorrects = "keyboardAutocorrects"
+    /// Settings › Haptics, for the app and the keyboard alike; on by default.
+    public static let haptics = "haptics"
     /// The app's microphone permission as the app last saw it, for the keyboard's gate.
     public static let microphoneGranted = "microphoneGranted"
     /// The keyboard's face, "typing" or "compact", written by the keyboard itself.
@@ -99,8 +103,9 @@ public enum KeyboardPreference {
     public static let knowsMicHold = "keyboardKnowsMicHold"
     /// Words the keyboard taught its spell checker when the user kept them as typed.
     public static let learnedWords = "keyboardLearnedWords"
-    /// Set by the app to have the keyboard forget `learnedWords` the next time it opens: the
-    /// keyboard's spell checker keeps its words in the keyboard's own container.
+    /// Set by the app to have the keyboard forget `learnedWords` and its learned next words the
+    /// next time it opens: the keyboard's spell checker keeps its words in the keyboard's own
+    /// container, and a keyboard still in memory holds its next words there too.
     public static let forgetLearnedWords = "keyboardForgetLearnedWords"
 
     /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.

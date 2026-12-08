@@ -65,6 +65,14 @@ public enum SettingsIndex {
             ]
         ),
         SettingEntry(
+            id: "keyboard-autocorrect", page: .keyboard, title: "Autocorrect",
+            keywords: ["autocorrect", "spelling", "correction", "typing", "suggestions"]
+        ),
+        SettingEntry(
+            id: "keyboard-learned-words", page: .keyboard, title: "Reset learned words",
+            keywords: ["learned words", "dictionary", "predictions", "next word", "reset", "forget"]
+        ),
+        SettingEntry(
             id: "dictation-slots", page: .dictation, title: "Dictation slots",
             keywords: [
                 "slot", "shortcut", "keybind", "style", "verbatim", "standard", "formal", "casual", "prompt", "output",

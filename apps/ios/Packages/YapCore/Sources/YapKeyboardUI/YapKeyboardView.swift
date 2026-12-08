@@ -41,7 +41,7 @@ public struct YapKeyboardView: View {
         .frame(width: state.width, height: state.height, alignment: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .sensoryFeedback(trigger: state.hapticCue) { _, cue in cue?.haptic.feedback }
+        .sensoryFeedback(trigger: state.hapticCue) { _, cue in state.playsHaptics ? cue?.haptic.feedback : nil }
     }
 }
 

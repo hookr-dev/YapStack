@@ -716,7 +716,7 @@ private struct SuggestionRow: View {
         switch slot.kind {
         case .typed: "Keep \(slot.text)"
         case .original: "Undo correction, \(slot.text)"
-        case .candidate: slot.text
+        case .candidate, .prediction: slot.text
         }
     }
 }

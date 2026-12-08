@@ -6,6 +6,10 @@ struct KeyboardSettings: View {
     @AppStorage(KeyboardPreference.sessionLength, store: KeyboardPreference.shared) private var sessionLength = DictationSessionLength.default
     @AppStorage(KeyboardPreference.dictatesInKeyboard, store: KeyboardPreference.shared)
     private var dictatesInKeyboard = KeyboardPreference.dictatesInKeyboardDefault
+    @AppStorage(KeyboardPreference.autocorrects, store: KeyboardPreference.shared)
+    private var autocorrects = true
+    @AppStorage(KeyboardPreference.haptics, store: KeyboardPreference.shared)
+    private var haptics = true
     @AppStorage(KeyboardPreference.forgetLearnedWords, store: KeyboardPreference.shared)
     private var forgetLearnedWords = false
     @State private var confirmsReset = false
@@ -35,15 +39,30 @@ struct KeyboardSettings: View {
             }
 
             Section {
-                Button("Reset keyboard dictionary", role: .destructive) { confirmsReset = true }
+                Toggle("Autocorrect", isOn: $autocorrects)
+            } footer: {
+                Text("Fixes a misspelled word when you type a space or punctuation. Off, suggestions still show.")
+            }
+
+            Section {
+                Toggle("Haptics", isOn: $haptics)
+            } footer: {
+                Text("Taps you feel on the keys and when a dictation starts, stops or goes in. The same switch as General › Haptics.")
+            }
+
+            Section {
+                Button("Reset learned words", role: .destructive) { confirmsReset = true }
                     .disabled(forgetLearnedWords)
                     .confirmationDialog("Forget the words the keyboard learned?", isPresented: $confirmsReset, titleVisibility: .visible) {
-                        Button("Reset dictionary", role: .destructive) { forgetLearnedWords = true }
+                        Button("Reset learned words", role: .destructive) {
+                            LearnedPhrasesFile.shared?.clear()
+                            forgetLearnedWords = true
+                        }
                     }
             } footer: {
                 Text(forgetLearnedWords
                     ? "The keyboard forgets them the next time it opens."
-                    : "Words you kept by tapping them in quotes are never corrected. Resetting lets autocorrect fix them again.")
+                    : "The keyboard learns the words you keep and the words you type next, on this iPhone only. Resetting forgets them.")
             }
         }
     }

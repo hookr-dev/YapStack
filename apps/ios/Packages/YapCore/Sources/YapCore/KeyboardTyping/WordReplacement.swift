@@ -17,6 +17,11 @@ public struct DocumentContext: Equatable, Sendable {
 public struct WordEdit: Equatable, Sendable {
     public let deleteCount: Int
     public let insert: String
+
+    public init(deleteCount: Int, insert: String) {
+        self.deleteCount = deleteCount
+        self.insert = insert
+    }
 }
 
 /// The keyboard can only delete backward from the cursor, so replacing a word is safe only while the
