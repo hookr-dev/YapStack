@@ -56,9 +56,9 @@ describe("SystemAudioOffNotice", () => {
     expect(openUrl).toHaveBeenCalledWith(SCREEN_CAPTURE_SETTINGS_URL);
   });
 
-  it("just asked this launch: says a restart brings system audio back", () => {
+  it("just asked this launch: says reopening brings system audio back", () => {
     renderWith("Requested");
-    expect(screen.getByRole("status")).toHaveTextContent(/restart/i);
+    expect(screen.getByRole("status")).toHaveTextContent(/reopens/i);
   });
 
   it("shows nothing when permission is granted, or the user chose mic-only", () => {
