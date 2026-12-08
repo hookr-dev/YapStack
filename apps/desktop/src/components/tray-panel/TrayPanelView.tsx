@@ -341,7 +341,7 @@ export function TrayPanelView({
               )}
               {presence?.state === "idle" && (
                 <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-                  Turn on Rewind to keep recent audio.
+                  Rewind is paused.
                   <Button
                     variant="link"
                     size="inline"
