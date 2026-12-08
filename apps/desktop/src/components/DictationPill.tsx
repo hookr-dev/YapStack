@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { EVENTS, listenEvent, type BubbleState, type DictationStateEvent } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { LevelBars } from "@/components/LevelBars";
+import { HUD_DROP_SHADOW, HUD_OUTER_EDGE } from "@/lib/hud";
 import { TAB_FILLET, tabSegments } from "@/lib/tab-path";
 import { formatTime, isMac } from "@/lib/utils";
 
@@ -26,7 +27,7 @@ const STATES: Record<BubbleState, { glyph: Glyph; text?: string; note?: string; 
 const CAPSULE_HEIGHT = 32;
 const CAPSULE_RADIUS = 16;
 const TAB_HEIGHT = 18;
-/** The 360px window less the shadow's reach at each side. */
+/** The 360px-wide window less the shadow's reach at each side. */
 const MAX_WIDTH = 336;
 
 function Elapsed({ since }: { since: number }) {
@@ -99,9 +100,12 @@ function silhouette(w: number, tab: number): string {
   const top = tab ? TAB_HEIGHT : 0;
   const bottom = top + CAPSULE_HEIGHT;
   const r = CAPSULE_RADIUS;
+  // Mid-spring the capsule can be narrower than the tab needs; keep the tab
+  // clear of the left end so the outline never folds over itself.
+  const x0 = Math.max(r + TAB_FILLET, (w - tab) / 2);
   return [
     `M${r} ${top}`,
-    ...(tab ? tabSegments((w - tab) / 2, tab, top, TAB_HEIGHT, -1) : []),
+    ...(tab ? tabSegments(x0, tab, top, TAB_HEIGHT, -1) : []),
     `L${w - r} ${top}`,
     `A${r} ${r} 0 0 1 ${w - r} ${bottom}`,
     `L${r} ${bottom}`,
@@ -158,6 +162,10 @@ export function DictationPill() {
   const contentRef = useRef<HTMLDivElement>(null);
   const tabRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState<number>();
+  // Unique per pill, so several pills can share a document.
+  const id = useId();
+  const outlineId = `${id}-outline`;
+  const insideId = `${id}-inside`;
   useLayoutEffect(() => {
     const layout = () => {
       const tab = tabRef.current?.getBoundingClientRect().width ?? 0;
@@ -182,25 +190,20 @@ export function DictationPill() {
       >
         {/* One fill, one shadow, and a two-part edge: a dark line outside
             (its inner half hidden under the fill) and a light line inside
-            (clipped to the shape). The shadow is the ambient pill's
-            `0 6px 18px` box-shadow; a drop-shadow's blur is a standard
-            deviation, half a box-shadow's blur radius. */}
-        <svg
-          aria-hidden
-          className="absolute inset-0 size-full overflow-visible drop-shadow-[0_6px_9px_oklch(0_0_0/28%)]"
-        >
+            (clipped to the shape). */}
+        <svg aria-hidden className="absolute inset-0 size-full overflow-visible" style={{ filter: HUD_DROP_SHADOW }}>
           <defs>
-            <path id="pill-outline" ref={outlineRef} />
-            <clipPath id="pill-inside">
-              <use href="#pill-outline" />
+            <path id={outlineId} ref={outlineRef} />
+            <clipPath id={insideId}>
+              <use href={`#${outlineId}`} />
             </clipPath>
           </defs>
-          <use href="#pill-outline" className="fill-none stroke-[oklch(0_0_0/45%)]" />
-          <use href="#pill-outline" className="fill-hud" />
-          <use href="#pill-outline" className="fill-none stroke-hud-edge" clipPath="url(#pill-inside)" />
+          <use href={`#${outlineId}`} fill="none" stroke={HUD_OUTER_EDGE} />
+          <use href={`#${outlineId}`} className="fill-hud" />
+          <use href={`#${outlineId}`} className="fill-none stroke-hud-edge" clipPath={`url(#${insideId})`} />
         </svg>
         {event.slotName && (
-          <div ref={tabRef} className="relative flex h-[18px] max-w-48 items-center px-2.5 text-2xs text-hud-muted">
+          <div ref={tabRef} className="relative flex h-[18px] w-max max-w-48 items-center px-2.5 text-2xs text-hud-muted">
             <span className="truncate">{event.slotName}</span>
           </div>
         )}
