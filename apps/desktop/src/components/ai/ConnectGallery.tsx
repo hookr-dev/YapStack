@@ -64,7 +64,7 @@ export function ConnectGallery({
   return (
     <div className="space-y-4">
       {cloud.length > 0 && (
-        <GalleryGroup title="Cloud" note="Paste an API key. Text goes to the provider you pick.">
+        <GalleryGroup title="Cloud" note="Text is sent to the provider you pick.">
           <div className="grid grid-cols-2 gap-2">
             {cloud.map((kind) => (
               <CloudTile key={kind} kind={kind} onConnect={() => onConnect(kind)} />

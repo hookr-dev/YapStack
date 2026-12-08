@@ -232,7 +232,7 @@ function ConnectStep({
       : undefined;
 
   const description = info.needsKey
-    ? `Paste an API key from ${info.name}. YapStack checks it by listing your models.`
+    ? `Paste an API key from ${info.name}.`
     : local
       ? `YapStack looks for ${info.name} at ${displayAddress(baseUrl)}.`
       : "Enter the address of a server that speaks the OpenAI API.";
