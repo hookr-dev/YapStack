@@ -3,7 +3,7 @@ import { X } from "lucide-react";
 import { EVENTS, listenEvent, type BubbleState, type DictationStateEvent } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { LevelBars } from "@/components/LevelBars";
-import { CaptureDot, Elapsed } from "@/components/ambient/parts";
+import { CaptureDot, Elapsed, Spinner } from "@/components/ambient/parts";
 import { TAB_FILLET, tabSegments } from "@/lib/tab-path";
 
 type Glyph = "live" | "spinner" | "xmark" | "none";
@@ -26,19 +26,6 @@ const CAPSULE_RADIUS = 16;
 const TAB_HEIGHT = 18;
 /** The 360px window less the shadow's reach at each side. */
 const MAX_WIDTH = 336;
-
-function Spinner() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      className="size-3.5 shrink-0 animate-spin fill-none stroke-current [stroke-linecap:round] [stroke-width:1.6] motion-reduce:[animation-duration:2.4s]"
-      aria-hidden
-    >
-      <circle cx="8" cy="8" r="6" opacity="0.25" />
-      <path d="M8 2a6 6 0 0 1 6 6" />
-    </svg>
-  );
-}
 
 function Glyph({ glyph }: { glyph: Glyph }) {
   switch (glyph) {

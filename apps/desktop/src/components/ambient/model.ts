@@ -1,5 +1,6 @@
 import type { AmbientDisplay, PresenceAction, ShellPresence, WindowRect } from "@/lib/tauri";
 import type { AmbientFlash, AmbientSnapshot, DictationPhase } from "@/lib/events";
+import { tabSegments } from "@/lib/tab-path";
 
 /** What the microphone is doing, as the ambient surface tells it. A
  *  dictation shown in the notch is `dictating` while it records and
@@ -398,11 +399,6 @@ export function closeDelay(now: number, glancedAt: number | null, grace: number)
   return Math.max(grace, glancedAt + GLANCE_HOLD_MS - now);
 }
 
-/** The bottom hat's corners: the name tab's radius below, and a small
- *  concave fillet where it leaves the notch, so the two read as one shape. */
-const HAT_RADIUS = 10;
-const HAT_FILLET = 4;
-
 /**
  * The notch outline: a concave ear of radius `rt` flaring into the bezel at
  * each top corner, straight sides, and convex bottom corners of radius `rb`.
@@ -416,20 +412,7 @@ export function notchPath(w: number, h: number, rt: number, rb: number, hw = 0, 
   const hat: string[] = [];
   if (hw >= 1 && hh >= 1) {
     const x0 = (w - hw) / 2;
-    const x1 = x0 + hw;
-    const fl = Math.max(0, Math.min(HAT_FILLET, hh / 2, x0 - rt - r));
-    const hr = Math.max(0, Math.min(HAT_RADIUS, hh - fl, hw / 2));
-    const b = h + hh;
-    hat.push(
-      `L${f(x0 - fl)} ${f(h)}`,
-      `Q${f(x0)} ${f(h)} ${f(x0)} ${f(h + fl)}`,
-      `L${f(x0)} ${f(b - hr)}`,
-      `Q${f(x0)} ${f(b)} ${f(x0 + hr)} ${f(b)}`,
-      `L${f(x1 - hr)} ${f(b)}`,
-      `Q${f(x1)} ${f(b)} ${f(x1)} ${f(b - hr)}`,
-      `L${f(x1)} ${f(h + fl)}`,
-      `Q${f(x1)} ${f(h)} ${f(x1 + fl)} ${f(h)}`,
-    );
+    hat.push(...tabSegments(x0, hw, h, hh, 1, x0 - rt - r));
   }
   return [
     `M0 0`,
