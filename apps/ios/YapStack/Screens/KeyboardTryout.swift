@@ -79,9 +79,8 @@ struct KeyboardTryout: View {
     }
 }
 
-/// A `UITextField` whose traits change in place. SwiftUI's field modifiers don't redraw a keyboard
-/// that's already up, so the traits go straight onto the field and `reloadInputViews()` asks the
-/// keyboard to read them again while the field stays first responder.
+/// A `UITextField` whose traits change in place: they go straight onto the field, and
+/// `reloadInputViews()` redraws the keyboard while the field stays first responder.
 private struct TraitSwitchingField: UIViewRepresentable {
     let variant: TextInputVariant
     let index: Int
