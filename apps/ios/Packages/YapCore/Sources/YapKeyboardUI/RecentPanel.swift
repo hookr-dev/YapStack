@@ -61,7 +61,7 @@ struct MenuPanel: View {
                                 Group {
                                     if let until {
                                         TimelineView(.explicit(MinuteCountdown.timeline(until: until, now: Date()))) { context in
-                                            Text("For \(MinuteCountdown.text(until: until, now: context.date))")
+                                            Text("\(MinuteCountdown.text(until: until, now: context.date)) left")
                                         }
                                     } else {
                                         Text("Until you end it")

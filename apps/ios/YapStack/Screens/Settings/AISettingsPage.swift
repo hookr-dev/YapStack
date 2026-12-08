@@ -34,7 +34,7 @@ struct AISettingsPage: View {
             } header: {
                 Text("Models")
             } footer: {
-                Text("The model slots use unless they pick their own. Unset, it follows the default model.")
+                Text("Slots set to Use default rewrite with the Dictation AI rewrite model. If that's unset, they use the default model.")
             }
         }
     }
