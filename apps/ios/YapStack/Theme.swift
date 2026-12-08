@@ -1,10 +1,10 @@
 import SwiftUI
 import YapKeyboardUI
 
-/// Monochrome system colours plus one hue. Capture (amber) marks a recording in progress and
-/// nothing else, apart from the desktop's dark-mode chat bubble and the keyboard's action return
-/// key (go, search, send, done and the other types Apple's keyboard fills), the role Apple's blue
-/// plays there.
+/// Monochrome system colours plus one hue. Capture (amber) marks a recording in progress, and
+/// fills the keyboard's mic button and its action return key (go, search, send, done and the other
+/// types Apple's keyboard fills, the role Apple's blue plays there). It appears nowhere else apart
+/// from the desktop's dark-mode chat bubble.
 /// Failure (red) marks errors only.
 /// Success is a checkmark in ink, never green.
 extension ShapeStyle where Self == Color {

@@ -27,19 +27,20 @@ enum KeyboardPalette {
     static let secondaryGlyph = Color(uiColor: .secondaryLabel)
     static let tertiaryGlyph = Color(uiColor: .tertiaryLabel)
     static let hairline = Color(uiColor: .separator)
-    /// The stop button: ink, inverted per appearance like the app's primary action.
+    /// Ink, inverted per appearance like the app's primary action: an armed Cancel and a chosen
+    /// alternate.
     static let ink = dynamic(light: 0x000000, dark: 0xFFFFFF)
     static let onInk = dynamic(light: 0xFFFFFF, dark: 0x000000)
 
-    /// The one hue: capture in progress, and the action return key (go, search and the other
-    /// types Apple's keyboard fills), the role Apple's blue plays there.
+    /// The one hue. Amber fills the mic button and the action return key (go, search and the
+    /// other types Apple's keyboard fills, the role Apple's blue plays there), and marks capture.
     static let capture = Color.captureAmber
     static let actionKey = Color.captureAmber
     /// Pressed, the amber darkens in light and lightens in dark, as the other keys' fills move.
     static let pressedActionKey = Color(uiColor: UIColor { traits in
         UIColor(Color.captureAmber).blended(toward: traits.userInterfaceStyle == .dark ? 1 : 0, by: 0.18)
     })
-    /// Black on the amber is 9.7:1, 6.6:1 pressed in light and 11.2:1 pressed in dark. White would
+    /// The mic's and the action return key's glyph. Black on the amber is 9.7:1, 6.6:1 pressed in light and 11.2:1 pressed in dark. White would
     /// be 2.2:1, so the glyph stays black in both appearances.
     static let onActionKey = Color.black
     static let failure = Color(uiColor: .systemRed)
