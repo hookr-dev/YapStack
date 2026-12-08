@@ -2,11 +2,13 @@ import { useEffect, useState } from "react";
 import { EVENTS, listenEvent } from "@/lib/events";
 import { cn } from "@/lib/utils";
 
-const REST_SCALE = 0.18;
+const BAR_HEIGHT = 18;
+const BAR_WIDTH = 3;
 
 /** The live mic level as a ripple of `count` bars in the current text colour:
  *  the newest level sits in the middle bar and older ones move outward,
- *  tapering toward the ends. Moves only while Rust streams `audio-level`. */
+ *  tapering toward the ends. Moves only while Rust streams `audio-level`.
+ *  Whole-pixel bars, so they stay crisp at 100% scale. */
 export function LevelBars({ count, className }: { count: number; className?: string }) {
   const center = (count - 1) / 2;
   const depth = Math.ceil(center) + 1;
@@ -22,17 +24,18 @@ export function LevelBars({ count, className }: { count: number; className?: str
   }, [depth]);
 
   return (
-    <span className={cn("flex h-[18px] items-center gap-[2.5px]", className)} aria-hidden>
+    <span className={cn("flex h-[18px] items-center gap-0.5", className)} aria-hidden>
       {Array.from({ length: count }, (_, i) => {
         const age = Math.round(Math.abs(i - center));
         const taper = 1 - (age / count) * 0.9;
-        const scale = Math.max(REST_SCALE, (history[age] ?? 0) * taper);
+        // Silence rests as a round dot, as tall as the bar is wide.
+        const height = Math.max(BAR_WIDTH, (history[age] ?? 0) * taper * BAR_HEIGHT);
         return (
           <i
             key={i}
             data-testid="level-bar"
-            className="h-full w-[2.5px] rounded-full bg-current transition-transform duration-[70ms] ease-linear motion-reduce:transition-none"
-            style={{ transform: `scaleY(${scale.toFixed(3)})` }}
+            className="w-[3px] rounded-full bg-current transition-[height] duration-[95ms] ease-(--ease-state) motion-reduce:transition-none"
+            style={{ height: `${height.toFixed(2)}px` }}
           />
         );
       })}
