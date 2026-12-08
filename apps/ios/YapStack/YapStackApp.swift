@@ -70,7 +70,7 @@ struct YapStackApp: App {
             Task {
                 switch link {
                 case let .dictate(request): await router.dictate(request)
-                case .ready: _ = await router.setDictationSessionHeld(true, canAskForPermission: true)
+                case let .ready(request): await router.makeReady(for: request)
                 }
                 guard router.dictation.state != nil else { return }
                 coach = DictationReadyCoach.counter.recordShowing()
@@ -126,9 +126,9 @@ struct YapStackApp: App {
     /// Tells the keyboard whether YapStack may use the microphone (its own reading can lag), and
     /// takes any recording the keyboard left behind.
     private func syncWithKeyboard() {
-        KeyboardPreference.shared?.set(
-            AVAudioApplication.shared.recordPermission == .granted, forKey: KeyboardPreference.microphoneGranted
-        )
+        let permission = AVAudioApplication.shared.recordPermission
+        KeyboardPreference.shared?.set(permission == .granted, forKey: KeyboardPreference.microphoneGranted)
+        KeyboardPreference.shared?.set(permission == .denied, forKey: KeyboardPreference.microphoneDenied)
         model.pickUpKeyboardCaptures()
     }
 

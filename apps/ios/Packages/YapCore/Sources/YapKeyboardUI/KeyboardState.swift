@@ -19,6 +19,16 @@ public enum KeyboardPanel: Equatable, Sendable {
     }
 }
 
+/// What the menu's Keyboard dictation row offers while it is off.
+public enum SessionStart: Equatable, Sendable {
+    /// Start opens YapStack once to turn the microphone on.
+    case start
+    /// Without Full Access the keyboard can't see whether Keyboard dictation is Ready.
+    case allowFullAccess
+    /// The microphone was refused; only Settings can allow it.
+    case allowMicrophone
+}
+
 /// One slot as the keyboard lists it: its name, and its style and AI in a few words.
 public struct SlotOption: Identifiable, Equatable, Sendable {
     public let id: String
@@ -193,6 +203,7 @@ public final class KeyboardState {
     public var slots: [SlotOption] = []
     public var slotID: String?
     public var aiNotice: AINotice?
+    public var sessionStart = SessionStart.start
     /// The menu's Stay ready for choice; nil when the App Group is unreachable, as without Full Access.
     public var sessionLength: DictationSessionLength?
     /// The menu's "Dictate in the keyboard" switch (`KeyboardPreference.dictatesInKeyboard`); nil

@@ -176,6 +176,7 @@ struct KeyboardSeed: Sendable {
         ]
         state.slotID = "1"
         state.playsHaptics = true
+        state.sessionStart = .start
         state.sessionLength = .fifteenMinutes
         state.dictatesInKeyboardSetting = true
     }
@@ -251,6 +252,20 @@ struct KeyboardSeed: Sendable {
             KeyboardSeed(name: "rescued") { $0.rescued = RescuedDictation(text: "Pick up milk and the printouts on the way in.") },
             KeyboardSeed(name: "recents") { $0.panel = .recents(fromMenu: false) },
             KeyboardSeed(name: "menu") { $0.panel = .menu },
+            KeyboardSeed(name: "menuNoFullAccess") {
+                $0.warning = .fullAccess
+                $0.slots = []
+                $0.slotID = nil
+                $0.recent = []
+                $0.sessionStart = .allowFullAccess
+                $0.sessionLength = nil
+                $0.dictatesInKeyboardSetting = nil
+                $0.panel = .menu
+            },
+            KeyboardSeed(name: "menuMicDenied") {
+                $0.sessionStart = .allowMicrophone
+                $0.panel = .menu
+            },
             KeyboardSeed(name: "menuReady") {
                 $0.availability = .ready(until: Date().addingTimeInterval(12 * 60 - 5))
                 $0.slotID = "2"

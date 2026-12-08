@@ -51,7 +51,7 @@ public enum DictationSessionLength: String, CaseIterable, Codable, Sendable {
         case .fiveMinutes: "5 minutes"
         case .fifteenMinutes: "15 minutes"
         case .oneHour: "1 hour"
-        case .untilEnded: "Until I end it"
+        case .untilEnded: "Until ended"
         }
     }
 
@@ -61,7 +61,7 @@ public enum DictationSessionLength: String, CaseIterable, Codable, Sendable {
         case .fiveMinutes: "5 min"
         case .fifteenMinutes: "15 min"
         case .oneHour: "1 hr"
-        case .untilEnded: "Until ended"
+        case .untilEnded: title
         }
     }
 }

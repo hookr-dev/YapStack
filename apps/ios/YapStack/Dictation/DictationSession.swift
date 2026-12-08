@@ -20,6 +20,9 @@ final class DictationSession {
     @ObservationIgnored private var levelTimer: Timer?
     /// Read each time the session becomes ready, so a change in Settings applies from the next one.
     @ObservationIgnored private let length: () -> DictationSessionLength
+    /// The arming in progress. A second Start or dictation while the permission prompt is up waits
+    /// for it rather than opening the microphone again.
+    @ObservationIgnored private var arming: Task<Bool, Never>?
 
     init(
         transcription: TranscriptionScheduler,
@@ -37,7 +40,7 @@ final class DictationSession {
     /// The keyboard opened the app with a request: arm a session if needed, then dictate.
     func begin(_ request: DictationRequest) async {
         if state == nil {
-            guard await arm() else {
+            guard await armOnce() else {
                 post(DictationResult(requestID: request.id, outcome: .failed(.microphoneUnavailable)))
                 return
             }
@@ -54,7 +57,7 @@ final class DictationSession {
             if case .ready = state { becomeReady() }
             return true
         }
-        return await arm()
+        return await armOnce()
     }
 
     /// The keyboard can't dictate while a meeting or voice note holds the microphone.
@@ -97,6 +100,14 @@ final class DictationSession {
     }
 
     // MARK: Session
+
+    private func armOnce() async -> Bool {
+        if let arming { return await arming.value }
+        let task = Task { await arm() }
+        arming = task
+        defer { arming = nil }
+        return await task.value
+    }
 
     private func arm() async -> Bool {
         guard await AVAudioApplication.requestRecordPermission() else { return false }

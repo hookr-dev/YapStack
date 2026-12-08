@@ -53,6 +53,7 @@ struct MenuPanel: View {
     // MARK: Keyboard dictation
 
     @ViewBuilder private var dictation: some View {
+        let isReady = state.availability.isReady
         MenuRow(minHeight: 56) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Keyboard dictation").font(.body).foregroundStyle(KeyboardPalette.glyph)
@@ -60,44 +61,55 @@ struct MenuPanel: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            if state.availability.isReady {
+            if isReady {
                 Button("End", action: state.onEndSession)
                     .buttonStyle(CapsuleAction())
                     .accessibilityLabel("End keyboard dictation")
                     .accessibilityHint("Turns off the microphone")
-            } else {
+            } else if state.sessionStart == .start {
                 Button("Start", action: state.onStartSession)
                     .buttonStyle(CapsuleAction())
                     .accessibilityLabel("Start keyboard dictation")
                     .accessibilityHint("Opens YapStack once to turn on the microphone")
+            } else {
+                Button("Settings", action: state.onOpenSettings)
+                    .buttonStyle(CapsuleAction())
+                    .accessibilityHint("Opens YapStack's settings")
             }
         }
-        if !state.availability.isReady, let length = state.sessionLength {
+        if !isReady, state.sessionStart == .start, let length = state.sessionLength {
             ChipRow {
                 Text("Stay ready for")
                     .font(.footnote)
                     .foregroundStyle(KeyboardPalette.secondaryGlyph)
                     .fixedSize()
+                    .accessibilityHidden(true)
                 ForEach(DictationSessionLength.allCases, id: \.self) { option in
                     MenuChip(title: option.shortTitle, isSelected: option == length) {
                         state.onSetSessionLength(option)
                     }
-                    .accessibilityLabel("Stay ready for \(option.title)")
                 }
             }
+            // The chips are read as a group named once, so "Stay ready for" isn't read twice.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Stay ready for")
         }
     }
 
     @ViewBuilder private var status: some View {
-        switch state.availability {
-        case let .ready(until?):
+        switch (state.availability, state.sessionStart) {
+        case let (.ready(until?), _):
             TimelineView(.explicit(MinuteCountdown.timeline(until: until, now: Date()))) { context in
                 Text("Ready · \(MinuteCountdown.text(until: until, now: context.date)) left")
             }
-        case .ready(nil):
-            Text("Ready until you end it")
-        case .cold:
+        case (.ready(nil), _):
+            Text("Ready · until you end it")
+        case (.cold, .start):
             Text("Off · Start opens YapStack once")
+        case (.cold, .allowFullAccess):
+            Text("Allow Full Access to use Keyboard dictation")
+        case (.cold, .allowMicrophone):
+            Text("Allow the microphone for YapStack")
         }
     }
 
