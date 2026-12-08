@@ -275,7 +275,7 @@ export function SyncTab() {
         </SettingRow>
       </SettingsSection>
 
-      <div className="flex flex-col gap-2 py-2 empty:hidden">
+      <div className="flex flex-col gap-2 empty:hidden">
         {/* Pinned verbatim connection error (never auto-routed, must-preserve). The drain
             leaves out only the capability refusals the notice below already shows. */}
         {status.lastError && !authExpired && (
@@ -423,40 +423,42 @@ export function SyncTab() {
       </SettingsSection>
 
       <AdvancedFold>
-        <SettingRow
-          label="Server"
-          description={
-            <span className="flex items-center gap-1.5">
-              <Lock className="size-3" />
-              {hostOnly(status.serverUrl)}
-            </span>
-          }
-          control={
-            <AlertDialog>
-              <AlertDialogTrigger asChild>
-                <Button size="compact" variant="secondary">
-                  Change
-                </Button>
-              </AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>Change sync server?</AlertDialogTitle>
-                  <AlertDialogDescription>
-                    Changing servers signs this device out and stops syncing. Your
-                    notes on this device are untouched. You can set up sync again
-                    with the new server afterwards.
-                  </AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>Cancel</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => void handleSignOut()}>
-                    Sign out & change
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          }
-        />
+        <SettingsSection>
+          <SettingRow
+            label="Server"
+            description={
+              <span className="flex items-center gap-1.5">
+                <Lock className="size-3" />
+                {hostOnly(status.serverUrl)}
+              </span>
+            }
+            control={
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button size="compact" variant="secondary">
+                    Change
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Change sync server?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Changing servers signs this device out and stops syncing. Your
+                      notes on this device are untouched. You can set up sync again
+                      with the new server afterwards.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => void handleSignOut()}>
+                      Sign out & change
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            }
+          />
+        </SettingsSection>
       </AdvancedFold>
 
       {wizardEl}

@@ -288,19 +288,21 @@ export function ShortcutsTab() {
   const hasAnyOverride = Object.keys(overrides).length > 0;
 
   return (
-    <div data-setting-id="shortcuts">
-      <SettingRow
-        label="Keyboard shortcuts"
-        description="Click a shortcut to change it. Global ones work even when YapStack is in the background."
-        control={
-          hasAnyOverride && (
-            <Button variant="quiet" size="compact" onClick={handleResetAll}>
-              <RotateCcw />
-              Reset all
-            </Button>
-          )
-        }
-      />
+    <div data-setting-id="shortcuts" className="flex flex-col gap-8">
+      <SettingsSection>
+        <SettingRow
+          label="Keyboard shortcuts"
+          description="Click a shortcut to change it. Global ones work even when YapStack is in the background."
+          control={
+            hasAnyOverride && (
+              <Button variant="quiet" size="compact" onClick={handleResetAll}>
+                <RotateCcw />
+                Reset all
+              </Button>
+            )
+          }
+        />
+      </SettingsSection>
 
       {groups.map((group) => (
         <SettingsSection key={group.category} title={group.category}>

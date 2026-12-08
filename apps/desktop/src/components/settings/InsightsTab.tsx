@@ -120,9 +120,8 @@ export function InsightsTab() {
 
       {insights.enabled && (
         <>
-          <div data-setting-id="insight-list" className="mt-8">
+          <div data-setting-id="insight-list" className="flex flex-col gap-8">
             <SettingsSection
-              className="first:mt-0"
               title="Insights"
               footer={
                 hasSlots ? (
