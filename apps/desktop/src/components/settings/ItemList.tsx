@@ -38,7 +38,9 @@ const ITEM_EDITOR_CONTROLS = [
 
 /// One item of a settings list: a row that opens its editor in place. The row
 /// shows the name, a one-line summary and a trailing hint (a shortcut, a
-/// badge); the open editor sits in a muted well under it.
+/// badge); the open editor sits in a muted well under it. The row's hover fill
+/// and the well run edge to edge across the card's padding, and the card clips
+/// them to its corners.
 export function ItemRow({
   id,
   name,
@@ -67,8 +69,8 @@ export function ItemRow({
   }, [open]);
 
   return (
-    <div ref={itemRef} data-item-id={id} className={cn(open && "pb-3")}>
-      <div className="-mx-2">
+    <div ref={itemRef} data-item-id={id}>
+      <div className="-mx-4">
         <button
           type="button"
           data-item-header={id}
@@ -77,7 +79,7 @@ export function ItemRow({
           aria-label={`Edit ${name}`}
           aria-description={trailingText ? `${summary} · ${trailingText}` : summary}
           onClick={() => onToggle(id)}
-          className="flex min-h-12 w-full items-center gap-4 rounded-md px-2 py-2.5 text-left outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="flex min-h-16 w-full items-center gap-4 px-4 py-3 text-left outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
         >
           <span className="min-w-0 flex-1">
             <span className="block truncate font-medium">{name}</span>
@@ -98,7 +100,7 @@ export function ItemRow({
           id={panelId}
           role="group"
           aria-label={`${name} settings`}
-          className={cn("-mx-2 rounded-md bg-muted/50 px-2 py-1.5", ITEM_EDITOR_CONTROLS)}
+          className={cn("-mx-4 bg-muted/50 px-4 py-1.5", ITEM_EDITOR_CONTROLS)}
         >
           {children}
         </div>
