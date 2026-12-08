@@ -191,7 +191,8 @@ export function TrayPanelView({
           setCursor((c) => Math.max(c - 1, 0));
           break;
         case "Enter":
-          if (!activeItem) return;
+          // A focused control (Start, Record, the strip) answers Enter itself.
+          if (!activeItem || (e.target instanceof Element && e.target.closest("button, [role=slider]"))) return;
           e.preventDefault();
           activate(activeItem);
           break;

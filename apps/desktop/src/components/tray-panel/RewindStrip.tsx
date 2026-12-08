@@ -57,10 +57,12 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
 
   const pick = (back: number) => setPicked(Math.max(NEAREST, Math.round(back)));
 
-  const point = (e: PointerEvent<HTMLDivElement>) => {
+  /** A press near a preset lands on it; a drag goes wherever the pointer is, so fine picks
+   *  next to a preset stay reachable. */
+  const point = (e: PointerEvent<HTMLDivElement>, snaps: boolean) => {
     const r = e.currentTarget.getBoundingClientRect();
     const f = clamp01((e.clientX - r.left) / r.width);
-    const snap = presets.find((p) => Math.abs(x(p.at) - f) * r.width <= SNAP_PX);
+    const snap = snaps && presets.find((p) => Math.abs(x(p.at) - f) * r.width <= SNAP_PX);
     if (snap) setPicked(snap.at);
     else pick(span * (1 - f));
   };
@@ -95,11 +97,12 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
         aria-valuenow={Math.round(ago(at))}
         aria-valuetext={label}
         onPointerDown={(e) => {
+          if (e.button !== 0) return;
           e.currentTarget.setPointerCapture(e.pointerId);
-          point(e);
+          point(e, true);
         }}
         onPointerMove={(e) => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) point(e);
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) point(e, false);
         }}
         onKeyDown={step}
         className="relative mr-[5px] flex h-[26px] cursor-ew-resize touch-none items-center gap-[1.5px] rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"

@@ -179,7 +179,7 @@ describe("TrayPanel", () => {
     expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([5]);
   });
 
-  it("drags the start point anywhere on the strip, snapping to a nearby preset", async () => {
+  it("drags the start point anywhere on the strip; a press near a preset snaps to it", async () => {
     await openPanel();
     await screen.findByText("1:30 kept");
     const strip = screen.getByRole("slider", { name: "Start point" });
@@ -196,6 +196,12 @@ describe("TrayPanel", () => {
     fireEvent.pointerMove(strip, { clientX: 120, pointerId: 1 });
     expect(strip).toHaveAttribute("aria-valuetext", "0:54 ago");
     fireEvent.pointerMove(strip, { clientX: 196, pointerId: 1 });
+    expect(strip).toHaveAttribute("aria-valuetext", "0:31 ago");
+    captured = false;
+    fireEvent.pointerDown(strip, { clientX: 196, pointerId: 2 });
+    expect(strip).toHaveAttribute("aria-valuetext", "0:30 ago");
+    // Only the primary button picks.
+    fireEvent.pointerDown(strip, { clientX: 150, pointerId: 3, button: 2 });
     expect(strip).toHaveAttribute("aria-valuetext", "0:30 ago");
     expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([]);
   });
@@ -229,6 +235,16 @@ describe("TrayPanel", () => {
     await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual([{ session: "s1" }]);
     expect(commands.hideTrayPanel).toHaveBeenCalled();
+  });
+
+  it("lets a focused Start button answer Return without also opening the row", async () => {
+    const user = userEvent.setup();
+    await openPanel();
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    screen.getByRole("button", { name: "Start from 0:30 ago" }).focus();
+    await user.keyboard("{Enter}");
+    expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([30]);
+    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual([]);
   });
 
   it("closes on Escape", async () => {
