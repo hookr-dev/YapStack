@@ -275,7 +275,7 @@ public final class KeyboardState {
     /// A character key's text as it types now: upper case while shifted, on the letters. A key
     /// that types several characters, such as `.com`, never shifts.
     public func displayed(_ character: String) -> String {
-        layer == .letters && isUppercase && character.count == 1 && !fieldKeyboard.isDigitPad ? character.uppercased() : character
+        layer == .letters && isUppercase && character.count == 1 ? character.uppercased() : character
     }
 
     /// A keystroke clears the receipt of the last insert and any waiting chip, as typing past a

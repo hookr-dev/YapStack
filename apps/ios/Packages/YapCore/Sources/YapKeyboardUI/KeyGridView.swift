@@ -338,6 +338,8 @@ final class KeyTouchView: UIView {
         guard let grid, let state else { return }
         for touch in touches {
             guard let slot = grid.slot(at: touch.location(in: self)) else { continue }
+            // A greyed return does nothing, so it gives no feedback either.
+            if slot.key == .return, !state.returnKeyEnabled { continue }
             // Rollover: a new finger commits the letters already down.
             for (id, tracked) in self.touches where Self.commitsOnRelease(tracked.key) && tracked.trackpadX == nil
                 && state.press.alternates?.key != tracked.key {
