@@ -219,18 +219,34 @@ public final class KeyboardState {
     /// The band only appears in portrait, so this is what the strip and the grid both follow.
     var underSystemGlass: Bool { systemGlassAbove && orientation == .portrait }
 
-    /// The top safe-area inset iOS gives the input view when it draws its band of glass inside the
-    /// view instead of above it. Both happen on a device: the keyboard goes under the inset, so the
-    /// glass above the strip is the same band either way.
-    public var systemTopInset: CGFloat = 0 {
-        didSet { if systemTopInset != oldValue { onLayoutChange() } }
+    /// The input view's top safe-area inset, as the controller reads it. On a device iOS 27
+    /// sometimes draws its band of glass inside the view as this inset instead of above the view.
+    public var reportedTopInset: CGFloat = 0 {
+        didSet { if reportedTopInset != oldValue, underSystemGlass { onLayoutChange() } }
     }
 
-    /// A digit pad needs no dictation, so it has no strip. A decimal pad's keys fill every corner,
-    /// so on a phone without the system's globe a strip stays to carry it, and only it.
-    public var showsStrip: Bool {
-        !fieldKeyboard.isDigitPad || (fieldKeyboard == .decimalPad && showsGlobeKey)
+    /// The inset the keyboard goes under, so the glass above the strip is the same band whether
+    /// iOS draws it inside the view or above it. Only the band counts: an inset in landscape or
+    /// before iOS 27 never pads the keyboard, and the orientation drops it in the same change.
+    public var systemTopInset: CGFloat {
+        underSystemGlass ? min(reportedTopInset, KeyGrid.Metrics.systemBand) : 0
     }
+
+    /// What the strip carries: everything, or on a digit pad nothing, as it needs no dictation.
+    /// A decimal pad's keys fill every corner, so on a phone without the system's globe its strip
+    /// holds the globe and only it.
+    public enum StripKind: Equatable, Sendable {
+        case full
+        case globeOnly
+        case none
+    }
+
+    public var stripKind: StripKind {
+        guard fieldKeyboard.isDigitPad else { return .full }
+        return fieldKeyboard == .decimalPad && showsGlobeKey ? .globeOnly : .none
+    }
+
+    public var showsStrip: Bool { stripKind != .none }
 
     /// The strip's share of the height: none when the strip is hidden.
     var stripShare: CGFloat { showsStrip ? stripHeight : 0 }

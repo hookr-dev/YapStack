@@ -42,43 +42,54 @@ struct KeyboardStateTypingTests {
         #expect(state.grid.slot(for: .layer(.letters)) == nil)
     }
 
+    /// Before iOS 27 the pad keeps the letters' 4pt top inset: 4 + 3 × 54 + 48 + 3, against the
+    /// letters' 40pt strip + 4 + 3 × 54 + 43 + 3.
     @Test func aDigitPadResizesTheKeyboard() {
         let state = KeyboardState()
         var changes = 0
         state.onLayoutChange = { changes += 1 }
-        let letters = state.height
+        #expect(state.height == 252)
         state.fieldKeyboard = .numberPad
         #expect(changes == 1)
-        #expect(state.height != letters)
+        #expect(state.height == 217)
+        #expect(state.grid.slot(for: .character("1"))!.frame.minY == 4)
         state.fieldKeyboard = .numberPad
         #expect(changes == 1)
     }
 
-    /// Apple's digit pads start their first row 25pt below the glass's top edge on every phone
-    /// (iOS 27.2), with no bar above it; ours has no strip either.
+    /// Apple's digit pads start their first row 24.7pt below the glass's top edge on the SE, the
+    /// 17 Pro and the 17 Pro Max (iOS 27.2), with no bar above it; ours has no strip either.
+    private static let appleDigitPadGlassToFirstRow: CGFloat = 24.7
+
     @Test(arguments: [FieldTraits.Keyboard.numberPad, .decimalPad])
     func aDigitPadHasNoStripAndStartsWhereApplesDoes(keyboard: FieldTraits.Keyboard) {
         let state = KeyboardState()
         state.showsGlobeKey = false
         state.systemGlassAbove = true
         state.fieldKeyboard = keyboard
-        #expect(!state.showsStrip)
+        #expect(state.stripKind == .none)
         #expect(state.gridTop == 0)
         let firstRow = state.grid.slot(for: .character("1"))!.frame.minY
-        #expect(Self.systemBand + firstRow == 25)
-        #expect(state.height == state.grid.height)
+        #expect(abs(Self.systemBand + firstRow - Self.appleDigitPadGlassToFirstRow) <= 0.5)
+        // 8 + 3 × 54 + 48, the last row at the view's bottom edge as the letters' is.
+        #expect(state.height == 218)
     }
 
-    /// A Home button phone's decimal pad has no free key for the globe, so a strip carries it.
+    /// A Home button phone's decimal pad has no free key for the globe, so a strip holds it, and
+    /// only it, over the pad with the letters' top inset.
     @Test func aDecimalPadKeepsAStripOnlyForTheGlobe() {
         let state = KeyboardState()
         state.phone = .homeButton
         state.width = 375
+        state.systemGlassAbove = true
         state.showsGlobeKey = true
         state.fieldKeyboard = .decimalPad
-        #expect(state.showsStrip)
+        #expect(state.stripKind == .globeOnly)
+        #expect(state.gridTop == KeyboardState.stripHeightUnderGlass)
+        // 32 + 3 + 3 × 54 + 48 + 4.
+        #expect(state.height == 249)
         state.fieldKeyboard = .numberPad
-        #expect(!state.showsStrip)
+        #expect(state.stripKind == .none)
     }
 
     @Test func aDigitPadShowsItsKeysOnTheCompactFaceAndClosesPanels() {
@@ -88,21 +99,39 @@ struct KeyboardStateTypingTests {
         state.fieldKeyboard = .numberPad
         #expect(state.panel == nil)
         #expect(state.showsKeys)
-        #expect(state.height == state.grid.height)
+        #expect(state.height == 217)
     }
 
     /// When iOS draws its band inside the view as a top inset, the keyboard goes under it: the
-    /// keys sit as far below the glass's top edge as when the band sits above the view.
-    @Test func aTopInsetMovesTheKeyboardUnderIt() {
+    /// keys sit as far below the glass's top edge as when the band sits above the view. The inset
+    /// may arrive after the keyboard appears, and may go again.
+    @Test func anInsetThatArrivesAfterAppearingMovesTheKeyboardUnderIt() {
         let state = KeyboardState()
         state.systemGlassAbove = true
         let above = state.height
         var changes = 0
         state.onLayoutChange = { changes += 1 }
-        state.systemTopInset = Self.systemBand
+        state.reportedTopInset = Self.systemBand
         #expect(changes == 1)
         #expect(state.height == above + Self.systemBand)
         #expect(state.gridTop == Self.systemBand + state.stripHeight)
+        state.reportedTopInset = 0
+        #expect(changes == 2)
+        #expect(state.height == above)
+    }
+
+    /// Only the band counts: an inset in landscape, or before iOS 27, never pads the keyboard, and
+    /// turning the phone drops it in the same change as the orientation.
+    @Test func anInsetOutsideTheBandIsIgnored() {
+        let state = KeyboardState()
+        state.reportedTopInset = 20
+        #expect(state.systemTopInset == 0)
+        state.systemGlassAbove = true
+        #expect(state.systemTopInset == Self.systemBand)
+        state.orientation = .landscape
+        state.width = 724
+        #expect(state.systemTopInset == 0)
+        #expect(state.gridTop == state.stripHeight)
     }
 
     @Test func onlyTheLettersDotOffersDomainEndings() {
