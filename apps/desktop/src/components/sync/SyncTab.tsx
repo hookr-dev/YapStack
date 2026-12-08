@@ -350,10 +350,10 @@ export function SyncTab() {
         ))}
       </SettingsSection>
 
-      <SettingsSection title="On this device">
+      <SettingsSection title="This device">
         <SettingRow
-          label="Sync on this device"
-          description="Pause syncing here without signing out."
+          label="Sync"
+          description="Turn off syncing here and stay signed in."
           control={
             <AlertDialog>
               <AlertDialogTrigger asChild>

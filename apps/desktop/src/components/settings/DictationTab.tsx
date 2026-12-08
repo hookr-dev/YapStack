@@ -512,7 +512,7 @@ export function DictationTab() {
               id="lower-volume"
               label="Lower volume while dictating"
               htmlFor="settings-lower-volume"
-              description="Quiets other sound on this computer while you talk."
+              description="Quiets other sound while you talk."
               control={
                 <Switch
                   id="settings-lower-volume"

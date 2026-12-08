@@ -484,7 +484,7 @@ function ViewEditor({
       />
       <SettingRow
         label="Hide these folders"
-        description="Includes folders inside them, even for sessions filed elsewhere too."
+        description="Also hides subfolders, and sessions that are filed here and elsewhere."
         control={
           addable.length > 0 && (
             <Select

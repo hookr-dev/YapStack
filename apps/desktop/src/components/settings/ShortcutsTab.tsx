@@ -291,7 +291,7 @@ export function ShortcutsTab() {
     <div data-setting-id="shortcuts">
       <SettingRow
         label="Keyboard shortcuts"
-        description="Click a shortcut to change it. Global ones work even when YapStack is in the background."
+        description="Click a shortcut to change it. Global shortcuts work in any app."
         control={
           hasAnyOverride && (
             <Button variant="quiet" size="compact" onClick={handleResetAll}>

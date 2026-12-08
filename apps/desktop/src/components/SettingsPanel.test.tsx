@@ -98,8 +98,8 @@ const INVENTORY: {
   { control: "Export format", page: "Recording", find: "WAV" },
   { control: "MP3 quality", page: "Recording", find: "64 kbps" },
   { control: "Save location", page: "Recording", find: "Location" },
-  { control: "Mic gain", page: "Recording", find: "Microphone boost", fold: true },
-  { control: "System gain", page: "Recording", find: "Computer sound boost", fold: true },
+  { control: "Mic gain", page: "Recording", find: "Mic boost", fold: true },
+  { control: "System gain", page: "Recording", find: "System audio boost", fold: true },
   { control: "Languages", page: "Transcription", find: /European languages/ },
   { control: "How your words get here", page: "Transcription", find: "How your words get here" },
   { control: "AI providers", page: "AI", find: "Providers" },
@@ -223,11 +223,11 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel />);
     await openPage("Recording");
     await openFold();
-    expect(screen.getByText("Microphone boost")).toBeInTheDocument();
+    expect(screen.getByText("Mic boost")).toBeInTheDocument();
 
     await openPage("General");
     await openPage("Recording");
-    expect(screen.queryByText("Microphone boost")).not.toBeInTheDocument();
+    expect(screen.queryByText("Mic boost")).not.toBeInTheDocument();
     expect(
       within(activePanel()).getByRole("button", { name: "Advanced" }),
     ).toHaveAttribute("aria-expanded", "false");
@@ -297,7 +297,7 @@ describe("settings search", () => {
   it("opens the Recording fold and focuses the row for mic gain", async () => {
     render(<SettingsPanel />);
     await userEvent.type(search(), "mic gain");
-    await userEvent.click(screen.getByRole("option", { name: /Microphone boost/ }));
+    await userEvent.click(screen.getByRole("option", { name: /Mic boost/ }));
 
     expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
     expect(within(activePanel()).getByRole("button", { name: "Advanced" })).toHaveAttribute(
@@ -310,7 +310,7 @@ describe("settings search", () => {
 
   it("opens the fold only for that visit", async () => {
     render(<SettingsPanel />);
-    await userEvent.type(search(), "computer sound boost{Enter}");
+    await userEvent.type(search(), "system audio boost{Enter}");
     expect(row("system-boost")).toBeInTheDocument();
 
     await openPage("General");
@@ -321,7 +321,7 @@ describe("settings search", () => {
   it("moves through results with the arrow keys", async () => {
     render(<SettingsPanel />);
     await userEvent.type(search(), "gain");
-    expect(results()).toEqual(["Microphone boost", "Computer sound boost"]);
+    expect(results()).toEqual(["Mic boost", "System audio boost"]);
 
     await userEvent.keyboard("{ArrowDown}{Enter}");
     expect(row("system-boost")).toHaveAttribute("data-setting-revealed");

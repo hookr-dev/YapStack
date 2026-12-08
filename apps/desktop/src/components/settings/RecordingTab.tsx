@@ -87,9 +87,9 @@ export function RecordingTab() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="MicOnly">Microphone only</SelectItem>
-                <SelectItem value="SystemOnly">Computer sound only</SelectItem>
-                <SelectItem value="Mixed">Microphone and computer sound</SelectItem>
+                <SelectItem value="MicOnly">Mic only</SelectItem>
+                <SelectItem value="SystemOnly">System audio only</SelectItem>
+                <SelectItem value="Mixed">Mic and system audio</SelectItem>
               </SelectContent>
             </Select>
           }
@@ -242,7 +242,7 @@ export function RecordingTab() {
         <SettingsSection footer="Boosts apply from the next recording.">
           <SettingRow
             id="mic-boost"
-            label="Microphone boost"
+            label="Mic boost"
             control={
               <BoostControl
                 value={mixConfig.mic_gain}
@@ -254,7 +254,7 @@ export function RecordingTab() {
           />
           <SettingRow
             id="system-boost"
-            label="Computer sound boost"
+            label="System audio boost"
             control={
               <BoostControl
                 value={mixConfig.system_gain}

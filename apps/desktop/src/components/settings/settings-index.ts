@@ -93,14 +93,14 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "mic-boost",
     page: "recording",
-    title: "Microphone boost",
+    title: "Mic boost",
     keywords: ["gain", "mic gain", "mic volume boost", "loud", "quiet", "microphone volume"],
     inAdvanced: true,
   },
   {
     id: "system-boost",
     page: "recording",
-    title: "Computer sound boost",
+    title: "System audio boost",
     keywords: ["gain", "system gain", "system audio", "volume boost", "loud", "quiet"],
     inAdvanced: true,
   },
