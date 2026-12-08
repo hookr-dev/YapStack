@@ -161,6 +161,13 @@ export interface DictationSlot {
   defaultBinding?: string;
 }
 
+/** A word or phrase dictation writes as `spelling`, also when the recognizer hears one of `soundsLike`. */
+export interface PersonalWord {
+  id: string;
+  spelling: string;
+  soundsLike: string[];
+}
+
 export type DictationActivationMode = "hold" | "toggle";
 
 export interface DictationSettings {
@@ -349,6 +356,8 @@ export interface Settings {
   audioExportFormat: "wav" | "mp3";
   mp3Bitrate: number;
   dictation: DictationSettings;
+  /** Words dictation always writes one way. Device-local; never sent to an AI provider. */
+  personalWords: PersonalWord[];
   /** Live insights — overlay-driven LLM extractions on a cadence trigger. */
   insights: InsightsSettings;
   showRecordingIndicator: boolean;
@@ -932,6 +941,7 @@ const defaultSettings: Settings = {
   audioExportFormat: "mp3",
   mp3Bitrate: 64,
   dictation: DEFAULT_DICTATION_SETTINGS,
+  personalWords: [],
   insights: DEFAULT_INSIGHTS_SETTINGS,
   showRecordingIndicator: true,
   analyticsEnabled: true,

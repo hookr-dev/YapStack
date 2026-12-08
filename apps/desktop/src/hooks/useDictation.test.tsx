@@ -239,6 +239,25 @@ describe("useDictation AI rewrite failure", () => {
     );
   });
 
+  it("restores personal-word spellings in the rewrite and never sends the word list", async () => {
+    useAppStore.setState((s) => ({
+      settings: {
+        ...s.settings,
+        personalWords: [{ id: "w1", spelling: "Kubernetes", soundsLike: ["cooper netties"] }],
+      },
+    }));
+    providerFetchMock.mockImplementation(async () => completion("Deploy to kubernetes."));
+    vi.mocked(commands.restorePolishSpellings).mockResolvedValueOnce("Deploy to Kubernetes.");
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.restorePolishSpellings).toHaveBeenCalledWith("Deploy to kubernetes.");
+    expect(commands.clipboardPaste).toHaveBeenCalledWith("Deploy to Kubernetes.", true);
+    const [, init] = providerFetchMock.mock.calls[0];
+    expect(String((init as RequestInit).body)).not.toMatch(/cooper netties|Kubernetes/);
+  });
+
   it("surfaces an unavailable model and never falls back to the chat default", async () => {
     setSlot("paste", "p-deleted");
     renderHook(() => useDictation());

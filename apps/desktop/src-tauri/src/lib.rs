@@ -311,6 +311,8 @@ pub fn run() {
             commands::live_transcription::get_live_transcription_status,
             commands::dictation::clipboard_paste,
             commands::polish::polish_text,
+            commands::polish::set_polish_lexicon,
+            commands::polish::restore_polish_spellings,
             commands::system_volume::apply_volume_duck,
             commands::system_volume::restore_volume,
             commands::permissions::check_screen_capture_permission,
@@ -362,6 +364,8 @@ pub fn run() {
             commands::live_transcription::get_live_transcription_status,
             commands::dictation::clipboard_paste,
             commands::polish::polish_text,
+            commands::polish::set_polish_lexicon,
+            commands::polish::restore_polish_spellings,
             commands::system_volume::apply_volume_duck,
             commands::system_volume::restore_volume,
             commands::permissions::check_screen_capture_permission,
@@ -620,6 +624,7 @@ pub fn run() {
         .manage(Arc::new(AtomicBool::new(false)) as commands::live_transcription::LiveSessionPresent)
         .manage(Arc::new(commands::BackendReadyFlag::new()) as commands::BackendReadyState)
         .manage(Arc::new(StdMutex::new(HashSet::<PathBuf>::new())) as TrustedAudioDirs)
+        .manage(commands::polish::PolishLexiconState::default())
         .manage({
             let (tx, _) = watch::channel(false);
             Arc::new(tx) as ShutdownSignal

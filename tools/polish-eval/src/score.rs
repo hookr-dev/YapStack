@@ -123,6 +123,7 @@ fn evaluate(rows: &[Row]) -> Report {
                 &row.raw,
                 &PolishOptions {
                     stages: &stages[..=k],
+                    ..Default::default()
                 },
             );
             for (owner, keep) in changed_by.iter_mut().zip(kept(&raw, &words(&polished))) {

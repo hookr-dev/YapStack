@@ -80,7 +80,7 @@ impl Command {
 }
 
 impl Token<'_> {
-    fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         match self {
             Token::Word(w) => w,
             Token::Space(s) | Token::Punct(s) | Token::Protected(s) => s,

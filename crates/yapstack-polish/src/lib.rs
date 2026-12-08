@@ -14,10 +14,12 @@ mod command;
 mod hesitation;
 mod language;
 mod number;
+mod personal;
 mod stutter;
 mod token;
 
 pub use language::Language;
+pub use personal::{Lexicon, PersonalWord};
 
 /// One rewriting pass over the token stream, run in the order given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,10 @@ pub enum Stage {
     /// Collapses restarts on function words ("I I think", "the the") and
     /// cut-off fragments ("f- fidgeting").
     Stutters,
+    /// Writes the user's personal words in their saved spelling: the
+    /// spelling itself in any letter case, and in English also each saved
+    /// sounds-like phrase. The result is protected from later stages.
+    PersonalWords,
     /// Writes times, years, money, percentages, decimals, counts of ten or
     /// more and ordinals from 10th up as digits ("three thirty pm" becomes
     /// "3:30 pm", "twenty first" becomes "21st"). Small counts stay words.
@@ -41,6 +47,7 @@ impl Stage {
     /// safe in any language.
     fn language(self) -> Option<Language> {
         match self {
+            Stage::PersonalWords => None,
             Stage::Commands | Stage::Hesitations | Stage::Stutters | Stage::Numbers => {
                 Some(Language::English)
             }
@@ -51,22 +58,25 @@ impl Stage {
 #[derive(Debug, Clone, Copy)]
 pub struct PolishOptions<'a> {
     pub stages: &'a [Stage],
+    pub lexicon: &'a Lexicon,
 }
 
-impl Default for PolishOptions<'static> {
+impl Default for PolishOptions<'_> {
     fn default() -> Self {
         Self {
             stages: &[
                 Stage::Commands,
                 Stage::Hesitations,
                 Stage::Stutters,
+                Stage::PersonalWords,
                 Stage::Numbers,
             ],
+            lexicon: &personal::EMPTY,
         }
     }
 }
 
-pub fn polish_text(input: &str, options: &PolishOptions<'_>) -> String {
+pub fn polish_text<'a>(input: &'a str, options: &PolishOptions<'a>) -> String {
     let mut tokens = token::tokenize(input);
     let language = language::detect(&tokens);
     for stage in options.stages {
@@ -80,10 +90,49 @@ pub fn polish_text(input: &str, options: &PolishOptions<'_>) -> String {
             Stage::Commands => command::apply(tokens),
             Stage::Hesitations => hesitation::remove(tokens),
             Stage::Stutters => stutter::collapse(tokens),
+            Stage::PersonalWords => {
+                personal::apply(tokens, options.lexicon, language == Language::English)
+            }
             Stage::Numbers => number::convert(tokens),
         };
     }
     token::render(&tokens)
+}
+
+/// Rewrites every saved spelling found in `text` in its saved letter case,
+/// leaving every other byte as it was. For text that did not come from
+/// [`polish_text`], such as an AI rewrite of polished text. Sounds-like
+/// phrases are not applied.
+pub fn restore_spellings(text: &str, lexicon: &Lexicon) -> String {
+    if lexicon.is_empty() {
+        return text.to_owned();
+    }
+    let tokens = token::tokenize(text);
+    // tokenize is lossless, so each token starts where the previous one ends.
+    let starts: Vec<usize> = tokens
+        .iter()
+        .scan(0, |at, token| {
+            let start = *at;
+            *at += token.as_str().len();
+            Some(start)
+        })
+        .chain([text.len()])
+        .collect();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < tokens.len() {
+        if let Some((end, spelling)) = personal::match_at(&tokens, i, lexicon, false) {
+            out.push_str(&text[copied..starts[i]]);
+            out.push_str(spelling);
+            copied = starts[end];
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// The language the polish rules treat `text` as.
@@ -110,7 +159,13 @@ mod tests {
     fn stages_are_opt_in() {
         let raw = "uh  send it , now";
         assert_eq!(
-            polish_text(raw, &PolishOptions { stages: &[] }),
+            polish_text(
+                raw,
+                &PolishOptions {
+                    stages: &[],
+                    ..Default::default()
+                }
+            ),
             "uh send it, now"
         );
         assert_eq!(polish_text(raw, &PolishOptions::default()), "send it, now");
