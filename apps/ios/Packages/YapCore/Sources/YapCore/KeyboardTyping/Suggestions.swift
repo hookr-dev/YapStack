@@ -159,12 +159,14 @@ public enum KeyAlternates: Sendable {
             let characters = letters.map(String.init)
             return key == lower ? characters : characters.map { $0.uppercased() }
         }
-        if key == ".", keyboard != .other { return domainDot }
+        if key == ".com" { return domains }
+        if key == ".", keyboard == .email || keyboard == .webSearch { return ["."] + domains }
         return symbols[key].map { $0.map(String.init) }
     }
 
-    /// In a URL, web search or email field, `.` offers the common domain endings.
-    static let domainDot = [".", ".com", ".org", ".net", ".edu"]
+    /// The endings Apple's iOS 27 keyboard offers on the URL row's `.com` key, and on `.` in email
+    /// and web search fields. A URL field's `.` offers only the ellipsis, as Apple's does.
+    static let domains = [".com", ".net", ".org", ".edu", ".us"]
 
     static let englishLetters: [String: String] = [
         "a": "aàáâäǎæãåāăą",

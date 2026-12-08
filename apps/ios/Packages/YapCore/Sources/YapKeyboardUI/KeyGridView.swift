@@ -68,10 +68,10 @@ private struct KeyCap: View {
             // Blank, as Apple's is.
             Color.clear
         case .return:
-            if let title = state.returnKeyTitle {
-                Text(title).font(.system(size: 16)).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 4)
+            if let symbol = state.returnKey.symbol {
+                Image(systemName: symbol).font(.system(size: 19))
             } else {
-                Image(systemName: "return").font(.system(size: 19))
+                Text(state.returnKey.label).font(.system(size: 16)).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 4)
             }
         }
     }
@@ -100,7 +100,7 @@ private struct KeyCap: View {
         case let .layer(target): target == .letters ? "Letters" : target == .numbers ? "Numbers" : "Symbols"
         case .globe: "Next keyboard"
         case .space: "Space"
-        case .return: state.returnKeyTitle ?? "Return"
+        case .return: state.returnKey.label
         }
     }
 

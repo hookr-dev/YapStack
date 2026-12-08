@@ -84,7 +84,7 @@ final class KeyboardCaptureTests: XCTestCase {
                     guard seed(state) else { continue }
                     Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
                     namer.shot(group: "keyboard", state: state, host: label(host))
-                    if orientation == "portrait", host == "message", Self.accessibilityStates.contains(state) {
+                    if state == "idle" || (orientation == "portrait" && host == "message" && Self.accessibilityStates.contains(state)) {
                         namer.accessibilityTree(of: app, state: state, host: label(host))
                     }
                 }
@@ -108,9 +108,7 @@ final class KeyboardCaptureTests: XCTestCase {
                     let app = launchHost(host, orientation: orientation)
                     Capture.settle(0.5)
                     namer.shot(group: "keyboard", state: "apple", host: host)
-                    if orientation == "portrait" {
-                        namer.accessibilityTree(of: app, state: "apple", host: host)
-                    }
+                    namer.accessibilityTree(of: app, state: "apple", host: host)
                     app.terminate()
                 }
             }
@@ -119,6 +117,44 @@ final class KeyboardCaptureTests: XCTestCase {
         }
         XCUIDevice.shared.orientation = .portrait
         _ = switchKeyboard(yapStack: true)
+    }
+
+    /// What holding a key offers on Apple's keyboard, which no screenshot can catch: each hold
+    /// drags to a point above the key and lets go there, and the field records what that typed.
+    /// Writes `alternates__apple__<host>__<device>.txt`, one line per key.
+    func testProbeAppleAlternates() throws {
+        let namer = try ShotNamer()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: false), "Apple's keyboard never showed")
+        defer { _ = switchKeyboard(yapStack: true) }
+        let probes = [("url", [".com", ".", "/"]), ("email", [".", "@"]), ("websearch", ["."])]
+        for (host, labels) in probes {
+            let app = launchHost(host)
+            let field = app.textFields["hostField"]
+            var lines: [String] = []
+            for label in labels {
+                let key = app.keys[label]
+                guard key.waitForExistence(timeout: 3) else {
+                    lines.append("\(label): no such key")
+                    namer.shot(group: "alternates", state: "missing", host: host)
+                    namer.accessibilityTree(of: app, state: "alternatesMissing", host: host)
+                    continue
+                }
+                var typed: [String] = []
+                for dx in stride(from: -150, through: 150, by: 25) {
+                    let before = (field.value as? String) ?? ""
+                    let start = key.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    start.press(forDuration: 1.2, thenDragTo: start.withOffset(CGVector(dx: CGFloat(dx), dy: -55)))
+                    Capture.settle(0.4)
+                    let after = (field.value as? String) ?? ""
+                    typed.append("\(dx):" + (after.hasPrefix(before) ? String(after.dropFirst(before.count)) : "?\(after)"))
+                }
+                lines.append("\(label): " + typed.joined(separator: " "))
+            }
+            let name = ["alternates", "apple", host, namer.device].joined(separator: "__")
+            try lines.joined(separator: "\n").write(to: namer.dir.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
+            app.terminate()
+        }
     }
 
     /// Safari's address bar, a host with its own bar right above the keyboard.
