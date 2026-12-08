@@ -1,14 +1,14 @@
 import CoreGraphics
 import Foundation
 
-/// The key grid's geometry, measured against Apple's keyboard on iOS 26 (iPhone 17 Pro, 402pt):
-/// 43pt keys on a 54pt row pitch, about 6pt between keys, shift and delete about 1.35 letter keys
-/// wide with a wider gap to the letters, and a return key about 2.8 letter keys wide. Hosts
-/// narrower than 380pt get 38pt keys on a 50pt pitch. In landscape every phone gets the same
-/// short rows, so the keyboard, strip included, is as tall as Apple's: 206pt.
+/// The key grid's geometry, measured against Apple's keyboard on the iOS 27.2 simulator on the
+/// iPhone SE (375pt), 17 Pro (402pt) and 17 Pro Max (440pt), portrait and landscape. Widths are in
+/// letter-key pitches, a letter key plus the gap after it, so each row is ten pitches wide.
 ///
-/// URL, web search and email fields put their extra keys between space and return. The return key
-/// gives up width for them first, so the space bar stays wide and keeps its left edge.
+/// The bottom row follows the field: URL fields swap the space bar for `.`, `/` and `.com`, email
+/// fields shrink it for `@` and `.`, and web search fields put a `.` before a narrower return key.
+/// Apple's emoji key has no counterpart here, so its room goes to the space bar, or to the URL
+/// row's three keys.
 ///
 /// Every key has a hit frame as well as its drawn frame. Hit frames tile the whole grid, so a
 /// touch in the gap between two keys goes to the nearer one and no touch is dead.
@@ -44,27 +44,36 @@ public struct KeyGrid: Equatable, Sendable {
         public let sideInset: CGFloat
         public let keyGap: CGFloat
 
-        public static let regular = Metrics(keyHeight: 43, rowPitch: 54, topInset: 4, bottomInset: 3, sideInset: 6, keyGap: 6)
-        public static let narrow = Metrics(keyHeight: 38, rowPitch: 50, topInset: 4, bottomInset: 3, sideInset: 4, keyGap: 6)
-        /// Under system glass above the keyboard, Apple's bottom row sits lower than a custom
-        /// keyboard's view reaches, so the last row runs to the view's bottom edge.
-        public static let regularUnderGlass = Metrics(keyHeight: 43, rowPitch: 54, topInset: 4, bottomInset: 0, sideInset: 6, keyGap: 6)
-        public static let narrowUnderGlass = Metrics(keyHeight: 38, rowPitch: 50, topInset: 4, bottomInset: 0, sideInset: 4, keyGap: 6)
-
-        /// Apple's landscape rows are 32pt keys on a 40pt pitch, the first 49pt below the
-        /// keyboard's top and the last 4pt above its bottom. Under a 40pt strip that leaves 166pt,
-        /// so the keys are a point taller and the strip sits 6pt above them.
-        public static let landscape = Metrics(keyHeight: 33, rowPitch: 41, topInset: 6, bottomInset: 4, sideInset: 6, keyGap: 6)
-
         /// `systemGlassAbove`: the system draws a band of keyboard glass above the input view
         /// (iOS 27, in portrait), which the keyboard's own height comes on top of.
         public static func `for`(width: CGFloat, orientation: Orientation, systemGlassAbove: Bool = false) -> Metrics {
-            switch (orientation, systemGlassAbove) {
-            case (.landscape, _): .landscape
-            case (.portrait, false): width < 380 ? .narrow : .regular
-            case (.portrait, true): width < 380 ? .narrowUnderGlass : .regularUnderGlass
+            switch orientation {
+            case .portrait: portrait(width: width, underGlass: systemGlassAbove)
+            case .landscape: width < 700 ? .landscapeFullWidth : .landscapeInset
             }
         }
+
+        /// Apple's portrait rows: 42pt keys on a 54pt pitch at 375pt, 43 on 54 at 402pt, 45 on 56
+        /// at 440pt. Under the glass the first row starts 3pt below the strip, 52pt below the
+        /// glass's top edge as Apple's does, and the last row ends where Apple's does: 4pt above
+        /// the view's bottom on the SE and 7pt on the Pro Max. On the 17 Pro Apple's last row ends
+        /// 4pt below the lowest point a keyboard view reaches, so ours ends at the bottom edge.
+        static func portrait(width: CGFloat, underGlass: Bool) -> Metrics {
+            let (keyHeight, rowPitch, lastRowGap): (CGFloat, CGFloat, CGFloat) =
+                width < 390 ? (42, 54, 4) : width < 430 ? (43, 54, 0) : (45, 56, 7)
+            return Metrics(
+                keyHeight: keyHeight, rowPitch: rowPitch,
+                topInset: underGlass ? 3 : 4, bottomInset: underGlass ? lastRowGap : 3,
+                sideInset: 6.5, keyGap: 6
+            )
+        }
+
+        /// Apple's landscape rows are 32pt keys on a 40pt pitch, the first 50pt below the glass's
+        /// top. A Home button phone's keyboard spans the screen and Apple keeps its keys to the
+        /// middle 522pt. A Face ID phone's is about 724pt wide, above the home indicator, and its
+        /// keys run 13px from the edges.
+        public static let landscapeFullWidth = Metrics(keyHeight: 32, rowPitch: 40, topInset: 10, bottomInset: 4, sideInset: 72.5, keyGap: 7)
+        public static let landscapeInset = Metrics(keyHeight: 32, rowPitch: 40, topInset: 10, bottomInset: 2, sideInset: 13.0 / 3, keyGap: 20.0 / 3)
 
         /// Four rows, so the grid's height never depends on the layer.
         public var height: CGFloat { topInset + rowPitch * 3 + keyHeight + bottomInset }
@@ -88,22 +97,26 @@ public struct KeyGrid: Equatable, Sendable {
         [".", ",", "?", "!", "'"],
     ]
 
-    /// The letters' bottom row keys between space and return, each one letter key wide. Holding
-    /// `.` offers the common domain endings (`KeyAlternates`). The other layers keep the plain row:
-    /// their punctuation already holds these characters.
-    public static func bottomRowExtras(for keyboard: FieldTraits.Keyboard) -> [String] {
-        switch keyboard {
-        case .url: [".", "/"]
-        case .webSearch: ["."]
-        case .email: ["@", "."]
-        case .other: []
+    /// Apple's bottom row for a field, in pitches: the layer and globe keys, the middle keys, then
+    /// return. Middle keys without a width share what the row has left. Only the letters get the
+    /// field's keys: the other layers' punctuation already holds them.
+    struct BottomRow {
+        let sideKey: CGFloat
+        let middle: [(key: Key, pitches: CGFloat?)]
+        let returnKey: CGFloat
+
+        init(keyboard: FieldTraits.Keyboard, orientation: Orientation) {
+            let portrait = orientation == .portrait
+            sideKey = portrait ? 1.25 : 1
+            returnKey = keyboard == .webSearch ? (portrait ? 1.75 : 1.4) : (portrait ? 2.5 : 2)
+            middle = switch keyboard {
+            case .other: [(.space, nil)]
+            case .url: [(.character("."), nil), (.character("/"), nil), (.character(".com"), nil)]
+            case .email: [(.space, nil), (.character("@"), portrait ? 1.25 : 1), (.character("."), portrait ? 1.25 : 1)]
+            case .webSearch: [(.space, nil), (.character("."), portrait ? 1 : 0.8)]
+            }
         }
     }
-
-    /// The return key's width in letter keys: its usual width, and the narrowest it gets when the
-    /// field's extra keys need the room.
-    static let returnUnits: CGFloat = 2.78
-    static let narrowReturnUnits: CGFloat = 1.8
 
     public init(
         width: CGFloat,
@@ -122,7 +135,8 @@ public struct KeyGrid: Equatable, Sendable {
         case .symbols: Self.symbolRows
         }
         let unit = (width - metrics.sideInset * 2 - metrics.keyGap * 9) / 10
-        let sideKey = (unit * 1.36).rounded()
+        func span(_ pitches: CGFloat) -> CGFloat { pitches * (unit + metrics.keyGap) - metrics.keyGap }
+        let sideKey = span(1.3)
         let wideGap = (unit * 0.42).rounded()
 
         var rowFrames: [[(Key, CGRect)]] = []
@@ -164,29 +178,20 @@ public struct KeyGrid: Equatable, Sendable {
         row3.append((.delete, rect(deleteX, 2, sideKey)))
         rowFrames.append(row3)
 
-        // Row 4: layer, globe when the system asks for one, space, the field's extras, return.
-        // The extras take their room from return first, down to its narrowest, then from space.
-        let extras = layer == .letters ? Self.bottomRowExtras(for: keyboard) : []
-        let extraWidth = unit.rounded()
-        let extrasWidth = CGFloat(extras.count) * (extraWidth + metrics.keyGap)
-        let fullReturn = (unit * Self.returnUnits).rounded()
-        let returnWidth = max(fullReturn - extrasWidth, (unit * Self.narrowReturnUnits).rounded())
+        // Row 4: layer, globe when the system asks for one, the field's middle keys, return.
+        let bottom = BottomRow(keyboard: layer == .letters ? keyboard : .other, orientation: orientation)
+        var keys: [(key: Key, pitches: CGFloat?)] = [(.layer(layer == .letters ? .numbers : .letters), bottom.sideKey)]
+        if showsGlobe { keys.append((.globe, bottom.sideKey)) }
+        keys += bottom.middle
+        keys.append((.return, bottom.returnKey))
+        let shared = (10 - keys.compactMap(\.pitches).reduce(0, +)) / CGFloat(keys.filter { $0.pitches == nil }.count)
         var row4: [(Key, CGRect)] = []
         x = metrics.sideInset
-        row4.append((.layer(layer == .letters ? .numbers : .letters), rect(x, 3, sideKey)))
-        x += sideKey + metrics.keyGap
-        if showsGlobe {
-            row4.append((.globe, rect(x, 3, sideKey)))
-            x += sideKey + metrics.keyGap
+        for (key, pitches) in keys {
+            let keyWidth = span(pitches ?? shared)
+            row4.append((key, rect(x, 3, keyWidth)))
+            x += keyWidth + metrics.keyGap
         }
-        let returnX = width - metrics.sideInset - returnWidth
-        row4.append((.space, rect(x, 3, returnX - metrics.keyGap - extrasWidth - x)))
-        x = returnX - extrasWidth
-        for extra in extras {
-            row4.append((.character(extra), rect(x, 3, extraWidth)))
-            x += extraWidth + metrics.keyGap
-        }
-        row4.append((.return, rect(returnX, 3, returnWidth)))
         rowFrames.append(row4)
 
         slots = Self.tile(rowFrames, width: width, metrics: metrics)

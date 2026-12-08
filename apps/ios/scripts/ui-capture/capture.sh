@@ -7,7 +7,7 @@
 # Device types default to the audit's three widths. Environment:
 #   RUNTIME       simulator runtime id (default: the newest installed iOS)
 #   APPEARANCES   "light dark" (default)
-#   TESTS         "keyboard safari app" (default)
+#   TESTS         "keyboard safari app" (default); "alternates" probes what Apple's keys offer when held
 #   CAPTURE_HOSTS, CAPTURE_ORIENTATIONS, CAPTURE_STATES, CAPTURE_SCREENS  passed through to the tests
 #   CAPTURE_APPLE=0       skip the Apple keyboard reference shots
 #   SKIP_ENABLE=1         the keyboard is already added with Full Access
@@ -76,6 +76,7 @@ for type in "${devices[@]}"; do
       case "$t" in
         keyboard) run YapUICaptureTests/KeyboardCaptureTests/testCaptureKeyboard "$appearance" ;;
         safari) run YapUICaptureTests/KeyboardCaptureTests/testCaptureSafari "$appearance" ;;
+        alternates) run YapUICaptureTests/KeyboardCaptureTests/testProbeAppleAlternates "$appearance" ;;
         app) run YapUICaptureTests/AppCaptureTests/testCaptureAppScreens "$appearance" ;;
       esac
     done

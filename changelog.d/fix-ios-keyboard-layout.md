@@ -1,4 +1,4 @@
 ### Fixed
 
-- iPhone: on iOS 27 the keyboard is no taller than Apple's in portrait. The system now draws a band of glass above every keyboard, and the keyboard's strip and bottom margin give that height back, so the first row of keys sits where Apple's does.
-- iPhone: URL, web search and email fields keep a wide space bar in its usual place. URL fields show `.` and `/`, web search fields `.`, and email fields `@` and `.`; hold `.` for .com, .org, .net and .edu. The return key narrows to make room.
+- iPhone: on iOS 27 the keyboard is Apple's height in portrait, or within 4pt of it on the iPhone 17 Pro. The system now draws a band of glass above every keyboard, and the keyboard's strip and bottom margin give that height back, so the first row of keys sits where Apple's does. Each phone size now gets Apple's rows: taller keys on the iPhone SE and the Pro Max, and Apple's shorter rows in landscape.
+- iPhone: URL, web search and email fields get Apple's bottom row. URL fields show `.`, `/` and `.com` in place of the space bar, and holding `.com` offers .net, .org, .edu and .us. Email fields show a shorter space bar with `@` and `.`, and web search fields a `.` beside a narrower return key. In those two, holding `.` offers the same endings. The return key shows Apple's symbols for go, next and search.
