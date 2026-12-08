@@ -124,7 +124,7 @@ describe("SyncSetupWizard — resume point", () => {
   it("starts on the server step when a server is already saved", () => {
     setup({ serverUrl: "https://relay.example.com" });
     const { dialog } = renderWizard();
-    expect(within(dialog()).getByLabelText("Server address")).toHaveValue(
+    expect(within(dialog()).getByLabelText("Relay address")).toHaveValue(
       "https://relay.example.com",
     );
   });
@@ -150,7 +150,7 @@ describe("SyncSetupWizard — server step", () => {
     setup();
     const { dialog } = renderWizard();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Get started/ }));
-    const input = within(dialog()).getByLabelText("Server address");
+    const input = within(dialog()).getByLabelText("Relay address");
     await userEvent.type(input, "https://relay.example.com");
     await userEvent.tab();
     await waitFor(() =>
@@ -175,13 +175,13 @@ describe("SyncSetupWizard — server step", () => {
     setup({ serverUrl: "" });
     const { dialog } = renderWizard();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Get started/ }));
-    await userEvent.type(within(dialog()).getByLabelText("Server address"), "https://bad.example");
+    await userEvent.type(within(dialog()).getByLabelText("Relay address"), "https://bad.example");
     act(() => {
       useAppStore.setState({
         relayConn: { kind: "unreachable", raw: "connection refused (os error 61)" },
       });
     });
-    expect(within(dialog()).getByText("Can't reach that server")).toBeInTheDocument();
+    expect(within(dialog()).getByText("Can't reach that Relay")).toBeInTheDocument();
     expect(within(dialog()).getByRole("alert").textContent).toBe("connection refused (os error 61)");
     await userEvent.click(within(dialog()).getByRole("button", { name: /Use this address anyway/ }));
     expect(useAppStore.getState().syncConfig.serverUrl).toBe("https://bad.example");

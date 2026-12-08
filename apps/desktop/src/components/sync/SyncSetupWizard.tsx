@@ -176,7 +176,7 @@ export function SyncSetupWizard({
         >
           <DialogPrimitive.Title className="sr-only">Set up sync</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">
-            Connect this device to your sync server and account
+            Connect this device to your Relay and account
           </DialogPrimitive.Description>
           {!locked && (
             <button
@@ -215,11 +215,11 @@ function StepIcon({ children }: { children: React.ReactNode }) {
   );
 }
 
-function StepHeading({ title, children }: { title: string; children: React.ReactNode }) {
+function StepHeading({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <>
-      <h2 className="mb-0.5 text-lg font-semibold">{title}</h2>
-      <p className="mb-6 text-sm text-muted-foreground">{children}</p>
+      <h2 className={children ? "mb-0.5 text-lg font-semibold" : "mb-6 text-lg font-semibold"}>{title}</h2>
+      {children && <p className="mb-6 text-sm text-muted-foreground">{children}</p>}
     </>
   );
 }
@@ -293,9 +293,7 @@ function IntroStep({ onNext }: { onNext: () => void }) {
       <DevicesIllustration className="mb-5" />
       <h2 className="mb-0.5 text-xl font-semibold">Your notes on every device</h2>
       <p className="mb-6 text-sm text-muted-foreground">
-        Record on one device, read and edit on another. Everything is encrypted
-        here before it leaves, so the server you run only ever holds scrambled
-        data.
+        Record on one device, read and edit on another.
       </p>
       <div className="mb-8 flex items-center gap-3 text-[11px] text-muted-foreground">
         <span className="flex items-center gap-1">
@@ -380,13 +378,12 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
         <Server />
       </StepIcon>
       <StepHeading title="Where should your devices meet?">
-        Enter the address of the sync server you host. It stores only encrypted
-        data and never sees your notes.
+        Enter the address of the Relay you host.
       </StepHeading>
 
       <div className="space-y-2">
         <Label htmlFor="wizard-server-url" className="text-xs text-muted-foreground">
-          Server address
+          Relay address
         </Label>
         <Input
           id="wizard-server-url"
@@ -425,8 +422,8 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
                 {relayConn.kind === "tls-error"
                   ? "Certificate problem"
                   : relayConn.kind === "not-a-relay"
-                    ? "That isn't a YapStack sync server"
-                    : "Can't reach that server"}
+                    ? "That isn't a YapStack Relay"
+                    : "Can't reach that Relay"}
               </p>
               <p role="alert" className="break-words text-muted-foreground">
                 {relayConn.raw}
@@ -446,7 +443,7 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
       </div>
 
       <p className="mt-2 text-[11px] text-muted-foreground">
-        Don't have a server yet? Running one takes a few minutes — see{" "}
+        Don't have a Relay yet? Running one takes a few minutes — see{" "}
         <span className="font-medium text-foreground">docs/self-hosting.md</span>.
       </p>
 
@@ -548,7 +545,6 @@ function AccountStep({
     run(async () => {
       const status = await syncCommands.recover(serverUrl, email, recoveryCode);
       setSyncStatus(status);
-      toast.success("Recovered — you're signed in on this device.");
       // The forgotten password still works until it is changed; offer that now, while
       // the relay's 15-minute recovery window waives the current-password check.
       setRecoveredStatus(status);
@@ -581,9 +577,8 @@ function AccountStep({
     try {
       await navigator.clipboard.writeText(result.recoveryCode);
       setCopied(true);
-      toast.success("Recovery code copied.");
     } catch {
-      toast.error("Could not copy — please write it down instead.");
+      toast.error("Couldn't copy. Write it down instead.");
     }
   };
   const confirmMatches =
@@ -604,8 +599,7 @@ function AccountStep({
           <KeyRound />
         </StepIcon>
         <StepHeading title="Set a new password">
-          You're back in. The old password still works until you change it, so
-          choose a new one now — or keep it if you remember it.
+          You're back in. Choose a new password, or keep your current one.
         </StepHeading>
         <div className="space-y-3">
           <div className="space-y-1.5">
@@ -664,9 +658,9 @@ function AccountStep({
           <ShieldAlert />
         </StepIcon>
         <StepHeading title="Stopped for your safety">
-          The server returned a different encryption salt than this device has
+          The Relay returned a different encryption salt than this device has
           seen before for this account. That can mean a compromised or
-          misconfigured server. Don't enter your password — check the server
+          misconfigured Relay. Don't enter your password — check the Relay
           address and contact whoever runs it.
         </StepHeading>
         <Button variant="outline" className="w-full" onClick={() => setSignInPhase("email")}>
@@ -684,7 +678,7 @@ function AccountStep({
         </StepIcon>
         <StepHeading title="Save your recovery code">
           This is the only way back in if you forget your password. There is no
-          reset — not even by the server.
+          reset.
         </StepHeading>
         <div className="space-y-3">
           <CodeBlock label="Recovery code" code={formatRecoveryCode(result.recoveryCode)} />
@@ -721,9 +715,7 @@ function AccountStep({
         <StepIcon>
           <KeyRound />
         </StepIcon>
-        <StepHeading title="Type it back to confirm">
-          Re-enter the recovery code so we know you saved it correctly.
-        </StepHeading>
+        <StepHeading title="Type it back to confirm" />
         <div className="space-y-2">
           <Input
             autoFocus
@@ -756,9 +748,7 @@ function AccountStep({
         <ShieldCheck />
       </StepIcon>
       <StepHeading title={reLogin ? "Sign in again" : "Your account"}>
-        {reLogin
-          ? "Your sign-in expired. Enter your password to keep syncing."
-          : "Your password protects your encryption key, so it can't be reset — only recovered with a recovery code."}
+        {reLogin ? "Your sign-in expired. Enter your password to keep syncing." : null}
       </StepHeading>
 
       {!reLogin && (
@@ -1050,7 +1040,7 @@ function TurnOnStep({ onDone }: { onDone: () => void }) {
       <StepHeading title="Turn on sync">
         {hasPeers
           ? "Notes and recordings from your other devices download here, and anything already on this device is merged in."
-          : "This library is prepared for sync and uploaded to your server, encrypted on this device."}{" "}
+          : "This library is uploaded to your Relay."}{" "}
         A full backup of your library is kept first.
       </StepHeading>
       <ErrorLine error={error} />

@@ -57,7 +57,7 @@ describe("FolderDialog", () => {
     );
     const input = screen.getByPlaceholderText("Folder name");
     expect(input).toHaveValue("Existing");
-    const textarea = screen.getByPlaceholderText("Add context for AI chat...");
+    const textarea = screen.getByPlaceholderText("e.g. Weekly product syncs with the design team");
     expect(textarea).toHaveValue("A description");
   });
 
@@ -97,7 +97,7 @@ describe("FolderDialog", () => {
         "Work",
       );
       const textarea = screen.getByPlaceholderText(
-        "Add context for AI chat...",
+        "e.g. Weekly product syncs with the design team",
       );
       await userEvent.type(textarea, "Quarterly planning notes");
       expect(textarea).toHaveValue("Quarterly planning notes");

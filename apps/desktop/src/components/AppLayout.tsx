@@ -168,7 +168,7 @@ export function AppLayout() {
           // Different parent → reparent
           // Prevent circular reference (dropping parent into its own descendant)
           if (isDescendantOf(folders, targetId, draggedId)) {
-            toast.error("Cannot move a folder into its own subfolder");
+            toast.error("Can't move a folder into its own subfolder");
             return;
           }
 

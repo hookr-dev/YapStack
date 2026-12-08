@@ -6136,7 +6136,7 @@ pub async fn sync_remove_device(
     let salt_b64 = session
         .salt_enc_b64
         .clone()
-        .ok_or_else(|| "This session has no cached salt — sign in again first.".to_string())?;
+        .ok_or_else(|| "Sign in again first.".to_string())?;
     let salt_enc = B64
         .decode(salt_b64.as_bytes())
         .map_err(|_| "corrupt cached salt".to_string())?;
@@ -6164,7 +6164,7 @@ pub async fn sync_remove_device(
                     .unwrap_or(false)
             })
             .cloned()
-            .ok_or_else(|| "No device with that fingerprint is in the device list.".to_string())?;
+            .ok_or_else(|| "That device isn't on this account anymore.".to_string())?;
         if target.client_id == session.client_id {
             return Err("You can't remove the device you're using. Sign out instead.".to_string());
         }
@@ -6200,7 +6200,7 @@ pub async fn sync_remove_device(
         .await
         .map_err(|e| {
             if e.starts_with("relay error 401") {
-                "The password is incorrect.".to_string()
+                "That password is wrong.".to_string()
             } else {
                 e
             }
@@ -7061,7 +7061,7 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
             continue;
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err("Incorrect password.".to_string());
+            return Err("That password is wrong.".to_string());
         }
         if !status.is_success() {
             let body = sent.text().await.unwrap_or_default();
@@ -7348,7 +7348,7 @@ pub async fn sync_change_password(
     let salt_b64 = session
         .salt_enc_b64
         .clone()
-        .ok_or_else(|| "This session has no cached salt — sign in again first.".to_string())?;
+        .ok_or_else(|| "Sign in again first.".to_string())?;
     let salt_enc = B64
         .decode(salt_b64.as_bytes())
         .map_err(|_| "corrupt cached salt".to_string())?;
@@ -7404,7 +7404,7 @@ pub async fn sync_change_password(
     let status = resp.status();
     match status {
         reqwest::StatusCode::UNAUTHORIZED if current_auth_key.is_some() => {
-            Err("The current password is incorrect.".to_string())
+            Err("The current password is wrong.".to_string())
         }
         reqwest::StatusCode::UNAUTHORIZED => Err(
             "The 15-minute window after a recovery sign-in has passed. Sign in with your \
@@ -7460,7 +7460,9 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
                         .map(|pk| sha256_fingerprint(&pk) == fingerprint)
                         .unwrap_or(false)
             })
-            .ok_or_else(|| "No pending device with that fingerprint.".to_string())?;
+            .ok_or_else(|| {
+                "That device's request is gone. It may have been approved or cancelled.".to_string()
+            })?;
 
         // Membership = verified previous roster carried forward + the verified target,
         // hard-failing on any relay-reported key substitution for an existing member (f).

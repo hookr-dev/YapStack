@@ -64,7 +64,8 @@ export interface SyncDisplay {
   icon: SyncDisplayIcon;
   /** Animate the glyph — true ONLY for `syncing` past the motion gate. */
   motion: boolean;
-  tooltip: string;
+  /** Only when it adds to `label`; the glyph falls back to the label. */
+  tooltip?: string;
 }
 
 export interface SyncDisplayInput {
@@ -117,7 +118,6 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     tone: "muted",
     icon: "cloud",
     motion: false,
-    tooltip: "Sync is off",
   };
 
   // 1. Signed out — nothing to say.
@@ -184,11 +184,11 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
   ) {
     return {
       state: "unreachable",
-      label: "Can't reach relay",
+      label: "Can't reach Relay",
       tone: "amber",
       icon: "cloud-off",
       motion: false,
-      tooltip: serverUrl ? `Can't reach ${hostOf(serverUrl)}` : "Can't reach relay",
+      tooltip: serverUrl ? `Can't reach ${hostOf(serverUrl)}` : "Can't reach Relay",
     };
   }
 
@@ -200,7 +200,6 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
       tone: "amber",
       icon: "cloud-alert",
       motion: false,
-      tooltip: "Sign in again to sync",
     };
   }
 
@@ -210,11 +209,10 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
   if (phase === "error" || hasError) {
     return {
       state: "error",
-      label: "Sync error — needs attention",
+      label: "Sync error",
       tone: "destructive",
       icon: "cloud-alert",
       motion: false,
-      tooltip: "Sync error — needs attention",
     };
   }
 
@@ -229,7 +227,6 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
       tone: "active",
       icon: "refresh",
       motion: overN || overTime,
-      tooltip: `Syncing — ${formatSyncProgress(pendingEntries, pendingBytes)}`,
     };
   }
 
@@ -246,7 +243,6 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
       tone: "active",
       icon: "refresh",
       motion: true,
-      tooltip: formatCatchingUp(pullBehind),
     };
   }
 
@@ -279,7 +275,6 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
       tone: "amber",
       icon: "cloud-alert",
       motion: false,
-      tooltip: label,
     };
   }
 
@@ -293,6 +288,5 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     tone: "muted",
     icon: "cloud-check",
     motion: false,
-    tooltip: rel ? `Up to date · synced ${rel}` : "Up to date",
   };
 }

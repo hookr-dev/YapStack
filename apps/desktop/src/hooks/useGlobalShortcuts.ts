@@ -263,7 +263,7 @@ export function useGlobalShortcuts() {
           .map((f) => SHORTCUT_MAP.get(f.id)?.label ?? f.id)
           .join(", ");
         toast.warning("Some shortcuts couldn't be registered", {
-          description: `${names} — likely claimed by another app. Rebind in Settings > Shortcuts.`,
+          description: `${names} may be in use by another app. Change them in Settings › Shortcuts.`,
           duration: 8000,
         });
       }

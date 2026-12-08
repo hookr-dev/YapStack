@@ -151,7 +151,7 @@ export function TitleBar() {
                 </Button>
               </TooltipTrigger>
               <TooltipContent>
-                {creatingSession ? "Starting session…" : "New session"}
+                {creatingSession ? "Starting session…" : "Record"}
               </TooltipContent>
             </Tooltip>
             <BackfillDropdown

@@ -92,7 +92,7 @@ describe("applyDeviceList — selectedMicDeviceId reconciliation", () => {
 
     expect(toastInfo).toHaveBeenCalledTimes(1);
     const [msg, opts] = toastInfo.mock.calls[0];
-    expect(msg).toContain("disappeared");
+    expect(msg).toContain("Mic disconnected");
     expect(msg).toContain("MacBook Pro Microphone");
     expect((opts as { id?: string }).id).toBe("mic-disappeared");
   });

@@ -570,7 +570,7 @@ describe("deriveFetchGlyph (compact play affordances)", () => {
     });
     expect(deriveFetchGlyph({ kind: "unreachable" })).toEqual({
       kind: "blocked",
-      label: "Can't reach sync server",
+      label: "Can't reach Relay",
     });
     expect(deriveFetchGlyph({ kind: "auth_expired" })).toEqual({
       kind: "blocked",
