@@ -48,14 +48,14 @@ const bubbleLabels: Record<BubbleState, string> = {
 
 const retryShortcut = { keys: "⌃⇧D", hold: true };
 
-// Framed at the overlay window's real size, 360 × 80.
+// Framed at the overlay window's real size, 360 × 104.
 function bubble(id: string, label: string, payload: DictationStateEvent): GalleryState {
   const emit = () => void emitEvent(EVENTS.DICTATION_STATE, { shortcut: retryShortcut, ...payload });
   return {
     id,
     label,
     width: 360,
-    height: 80,
+    height: 104,
     render: () => (
       <>
         <DictationPill />
