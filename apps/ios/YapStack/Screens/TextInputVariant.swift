@@ -22,6 +22,11 @@ struct TextInputVariant {
     /// "Web address · Go", or just the title for a pad without a return key.
     var label: String { hasReturnKey ? "\(title) · \(returnKeyType.title)" : title }
 
+    /// "Web address · Go, 3 of 15": the variant at `index` and where it sits in `all`.
+    static func positionLabel(at index: Int) -> String {
+        "\(all[index].label), \(index + 1) of \(all.count)"
+    }
+
     @MainActor func apply(to field: UITextField) {
         field.keyboardType = keyboardType
         field.returnKeyType = returnKeyType
@@ -29,6 +34,7 @@ struct TextInputVariant {
         field.autocapitalizationType = autocapitalization
         field.autocorrectionType = autocorrection
         field.isSecureTextEntry = isSecure
+        field.accessibilityLabel = label
     }
 
     private static let sentence = "Meet at the cafe on Main St at 6"
@@ -59,13 +65,11 @@ extension UIReturnKeyType {
     var title: String {
         switch self {
         case .go: "Go"
-        case .google, .yahoo, .search: "Search"
+        case .search: "Search"
         case .join: "Join"
         case .next: "Next"
-        case .route: "Route"
         case .send: "Send"
         case .done: "Done"
-        case .emergencyCall: "Emergency Call"
         case .continue: "Continue"
         default: "Return"
         }

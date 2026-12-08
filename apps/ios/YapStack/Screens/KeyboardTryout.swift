@@ -13,6 +13,7 @@ struct KeyboardTryout: View {
             Text("Tap \(Image(systemName: "chevron.right")) to see each kind of field. The YapStack keyboard must be selected (hold \(Image(systemName: "globe"))).")
                 .font(.footnote)
                 .foregroundStyle(.inkSecondary)
+                .accessibilityLabel("Tap Next to see each kind of field. Choose the YapStack keyboard by holding the globe key.")
 
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -24,6 +25,9 @@ struct KeyboardTryout: View {
                         .monospacedDigit()
                         .foregroundStyle(.inkSecondary)
                 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(TextInputVariant.positionLabel(at: index))
+                .accessibilityIdentifier("tryoutPosition")
                 Spacer(minLength: 0)
                 step(-1, symbol: "chevron.left", label: "Previous field", id: "tryoutPrevious")
                 step(1, symbol: "chevron.right", label: "Next field", id: "tryoutNext")
@@ -49,6 +53,9 @@ struct KeyboardTryout: View {
         .background(.canvas)
         .navigationTitle("Try the keyboard")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: index) {
+            AccessibilityNotification.Announcement(TextInputVariant.positionLabel(at: index)).post()
+        }
     }
 
     private func step(_ delta: Int, symbol: String, label: String, id: String) -> some View {
@@ -106,6 +113,7 @@ private struct TraitSwitchingField: UIViewRepresentable {
         guard context.coordinator.shownIndex != index else { return }
         context.coordinator.shownIndex = index
         variant.apply(to: field)
+        if !field.isFirstResponder { field.becomeFirstResponder() }
         field.reloadInputViews()
         // A keyboard reads the field's traits when told the text changed. Changing the text before
         // the reload hands it the previous field's traits, so the text changes on the next turn.

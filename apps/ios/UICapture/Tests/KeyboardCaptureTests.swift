@@ -222,8 +222,21 @@ final class KeyboardCaptureTests: XCTestCase {
                 app.buttons["tryoutNext"].tap()
                 Capture.settle(1.2)
             }
-            XCTAssertTrue(app.staticTexts[variant.label].exists, "\(variant.label) isn't showing")
-            XCTAssertTrue(app.keyboards.firstMatch.exists || app.buttons["YapStack menu"].exists, "No keyboard up for \(variant.label)")
+            let position = TextInputVariant.positionLabel(at: offset)
+            XCTAssertEqual(app.descendants(matching: .any)["tryoutPosition"].label, position)
+            let field = variant.isSecure ? app.secureTextFields["tryoutField"] : app.textFields["tryoutField"]
+            XCTAssertTrue(field.exists, "No field for \(variant.label)")
+            XCTAssertEqual(field.label, variant.label)
+            let expected = variant.isSecure ? String(repeating: "•", count: variant.sample.count) : variant.sample
+            XCTAssertEqual(field.value as? String, expected, "The field's text for \(variant.label)")
+            XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true, "The field lost focus at \(variant.label)")
+            // XCUITest lists only Apple's keyboard under `keyboards`; ours shows as its own buttons.
+            if variant.usesSystemKeyboard {
+                XCTAssertTrue(app.keyboards.firstMatch.exists, "Apple's keyboard isn't up for \(variant.label)")
+            } else {
+                XCTAssertTrue(app.buttons["YapStack menu"].exists, "The YapStack keyboard isn't up for \(variant.label)")
+            }
+            // Number pad and Decimal: assert the YapStack digit pad here once #267 adds it.
             // A web search field asking for Search reaches the keyboard as Go: the keyboard draws
             // Search for the same return key on the default keyboard type.
             if variant.hasReturnKey, !variant.usesSystemKeyboard, variant.keyboardType != .webSearch {
