@@ -1,5 +1,5 @@
 /// Copy for Settings › Advanced › Speech details. The speech model's name
-/// appears only there and in About › What leaves this computer.
+/// appears only there.
 
 export const SPEECH_MODEL_NAME = "Parakeet TDT v3 by NVIDIA";
 export const SPEECH_MODEL_HOST = "huggingface.co";
