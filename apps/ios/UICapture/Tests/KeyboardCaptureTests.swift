@@ -119,6 +119,21 @@ final class KeyboardCaptureTests: XCTestCase {
         _ = switchKeyboard(yapStack: true)
     }
 
+    /// Apple's return key for every return key type, so its fill and glyph can be read. Shots are
+    /// `keyboard__apple__returnkey-<raw value>__...`.
+    func testCaptureAppleReturnKeys() throws {
+        let namer = try ShotNamer()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: false), "Apple's keyboard never showed")
+        defer { _ = switchKeyboard(yapStack: true) }
+        for type in 0...11 {
+            let app = launchHost("returnkey", arguments: ["-returnKeyType", "\(type)"])
+            namer.shot(group: "keyboard", state: "apple", host: "returnkey-\(type)")
+            namer.accessibilityTree(of: app, state: "apple", host: "returnkey-\(type)")
+            app.terminate()
+        }
+    }
+
     /// What holding a key offers on Apple's keyboard, which no screenshot can catch: each hold
     /// drags to a point above the key and lets go there, and the field records what that typed.
     /// Writes `alternates__apple__<host>__<device>.txt`, one line per key.
@@ -268,10 +283,10 @@ final class KeyboardCaptureTests: XCTestCase {
         third.terminate()
     }
 
-    private func launchHost(_ host: String, orientation: String = "portrait") -> XCUIApplication {
+    private func launchHost(_ host: String, orientation: String = "portrait", arguments: [String] = []) -> XCUIApplication {
         XCUIDevice.shared.orientation = orientation == "landscape" ? .landscapeLeft : .portrait
         let app = XCUIApplication(bundleIdentifier: Self.hostBundle)
-        app.launchArguments = ["-host", host]
+        app.launchArguments = ["-host", host] + arguments
         app.launch()
         _ = app.textViews["hostField"].waitForExistence(timeout: 5) || app.textFields["hostField"].waitForExistence(timeout: 5)
         Capture.settle(1.5)
