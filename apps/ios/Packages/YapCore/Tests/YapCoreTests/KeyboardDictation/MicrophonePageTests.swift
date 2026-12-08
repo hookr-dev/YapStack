@@ -96,6 +96,23 @@ struct MicrophonePageTests {
         #expect(wakeLocks() == ["granted", "released"])
     }
 
+    @Test func aWakeLockGrantedAfterStopIsReleasedAtOnce() {
+        context.evaluateScript("""
+        var released = 0;
+        navigator.wakeLock = { request: function () {
+          return Promise.resolve({
+            addEventListener: function () {},
+            release: function () { released += 1; return Promise.resolve(); }
+          });
+        } };
+        holdScreenAwake();
+        stop('user');
+        """)
+        #expect(context.evaluateScript("released").toInt32() == 1)
+        #expect(wakeLocks() == ["granted"])
+        #expect(stops() == ["user"])
+    }
+
     @Test func theTimeoutIsThreeSeconds() {
         #expect(MicrophonePage.deadManTimeoutMs == 3_000)
         #expect(MicrophonePage.beatInterval == .seconds(1))
