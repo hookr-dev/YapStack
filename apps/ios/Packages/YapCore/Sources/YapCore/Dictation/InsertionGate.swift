@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// What the keyboard can read of the host document.
@@ -32,5 +33,17 @@ public struct DocumentSnapshot: Equatable, Sendable {
     /// False once the user is in another field: the rewrite is held at once.
     public func isSameField(as document: some DictationDocument) -> Bool {
         identifier == document.identifier
+    }
+}
+
+/// The text around the cursor, kept as a digest so the App Group never holds what the user typed.
+/// It is the only sign of the field that survives the keyboard going away and coming back: iOS
+/// gives each appearance a new `documentIdentifier`, even when the screen only locked.
+public struct DocumentFingerprint: Codable, Equatable, Sendable {
+    public let digest: String
+
+    public init(_ document: some DictationDocument) {
+        let text = (document.contextBefore ?? "") + "\u{0}" + (document.contextAfter ?? "")
+        digest = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

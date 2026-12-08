@@ -64,6 +64,14 @@ public struct DictationExchange: Sendable {
         self.init(directory: container.appending(path: "Dictation", directoryHint: .isDirectory))
     }
 
+    /// Leaves a result for the next keyboard that appears, as the app's session does: the keyboard
+    /// that made it went away before it could insert it.
+    public func handOff(_ outcome: DictationResult.Outcome, from origin: DictationOrigin) throws {
+        try self.origin.write(origin)
+        try pendingRequest.write(origin.requestID)
+        try mailbox.post(DictationResult(requestID: origin.requestID, outcome: outcome))
+    }
+
     public func remember(_ text: String, now: Date = Date()) throws {
         try recent.write(RecentDictation.pruned([RecentDictation(text: text, createdAt: now)] + (recent.read() ?? []), now: now))
     }

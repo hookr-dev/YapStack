@@ -23,7 +23,6 @@ struct InKeyboardOutcomeTests {
         #expect(!InKeyboardOutcome.microphoneFailed(framesWritten: 0).keepsAudio)
         #expect(InKeyboardOutcome.microphoneFailed(framesWritten: 480) == .failed(.stoppedEarly))
         #expect(InKeyboardOutcome.microphoneFailed(framesWritten: 480).keepsAudio)
-        #expect(InKeyboardOutcome.setAside.keepsAudio)
         #expect(!InKeyboardOutcome.discarded.keepsAudio)
     }
 

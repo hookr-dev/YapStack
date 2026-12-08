@@ -27,6 +27,7 @@ final class InKeyboardDictation {
     private var transcriberFailed = false
     private var stopRequested = false
     private var discarded = false
+    private var finishing = false
     private var completion: CheckedContinuation<InKeyboardOutcome, Never>?
 
     init(inbox: SealedAudioInbox) {
@@ -66,14 +67,13 @@ final class InKeyboardDictation {
         complete(.discarded)
     }
 
-    /// The keyboard is going away: close the microphone and leave the audio for the app.
-    func abandon() {
-        guard completion != nil else { return }
+    /// The keyboard is going away, as when the screen locks: close the microphone at once, without
+    /// waiting for the page, and finish with the audio captured so far.
+    func stopNow() {
+        guard completion != nil, !discarded else { return }
         stopRequested = true
         microphone.tearDown()
-        transcriber.cancel()
-        try? sealTail()
-        complete(.setAside)
+        Task { await finish(stoppedBy: "user") }
     }
 
     private func prepareTranscriber() async {
@@ -148,7 +148,10 @@ final class InKeyboardDictation {
         try writer?.seal()
     }
 
+    /// Runs once, whether the page reported its stop or the keyboard stopped without it.
     private func finish(stoppedBy reason: String) async {
+        guard !finishing, completion != nil else { return }
+        finishing = true
         do {
             try sealTail()
         } catch {
