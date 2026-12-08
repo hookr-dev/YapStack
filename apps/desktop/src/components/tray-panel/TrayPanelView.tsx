@@ -259,7 +259,7 @@ export function TrayPanelView({
               className="text-xs"
               onClick={() => actions.run("start_rewind")}
             >
-              Turn on Rewind
+              Turn on
             </Button>
           </p>
         )
