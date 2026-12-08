@@ -73,7 +73,7 @@ final class KeyboardCaptureTests: XCTestCase {
         for orientation in orientations {
             for host in hosts {
                 let app = launchHost(host, orientation: orientation)
-                guard app.buttons["YapStack menu"].waitForExistence(timeout: 5) else {
+                guard Self.yapStackIsUp(in: app, timeout: 5) else {
                     XCTFail("The YapStack keyboard isn't up in \(host) \(orientation)")
                     app.terminate()
                     continue
@@ -264,6 +264,19 @@ final class KeyboardCaptureTests: XCTestCase {
 
     private func label(_ host: String) -> String {
         Self.topInset.map { "\(host)-inset\($0)" } ?? host
+    }
+
+    /// The YapStack keyboard is on screen: its strip's menu key, or on a digit pad, which has no
+    /// strip, its digit keys as buttons (Apple's show as keys).
+    static func yapStackIsUp(in app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let menu = app.buttons["YapStack menu"]
+        let pad = app.buttons["5"]
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if menu.exists || (pad.exists && !app.keys["5"].exists) { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        return false
     }
 
     /// Applies a seed, failing the test unless the keyboard acknowledges it.

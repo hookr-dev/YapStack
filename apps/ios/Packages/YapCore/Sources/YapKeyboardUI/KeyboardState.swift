@@ -154,7 +154,12 @@ public final class KeyboardState {
     public var orientation: KeyGrid.Orientation = .portrait
     /// The host field's keyboard type, which picks the letters' bottom row, or a digit pad.
     public var fieldKeyboard: FieldTraits.Keyboard = .other {
-        didSet { if fieldKeyboard != oldValue { onLayoutChange() } }
+        didSet {
+            guard fieldKeyboard != oldValue else { return }
+            // A pad has no strip to close a panel from.
+            if fieldKeyboard.isDigitPad { panel = nil }
+            onLayoutChange()
+        }
     }
     /// The decimal pad's separator key, from the user's region.
     public var decimalSeparator = "."
@@ -168,7 +173,9 @@ public final class KeyboardState {
     /// The warm session's input level history, oldest first, at most `levelHistory` samples.
     public private(set) var levels: [Double] = []
     public var recent: [RecentDictation] = []
-    public var showsGlobeKey = true
+    public var showsGlobeKey = true {
+        didSet { if showsGlobeKey != oldValue, fieldKeyboard == .decimalPad { onLayoutChange() } }
+    }
     /// The controller reads it from the screen before the first layout.
     public var phone = KeyGrid.Phone.faceID
     public var shift = ShiftLatch(.once)
@@ -212,11 +219,38 @@ public final class KeyboardState {
     /// The band only appears in portrait, so this is what the strip and the grid both follow.
     var underSystemGlass: Bool { systemGlassAbove && orientation == .portrait }
 
-    /// Strip plus the key area, or the compact area. A panel needs the key area's height.
-    public var height: CGFloat {
-        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: underSystemGlass, phone: phone, keyboard: fieldKeyboard).height
-        return stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
+    /// The top safe-area inset iOS gives the input view when it draws its band of glass inside the
+    /// view instead of above it. Both happen on a device: the keyboard goes under the inset, so the
+    /// glass above the strip is the same band either way.
+    public var systemTopInset: CGFloat = 0 {
+        didSet { if systemTopInset != oldValue { onLayoutChange() } }
     }
+
+    /// A digit pad needs no dictation, so it has no strip. A decimal pad's keys fill every corner,
+    /// so on a phone without the system's globe a strip stays to carry it, and only it.
+    public var showsStrip: Bool {
+        !fieldKeyboard.isDigitPad || (fieldKeyboard == .decimalPad && showsGlobeKey)
+    }
+
+    /// The strip's share of the height: none when the strip is hidden.
+    var stripShare: CGFloat { showsStrip ? stripHeight : 0 }
+
+    /// The inset, then the strip plus the key area, or the compact area. A panel needs the key
+    /// area's height.
+    public var height: CGFloat {
+        let grid = KeyGrid.Metrics.for(
+            width: width, orientation: orientation, systemGlassAbove: underSystemGlass, phone: phone, keyboard: fieldKeyboard,
+            stripAbove: showsStrip
+        ).height
+        return systemTopInset + stripShare + (showsKeys || panel != nil ? grid : Self.compactHeight)
+    }
+
+    /// The typing face's keys, which a digit pad always shows: the compact face would hide the
+    /// only way to type the digits the field asks for.
+    public var showsKeys: Bool { face == .typing || fieldKeyboard.isDigitPad }
+
+    /// The key area's top in the view, below the inset and the strip.
+    public var gridTop: CGFloat { systemTopInset + stripShare }
 
     /// What holding a character key offers. Only the letters carry the field's keys, so on the
     /// other layers `.` keeps its plain alternates. A digit pad's keys offer nothing, as Apple's don't.
@@ -228,7 +262,7 @@ public final class KeyboardState {
     public var grid: KeyGrid {
         KeyGrid(
             width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard,
-            systemGlassAbove: underSystemGlass, phone: phone, decimalSeparator: decimalSeparator
+            systemGlassAbove: underSystemGlass, phone: phone, decimalSeparator: decimalSeparator, stripAbove: showsStrip
         )
     }
 
