@@ -114,6 +114,7 @@ final class KeyboardViewController: UIInputViewController {
         // The keyboard may have gone away in the other orientation.
         state.orientation = orientation
         if let phone = currentPhone() { state.phone = phone }
+        state.reportedTopInset = view.safeAreaInsets.top
         appliesLayoutInstantly = false
         heightConstraint?.constant = state.height
         memory.sample("appear")
@@ -148,9 +149,13 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    /// The system moves the inset as part of its own layout (appearing, rotating), so the height
+    /// follows it at once rather than animating.
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        state.systemTopInset = view.safeAreaInsets.top
+        appliesLayoutInstantly = true
+        state.reportedTopInset = view.safeAreaInsets.top
+        appliesLayoutInstantly = false
     }
 
     override func viewWillLayoutSubviews() {

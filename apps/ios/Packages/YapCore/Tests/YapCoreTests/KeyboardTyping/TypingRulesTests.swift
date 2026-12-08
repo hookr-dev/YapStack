@@ -537,12 +537,16 @@ struct DigitPadTests {
     @Test(arguments: [(CGFloat(375), KeyGrid.Phone.homeButton), (402, .faceID), (440, .faceID)])
     func thePadKeepsTheLettersInsets(width: CGFloat, phone: KeyGrid.Phone) {
         let letters = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone)
-        let pad = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone, keyboard: .numberPad, stripAbove: true)
+        let pad = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone, keyboard: .numberPad)
         #expect(pad.topInset == letters.topInset && pad.bottomInset == letters.bottomInset && pad.rowPitch == letters.rowPitch)
         #expect(pad.height - letters.height == pad.keyHeight - letters.keyHeight)
-        let alone = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone, keyboard: .numberPad)
-        #expect(KeyGrid.Metrics.systemBand + alone.topInset == KeyGrid.Metrics.digitPadGlassToFirstRow)
+        let alone = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone, keyboard: .numberPad, stripAbove: false)
+        // Apple's pad starts its first row 24.7pt below the glass's top edge on every phone measured.
+        #expect(abs(KeyGrid.Metrics.systemBand + alone.topInset - 24.7) <= 0.5)
         #expect(alone.bottomInset == letters.bottomInset)
+        let older = KeyGrid.Metrics.for(width: width, orientation: .portrait, phone: phone, keyboard: .numberPad, stripAbove: false)
+        let olderLetters = KeyGrid.Metrics.for(width: width, orientation: .portrait, phone: phone)
+        #expect(older.topInset == olderLetters.topInset, "Before iOS 27 the pad keeps the letters' top inset")
     }
 }
 
