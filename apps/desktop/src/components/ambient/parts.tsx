@@ -11,14 +11,22 @@ export interface AmbientActions {
   installUpdate: () => void;
 }
 
-export function Elapsed({ since }: { since: number }) {
+/** Time since `since`, ticking each second; the ambient pill's amber
+ *  13px timer unless `className` says otherwise. */
+export function Elapsed({
+  since,
+  className = "text-[13px] text-hud-capture",
+}: {
+  since: number;
+  className?: string;
+}) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, []);
   return (
-    <span className="text-[13px] tabular-nums text-hud-capture">{formatTime((now - since) / 1000)}</span>
+    <span className={cn("tabular-nums", className)}>{formatTime((now - since) / 1000)}</span>
   );
 }
 
