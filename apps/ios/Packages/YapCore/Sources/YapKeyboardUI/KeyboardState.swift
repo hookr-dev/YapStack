@@ -195,17 +195,23 @@ public final class KeyboardState {
     /// Under the system's glass the strip is its faces' height, so the band and the strip together
     /// reach the first key row about where Apple's suggestion bar does.
     public var stripHeight: CGFloat {
-        systemGlassAbove && orientation == .portrait ? 32 : 40
+        underSystemGlass ? Self.stripHeightUnderGlass : Self.stripHeightPlain
     }
+
+    public static let stripHeightPlain: CGFloat = 40
+    public static let stripHeightUnderGlass: CGFloat = 32
+
+    /// The band only appears in portrait, so this is what the strip and the grid both follow.
+    var underSystemGlass: Bool { systemGlassAbove && orientation == .portrait }
 
     /// Strip plus the key area, or the compact area. A panel needs the key area's height.
     public var height: CGFloat {
-        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: systemGlassAbove).height
+        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: underSystemGlass).height
         return stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
     }
 
     public var grid: KeyGrid {
-        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard, systemGlassAbove: systemGlassAbove)
+        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard, systemGlassAbove: underSystemGlass)
     }
 
     /// The strip's slots, from the resolver in YapCore.
