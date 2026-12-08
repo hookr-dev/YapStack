@@ -70,6 +70,7 @@ final class KeyboardViewController: UIInputViewController {
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
         view.addSubview(host.view)
+        state.phone = currentPhone()
         let height = view.heightAnchor.constraint(equalToConstant: state.height)
         // Below required, so the system's own sizing pass never fights it.
         height.priority = .required - 1
@@ -111,6 +112,7 @@ final class KeyboardViewController: UIInputViewController {
         state.face = Self.storedFace
         // The keyboard may have gone away in the other orientation.
         state.orientation = orientation
+        state.phone = currentPhone()
         appliesLayoutInstantly = false
         heightConstraint?.constant = state.height
         memory.sample("appear")
@@ -136,11 +138,16 @@ final class KeyboardViewController: UIInputViewController {
         documentConnected = false
     }
 
+    /// The phone this keyboard is on, from its screen. Before the view has a window the main screen
+    /// stands in, so the first height is already the right row class.
+    private func currentPhone() -> KeyGrid.Phone {
+        let screen = view.window?.screen ?? UIScreen.main
+        return KeyGrid.Phone(screenSize: screen.bounds.size, scale: screen.scale, nativeScale: screen.nativeScale)
+    }
+
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let phone = view.window?.windowScene.map {
-            KeyGrid.Phone(screenSize: $0.screen.bounds.size, scale: $0.screen.scale, nativeScale: $0.screen.nativeScale)
-        } ?? state.phone
+        let phone = currentPhone()
         if view.bounds.width > 0, view.bounds.width != state.width || orientation != state.orientation || phone != state.phone {
             state.width = view.bounds.width
             state.orientation = orientation

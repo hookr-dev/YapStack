@@ -29,8 +29,8 @@ enum KeyboardPalette {
     static let ink = dynamic(light: 0x000000, dark: 0xFFFFFF)
     static let onInk = dynamic(light: 0xFFFFFF, dark: 0x000000)
 
-    /// The one hue: capture in progress, and, by owner ruling of 2026-12-08, the action return
-    /// key (go, search and the other types Apple fills with its blue), the role Apple's blue plays.
+    /// The one hue: capture in progress, and the action return key (go, search and the other
+    /// types Apple's keyboard fills), the role Apple's blue plays there.
     static let capture = Color.captureAmber
     static let actionKey = Color.captureAmber
     /// Pressed, the amber darkens in light and lightens in dark, as the other keys' fills move.

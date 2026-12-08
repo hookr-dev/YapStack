@@ -55,7 +55,7 @@ public struct KeyGrid: Equatable, Sendable {
         /// Home button iPhones have 16:9 screens; every Face ID iPhone's is taller than 2:1.
         public init(screenSize: CGSize, scale: CGFloat, nativeScale: CGFloat) {
             let long = max(screenSize.width, screenSize.height), short = min(screenSize.width, screenSize.height)
-            self.init(systemRowBelow: long > short * 2, rowScale: nativeScale > 0 ? scale / nativeScale : 1)
+            self.init(systemRowBelow: long > short * 2, rowScale: nativeScale > 0 ? max(1, scale / nativeScale) : 1)
         }
 
         public static let faceID = Phone(systemRowBelow: true)
