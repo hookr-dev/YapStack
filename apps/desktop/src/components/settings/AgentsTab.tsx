@@ -367,7 +367,7 @@ function ClientRow({
           {ownView ? " · its own choices" : ""}
         </CollapsibleTrigger>
       </SettingRow>
-      <CollapsibleContent className="pl-5">
+      <CollapsibleContent>
         <SwitchRow
           label="Same as the default"
           checked={ownView === null}
