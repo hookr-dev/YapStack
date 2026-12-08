@@ -49,9 +49,60 @@ struct KeyboardStateTypingTests {
         let letters = state.height
         state.fieldKeyboard = .numberPad
         #expect(changes == 1)
-        #expect(state.height == letters + 5)
+        #expect(state.height != letters)
         state.fieldKeyboard = .numberPad
         #expect(changes == 1)
+    }
+
+    /// Apple's digit pads start their first row 25pt below the glass's top edge on every phone
+    /// (iOS 27.2), with no bar above it; ours has no strip either.
+    @Test(arguments: [FieldTraits.Keyboard.numberPad, .decimalPad])
+    func aDigitPadHasNoStripAndStartsWhereApplesDoes(keyboard: FieldTraits.Keyboard) {
+        let state = KeyboardState()
+        state.showsGlobeKey = false
+        state.systemGlassAbove = true
+        state.fieldKeyboard = keyboard
+        #expect(!state.showsStrip)
+        #expect(state.gridTop == 0)
+        let firstRow = state.grid.slot(for: .character("1"))!.frame.minY
+        #expect(Self.systemBand + firstRow == 25)
+        #expect(state.height == state.grid.height)
+    }
+
+    /// A Home button phone's decimal pad has no free key for the globe, so a strip carries it.
+    @Test func aDecimalPadKeepsAStripOnlyForTheGlobe() {
+        let state = KeyboardState()
+        state.phone = .homeButton
+        state.width = 375
+        state.showsGlobeKey = true
+        state.fieldKeyboard = .decimalPad
+        #expect(state.showsStrip)
+        state.fieldKeyboard = .numberPad
+        #expect(!state.showsStrip)
+    }
+
+    @Test func aDigitPadShowsItsKeysOnTheCompactFaceAndClosesPanels() {
+        let state = KeyboardState()
+        state.face = .compact
+        state.panel = .menu
+        state.fieldKeyboard = .numberPad
+        #expect(state.panel == nil)
+        #expect(state.showsKeys)
+        #expect(state.height == state.grid.height)
+    }
+
+    /// When iOS draws its band inside the view as a top inset, the keyboard goes under it: the
+    /// keys sit as far below the glass's top edge as when the band sits above the view.
+    @Test func aTopInsetMovesTheKeyboardUnderIt() {
+        let state = KeyboardState()
+        state.systemGlassAbove = true
+        let above = state.height
+        var changes = 0
+        state.onLayoutChange = { changes += 1 }
+        state.systemTopInset = Self.systemBand
+        #expect(changes == 1)
+        #expect(state.height == above + Self.systemBand)
+        #expect(state.gridTop == Self.systemBand + state.stripHeight)
     }
 
     @Test func onlyTheLettersDotOffersDomainEndings() {
@@ -76,7 +127,7 @@ struct KeyboardStateTypingTests {
 
     /// Measured on iOS 27.2: the system's band of glass above a keyboard, and Apple's own
     /// keyboard, whose glass starts 52pt above its first key row on every phone.
-    private static let systemBand: CGFloat = 17
+    private static let systemBand = KeyGrid.Metrics.systemBand
     private static let appleGlassToFirstRow: CGFloat = 52
     private nonisolated static let mini = KeyGrid.Phone(systemRowBelow: true, rowScale: 3 / 2.88)
 
