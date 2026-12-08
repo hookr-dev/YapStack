@@ -11,7 +11,8 @@ const BAR_WIDTH = 3;
  *  Whole-pixel bars, so they stay crisp at 100% scale. */
 export function LevelBars({ count, className }: { count: number; className?: string }) {
   const center = (count - 1) / 2;
-  const depth = Math.ceil(center) + 1;
+  // An even count has two middle bars; both show the newest level.
+  const depth = Math.floor(center) + 1;
   const [history, setHistory] = useState<number[]>(() => Array(depth).fill(0));
 
   useEffect(() => {
@@ -24,9 +25,9 @@ export function LevelBars({ count, className }: { count: number; className?: str
   }, [depth]);
 
   return (
-    <span className={cn("flex h-[18px] items-center gap-0.5", className)} aria-hidden>
+    <span className={cn("flex items-center gap-0.5", className)} style={{ height: BAR_HEIGHT }} aria-hidden>
       {Array.from({ length: count }, (_, i) => {
-        const age = Math.round(Math.abs(i - center));
+        const age = Math.floor(Math.abs(i - center));
         const taper = 1 - (age / count) * 0.9;
         // Silence rests as a round dot, as tall as the bar is wide.
         const height = Math.max(BAR_WIDTH, (history[age] ?? 0) * taper * BAR_HEIGHT);
@@ -34,8 +35,8 @@ export function LevelBars({ count, className }: { count: number; className?: str
           <i
             key={i}
             data-testid="level-bar"
-            className="w-[3px] rounded-full bg-current transition-[height] duration-[95ms] ease-(--ease-state) motion-reduce:transition-none"
-            style={{ height: `${height.toFixed(2)}px` }}
+            className="rounded-full bg-current transition-[height] duration-[95ms] ease-(--ease-state) motion-reduce:transition-none"
+            style={{ width: BAR_WIDTH, height: `${height.toFixed(2)}px` }}
           />
         );
       })}
