@@ -2,10 +2,11 @@
 import SwiftUI
 import YapCore
 
-/// The 40pt strip over either face. Its slots are fixed and only their content changes
+/// The strip over either face, 40pt tall, or 32pt under the system's glass
+/// (`KeyboardState.stripHeight`). Its slots are fixed and only their content changes
 /// (`KeyboardStrip` decides it): the mark and the face key, the lane, recents or pause, the mic.
 ///
-/// One system for every item: a touch frame 44pt wide and the strip's 40pt tall (`touchHeight`)
+/// One system for every item: a touch frame 44pt wide and the strip's height tall (`touchHeight`)
 /// around a 32pt face, all on the strip's centre line, glyphs at 17pt regular (the system toolbar
 /// size). Touch frames start at the key grid's 6pt side inset, so every face sits a key gap
 /// further in: 12pt from the glass edge, which clears its rounded top corners. Neighbouring
@@ -49,7 +50,7 @@ struct KeyboardStripView: View {
             }
             if !showsMic, state.showsGlobeKey {
                 GlobeKey(state: state, width: Self.faceSize, height: Self.faceSize)
-                    .frame(width: Self.hitSize, height: KeyboardState.stripHeight)
+                    .frame(width: Self.hitSize, height: state.stripHeight)
             }
             StripLane(state: state, strip: strip)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -60,9 +61,9 @@ struct KeyboardStripView: View {
             }
         }
         .padding(.horizontal, Self.edgeInset)
-        .frame(height: KeyboardState.stripHeight)
-        .environment(\.touchHeight, KeyboardState.stripHeight)
-        // A fixed 40pt bar, like the system keyboard's suggestion bar, which doesn't grow with
+        .frame(height: state.stripHeight)
+        .environment(\.touchHeight, state.stripHeight)
+        // A fixed bar, like the system keyboard's suggestion bar, which doesn't grow with
         // Dynamic Type either: past the default size its labels would no longer fit beside their
         // actions on the narrowest iPhone.
         .dynamicTypeSize(...Self.largestTypeSize)
@@ -269,7 +270,7 @@ private struct StripLane: View {
         // With the neighbours' 6pt touch margins, 12pt from the nearest face: the strip's one gap.
         .padding(.horizontal, 6)
         // Nothing in the lane draws over the keys, whatever the text size.
-        .frame(maxHeight: KeyboardState.stripHeight)
+        .frame(maxHeight: state.stripHeight)
         .clipped()
     }
 }

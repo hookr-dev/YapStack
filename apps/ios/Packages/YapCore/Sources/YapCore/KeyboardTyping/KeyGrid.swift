@@ -46,16 +46,23 @@ public struct KeyGrid: Equatable, Sendable {
 
         public static let regular = Metrics(keyHeight: 43, rowPitch: 54, topInset: 4, bottomInset: 3, sideInset: 6, keyGap: 6)
         public static let narrow = Metrics(keyHeight: 38, rowPitch: 50, topInset: 4, bottomInset: 3, sideInset: 4, keyGap: 6)
+        /// Under system glass above the keyboard, Apple's bottom row sits lower than a custom
+        /// keyboard's view reaches, so the last row runs to the view's bottom edge.
+        public static let regularUnderGlass = Metrics(keyHeight: 43, rowPitch: 54, topInset: 4, bottomInset: 0, sideInset: 6, keyGap: 6)
+        public static let narrowUnderGlass = Metrics(keyHeight: 38, rowPitch: 50, topInset: 4, bottomInset: 0, sideInset: 4, keyGap: 6)
 
         /// Apple's landscape rows are 32pt keys on a 40pt pitch, the first 49pt below the
         /// keyboard's top and the last 4pt above its bottom. Under a 40pt strip that leaves 166pt,
         /// so the keys are a point taller and the strip sits 6pt above them.
         public static let landscape = Metrics(keyHeight: 33, rowPitch: 41, topInset: 6, bottomInset: 4, sideInset: 6, keyGap: 6)
 
-        public static func `for`(width: CGFloat, orientation: Orientation) -> Metrics {
-            switch orientation {
-            case .landscape: .landscape
-            case .portrait: width < 380 ? .narrow : .regular
+        /// `systemGlassAbove`: the system draws a band of keyboard glass above the input view
+        /// (iOS 27, in portrait), which the keyboard's own height comes on top of.
+        public static func `for`(width: CGFloat, orientation: Orientation, systemGlassAbove: Bool = false) -> Metrics {
+            switch (orientation, systemGlassAbove) {
+            case (.landscape, _): .landscape
+            case (.portrait, false): width < 380 ? .narrow : .regular
+            case (.portrait, true): width < 380 ? .narrowUnderGlass : .regularUnderGlass
             }
         }
 
@@ -103,10 +110,11 @@ public struct KeyGrid: Equatable, Sendable {
         layer: TypingRules.Layer,
         showsGlobe: Bool,
         orientation: Orientation = .portrait,
-        keyboard: FieldTraits.Keyboard = .other
+        keyboard: FieldTraits.Keyboard = .other,
+        systemGlassAbove: Bool = false
     ) {
         self.width = width
-        let metrics = Metrics.for(width: width, orientation: orientation)
+        let metrics = Metrics.for(width: width, orientation: orientation, systemGlassAbove: systemGlassAbove)
         self.metrics = metrics
         let rows = switch layer {
         case .letters: Self.letterRows

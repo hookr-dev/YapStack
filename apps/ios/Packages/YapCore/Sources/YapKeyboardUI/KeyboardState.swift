@@ -185,18 +185,27 @@ public final class KeyboardState {
     public private(set) var hapticCue: KeyboardHapticCue?
 
     public static let levelHistory = 64
-    public static let stripHeight: CGFloat = 40
     /// The compact face's area under the strip.
     public static let compactHeight: CGFloat = 84
 
+    /// Whether the system draws a band of keyboard glass, about 17pt, above the input view. iOS 27
+    /// does in portrait, and adds it to the keyboard's height; nothing can draw or be touched there.
+    public var systemGlassAbove = false
+
+    /// Under the system's glass the strip is its faces' height, so the band and the strip together
+    /// reach the first key row about where Apple's suggestion bar does.
+    public var stripHeight: CGFloat {
+        systemGlassAbove && orientation == .portrait ? 32 : 40
+    }
+
     /// Strip plus the key area, or the compact area. A panel needs the key area's height.
     public var height: CGFloat {
-        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation).height
-        return Self.stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
+        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: systemGlassAbove).height
+        return stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
     }
 
     public var grid: KeyGrid {
-        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard)
+        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard, systemGlassAbove: systemGlassAbove)
     }
 
     /// The strip's slots, from the resolver in YapCore.
