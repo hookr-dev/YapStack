@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { tauriEventMock, tauriCommandsMock, tauriOpenerMock } from "@/test/tauri-mocks";
@@ -135,26 +135,69 @@ describe("TrayPanel", () => {
     expect(commands.hideTrayPanel).not.toHaveBeenCalled();
   });
 
-  it("starts from a Rewind mark in one click, offering only the lengths it holds", async () => {
+  it("starts from the picked point only when Start is pressed", async () => {
     const user = userEvent.setup();
     await openPanel();
     expect(await screen.findByText("1:30 kept")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Start from 2 min ago" })).toBeDisabled();
-    await user.click(screen.getByRole("button", { name: "Start from 1 min ago" }));
+    const strip = screen.getByRole("slider", { name: "Start point" });
+    expect(strip).toHaveAttribute("aria-valuetext", "0:30 ago");
+    await user.click(screen.getByRole("button", { name: "Start point 1 min" }));
+    expect(strip).toHaveAttribute("aria-valuenow", "60");
+    expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Start from 1:00 ago" }));
     expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([60]);
-    await user.click(screen.getByRole("button", { name: "Start from 30 s ago" }));
-    expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([60, 30]);
-    await user.click(screen.getByRole("button", { name: "Start from as far back as possible" }));
+    await user.click(screen.getByRole("button", { name: "Start point All" }));
+    await user.click(screen.getByRole("button", { name: "Start with all 1:30" }));
     expect(emitted(EVENTS.TRAY_NEW_SESSION_ALL)).toHaveLength(1);
   });
 
-  it("says what a mark keeps while it is pointed at", async () => {
+  it("offers only the presets Rewind holds", async () => {
+    await openPanel();
+    await screen.findByText("1:30 kept");
+    expect(screen.getByRole("button", { name: "Start point 1 min" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start point 2 min" })).not.toBeInTheDocument();
+  });
+
+  it("steps the start point with the arrow keys, Home and End", async () => {
     const user = userEvent.setup();
     await openPanel();
-    await user.hover(await screen.findByRole("button", { name: "Start from 1 min ago" }));
-    expect(screen.getByText("Start from 1 min ago")).toBeInTheDocument();
-    await user.unhover(screen.getByRole("button", { name: "Start from 1 min ago" }));
-    expect(screen.getByText("Start from earlier")).toBeInTheDocument();
+    await screen.findByText("1:30 kept");
+    const strip = screen.getByRole("slider", { name: "Start point" });
+    act(() => strip.focus());
+    await user.keyboard("{ArrowLeft}");
+    expect(strip).toHaveAttribute("aria-valuetext", "0:35 ago");
+    await user.keyboard("{Shift>}{ArrowLeft}{/Shift}");
+    expect(strip).toHaveAttribute("aria-valuetext", "1:05 ago");
+    await user.keyboard("{ArrowRight}");
+    expect(strip).toHaveAttribute("aria-valuetext", "1:00 ago");
+    await user.keyboard("{Home}");
+    expect(strip).toHaveAttribute("aria-valuetext", "all 1:30");
+    await user.keyboard("{End}{ArrowRight}");
+    expect(strip).toHaveAttribute("aria-valuetext", "0:05 ago");
+    expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Start from 0:05 ago" }));
+    expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([5]);
+  });
+
+  it("drags the start point anywhere on the strip, snapping to a nearby preset", async () => {
+    await openPanel();
+    await screen.findByText("1:30 kept");
+    const strip = screen.getByRole("slider", { name: "Start point" });
+    let captured = false;
+    strip.setPointerCapture = () => (captured = true);
+    strip.hasPointerCapture = () => captured;
+    strip.getBoundingClientRect = () => ({ left: 0, width: 300 }) as DOMRect;
+
+    // 90 s kept across 300 px: the middle is 45 s back, 30 s sits at 200 px.
+    fireEvent.pointerDown(strip, { clientX: 150, pointerId: 1 });
+    expect(strip).toHaveAttribute("aria-valuetext", "0:45 ago");
+    fireEvent.pointerMove(strip, { clientX: 100, pointerId: 1 });
+    expect(strip).toHaveAttribute("aria-valuetext", "1:00 ago");
+    fireEvent.pointerMove(strip, { clientX: 120, pointerId: 1 });
+    expect(strip).toHaveAttribute("aria-valuetext", "0:54 ago");
+    fireEvent.pointerMove(strip, { clientX: 196, pointerId: 1 });
+    expect(strip).toHaveAttribute("aria-valuetext", "0:30 ago");
+    expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([]);
   });
 
   it("copies the latest dictation and says so", async () => {
