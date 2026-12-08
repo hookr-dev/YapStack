@@ -33,7 +33,6 @@ export function ModelsSection() {
     <SettingsSection
       id="models"
       title="Models"
-      description="Every AI feature uses the default model unless you choose another here."
     >
       {/* Keyed on the choices a row resolves through, so a stale Test result clears. */}
       <ModelRow

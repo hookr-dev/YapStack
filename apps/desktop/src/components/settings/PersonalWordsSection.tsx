@@ -83,7 +83,7 @@ export function PersonalWordsSection() {
   const save = (personalWords: PersonalWord[]) => updateSettings({ personalWords });
 
   return (
-    <SettingsSection id="personal-words" title="Your words">
+    <SettingsSection id="personal-words" title="Personal words">
       <SettingDescription className="mt-0 mb-1">
         Dictation writes these exactly as you spell them. Add what it mishears under
         “sounds like”. Kept on this device only.

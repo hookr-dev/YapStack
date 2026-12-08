@@ -36,21 +36,20 @@ function YourData() {
     <SettingsSection title="Your data">
       <SettingRow
         id="clear-all-sessions"
-        label="Clear all sessions"
+        label="Delete all sessions"
         description="Permanently delete all sessions and transcripts"
         control={
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button variant="secondary" size="compact">
-                Clear
+                Delete all…
               </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
               <AlertDialogHeader>
                 <AlertDialogTitle>Clear all sessions?</AlertDialogTitle>
                 <AlertDialogDescription>
-                  This will permanently delete all recorded sessions and their
-                  transcriptions. This action cannot be undone.
+                  This can't be undone.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -62,7 +61,7 @@ function YourData() {
                     toast.success("All sessions cleared");
                   }}
                 >
-                  Delete All
+                  Delete all
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
