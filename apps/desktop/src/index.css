@@ -184,7 +184,7 @@
   /* Heads-up surfaces that float over other apps (the dictation pill). Dark
      in both themes so they read over any window, so .dark leaves them. Warm
      hue 60, the app's own dark neutral, not a cool grey. */
-  --hud: oklch(0.235 0.004 60 / 80%);
+  --hud: oklch(0.235 0.004 60 / 90%);
   --hud-foreground: oklch(1 0 0 / 92%);
   --hud-muted: oklch(1 0 0 / 55%);
   --hud-edge: oklch(1 0 0 / 8%);
