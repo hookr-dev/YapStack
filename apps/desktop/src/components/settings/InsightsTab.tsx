@@ -124,9 +124,8 @@ export function InsightsTab() {
       </SettingsSection>
 
       {insights.enabled && (
-        <div ref={list.ref} data-setting-id="insight-list" className="mt-8">
+        <div ref={list.ref} data-setting-id="insight-list">
           <SettingsSection
-            className="first:mt-0"
             title="Insights"
             footer={
               hasSlots ? (

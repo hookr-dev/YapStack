@@ -45,7 +45,7 @@ export function AboutTab({ onOpenGeneral }: { onOpenGeneral: () => void }) {
         <WelcomeRow />
       </SettingsSection>
       <WhatLeaves onOpenGeneral={onOpenGeneral} />
-      <p className="mt-8 px-1 text-xs/4 text-muted-foreground">
+      <p className="px-1 text-xs/4 text-muted-foreground">
         ✨ by{" "}
         <a
           href="https://hookr.dev"
