@@ -104,7 +104,7 @@ function ProviderModels({ provider, favorites }: { provider: Provider; favorites
       <DialogHeader>
         <DialogTitle>{provider.label} models</DialogTitle>
         <DialogDescription>
-          {counts}. Star the ones you use most; they open first in every model picker.
+          {counts}. Star the ones you use most to see them first.
         </DialogDescription>
       </DialogHeader>
 

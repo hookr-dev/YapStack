@@ -430,7 +430,7 @@ function UseItStep({
           />
         </TestedChoice>
         <p className="text-xs text-muted-foreground">
-          Chat and every AI feature use this model unless you pick another below.
+          Chat and every AI feature use this model.
         </p>
       </div>
       <div className="space-y-1.5">
