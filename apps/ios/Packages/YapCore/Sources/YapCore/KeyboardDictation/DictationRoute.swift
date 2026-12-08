@@ -80,11 +80,15 @@ public struct InKeyboardReadiness: Equatable, Sendable {
     )
 }
 
-/// Preferences the app sets and the keyboard reads, in the App Group's shared defaults.
+/// Preferences shared by the app and the keyboard, in the App Group's shared defaults. The
+/// keyboard writes them only with Full Access, when the App Group is reachable.
 public enum KeyboardPreference {
     /// Whether a tap with no warm session records in the keyboard rather than opening the app.
     public static let dictatesInKeyboard = "dictatesInKeyboard"
     public static let dictatesInKeyboardDefault = true
+    /// How long Keyboard dictation stays Ready (`DictationSessionLength`), set in Settings or the
+    /// keyboard's menu.
+    public static let sessionLength = "dictationSessionLength"
     /// The app's microphone permission as the app last saw it, for the keyboard's gate.
     public static let microphoneGranted = "microphoneGranted"
     /// The keyboard's face, "typing" or "compact", written by the keyboard itself.
@@ -101,6 +105,16 @@ public enum KeyboardPreference {
 
     /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.
     public static var shared: UserDefaults? { UserDefaults(suiteName: AppGroup.identifier) }
+
+    /// Moves a value the app kept in its own defaults, before the keyboard could read it, to
+    /// `destination`, unless `destination` already holds one. Running it again changes nothing.
+    public static func moveStoredValue(forKey key: String, from source: UserDefaults, to destination: UserDefaults) {
+        guard let stored = source.object(forKey: key) else { return }
+        if destination.object(forKey: key) == nil {
+            destination.set(stored, forKey: key)
+        }
+        source.removeObject(forKey: key)
+    }
 
     public static func dictatesInKeyboard(in defaults: UserDefaults?) -> Bool {
         defaults?.object(forKey: dictatesInKeyboard) as? Bool ?? dictatesInKeyboardDefault

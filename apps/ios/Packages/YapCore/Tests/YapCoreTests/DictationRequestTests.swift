@@ -18,3 +18,18 @@ struct DictationRequestTests {
         #expect(DictationRequest(url: URL(string: string)!) == nil)
     }
 }
+
+struct KeyboardLinkTests {
+    @Test func aDictationRequestAndReadyRoundTrip() {
+        let request = DictationRequest()
+        #expect(KeyboardLink(url: KeyboardLink.dictate(request).url) == .dictate(request))
+        #expect(KeyboardLink(url: KeyboardLink.ready.url) == .ready)
+        #expect(KeyboardLink.ready.url.absoluteString == "yapstack://ready")
+    }
+
+    @Test func otherURLsAreNotKeyboardLinks() {
+        #expect(KeyboardLink(url: URL(string: "yapstack://")!) == nil)
+        #expect(KeyboardLink(url: URL(string: "https://ready")!) == nil)
+        #expect(KeyboardLink(url: URL(string: "yapstack://dictate")!) == nil)
+    }
+}

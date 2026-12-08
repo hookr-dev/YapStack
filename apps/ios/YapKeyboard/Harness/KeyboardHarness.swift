@@ -175,6 +175,8 @@ struct KeyboardSeed: Sendable {
             SlotOption(id: "3", name: "Engineer", detail: "Formal · AI with Gemini"),
         ]
         state.slotID = "1"
+        state.sessionLength = .fifteenMinutes
+        state.dictatesInKeyboardSetting = true
     }
 
     private static func listening(_ state: KeyboardState) {
@@ -246,8 +248,13 @@ struct KeyboardSeed: Sendable {
             KeyboardSeed(name: "aiFailed") { aiFailed($0) },
             KeyboardSeed(name: "fullAccess") { $0.warning = .fullAccess; $0.slots = []; $0.slotID = nil },
             KeyboardSeed(name: "rescued") { $0.rescued = RescuedDictation(text: "Pick up milk and the printouts on the way in.") },
-            KeyboardSeed(name: "recents") { $0.panel = .recents },
+            KeyboardSeed(name: "recents") { $0.panel = .recents(fromMenu: false) },
             KeyboardSeed(name: "menu") { $0.panel = .menu },
+            KeyboardSeed(name: "menuReady") {
+                $0.availability = .ready(until: Date().addingTimeInterval(12 * 60 - 5))
+                $0.slotID = "2"
+                $0.panel = .menu
+            },
             KeyboardSeed(name: "slots") { $0.panel = .slots },
             KeyboardSeed(name: "slotsAIFailed") { aiFailed($0); $0.panel = .slots },
         ]
@@ -264,7 +271,7 @@ struct KeyboardSeed: Sendable {
             compact("compactError") { $0.phase = .failed(.dictation(.transcription(.noSpeech))) },
             compact("compactErrorHere") { $0.phase = .failed(.inKeyboard(.recognition)) },
             compact("compactFullAccess") { $0.warning = .fullAccess; $0.slots = []; $0.slotID = nil },
-            compact("compactRecents") { $0.panel = .recents },
+            compact("compactRecents") { $0.panel = .recents(fromMenu: false) },
             compact("compactSlots") { $0.panel = .slots },
         ]
         seeds += [

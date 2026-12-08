@@ -6,7 +6,7 @@ import YapCore
 struct SettingsView: View {
     @Environment(CaptureModel.self) private var model
     @Environment(AISettings.self) private var ai
-    @AppStorage(DictationSessionLength.storageKey) private var sessionLength = DictationSessionLength.default
+    @AppStorage(KeyboardPreference.sessionLength, store: KeyboardPreference.shared) private var sessionLength = DictationSessionLength.default
     @State private var query = ""
 
     var body: some View {

@@ -6,10 +6,12 @@ import YapCore
 /// inserts again through the same single insert path as a fresh dictation.
 struct RecentPanel: View {
     let state: KeyboardState
+    /// Opened from the menu's See all, so Done goes back to the menu.
+    let fromMenu: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            PanelHeader(title: "Recent dictations", detail: "tap one to insert it") { state.panel = nil }
+            PanelHeader(title: "Recent dictations", detail: "tap one to insert it") { state.panel = fromMenu ? .menu : nil }
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(state.recent, id: \.self) { item in
@@ -40,82 +42,6 @@ struct RecentPanel: View {
             }
             .scrollEdgeEffectHidden(true, for: .all)
         }
-    }
-}
-
-/// The mark's menu, in place of the keys: the dictation session and a way into the app.
-struct MenuPanel: View {
-    let state: KeyboardState
-
-    var body: some View {
-        VStack(spacing: 0) {
-            PanelHeader(title: "YapStack", detail: nil) { state.panel = nil }
-            // Scrolls in landscape, where the key area is shorter than the three rows.
-            ScrollView {
-                VStack(spacing: 0) {
-                    row {
-                        switch state.availability {
-                        case let .ready(until):
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Ready to dictate").font(.body).foregroundStyle(KeyboardPalette.glyph)
-                                Group {
-                                    if let until {
-                                        TimelineView(.explicit(MinuteCountdown.timeline(until: until, now: Date()))) { context in
-                                            Text("\(MinuteCountdown.text(until: until, now: context.date)) left")
-                                        }
-                                    } else {
-                                        Text("Until you end it")
-                                    }
-                                }
-                                .font(.footnote)
-                                .foregroundStyle(KeyboardPalette.secondaryGlyph)
-                            }
-                            Spacer(minLength: 8)
-                            Button("End", action: state.onEndSession)
-                                .buttonStyle(CapsuleAction())
-                                .accessibilityLabel("End keyboard dictation")
-                                .accessibilityHint("Turns off the microphone")
-                        case .cold:
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(state.dictatesHere ? "Dictates in the keyboard" : "Dictation opens YapStack once")
-                                    .font(.body).foregroundStyle(KeyboardPalette.glyph)
-                                if !state.dictatesHere {
-                                    Text("or start it from Control Center")
-                                        .font(.footnote).foregroundStyle(KeyboardPalette.secondaryGlyph)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    Rectangle().fill(KeyboardPalette.hairline).frame(height: 0.33).padding(.horizontal, 16)
-                    row {
-                        Text(state.face == .typing ? "Compact keyboard" : "Full keyboard")
-                            .font(.body).foregroundStyle(KeyboardPalette.glyph)
-                        Spacer(minLength: 8)
-                        Button("Use") {
-                            state.panel = nil
-                            state.show(state.face == .typing ? .compact : .typing)
-                        }
-                        .buttonStyle(CapsuleAction())
-                    }
-                    Rectangle().fill(KeyboardPalette.hairline).frame(height: 0.33).padding(.horizontal, 16)
-                    row {
-                        Text("Open YapStack").font(.body).foregroundStyle(KeyboardPalette.glyph)
-                        Spacer(minLength: 8)
-                        Button("Open", action: state.onOpenApp)
-                            .buttonStyle(CapsuleAction())
-                    }
-                }
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .scrollEdgeEffectHidden(true, for: .all)
-        }
-    }
-
-    private func row<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: 8, content: content)
-            .padding(.horizontal, 16)
-            .frame(minHeight: 52)
     }
 }
 

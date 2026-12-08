@@ -10,7 +10,7 @@ enum KeyboardSeedNames {
     static let typingFace = [
         "idle", "idleNoSlot", "ready", "typing", "autocorrect", "numbers", "symbols", "opening", "starting",
         "recording", "recordingHere", "paused", "transcribing", "rewriting", "inserted", "undone", "kept",
-        "aiFailed", "fullAccess", "rescued", "recents", "menu", "slots", "slotsAIFailed",
+        "aiFailed", "fullAccess", "rescued", "recents", "menu", "menuReady", "slots", "slotsAIFailed",
     ]
 
     static let compactFace = [

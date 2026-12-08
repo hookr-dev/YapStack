@@ -1,7 +1,8 @@
 import Foundation
 
 /// How long the warm dictation session holds the microphone after it is armed or last dictated.
-/// The user picks it in Settings; the app stores the raw value.
+/// The user picks it in Settings or the keyboard's menu; both store the raw value in the App
+/// Group's shared defaults (`KeyboardPreference.shared`).
 public enum DictationSessionLength: String, CaseIterable, Codable, Sendable {
     case fiveMinutes
     case fifteenMinutes
@@ -10,7 +11,6 @@ public enum DictationSessionLength: String, CaseIterable, Codable, Sendable {
     case untilEnded
 
     public static let `default` = DictationSessionLength.fifteenMinutes
-    public static let storageKey = "dictationSessionLength"
 
     /// iOS ends a Live Activity after eight hours, and the microphone is never held without one,
     /// so an open-ended session ends there too.
@@ -19,6 +19,11 @@ public enum DictationSessionLength: String, CaseIterable, Codable, Sendable {
     /// A missing or unknown stored value reads as the default.
     public init(storedValue: String?) {
         self = storedValue.flatMap(Self.init(rawValue:)) ?? .default
+    }
+
+    /// The length stored in `defaults`, or the default when there is none.
+    public init(in defaults: UserDefaults?) {
+        self.init(storedValue: defaults?.string(forKey: KeyboardPreference.sessionLength))
     }
 
     /// The countdown the session shows, or nil when it has none.
@@ -47,6 +52,16 @@ public enum DictationSessionLength: String, CaseIterable, Codable, Sendable {
         case .fifteenMinutes: "15 minutes"
         case .oneHour: "1 hour"
         case .untilEnded: "Until I end it"
+        }
+    }
+
+    /// The keyboard menu's chip, where the row is narrow.
+    public var shortTitle: String {
+        switch self {
+        case .fiveMinutes: "5 min"
+        case .fifteenMinutes: "15 min"
+        case .oneHour: "1 hr"
+        case .untilEnded: "Until ended"
         }
     }
 }

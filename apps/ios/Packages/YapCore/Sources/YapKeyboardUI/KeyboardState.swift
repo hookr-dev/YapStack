@@ -8,10 +8,15 @@ import UIKit
 
 /// A panel that takes the key area's place while the strip stays.
 public enum KeyboardPanel: Equatable, Sendable {
-    case recents
+    /// The recent dictations. Opened from the menu's See all, its Done goes back to the menu.
+    case recents(fromMenu: Bool)
     case menu
     /// The turned-on dictation slots, to pick the one the mic dictates with.
     case slots
+
+    public var isRecents: Bool {
+        if case .recents = self { true } else { false }
+    }
 }
 
 /// One slot as the keyboard lists it: its name, and its style and AI in a few words.
@@ -187,6 +192,11 @@ public final class KeyboardState {
     public var slots: [SlotOption] = []
     public var slotID: String?
     public var aiNotice: AINotice?
+    /// The menu's Stay ready for choice; nil when the App Group is unreachable, as without Full Access.
+    public var sessionLength: DictationSessionLength?
+    /// The menu's "Dictate in the keyboard" switch (`KeyboardPreference.dictatesInKeyboard`); nil
+    /// when the App Group is unreachable.
+    public var dictatesInKeyboardSetting: Bool?
     /// Whether the user has held the mic to open the slot list; until then the list says so.
     public var knowsMicHold = false
     /// Cancel while capturing needs a second tap within a few seconds.
@@ -359,6 +369,10 @@ public final class KeyboardState {
     @ObservationIgnored public var onRedo: () -> Void = {}
     @ObservationIgnored public var onInsertRescued: () -> Void = {}
     @ObservationIgnored public var onOpenApp: () -> Void = {}
+    /// Opens YapStack once to make Keyboard dictation Ready, without dictating.
+    @ObservationIgnored public var onStartSession: () -> Void = {}
+    @ObservationIgnored public var onSetSessionLength: (DictationSessionLength) -> Void = { _ in }
+    @ObservationIgnored public var onSetDictatesInKeyboard: (Bool) -> Void = { _ in }
     @ObservationIgnored public var onOpenSettings: () -> Void = {}
     @ObservationIgnored public var onPause: () -> Void = {}
     @ObservationIgnored public var onSelectSlot: (String) -> Void = { _ in }

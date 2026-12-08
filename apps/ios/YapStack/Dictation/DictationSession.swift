@@ -24,9 +24,7 @@ final class DictationSession {
     init(
         transcription: TranscriptionScheduler,
         exchange: DictationExchange? = DictationExchange(),
-        length: @escaping () -> DictationSessionLength = {
-            DictationSessionLength(storedValue: UserDefaults.standard.string(forKey: DictationSessionLength.storageKey))
-        }
+        length: @escaping () -> DictationSessionLength = { DictationSessionLength(in: KeyboardPreference.shared) }
     ) {
         self.transcription = transcription
         self.exchange = exchange

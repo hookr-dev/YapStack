@@ -65,7 +65,7 @@ final class KeyboardCaptureTests: XCTestCase {
         let everyState = KeyboardSeedNames.typingFace + KeyboardSeedNames.errors + KeyboardSeedNames.compactFace
         let hostStates = ["idle", "typing", "autocorrect", "recording", "error-noSpeech", "inserted", "recents", "slots", "compact", "compactRecording"]
         let onlyStates = Capture.env["CAPTURE_STATES"].flatMap { $0.isEmpty ? nil : Set($0.split(separator: ",").map(String.init)) }
-        let landscapeStates = ["idle", "typing", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "menu", "slots", "numbers", "compact", "compactRecording", "compactError"]
+        let landscapeStates = ["idle", "typing", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "menu", "menuReady", "slots", "numbers", "compact", "compactRecording", "compactError"]
 
         // The keyboard choice persists across apps, so it is switched once, in portrait, for each pass.
         XCUIDevice.shared.orientation = .portrait
@@ -82,7 +82,7 @@ final class KeyboardCaptureTests: XCTestCase {
                 let states = orientation == "landscape" ? landscapeStates : (host == "message" ? everyState : hostStates)
                 for state in states where onlyStates?.contains(state) ?? true {
                     guard seed(state) else { continue }
-                    Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
+                    Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "menuReady", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
                     namer.shot(group: "keyboard", state: state, host: label(host))
                     if state == "idle" || (orientation == "portrait" && host == "message" && Self.accessibilityStates.contains(state)) {
                         namer.accessibilityTree(of: app, state: state, host: label(host))
