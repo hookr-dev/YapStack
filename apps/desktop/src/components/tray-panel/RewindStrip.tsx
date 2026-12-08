@@ -1,27 +1,31 @@
-import { useState, type PointerEvent } from "react";
+import { useState, type KeyboardEvent, type PointerEvent } from "react";
+import { Button } from "@/components/ui/button";
 import { formatTime } from "@/lib/utils";
 
 /** Bars the strip draws, and so the bins it asks Rust for. */
 export const REWIND_BINS = 72;
 
-/** How far back a mark starts a recording: a number of seconds, or as far
- *  back as Rewind holds. */
+/** How far back a recording starts: a number of seconds, or as far back as
+ *  Rewind holds when it starts. */
 export type StartPoint = number | "all";
 
-/** Oldest on the left, like the strip, so each mark sits under its moment. */
-const MARKS: { at: StartPoint; label: string }[] = [
+/** Oldest first, the order they sit on the strip. */
+const PRESETS: { at: StartPoint; label: string }[] = [
   { at: "all", label: "All" },
   { at: 120, label: "2 min" },
   { at: 60, label: "1 min" },
   { at: 30, label: "30 s" },
 ];
 
-const ago = (at: StartPoint, kept: number) => (at === "all" ? kept : at);
+/** The latest start the strip offers; any later is just Record. */
+const NEAREST = 5;
+const STEP = 5;
+const BIG_STEP = 30;
+/** A preset closer than this to the one before it would overlap its label. */
+const MIN_GAP = 0.14;
+const SNAP_PX = 8;
 
-function caption(at: StartPoint) {
-  if (at === "all") return "Start from as far back as possible";
-  return `Start from ${MARKS.find((m) => m.at === at)!.label} ago`;
-}
+const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
 export interface RewindStripProps {
   /** Peak levels, oldest first, spanning `seconds`. */
@@ -32,75 +36,105 @@ export interface RewindStripProps {
   onStart: (at: StartPoint) => void;
 }
 
-/** The Rewind buffer drawn as the audio it is. Pointing at the strip or a
- *  mark lights the part a recording would keep; each mark starts one. */
+/** The Rewind buffer drawn as the audio it is, and a slider over it: pick
+ *  where a recording starts, see the part it keeps lit, then Start. */
 export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) {
-  const [hot, setHot] = useState<StartPoint | null>(null);
-  const reach = hot === null ? null : ago(hot, kept);
+  const [picked, setPicked] = useState<StartPoint>(30);
+  const at: StartPoint = picked === "all" || picked >= kept ? "all" : picked;
+  const ago = (p: StartPoint) => (p === "all" ? kept : p);
   const span = seconds > 0 ? seconds : kept;
+  const x = (p: StartPoint) => clamp01(1 - ago(p) / span);
   const bars = bins.length > 0 ? bins : Array<number>(REWIND_BINS).fill(0);
-  const usable = (at: StartPoint) => kept > 0 && (at === "all" || at < kept);
+  const label = at === "all" ? `all ${formatTime(kept)}` : `${formatTime(at)} ago`;
 
-  const point = (e: PointerEvent<HTMLDivElement>) => {
+  let last = -Infinity;
+  const presets = PRESETS.filter((p) => {
+    if (p.at !== "all" && p.at >= kept) return false;
+    if (x(p.at) - last < MIN_GAP) return false;
+    last = x(p.at);
+    return true;
+  });
+
+  const pick = (back: number) => setPicked(Math.max(NEAREST, Math.round(back)));
+
+  /** A press near a preset lands on it; a drag goes wherever the pointer is, so fine picks
+   *  next to a preset stay reachable. */
+  const point = (e: PointerEvent<HTMLDivElement>, snaps: boolean) => {
     const r = e.currentTarget.getBoundingClientRect();
-    const secondsAgo = kept * (1 - Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)));
-    const nearest = MARKS.filter((m) => usable(m.at)).reduce<StartPoint | null>(
-      (best, m) =>
-        best === null ||
-        Math.abs(ago(m.at, kept) - secondsAgo) < Math.abs(ago(best, kept) - secondsAgo)
-          ? m.at
-          : best,
-      null,
-    );
-    setHot(nearest);
+    const f = clamp01((e.clientX - r.left) / r.width);
+    const snap = snaps && presets.find((p) => Math.abs(x(p.at) - f) * r.width <= SNAP_PX);
+    if (snap) setPicked(snap.at);
+    else pick(span * (1 - f));
+  };
+
+  const step = (e: KeyboardEvent<HTMLDivElement>) => {
+    const by = e.shiftKey ? BIG_STEP : STEP;
+    const move = {
+      ArrowLeft: () => pick(ago(at) + by),
+      ArrowRight: () => pick(ago(at) - by),
+      Home: () => setPicked("all"),
+      End: () => pick(NEAREST),
+    }[e.key];
+    if (!move) return;
+    e.preventDefault();
+    move();
   };
 
   return (
     <div className="mt-2.5">
-      <div className="mb-1.5 flex items-baseline justify-between text-xs text-muted-foreground">
-        {hot === null ? (
-          <span>Start from earlier</span>
-        ) : (
-          <span className="font-medium text-foreground">{caption(hot)}</span>
-        )}
+      <div className="mb-1.5 flex items-center justify-between text-xs text-muted-foreground">
+        <Button variant="outline" size="xs" className="tabular-nums" onClick={() => onStart(at)}>
+          {at === "all" ? `Start with ${label}` : `Start from ${label}`}
+        </Button>
         <span className="tabular-nums">{formatTime(kept)} kept</span>
       </div>
       <div
-        aria-hidden
-        onPointerMove={point}
-        onPointerLeave={() => setHot(null)}
-        className="relative flex h-[26px] items-center gap-[1.5px] pr-[5px]"
+        role="slider"
+        tabIndex={0}
+        aria-label="Start point"
+        aria-valuemin={Math.min(NEAREST, Math.round(kept))}
+        aria-valuemax={Math.round(kept)}
+        aria-valuenow={Math.round(ago(at))}
+        aria-valuetext={label}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          point(e, true);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) point(e, false);
+        }}
+        onKeyDown={step}
+        className="relative mr-[5px] flex h-[26px] cursor-ew-resize touch-none items-center gap-[1.5px] rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
       >
-        {bars.map((level, i) => {
-          const secondsAgo = span * (1 - i / bars.length);
-          const lit = reach !== null && secondsAgo <= reach + 0.01;
-          return (
-            <i
-              key={i}
-              data-lit={lit || undefined}
-              className="min-w-px flex-1 rounded-full bg-muted-foreground/35 transition-colors duration-[80ms] ease-linear data-[lit]:bg-foreground motion-reduce:transition-none"
-              style={{ height: `${Math.round(Math.max(0.12, Math.min(1, level)) * 100)}%` }}
-            />
-          );
-        })}
-        <span className="absolute inset-y-0.5 right-0 w-[1.5px] rounded-full bg-foreground" />
+        {bars.map((level, i) => (
+          <i
+            key={i}
+            data-lit={i / bars.length >= x(at) - 0.0001 || undefined}
+            className="min-w-px flex-1 rounded-full bg-muted-foreground/35 transition-colors duration-[80ms] ease-linear data-[lit]:bg-foreground motion-reduce:transition-none"
+            style={{ height: `${Math.round(Math.max(0.12, Math.min(1, level)) * 100)}%` }}
+          />
+        ))}
+        <span
+          aria-hidden
+          className="pointer-events-none absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground"
+          style={{ left: `${x(at) * 100}%` }}
+        />
+        <span aria-hidden className="absolute inset-y-0.5 -right-[5px] w-[1.5px] rounded-full bg-foreground" />
       </div>
-      <div className="-mx-2 mt-1 flex justify-between">
-        {MARKS.map(({ at, label }) => (
+      <div className="relative mt-1 mr-[5px] h-5">
+        {presets.map((p) => (
           <button
-            key={label}
+            key={p.label}
             type="button"
-            disabled={!usable(at)}
-            aria-label={caption(at)}
-            data-hot={hot === at || undefined}
-            onPointerEnter={() => setHot(at)}
-            onPointerLeave={() => setHot(null)}
-            onFocus={() => setHot(at)}
-            onBlur={() => setHot(null)}
-            onClick={() => onStart(at)}
-            className="h-6 min-w-[34px] rounded-md px-2 text-xs font-medium tabular-nums whitespace-nowrap text-muted-foreground outline-none transition-colors duration-150 hover:bg-accent/50 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[hot]:bg-accent data-[hot]:text-accent-foreground motion-reduce:transition-none"
+            tabIndex={-1}
+            aria-label={`Start point ${p.label}`}
+            data-hot={p.at === at || undefined}
+            onClick={() => setPicked(p.at)}
+            className="absolute top-0 h-5 rounded-sm px-1 text-xs font-medium tabular-nums whitespace-nowrap text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground data-[hot]:text-foreground motion-reduce:transition-none"
+            style={{ left: `${x(p.at) * 100}%`, transform: `translateX(-${x(p.at) * 100}%)` }}
           >
-            {at === "all" ? `All ${formatTime(kept)}` : label}
+            {p.label}
           </button>
         ))}
       </div>
