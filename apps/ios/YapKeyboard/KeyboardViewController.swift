@@ -55,17 +55,18 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidLoad()
         state.inputModeController = self
         state.face = Self.storedFace
-        // iOS 27 draws about 17pt of keyboard glass above the input view, outside its bounds, and
-        // adds it to the keyboard's height. Nothing reports its height (the simulator shows no
-        // inset), so the layout absorbs it in portrait (`KeyboardState.systemGlassAbove`).
+        // iOS 27 draws 17pt of keyboard glass above the keyboard in portrait. Usually it sits above
+        // the input view, outside its bounds, and nothing reports it; the layout absorbs it
+        // (`KeyboardState.systemGlassAbove`). Sometimes on a device it sits inside the view as a top
+        // safe-area inset instead, and the keyboard goes under it (`viewSafeAreaInsetsDidChange`).
         if #available(iOS 27, *) { state.systemGlassAbove = true }
         state.knowsMicHold = KeyboardPreference.shared?.bool(forKey: KeyboardPreference.knowsMicHold) ?? false
         wireActions()
 
         let host = UIHostingController(rootView: YapKeyboardView(state: state))
         host.view.backgroundColor = .clear
-        // The keyboard draws its own fixed layout and already accounts for the system's glass, so
-        // SwiftUI must not also pad it for a top safe-area inset.
+        // The keyboard draws its own fixed layout and pads itself for the system's glass
+        // (`KeyboardState.systemTopInset`), so SwiftUI must not pad it again.
         host.safeAreaRegions = []
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
@@ -145,6 +146,11 @@ final class KeyboardViewController: UIInputViewController {
         view.window?.windowScene.map {
             KeyGrid.Phone(screenSize: $0.screen.bounds.size, scale: $0.screen.scale, nativeScale: $0.screen.nativeScale)
         }
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        state.systemTopInset = view.safeAreaInsets.top
     }
 
     override func viewWillLayoutSubviews() {

@@ -8,9 +8,9 @@ import YapCore
 ///
 /// One system for every item: a touch frame 44pt wide and the strip's height tall (`touchHeight`)
 /// around a 32pt face, all on the strip's centre line, glyphs at 17pt regular (the system toolbar
-/// size). Touch frames start at the key grid's 6pt side inset, so every face sits a key gap
-/// further in: 12pt from the glass edge, which clears its rounded top corners. Neighbouring
-/// faces, and the lane's content, are 12pt apart.
+/// size). The outermost faces sit as far from the glass's side edges as every face sits below its
+/// top edge in portrait (`cornerClearance`), with concentric corners there. Neighbouring faces,
+/// and the lane's content, are 12pt apart.
 struct KeyboardStripView: View {
     let state: KeyboardState
     /// The compact face carries its own large mic, so the strip leaves that slot out.
@@ -26,15 +26,39 @@ struct KeyboardStripView: View {
     static let glyphFont = Font.system(size: 17, weight: .regular)
     /// The mic's face is wider than tall, so it reads as the strip's one key.
     static let micFaceWidth: CGFloat = 44
-    /// From the glass edge to the outermost faces.
-    static let cornerClearance: CGFloat = 12
+    /// From the glass's side edges to the outermost faces: the same gap as from the glass's top
+    /// edge to every face in portrait, so the corner faces sit evenly in the glass's corners.
+    /// iOS 27 draws 17pt of its own glass above the keyboard's view, where nothing can be drawn,
+    /// so the top gap can't be smaller and the sides match it.
+    static let cornerClearance: CGFloat = KeyGrid.Metrics.systemBand
+    /// The keyboard glass's top corners, measured on an iPhone 18 Pro on iOS 27.2: a continuous
+    /// curve that fits a 27pt circle.
+    static let glassCornerRadius: CGFloat = 27
+    /// The outermost faces sit in the glass's top corners, so their corners are concentric with
+    /// it: the glass's radius less the gap.
+    static let cornerFaceRadius: CGFloat = glassCornerRadius - cornerClearance
     /// From the glass edge to the outermost touch frames: the key grid's side inset.
     static let edgeInset: CGFloat = cornerClearance - (hitSize - faceSize) / 2
 
     var body: some View {
+        if state.fieldKeyboard.isDigitPad {
+            // Only a decimal pad without the system's globe keeps a strip, to carry the globe.
+            HStack(spacing: 0) {
+                GlobeKey(state: state, width: Self.faceSize, height: Self.faceSize)
+                    .frame(width: Self.hitSize, height: state.stripHeight)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Self.edgeInset)
+            .frame(height: state.stripHeight)
+        } else {
+            fullStrip
+        }
+    }
+
+    private var fullStrip: some View {
         let strip = state.strip
-        HStack(spacing: 0) {
-            StripKey(systemImage: nil, label: "YapStack menu", isActive: state.panel == .menu) {
+        return HStack(spacing: 0) {
+            StripKey(systemImage: nil, label: "YapStack menu", isActive: state.panel == .menu, faceRadius: Self.cornerFaceRadius) {
                 state.panel = state.panel == .menu ? nil : .menu
             } glyph: {
                 // The artwork has margins: a 22pt frame draws the mark 17pt tall, a symbol's height.
@@ -48,8 +72,7 @@ struct KeyboardStripView: View {
                 state.panel = nil
                 state.show(state.face == .typing ? .compact : .typing)
             }
-            // A decimal pad has no free corner for the globe, so the strip carries it there.
-            if !showsMic || state.fieldKeyboard == .decimalPad, state.showsGlobeKey {
+            if !showsMic, state.showsGlobeKey {
                 GlobeKey(state: state, width: Self.faceSize, height: Self.faceSize)
                     .frame(width: Self.hitSize, height: state.stripHeight)
             }
@@ -100,6 +123,7 @@ private struct StripKey<Glyph: View>: View {
     let systemImage: String?
     let label: String
     var isActive = false
+    var faceRadius = KeyboardStripView.faceRadius
     let action: () -> Void
     @ViewBuilder var glyph: Glyph
     @Environment(\.isEnabled) private var isEnabled
@@ -117,11 +141,11 @@ private struct StripKey<Glyph: View>: View {
             .foregroundStyle(isEnabled ? KeyboardPalette.glyph : KeyboardPalette.tertiaryGlyph)
             .frame(width: KeyboardStripView.faceSize, height: KeyboardStripView.faceSize)
             .background(isActive ? KeyboardPalette.functionKey : .clear,
-                        in: RoundedRectangle(cornerRadius: KeyboardStripView.faceRadius, style: .continuous))
+                        in: RoundedRectangle(cornerRadius: faceRadius, style: .continuous))
             .frame(width: KeyboardStripView.hitSize, height: touchHeight)
             .contentShape(.rect)
         }
-        .buttonStyle(StripPress())
+        .buttonStyle(StripPress(faceRadius: faceRadius))
         .accessibilityLabel(label)
     }
 }
@@ -133,25 +157,28 @@ private extension StripKey where Glyph == EmptyView {
 }
 
 private struct StripPress: ButtonStyle {
+    let faceRadius: CGFloat
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background(
-                RoundedRectangle(cornerRadius: KeyboardStripView.faceRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: faceRadius, style: .continuous)
                     .fill(configuration.isPressed ? KeyboardPalette.functionKey : .clear)
                     .frame(width: KeyboardStripView.faceSize, height: KeyboardStripView.faceSize)
             )
     }
 }
 
-/// The one filled key: ink with the glyph knocked out, in both appearances. It never moves: the
-/// microphone becomes Stop, then a ring while YapStack opens or the phone transcribes. In the strip
-/// it is a key-shaped 44×32pt face (the keys' corner radius, not a capsule, so it reads as a key
-/// rather than as one of the lane's actions) inside a touch frame 6pt bigger on every side.
+/// The one filled key: amber, the capture colour, with a black glyph, as on the action return key.
+/// It never moves: the microphone becomes a Stop square, then a ring while YapStack opens or the
+/// phone transcribes, so recording reads by shape and not by colour alone. In the strip it is a
+/// 44×32pt face in the glass's top corner, its corners concentric with the glass's, inside a touch
+/// frame 6pt bigger on every side.
 struct MicKey: View {
     let state: KeyboardState
     let mic: KeyboardStrip.MicKey
     var size = CGSize(width: KeyboardStripView.micFaceWidth, height: KeyboardStripView.faceSize)
-    var cornerRadius: CGFloat = KeyboardStripView.faceRadius
+    var cornerRadius: CGFloat = KeyboardStripView.cornerFaceRadius
     var glyphFont = KeyboardStripView.glyphFont
     /// Touch area beyond the face on each side.
     var touchMargin: CGFloat = (KeyboardStripView.hitSize - KeyboardStripView.faceSize) / 2
@@ -162,16 +189,14 @@ struct MicKey: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(KeyboardPalette.ink)
                 switch mic {
                 case .microphone:
                     Image(systemName: "mic.fill")
                         .font(glyphFont)
-                        .foregroundStyle(KeyboardPalette.onInk)
+                        .foregroundStyle(KeyboardPalette.onActionKey)
                 case .stop:
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(KeyboardPalette.onInk)
+                        .fill(KeyboardPalette.onActionKey)
                         .frame(width: size.height * 0.36, height: size.height * 0.36)
                     LevelRing(level: state.levels.last ?? 0, cornerRadius: cornerRadius)
                 case .processing:
@@ -179,12 +204,13 @@ struct MicKey: View {
                 }
             }
             .frame(width: size.width, height: size.height)
+            .background { MicFace(size: size, cornerRadius: cornerRadius) }
             .padding(.horizontal, touchMargin)
             .padding(.vertical, min(touchMargin, max(0, (touchHeight - size.height) / 2)))
             .frame(minWidth: KeyboardStripView.hitSize, minHeight: touchHeight)
             .contentShape(.rect)
         }
-        .buttonStyle(PressScaleStyle())
+        .buttonStyle(MicPress())
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in
             guard mic == .microphone, !state.slots.isEmpty else { return }
             longPressed = true
@@ -221,16 +247,39 @@ struct MicKey: View {
     }
 }
 
-/// The recording signal that isn't colour alone: a ring around Stop whose weight follows the level.
+/// The amber face, darkened in light and lightened in dark while pressed, as the return key's is.
+private struct MicFace: View {
+    let size: CGSize
+    let cornerRadius: CGFloat
+    @Environment(\.micPressed) private var pressed
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(pressed ? KeyboardPalette.pressedActionKey : KeyboardPalette.actionKey)
+            .frame(width: size.width, height: size.height)
+    }
+}
+
+private struct MicPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.environment(\.micPressed, configuration.isPressed)
+    }
+}
+
+private extension EnvironmentValues {
+    @Entry var micPressed = false
+}
+
+/// The level while recording: a concentric ring around the face, apart from it by a hairline gap
+/// so it doesn't merge into the amber, its weight following the level.
 private struct LevelRing: View {
     let level: Double
     let cornerRadius: CGFloat
 
     var body: some View {
-        // 2.5pt outside the face: the ring stays inside the strip and off the glass corner.
-        RoundedRectangle(cornerRadius: cornerRadius + 2.5, style: .continuous)
-            .strokeBorder(KeyboardPalette.capture, lineWidth: 1.5 + 2 * level)
-            .padding(-2.5)
+        RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
+            .strokeBorder(KeyboardPalette.capture, lineWidth: 1.5 + 1.5 * level)
+            .padding(-4)
             .animation(.linear(duration: 0.08), value: level)
     }
 }
@@ -244,7 +293,7 @@ private struct ProcessingRing: View {
             let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1) * 360
             Circle()
                 .trim(from: 0, to: 0.7)
-                .stroke(KeyboardPalette.onInk, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .stroke(KeyboardPalette.onActionKey, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                 .rotationEffect(.degrees(reduceMotion ? 0 : turn))
                 .frame(width: size, height: size)
         }

@@ -532,13 +532,17 @@ struct DigitPadTests {
         #expect(grid.slot(at: CGPoint(x: zero.frame.midX, y: grid.height + 5))?.key == .character("0"))
     }
 
-    /// The pad's rows end where the letters' do, so only the key height adds to the keyboard.
+    /// The pad's rows end where the letters' do. Under a strip it keeps their top inset too;
+    /// without one its first row sits 25pt below the glass's top edge, as Apple's does.
     @Test(arguments: [(CGFloat(375), KeyGrid.Phone.homeButton), (402, .faceID), (440, .faceID)])
     func thePadKeepsTheLettersInsets(width: CGFloat, phone: KeyGrid.Phone) {
         let letters = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone)
-        let pad = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone, keyboard: .numberPad)
+        let pad = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone, keyboard: .numberPad, stripAbove: true)
         #expect(pad.topInset == letters.topInset && pad.bottomInset == letters.bottomInset && pad.rowPitch == letters.rowPitch)
         #expect(pad.height - letters.height == pad.keyHeight - letters.keyHeight)
+        let alone = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone, keyboard: .numberPad)
+        #expect(KeyGrid.Metrics.systemBand + alone.topInset == KeyGrid.Metrics.digitPadGlassToFirstRow)
+        #expect(alone.bottomInset == letters.bottomInset)
     }
 }
 

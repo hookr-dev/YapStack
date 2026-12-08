@@ -74,7 +74,7 @@ public struct KeyGrid: Equatable, Sendable {
         /// (iOS 27, in portrait), which the keyboard's own height comes on top of.
         public static func `for`(
             width: CGFloat, orientation: Orientation, systemGlassAbove: Bool = false, phone: Phone = .faceID,
-            keyboard: FieldTraits.Keyboard = .other
+            keyboard: FieldTraits.Keyboard = .other, stripAbove: Bool = false
         ) -> Metrics {
             let letters = switch (orientation, phone.systemRowBelow) {
             case (.portrait, false): homeButtonPortrait(underGlass: systemGlassAbove)
@@ -82,23 +82,36 @@ public struct KeyGrid: Equatable, Sendable {
             case (.landscape, false): Metrics.landscapeFullWidth
             case (.landscape, true): faceIDLandscape(rowScale: phone.rowScale)
             }
-            return keyboard.isDigitPad ? letters.digitPad(width: width, orientation: orientation, phone: phone) : letters
+            return keyboard.isDigitPad ? letters.digitPad(width: width, orientation: orientation, phone: phone, underGlass: systemGlassAbove, stripAbove: stripAbove) : letters
         }
 
         /// Apple's digit pad keys are taller than its letters on the same pitch: 48pt on 54 in
         /// portrait (50 on 56 from 408pt wide), 34pt on 40 in landscape, on every phone measured.
-        /// The pad keeps the letters' top and bottom insets, so its last row ends where theirs does
-        /// and the strip stays above it.
-        func digitPad(width: CGFloat, orientation: Orientation, phone: Phone) -> Metrics {
+        /// A pad has no strip: in portrait its first row starts 25pt below the glass's top edge, as
+        /// Apple's does on every phone measured (iOS 27.2), 8pt under the system's band. Landscape
+        /// keeps the letters' 10pt, and the pad keeps their bottom inset, so its last row ends where
+        /// theirs does. Under a strip (`stripAbove`) the pad keeps the letters' top inset too.
+        public static let digitPadGlassToFirstRow: CGFloat = 25
+
+        func digitPad(width: CGFloat, orientation: Orientation, phone: Phone, underGlass: Bool, stripAbove: Bool) -> Metrics {
             let keyHeight: CGFloat = switch orientation {
             case .portrait: (phone.systemRowBelow && width >= 408 ? 50 : 48) * phone.rowScale
             case .landscape: 34 * phone.rowScale
             }
+            let top: CGFloat = switch orientation {
+            case .portrait where stripAbove: topInset
+            case .portrait: Self.digitPadGlassToFirstRow - (underGlass ? Self.systemBand : 0)
+            case .landscape: topInset
+            }
             return Metrics(
-                keyHeight: keyHeight, rowPitch: rowPitch, topInset: topInset, bottomInset: bottomInset,
+                keyHeight: keyHeight, rowPitch: rowPitch, topInset: top, bottomInset: bottomInset,
                 sideInset: sideInset, keyGap: 6
             )
         }
+
+        /// The band of keyboard glass iOS 27 draws above a keyboard in portrait, measured on the
+        /// simulator and on an iPhone 18 Pro.
+        public static let systemBand: CGFloat = 17
 
         /// Apple's portrait rows on a Home button phone: 42pt keys on a 54pt pitch, the last row
         /// 4pt above the screen's bottom edge.
@@ -187,10 +200,14 @@ public struct KeyGrid: Equatable, Sendable {
         keyboard: FieldTraits.Keyboard = .other,
         systemGlassAbove: Bool = false,
         phone: Phone = .faceID,
-        decimalSeparator: String = "."
+        decimalSeparator: String = ".",
+        stripAbove: Bool = true
     ) {
         self.width = width
-        let metrics = Metrics.for(width: width, orientation: orientation, systemGlassAbove: systemGlassAbove, phone: phone, keyboard: keyboard)
+        let metrics = Metrics.for(
+            width: width, orientation: orientation, systemGlassAbove: systemGlassAbove, phone: phone, keyboard: keyboard,
+            stripAbove: stripAbove
+        )
         self.metrics = metrics
         if keyboard.isDigitPad {
             slots = Self.digitPad(
