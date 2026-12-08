@@ -64,8 +64,8 @@ final class KeyboardViewController: UIInputViewController {
 
         let host = UIHostingController(rootView: YapKeyboardView(state: state))
         host.view.backgroundColor = .clear
-        // The keyboard draws its own fixed layout, so SwiftUI must not pad it for a top safe-area
-        // inset: the padding pushed the bar down under the system's glass edge.
+        // The keyboard draws its own fixed layout and already accounts for the system's glass, so
+        // SwiftUI must not also pad it for a top safe-area inset.
         host.safeAreaRegions = []
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
