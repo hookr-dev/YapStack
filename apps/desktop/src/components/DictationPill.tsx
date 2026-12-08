@@ -112,9 +112,10 @@ export function DictationPill() {
     <span key={glyph} className="flex min-w-0 items-center gap-2 animate-in fade-in duration-(--duration-state)">
       <Glyph glyph={glyph} />
       {text ? (
-        <span className="min-w-0 truncate">
-          {text}
-          {detail && <span className="text-hud-muted"> · {detail}</span>}
+        // Past the width cap the detail gives way first, then the headline.
+        <span className="flex min-w-0">
+          <span className="max-w-full shrink-0 truncate">{text}</span>
+          {detail && <span className="min-w-0 truncate text-hud-muted">&nbsp;· {detail}</span>}
         </span>
       ) : (
         detail && <span className="min-w-0 truncate text-hud-muted">{detail}</span>
