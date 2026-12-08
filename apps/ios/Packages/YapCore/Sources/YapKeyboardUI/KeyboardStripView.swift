@@ -32,8 +32,7 @@ struct KeyboardStripView: View {
     static let edgeInset: CGFloat = cornerClearance - (hitSize - faceSize) / 2
 
     var body: some View {
-        if state.fieldKeyboard.isDigitPad {
-            // Only a decimal pad without the system's globe keeps a strip, to carry the globe.
+        if state.stripKind == .globeOnly {
             HStack(spacing: 0) {
                 GlobeKey(state: state, width: Self.faceSize, height: Self.faceSize)
                     .frame(width: Self.hitSize, height: state.stripHeight)
@@ -257,17 +256,20 @@ private extension EnvironmentValues {
     @Entry var micPressed = false
 }
 
-/// The level while recording: a concentric ring around the face, apart from it by a hairline gap
-/// so it doesn't merge into the amber, its weight following the level.
+/// The level while recording: a ring around the face, apart from it by at least half a point so it
+/// doesn't merge into the amber, its weight following the level. It is amber like the face, about
+/// 2:1 on the light keyboard: the Stop square, not the ring, is what tells recording from idle.
 private struct LevelRing: View {
     let level: Double
     let cornerRadius: CGFloat
 
     var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius + 4, style: .continuous)
-            .strokeBorder(KeyboardPalette.capture, lineWidth: 1.5 + 1.5 * level)
-            .padding(-4)
+        // 2.5pt outside the face, so the ring stays inside the strip and off the band and the keys.
+        RoundedRectangle(cornerRadius: cornerRadius + 2.5, style: .continuous)
+            .strokeBorder(KeyboardPalette.capture, lineWidth: 1 + level)
+            .padding(-2.5)
             .animation(.linear(duration: 0.08), value: level)
+            .accessibilityHidden(true)
     }
 }
 
