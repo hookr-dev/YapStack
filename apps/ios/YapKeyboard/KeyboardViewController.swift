@@ -208,8 +208,8 @@ final class KeyboardViewController: UIInputViewController {
         default: .unspecified
         }
         state.fieldKeyboard = fieldKeyboard
-        state.returnKey = Self.returnKey(for: textDocumentProxy.returnKeyType)
-            ?? (state.fieldKeyboard == .url ? Self.go : .plain)
+        state.returnKey = textDocumentProxy.returnKeyType.flatMap { ReturnKeyFace.forReturnKeyType($0.rawValue) }
+            ?? (state.fieldKeyboard == .url ? .go : .plain)
         refreshTyping()
     }
 
@@ -369,22 +369,6 @@ final class KeyboardViewController: UIInputViewController {
     private func apply(_ edit: WordEdit) {
         for _ in 0..<edit.deleteCount { textDocumentProxy.deleteBackward() }
         textDocumentProxy.insertText(edit.insert)
-    }
-
-    private static let go = ReturnKeyFace(label: "go", symbol: "arrow.right")
-
-    private static func returnKey(for type: UIReturnKeyType?) -> ReturnKeyFace? {
-        switch type {
-        case .go: go
-        case .google, .yahoo, .search: ReturnKeyFace(label: "search", symbol: "magnifyingglass")
-        case .next: ReturnKeyFace(label: "next", symbol: "chevron.right")
-        case .join: ReturnKeyFace(label: "join")
-        case .route: ReturnKeyFace(label: "route")
-        case .send: ReturnKeyFace(label: "send")
-        case .done: ReturnKeyFace(label: "done")
-        case .continue: ReturnKeyFace(label: "continue")
-        default: nil
-        }
     }
 
     private func wireActions() {

@@ -12,6 +12,18 @@ struct KeyboardStateTypingTests {
         #expect(state.displayed(".com") == ".com")
     }
 
+    /// Apple fills go, search, send, done, join, route and emergency call with its blue, and
+    /// leaves return, next and continue plain. Ours fill the same ones with amber.
+    @Test func goAndSearchAreActionKeysAndAPlainReturnIsNot() {
+        let filled = [1, 2, 3, 5, 6, 7, 8, 9, 10]
+        let plain = [4, 11]
+        for type in filled { #expect(ReturnKeyFace.forReturnKeyType(type)?.isAction == true, "\(type)") }
+        for type in plain { #expect(ReturnKeyFace.forReturnKeyType(type)?.isAction == false, "\(type)") }
+        #expect(ReturnKeyFace.forReturnKeyType(0) == nil)
+        #expect(ReturnKeyFace.plain.isAction == false)
+        #expect(KeyboardState().returnKey == .plain)
+    }
+
     @Test func onlyTheLettersDotOffersDomainEndings() {
         let state = KeyboardState()
         state.fieldKeyboard = .email

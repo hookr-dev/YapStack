@@ -22,17 +22,13 @@ struct CompactFace: View {
             VStack(spacing: 6) {
                 CompactDeleteKey(state: state)
                 Button { state.onKey(.return, nil) } label: {
-                    Group {
-                        if let symbol = state.returnKey.symbol {
-                            Image(systemName: symbol).font(.system(size: 17))
-                        } else {
-                            Text(state.returnKey.label).font(.system(size: 16))
-                        }
-                    }
-                    .foregroundStyle(KeyboardPalette.glyph)
+                    Image(systemName: state.returnKey.symbol).font(.system(size: 17))
+                    .foregroundStyle(state.returnKey.isAction ? KeyboardPalette.onActionKey : KeyboardPalette.glyph)
                     .frame(width: 76, height: 34)
                 }
-                .buttonStyle(KeyFace(fill: KeyboardPalette.letterKey, pressedFill: KeyboardPalette.pressedLetterKey))
+                .buttonStyle(state.returnKey.isAction
+                    ? KeyFace(fill: KeyboardPalette.actionKey, pressedFill: KeyboardPalette.pressedActionKey)
+                    : KeyFace(fill: KeyboardPalette.letterKey, pressedFill: KeyboardPalette.pressedLetterKey))
                 .frame(width: 76, height: 34)
                 .accessibilityLabel(state.returnKey.label)
             }

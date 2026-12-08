@@ -352,17 +352,39 @@ public final class KeyboardState {
     }
 }
 
-/// The return key's face for the field's return key type. Where Apple's iOS 27 keyboard draws a
-/// symbol (go, next, search) so does ours; other types show their title.
+/// The return key's face for the field's return key type, as Apple's iOS 27 keyboard draws it:
+/// a symbol for every type. Where Apple fills the key with its blue, ours is an action key,
+/// filled with capture amber.
 public struct ReturnKeyFace: Equatable, Sendable {
-    /// VoiceOver's label, and the drawn title when there's no symbol.
+    /// VoiceOver's label.
     public let label: String
-    public let symbol: String?
+    public let symbol: String
+    public let isAction: Bool
 
-    public init(label: String, symbol: String? = nil) {
+    public init(label: String, symbol: String, isAction: Bool = false) {
         self.label = label
         self.symbol = symbol
+        self.isAction = isAction
     }
 
     public static let plain = ReturnKeyFace(label: "Return", symbol: "return")
+    public static let go = ReturnKeyFace(label: "go", symbol: "arrow.right", isAction: true)
+
+    /// Apple's iOS 27 return key for a `UIReturnKeyType` raw value, as the capture harness's
+    /// `returnkeys` pass shot it in light and dark. Nil for the default type.
+    public static func forReturnKeyType(_ rawValue: Int) -> ReturnKeyFace? {
+        let search = ReturnKeyFace(label: "search", symbol: "magnifyingglass", isAction: true)
+        return switch rawValue {
+        case 1: go
+        case 2, 6, 8: search
+        case 3: ReturnKeyFace(label: "join", symbol: "arrow.right", isAction: true)
+        case 4: ReturnKeyFace(label: "next", symbol: "chevron.right")
+        case 5: ReturnKeyFace(label: "route", symbol: "arrow.right", isAction: true)
+        case 7: ReturnKeyFace(label: "send", symbol: "arrow.up", isAction: true)
+        case 9: ReturnKeyFace(label: "done", symbol: "checkmark", isAction: true)
+        case 10: ReturnKeyFace(label: "emergency call", symbol: "phone", isAction: true)
+        case 11: ReturnKeyFace(label: "continue", symbol: "chevron.right")
+        default: nil
+        }
+    }
 }
