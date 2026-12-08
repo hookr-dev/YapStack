@@ -45,7 +45,7 @@ Speech-to-text runs on the iPhone's Neural Engine (Parakeet TDT v3 via FluidAudi
 
 - Name: YapStack.
 - Native iOS controls, SF Symbols and San Francisco, on the desktop's warm neutrals (generated from the desktop tokens).
-- Amber (desktop `--primary` in dark mode, `oklch(0.78 0.14 65)`) marks capture in progress only. Red marks errors only. Primary actions are ink.
+- Amber (desktop `--primary` in dark mode, `oklch(0.78 0.14 65)`) marks capture in progress. The one exception, by owner ruling of 2026-12-08: it fills the keyboard's action return key (go, search, send, done, join, route and emergency call) where Apple's keyboard uses its blue, so the key is styled as YapStack's instead of grey. Red marks errors only. Primary actions are ink.
 - Voice: plain, honest about limits, never cute.
 
 ## Evidence on Hand

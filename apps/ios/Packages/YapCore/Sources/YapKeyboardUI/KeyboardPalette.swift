@@ -29,8 +29,17 @@ enum KeyboardPalette {
     static let ink = dynamic(light: 0x000000, dark: 0xFFFFFF)
     static let onInk = dynamic(light: 0xFFFFFF, dark: 0x000000)
 
-    /// The one hue: capture in progress, and nothing else.
+    /// The one hue: capture in progress, and, by owner ruling of 2026-12-08, the action return
+    /// key (go, search and the other types Apple fills with its blue), the role Apple's blue plays.
     static let capture = Color.captureAmber
+    static let actionKey = Color.captureAmber
+    /// Pressed, the amber darkens in light and lightens in dark, as the other keys' fills move.
+    static let pressedActionKey = Color(uiColor: UIColor { traits in
+        UIColor(Color.captureAmber).blended(toward: traits.userInterfaceStyle == .dark ? 1 : 0, by: 0.18)
+    })
+    /// Black on the amber is 9.7:1, 6.6:1 pressed in light and 11.2:1 pressed in dark. White would
+    /// be 2.2:1, so the glyph stays black in both appearances.
+    static let onActionKey = Color.black
     static let failure = Color(uiColor: .systemRed)
 
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
@@ -41,6 +50,14 @@ enum KeyboardPalette {
 }
 
 private extension UIColor {
+    /// Each channel moved `amount` of the way to `level` (0 is black, 1 white).
+    func blended(toward level: CGFloat, by amount: CGFloat) -> UIColor {
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        func move(_ channel: CGFloat) -> CGFloat { channel + (level - channel) * amount }
+        return UIColor(red: move(red), green: move(green), blue: move(blue), alpha: alpha)
+    }
+
     convenience init(hex: UInt32) {
         self.init(
             red: CGFloat((hex >> 16) & 0xFF) / 255,

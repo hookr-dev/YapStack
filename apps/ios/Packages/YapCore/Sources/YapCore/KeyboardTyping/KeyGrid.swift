@@ -36,6 +36,32 @@ public struct KeyGrid: Equatable, Sendable {
         case landscape
     }
 
+    /// What the phone itself decides about the rows, read from its screen rather than from the
+    /// keyboard's width.
+    public struct Phone: Equatable, Sendable {
+        /// Face ID phones draw the system's globe and dictation row under the keyboard. Home
+        /// button phones don't, so their keyboard reaches the screen's bottom edge.
+        public let systemRowBelow: Bool
+        /// Apple sizes its rows in the screen's native pixels: where the panel's native scale is
+        /// below the rendering scale (2.88 against 3 on the iPhone mini), its rows are taller in
+        /// points by that ratio.
+        public let rowScale: CGFloat
+
+        public init(systemRowBelow: Bool, rowScale: CGFloat = 1) {
+            self.systemRowBelow = systemRowBelow
+            self.rowScale = rowScale
+        }
+
+        /// Home button iPhones have 16:9 screens; every Face ID iPhone's is taller than 2:1.
+        public init(screenSize: CGSize, scale: CGFloat, nativeScale: CGFloat) {
+            let long = max(screenSize.width, screenSize.height), short = min(screenSize.width, screenSize.height)
+            self.init(systemRowBelow: long > short * 2, rowScale: nativeScale > 0 ? scale / nativeScale : 1)
+        }
+
+        public static let faceID = Phone(systemRowBelow: true)
+        public static let homeButton = Phone(systemRowBelow: false)
+    }
+
     public struct Metrics: Equatable, Sendable {
         public let keyHeight: CGFloat
         public let rowPitch: CGFloat
@@ -46,34 +72,50 @@ public struct KeyGrid: Equatable, Sendable {
 
         /// `systemGlassAbove`: the system draws a band of keyboard glass above the input view
         /// (iOS 27, in portrait), which the keyboard's own height comes on top of.
-        public static func `for`(width: CGFloat, orientation: Orientation, systemGlassAbove: Bool = false) -> Metrics {
-            switch orientation {
-            case .portrait: portrait(width: width, underGlass: systemGlassAbove)
-            case .landscape: width < 700 ? .landscapeFullWidth : .landscapeInset
+        public static func `for`(width: CGFloat, orientation: Orientation, systemGlassAbove: Bool = false, phone: Phone = .faceID) -> Metrics {
+            switch (orientation, phone.systemRowBelow) {
+            case (.portrait, false): homeButtonPortrait(underGlass: systemGlassAbove)
+            case (.portrait, true): faceIDPortrait(width: width, underGlass: systemGlassAbove, rowScale: phone.rowScale)
+            case (.landscape, false): .landscapeFullWidth
+            case (.landscape, true): faceIDLandscape(rowScale: phone.rowScale)
             }
         }
 
-        /// Apple's portrait rows: 42pt keys on a 54pt pitch at 375pt, 43 on 54 at 402pt, 45 on 56
-        /// at 440pt. Under the glass the first row starts 3pt below the strip, 52pt below the
-        /// glass's top edge as Apple's does, and the last row ends where Apple's does: 4pt above
-        /// the view's bottom on the SE and 7pt on the Pro Max. On the 17 Pro Apple's last row ends
-        /// 4pt below the lowest point a keyboard view reaches, so ours ends at the bottom edge.
-        static func portrait(width: CGFloat, underGlass: Bool) -> Metrics {
-            let (keyHeight, rowPitch, lastRowGap): (CGFloat, CGFloat, CGFloat) =
-                width < 390 ? (42, 54, 4) : width < 430 ? (43, 54, 0) : (45, 56, 7)
+        /// Apple's portrait rows on a Home button phone: 42pt keys on a 54pt pitch, the last row
+        /// 4pt above the screen's bottom edge.
+        static func homeButtonPortrait(underGlass: Bool) -> Metrics {
+            Metrics(keyHeight: 42, rowPitch: 54, topInset: underGlass ? 3 : 4, bottomInset: underGlass ? 4 : 3, sideInset: 6.5, keyGap: 6)
+        }
+
+        /// Apple's portrait rows on Face ID phones, by the narrowest width each applies from:
+        /// key height, row pitch, and how far Apple's last key ends below the bottom edge of a
+        /// keyboard view (negative when it ends above it).
+        static let faceIDPortraitRows: [(minWidth: CGFloat, keyHeight: CGFloat, rowPitch: CGFloat, lastRowOverhang: CGFloat)] = [
+            (0, 43, 54, 4),
+            // Measured: 402pt (17 Pro) is the widest on 54pt rows, 414pt (iPhone 11) the narrowest on 56.
+            (408, 45, 56, -7),
+        ]
+
+        /// Under the glass the first row starts 3pt below the strip, 52pt below the glass's top
+        /// edge as Apple's does. Where Apple's last row ends lower than a keyboard view reaches,
+        /// ours ends at the view's bottom edge.
+        static func faceIDPortrait(width: CGFloat, underGlass: Bool, rowScale: CGFloat) -> Metrics {
+            let rows = faceIDPortraitRows.last { width >= $0.minWidth }!
             return Metrics(
-                keyHeight: keyHeight, rowPitch: rowPitch,
-                topInset: underGlass ? 3 : 4, bottomInset: underGlass ? lastRowGap : 3,
+                keyHeight: rows.keyHeight * rowScale, rowPitch: rows.rowPitch * rowScale,
+                topInset: underGlass ? 3 : 4, bottomInset: underGlass ? max(-rows.lastRowOverhang, 0) : 3,
                 sideInset: 6.5, keyGap: 6
             )
         }
 
         /// Apple's landscape rows are 32pt keys on a 40pt pitch, the first 50pt below the glass's
         /// top. A Home button phone's keyboard spans the screen and Apple keeps its keys to the
-        /// middle 522pt. A Face ID phone's is about 724pt wide, above the home indicator, and its
-        /// keys run 13px from the edges.
+        /// middle 522pt. A Face ID phone's sits between the sensor housing's margins, above the
+        /// home indicator, and its keys run 13px from its edges.
         public static let landscapeFullWidth = Metrics(keyHeight: 32, rowPitch: 40, topInset: 10, bottomInset: 4, sideInset: 72.5, keyGap: 7)
-        public static let landscapeInset = Metrics(keyHeight: 32, rowPitch: 40, topInset: 10, bottomInset: 2, sideInset: 13.0 / 3, keyGap: 20.0 / 3)
+        static func faceIDLandscape(rowScale: CGFloat) -> Metrics {
+            Metrics(keyHeight: 32 * rowScale, rowPitch: 40 * rowScale, topInset: 10, bottomInset: 2, sideInset: 13.0 / 3, keyGap: 20.0 / 3)
+        }
 
         /// Four rows, so the grid's height never depends on the layer.
         public var height: CGFloat { topInset + rowPitch * 3 + keyHeight + bottomInset }
@@ -124,10 +166,11 @@ public struct KeyGrid: Equatable, Sendable {
         showsGlobe: Bool,
         orientation: Orientation = .portrait,
         keyboard: FieldTraits.Keyboard = .other,
-        systemGlassAbove: Bool = false
+        systemGlassAbove: Bool = false,
+        phone: Phone = .faceID
     ) {
         self.width = width
-        let metrics = Metrics.for(width: width, orientation: orientation, systemGlassAbove: systemGlassAbove)
+        let metrics = Metrics.for(width: width, orientation: orientation, systemGlassAbove: systemGlassAbove, phone: phone)
         self.metrics = metrics
         let rows = switch layer {
         case .letters: Self.letterRows

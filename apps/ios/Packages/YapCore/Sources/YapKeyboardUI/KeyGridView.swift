@@ -46,8 +46,11 @@ private struct KeyCap: View {
 
     /// Every key is a letter-key face, as on Apple's iOS 26 keyboard; a pressed function key darkens.
     private func fill(isDown: Bool) -> Color {
-        if case .character = slot.key { return KeyboardPalette.letterKey }
-        return isDown ? KeyboardPalette.pressedLetterKey : KeyboardPalette.letterKey
+        switch slot.key {
+        case .character: KeyboardPalette.letterKey
+        case .return where state.returnKey.isAction: isDown ? KeyboardPalette.pressedActionKey : KeyboardPalette.actionKey
+        default: isDown ? KeyboardPalette.pressedLetterKey : KeyboardPalette.letterKey
+        }
     }
 
     @ViewBuilder private var glyph: some View {
@@ -68,11 +71,8 @@ private struct KeyCap: View {
             // Blank, as Apple's is.
             Color.clear
         case .return:
-            if let symbol = state.returnKey.symbol {
-                Image(systemName: symbol).font(.system(size: 19))
-            } else {
-                Text(state.returnKey.label).font(.system(size: 16)).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 4)
-            }
+            Image(systemName: state.returnKey.symbol).font(.system(size: 19))
+                .foregroundStyle(state.returnKey.isAction ? KeyboardPalette.onActionKey : KeyboardPalette.glyph)
         }
     }
 
@@ -307,7 +307,7 @@ final class KeyTouchView: UIView {
                 state.inputModeController?.handleInputModeList(from: self, with: event ?? UIEvent())
             case let .character(character):
                 state.press.balloon = slot.key
-                if KeyAlternates.alternates(for: state.displayed(character), in: state.fieldKeyboard) != nil {
+                if state.alternates(for: character) != nil {
                     tracked.longPress = timer(after: Self.alternatesDelay) { [weak self] in self?.showAlternates(for: touch) }
                 }
             case .space:
@@ -421,7 +421,7 @@ final class KeyTouchView: UIView {
     private func showAlternates(for touch: UITouch) {
         let id = ObjectIdentifier(touch)
         guard let state, var tracked = touches[id], case let .character(character) = tracked.key,
-              let options = KeyAlternates.alternates(for: state.displayed(character), in: state.fieldKeyboard) else { return }
+              let options = state.alternates(for: character) else { return }
         tracked.alternatesAnchorX = touch.location(in: self).x
         touches[id] = tracked
         state.press.balloon = nil
