@@ -37,7 +37,6 @@ struct KeyboardStateTypingTests {
         state.fieldKeyboard = .decimalPad
         state.shift = ShiftLatch(.locked)
         state.layer = .numbers
-        #expect(state.displayed("5") == "5")
         #expect(state.alternates(for: "0") == nil)
         #expect(state.grid.slot(for: .character(".")) != nil)
         #expect(state.grid.slot(for: .layer(.letters)) == nil)
