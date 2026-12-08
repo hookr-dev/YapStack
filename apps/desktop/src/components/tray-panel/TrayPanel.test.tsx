@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { tauriEventMock, tauriCommandsMock, tauriOpenerMock } from "@/test/tauri-mocks";
@@ -62,7 +62,11 @@ const snapshot = (s: Partial<TrayPanelSnapshot> = {}): TrayPanelSnapshot => ({
 const emitted = (event: string) =>
   vi.mocked(emit).mock.calls.filter(([name]) => name === event).map(([, p]) => p);
 
-async function openPanel(s?: Partial<TrayPanelSnapshot>, p?: Partial<ShellPresence>) {
+async function openPanel(
+  s?: Partial<TrayPanelSnapshot>,
+  p?: Partial<ShellPresence>,
+  kept = 90,
+) {
   vi.mocked(commands.getShellPresence).mockResolvedValue(presence(p));
   vi.mocked(commands.getBufferInfo).mockResolvedValue({
     status: "ok",
@@ -71,8 +75,8 @@ async function openPanel(s?: Partial<TrayPanelSnapshot>, p?: Partial<ShellPresen
         capacity_samples: 0,
         samples_written: 0,
         available_samples: 0,
-        capacity_seconds: 300,
-        available_seconds: 90,
+        capacity_seconds: Math.max(300, kept),
+        available_seconds: kept,
         sample_rate: 16000,
         channels: 1,
       },
@@ -146,16 +150,21 @@ describe("TrayPanel", () => {
     expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Start from 1:00 ago" }));
     expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([60]);
-    await user.click(screen.getByRole("button", { name: "Start point All" }));
+    await user.click(screen.getByRole("button", { name: "Start point All 1:30" }));
     await user.click(screen.getByRole("button", { name: "Start with all 1:30" }));
     expect(emitted(EVENTS.TRAY_NEW_SESSION_ALL)).toHaveLength(1);
   });
 
   it("offers only the presets Rewind holds", async () => {
+    const presets = () =>
+      screen.getAllByRole("button", { name: /^Start point / }).map((b) => b.textContent);
+    await openPanel(undefined, undefined, 600);
+    await screen.findByText("10:00 kept");
+    expect(presets()).toEqual(["All 10:00", "5 min", "2 min", "1 min", "30 s"]);
+    cleanup();
     await openPanel();
     await screen.findByText("1:30 kept");
-    expect(screen.getByRole("button", { name: "Start point 1 min" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start point 2 min" })).not.toBeInTheDocument();
+    expect(presets()).toEqual(["All 1:30", "1 min", "30 s"]);
   });
 
   it("steps the start point with the arrow keys, Home and End", async () => {
@@ -191,10 +200,14 @@ describe("TrayPanel", () => {
     // 90 s kept across 300 px: the middle is 45 s back, 30 s sits at 200 px.
     fireEvent.pointerDown(strip, { clientX: 150, pointerId: 1 });
     expect(strip).toHaveAttribute("aria-valuetext", "0:45 ago");
+    const oneMin = screen.getByRole("button", { name: "Start point 1 min" });
+    expect(oneMin).toHaveAttribute("aria-pressed", "false");
     fireEvent.pointerMove(strip, { clientX: 100, pointerId: 1 });
     expect(strip).toHaveAttribute("aria-valuetext", "1:00 ago");
+    expect(oneMin).toHaveAttribute("aria-pressed", "true");
     fireEvent.pointerMove(strip, { clientX: 120, pointerId: 1 });
     expect(strip).toHaveAttribute("aria-valuetext", "0:54 ago");
+    expect(oneMin).toHaveAttribute("aria-pressed", "false");
     fireEvent.pointerMove(strip, { clientX: 196, pointerId: 1 });
     expect(strip).toHaveAttribute("aria-valuetext", "0:31 ago");
     captured = false;

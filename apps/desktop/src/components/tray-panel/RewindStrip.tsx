@@ -9,9 +9,10 @@ export const REWIND_BINS = 72;
  *  Rewind holds when it starts. */
 export type StartPoint = number | "all";
 
-/** Oldest first, the order they sit on the strip. */
+/** Oldest first, the order the strip reads. */
 const PRESETS: { at: StartPoint; label: string }[] = [
   { at: "all", label: "All" },
+  { at: 300, label: "5 min" },
   { at: 120, label: "2 min" },
   { at: 60, label: "1 min" },
   { at: 30, label: "30 s" },
@@ -21,8 +22,6 @@ const PRESETS: { at: StartPoint; label: string }[] = [
 const NEAREST = 5;
 const STEP = 5;
 const BIG_STEP = 30;
-/** A preset closer than this to the one before it would overlap its label. */
-const MIN_GAP = 0.14;
 const SNAP_PX = 8;
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -40,6 +39,8 @@ export interface RewindStripProps {
  *  where a recording starts, see the part it keeps lit, then Start. */
 export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) {
   const [picked, setPicked] = useState<StartPoint>(30);
+  /** The preset a pointer or focus is on, lit as a preview of what it keeps. */
+  const [hot, setHot] = useState<StartPoint | null>(null);
   const at: StartPoint = picked === "all" || picked >= kept ? "all" : picked;
   const ago = (p: StartPoint) => (p === "all" ? kept : p);
   const span = seconds > 0 ? seconds : kept;
@@ -47,17 +48,14 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
   const bars = bins.length > 0 ? bins : Array<number>(REWIND_BINS).fill(0);
   const label = at === "all" ? `all ${formatTime(kept)}` : `${formatTime(at)} ago`;
 
-  let last = -Infinity;
-  const presets = PRESETS.filter((p) => {
-    if (p.at !== "all" && p.at >= kept) return false;
-    if (x(p.at) - last < MIN_GAP) return false;
-    last = x(p.at);
-    return true;
-  });
+  const lit = x(hot ?? at);
+  const presets = PRESETS.filter((p) => p.at === "all" || p.at < kept).map((p) =>
+    p.at === "all" ? { ...p, label: `All ${formatTime(kept)}` } : p,
+  );
 
   const pick = (back: number) => setPicked(Math.max(NEAREST, Math.round(back)));
 
-  /** A press near a preset lands on it; a drag goes wherever the pointer is, so fine picks
+  /** A press near a preset's tick lands on it; a drag goes wherever the pointer is, so fine picks
    *  next to a preset stay reachable. */
   const point = (e: PointerEvent<HTMLDivElement>, snaps: boolean) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -110,7 +108,7 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
         {bars.map((level, i) => (
           <i
             key={i}
-            data-lit={i / bars.length >= x(at) - 0.0001 || undefined}
+            data-lit={i / bars.length >= lit - 0.0001 || undefined}
             className="min-w-px flex-1 rounded-full bg-muted-foreground/35 transition-colors duration-[80ms] ease-linear data-[lit]:bg-foreground motion-reduce:transition-none"
             style={{ height: `${Math.round(Math.max(0.12, Math.min(1, level)) * 100)}%` }}
           />
@@ -122,17 +120,29 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
         />
         <span aria-hidden className="absolute inset-y-0.5 -right-[5px] w-[1.5px] rounded-full bg-foreground" />
       </div>
-      <div className="relative mt-1 mr-[5px] h-5">
+      <div aria-hidden className="relative mt-0.5 mr-[5px] h-1">
+        {presets.map((p) => (
+          <i
+            key={p.label}
+            data-hot={p.at === hot || undefined}
+            className="absolute inset-y-0 w-px bg-muted-foreground data-[hot]:bg-foreground"
+            style={{ left: `min(${x(p.at) * 100}%, 100% - 1px)` }}
+          />
+        ))}
+      </div>
+      <div role="group" aria-label="Start from" className="mt-1.5 flex rounded-lg border p-0.5">
         {presets.map((p) => (
           <button
             key={p.label}
             type="button"
-            tabIndex={-1}
             aria-label={`Start point ${p.label}`}
-            data-hot={p.at === at || undefined}
+            aria-pressed={p.at === at}
             onClick={() => setPicked(p.at)}
-            className="absolute top-0 h-5 rounded-sm px-1 text-xs font-medium tabular-nums whitespace-nowrap text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground data-[hot]:text-foreground motion-reduce:transition-none"
-            style={{ left: `${x(p.at) * 100}%`, transform: `translateX(-${x(p.at) * 100}%)` }}
+            onPointerEnter={() => setHot(p.at)}
+            onPointerLeave={() => setHot(null)}
+            onFocus={() => setHot(p.at)}
+            onBlur={() => setHot(null)}
+            className="h-5 flex-1 rounded-md px-1 text-xs font-medium tabular-nums whitespace-nowrap text-muted-foreground outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-pressed:bg-accent aria-pressed:text-accent-foreground motion-reduce:transition-none"
           >
             {p.label}
           </button>
