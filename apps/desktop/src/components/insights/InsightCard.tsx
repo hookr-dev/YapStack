@@ -12,7 +12,7 @@ import {
 } from "@/components/ui/select";
 import { ModelPicker } from "@/components/ai/ModelPicker";
 import { inheritTarget } from "@/lib/ai-config";
-import { SettingRow } from "@/components/settings/SettingRow";
+import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import { Trash2 } from "lucide-react";
 import {
   CADENCE_PRESET_OPTIONS,
@@ -168,8 +168,7 @@ export function InsightCadenceKnobs({
   };
 
   return (
-    <div className="mt-2 first:mt-0">
-      <h4 className="pt-2 font-medium text-muted-foreground">{insight.name}</h4>
+    <SettingsSection title={insight.name}>
       <Knob
         label="Threshold"
         suffix="words"
@@ -198,7 +197,7 @@ export function InsightCadenceKnobs({
         value={insight.trigger.maxWaitSeconds}
         onChange={(v) => setKnob("maxWaitSeconds", v)}
       />
-    </div>
+    </SettingsSection>
   );
 }
 
@@ -218,7 +217,6 @@ function Knob({
   const id = useId();
   return (
     <SettingRow
-      inset
       label={label}
       htmlFor={id}
       control={

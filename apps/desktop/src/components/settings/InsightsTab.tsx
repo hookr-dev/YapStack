@@ -157,13 +157,15 @@ export function InsightsTab() {
 
             {customSlots.length > 0 && (
               <AdvancedFold>
-                {customSlots.map((insight) => (
-                  <InsightCadenceKnobs
-                    key={insight.id}
-                    insight={insight}
-                    onUpdate={handleSlotUpdate}
-                  />
-                ))}
+                <SettingsSection>
+                  {customSlots.map((insight) => (
+                    <InsightCadenceKnobs
+                      key={insight.id}
+                      insight={insight}
+                      onUpdate={handleSlotUpdate}
+                    />
+                  ))}
+                </SettingsSection>
               </AdvancedFold>
             )}
           </div>
