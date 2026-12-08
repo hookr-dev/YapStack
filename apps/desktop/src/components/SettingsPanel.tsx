@@ -202,11 +202,15 @@ export function SettingsPanel() {
             <TabsContent key={id} value={id} className="flex min-h-0 min-w-0 flex-col">
               <ScrollArea className="min-h-0 flex-1">
                 <div className="mx-auto w-full max-w-170 px-6 pt-6 pb-12">
-                  <h2 className="mb-5 flex items-center gap-2 px-1 text-base font-semibold">
+                  <h2 className="mb-8 flex items-center gap-2 px-1 text-base font-semibold">
                     <Icon className="size-4 text-muted-foreground" aria-hidden />
                     {label}
                   </h2>
-                  <Body openPage={openPage} />
+                  {/* The page owns the gap between its groups, so a wrapper
+                      around a section can't change it. */}
+                  <div className="flex flex-col gap-8">
+                    <Body openPage={openPage} />
+                  </div>
                 </div>
               </ScrollArea>
             </TabsContent>
