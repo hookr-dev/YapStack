@@ -244,7 +244,7 @@ describe("TrayPanel", () => {
     screen.getByRole("button", { name: "Start from 0:30 ago" }).focus();
     await user.keyboard("{Enter}");
     expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([30]);
-    expect(emitted(EVENTS.TRAY_PANEL_OPEN_MAIN)).toEqual([]);
+    expect(emitted(EVENTS.SHELL_OPEN_MAIN)).toEqual([]);
   });
 
   it("closes on Escape", async () => {
