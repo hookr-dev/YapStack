@@ -209,6 +209,12 @@ public final class KeyboardState {
         return stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
     }
 
+    /// What holding a character key offers. Only the letters carry the field's keys, so on the
+    /// other layers `.` keeps its plain alternates.
+    public func alternates(for character: String) -> [String]? {
+        KeyAlternates.alternates(for: displayed(character), in: layer == .letters ? fieldKeyboard : .other)
+    }
+
     public var grid: KeyGrid {
         KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard, systemGlassAbove: underSystemGlass)
     }

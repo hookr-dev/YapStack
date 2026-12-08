@@ -12,6 +12,16 @@ struct KeyboardStateTypingTests {
         #expect(state.displayed(".com") == ".com")
     }
 
+    @Test func onlyTheLettersDotOffersDomainEndings() {
+        let state = KeyboardState()
+        state.fieldKeyboard = .email
+        #expect(state.alternates(for: ".")?.contains(".com") == true)
+        for layer in [TypingRules.Layer.numbers, .symbols] {
+            state.layer = layer
+            #expect(state.alternates(for: ".") == [".", "…"])
+        }
+    }
+
     @Test func theHeightFollowsTheOrientation() {
         let state = KeyboardState()
         state.width = 375

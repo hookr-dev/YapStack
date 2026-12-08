@@ -307,7 +307,7 @@ final class KeyTouchView: UIView {
                 state.inputModeController?.handleInputModeList(from: self, with: event ?? UIEvent())
             case let .character(character):
                 state.press.balloon = slot.key
-                if KeyAlternates.alternates(for: state.displayed(character), in: state.fieldKeyboard) != nil {
+                if state.alternates(for: character) != nil {
                     tracked.longPress = timer(after: Self.alternatesDelay) { [weak self] in self?.showAlternates(for: touch) }
                 }
             case .space:
@@ -421,7 +421,7 @@ final class KeyTouchView: UIView {
     private func showAlternates(for touch: UITouch) {
         let id = ObjectIdentifier(touch)
         guard let state, var tracked = touches[id], case let .character(character) = tracked.key,
-              let options = KeyAlternates.alternates(for: state.displayed(character), in: state.fieldKeyboard) else { return }
+              let options = state.alternates(for: character) else { return }
         tracked.alternatesAnchorX = touch.location(in: self).x
         touches[id] = tracked
         state.press.balloon = nil

@@ -267,34 +267,39 @@ struct KeyGridTests {
     @Test(arguments: appleBottomRows)
     func bottomRowsMatchApples(width: CGFloat, orientation: KeyGrid.Orientation, globe: Bool, keyboard: FieldTraits.Keyboard, apple: String) {
         let grid = KeyGrid(width: width, layer: .letters, showsGlobe: globe, orientation: orientation, keyboard: keyboard, systemGlassAbove: orientation == .portrait)
-        let ours = bottomRow(grid)
-        let appleKeys: [(key: KeyGrid.Key?, x: CGFloat, width: CGFloat)] = apple.split(separator: "|").map { entry in
+        let ours = bottomRow(grid).map { (label: Self.label($0.key), frame: $0.frame) }
+        let apple: [(label: String, x: CGFloat, width: CGFloat)] = apple.split(separator: "|").map { entry in
             let parts = entry.split(separator: " ").map(String.init)
-            let key: KeyGrid.Key? = switch parts[0] {
-            case "123": .layer(.numbers)
-            case "globe": .globe
-            case "space": .space
-            case "return": .return
-            case "emoji", "mic": nil
-            default: .character(parts[0])
-            }
-            return (key, CGFloat(Double(parts[1])!), CGFloat(Double(parts[2])!))
+            return (parts[0], CGFloat(Double(parts[1])!), CGFloat(Double(parts[2])!))
         }
-        #expect(ours.map(\.key) == appleKeys.compactMap(\.key), "\(width) \(keyboard)")
-        let flexible: Set<KeyGrid.Key> = keyboard == .url ? [.character("."), .character("/"), .character(".com")] : [.space]
-        for (index, slot) in ours.enumerated() where !flexible.contains(slot.key) {
-            let theirs = appleKeys.first { $0.key == slot.key && appleKeys.filter { $0.key == slot.key }.count == 1 }
-                ?? appleKeys.compactMap { $0.key == nil ? nil : $0 }[index]
-            #expect(abs(slot.frame.minX - theirs.x) <= 1 && abs(slot.frame.width - theirs.width) <= 1, "\(width) \(keyboard) \(slot.key): \(slot.frame) against \(theirs)")
+        let theirs = Dictionary(uniqueKeysWithValues: apple.map { ($0.label, $0) })
+        let unmatched: Set<String> = ["emoji", "mic"]
+        #expect(ours.map(\.label) == apple.map(\.label).filter { !unmatched.contains($0) }, "\(width) \(keyboard)")
+        let flexible: Set<String> = keyboard == .url ? [".", "/", ".com"] : ["space"]
+        for key in ours where !flexible.contains(key.label) {
+            let expected = theirs[key.label]!
+            #expect(abs(key.frame.minX - expected.x) <= 1 && abs(key.frame.width - expected.width) <= 1, "\(width) \(keyboard) \(key.label): \(key.frame) against \(expected)")
         }
         // The flexible keys fill from where Apple's first unmatched or flexible key starts to
         // where Apple's last flexible key ends.
-        let firstFree = appleKeys.firstIndex { $0.key == nil || flexible.contains($0.key!) }!
-        let lastFlexible = appleKeys.lastIndex { $0.key.map(flexible.contains) ?? false }!
-        let ourFlexible = ours.filter { flexible.contains($0.key) }.map(\.frame)
-        #expect(abs(ourFlexible.first!.minX - appleKeys[firstFree].x) <= 1, "\(width) \(keyboard)")
-        #expect(abs(ourFlexible.last!.maxX - (appleKeys[lastFlexible].x + appleKeys[lastFlexible].width)) <= 1, "\(width) \(keyboard)")
+        let firstFree = apple.first { unmatched.contains($0.label) || flexible.contains($0.label) }!
+        let lastFlexible = apple.last { flexible.contains($0.label) }!
+        let ourFlexible = ours.filter { flexible.contains($0.label) }.map(\.frame)
+        #expect(abs(ourFlexible.first!.minX - firstFree.x) <= 1, "\(width) \(keyboard)")
+        #expect(abs(ourFlexible.last!.maxX - (lastFlexible.x + lastFlexible.width)) <= 1, "\(width) \(keyboard)")
         #expect(ourFlexible.allSatisfy { abs($0.width - ourFlexible[0].width) < 0.01 })
+    }
+
+    private static func label(_ key: KeyGrid.Key) -> String {
+        switch key {
+        case let .character(character): character
+        case .layer: "123"
+        case .globe: "globe"
+        case .space: "space"
+        case .return: "return"
+        case .shift: "shift"
+        case .delete: "delete"
+        }
     }
 
     @Test func onlyTheLettersGetTheFieldsKeys() {
