@@ -20,6 +20,7 @@ struct MicrophonePageTests {
         var navigator = { mediaDevices: { getUserMedia: function () { return new Promise(function () {}); } } };
         var window = { webkit: { messageHandlers: { microphone: { postMessage: function (o) { posted.push(o); } } } } };
         function tick(t) { now = t; intervals.forEach(function (f) { if (f) f(); }); }
+        function wakeLocks() { return posted.filter(function (o) { return o.type === 'wakeLock'; }).map(function (o) { return o.reason ? o.state + ' ' + o.reason : o.state; }); }
         function stops() { return posted.filter(function (o) { return o.type === 'stopped'; }).map(function (o) { return o.reason; }); }
         """)
         context.evaluateScript(MicrophonePage.script)
@@ -58,6 +59,41 @@ struct MicrophonePageTests {
     @Test func aUserStopIsReportedOnceAndEndsTheWatch() {
         context.evaluateScript("start(); stop('user'); stop('user'); tick(10000);")
         #expect(stops() == ["user"])
+    }
+
+    private func wakeLocks() -> [String] { context.evaluateScript("wakeLocks()").toArray() as? [String] ?? [] }
+
+    @Test func withoutTheWakeLockAPIThePageSaysSoAndKeepsGoing() {
+        context.evaluateScript("holdScreenAwake();")
+        #expect(wakeLocks() == ["unavailable"])
+        context.evaluateScript("start(); stop('user');")
+        #expect(stops() == ["user"])
+    }
+
+    @Test func aRefusedWakeLockIsReportedWithItsReason() {
+        context.evaluateScript("""
+        navigator.wakeLock = { request: function () { return Promise.reject({ name: 'NotAllowedError', message: 'not here' }); } };
+        holdScreenAwake();
+        """)
+        #expect(wakeLocks() == ["rejected NotAllowedError: not here"])
+    }
+
+    @Test func aGrantedWakeLockIsReleasedWhenThePageStops() {
+        context.evaluateScript("""
+        var released = 0;
+        navigator.wakeLock = { request: function () {
+          var onRelease = null;
+          return Promise.resolve({
+            addEventListener: function (type, f) { onRelease = f; },
+            release: function () { released += 1; if (onRelease) onRelease(); return Promise.resolve(); }
+          });
+        } };
+        holdScreenAwake();
+        """)
+        #expect(wakeLocks() == ["granted"])
+        context.evaluateScript("stop('user');")
+        #expect(context.evaluateScript("released").toInt32() == 1)
+        #expect(wakeLocks() == ["granted", "released"])
     }
 
     @Test func theTimeoutIsThreeSeconds() {

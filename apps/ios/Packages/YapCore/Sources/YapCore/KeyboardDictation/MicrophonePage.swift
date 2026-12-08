@@ -7,7 +7,12 @@ import Foundation
 ///
 /// Calls from the host: `start()`, `beat()`, `stop('user')`.
 /// Messages to the host: `{type: 'started', sampleRate}`, `{type: 'pcm', b64}` (Float32 LE),
-/// `{type: 'stopped', reason}`, `{type: 'error', stage, name, message}`.
+/// `{type: 'stopped', reason}`, `{type: 'error', stage, name, message}`,
+/// `{type: 'wakeLock', state, reason}`.
+///
+/// While it records, the page asks for a screen wake lock, so the phone may stay awake while the
+/// user dictates. iOS decides whether a keyboard's web view gets one; the page only reports the
+/// answer (`granted`, `rejected` with a reason, `unavailable`, `released`) and records either way.
 public enum MicrophonePage {
     public static let handlerName = "microphone"
     /// The host beats this often.
@@ -31,17 +36,32 @@ public enum MicrophonePage {
     public static let script = deadManScript + #"""
     const post = (o) => window.webkit.messageHandlers.\#(handlerName).postMessage(o);
     const deadMan = new DeadMan(\#(deadManTimeoutMs));
-    let stream = null, ctx = null, proc = null, watch = null, stopped = false;
+    let stream = null, ctx = null, proc = null, watch = null, wakeLock = null, stopped = false;
     function b64(buffer) {
       const bytes = new Uint8Array(buffer); let s = '';
       for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
       return btoa(s);
     }
     function beat() { deadMan.beat(performance.now()); }
+    async function holdScreenAwake() {
+      if (!navigator.wakeLock || !navigator.wakeLock.request) { post({type: 'wakeLock', state: 'unavailable'}); return; }
+      let lock;
+      try {
+        lock = await navigator.wakeLock.request('screen');
+      } catch (e) {
+        post({type: 'wakeLock', state: 'rejected', reason: e.name + ': ' + e.message});
+        return;
+      }
+      lock.addEventListener('release', () => post({type: 'wakeLock', state: 'released'}));
+      post({type: 'wakeLock', state: 'granted'});
+      if (stopped) { lock.release().catch(() => {}); return; }
+      wakeLock = lock;
+    }
     function stop(reason) {
       if (stopped) return;
       stopped = true;
       if (watch !== null) clearInterval(watch);
+      if (wakeLock) wakeLock.release().catch(() => {});
       if (proc) proc.onaudioprocess = null;
       if (stream) stream.getTracks().forEach((t) => t.stop());
       if (ctx) ctx.close().catch(() => {});
@@ -77,6 +97,7 @@ public enum MicrophonePage {
       const track = stream.getAudioTracks()[0];
       if (track) track.onended = () => stop('ended');
       post({type: 'started', sampleRate: ctx.sampleRate});
+      holdScreenAwake();
     }
     """#
 
