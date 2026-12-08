@@ -463,7 +463,6 @@ describe("DictationTab", () => {
       await userEvent.click(screen.getByRole("button", { name: "Edit Test Dictation" }));
       await userEvent.click(screen.getByRole("button", { name: "Delete slot" }));
       const dialog = screen.getByRole("alertdialog", { name: "Delete “Test Dictation”?" });
-      expect(dialog).toHaveTextContent("Its settings and instructions are deleted.");
       expect(slots()).toHaveLength(1);
       await userEvent.click(within(dialog).getByRole("button", { name: "Delete slot" }));
       expect(slots()).toEqual([]);

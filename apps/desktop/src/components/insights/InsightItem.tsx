@@ -168,7 +168,7 @@ export function InsightItem({
         consequence={
           isDefault
             ? "It’s your default insight, so new sessions will start with none."
-            : "Its prompt is deleted too."
+            : null
         }
         onConfirm={() => onDelete(insight.id)}
       />

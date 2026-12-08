@@ -324,7 +324,7 @@ function SlotItem({
         consequence={
           binding
             ? `Its shortcut, ${formatGlobalShortcutDisplay(binding)}, stops working.`
-            : "Its settings and instructions are deleted."
+            : null
         }
         disabledReason={live ? "You can delete this slot once its dictation ends." : undefined}
         onConfirm={() => onDelete(slot.id)}
