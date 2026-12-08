@@ -22,7 +22,7 @@ const PRESETS: { at: StartPoint; label: string }[] = [
 const NEAREST = 5;
 const STEP = 5;
 const BIG_STEP = 30;
-const SNAP_PX = 8;
+const SNAP_PX = 5;
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
 
@@ -48,10 +48,12 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
   const bars = bins.length > 0 ? bins : Array<number>(REWIND_BINS).fill(0);
   const label = at === "all" ? `all ${formatTime(kept)}` : `${formatTime(at)} ago`;
 
-  const lit = x(hot ?? at);
   const presets = PRESETS.filter((p) => p.at === "all" || p.at < kept).map((p) =>
     p.at === "all" ? { ...p, label: `All ${formatTime(kept)}` } : p,
   );
+  // A preset that drops out under the pointer never fires its leave, so only a shown one previews.
+  const preview = presets.some((p) => p.at === hot) ? hot : null;
+  const lit = x(preview ?? at);
 
   const pick = (back: number) => setPicked(Math.max(NEAREST, Math.round(back)));
 
@@ -124,7 +126,7 @@ export function RewindStrip({ bins, seconds, kept, onStart }: RewindStripProps) 
         {presets.map((p) => (
           <i
             key={p.label}
-            data-hot={p.at === hot || undefined}
+            data-hot={p.at === preview || undefined}
             className="absolute inset-y-0 w-px bg-muted-foreground data-[hot]:bg-foreground"
             style={{ left: `min(${x(p.at) * 100}%, 100% - 1px)` }}
           />

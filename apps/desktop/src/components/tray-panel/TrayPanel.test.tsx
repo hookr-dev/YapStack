@@ -167,6 +167,22 @@ describe("TrayPanel", () => {
     expect(presets()).toEqual(["All 1:30", "1 min", "30 s"]);
   });
 
+  it("previews the span a preset keeps while it is hovered, and marks All when picked", async () => {
+    const user = userEvent.setup();
+    await openPanel();
+    await screen.findByText("1:30 kept");
+    const lit = () => document.querySelectorAll("[data-lit]").length;
+    const atDefault = lit();
+    await user.hover(screen.getByRole("button", { name: "Start point 1 min" }));
+    expect(lit()).toBeGreaterThan(atDefault);
+    await user.unhover(screen.getByRole("button", { name: "Start point 1 min" }));
+    expect(lit()).toBe(atDefault);
+    expect(emitted(EVENTS.TRAY_NEW_SESSION)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Start point All 1:30" }));
+    expect(screen.getByRole("button", { name: "Start point All 1:30" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("group", { name: "Start from" })).toBeInTheDocument();
+  });
+
   it("steps the start point with the arrow keys, Home and End", async () => {
     const user = userEvent.setup();
     await openPanel();
