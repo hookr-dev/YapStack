@@ -69,7 +69,7 @@ private struct KeyCap: View {
             Color.clear
         case .return:
             if let title = state.returnKeyTitle {
-                Text(title).font(.system(size: 16))
+                Text(title).font(.system(size: 16)).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 4)
             } else {
                 Image(systemName: "return").font(.system(size: 19))
             }
@@ -307,7 +307,7 @@ final class KeyTouchView: UIView {
                 state.inputModeController?.handleInputModeList(from: self, with: event ?? UIEvent())
             case let .character(character):
                 state.press.balloon = slot.key
-                if KeyAlternates.alternates(for: state.displayed(character)) != nil {
+                if KeyAlternates.alternates(for: state.displayed(character), in: state.fieldKeyboard) != nil {
                     tracked.longPress = timer(after: Self.alternatesDelay) { [weak self] in self?.showAlternates(for: touch) }
                 }
             case .space:
@@ -421,7 +421,7 @@ final class KeyTouchView: UIView {
     private func showAlternates(for touch: UITouch) {
         let id = ObjectIdentifier(touch)
         guard let state, var tracked = touches[id], case let .character(character) = tracked.key,
-              let options = KeyAlternates.alternates(for: state.displayed(character)) else { return }
+              let options = KeyAlternates.alternates(for: state.displayed(character), in: state.fieldKeyboard) else { return }
         tracked.alternatesAnchorX = touch.location(in: self).x
         touches[id] = tracked
         state.press.balloon = nil

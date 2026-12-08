@@ -153,18 +153,18 @@ public struct FieldTraits: Equatable, Sendable {
 /// Adapted from KeyboardKit 9.9.2 (`Callouts+Actions.swift`, MIT, Copyright (c) 2016-2025 Daniel
 /// Saidi). See apps/ios/THIRD_PARTY_NOTICES.md.
 public enum KeyAlternates: Sendable {
-    public static func alternates(for key: String) -> [String]? {
+    public static func alternates(for key: String, in keyboard: FieldTraits.Keyboard = .other) -> [String]? {
         let lower = key.lowercased()
         if let letters = englishLetters[lower] {
             let characters = letters.map(String.init)
             return key == lower ? characters : characters.map { $0.uppercased() }
         }
-        if let domains = domains[key] { return domains }
+        if key == ".", keyboard != .other { return domainDot }
         return symbols[key].map { $0.map(String.init) }
     }
 
-    /// The URL keyboard's `.com` key offers the other common endings.
-    static let domains: [String: [String]] = [".com": [".com", ".org", ".net", ".edu"]]
+    /// In a URL, web search or email field, `.` offers the common domain endings.
+    static let domainDot = [".", ".com", ".org", ".net", ".edu"]
 
     static let englishLetters: [String: String] = [
         "a": "aàáâäǎæãåāăą",

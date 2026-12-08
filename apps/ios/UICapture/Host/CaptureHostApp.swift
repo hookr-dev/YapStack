@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// A plain app with one focused field, so UI capture can show any keyboard in a known host.
-/// Launch with `-host message|notes|search|url|email`.
+/// Launch with `-host message|notes|search|websearch|url|email`.
 @main
 struct CaptureHostApp: App {
     var body: some Scene {
@@ -19,6 +19,8 @@ enum HostKind: String {
     /// A full-screen text view with a formatting toolbar above the keyboard, as Notes has.
     case notes
     case search
+    /// A text field that takes a web address or a search, as a browser's address bar does.
+    case websearch
     case url
     case email
 }
@@ -78,15 +80,19 @@ final class HostViewController: UIViewController {
             bar.searchTextField.accessibilityIdentifier = "hostField"
             control = bar
             field = bar.searchTextField
-        case .url, .email:
+        case .websearch, .url, .email:
             let text = UITextField()
             text.borderStyle = .roundedRect
-            text.keyboardType = kind == .url ? .URL : .emailAddress
-            text.textContentType = kind == .url ? .URL : .emailAddress
+            text.keyboardType = switch kind {
+            case .websearch: .webSearch
+            case .url: .URL
+            default: .emailAddress
+            }
+            text.textContentType = kind == .email ? .emailAddress : .URL
             text.autocapitalizationType = .none
             text.autocorrectionType = .no
-            text.returnKeyType = kind == .url ? .go : .next
-            text.placeholder = kind == .url ? "Search or enter website" : "name@example.com"
+            text.returnKeyType = kind == .email ? .next : .go
+            text.placeholder = kind == .email ? "name@example.com" : "Search or enter website"
             text.accessibilityIdentifier = "hostField"
             control = text
             field = text
@@ -103,7 +109,7 @@ final class HostViewController: UIViewController {
             constraints += [control.bottomAnchor.constraint(equalTo: guide.topAnchor, constant: -8), control.heightAnchor.constraint(equalToConstant: 40)]
         case .notes:
             constraints += [control.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 8), control.bottomAnchor.constraint(equalTo: guide.topAnchor)]
-        case .search, .url, .email:
+        case .search, .websearch, .url, .email:
             constraints += [control.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 12)]
         }
         NSLayoutConstraint.activate(constraints)

@@ -55,14 +55,17 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidLoad()
         state.inputModeController = self
         state.face = Self.storedFace
+        // iOS 27 draws about 17pt of keyboard glass above the input view, outside its bounds, and
+        // adds it to the keyboard's height. Nothing reports its height (the simulator shows no
+        // inset), so the layout absorbs it in portrait (`KeyboardState.systemGlassAbove`).
+        if #available(iOS 27, *) { state.systemGlassAbove = true }
         state.knowsMicHold = KeyboardPreference.shared?.bool(forKey: KeyboardPreference.knowsMicHold) ?? false
         wireActions()
 
         let host = UIHostingController(rootView: YapKeyboardView(state: state))
         host.view.backgroundColor = .clear
-        // iOS 27 gives the input view a top safe-area inset of about 17pt. The keyboard draws its
-        // own fixed layout, so SwiftUI must not pad for it: the padding pushed the bar down into
-        // the system's glass edge and blurred it.
+        // The keyboard draws its own fixed layout, so SwiftUI must not pad it for a top safe-area
+        // inset: the padding pushed the bar down under the system's glass edge.
         host.safeAreaRegions = []
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)

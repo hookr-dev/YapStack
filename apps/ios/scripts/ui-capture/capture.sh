@@ -8,7 +8,7 @@
 #   RUNTIME       simulator runtime id (default: the newest installed iOS)
 #   APPEARANCES   "light dark" (default)
 #   TESTS         "keyboard safari app" (default)
-#   CAPTURE_HOSTS, CAPTURE_ORIENTATIONS, CAPTURE_SCREENS  passed through to the tests
+#   CAPTURE_HOSTS, CAPTURE_ORIENTATIONS, CAPTURE_STATES, CAPTURE_SCREENS  passed through to the tests
 #   CAPTURE_APPLE=0       skip the Apple keyboard reference shots
 #   SKIP_ENABLE=1         the keyboard is already added with Full Access
 #   CAPTURE_TOP_INSET=17  give the keyboard the top safe-area inset iOS 27 gives it on a device
@@ -61,7 +61,7 @@ for type in "${devices[@]}"; do
     local only="$1" appearance="$2"
     TEST_RUNNER_CAPTURE_DIR="$shots" TEST_RUNNER_CAPTURE_DEVICE="$label" TEST_RUNNER_CAPTURE_APPEARANCE="$appearance" \
     TEST_RUNNER_CAPTURE_HOSTS="${CAPTURE_HOSTS:-}" TEST_RUNNER_CAPTURE_ORIENTATIONS="${CAPTURE_ORIENTATIONS:-}" \
-    TEST_RUNNER_CAPTURE_SCREENS="${CAPTURE_SCREENS:-}" TEST_RUNNER_CAPTURE_TOP_INSET="${CAPTURE_TOP_INSET:-}" TEST_RUNNER_CAPTURE_APPLE="${CAPTURE_APPLE:-}" \
+    TEST_RUNNER_CAPTURE_STATES="${CAPTURE_STATES:-}" TEST_RUNNER_CAPTURE_SCREENS="${CAPTURE_SCREENS:-}" TEST_RUNNER_CAPTURE_TOP_INSET="${CAPTURE_TOP_INSET:-}" TEST_RUNNER_CAPTURE_APPLE="${CAPTURE_APPLE:-}" \
     xcodebuild test-without-building -xctestrun "$xctestrun" -destination "id=$udid" \
       -only-testing:"$only" -resultBundlePath "$logs/$(slug "$only")-$label-$appearance-$(date +%s).xcresult" \
       >"$logs/$(slug "$only")-$label-$appearance.log" 2>&1 \

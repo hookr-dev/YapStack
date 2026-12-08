@@ -7,7 +7,7 @@ public enum KeyboardFace: String, Sendable {
     case compact
 }
 
-/// The 40pt strip above the keys. Its slots never move or resize; this decides what each one
+/// The strip above the keys. Its slots never move or resize; this decides what each one
 /// shows, so the strip can't collapse and the keys under it never jump.
 ///
 /// `[ mark · mode ] [ lane ] [ recents | pause ] [ mic ]`
