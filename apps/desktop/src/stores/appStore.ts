@@ -371,7 +371,7 @@ export interface Settings {
 /// A switch to the recommended Parakeet model failed and the previous one
 /// stays: the warning toast's title and the Settings line.
 export const COREML_SWITCH_FAILED =
-  "Couldn't set up the Neural Engine model. Using the previous model.";
+  "Couldn't switch to the faster, battery-saving speech setup.";
 
 export type EnginePhase =
   | "idle"
@@ -603,6 +603,9 @@ interface AppState {
   // parakeetModels/sortformerStatus are the per-variant download status.
   engineCatalogue: EngineDescriptorDto[];
   parakeetModels: ParakeetModelInfoDto[];
+  /// The variant autoSetup set up: the backend's recommendation for this
+  /// host, or the selected variant when that lookup failed.
+  recommendedParakeetVariant: ParakeetVariantDto | null;
   sortformerStatus: SortformerModelInfoDto | null;
   /// What the sidecar reported about the live model right after the
   /// transcription client initialized — resolved acceleration provider
@@ -689,10 +692,6 @@ interface AppState {
   /// keeping the record, when the running engine can't be shut down (live
   /// transcription is running).
   retryCoreMlSwitch: () => Promise<void>;
-  /// Toggle speaker diarization. When flipped on for the first time and
-  /// Sortformer is missing, downloads it. Re-inits the client so the new
-  /// flag takes effect on the next transcribe call.
-  setDiarizationEnabled: (enabled: boolean) => Promise<void>;
   /// Rename a speaker for a single session. Pass an empty/whitespace `name`
   /// to clear the override and fall back to the default `Speaker N` label.
   setSpeakerName: (sessionId: string, speakerKey: SpeakerKey, name: string) => void;
@@ -1181,6 +1180,7 @@ function createAppStore() {
       devices: [],
       engineCatalogue: [],
       parakeetModels: [],
+      recommendedParakeetVariant: null,
       sortformerStatus: null,
       loadedEngineInfo: null,
       showHiddenSegments: false,
@@ -2290,6 +2290,7 @@ function createAppStore() {
               recommendedRes.status === "ok"
                 ? recommendedRes.data
                 : settings.selectedParakeetVariant;
+            set({ recommendedParakeetVariant: recommended });
             // The model this host ran before `recommended` (int8, on a Mac
             // moving to CoreML). It stays the engine until `recommended` has
             // loaded once, and is deleted after that (ADR 0008).
@@ -2540,55 +2541,6 @@ function createAppStore() {
         get().updateSettings({ coreMlSwitchFailure: null });
         set({ enginePhase: "idle", engineError: null, loadedEngineInfo: null });
         await get().autoSetup({ retry: true });
-      },
-
-      setDiarizationEnabled: async (enabled: boolean) => {
-        // Diarization is intentionally locked off pending session-stable
-        // speaker IDs. Sortformer::diarize() resets state per call, so the
-        // speaker_id values it returns are chunk-local — the same person
-        // can flip between Speaker 0 / Speaker 1 across chunk boundaries,
-        // and the transcript UI groups + renames by that numeric id. The
-        // entire IPC + sidecar + DB plumbing stays in place so re-enabling
-        // is a one-line change once the chunk-local issue is resolved
-        // (streaming Sortformer state, post-session pass on the full WAV,
-        // or an embedding-based session registry — see the doc comment on
-        // ParakeetBackend::run_diarization).
-        //
-        // Force enabled = false. We never persist `true` from this path.
-        // Any caller that explicitly tries to enable gets a clear error.
-        if (enabled) {
-          throw new Error(
-            "Speaker diarization is currently disabled — chunk-local speaker " +
-              "IDs cause unstable labels across the session. Re-enable will " +
-              "land once session-stable IDs are wired up.",
-          );
-        }
-        const settings = get().settings;
-        if (!settings.diarizationEnabled) return;
-
-        get().updateSettings({ diarizationEnabled: false });
-
-        if (settings.selectedEngine === "Parakeet") {
-          set({
-            enginePhase: "initializing",
-            initializingParakeet: {
-              variant: settings.selectedParakeetVariant,
-              startedAt: Date.now(),
-            },
-            loadedEngineInfo: null,
-          });
-          await commands.shutdownTranscriptionClient();
-          const r = await commands.initTranscriptionClient(
-            "Parakeet",
-            settings.selectedParakeetVariant,
-            false,
-          );
-          if (r.status === "error") {
-            set({ enginePhase: "error", engineError: commandErrorMessage(r.error) });
-            throw new Error(commandErrorMessage(r.error));
-          }
-          set({ enginePhase: "ready", engineError: null });
-        }
       },
 
       updateSettings: (partial) => {
