@@ -236,12 +236,17 @@ final class KeyboardCaptureTests: XCTestCase {
             } else {
                 XCTAssertTrue(app.buttons["YapStack menu"].exists, "The YapStack keyboard isn't up for \(variant.label)")
             }
-            // Number pad and Decimal: assert the YapStack digit pad here once #267 adds it.
-            // A web search field asking for Search reaches the keyboard as Go: the keyboard draws
-            // Search for the same return key on the default keyboard type.
-            if variant.hasReturnKey, !variant.usesSystemKeyboard, variant.keyboardType != .webSearch {
-                let returnKey = app.buttons.matching(NSPredicate(format: "label ==[c] %@", variant.returnKeyType.title)).firstMatch
-                XCTAssertTrue(returnKey.exists, "The keyboard's return key isn't \(variant.returnKeyType.title) for \(variant.label)")
+            if [.numberPad, .decimalPad].contains(variant.keyboardType) {
+                let letters = app.buttons["q"].exists || app.buttons["Q"].exists
+                XCTAssertTrue(app.buttons["5"].exists && !letters, "The YapStack digit pad isn't up for \(variant.label)")
+                let separator = app.buttons[Locale.current.decimalSeparator ?? "."].exists
+                XCTAssertEqual(separator, variant.keyboardType == .decimalPad, "The decimal separator key for \(variant.label)")
+            }
+            if variant.hasReturnKey, !variant.usesSystemKeyboard {
+                // A web search field shows Go whatever return key it asks for, on Apple's keyboard too.
+                let returnTitle = variant.keyboardType == .webSearch ? "Go" : variant.returnKeyType.title
+                let returnKey = app.buttons.matching(NSPredicate(format: "label ==[c] %@", returnTitle)).firstMatch
+                XCTAssertTrue(returnKey.exists, "The keyboard's return key isn't \(returnTitle) for \(variant.label)")
             }
             let slug = variant.label.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "-")
             let state = String(format: "%02d-", offset + 1) + slug
