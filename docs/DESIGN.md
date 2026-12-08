@@ -171,7 +171,7 @@ Flat by default. Structure comes from tone steps (page, sidebar, card, popover) 
 - **Hint** (`shadow-xs`): outline buttons and inputs.
 - **Resting card** (`shadow-sm`): `Card`.
 - **Floating** (`shadow-md`, `shadow-lg`): dropdown and context menus, popovers, dialogs.
-- **Hud** (`0 6px 18px oklch(0 0 0 / 28%)`): the floating hud pills over other apps. The dictation pill draws it as a `drop-shadow` on its outline, with a black hairline at 45% just outside the edge.
+- **Hud** (`0 6px 18px oklch(0 0 0 / 28%)`): the floating hud pills over other apps. The dictation pill draws it as `drop-shadow(0 6px 9px …)` on its outline (a drop-shadow's blur is a standard deviation, half a box-shadow's blur radius), with a black hairline at 45% just outside the edge.
 - **Palette** (`shadow-2xl`): the command palette.
 
 **The Lift Only When Floating Rule.** In-flow surfaces separate by tone and border; only layers that float over content get `shadow-md` or more, or the hud shadow.
