@@ -23,10 +23,10 @@ struct CompactFace: View {
                 CompactDeleteKey(state: state)
                 Button { state.onKey(.return, nil) } label: {
                     Group {
-                        if let title = state.returnKeyTitle {
-                            Text(title).font(.system(size: 16))
+                        if let symbol = state.returnKey.symbol {
+                            Image(systemName: symbol).font(.system(size: 17))
                         } else {
-                            Image(systemName: "return").font(.system(size: 17))
+                            Text(state.returnKey.label).font(.system(size: 16))
                         }
                     }
                     .foregroundStyle(KeyboardPalette.glyph)
@@ -34,7 +34,7 @@ struct CompactFace: View {
                 }
                 .buttonStyle(KeyFace(fill: KeyboardPalette.letterKey, pressedFill: KeyboardPalette.pressedLetterKey))
                 .frame(width: 76, height: 34)
-                .accessibilityLabel(state.returnKeyTitle ?? "Return")
+                .accessibilityLabel(state.returnKey.label)
             }
         }
         .padding(.horizontal, KeyboardStripView.cornerClearance)

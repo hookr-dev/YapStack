@@ -189,105 +189,131 @@ struct SuggestionTests {
         #expect(KeyAlternates.alternates(for: "$")?.contains("€") == true)
     }
 
-    @Test func aFieldsDotOffersTheDomainEndings() {
-        for keyboard in [FieldTraits.Keyboard.url, .webSearch, .email] {
-            #expect(KeyAlternates.alternates(for: ".", in: keyboard) == [".", ".com", ".org", ".net", ".edu"])
+    /// What holding each key offers on Apple's iOS 27 keyboard, from the capture harness's probe.
+    @Test func theDomainKeysOfferApplesEndings() {
+        let endings = [".com", ".net", ".org", ".edu", ".us"]
+        #expect(KeyAlternates.alternates(for: ".com", in: .url) == endings)
+        for keyboard in [FieldTraits.Keyboard.webSearch, .email] {
+            #expect(KeyAlternates.alternates(for: ".", in: keyboard) == ["."] + endings)
         }
+        #expect(KeyAlternates.alternates(for: ".", in: .url) == [".", "…"])
+        #expect(KeyAlternates.alternates(for: "/", in: .url) == ["/", "\\"])
+        #expect(KeyAlternates.alternates(for: "@", in: .email) == nil)
         #expect(KeyAlternates.alternates(for: ".") == [".", "…"])
     }
 }
 
 struct KeyGridTests {
-    @Test func appleMetricsOnARegularPhone() {
-        let grid = KeyGrid(width: 402, layer: .letters, showsGlobe: false)
-        #expect(grid.metrics == .regular)
-        #expect(grid.height == 212)
-        let q = grid.slot(for: .character("q"))!
-        #expect(q.frame.height == 43)
-        #expect(abs(q.frame.width - 33.6) < 0.1)
-        let a = grid.slot(for: .character("a"))!
-        #expect(a.frame.minY - q.frame.minY == 54)
-    }
-
-    @Test func landscapeMatchesApplesHeightOnEveryPhone() {
-        for width: CGFloat in [667, 874, 956] {
-            let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, orientation: .landscape)
-            #expect(grid.metrics == .landscape)
-            // Apple's landscape keyboard is 206pt; the strip is 40pt of it.
-            #expect(40 + grid.height == 206)
-        }
-    }
-
-    @Test func portraitKeepsItsMetrics() {
-        #expect(KeyGrid.Metrics.for(width: 375, orientation: .portrait) == .narrow)
-        #expect(KeyGrid.Metrics.for(width: 402, orientation: .portrait) == .regular)
-        #expect(KeyGrid.Metrics.for(width: 440, orientation: .portrait) == .regular)
-    }
-
-    @Test func urlFieldsPutDotAndSlashBesideTheSpaceBar() {
-        let url = KeyGrid(width: 402, layer: .letters, showsGlobe: true, keyboard: .url)
-        #expect(bottomRow(url) == [.layer(.numbers), .globe, .space, .character("."), .character("/"), .return])
-    }
-
-    @Test func webSearchFieldsPutADotBesideTheSpaceBar() {
-        let search = KeyGrid(width: 402, layer: .letters, showsGlobe: false, keyboard: .webSearch)
-        #expect(bottomRow(search) == [.layer(.numbers), .space, .character("."), .return])
-    }
-
-    @Test func emailFieldsPutAtAndDotBesideSpace() {
-        let email = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .email)
-        #expect(bottomRow(email) == [.layer(.numbers), .globe, .space, .character("@"), .character("."), .return])
-    }
-
-    /// The field's keys come out of return first: space keeps its left edge and at least three
-    /// quarters of its usual width, and every extra key is a letter key wide. Only Home button
-    /// phones (the 375pt and 667pt widths) put the globe in the row.
+    /// Apple's rows on the iOS 27.2 simulator, measured from screenshots: key height, row pitch and
+    /// the first row's top, in the keyboard view's points, under the glass in portrait.
     @Test(arguments: [
-        (CGFloat(375), KeyGrid.Orientation.portrait, true),
-        (402, .portrait, false),
-        (440, .portrait, false),
-        (667, .landscape, true),
-        (874, .landscape, false),
-        (956, .landscape, false),
+        (CGFloat(375), KeyGrid.Orientation.portrait, CGFloat(42), CGFloat(54)),
+        (402, .portrait, 43, 54),
+        (440, .portrait, 45, 56),
+        (667, .landscape, 32, 40),
+        (724, .landscape, 32, 40),
+        (722, .landscape, 32, 40),
     ])
-    func everyFieldKeepsAWideSpaceBarWhereItIs(width: CGFloat, orientation: KeyGrid.Orientation, globe: Bool) {
-        let plain = KeyGrid(width: width, layer: .letters, showsGlobe: globe, orientation: orientation)
-        let plainSpace = plain.slot(for: .space)!.frame
-        let letter = plain.slot(for: .character("q"))!.frame.width
-        for keyboard in [FieldTraits.Keyboard.url, .webSearch, .email] {
-            let grid = KeyGrid(width: width, layer: .letters, showsGlobe: globe, orientation: orientation, keyboard: keyboard)
-            let space = grid.slot(for: .space)!.frame
-            #expect(space.minX == plainSpace.minX, "\(keyboard)")
-            #expect(space.width >= plainSpace.width * 0.75, "\(keyboard)")
-            for extra in KeyGrid.bottomRowExtras(for: keyboard) {
-                #expect(abs(grid.slot(for: .character(extra))!.frame.width - letter) <= 1, "\(keyboard) \(extra)")
-            }
-            #expect(grid.slot(for: .return)!.frame.width >= letter * 1.7, "\(keyboard)")
+    func rowsMatchApplesOnEveryPhone(width: CGFloat, orientation: KeyGrid.Orientation, keyHeight: CGFloat, pitch: CGFloat) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: false, orientation: orientation, systemGlassAbove: orientation == .portrait)
+        let q = grid.slot(for: .character("q"))!.frame
+        let a = grid.slot(for: .character("a"))!.frame
+        #expect(q.height == keyHeight)
+        #expect(a.minY - q.minY == pitch)
+    }
+
+    @Test func landscapeIsApplesHeight() {
+        // Apple's landscape keyboard, suggestions included: 206pt on the SE, 204pt above the home
+        // indicator on Face ID phones. The strip is 40pt of it.
+        #expect(40 + KeyGrid(width: 667, layer: .letters, showsGlobe: true, orientation: .landscape).height == 206)
+        for width: CGFloat in [724, 722] {
+            #expect(40 + KeyGrid(width: width, layer: .letters, showsGlobe: false, orientation: .landscape).height == 204)
         }
+    }
+
+    /// Apple's bottom rows, as `label x width` per key, measured from iOS 27.2 screenshots in the
+    /// keyboard view's points. `emoji` and `mic` are Apple's keys with no counterpart in ours.
+    static let appleBottomRows: [(CGFloat, KeyGrid.Orientation, Bool, FieldTraits.Keyboard, String)] = [
+        (375, .portrait, true, .other, "123 6.5 40 | globe 52.5 40 | mic 98.5 31 | space 135.5 141 | return 282.5 86"),
+        (375, .portrait, true, .url, "123 6.5 40 | globe 52.5 40 | . 98.5 55.5 | / 160 55 | .com 221 55.5 | return 282.5 86"),
+        (375, .portrait, true, .webSearch, "123 6.5 40 | globe 52.5 40 | mic 98.5 31 | space 135.5 132 | . 273.5 30.5 | return 310 58.5"),
+        (375, .portrait, true, .email, "123 6.5 40 | globe 52.5 40 | space 98.5 86 | @ 190.5 40 | . 236.5 40 | return 282.5 86"),
+        (402, .portrait, false, .other, "123 6.7 43.3 | emoji 56 43.3 | space 105.3 191.3 | return 302.7 93"),
+        (402, .portrait, false, .url, "123 6.7 43.3 | emoji 56 43.3 | . 105.3 59.7 | / 171 60 | .com 237 59.7 | return 302.7 93"),
+        (402, .portrait, false, .webSearch, "123 6.7 43.3 | emoji 56 43.3 | space 105.3 181.7 | . 293 33.3 | return 332.3 63.3"),
+        (402, .portrait, false, .email, "123 6.7 43.3 | emoji 56 43.3 | space 105.3 92.7 | @ 204 43.3 | . 253.3 43.3 | return 302.7 93"),
+        (440, .portrait, false, .other, "123 6.7 48 | emoji 60.7 48 | space 114.7 210.7 | return 331.3 102.3"),
+        (440, .portrait, false, .url, "123 6.7 48 | emoji 60.7 48 | . 114.7 66.3 | / 187 66 | .com 259 66.3 | return 331.3 102.3"),
+        (440, .portrait, false, .webSearch, "123 6.7 48 | emoji 60.7 48 | space 114.7 199.7 | . 320.3 37.3 | return 363.7 70"),
+        (440, .portrait, false, .email, "123 6.7 48 | emoji 60.7 48 | space 114.7 102.3 | @ 223 48 | . 277 48.3 | return 331.3 102.3"),
+        (667, .landscape, true, .other, "123 72.5 46 | globe 125.5 46 | mic 178.5 35 | space 220.5 268 | return 495.5 99"),
+        (667, .landscape, true, .url, "123 72.5 46 | globe 125.5 46 | . 178.5 98.5 | / 284 99 | .com 390 98.5 | return 495.5 99"),
+        (667, .landscape, true, .webSearch, "123 72.5 46 | globe 125.5 46 | mic 178.5 35 | space 220.5 257.5 | . 485 35.5 | return 527.5 67"),
+        (667, .landscape, true, .email, "123 72.5 46 | globe 125.5 46 | space 178.5 204.5 | @ 390 46 | . 443 45.5 | return 495.5 99"),
+        // Face ID phones in landscape: the screen's x less the view's offset (75pt and 117pt).
+        (724, .landscape, false, .other, "123 4.3 65.7 | emoji 76.7 65.3 | space 148.7 426.7 | return 582 137.7"),
+        (724, .landscape, false, .url, "123 4.3 65.7 | emoji 76.7 65.3 | . 148.7 137.7 | / 293 138 | .com 437.7 137.7 | return 582 137.7"),
+        (724, .landscape, false, .webSearch, "123 4.3 65.7 | emoji 76.7 65.3 | space 148.7 412 | . 567.3 51.3 | return 625.3 94.3"),
+        (724, .landscape, false, .email, "123 4.3 65.7 | emoji 76.7 65.3 | space 148.7 282.3 | @ 437.7 65.3 | . 509.7 65.7 | return 582 137.7"),
+        (722, .landscape, false, .other, "123 4.3 65.3 | emoji 76.3 65.3 | space 148.3 425.3 | return 580.3 137.3"),
+        (722, .landscape, false, .url, "123 4.3 65.3 | emoji 76.3 65.3 | . 148.3 137.3 | / 292.3 137.3 | .com 436.3 137.3 | return 580.3 137.3"),
+        (722, .landscape, false, .webSearch, "123 4.3 65.3 | emoji 76.3 65.3 | space 148.3 411 | . 566 51 | return 623.7 94"),
+        (722, .landscape, false, .email, "123 4.3 65.3 | emoji 76.3 65.3 | space 148.3 281.3 | @ 436.3 65.3 | . 508.3 65.3 | return 580.3 137.3"),
+    ]
+
+    /// Our bottom row is Apple's, key for key, within a point. Apple's emoji and dictation keys
+    /// have no counterpart: their room goes to the space bar, or to the URL row's three keys,
+    /// which stay equal.
+    @Test(arguments: appleBottomRows)
+    func bottomRowsMatchApples(width: CGFloat, orientation: KeyGrid.Orientation, globe: Bool, keyboard: FieldTraits.Keyboard, apple: String) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: globe, orientation: orientation, keyboard: keyboard, systemGlassAbove: orientation == .portrait)
+        let ours = bottomRow(grid)
+        let appleKeys: [(key: KeyGrid.Key?, x: CGFloat, width: CGFloat)] = apple.split(separator: "|").map { entry in
+            let parts = entry.split(separator: " ").map(String.init)
+            let key: KeyGrid.Key? = switch parts[0] {
+            case "123": .layer(.numbers)
+            case "globe": .globe
+            case "space": .space
+            case "return": .return
+            case "emoji", "mic": nil
+            default: .character(parts[0])
+            }
+            return (key, CGFloat(Double(parts[1])!), CGFloat(Double(parts[2])!))
+        }
+        #expect(ours.map(\.key) == appleKeys.compactMap(\.key), "\(width) \(keyboard)")
+        let flexible: Set<KeyGrid.Key> = keyboard == .url ? [.character("."), .character("/"), .character(".com")] : [.space]
+        for (index, slot) in ours.enumerated() where !flexible.contains(slot.key) {
+            let theirs = appleKeys.first { $0.key == slot.key && appleKeys.filter { $0.key == slot.key }.count == 1 }
+                ?? appleKeys.compactMap { $0.key == nil ? nil : $0 }[index]
+            #expect(abs(slot.frame.minX - theirs.x) <= 1 && abs(slot.frame.width - theirs.width) <= 1, "\(width) \(keyboard) \(slot.key): \(slot.frame) against \(theirs)")
+        }
+        // The flexible keys fill from where Apple's first unmatched or flexible key starts to
+        // where Apple's last flexible key ends.
+        let firstFree = appleKeys.firstIndex { $0.key == nil || flexible.contains($0.key!) }!
+        let lastFlexible = appleKeys.lastIndex { $0.key.map(flexible.contains) ?? false }!
+        let ourFlexible = ours.filter { flexible.contains($0.key) }.map(\.frame)
+        #expect(abs(ourFlexible.first!.minX - appleKeys[firstFree].x) <= 1, "\(width) \(keyboard)")
+        #expect(abs(ourFlexible.last!.maxX - (appleKeys[lastFlexible].x + appleKeys[lastFlexible].width)) <= 1, "\(width) \(keyboard)")
+        #expect(ourFlexible.allSatisfy { abs($0.width - ourFlexible[0].width) < 0.01 })
     }
 
     @Test func onlyTheLettersGetTheFieldsKeys() {
         let numbers = KeyGrid(width: 402, layer: .numbers, showsGlobe: false, keyboard: .url)
-        #expect(bottomRow(numbers) == [.layer(.letters), .space, .return])
-        #expect(bottomRow(KeyGrid(width: 402, layer: .letters, showsGlobe: false)) == [.layer(.numbers), .space, .return])
+        #expect(bottomRow(numbers).map(\.key) == [.layer(.letters), .space, .return])
+        #expect(bottomRow(KeyGrid(width: 402, layer: .letters, showsGlobe: false)).map(\.key) == [.layer(.numbers), .space, .return])
     }
 
-    private func bottomRow(_ grid: KeyGrid) -> [KeyGrid.Key] {
+    private func bottomRow(_ grid: KeyGrid) -> [KeyGrid.Slot] {
         let bottom = grid.slots.map(\.frame.minY).max()!
-        return grid.slots.filter { $0.frame.minY == bottom }.map(\.key)
-    }
-
-    @Test func narrowHostsGetSmallerKeys() {
-        let grid = KeyGrid(width: 375, layer: .letters, showsGlobe: false)
-        #expect(grid.metrics == .narrow)
-        #expect(grid.slot(for: .space)!.frame.height == 38)
+        return grid.slots.filter { $0.frame.minY == bottom }
     }
 
     @Test(arguments: [
         (CGFloat(402), KeyGrid.Orientation.portrait, FieldTraits.Keyboard.other),
         (375, .portrait, .url),
         (402, .portrait, .email),
-        (874, .landscape, .url),
+        (724, .landscape, .url),
+        (667, .landscape, .webSearch),
     ])
     func hitFramesTileTheGridWithNoDeadGaps(width: CGFloat, orientation: KeyGrid.Orientation, keyboard: FieldTraits.Keyboard) {
         for layer in [TypingRules.Layer.letters, .numbers, .symbols] {
@@ -331,12 +357,12 @@ struct KeyGridTests {
 }
 
 struct AlternatesLayoutTests {
-    static let endings = [".", ".com", ".org", ".net", ".edu"]
+    static let endings = [".com", ".net", ".org", ".edu", ".us"]
 
     @Test(arguments: [CGFloat(375), 402])
-    func aFieldsDotOpensLeftwardWithItselfUnderTheFinger(width: CGFloat) {
+    func theDotComKeyOpensLeftwardWithItselfUnderTheFinger(width: CGFloat) {
         let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, keyboard: .url)
-        let key = grid.slot(for: .character("."))!.frame
+        let key = grid.slot(for: .character(".com"))!.frame
         let layout = AlternatesLayout(options: Self.endings, key: key, width: width)
         #expect(layout.opensLeftward)
         #expect(layout.frame.minX >= 2 && layout.frame.maxX <= width - 2)
@@ -347,7 +373,7 @@ struct AlternatesLayoutTests {
     @Test(arguments: [CGFloat(375), 402])
     func jitterKeepsTheKeysOwnOptionAndACellOfTravelMovesOne(width: CGFloat) {
         let grid = KeyGrid(width: width, layer: .letters, showsGlobe: true, keyboard: .url)
-        let key = grid.slot(for: .character("."))!.frame
+        let key = grid.slot(for: .character(".com"))!.frame
         let layout = AlternatesLayout(options: Self.endings, key: key, width: width)
         let start = key.midX + 9
         #expect(layout.option(atX: start + 3, anchoredAt: start) == 0)

@@ -180,8 +180,7 @@ public final class KeyboardState {
     public var discardConfirmation = DiscardConfirmation()
     /// The key under each finger, and what its long press offers.
     public var press = KeyPress()
-    /// Title for the return key when the field asks for one ("send", "go"); nil shows "return".
-    public var returnKeyTitle: String?
+    public var returnKey = ReturnKeyFace.plain
     public private(set) var hapticCue: KeyboardHapticCue?
 
     public static let levelHistory = 64
@@ -343,4 +342,19 @@ public final class KeyboardState {
         default: break
         }
     }
+}
+
+/// The return key's face for the field's return key type. Where Apple's iOS 27 keyboard draws a
+/// symbol (go, next, search) so does ours; other types show their title.
+public struct ReturnKeyFace: Equatable, Sendable {
+    /// VoiceOver's label, and the drawn title when there's no symbol.
+    public let label: String
+    public let symbol: String?
+
+    public init(label: String, symbol: String? = nil) {
+        self.label = label
+        self.symbol = symbol
+    }
+
+    public static let plain = ReturnKeyFace(label: "Return", symbol: "return")
 }

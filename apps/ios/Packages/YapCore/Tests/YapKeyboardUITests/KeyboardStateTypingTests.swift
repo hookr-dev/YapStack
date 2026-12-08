@@ -15,47 +15,41 @@ struct KeyboardStateTypingTests {
     @Test func theHeightFollowsTheOrientation() {
         let state = KeyboardState()
         state.width = 375
-        #expect(state.height == 235)
+        #expect(state.height == 251)
         state.orientation = .landscape
         state.width = 667
         #expect(state.height == 206)
     }
 
-    /// Measured on iOS 27: the system's band of glass above a keyboard, and Apple's own keyboard,
-    /// whose glass starts 52pt above its first key row and, at 402pt wide, is 328pt tall.
+    /// Measured on iOS 27.2: the system's band of glass above a keyboard, and Apple's own
+    /// keyboard, whose glass starts 52pt above its first key row on every phone.
     private static let systemBand: CGFloat = 17
-    /// The system's row under every keyboard (globe and dictation), below our view.
-    private static let systemBottomRow: CGFloat = 75
     private static let appleGlassToFirstRow: CGFloat = 52
-    private static let appleGlassHeight402: CGFloat = 328
-    /// Ours may be this much taller: Apple's last row ends lower than a keyboard view reaches.
-    private static let glassSlack: CGFloat = 5
 
-    @Test(arguments: [CGFloat(375), 402, 440])
-    func underTheSystemGlassTheFirstRowSitsWhereApplesDoes(width: CGFloat) {
+    /// Per phone width: the system's row under the keyboard (globe and dictation, below our view;
+    /// none on a Home button phone), Apple's glass height, and how far Apple's last key row ends
+    /// above our view's bottom edge. On the 17 Pro it ends 4pt below, where no keyboard view
+    /// reaches, so ours ends at the edge and the keyboard is 4pt taller than Apple's.
+    @Test(arguments: [
+        (CGFloat(375), CGFloat(0), CGFloat(260), CGFloat(4), CGFloat(0)),
+        (402, 75, 328, 0, 4),
+        (440, 75, 347, 7, 0),
+    ])
+    func underTheSystemGlassTheRowsSitWhereApplesDo(width: CGFloat, systemBottomRow: CGFloat, appleGlass: CGFloat, lastRowGap: CGFloat, taller: CGFloat) {
         let state = KeyboardState()
         state.width = width
         state.systemGlassAbove = true
         let firstRow = state.grid.slot(for: .character("q"))!.frame.minY + state.stripHeight
-        #expect(abs(Self.systemBand + firstRow - Self.appleGlassToFirstRow) <= 2)
-        // No bottom inset under the glass: the last row ends at the grid's edge.
+        #expect(abs(Self.systemBand + firstRow - Self.appleGlassToFirstRow) <= 1)
         let lastRow = state.grid.slots.map(\.frame.maxY).max()!
-        #expect(lastRow == state.grid.height)
-    }
-
-    @Test func underTheSystemGlassTheKeyboardIsAboutApplesHeight() {
-        let state = KeyboardState()
-        state.width = 402
-        state.systemGlassAbove = true
-        let ours = Self.systemBand + state.height + Self.systemBottomRow
-        #expect(ours >= Self.appleGlassHeight402)
-        #expect(ours <= Self.appleGlassHeight402 + Self.glassSlack)
+        #expect(state.grid.height - lastRow == lastRowGap)
+        #expect(Self.systemBand + state.height + systemBottomRow == appleGlass + taller)
     }
 
     @Test func theSystemGlassLeavesLandscapeAlone() {
         let state = KeyboardState()
         state.orientation = .landscape
-        state.width = 874
+        state.width = 724
         let plain = state.height
         state.systemGlassAbove = true
         #expect(state.height == plain)
