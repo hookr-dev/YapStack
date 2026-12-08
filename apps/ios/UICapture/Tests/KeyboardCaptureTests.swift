@@ -82,7 +82,7 @@ final class KeyboardCaptureTests: XCTestCase {
                 let states = orientation == "landscape" ? landscapeStates : (host == "message" ? everyState : hostStates)
                 for state in states where onlyStates?.contains(state) ?? true {
                     guard seed(state) else { continue }
-                    Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "menuReady", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
+                    Capture.settle(state.hasPrefix("compact") || state.hasPrefix("menu") || ["recents", "slots", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
                     namer.shot(group: "keyboard", state: state, host: label(host))
                     if state.hasPrefix("menu"), orientation == "portrait", scrollMenu(in: app) {
                         namer.shot(group: "keyboard", state: state + "Scrolled", host: label(host))

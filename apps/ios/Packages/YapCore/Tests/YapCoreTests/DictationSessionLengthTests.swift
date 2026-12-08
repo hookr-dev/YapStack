@@ -32,9 +32,10 @@ struct DictationSessionLengthTests {
         #expect(DictationSessionLength(in: shared) == .oneHour)
         #expect(app.string(forKey: KeyboardPreference.sessionLength) == nil)
 
-        shared.set("fiveMinutes", forKey: KeyboardPreference.sessionLength)
+        app.set("fiveMinutes", forKey: KeyboardPreference.sessionLength)
         KeyboardPreference.moveStoredValue(forKey: KeyboardPreference.sessionLength, from: app, to: shared)
-        #expect(DictationSessionLength(in: shared) == .fiveMinutes)
+        #expect(DictationSessionLength(in: shared) == .oneHour)
+        #expect(app.string(forKey: KeyboardPreference.sessionLength) == nil)
     }
 
     @Test func aLengthTheKeyboardAlreadySharedWinsOverTheAppsOldOne() {

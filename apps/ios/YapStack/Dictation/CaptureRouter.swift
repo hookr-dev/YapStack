@@ -23,6 +23,13 @@ final class CaptureRouter: CaptureCommandHandling {
         await dictation.begin(request)
     }
 
+    /// The keyboard menu's Start: Keyboard dictation becomes Ready without dictating. A refusal
+    /// goes back to the keyboard as the request's failure, as a refused dictation does.
+    func makeReady(for request: DictationRequest) async {
+        let hold = await setDictationSessionHeld(true, canAskForPermission: true)
+        if let failure = hold.failure { dictation.refuse(request, because: failure) }
+    }
+
     func togglePause() {
         guard let active = capture.capture else {
             dictation.togglePause()
@@ -66,6 +73,17 @@ extension RecordingKind {
         switch self {
         case .meeting: .meeting
         case .voiceNote: .voiceNote
+        }
+    }
+}
+
+private extension DictationSessionHold {
+    /// What the keyboard shows when Start couldn't make Keyboard dictation Ready.
+    var failure: DictationFailure? {
+        switch self {
+        case .held, .released: nil
+        case .recording: .captureInProgress
+        case .needsApp, .microphoneUnavailable: .microphoneUnavailable
         }
     }
 }

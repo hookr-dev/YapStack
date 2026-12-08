@@ -456,7 +456,10 @@ final class KeyboardViewController: UIInputViewController {
         state.onStartSession = { [weak self] in
             guard let self else { return }
             state.panel = nil
-            HostAppOpener.open(KeyboardLink.ready.url, from: self)
+            // A refusal comes back as this request's failure, shown in the strip like a dictation's.
+            let request = DictationRequest()
+            writePending(request, startedPrivate: suggestionPolicy.isPrivateField)
+            HostAppOpener.open(KeyboardLink.ready(request).url, from: self)
         }
         state.onSetSessionLength = { [weak self] length in
             KeyboardPreference.shared?.set(length.rawValue, forKey: KeyboardPreference.sessionLength)
@@ -966,6 +969,11 @@ final class KeyboardViewController: UIInputViewController {
         let defaults = exchange == nil ? nil : KeyboardPreference.shared
         state.sessionLength = defaults.map { DictationSessionLength(in: $0) }
         state.dictatesInKeyboardSetting = defaults.map { KeyboardPreference.dictatesInKeyboard(in: $0) }
+        state.sessionStart = if let defaults {
+            defaults.bool(forKey: KeyboardPreference.microphoneDenied) ? .allowMicrophone : .start
+        } else {
+            .allowFullAccess
+        }
     }
 
     private func loadRecent() {

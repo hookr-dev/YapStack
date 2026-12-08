@@ -91,6 +91,8 @@ public enum KeyboardPreference {
     public static let sessionLength = "dictationSessionLength"
     /// The app's microphone permission as the app last saw it, for the keyboard's gate.
     public static let microphoneGranted = "microphoneGranted"
+    /// Set when the microphone was refused, so the keyboard's menu offers Settings instead of Start.
+    public static let microphoneDenied = "microphoneDenied"
     /// The keyboard's face, "typing" or "compact", written by the keyboard itself.
     public static let keyboardFace = "keyboardFace"
     /// The id of the slot the keyboard dictates with, written by the keyboard (`SlotSelection`).
@@ -106,8 +108,7 @@ public enum KeyboardPreference {
     /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.
     public static var shared: UserDefaults? { UserDefaults(suiteName: AppGroup.identifier) }
 
-    /// Moves a value the app kept in its own defaults, before the keyboard could read it, to
-    /// `destination`, unless `destination` already holds one. Running it again changes nothing.
+    /// Moves a value kept in `source` to `destination` unless it already holds one.
     public static func moveStoredValue(forKey key: String, from source: UserDefaults, to destination: UserDefaults) {
         guard let stored = source.object(forKey: key) else { return }
         if destination.object(forKey: key) == nil {
