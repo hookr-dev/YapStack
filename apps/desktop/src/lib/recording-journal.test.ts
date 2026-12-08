@@ -23,13 +23,13 @@ describe("recording journal", () => {
     const events = failover as RecordingJournalEvent[];
     expect(events.map(journalPhrase)).toEqual([
       "Microphone switched to MacBook Pro Microphone",
-      "Computer sound switched to MacBook Pro Speakers",
+      "System audio switched to MacBook Pro Speakers",
       "Microphone switched to AirPods Pro",
-      "Computer sound stayed on MacBook Pro Speakers after a device change",
+      "System audio stayed on MacBook Pro Speakers after a device change",
       "Microphone switched to MacBook Pro Microphone",
-      "Computer sound stayed on MacBook Pro Speakers after a device change",
+      "System audio stayed on MacBook Pro Speakers after a device change",
       "Microphone stayed on MacBook Pro Microphone after a device change",
-      "Computer sound stayed on MacBook Pro Speakers after a device change",
+      "System audio stayed on MacBook Pro Speakers after a device change",
     ]);
   });
 
@@ -57,7 +57,7 @@ describe("recording journal", () => {
     ]);
     const text = formatJournalSession(session);
     expect(text.split("\n")[0]).toBe("Recording log · session abc-123");
-    expect(text).toContain("Recording started (your mic + computer sound)");
+    expect(text).toContain("Recording started (your mic + system audio)");
     expect(text).toContain("Audio saved as MP3 (01:15, encoded in 2.2 s)");
   });
 });
