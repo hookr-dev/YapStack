@@ -165,6 +165,8 @@ public final class KeyboardState {
     public private(set) var levels: [Double] = []
     public var recent: [RecentDictation] = []
     public var showsGlobeKey = true
+    /// The controller reads it from the screen before the first layout.
+    public var phone = KeyGrid.Phone.faceID
     public var shift = ShiftLatch(.once)
     public var layer: TypingRules.Layer = .letters
     public var suggestions: SuggestionSlots = .empty
@@ -205,12 +207,18 @@ public final class KeyboardState {
 
     /// Strip plus the key area, or the compact area. A panel needs the key area's height.
     public var height: CGFloat {
-        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: underSystemGlass).height
+        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: underSystemGlass, phone: phone).height
         return stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
     }
 
+    /// What holding a character key offers. Only the letters carry the field's keys, so on the
+    /// other layers `.` keeps its plain alternates.
+    public func alternates(for character: String) -> [String]? {
+        KeyAlternates.alternates(for: displayed(character), in: layer == .letters ? fieldKeyboard : .other)
+    }
+
     public var grid: KeyGrid {
-        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard, systemGlassAbove: underSystemGlass)
+        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard, systemGlassAbove: underSystemGlass, phone: phone)
     }
 
     /// The strip's slots, from the resolver in YapCore.
@@ -344,17 +352,39 @@ public final class KeyboardState {
     }
 }
 
-/// The return key's face for the field's return key type. Where Apple's iOS 27 keyboard draws a
-/// symbol (go, next, search) so does ours; other types show their title.
+/// The return key's face for the field's return key type, as Apple's iOS 27 keyboard draws it:
+/// a symbol for every type. Where Apple fills the key with its blue, ours is an action key,
+/// filled with capture amber.
 public struct ReturnKeyFace: Equatable, Sendable {
-    /// VoiceOver's label, and the drawn title when there's no symbol.
+    /// VoiceOver's label.
     public let label: String
-    public let symbol: String?
+    public let symbol: String
+    public let isAction: Bool
 
-    public init(label: String, symbol: String? = nil) {
+    public init(label: String, symbol: String, isAction: Bool = false) {
         self.label = label
         self.symbol = symbol
+        self.isAction = isAction
     }
 
     public static let plain = ReturnKeyFace(label: "Return", symbol: "return")
+    public static let go = ReturnKeyFace(label: "go", symbol: "arrow.right", isAction: true)
+
+    /// Apple's iOS 27 return key for a `UIReturnKeyType` raw value, as the capture harness's
+    /// `returnkeys` pass shot it in light and dark. Nil for the default type.
+    public static func forReturnKeyType(_ rawValue: Int) -> ReturnKeyFace? {
+        let search = ReturnKeyFace(label: "search", symbol: "magnifyingglass", isAction: true)
+        return switch rawValue {
+        case 1: go
+        case 2, 6, 8: search
+        case 3: ReturnKeyFace(label: "join", symbol: "arrow.right", isAction: true)
+        case 4: ReturnKeyFace(label: "next", symbol: "chevron.right")
+        case 5: ReturnKeyFace(label: "route", symbol: "arrow.right", isAction: true)
+        case 7: ReturnKeyFace(label: "send", symbol: "arrow.up", isAction: true)
+        case 9: ReturnKeyFace(label: "done", symbol: "checkmark", isAction: true)
+        case 10: ReturnKeyFace(label: "emergency call", symbol: "phone", isAction: true)
+        case 11: ReturnKeyFace(label: "continue", symbol: "chevron.right")
+        default: nil
+        }
+    }
 }
