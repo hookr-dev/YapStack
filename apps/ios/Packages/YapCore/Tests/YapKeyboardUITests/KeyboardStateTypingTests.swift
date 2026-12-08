@@ -24,6 +24,37 @@ struct KeyboardStateTypingTests {
         #expect(KeyboardState().returnKey == .plain)
     }
 
+    /// Apple greys return while a field that asks for text (`enablesReturnKeyAutomatically`) is empty.
+    @Test func returnWaitsForTextOnlyWhereTheFieldAsks() {
+        #expect(!ReturnKeyFace.isEnabled(enablesAutomatically: true, hasText: false))
+        #expect(ReturnKeyFace.isEnabled(enablesAutomatically: true, hasText: true))
+        #expect(ReturnKeyFace.isEnabled(enablesAutomatically: false, hasText: false))
+        #expect(KeyboardState().returnKeyEnabled)
+    }
+
+    @Test func aDigitPadIgnoresShiftLayersAndLongPresses() {
+        let state = KeyboardState()
+        state.fieldKeyboard = .decimalPad
+        state.shift = ShiftLatch(.locked)
+        state.layer = .numbers
+        #expect(state.displayed("5") == "5")
+        #expect(state.alternates(for: "0") == nil)
+        #expect(state.grid.slot(for: .character(".")) != nil)
+        #expect(state.grid.slot(for: .layer(.letters)) == nil)
+    }
+
+    @Test func aDigitPadResizesTheKeyboard() {
+        let state = KeyboardState()
+        var changes = 0
+        state.onLayoutChange = { changes += 1 }
+        let letters = state.height
+        state.fieldKeyboard = .numberPad
+        #expect(changes == 1)
+        #expect(state.height == letters + 5)
+        state.fieldKeyboard = .numberPad
+        #expect(changes == 1)
+    }
+
     @Test func onlyTheLettersDotOffersDomainEndings() {
         let state = KeyboardState()
         state.fieldKeyboard = .email
