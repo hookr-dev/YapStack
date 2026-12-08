@@ -165,6 +165,8 @@ public final class KeyboardState {
     public private(set) var levels: [Double] = []
     public var recent: [RecentDictation] = []
     public var showsGlobeKey = true
+    /// The controller reads it from the screen before the first layout.
+    public var phone = KeyGrid.Phone.faceID
     public var shift = ShiftLatch(.once)
     public var layer: TypingRules.Layer = .letters
     public var suggestions: SuggestionSlots = .empty
@@ -205,7 +207,7 @@ public final class KeyboardState {
 
     /// Strip plus the key area, or the compact area. A panel needs the key area's height.
     public var height: CGFloat {
-        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: underSystemGlass).height
+        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: underSystemGlass, phone: phone).height
         return stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
     }
 
@@ -216,7 +218,7 @@ public final class KeyboardState {
     }
 
     public var grid: KeyGrid {
-        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard, systemGlassAbove: underSystemGlass)
+        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard, systemGlassAbove: underSystemGlass, phone: phone)
     }
 
     /// The strip's slots, from the resolver in YapCore.
