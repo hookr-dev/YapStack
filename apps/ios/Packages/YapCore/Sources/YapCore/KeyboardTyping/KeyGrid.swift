@@ -8,7 +8,7 @@ import Foundation
 /// The bottom row follows the field: URL fields swap the space bar for `.`, `/` and `.com`, email
 /// fields shrink it for `@` and `.`, and web search fields put a `.` before a narrower return key.
 /// Apple's emoji key has no counterpart here, so its room goes to the space bar, or to the URL
-/// row's three keys.
+/// row's three keys. Number and decimal fields get Apple's digit pad instead of the rows.
 ///
 /// Every key has a hit frame as well as its drawn frame. Hit frames tile the whole grid, so a
 /// touch in the gap between two keys goes to the nearer one and no touch is dead.
@@ -72,13 +72,32 @@ public struct KeyGrid: Equatable, Sendable {
 
         /// `systemGlassAbove`: the system draws a band of keyboard glass above the input view
         /// (iOS 27, in portrait), which the keyboard's own height comes on top of.
-        public static func `for`(width: CGFloat, orientation: Orientation, systemGlassAbove: Bool = false, phone: Phone = .faceID) -> Metrics {
-            switch (orientation, phone.systemRowBelow) {
+        public static func `for`(
+            width: CGFloat, orientation: Orientation, systemGlassAbove: Bool = false, phone: Phone = .faceID,
+            keyboard: FieldTraits.Keyboard = .other
+        ) -> Metrics {
+            let letters = switch (orientation, phone.systemRowBelow) {
             case (.portrait, false): homeButtonPortrait(underGlass: systemGlassAbove)
             case (.portrait, true): faceIDPortrait(width: width, underGlass: systemGlassAbove, rowScale: phone.rowScale)
-            case (.landscape, false): .landscapeFullWidth
+            case (.landscape, false): Metrics.landscapeFullWidth
             case (.landscape, true): faceIDLandscape(rowScale: phone.rowScale)
             }
+            return keyboard.isDigitPad ? letters.digitPad(width: width, orientation: orientation, phone: phone) : letters
+        }
+
+        /// Apple's digit pad keys are taller than its letters on the same pitch: 48pt on 54 in
+        /// portrait (50 on 56 from 408pt wide), 34pt on 40 in landscape, on every phone measured.
+        /// The pad keeps the letters' top and bottom insets, so its last row ends where theirs does
+        /// and the strip stays above it.
+        func digitPad(width: CGFloat, orientation: Orientation, phone: Phone) -> Metrics {
+            let keyHeight: CGFloat = switch orientation {
+            case .portrait: (phone.systemRowBelow && width >= 408 ? 50 : 48) * phone.rowScale
+            case .landscape: 34 * phone.rowScale
+            }
+            return Metrics(
+                keyHeight: keyHeight, rowPitch: rowPitch, topInset: topInset, bottomInset: bottomInset,
+                sideInset: sideInset, keyGap: 6
+            )
         }
 
         /// Apple's portrait rows on a Home button phone: 42pt keys on a 54pt pitch, the last row
@@ -152,7 +171,7 @@ public struct KeyGrid: Equatable, Sendable {
             sideKey = portrait ? 1.25 : 1
             returnKey = keyboard == .webSearch ? (portrait ? 1.75 : 1.4) : (portrait ? 2.5 : 2)
             middle = switch keyboard {
-            case .other: [(.space, nil)]
+            case .other, .numberPad, .decimalPad: [(.space, nil)]
             case .url: [(.character("."), nil), (.character("/"), nil), (.character(".com"), nil)]
             case .email: [(.space, nil), (.character("@"), portrait ? 1.25 : 1), (.character("."), portrait ? 1.25 : 1)]
             case .webSearch: [(.space, nil), (.character("."), portrait ? 1 : 0.8)]
@@ -167,11 +186,19 @@ public struct KeyGrid: Equatable, Sendable {
         orientation: Orientation = .portrait,
         keyboard: FieldTraits.Keyboard = .other,
         systemGlassAbove: Bool = false,
-        phone: Phone = .faceID
+        phone: Phone = .faceID,
+        decimalSeparator: String = "."
     ) {
         self.width = width
-        let metrics = Metrics.for(width: width, orientation: orientation, systemGlassAbove: systemGlassAbove, phone: phone)
+        let metrics = Metrics.for(width: width, orientation: orientation, systemGlassAbove: systemGlassAbove, phone: phone, keyboard: keyboard)
         self.metrics = metrics
+        if keyboard.isDigitPad {
+            slots = Self.digitPad(
+                width: width, metrics: metrics, orientation: orientation, phone: phone,
+                corner: keyboard == .decimalPad ? .character(decimalSeparator) : showsGlobe ? .globe : nil
+            )
+            return
+        }
         let rows = switch layer {
         case .letters: Self.letterRows
         case .numbers: Self.numberRows
@@ -240,6 +267,50 @@ public struct KeyGrid: Equatable, Sendable {
         slots = Self.tile(rowFrames, width: width, metrics: metrics)
     }
 
+    /// Apple's digit pad: three columns of 1 to 9, then the corner key, 0 and delete. The corner
+    /// holds the decimal separator on a decimal pad and is blank on a number pad, where ours puts
+    /// the globe when the system asks for one. Each key's hit frame is its whole cell, and a blank
+    /// cell types nothing.
+    ///
+    /// Columns are `(width - leading - trailing + gap) / 3` wide, each key a gap narrower, as
+    /// measured: in portrait 14px from the left edge (9px on a Home button phone) and 6pt from the
+    /// right; in landscape on a Face ID phone 150pt in from each side of the keyboard view; in
+    /// landscape on a Home button phone from the left edge to 6pt from the right.
+    private static func digitPad(width: CGFloat, metrics: Metrics, orientation: Orientation, phone: Phone, corner: Key?) -> [Slot] {
+        let (leading, trailing): (CGFloat, CGFloat) = switch (orientation, phone.systemRowBelow) {
+        case (.portrait, true): (14.0 / 3, 6)
+        case (.portrait, false): (4.5, 6)
+        case (.landscape, true): (150, 150)
+        case (.landscape, false): (0, 6)
+        }
+        let pitch = (width - leading - trailing + metrics.keyGap) / 3
+        let rows: [[Key?]] = [
+            ["1", "2", "3"].map { .character($0) },
+            ["4", "5", "6"].map { .character($0) },
+            ["7", "8", "9"].map { .character($0) },
+            [corner, .character("0"), .delete],
+        ]
+        let halfRowGap = (metrics.rowPitch - metrics.keyHeight) / 2
+        var slots: [Slot] = []
+        for (row, keys) in rows.enumerated() {
+            let y = metrics.topInset + CGFloat(row) * metrics.rowPitch
+            let top = row == 0 ? 0 : y - halfRowGap
+            let bottom = row == rows.count - 1 ? metrics.height : y + metrics.keyHeight + halfRowGap
+            for (column, key) in keys.enumerated() {
+                guard let key else { continue }
+                let x = leading + CGFloat(column) * pitch
+                let left = column == 0 ? 0 : x - metrics.keyGap / 2
+                let right = column == keys.count - 1 ? width : x + pitch - metrics.keyGap / 2
+                slots.append(Slot(
+                    key: key,
+                    frame: CGRect(x: x, y: y, width: pitch - metrics.keyGap, height: metrics.keyHeight),
+                    hitFrame: CGRect(x: left, y: top, width: right - left, height: bottom - top)
+                ))
+            }
+        }
+        return slots
+    }
+
     /// Hit frames: each row's band reaches halfway into the gaps above and below (the outer rows
     /// to the grid's edges), and each key reaches halfway to its neighbours (the outer keys to
     /// the sides).
@@ -260,9 +331,10 @@ public struct KeyGrid: Equatable, Sendable {
     }
 
     /// The key under a touch. A point outside the grid goes to the nearest key, so a touch that
-    /// starts on the edge still types.
+    /// starts on the edge still types; a blank cell inside it, as on a number pad, types nothing.
     public func slot(at point: CGPoint) -> Slot? {
         if let hit = slots.first(where: { $0.hitFrame.contains(point) }) { return hit }
+        guard !CGRect(x: 0, y: 0, width: width, height: height).contains(point) else { return nil }
         return slots.min { distance($0.hitFrame, point) < distance($1.hitFrame, point) }
     }
 

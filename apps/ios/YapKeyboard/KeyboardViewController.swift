@@ -70,7 +70,6 @@ final class KeyboardViewController: UIInputViewController {
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
         view.addSubview(host.view)
-        state.phone = currentPhone()
         let height = view.heightAnchor.constraint(equalToConstant: state.height)
         // Below required, so the system's own sizing pass never fights it.
         height.priority = .required - 1
@@ -83,6 +82,7 @@ final class KeyboardViewController: UIInputViewController {
             height,
         ])
         host.didMove(toParent: self)
+        state.decimalSeparator = Locale.current.decimalSeparator ?? "."
 
         observers = [
             DarwinNotificationObserver(name: DictationSignal.sessionChanged) { [weak self] in
@@ -112,7 +112,7 @@ final class KeyboardViewController: UIInputViewController {
         state.face = Self.storedFace
         // The keyboard may have gone away in the other orientation.
         state.orientation = orientation
-        state.phone = currentPhone()
+        if let phone = currentPhone() { state.phone = phone }
         appliesLayoutInstantly = false
         heightConstraint?.constant = state.height
         memory.sample("appear")
@@ -138,20 +138,25 @@ final class KeyboardViewController: UIInputViewController {
         documentConnected = false
     }
 
-    /// The phone this keyboard is on, from its screen. Before the view has a window the main screen
-    /// stands in, so the first height is already the right row class.
-    private func currentPhone() -> KeyGrid.Phone {
-        let screen = view.window?.screen ?? UIScreen.main
-        return KeyGrid.Phone(screenSize: screen.bounds.size, scale: screen.scale, nativeScale: screen.nativeScale)
+    /// The phone this keyboard is on, from its window's screen. The view has a window from its first
+    /// layout pass, before the system first sizes the keyboard, so the first height is already the
+    /// phone's.
+    private func currentPhone() -> KeyGrid.Phone? {
+        view.window?.windowScene.map {
+            KeyGrid.Phone(screenSize: $0.screen.bounds.size, scale: $0.screen.scale, nativeScale: $0.screen.nativeScale)
+        }
     }
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        let phone = currentPhone()
-        if view.bounds.width > 0, view.bounds.width != state.width || orientation != state.orientation || phone != state.phone {
+        let phone = currentPhone() ?? state.phone
+        if phone != state.phone {
+            state.phone = phone
+            heightConstraint?.constant = state.height
+        }
+        if view.bounds.width > 0, view.bounds.width != state.width || orientation != state.orientation {
             state.width = view.bounds.width
             state.orientation = orientation
-            state.phone = phone
             heightConstraint?.constant = state.height
         }
         guard documentConnected else { return }
@@ -225,6 +230,9 @@ final class KeyboardViewController: UIInputViewController {
     /// After every keystroke and document change: the auto-capital and the suggestions.
     private func refreshTyping() {
         let context = documentContext
+        state.returnKeyEnabled = ReturnKeyFace.isEnabled(
+            enablesAutomatically: textDocumentProxy.enablesReturnKeyAutomatically == true, hasText: textDocumentProxy.hasText
+        )
         TypingSuggestions.session.observe(context)
         state.shift.autoCapitalize(AutoCapitalization.shouldCapitalize(mode: autocapitalization, before: context.before))
         // In-keyboard dictation holds the microphone; the spell checker stays released until it ends.
@@ -252,6 +260,8 @@ final class KeyboardViewController: UIInputViewController {
         case .URL: .url
         case .webSearch: .webSearch
         case .emailAddress: .email
+        case .numberPad, .asciiCapableNumberPad: .numberPad
+        case .decimalPad: .decimalPad
         default: .other
         }
     }
@@ -295,6 +305,7 @@ final class KeyboardViewController: UIInputViewController {
             }
             state.layer = TypingRules.layer(after: " ", on: state.layer)
         case .return:
+            guard state.returnKeyEnabled else { return }
             state.typed()
             correction = autocorrect(endingWith: "\n")
             textDocumentProxy.insertText("\n")

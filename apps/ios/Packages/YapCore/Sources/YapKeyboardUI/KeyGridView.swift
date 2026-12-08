@@ -41,13 +41,24 @@ private struct KeyCap: View {
             .accessibilityElement()
             .accessibilityLabel(accessibilityLabel)
             .accessibilityAddTraits(.isKeyboardKey)
+            .disabled(slot.key == .return && !state.returnKeyEnabled)
             .accessibilityAction { activate() }
     }
 
     /// Every key is a letter-key face, as on Apple's iOS 26 keyboard; a pressed function key darkens.
+    /// A digit pad draws only its digits as keys, as Apple's does: the separator, globe and delete
+    /// sit on the glass, and a pressed digit darkens since it shows no balloon.
     private func fill(isDown: Bool) -> Color {
-        switch slot.key {
+        if state.fieldKeyboard.isDigitPad {
+            return switch slot.key {
+            case let .character(character) where character.first?.isNumber == true:
+                isDown ? KeyboardPalette.pressedLetterKey : KeyboardPalette.letterKey
+            default: isDown ? KeyboardPalette.letterKey : .clear
+            }
+        }
+        return switch slot.key {
         case .character: KeyboardPalette.letterKey
+        case .return where !state.returnKeyEnabled: KeyboardPalette.disabledKey
         case .return where state.returnKey.isAction: isDown ? KeyboardPalette.pressedActionKey : KeyboardPalette.actionKey
         default: isDown ? KeyboardPalette.pressedLetterKey : KeyboardPalette.letterKey
         }
@@ -55,6 +66,8 @@ private struct KeyCap: View {
 
     @ViewBuilder private var glyph: some View {
         switch slot.key {
+        case let .character(character) where state.fieldKeyboard.isDigitPad:
+            PadKeyFace(character: character, landscape: state.orientation == .landscape)
         case let .character(character):
             Text(state.displayed(character))
                 .font(.system(size: character.count > 1 ? 18 : state.layer == .letters ? 25 : 23, weight: .regular))
@@ -62,7 +75,7 @@ private struct KeyCap: View {
         case .shift:
             Image(systemName: shiftSymbol).font(.system(size: 19, weight: .medium))
         case .delete:
-            Image(systemName: "delete.left").font(.system(size: 19, weight: .regular))
+            Image(systemName: "delete.left").font(.system(size: state.fieldKeyboard.isDigitPad ? 22 : 19, weight: .regular))
         case let .layer(target):
             Text(Self.layerTitle(target, from: state.layer)).font(.system(size: 17))
         case .globe:
@@ -72,8 +85,13 @@ private struct KeyCap: View {
             Color.clear
         case .return:
             Image(systemName: state.returnKey.symbol).font(.system(size: 19))
-                .foregroundStyle(state.returnKey.isAction ? KeyboardPalette.onActionKey : KeyboardPalette.glyph)
+                .foregroundStyle(returnGlyph)
         }
+    }
+
+    private var returnGlyph: Color {
+        if !state.returnKeyEnabled { return KeyboardPalette.tertiaryGlyph }
+        return state.returnKey.isAction ? KeyboardPalette.onActionKey : KeyboardPalette.glyph
     }
 
     private var shiftSymbol: String {
@@ -110,6 +128,38 @@ private struct KeyCap: View {
         default: state.onKey(slot.key, nil)
         }
     }
+}
+
+/// A digit pad key: the digit over its telephone letters, as Apple's number pad draws it.
+private struct PadKeyFace: View {
+    let character: String
+    /// Landscape keys are short, so Apple sets the letters beside the digit instead of under it.
+    let landscape: Bool
+
+    var body: some View {
+        if character.first?.isNumber == true {
+            let letters = Text(Self.letters[character] ?? "").font(.system(size: landscape ? 8 : 9.5, weight: .semibold)).tracking(1.6)
+            if landscape {
+                // 1 and 0 stay centred; the others centre the digit and letters together, as Apple's do.
+                HStack(spacing: 6) {
+                    Text(character).font(.system(size: 21))
+                    if Self.letters[character] != nil { letters }
+                }
+            } else {
+                // 1 and 0 keep the letters' line, empty, so every digit sits at one height.
+                VStack(spacing: -2) {
+                    Text(character).font(.system(size: 26))
+                    letters.frame(height: 12)
+                }
+            }
+        } else {
+            Text(character).font(.system(size: landscape ? 21 : 26))
+        }
+    }
+
+    static let letters = [
+        "2": "ABC", "3": "DEF", "4": "GHI", "5": "JKL", "6": "MNO", "7": "PQRS", "8": "TUV", "9": "WXYZ",
+    ]
 }
 
 /// Draws over the whole keyboard (strip included) so the top row's balloon has room to rise
@@ -306,7 +356,8 @@ final class KeyTouchView: UIView {
             case .globe:
                 state.inputModeController?.handleInputModeList(from: self, with: event ?? UIEvent())
             case let .character(character):
-                state.press.balloon = slot.key
+                // A digit pad's key darkens instead, as Apple's does.
+                if !state.fieldKeyboard.isDigitPad { state.press.balloon = slot.key }
                 if state.alternates(for: character) != nil {
                     tracked.longPress = timer(after: Self.alternatesDelay) { [weak self] in self?.showAlternates(for: touch) }
                 }
@@ -344,7 +395,7 @@ final class KeyTouchView: UIView {
                 tracked.longPress?.invalidate()
                 state.press.down.remove(tracked.key)
                 state.press.down.insert(slot.key)
-                state.press.balloon = slot.key
+                if !state.fieldKeyboard.isDigitPad { state.press.balloon = slot.key }
                 tracked.key = slot.key
                 self.touches[id] = tracked
             } else if tracked.key == .space, tracked.longPress != nil, abs(point.x - tracked.start.x) > 16 {

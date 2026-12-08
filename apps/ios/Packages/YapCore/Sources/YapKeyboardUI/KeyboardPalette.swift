@@ -16,6 +16,8 @@ enum KeyboardPalette {
     static let functionKey = dynamic(light: 0xACB1BA, dark: 0x46464A)
     /// A pressed key lightens in dark, so it stays visible against the darker key fill.
     static let pressedLetterKey = dynamic(light: 0xACB1BA, dark: 0x6C6C70)
+    /// A return key waiting for text: Apple greys it, grey on grey, rather than fill it.
+    static let disabledKey = pressedLetterKey
     /// A control raised off glass (the strip's capsules and marked suggestion) keeps the lighter
     /// dark fill: against the glass the key fill would fall below 3:1.
     static let raisedControl = dynamic(light: 0xFFFFFF, dark: 0x6C6C70)

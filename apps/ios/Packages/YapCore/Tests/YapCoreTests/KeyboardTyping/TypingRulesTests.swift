@@ -180,6 +180,8 @@ struct SuggestionTests {
         #expect(!SuggestionPolicy(isURLOrEmail: true).allowsSuggestions)
         #expect(!SuggestionPolicy(isOneTimeCode: true).allowsSuggestions)
         #expect(!SuggestionPolicy(autocorrectionDisabled: true).allowsSuggestions)
+        #expect(!SuggestionPolicy(FieldTraits(keyboard: .numberPad)).allowsSuggestions)
+        #expect(!SuggestionPolicy(FieldTraits(keyboard: .decimalPad)).allowsSuggestions)
     }
 
     @Test func alternatesStartWithTheKeyAndFollowItsCase() {
@@ -460,6 +462,83 @@ struct KeyGridTests {
         #expect(numbers.slot(for: .layer(.symbols)) != nil)
         #expect(numbers.slot(for: .globe) == nil)
         #expect(numbers.slot(for: .shift) == nil)
+    }
+}
+
+struct DigitPadTests {
+    /// Apple's digit pad on the iOS 27.2 simulator, from screenshots (drawn key x and width) and
+    /// accessibility frames (row pitch), in the keyboard view's points. Face ID landscape frames
+    /// are shifted by the input view's left edge (75pt on the 17 Pro, 117pt on the 17 Pro Max).
+    static let applePads: [(CGFloat, KeyGrid.Orientation, KeyGrid.Phone, [(x: CGFloat, width: CGFloat)], CGFloat, CGFloat)] = [
+        (375, .portrait, .homeButton, [(4.5, 117.5), (128.0, 117.5), (251.5, 117.5)], 48, 54),
+        (402, .portrait, .faceID, [(4.7, 126.3), (137.0, 126.7), (269.7, 126.3)], 48, 54),
+        (440, .portrait, .faceID, [(4.7, 139.0), (149.7, 139.3), (295.0, 139.0)], 50, 56),
+        (667, .landscape, .homeButton, [(0, 216.5), (222.5, 216.0), (444.5, 216.5)], 34, 40),
+        (724, .landscape, .faceID, [(150, 137.3), (293.3, 137.3), (436.7, 137.3)], 34, 40),
+        (722, .landscape, .faceID, [(150, 136.7), (292.7, 136.7), (435.3, 136.7)], 34, 40),
+    ]
+
+    @Test(arguments: applePads)
+    func padKeysMatchApples(
+        width: CGFloat, orientation: KeyGrid.Orientation, phone: KeyGrid.Phone,
+        columns: [(x: CGFloat, width: CGFloat)], keyHeight: CGFloat, pitch: CGFloat
+    ) {
+        for keyboard in [FieldTraits.Keyboard.numberPad, .decimalPad] {
+            let grid = KeyGrid(width: width, layer: .letters, showsGlobe: false, orientation: orientation, keyboard: keyboard, systemGlassAbove: orientation == .portrait, phone: phone)
+            let rows = [["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]]
+            for (row, labels) in rows.enumerated() {
+                for (column, label) in labels.enumerated() {
+                    let frame = grid.slot(for: .character(label))!.frame
+                    #expect(abs(frame.minX - columns[column].x) <= 0.5, "\(width) \(label) x \(frame.minX)")
+                    #expect(abs(frame.width - columns[column].width) <= 0.5, "\(width) \(label) width \(frame.width)")
+                    #expect(frame.height == keyHeight, "\(width) \(label)")
+                    #expect(frame.minY == grid.slot(for: .character("1"))!.frame.minY + CGFloat(row) * pitch)
+                }
+            }
+            #expect(abs(grid.slot(for: .character("0"))!.frame.minX - columns[1].x) <= 0.5)
+            #expect(abs(grid.slot(for: .delete)!.frame.minX - columns[2].x) <= 0.5)
+        }
+    }
+
+    @Test func theCornerHoldsTheSeparatorOrTheGlobe() {
+        let decimal = KeyGrid(width: 402, layer: .letters, showsGlobe: true, keyboard: .decimalPad, decimalSeparator: ",")
+        #expect(decimal.slots.map(\.key) == ["1", "2", "3", "4", "5", "6", "7", "8", "9", ",", "0"].map { .character($0) } + [.delete])
+        let number = KeyGrid(width: 375, layer: .letters, showsGlobe: true, keyboard: .numberPad, phone: .homeButton)
+        #expect(number.slot(for: .globe)!.frame.minX == number.slot(for: .character("7"))!.frame.minX)
+        let faceID = KeyGrid(width: 402, layer: .letters, showsGlobe: false, keyboard: .numberPad)
+        #expect(faceID.slots.count == 11)
+        #expect(faceID.slot(for: .return) == nil && faceID.slot(for: .space) == nil)
+    }
+
+    /// Apple's blank corner on a number pad is a dead key; every other point is a key's.
+    @Test(arguments: [(CGFloat(402), KeyGrid.Orientation.portrait, KeyGrid.Phone.faceID), (724, .landscape, .faceID), (667, .landscape, .homeButton)])
+    func padHitFramesTileTheGridAndTheBlankCornerTypesNothing(width: CGFloat, orientation: KeyGrid.Orientation, phone: KeyGrid.Phone) {
+        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: false, orientation: orientation, keyboard: .numberPad, phone: phone)
+        let zero = grid.slot(for: .character("0"))!
+        let seven = grid.slot(for: .character("7"))!
+        var y: CGFloat = 0.5
+        while y < grid.height {
+            var x: CGFloat = 0.5
+            while x < grid.width {
+                let point = CGPoint(x: x, y: y)
+                let hits = grid.slots.filter { $0.hitFrame.contains(point) }
+                let inCorner = x < zero.hitFrame.minX && y >= seven.hitFrame.maxY
+                #expect(hits.count == (inCorner ? 0 : 1), "\(x),\(y)")
+                if inCorner { #expect(grid.slot(at: point) == nil) }
+                x += 3
+            }
+            y += 3
+        }
+        #expect(grid.slot(at: CGPoint(x: zero.frame.midX, y: grid.height + 5))?.key == .character("0"))
+    }
+
+    /// The pad's rows end where the letters' do, so only the key height adds to the keyboard.
+    @Test(arguments: [(CGFloat(375), KeyGrid.Phone.homeButton), (402, .faceID), (440, .faceID)])
+    func thePadKeepsTheLettersInsets(width: CGFloat, phone: KeyGrid.Phone) {
+        let letters = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone)
+        let pad = KeyGrid.Metrics.for(width: width, orientation: .portrait, systemGlassAbove: true, phone: phone, keyboard: .numberPad)
+        #expect(pad.topInset == letters.topInset && pad.bottomInset == letters.bottomInset && pad.rowPitch == letters.rowPitch)
+        #expect(pad.height - letters.height == pad.keyHeight - letters.keyHeight)
     }
 }
 

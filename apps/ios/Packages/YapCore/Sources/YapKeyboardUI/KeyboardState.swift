@@ -152,8 +152,12 @@ public final class KeyboardState {
     public var width: CGFloat = 402
     /// The controller sets it from the host's vertical size class.
     public var orientation: KeyGrid.Orientation = .portrait
-    /// The host field's keyboard type, which picks the letters' bottom row.
-    public var fieldKeyboard: FieldTraits.Keyboard = .other
+    /// The host field's keyboard type, which picks the letters' bottom row, or a digit pad.
+    public var fieldKeyboard: FieldTraits.Keyboard = .other {
+        didSet { if fieldKeyboard != oldValue { onLayoutChange() } }
+    }
+    /// The decimal pad's separator key, from the user's region.
+    public var decimalSeparator = "."
     /// Whether a warm session holds the microphone, so a tap dictates here instead of opening YapStack.
     public var availability: DictationAvailability = .cold
     /// With no warm session, whether a tap dictates in the keyboard itself rather than opening YapStack.
@@ -183,6 +187,9 @@ public final class KeyboardState {
     /// The key under each finger, and what its long press offers.
     public var press = KeyPress()
     public var returnKey = ReturnKeyFace.plain
+    /// False while the field asks for text before return works (`enablesReturnKeyAutomatically`)
+    /// and has none: the key greys and does nothing, as Apple's does.
+    public var returnKeyEnabled = true
     public private(set) var hapticCue: KeyboardHapticCue?
 
     public static let levelHistory = 64
@@ -207,18 +214,22 @@ public final class KeyboardState {
 
     /// Strip plus the key area, or the compact area. A panel needs the key area's height.
     public var height: CGFloat {
-        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: underSystemGlass, phone: phone).height
+        let grid = KeyGrid.Metrics.for(width: width, orientation: orientation, systemGlassAbove: underSystemGlass, phone: phone, keyboard: fieldKeyboard).height
         return stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
     }
 
     /// What holding a character key offers. Only the letters carry the field's keys, so on the
-    /// other layers `.` keeps its plain alternates.
+    /// other layers `.` keeps its plain alternates. A digit pad's keys offer nothing, as Apple's don't.
     public func alternates(for character: String) -> [String]? {
-        KeyAlternates.alternates(for: displayed(character), in: layer == .letters ? fieldKeyboard : .other)
+        guard !fieldKeyboard.isDigitPad else { return nil }
+        return KeyAlternates.alternates(for: displayed(character), in: layer == .letters ? fieldKeyboard : .other)
     }
 
     public var grid: KeyGrid {
-        KeyGrid(width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard, systemGlassAbove: underSystemGlass, phone: phone)
+        KeyGrid(
+            width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard,
+            systemGlassAbove: underSystemGlass, phone: phone, decimalSeparator: decimalSeparator
+        )
     }
 
     /// The strip's slots, from the resolver in YapCore.
@@ -264,7 +275,7 @@ public final class KeyboardState {
     /// A character key's text as it types now: upper case while shifted, on the letters. A key
     /// that types several characters, such as `.com`, never shifts.
     public func displayed(_ character: String) -> String {
-        layer == .letters && isUppercase && character.count == 1 ? character.uppercased() : character
+        layer == .letters && isUppercase && character.count == 1 && !fieldKeyboard.isDigitPad ? character.uppercased() : character
     }
 
     /// A keystroke clears the receipt of the last insert and any waiting chip, as typing past a
@@ -368,6 +379,11 @@ public struct ReturnKeyFace: Equatable, Sendable {
     }
 
     public static let plain = ReturnKeyFace(label: "Return", symbol: "return")
+
+    /// A field with `enablesReturnKeyAutomatically` disables return until it has text.
+    public static func isEnabled(enablesAutomatically: Bool, hasText: Bool) -> Bool {
+        !enablesAutomatically || hasText
+    }
     public static let go = ReturnKeyFace(label: "go", symbol: "arrow.right", isAction: true)
 
     /// Apple's iOS 27 return key for a `UIReturnKeyType` raw value. Nil for the default type.

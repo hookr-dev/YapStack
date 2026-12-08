@@ -34,8 +34,10 @@ The device types default to iPhone SE (3rd generation), iPhone 17 Pro and iPhone
 - `notes`: a full-screen text view with a formatting toolbar as its input accessory, as Notes has;
 - `search`: a search bar;
 - `websearch`: a text field for a web address or a search, as a browser's address bar has;
+- `searchfield`: an empty web search field asking for Search, which greys its return key until it has text;
 - `url`: a URL field;
 - `email`: an email field;
+- `numberpad`, `decimalpad`, `asciinumberpad`: empty digit fields;
 - `returnkey`: a text field holding text, with the return key type given by `-returnKeyType`.
 
 Each pass also shoots Apple's keyboard in the same host, for reference. Apple's accessibility tree is saved in both orientations, and ours in the idle state, so the two keyboards' key frames can be compared.
