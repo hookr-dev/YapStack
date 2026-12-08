@@ -25,6 +25,7 @@ import {
 } from "@/lib/events";
 import { useShellPresence } from "@/hooks/useShellPresence";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
+import { HUD_SHADOW } from "@/lib/hud";
 import { cn, isMac } from "@/lib/utils";
 import {
   INITIAL,
@@ -62,6 +63,9 @@ import {
   startCountdown,
   type Countdown,
 } from "./toast";
+
+/** The pill's hud shadow and its hairline edge. */
+const PILL_SHADOW = `${HUD_SHADOW}, inset 0 0 0 0.5px var(--hud-edge)`;
 
 /** How long the card opens by itself when something needs the user. */
 export const BLOCKED_CARD_MS = 3200;
@@ -698,8 +702,8 @@ export function AmbientSurface({
   return (
     <div
       {...surfaceProps}
-      style={top ? { top: near } : { bottom: near }}
-      className="absolute left-1/2 -translate-x-1/2 overflow-hidden bg-hud text-xs font-semibold text-hud-foreground shadow-[0_6px_18px_oklch(0_0_0/28%),inset_0_0_0_0.5px_var(--hud-edge)] select-none"
+      style={{ ...(top ? { top: near } : { bottom: near }), boxShadow: PILL_SHADOW }}
+      className="absolute left-1/2 -translate-x-1/2 overflow-hidden bg-hud text-xs font-semibold text-hud-foreground select-none"
     >
       {layers}
     </div>
