@@ -931,7 +931,7 @@ Pressing **Escape** while a Dictation is in any non-idle phase (`recording`, `tr
 ### Dictation Pill Window
 
 Separate Tauri window (`?window=dictation`) configured as:
-- 360×80px, transparent, no decorations, no shadow, always-on-top, skip taskbar, no focus steal
+- 360×104px (room for the pill's shadow), transparent, no decorations, no shadow, always-on-top, skip taskbar, no focus steal
 - Positioned at bottom-center of screen while a dictation runs and briefly after it ends
 - `DictationPill` is a 32px dark capsule (the `--hud` tokens, the same in both themes) with the slot's name in a small tab on top. While dictating it shows an amber dot, live mic level bars from the `audio-level` event and the elapsed time; then a spinner, a check with the outcome, or a red xmark with the shortcut to try again. Its width follows its content on the `--ease-spring` curve, which Reduce Motion turns off
 - `showBubble()` uses `commands.showOverlayPanel("dictation")`, `hideBubble()` uses `commands.hideOverlayPanel("dictation")` — platform-agnostic (macOS: NSPanel, others: WebviewWindow)
