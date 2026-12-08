@@ -120,9 +120,8 @@ export function InsightsTab() {
 
       {insights.enabled && (
         <>
-          <div data-setting-id="insight-list" className="mt-8">
+          <div data-setting-id="insight-list" className="flex flex-col gap-8">
             <SettingsSection
-              className="first:mt-0"
               title="Insights"
               footer={
                 hasSlots ? (
@@ -149,7 +148,7 @@ export function InsightsTab() {
                   </div>
                 ))
               ) : (
-                <SettingDescription className="py-2">
+                <SettingDescription className="py-3">
                   No insights yet. An insight is a prompt that runs on the live
                   transcript as you record.
                 </SettingDescription>

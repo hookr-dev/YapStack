@@ -35,7 +35,7 @@ export function SettingsSection({
     <section
       data-setting-id={id}
       aria-labelledby={title ? headingId : undefined}
-      className={cn(nested ? "pt-3" : "mt-8 first:mt-0", className)}
+      className={cn(nested && "pt-3", className)}
     >
       {title && (
         <div className={nested ? "mb-0.5" : "mb-2 px-1"}>
@@ -93,7 +93,7 @@ export function SettingRow({
     <div
       data-setting-id={id}
       data-inset={inset || undefined}
-      className={cn("flex min-h-12 items-start gap-6 py-3", inset && "-mt-1.5 pl-5", className)}
+      className={cn("flex min-h-12 items-start gap-6 py-3", inset && "-mt-1.5", className)}
     >
       <div className="min-w-0 flex-1 pt-0.5">
         <div className="flex items-center gap-1">
