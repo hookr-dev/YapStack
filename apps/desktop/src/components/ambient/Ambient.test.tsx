@@ -176,7 +176,7 @@ describe("Ambient", () => {
     act(() => screen.getByRole("button", { name: "Retry" }).click());
     await flush();
     expect(emitted(EVENTS.SHELL_RUN)).toEqual(["retry_speech"]);
-    expect(screen.getByText("Speech failed")).toBeInTheDocument();
+    expect(screen.getByText("Speech didn't load")).toBeInTheDocument();
   });
 
   it("glances after a dwell and closes after the grace", async () => {
