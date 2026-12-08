@@ -177,10 +177,8 @@ export function SyncTab() {
           }
           description={
             <>
-              This copy of YapStack was built without the optional sync feature, so
-              there is nothing to set up here — everything you record stays on this
-              device. Official releases include sync. To build it yourself, compile
-              with{" "}
+              This build doesn't include sync. Official releases do. To build it
+              yourself, compile with{" "}
               <code className="rounded bg-muted px-1 py-0.5 font-mono">--features sync</code>{" "}
               and point it at your own server: see{" "}
               <span className="font-medium text-foreground">docs/self-hosting.md</span>.
@@ -425,7 +423,7 @@ export function SyncTab() {
       <AdvancedFold>
         <SettingsSection>
           <SettingRow
-            label="Server"
+            label="Relay"
             description={
               <span className="flex items-center gap-1.5">
                 <Lock className="size-3" />
@@ -443,9 +441,8 @@ export function SyncTab() {
                   <AlertDialogHeader>
                     <AlertDialogTitle>Change sync server?</AlertDialogTitle>
                     <AlertDialogDescription>
-                      Changing servers signs this device out and stops syncing. Your
-                      notes on this device are untouched. You can set up sync again
-                      with the new server afterwards.
+                      This signs you out here; your notes stay. Then set up sync with the
+                      new Relay.
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>

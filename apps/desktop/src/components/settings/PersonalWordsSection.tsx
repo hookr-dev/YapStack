@@ -86,7 +86,7 @@ export function PersonalWordsSection() {
     <SettingsSection
       id="personal-words"
       title="Your words"
-      description="Dictation writes these exactly as you spell them. Add what it mishears under “sounds like”. Kept on this device only."
+      description="Dictation writes these exactly as you spell them. Add what it mishears under “sounds like”."
     >
       {full ? (
         <SettingDescription className="py-3">
