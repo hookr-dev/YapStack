@@ -11,7 +11,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Loader2, ShieldCheck, ShieldAlert } from "lucide-react";
-import { toast } from "sonner";
 import { useAppStore } from "@/stores/appStore";
 import {
   syncCommands,
@@ -52,7 +51,6 @@ export function DeviceApprovalDialog({
     try {
       const status = await syncCommands.approveDevice(device.fingerprint);
       setSyncStatus(status);
-      toast.success("Device approved.");
       setOpen(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -84,8 +82,7 @@ export function DeviceApprovalDialog({
             Approve new device
           </DialogTitle>
           <DialogDescription>
-            Only approve if you are signing in on a new device right now. The
-            codes below must match exactly what that device shows.
+            Approve only if you're signing in on that device right now.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-1">
@@ -106,9 +103,8 @@ export function DeviceApprovalDialog({
             <ShieldAlert className="h-4 w-4" />
             <AlertTitle>Check the codes on the new device</AlertTitle>
             <AlertDescription>
-              Its Sync page shows the same two codes. If either differs, don't
-              approve — the server may be showing that device an out-of-date or
-              tampered device list.
+              If either code differs, don't approve: the Relay may be tampering with
+              the device list.
             </AlertDescription>
           </Alert>
           <label className="flex items-start gap-2 text-xs">

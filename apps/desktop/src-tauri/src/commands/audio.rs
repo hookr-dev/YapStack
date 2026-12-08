@@ -288,10 +288,7 @@ pub async fn start_capture(
                     CaptureStreamHealthEvent {
                         source: "System",
                         status: "restart_failed",
-                        message: format!(
-                            "System audio unavailable — capturing microphone only. {}",
-                            detail
-                        ),
+                        message: "System audio stopped. Recording your mic only.".to_string(),
                     },
                 );
             }

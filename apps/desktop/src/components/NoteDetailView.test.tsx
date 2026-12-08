@@ -453,7 +453,7 @@ describe("NoteDetailView interrupted rendering + escape hatch (slice 4)", () => 
     // Exact Q1 dialog copy, naming the device.
     expect(
       await screen.findByText(
-        /This session appears interrupted on Windows\. Mark it completed\?/,
+        /It looks interrupted on Windows\./,
       ),
     ).toBeInTheDocument();
     // Confirm → the escape-hatch action fires with this session id.

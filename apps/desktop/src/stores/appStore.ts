@@ -1406,7 +1406,7 @@ function createAppStore() {
             }
             reportDbFailure(
               "onLiveSegment/persist",
-              "Failed to save transcript segment",
+              "Couldn't save transcript segment",
               e,
               { id: "segment-write-error" },
             );
@@ -1786,11 +1786,11 @@ function createAppStore() {
           return;
         }
         if (enginePhase !== "ready") {
-          toast.error("Transcription engine is not ready.");
+          toast.error("Speech recognition isn't ready yet.");
           return;
         }
         if (captureStatus?.state !== "Capturing") {
-          toast.error("Audio capture is not active.");
+          toast.error("The mic isn't on yet.");
           return;
         }
 
@@ -1802,7 +1802,7 @@ function createAppStore() {
           return null;
         });
         if (!session) {
-          toast.error("Could not load session.");
+          toast.error("Couldn't load session.");
           return;
         }
         // Defense-in-depth against the resume race (LIVE_SESSION_STATE resume-race
@@ -1874,7 +1874,7 @@ function createAppStore() {
         if (result.status === "error") {
           // No DB rollback needed — we deferred the status flip until after
           // backend success.
-          toast.error(`Could not resume session: ${commandErrorMessage(result.error)}`);
+          toast.error(`Couldn't resume session: ${commandErrorMessage(result.error)}`);
           return;
         }
 
@@ -1958,7 +1958,7 @@ function createAppStore() {
             viewSessionParts: parts,
           });
         } catch (e) {
-          reportDbFailure("openSession", "Failed to open session", e);
+          reportDbFailure("openSession", "Couldn't open session", e);
         }
       },
 
@@ -2010,7 +2010,7 @@ function createAppStore() {
             set({ sessions, sessionFolderMap: restMap, sessionTagMap: restTagMap });
           }
         } catch (e) {
-          reportDbFailure("deleteSession", "Failed to delete session", e);
+          reportDbFailure("deleteSession", "Couldn't delete session", e);
         }
       },
 
@@ -2034,7 +2034,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "markSessionCompleted",
-            "Failed to mark session completed",
+            "Couldn't mark session completed",
             e,
           );
         }
@@ -2214,8 +2214,8 @@ function createAppStore() {
         }));
         toast.info(
           newDefault
-            ? `Selected microphone disappeared — using ${newDefault.name}`
-            : "Selected microphone disappeared — using system default",
+            ? `Mic disconnected. Using ${newDefault.name}.`
+            : "Mic disconnected. Using the system default.",
           { id: "mic-disappeared" },
         );
       },
@@ -2638,14 +2638,14 @@ function createAppStore() {
             )
             .catch((e) => {
               console.error("Failed to restart capture after settings change:", e);
-              toast.error("Failed to restart capture");
+              toast.error("Couldn't restart capture");
             });
         }
       },
 
       clearAllSessions: async () => {
         if (get().activeSessionId) {
-          toast.error("Cannot clear sessions while recording is active");
+          toast.error("Stop recording before deleting all sessions.");
           return;
         }
         try {
@@ -2693,7 +2693,7 @@ function createAppStore() {
             viewSessionSegments: [],
           });
         } catch (e) {
-          reportDbFailure("clearAllSessions", "Failed to clear sessions", e);
+          reportDbFailure("clearAllSessions", "Couldn't delete sessions", e);
         }
       },
 
@@ -2706,7 +2706,7 @@ function createAppStore() {
           const folders = await listFolders();
           set({ folders, ...deriveFolderState(folders) });
         } catch (e) {
-          reportDbFailure("createFolder", "Failed to create folder", e);
+          reportDbFailure("createFolder", "Couldn't create folder", e);
         }
       },
 
@@ -2716,7 +2716,7 @@ function createAppStore() {
           const folders = await listFolders();
           set({ folders, ...deriveFolderState(folders) });
         } catch (e) {
-          reportDbFailure("updateFolder", "Failed to update folder", e);
+          reportDbFailure("updateFolder", "Couldn't update folder", e);
         }
       },
 
@@ -2732,7 +2732,7 @@ function createAppStore() {
           set({ folders, listFilter: newFilter, ...deriveFolderState(folders) });
           await get().loadSessionFolders();
         } catch (e) {
-          reportDbFailure("deleteFolder", "Failed to delete folder", e);
+          reportDbFailure("deleteFolder", "Couldn't delete folder", e);
         }
       },
 
@@ -2742,7 +2742,7 @@ function createAppStore() {
           const folders = await listFolders();
           set({ folders, ...deriveFolderState(folders) });
         } catch (e) {
-          reportDbFailure("moveFolder", "Failed to move folder", e);
+          reportDbFailure("moveFolder", "Couldn't move folder", e);
         }
       },
 
@@ -2772,7 +2772,7 @@ function createAppStore() {
           const freshFolders = await listFolders();
           set({ folders: freshFolders, ...deriveFolderState(freshFolders) });
         } catch (e) {
-          reportDbFailure("reorderFolders", "Failed to reorder folders", e);
+          reportDbFailure("reorderFolders", "Couldn't reorder folders", e);
         }
       },
 
@@ -2785,7 +2785,7 @@ function createAppStore() {
           const sessions = await listSessions();
           set({ sessions });
         } catch (e) {
-          reportDbFailure("togglePin", "Failed to toggle pin", e);
+          reportDbFailure("togglePin", "Couldn't pin", e);
         }
       },
 
@@ -2805,7 +2805,7 @@ function createAppStore() {
           const name = get().folders.find(f => f.id === folderId)?.name ?? "folder";
           toast.success(isRemoving ? `Removed from ${name}` : `Added to ${name}`);
         } catch (e) {
-          reportDbFailure("toggleSessionFolder", "Failed to update folder", e);
+          reportDbFailure("toggleSessionFolder", "Couldn't update folder", e);
         }
       },
 
@@ -2819,7 +2819,7 @@ function createAppStore() {
           const name = get().folders.find(f => f.id === folderId)?.name ?? "folder";
           toast.success(`Added to ${name}`);
         } catch (e) {
-          reportDbFailure("addSessionToFolder", "Failed to add to folder", e);
+          reportDbFailure("addSessionToFolder", "Couldn't add to folder", e);
         }
       },
 
@@ -2832,7 +2832,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "removeSessionFromAllFolders",
-            "Failed to remove from folders",
+            "Couldn't remove from folders",
             e,
           );
         }
@@ -2847,7 +2847,7 @@ function createAppStore() {
           await dbUpdateSegmentText(segmentId, newText);
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("editSegmentText", "Failed to edit segment", e);
+          reportDbFailure("editSegmentText", "Couldn't edit segment", e);
         } finally {
           if (get().editingSegmentId === segmentId) {
             // Through the setter, not a bare set(): closing the guard is what
@@ -2862,7 +2862,7 @@ function createAppStore() {
           await dbSoftDeleteSegment(segmentId);
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("deleteSegment", "Failed to delete segment", e);
+          reportDbFailure("deleteSegment", "Couldn't delete segment", e);
         }
       },
 
@@ -2873,7 +2873,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "toggleSegmentHidden",
-            "Failed to toggle segment visibility",
+            "Couldn't change segment visibility",
             e,
           );
         }
@@ -2960,7 +2960,7 @@ function createAppStore() {
           });
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("deleteSegments", "Failed to delete segments", e);
+          reportDbFailure("deleteSegments", "Couldn't delete segments", e);
         }
       },
 
@@ -2972,7 +2972,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "setSegmentsHidden",
-            "Failed to update segment visibility",
+            "Couldn't update segment visibility",
             e,
           );
         }
@@ -3211,7 +3211,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "deleteDictationHistoryEntry",
-            "Failed to delete entry",
+            "Couldn't delete entry",
             e,
           );
         }
@@ -3240,7 +3240,7 @@ function createAppStore() {
           await dbClearDictationHistory();
           set({ dictationHistory: [] });
         } catch (e) {
-          reportDbFailure("clearDictationHistory", "Failed to clear history", e);
+          reportDbFailure("clearDictationHistory", "Couldn't clear history", e);
         }
       },
 
@@ -3308,7 +3308,7 @@ function createAppStore() {
             viewSessionSegments: [],
           });
         } catch (e) {
-          reportDbFailure("createManualNote", "Failed to create note", e);
+          reportDbFailure("createManualNote", "Couldn't create note", e);
         }
       },
     }),

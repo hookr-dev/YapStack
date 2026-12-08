@@ -219,7 +219,7 @@ export function ShortcutsTab() {
             ? `dictation slot "${conflict.label}"`
             : `"${conflict.label}"`;
         toast.error(
-          `${formatGlobalShortcutDisplay(binding)} is already bound to ${target}. Rebind it first.`,
+          `${formatGlobalShortcutDisplay(binding)} is already used by ${target}.`,
         );
         setRecordingId(null);
         return;

@@ -7,7 +7,7 @@ export const PREPARING_MODEL_AFTER_MS = 3_000;
 
 /// Shown while the model is being prepared: the title in the title bar and
 /// the status popover header, the detail in the popover and Settings.
-export const PREPARING_MODEL_TITLE = "Preparing model…";
+export const PREPARING_MODEL_TITLE = "Getting speech ready…";
 export const PREPARING_MODEL_DETAIL =
   "Optimizing for the Neural Engine. The first time can take a minute.";
 

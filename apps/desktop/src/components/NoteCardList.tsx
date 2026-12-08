@@ -176,8 +176,8 @@ export function NoteCardList() {
               : listFilter.type === "folder"
                 ? "No notes in this folder"
                 : canShowCreate
-                  ? "Start a new session to begin transcribing"
-                  : "Waiting for engine and audio capture to be ready..."}
+                  ? "Press Record to start transcribing"
+                  : "Getting ready…"}
           </p>
           {canShowCreate && listFilter.type === "all" && (
             <div className="flex items-center gap-2">
@@ -187,7 +187,7 @@ export function NoteCardList() {
                 ) : (
                   <Plus className="mr-2 h-4 w-4" />
                 )}
-                {creatingSession ? "Starting…" : "New Session"}
+                {creatingSession ? "Starting…" : "Record"}
               </Button>
               {availableSeconds > 0 && (
                 <DropdownMenu>

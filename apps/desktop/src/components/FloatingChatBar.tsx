@@ -121,7 +121,7 @@ export function FloatingChatBar() {
         toast.success("Saved to notes");
       } catch (e) {
         console.error("Failed to save to notes:", e);
-        toast.error("Failed to save to notes");
+        toast.error("Couldn't save to notes");
       }
     },
     [isSessionContext, sessionId, incrementNoteRefresh],
@@ -143,7 +143,7 @@ export function FloatingChatBar() {
         <div className="flex items-center gap-2 px-3 py-2.5">
           <Settings className="h-4 w-4 text-muted-foreground/60 shrink-0" />
           <span className="text-xs text-muted-foreground">
-            Connect an AI provider to start chatting.
+            Connect a provider to chat.
           </span>
           <button
             type="button"

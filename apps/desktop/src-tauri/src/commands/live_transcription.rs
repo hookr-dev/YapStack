@@ -4403,9 +4403,7 @@ fn emit_fatal_sidecar_error(ctx: &TranscriptionContext, counters: &Arc<StdMutex<
             phase: LiveTranscriptionPhase::Error,
             chunks_processed: chunks,
             total_audio_seconds: audio_secs,
-            error_message: Some(
-                "Transcription engine stopped unexpectedly and could not be restarted".to_string(),
-            ),
+            error_message: Some("Speech recognition stopped and couldn't restart.".to_string()),
             session_id: ctx.config.session_id.clone(),
             effective_start_epoch_ms: None,
             lag_seconds,
@@ -4846,9 +4844,8 @@ async fn handle_empty_wav_flush(
                             "session-wav-error",
                             SessionWavErrorEvent {
                                 session_id: ws.session_id.clone(),
-                                message:
-                                    "No audio data available for recording — audio may not be saved"
-                                        .to_string(),
+                                message: "No audio is coming in. This recording may not be saved"
+                                    .to_string(),
                             },
                         );
                     }
@@ -4985,7 +4982,7 @@ async fn finalize_session_wav(ws: SessionWavState, ctx: &TranscriptionContext) {
             "session-wav-error",
             SessionWavErrorEvent {
                 session_id: ws.session_id,
-                message: "No audio was recorded — WAV file not saved".to_string(),
+                message: "No audio was recorded, so no file was saved".to_string(),
             },
         );
         return;
@@ -5261,8 +5258,7 @@ async fn transcribe_chunk(
                     chunks_processed: *chunk_index,
                     total_audio_seconds: 0.0,
                     error_message: Some(
-                        "Transcription engine stopped unexpectedly and could not be restarted"
-                            .to_string(),
+                        "Speech recognition stopped and couldn't restart.".to_string(),
                     ),
                     session_id: ctx.config.session_id.clone(),
                     effective_start_epoch_ms: None,
@@ -5295,7 +5291,7 @@ async fn transcribe_chunk(
             let _ = ctx.app_handle.emit(
                 "live-transcription-warning",
                 LiveTranscriptionWarningEvent {
-                    message: "Transcription engine error — chunk skipped".into(),
+                    message: "A stretch of audio couldn't be transcribed".into(),
                 },
             );
             TranscribeOutcome::Skipped

@@ -470,7 +470,7 @@ function AudioFetchBar({
   // no_space / unreachable / error → surface verbatim + offer retry.
   const message =
     track.kind === "unreachable"
-      ? "Can't reach sync server"
+      ? "Can't reach Relay"
       : track.kind === "no_space"
         ? formatNoSpace(track.needed)
         : track.message;
@@ -1010,7 +1010,7 @@ export function NoteDetailView() {
             <button
               className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted"
               onClick={() => navigateTo("note-list")}
-              aria-label="Back to notes"
+              aria-label="Back"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -1064,7 +1064,7 @@ export function NoteDetailView() {
             <button
               className="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted"
               onClick={() => navigateTo("note-list")}
-              aria-label="Back to notes"
+              aria-label="Back"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -1118,7 +1118,7 @@ export function NoteDetailView() {
             <AlertDialogHeader>
               <AlertDialogTitle>Mark session completed?</AlertDialogTitle>
               <AlertDialogDescription>
-                This session appears interrupted on {ownerLabel}. Mark it completed?
+                It looks interrupted on {ownerLabel}.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

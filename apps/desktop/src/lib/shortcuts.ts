@@ -3,7 +3,8 @@ export type ShortcutCategory = "Recording" | "Navigation" | "Editor" | "General"
 export interface ShortcutDefinition {
   id: string;
   label: string;
-  description: string;
+  /** Shown only when it adds to the label. */
+  description?: string;
   category: ShortcutCategory;
   defaultBinding: string;
   /** Global shortcuts work even when the app is unfocused. */
@@ -26,15 +27,14 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   // --- Global ---
   {
     id: "global.new-session",
-    label: "New Session",
-    description: "Start a new recording session",
+    label: "Start Recording",
     category: "Recording",
     defaultBinding: "CommandOrControl+Alt+N",
     isGlobal: true,
   },
   {
     id: "global.new-session-backfill",
-    label: "New Session (Rewind)",
+    label: "Start Recording (Rewind)",
     description: "Start session with full buffer rewind",
     category: "Recording",
     defaultBinding: "CommandOrControl+Alt+R",
@@ -43,7 +43,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "global.stop-recording",
     label: "Stop Recording",
-    description: "Stop the active recording",
     category: "Recording",
     defaultBinding: "CommandOrControl+Alt+S",
     isGlobal: true,
@@ -51,7 +50,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "global.new-note",
     label: "New Note",
-    description: "Create a new manual note",
     category: "Recording",
     defaultBinding: "CommandOrControl+Alt+.",
     isGlobal: true,
@@ -68,7 +66,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "toggle-sidebar",
     label: "Toggle Sidebar",
-    description: "Show or hide the sidebar",
     category: "Navigation",
     defaultBinding: "mod+\\",
     allowInEditor: true,
@@ -76,7 +73,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "open-settings",
     label: "Settings",
-    description: "Open settings panel",
     category: "Navigation",
     defaultBinding: "mod+,",
     allowInEditor: true,
@@ -84,7 +80,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "go-back",
     label: "Go Back",
-    description: "Return to note list",
     category: "Navigation",
     defaultBinding: "escape",
     // No allowInEditor: Escape dismisses menus / clears selection in the editor.
@@ -92,7 +87,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "filter-all",
     label: "All Sessions",
-    description: "Show all sessions",
     category: "Navigation",
     defaultBinding: "mod+1",
     allowInEditor: true,
@@ -100,7 +94,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "filter-pinned",
     label: "Pinned",
-    description: "Show pinned notes",
     category: "Navigation",
     defaultBinding: "mod+2",
     allowInEditor: true,
@@ -108,7 +101,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "new-note",
     label: "New Note",
-    description: "Create a new manual note",
     category: "Editor",
     defaultBinding: "mod+n",
     allowInEditor: true,
@@ -116,7 +108,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "stop-recording",
     label: "Stop Recording",
-    description: "Stop active recording (in-app)",
     category: "Recording",
     defaultBinding: "mod+.",
     allowInEditor: true,
@@ -124,7 +115,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "toggle-chat",
     label: "Toggle Chat",
-    description: "Open or close AI chat bar",
     category: "Editor",
     defaultBinding: "mod+j",
     allowInEditor: true,
@@ -132,7 +122,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "pin-session",
     label: "Pin / Unpin",
-    description: "Pin or unpin current session",
     category: "Editor",
     defaultBinding: "mod+d",
     allowInEditor: true,
@@ -140,7 +129,6 @@ export const SHORTCUTS: ShortcutDefinition[] = [
   {
     id: "delete-session",
     label: "Delete Session",
-    description: "Delete the current session",
     category: "Editor",
     defaultBinding: "mod+backspace",
     // No allowInEditor: mod+backspace deletes to line start in the editor.

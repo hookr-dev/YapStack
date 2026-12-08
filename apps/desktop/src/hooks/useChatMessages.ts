@@ -283,7 +283,7 @@ export function useChatMessages(
         toast.success("Reverted");
       } catch (e) {
         toast.error(
-          `Failed to undo: ${e instanceof Error ? e.message : String(e)}`,
+          `Couldn't undo: ${e instanceof Error ? e.message : String(e)}`,
         );
       }
       setUndoState(null);

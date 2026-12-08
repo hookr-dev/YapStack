@@ -9,7 +9,7 @@ The shared vocabulary for YapStack. Use these terms verbatim in code, docs, PRDs
 | **Capture**         | The act of acquiring raw audio frames from one or more devices into a ring buffer.                                        | Recording, listening              |
 | **Capture source**  | Which audio inputs are being captured: `MicOnly`, `SystemOnly`, or `Mixed`.                                               | Input mode, audio source          |
 | **Mic**             | The user's selected microphone input device.                                                                              | Microphone, input device          |
-| **System audio**    | macOS loopback capture of the system output device.                                                                       | Loopback, desktop audio, speakers |
+| **System audio**    | Loopback capture of the system output device. Also the UI term ("System audio only", "Mic and system audio").             | Loopback, desktop audio, speakers, computer sound, this computer's sound/audio |
 | **Ring buffer**     | The lock-free SPSC in-memory rolling audio store, sized by `capture_history_seconds`.                                     | Audio buffer, queue               |
 | **Capture history** | The rolling window of audio retained in the ring buffer (default 300 s frontend / 180 s Rust).                            | Buffer window                     |
 | **Stream**          | A single cpal input stream bound to one device. A capture may own a mic stream and/or a system stream.                    | Audio stream                      |
@@ -273,6 +273,7 @@ The shared vocabulary for YapStack. Use these terms verbatim in code, docs, PRDs
 - **"Model"** vs **Variant** vs **Engine**: an **Engine** is the algorithm family (today only Parakeet); a **Variant** is a specific weights bundle for that engine; a **Model** is the on-disk artifact. "Switching models" is ambiguous — say "switching engine" or "switching variant" depending on intent.
 - **"Speaker name"** vs **Speaker label**: code uses `speakerNames` (the persisted Zustand map). In domain prose prefer **Speaker label** to make clear it's a user-facing display string mapped from a numeric **Speaker ID**.
 - **"Recording"** is used loosely in UI copy. In domain language a **Session** is the persisted record and a **Capture** is the live act. Avoid "recording" as a noun unless quoting UI text.
+- **"Record"** is the UI action that starts a capture and creates a **Session**: **Record** on buttons, command palette and tooltips, **Start Recording** in native menus and shortcut names. Avoid "New session" for the action.
 - **"Session WAV"** vs **"Session audio"** vs **"Session MP3"** vs **"Session audio part"**: **Session audio** is the umbrella term for a session's persisted audio. A session is composed of one or more **Session audio parts** (one row per resume in `session_audio_parts`); each part is exactly one file — a **Session WAV** *or* a **Session MP3**, never both — at the user's chosen **Audio export format** at the time that part finalized. Different parts can have different formats if the user changed `audioExportFormat` between resumes. Don't say "the session's audio file" generically — say **Session audio part** when you mean one file, **Session audio** when you mean the whole concatenated thing, and **Session WAV** / **Session MP3** when the format matters.
 - **"Hotkey"** vs **Shortcut** vs **Global hotkey** vs **Binding**: a **Shortcut** is a named in-app action; a **Binding** is the key combination assigned to it; a **Global hotkey** is a binding registered with the OS so it fires while YapStack is unfocused (used for **Dictation slots**). Don't use "hotkey" alone — qualify it.
 - **"Output"** in dictation context means **Output action** (`paste`/`clipboard`/`new-note`), not the audio output device. Audio output as a *capture target* is **System audio**.
@@ -306,7 +307,7 @@ Spec: [`SYNC_SPEC.md`](SYNC_SPEC.md). Definitions in [`GLOSSARY.md`](GLOSSARY.md
 
 | Term | Definition | Avoid |
 |---|---|---|
-| **Relay** | The blind sync server the user hosts. | Cloud, backend, "the server" (ambiguous with the AI server) |
+| **Relay** | The blind sync server the user hosts. "Relay" is also the UI term ("Relay address", "Can't reach Relay"). | Sync server, cloud, backend, "the server" (ambiguous with the AI server) |
 | **Set up sync** | The wizard: server → account → approval → turn on. | Connect, link, pair |
 | **Turn on sync** | Cutover + drain start on this device (`sync_enable`). Distinct from signing in. | Enable account, activate |
 | **Approve a device** | An active device re-signs the roster to admit a pending one after the out-of-band code comparison. | Trust, verify, pair |

@@ -133,7 +133,7 @@ describe("deriveSyncDisplay — connection health short-circuits sync phase", ()
         status: status({ phase: "syncing", pendingEntries: 99 }),
       });
       expect(d.state).toBe("unreachable");
-      expect(d.label).toBe("Can't reach relay");
+      expect(d.label).toBe("Can't reach Relay");
       expect(d.tone).toBe("amber");
       expect(d.icon).toBe("cloud-off");
       expect(d.motion).toBe(false);
@@ -169,7 +169,7 @@ describe("deriveSyncDisplay — connection health short-circuits sync phase", ()
       }),
     });
     expect(d.state).toBe("unreachable");
-    expect(d.label).toBe("Can't reach relay");
+    expect(d.label).toBe("Can't reach Relay");
     expect(d.tone).toBe("amber");
     expect(d.icon).toBe("cloud-off");
     expect(d.tooltip).toBe("Can't reach relay.example.com");
@@ -212,7 +212,7 @@ describe("deriveSyncDisplay — error", () => {
   it("phase error → error", () => {
     const d = derive({ status: status({ phase: "error", lastError: "kaput" }) });
     expect(d.state).toBe("error");
-    expect(d.label).toBe("Sync error — needs attention");
+    expect(d.label).toBe("Sync error");
     expect(d.tone).toBe("destructive");
     expect(d.icon).toBe("cloud-alert");
     expect(d.motion).toBe(false);
@@ -276,7 +276,7 @@ describe("deriveSyncDisplay — catching up (R12, pull behind)", () => {
     expect(d.icon).toBe("refresh");
     expect(d.motion).toBe(true);
     expect(d.label).toBe("Syncing — catching up (1650 changes to go)");
-    expect(d.tooltip).toBe("Syncing — catching up (1650 changes to go)");
+    expect(d.tooltip).toBeUndefined();
   });
 
   it("singular copy for a single changeset behind", () => {
@@ -357,7 +357,7 @@ describe("deriveSyncDisplay — crypto-quarantine honesty (§11.3, the FINDING)"
     expect(d.icon).toBe("cloud-alert");
     expect(d.motion).toBe(false);
     expect(d.label).toBe("Synced — 3 changes unreadable");
-    expect(d.tooltip).toBe("Synced — 3 changes unreadable");
+    expect(d.tooltip).toBeUndefined();
     // Belt-and-suspenders: it is categorically not the green caught-up.
     expect(d.state).not.toBe("caught-up");
     expect(d.icon).not.toBe("cloud-check");

@@ -402,10 +402,10 @@ describe("SyncTab — on", () => {
       status: makeStatus({ capabilityNotice: { kind: "relay-needs-update" } }),
     });
     render(<SyncTab />);
-    expect(screen.getByText("Your sync server needs an update")).toBeInTheDocument();
+    expect(screen.getByText("Your Relay needs an update")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "Changes made on this device are waiting until the sync server is updated. Changes from your other devices still arrive.",
+        "Changes made on this device are waiting until the Relay is updated. Changes from your other devices still arrive.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText("Waiting for other devices to update")).not.toBeInTheDocument();

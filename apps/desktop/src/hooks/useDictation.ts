@@ -189,23 +189,23 @@ export function useDictation() {
       const { dictation } = s.settings;
 
       if (!dictation.enabled) {
-        toast.error("Dictation is disabled. Enable it in Settings → Dictation.");
+        toast.error("Dictation is off. Turn it on in Settings › Dictation.");
         return;
       }
 
       const slot = dictation.slots.find((sl) => sl.id === detail.slotId);
       if (!slot || !slot.enabled) {
-        toast.error("This dictation slot is disabled.");
+        toast.error("This slot is off.");
         return;
       }
 
       if (s.enginePhase !== "ready") {
-        toast.error("Transcription engine is not ready.");
+        toast.error("Speech recognition isn't ready yet.");
         return;
       }
 
       if (s.captureStatus?.state !== "Capturing") {
-        toast.error("Audio capture is not active.");
+        toast.error("The mic isn't on yet.");
         return;
       }
 

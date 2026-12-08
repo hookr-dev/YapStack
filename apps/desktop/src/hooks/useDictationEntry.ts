@@ -69,7 +69,7 @@ export function useDictationEntry(entry: DbDictationHistory) {
     audio.onerror = () => {
       setPlaying(false);
       audioRef.current = null;
-      toast.error("Couldn't play audio — file missing or unreadable");
+      toast.error("Couldn't play this audio. The file is missing or unreadable.");
     };
     audioRef.current = audio;
     setPlaying(true);
@@ -84,9 +84,9 @@ export function useDictationEntry(entry: DbDictationHistory) {
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(entry.output_text);
-      toast.success("Copied to clipboard");
+      toast.success("Copied");
     } catch {
-      toast.error("Failed to copy");
+      toast.error("Couldn't copy");
     }
   };
 
@@ -147,7 +147,7 @@ export function useDictationEntry(entry: DbDictationHistory) {
             track.kind === "on_device"
               ? "Audio isn't backed up to sync yet"
               : track.kind === "unreachable"
-                ? "Can't reach sync server"
+                ? "Can't reach Relay"
                 : track.kind === "auth_expired"
                   ? AUTH_EXPIRED_FETCH_COPY
                   : track.kind === "verification_failed"
@@ -238,7 +238,7 @@ export function useDictationEntry(entry: DbDictationHistory) {
       toast.success("Moved to note");
     } catch (e) {
       console.error("Failed to move to note:", e);
-      toast.error("Failed to create note");
+      toast.error("Couldn't create note");
     }
   };
 

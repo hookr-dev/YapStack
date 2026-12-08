@@ -581,7 +581,7 @@ export function deriveFetchGlyph(track: TrackFetch | null): FetchGlyph {
     case "on_device":
       return { kind: "blocked", label: "Audio isn't backed up to sync yet" };
     case "unreachable":
-      return { kind: "blocked", label: "Can't reach sync server" };
+      return { kind: "blocked", label: "Can't reach Relay" };
     case "auth_expired":
       return { kind: "blocked", label: AUTH_EXPIRED_FETCH_COPY };
     case "no_space":
