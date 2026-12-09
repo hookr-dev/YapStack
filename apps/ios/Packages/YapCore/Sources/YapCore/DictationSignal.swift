@@ -16,9 +16,6 @@ public enum DictationSignal {
     public static let dictationRecorded = "dev.yapstack.dictation.recorded"
     /// The app rewrote the keyboard's Recents after saving dictations.
     public static let recentsChanged = "dev.yapstack.dictation.recents-changed"
-    /// The app changed `KeyboardPreference.stripSpaceBelow` or `stripSidesFollowKeys`. Temporary,
-    /// with the strip tuner.
-    public static let stripSpacingChanged = "dev.yapstack.keyboard.strip-spacing-changed"
     /// Notify state rather than a signal: the dictation input level, which the keyboard polls.
     public static let level = "dev.yapstack.dictation.level"
 }
