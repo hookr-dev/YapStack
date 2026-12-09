@@ -169,7 +169,7 @@ struct KeyboardStateTypingTests {
     private static let systemBand = KeyGrid.Metrics.systemBand
     /// Measured on iOS 27.2: Apple's keyboard glass starts 52pt above its first key row on every
     /// phone. Ours starts 66pt above it, the crown, the strip and a crown-deep margin below the
-    /// strip, by the owner's choice; the 14pt difference makes the keyboard that much taller.
+    /// strip; the 14pt difference makes the keyboard that much taller.
     private static let appleGlassToFirstRow: CGFloat = 52
     private static let glassToFirstRow: CGFloat = 66
     private nonisolated static let mini = KeyGrid.Phone(systemRowBelow: true, rowScale: 3 / 2.88)
