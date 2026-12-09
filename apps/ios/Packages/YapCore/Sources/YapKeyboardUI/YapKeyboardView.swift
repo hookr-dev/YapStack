@@ -16,6 +16,7 @@ public struct YapKeyboardView: View {
         VStack(spacing: 0) {
             if state.showsStrip {
                 KeyboardStripView(state: state, showsMic: state.face == .typing || state.panel != nil)
+                    .padding(.bottom, state.stripExtraSpace)
             }
             Group {
                 switch state.panel {
