@@ -243,7 +243,25 @@ public final class KeyboardState {
     /// From the glass's side edges to the strip's outermost faces. Under the system's glass crown it
     /// equals the crown, so those faces sit as far from the glass's sides as from its top;
     /// otherwise it is the clearance the glass's rounded corner needs.
-    public var stripEdgeClearance: CGFloat { underSystemGlass ? KeyGrid.Metrics.systemBand : 12 }
+    public var stripEdgeClearance: CGFloat {
+        guard underSystemGlass else { return 12 }
+        return tunesStrip && stripSidesFollowKeys ? gridMetrics.sideInset : KeyGrid.Metrics.systemBand
+    }
+
+    /// Temporary strip tuner, set from the Try page (`KeyboardPreference.stripSpaceBelow`); remove
+    /// once the values are chosen. The gap from the strip's faces to the first key row under the
+    /// system's glass. Below the grid's own top inset it changes nothing.
+    public var stripSpaceBelow: CGFloat = 3 {
+        didSet { if stripSpaceBelow != oldValue { onLayoutChange() } }
+    }
+    /// Temporary strip tuner: the strip's outermost faces line up with the key rows' side inset.
+    public var stripSidesFollowKeys = false
+
+    /// The tuner applies under the system's glass only, and never to a digit pad, which has no strip.
+    private var tunesStrip: Bool { underSystemGlass && !fieldKeyboard.isDigitPad }
+
+    /// Space between the strip and the grid beyond the grid's own top inset.
+    var stripExtraSpace: CGFloat { tunesStrip ? max(stripSpaceBelow - gridMetrics.topInset, 0) : 0 }
 
     /// The input view's top safe-area inset, as the controller reads it. On a device iOS 27
     /// sometimes draws its band of glass inside the view as this inset instead of above the view.
@@ -275,16 +293,19 @@ public final class KeyboardState {
     public var showsStrip: Bool { stripKind != .none }
 
     /// The strip's share of the height: none when the strip is hidden.
-    var stripShare: CGFloat { showsStrip ? stripHeight : 0 }
+    var stripShare: CGFloat { showsStrip ? stripHeight + stripExtraSpace : 0 }
 
     /// The inset, then the strip plus the key area, or the compact area. A panel needs the key
     /// area's height.
     public var height: CGFloat {
-        let grid = KeyGrid.Metrics.for(
+        systemTopInset + stripShare + (showsKeys || panel != nil ? gridMetrics.height : Self.compactHeight)
+    }
+
+    private var gridMetrics: KeyGrid.Metrics {
+        KeyGrid.Metrics.for(
             width: width, orientation: orientation, systemGlassAbove: underSystemGlass, phone: phone, keyboard: fieldKeyboard,
             stripAbove: showsStrip
-        ).height
-        return systemTopInset + stripShare + (showsKeys || panel != nil ? grid : Self.compactHeight)
+        )
     }
 
     /// The typing face's keys, which a digit pad always shows: the compact face would hide the
