@@ -156,6 +156,17 @@ struct KeyboardStateTypingTests {
 
     /// Measured on iOS 27.2: the system's band of glass above a keyboard, and Apple's own
     /// keyboard, whose glass starts 52pt above its first key row on every phone.
+    /// Under the glass crown the strip's side margin equals the crown, so the mic sits as far from
+    /// the glass's right edge as from its top; without a crown it keeps the corner clearance.
+    @Test func theStripSideMarginMatchesTheCrown() {
+        let state = KeyboardState()
+        state.width = 402
+        state.systemGlassAbove = true
+        #expect(state.stripEdgeClearance == Self.systemBand)
+        state.orientation = .landscape
+        #expect(state.stripEdgeClearance == 12)
+    }
+
     private static let systemBand = KeyGrid.Metrics.systemBand
     private static let appleGlassToFirstRow: CGFloat = 52
     private nonisolated static let mini = KeyGrid.Phone(systemRowBelow: true, rowScale: 3 / 2.88)
