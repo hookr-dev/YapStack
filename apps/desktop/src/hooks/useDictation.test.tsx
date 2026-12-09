@@ -242,9 +242,9 @@ describe("rewriteFailureReason", () => {
 
 const NOTCH = { kind: "notch", width: 191, height: 32 } as const;
 const MENU_BAR = { kind: "pill", anchor: "top" } as const;
-/** Puts the pointer on a display: what Rust reports as under it. */
-const pointerOn = (display: typeof NOTCH | typeof MENU_BAR) =>
-  vi.mocked(commands.ambientDisplayUnderPointer).mockResolvedValue({ status: "ok", data: display });
+/** Puts the user on a display: what Rust reports as the one they work on. */
+const userOn = (display: typeof NOTCH | typeof MENU_BAR) =>
+  vi.mocked(commands.activeAmbientDisplay).mockResolvedValue({ status: "ok", data: display });
 /** What main sent the notch, in order. */
 const toNotch = () =>
   vi
@@ -264,15 +264,15 @@ describe("where a dictation shows", () => {
     ["Windows", false, MENU_BAR, "pill"],
   ] as const)("on %s: %s", async (_, mac, display, surface) => {
     platform.isMac = mac;
-    pointerOn(display);
+    userOn(display);
     expect(await chooseDictationSurface()).toBe(surface);
   });
 
   it("never asks on Windows, and falls back to the pill if the screens can't be read", async () => {
     expect(await chooseDictationSurface()).toBe("pill");
-    expect(commands.ambientDisplayUnderPointer).not.toHaveBeenCalled();
+    expect(commands.activeAmbientDisplay).not.toHaveBeenCalled();
     platform.isMac = true;
-    vi.mocked(commands.ambientDisplayUnderPointer).mockResolvedValue({
+    vi.mocked(commands.activeAmbientDisplay).mockResolvedValue({
       status: "error",
       error: { kind: "Internal", message: "the screens are missing" },
     } as never);
@@ -281,7 +281,7 @@ describe("where a dictation shows", () => {
 
   it("dictates in the notch on a notched display: no pill, live phases, then the copy toast", async () => {
     platform.isMac = true;
-    pointerOn(NOTCH);
+    userOn(NOTCH);
     setup({ outputAction: "clipboard" });
     act(() => {
       window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId: "s1" } }));
@@ -311,7 +311,7 @@ describe("where a dictation shows", () => {
 
   it("toasts a dictation that caught nothing in the notch, with the slot's shortcut", async () => {
     platform.isMac = true;
-    pointerOn(NOTCH);
+    userOn(NOTCH);
     setup({ defaultBinding: "Control+Shift+D" });
     await dictate("thanks for watching");
     await waitFor(() => expect(flashes()).toHaveLength(1));
@@ -329,7 +329,7 @@ describe("where a dictation shows", () => {
     ["Windows", false],
   ] as const)("keeps the pill as today on %s, with nothing for the notch", async (_, mac) => {
     platform.isMac = mac;
-    pointerOn(MENU_BAR);
+    userOn(MENU_BAR);
     setup();
     await dictate("thanks for watching");
     await waitFor(() => expect(pillStates()).toContain("no-speech"));
@@ -346,7 +346,7 @@ describe("where a dictation shows", () => {
 
   it("moves a notch dictation to the pill when the lid closes", async () => {
     platform.isMac = true;
-    pointerOn(NOTCH);
+    userOn(NOTCH);
     setup();
     await startRecording();
     expect(pill("show")).toBe(0);
@@ -358,7 +358,7 @@ describe("where a dictation shows", () => {
 
   it("leaves the notch idle when the lid closes as recording turns to transcribing", async () => {
     platform.isMac = true;
-    pointerOn(NOTCH);
+    userOn(NOTCH);
     setup();
     await startRecording();
     // Hold the notch's idle in flight, so the stop lands mid-handover.
@@ -383,7 +383,7 @@ describe("where a dictation shows", () => {
 
   it("keeps a notch dictation in the notch while a notch is left", async () => {
     platform.isMac = true;
-    pointerOn(NOTCH);
+    userOn(NOTCH);
     setup();
     await startRecording();
     await act(async () => handlers[EVENTS.SCREENS_CHANGED]({ notch: true }));
@@ -393,7 +393,7 @@ describe("where a dictation shows", () => {
 
   it("places a live pill again when a display goes", async () => {
     platform.isMac = true;
-    pointerOn(MENU_BAR);
+    userOn(MENU_BAR);
     setup();
     await startRecording();
     await act(async () => handlers[EVENTS.SCREENS_CHANGED]({ notch: false }));

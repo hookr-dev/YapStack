@@ -5,8 +5,8 @@
 //!
 //! The page owns the shape and its springs. Rust only places the window: the
 //! page asks for a size with [`fit_ambient`], and Rust anchors that size to
-//! the notch, menu bar or taskbar of the display under the pointer. While it
-//! shows more than the bare notch it stays on that display; once the pointer
+//! the notch, menu bar or taskbar of the display the user works on. While it
+//! shows more than the bare notch it stays on that display; once the user
 //! settles on another, Rust tells the page, which hides and refits there.
 //! Displays are told apart by ID, so a rearrangement doesn't move it, and
 //! when a display comes or goes [`refit`] repeats the last fit.
@@ -25,7 +25,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::audio_level::{set_surface_visible, LevelSurface};
 use super::error::CommandError;
-use super::pointer_display::{display_containing, set_following, Follower, ScreenId};
+use super::pointer_display::{read_active, set_following, Focus, Follower, ScreenId};
 use super::tray_panel::Bounds;
 #[cfg(any(not(target_os = "macos"), test))]
 use super::tray_panel::{bar_edge, panel_area, Edge};
@@ -33,7 +33,7 @@ use super::tray_panel::{bar_edge, panel_area, Edge};
 pub const WINDOW_AMBIENT: &str = "ambient";
 /// Rust → page: the pointer entered (`true`) or left (`false`) the shape.
 pub const HOVER_EVENT: &str = "ambient:hover";
-/// Rust → page: the pointer settled on another display while the surface
+/// Rust → page: the user settled on another display while the surface
 /// showed more than the bare notch.
 pub const DISPLAY_EVENT: &str = "ambient:display-changed";
 
@@ -274,14 +274,14 @@ pub struct AmbientPlacement(Mutex<Placement>);
 ///
 /// An empty fit goes home, to the notched screen if there is one, so an
 /// idle Mac rests on its notch. The bare notch stays on its screen, and a
-/// shown surface stays where it is until the pointer watch moves it.
-/// Anything else appears under the pointer. When that display differs from
-/// the one the page drew for, the window stays hidden and the page learns
-/// the new display, then fits again.
+/// shown surface stays where it is until the follow watch moves it.
+/// Anything else appears on `active`, the display the user works on. When
+/// that display differs from the one the page drew for, the window stays
+/// hidden and the page learns the new display, then fits again.
 pub fn choose(
     placement: &mut Placement,
     targets: &[Target],
-    pointer: usize,
+    active: usize,
     width: f64,
     height: f64,
 ) -> (usize, bool) {
@@ -294,11 +294,11 @@ pub fn choose(
         targets
             .iter()
             .position(|t| matches!(t.display, AmbientDisplay::Notch { .. }))
-            .unwrap_or(pointer)
+            .unwrap_or(active)
     } else if rest || placement.following {
-        pinned.unwrap_or(pointer)
+        pinned.unwrap_or(active)
     } else {
-        pointer
+        active
     };
     let target = targets[index];
     let show = !empty && placement.display == Some(target.display);
@@ -315,7 +315,7 @@ fn is_bare_notch(display: AmbientDisplay, width: f64, height: f64) -> bool {
         if (w - width).abs() < 0.5 && (h - height).abs() < 0.5)
 }
 
-/// Tells the page when the pointer has settled on a display other than the
+/// Tells the page when the user has settled on a display other than the
 /// one a shown surface is on.
 pub fn follow(app: &AppHandle, to: ScreenId) {
     let moved = app
@@ -328,14 +328,14 @@ pub fn follow(app: &AppHandle, to: ScreenId) {
     }
 }
 
-/// Records a fit's choice, so the pointer watch runs while the surface
+/// Records a fit's choice, so the follow watch runs while the surface
 /// shows more than the bare notch. The window can be larger than what it
 /// draws, so the choice goes by the shape's size, `hit`, when the page
 /// gives one.
 fn place(
     app: &AppHandle,
     targets: &[Target],
-    pointer: usize,
+    active: usize,
     width: f64,
     height: f64,
     hit: Option<WindowRect>,
@@ -346,7 +346,7 @@ fn place(
     };
     let state = app.state::<AmbientPlacement>();
     let mut placement = state.0.lock().unwrap_or_else(PoisonError::into_inner);
-    let (index, show) = choose(&mut placement, targets, pointer, width, height);
+    let (index, show) = choose(&mut placement, targets, active, width, height);
     let following = placement.following;
     drop(placement);
     set_following(app, Follower::Ambient, following);
@@ -518,25 +518,33 @@ fn screen_target(
     }
 }
 
-/// Every screen as a target, and the index of the one under the pointer.
-/// Main thread only.
+/// Every screen as a target. Main thread only.
 #[cfg(target_os = "macos")]
-fn screen_targets() -> Option<(Vec<Target>, usize)> {
-    use tauri_nspanel::objc2_app_kit::{NSEvent, NSScreen, NSStatusBar};
+fn targets() -> Option<Vec<Target>> {
+    use tauri_nspanel::objc2_app_kit::{NSScreen, NSStatusBar};
     use tauri_nspanel::objc2_foundation::MainThreadMarker;
     let mtm = MainThreadMarker::new()?;
     // The first screen holds the menu bar; with separate Spaces every
     // screen has its own.
     let separate = NSScreen::screensHaveSeparateSpaces(mtm);
     let thickness = NSStatusBar::systemStatusBar().thickness();
-    let targets: Vec<Target> = NSScreen::screens(mtm)
-        .iter()
-        .enumerate()
-        .map(|(i, screen)| screen_target(&screen, i == 0 || separate, thickness))
-        .collect();
-    let mouse = NSEvent::mouseLocation();
-    let pointer = display_containing(targets.iter().map(|t| t.frame), mouse.x, mouse.y)?;
-    Some((targets, pointer))
+    Some(
+        NSScreen::screens(mtm)
+            .iter()
+            .enumerate()
+            .map(|(i, screen)| screen_target(&screen, i == 0 || separate, thickness))
+            .collect(),
+    )
+}
+
+/// Every screen as a target, and the index of the one the user works on,
+/// reading the focused window as `focus` says. Main thread only.
+#[cfg(target_os = "macos")]
+fn screen_targets(app: &AppHandle, focus: Focus<()>) -> Option<(Vec<Target>, usize)> {
+    let targets = targets()?;
+    let (_, _, active) = read_active(app, focus)?;
+    let index = targets.iter().position(|t| t.id == active.id)?;
+    Some((targets, index))
 }
 
 /// Fits the panel, records the fit, and returns the display it fitted for
@@ -549,8 +557,9 @@ fn fit_panel(app: &AppHandle, fit: Fit) -> Option<(AmbientDisplay, bool)> {
         width, height, hit, ..
     } = fit;
     let panel = app.get_webview_panel(WINDOW_AMBIENT).ok()?;
-    let (targets, pointer) = screen_targets()?;
-    let (target, show) = place(app, &targets, pointer, width, height, hit);
+    // Every spring step fits; app switches report focus without a read here.
+    let (targets, active) = screen_targets(app, Focus::Unread)?;
+    let (target, show) = place(app, &targets, active, width, height, hit);
     app.state::<AmbientPlacement>()
         .0
         .lock()
@@ -586,7 +595,7 @@ fn fit_panel(app: &AppHandle, fit: Fit) -> Option<(AmbientDisplay, bool)> {
 /// Whether any display has a notch. Main thread only.
 #[cfg(target_os = "macos")]
 pub fn any_notch() -> bool {
-    screen_targets().is_some_and(|(targets, _)| {
+    targets().is_some_and(|targets| {
         targets
             .iter()
             .any(|t| matches!(t.display, AmbientDisplay::Notch { .. }))
@@ -595,7 +604,7 @@ pub fn any_notch() -> bool {
 
 /// Fits the panel again to the displays as they are now, after one was
 /// added, removed or rearranged. The surface keeps its display by ID; when
-/// its display is gone it moves under the pointer, and when that is not the
+/// its display is gone it moves to the user's, and when that is not the
 /// display the page drew for, the page learns it as after a move. Does
 /// nothing before the page's first fit. Main thread only.
 #[cfg(target_os = "macos")]
@@ -626,12 +635,12 @@ fn internal(message: &str) -> CommandError {
     }
 }
 
-/// Every display as a target, and the index of the one under the pointer.
+/// Every display as a target, and the index of the one the user works on.
 #[cfg(not(target_os = "macos"))]
 fn screen_targets(app: &AppHandle) -> Result<(Vec<Target>, usize), CommandError> {
-    use super::pointer_display::read;
     use super::tray_panel::primary_taskbar;
-    let (screens, cursor) = read(app).ok_or_else(|| internal("no displays"))?;
+    let (screens, _, active) =
+        read_active(app, Focus::Unread).ok_or_else(|| internal("no displays"))?;
     // The shell reports only the primary taskbar's rect. Another display's
     // taskbar is outside its work area, so the pill rests above a bottom one.
     let taskbar = primary_taskbar();
@@ -654,9 +663,11 @@ fn screen_targets(app: &AppHandle) -> Result<(Vec<Target>, usize), CommandError>
             }
         })
         .collect();
-    let pointer = display_containing(targets.iter().map(|t| t.frame), cursor.0, cursor.1)
+    let index = targets
+        .iter()
+        .position(|t| t.id == active.id)
         .ok_or_else(|| internal("no displays"))?;
-    Ok((targets, pointer))
+    Ok((targets, index))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -670,8 +681,8 @@ fn fit_window(
     let window = app
         .get_webview_window(WINDOW_AMBIENT)
         .ok_or_else(|| internal("no ambient window"))?;
-    let (targets, pointer) = screen_targets(app)?;
-    let (target, show) = place(app, &targets, pointer, width, height, hit);
+    let (targets, active) = screen_targets(app)?;
+    let (target, show) = place(app, &targets, active, width, height, hit);
     watch_pointer(app, hit.filter(|_| show).map(Bounds::from), target.scale);
     if !show {
         let _ = window.hide();
@@ -775,7 +786,7 @@ fn poll_pointer(app: AppHandle) {
 
 /// Places the ambient window as a `width` × `height` envelope in logical
 /// points, hung from a display's notch, menu bar or taskbar, and shows it.
-/// A surface appears on the display under the pointer and stays there while
+/// A surface appears on the display the user works on and stays there while
 /// shown. An empty envelope hides it. `levels` says whether the fitted face
 /// draws the live level, which streams only while it does. `hit` is the rect
 /// the page draws in, in the window's top-left space: the window takes
@@ -820,19 +831,22 @@ pub async fn fit_ambient(
     Ok(display)
 }
 
-/// The display under the pointer, where the surface would appear now. Main
+/// The display the user works on, where the surface would appear now. Main
 /// asks as a dictation starts on macOS: a notch shows the dictation in its
 /// wings, any other display uses the dictation pill. Reads the screens only;
 /// the window and its placement are untouched. Elsewhere there is no notch,
 /// so main never asks and this reports an error.
 #[tauri::command]
 #[specta::specta]
-pub async fn ambient_display_under_pointer(app: AppHandle) -> Result<AmbientDisplay, CommandError> {
+pub async fn active_ambient_display(app: AppHandle) -> Result<AmbientDisplay, CommandError> {
     #[cfg(target_os = "macos")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let handle = app.clone();
         app.run_on_main_thread(move || {
-            let _ = tx.send(screen_targets().map(|(targets, i)| targets[i].display));
+            let _ = tx.send(
+                screen_targets(&handle, Focus::Read(())).map(|(targets, i)| targets[i].display),
+            );
         })
         .map_err(|e| CommandError::Internal {
             message: e.to_string(),
@@ -1266,5 +1280,48 @@ mod tests {
         let mut placement = Placement::default();
         assert_eq!(choose(&mut placement, &targets, 1, 0.0, 0.0), (1, false));
         assert_eq!(choose(&mut placement, &targets, 1, 200.0, 32.0), (1, true));
+    }
+
+    #[test]
+    fn a_recording_started_after_a_keyboard_switch_shows_where_the_user_went() {
+        use super::super::pointer_display::{active_display, Recency, Screen};
+        use std::time::{Duration, Instant};
+        let targets = desk();
+        let screens = targets.map(|t| Screen {
+            id: t.id,
+            frame: t.frame,
+            visible: t.frame,
+            scale: 1.0,
+        });
+        let mut recency = Recency::default();
+        let mut placement = Placement::default();
+        let laptop = (700.0, 500.0);
+        let start = Instant::now();
+        let on_laptop =
+            active_display(&mut recency, &screens, laptop, Focus::Unread, start).unwrap();
+        choose(&mut placement, &targets, on_laptop, 0.0, 0.0);
+        choose(&mut placement, &targets, on_laptop, 191.0, 32.0);
+        // Cmd-Tab to a window on the external display, pointer left behind.
+        let window = bounds(1800.0, 200.0, 1200.0, 800.0);
+        let switched = start + Duration::from_secs(2);
+        active_display(
+            &mut recency,
+            &screens,
+            laptop,
+            Focus::Switched(window),
+            switched,
+        );
+        // Recording starts: its wings drawn for the notch stay hidden, and
+        // the page learns the external display's pill and shows there.
+        let shown = start + Duration::from_secs(4);
+        let active = active_display(&mut recency, &screens, laptop, Focus::Unread, shown).unwrap();
+        assert_eq!(
+            choose(&mut placement, &targets, active, 271.0, 32.0),
+            (1, false)
+        );
+        assert_eq!(
+            choose(&mut placement, &targets, active, 200.0, 32.0),
+            (1, true)
+        );
     }
 }

@@ -61,7 +61,7 @@ function isNonActionable(text: string): boolean {
 
 /**
  * Where a dictation shows, decided as it starts from the display it will
- * show on (the one under the pointer, which the ambient surface and the
+ * show on (the one the user works on, which the ambient surface and the
  * pill both go to): the notch's wings on a notched display, the floating
  * pill on any other display and on Windows. A dictation whose notch goes
  * away, as when the lid closes, carries on in the pill.
@@ -71,10 +71,10 @@ export type DictationSurface = "notch" | "pill";
 export async function chooseDictationSurface(): Promise<DictationSurface> {
   if (!isMac) return "pill";
   try {
-    const r = await commands.ambientDisplayUnderPointer();
+    const r = await commands.activeAmbientDisplay();
     return r.status === "ok" && r.data.kind === "notch" ? "notch" : "pill";
   } catch (e) {
-    console.debug("Couldn't read the display under the pointer; using the pill:", e);
+    console.debug("Couldn't read the display the user works on; using the pill:", e);
     return "pill";
   }
 }
@@ -101,7 +101,7 @@ async function showBubble(surface: DictationSurface) {
     const win = await WebviewWindow.getByLabel(WINDOWS.DICTATION);
     if (win) {
       // Bottom-centre here; showing carries it, spot kept, to the display
-      // under the pointer.
+      // the user works on.
       const monitor = await currentMonitor();
       if (monitor) {
         const { position, size } = monitor;

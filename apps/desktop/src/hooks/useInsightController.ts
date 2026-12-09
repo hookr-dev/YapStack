@@ -61,7 +61,7 @@ export function cardShows(s: StoreState): boolean {
 
 /** First spot for the torn-off card: the primary display's top right on a
  *  Mac, right of centre above a Windows taskbar. Showing carries it to the
- *  display under the pointer, keeping its gaps to the edges. */
+ *  display the user works on, keeping its gaps to the edges. */
 async function seedCardPosition(win: WebviewWindow) {
   const monitor = await primaryMonitor();
   if (!monitor) return;

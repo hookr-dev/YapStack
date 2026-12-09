@@ -363,7 +363,7 @@ pub fn run() {
             commands::tray_panel::fit_tray_panel,
             commands::tray_panel::paste_from_panel,
             commands::ambient::fit_ambient,
-            commands::ambient::ambient_display_under_pointer,
+            commands::ambient::active_ambient_display,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
@@ -420,7 +420,7 @@ pub fn run() {
             commands::tray_panel::fit_tray_panel,
             commands::tray_panel::paste_from_panel,
             commands::ambient::fit_ambient,
-            commands::ambient::ambient_display_under_pointer,
+            commands::ambient::active_ambient_display,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
@@ -665,6 +665,7 @@ pub fn run() {
         .manage(commands::tray_panel::TrayIconBounds::default())
         .manage(commands::ambient::AmbientPlacement::default())
         .manage(commands::pointer_display::Following::default())
+        .manage(commands::pointer_display::ActiveDisplay::default())
         .manage(commands::audio_level::LevelStream::default())
         .manage(quit_guard::QuitGuard::default())
         .manage(Arc::new(commands::presence::PresenceHub::new()) as commands::presence::PresenceHubState)
@@ -1101,6 +1102,8 @@ pub fn run() {
             commands::ambient::install(app.handle());
             #[cfg(target_os = "macos")]
             commands::pointer_display::watch_screens(app.handle());
+            #[cfg(target_os = "macos")]
+            commands::pointer_display::watch_focus(app.handle());
             quit_guard::install(app.handle());
 
             // Every command dependency is managed — unblock frontends that

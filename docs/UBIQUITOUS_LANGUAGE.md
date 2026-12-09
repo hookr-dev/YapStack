@@ -65,6 +65,7 @@ The shared vocabulary for YapStack. Use these terms verbatim in code, docs, PRDs
 |---|---|---|
 | **Overlay window** | A small Tauri NSPanel that lives outside the main window — always-on-top, decorationless, transparent, visible across spaces, non-activating. YapStack has two: the **Dictation bubble** and the **Insight card**. | HUD, widget, floater |
 | **Ambient surface** | The one recording indicator outside the app: a true-black extension of the notch on a notched Mac, a pill under the menu bar on other Mac displays, a pill above the taskbar on Windows. Its own window, not an **Overlay window**. Hangs the **Insight drawer** while live insights are docked. | Recording indicator (retired floating window), notch widget |
+| **Active display** | The display the user works on: whichever the pointer or, on macOS, the frontmost app's window moved to last, so Cmd-Tab or a Space switch counts as much as a mouse move. The **Ambient surface**, the **Dictation bubble** and the **Insight card** appear on it and follow it. | Pointer display, current screen |
 | **Dictation bubble** | The 220×96 **Overlay window** that appears center-bottom during a **Dictation**, showing its state (`listening` / `transcribing` / `processing` / `done` / `error`). | Dictation HUD |
 
 ## Diarization
@@ -144,7 +145,7 @@ The shared vocabulary for YapStack. Use these terms verbatim in code, docs, PRDs
 | **Insight fire** | The LLM call an **Insight tick** triggers when the trigger's threshold+settle **or** ceiling condition is met. At most one in flight (ticks during a call are dropped); after an error, retries only at the **ceiling**. | Run, call, request |
 | **Insight result** | The latest LLM response for the **Current Insight** — `{ content, generatedAt, segmentCountAtRun }`. Replaced on each successful **Insight fire**. v1 keeps latest-only (not persisted to SQLite). | Output, extraction, response |
 | **Insight drawer** | The latest **Insight result** hung from the **Ambient surface** under its wings (above them on a taskbar pill) while recording, shown when (Insights enabled) AND (Live transcription active) AND (Current Insight set) and the insight is docked. Folds into the wings, peeks on hover, pins on click. | Insight overlay (retired), insight widget, HUD |
-| **Insight card** | The **Insight drawer** broken away into its own **Overlay window**: dragged by its header, follows the pointer's display, docked back from its button or by dropping it near the notch or taskbar. Whether insights are docked or torn off is runtime state (`insightPlacement`). | Detached overlay, floating insight |
+| **Insight card** | The **Insight drawer** broken away into its own **Overlay window**: dragged by its header, follows the **Active display**, docked back from its button or by dropping it near the notch or taskbar. Whether insights are docked or torn off is runtime state (`insightPlacement`). | Detached overlay, floating insight |
 | **Insight backfill** | The one-time immediate **Insight fire** against the session-so-far transcript when the **Current Insight** changes (or at session start). Implemented by resetting the fire clock so the next tick meets the **ceiling** at once — the drawer or card shows fresh output without waiting out the normal cadence. | Catchup run, primer, switch backfill |
 
 ## AI chat
