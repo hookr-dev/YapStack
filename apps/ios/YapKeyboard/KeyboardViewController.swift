@@ -103,9 +103,6 @@ final class KeyboardViewController: UIInputViewController {
             DarwinNotificationObserver(name: DictationSignal.recentsChanged) { [weak self] in
                 Task { @MainActor in self?.loadRecent() }
             },
-            DarwinNotificationObserver(name: DictationSignal.stripSpacingChanged) { [weak self] in
-                Task { @MainActor in self?.loadStripSpacing() }
-            },
         ]
     }
 
@@ -127,20 +124,8 @@ final class KeyboardViewController: UIInputViewController {
         if let phone = currentPhone() { state.phone = phone }
         state.reportedTopInset = view.safeAreaInsets.top
         appliesLayoutInstantly = false
-        loadStripSpacing()
         heightConstraint?.constant = state.height
         memory.sample("appear")
-    }
-
-    /// Temporary strip tuner: the Try page's values, applied without animation so the change shows
-    /// at once. Remove with `KeyboardPreference.stripSpaceBelow`.
-    private func loadStripSpacing() {
-        let defaults = KeyboardPreference.shared
-        appliesLayoutInstantly = true
-        state.stripSpaceBelow = defaults?.object(forKey: KeyboardPreference.stripSpaceBelow) as? Double
-            ?? KeyboardPreference.stripSpaceBelowChoices[0]
-        state.stripSidesFollowKeys = defaults?.bool(forKey: KeyboardPreference.stripSidesFollowKeys) ?? false
-        appliesLayoutInstantly = false
     }
 
     override func viewDidAppear(_ animated: Bool) {

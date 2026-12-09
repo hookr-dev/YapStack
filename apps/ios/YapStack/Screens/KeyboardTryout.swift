@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import YapCore
 
 /// Settings › Keyboard › Try the keyboard: one field that steps through every kind of field an
 /// app can ask for, so the keyboard can be checked in each without hunting for apps.
@@ -46,8 +45,6 @@ struct KeyboardTryout: View {
                     .foregroundStyle(.inkSecondary)
             }
 
-            StripSpacingTuner()
-
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 20)
@@ -86,45 +83,6 @@ struct KeyboardTryout: View {
         }
         #endif
         return 0
-    }
-}
-
-/// Temporary tuning tool: remove once the strip's spacing is chosen, with
-/// `KeyboardPreference.stripSpaceBelow`. Segmented controls never take first responder, so the
-/// field keeps the keyboard up while the keyboard redraws from the signal.
-private struct StripSpacingTuner: View {
-    @AppStorage(KeyboardPreference.stripSpaceBelow, store: KeyboardPreference.shared)
-    private var spaceBelow = KeyboardPreference.stripSpaceBelowChoices[0]
-    @AppStorage(KeyboardPreference.stripSidesFollowKeys, store: KeyboardPreference.shared)
-    private var sidesFollowKeys = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Strip spacing")
-                .font(.headline)
-                .foregroundStyle(.ink)
-            Text("Space below")
-                .font(.footnote)
-                .foregroundStyle(.inkSecondary)
-            Picker("Space below", selection: $spaceBelow) {
-                ForEach(KeyboardPreference.stripSpaceBelowChoices, id: \.self) { points in
-                    Text("\(Int(points)) pt").tag(points)
-                }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("tunerSpaceBelow")
-            Text("Sides")
-                .font(.footnote)
-                .foregroundStyle(.inkSecondary)
-            Picker("Sides", selection: $sidesFollowKeys) {
-                Text("Even 17pt").tag(false)
-                Text("In line with keys").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("tunerSides")
-        }
-        .onChange(of: spaceBelow) { DarwinNotificationObserver.post(DictationSignal.stripSpacingChanged) }
-        .onChange(of: sidesFollowKeys) { DarwinNotificationObserver.post(DictationSignal.stripSpacingChanged) }
     }
 }
 

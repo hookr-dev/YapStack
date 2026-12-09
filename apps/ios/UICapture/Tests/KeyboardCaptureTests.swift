@@ -262,6 +262,44 @@ final class KeyboardCaptureTests: XCTestCase {
         app.terminate()
     }
 
+    /// A drag that starts on a panel's empty space, between a row's text and its control or
+    /// beside a short row's text, scrolls the panel. The Recent seed overflows its panel by only
+    /// a few points, so any movement counts. Portrait only, where SpringBoard and the host share
+    /// coordinates.
+    func testPanelsScrollFromEmptySpace() throws {
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: true), "The YapStack keyboard never showed")
+        let app = launchHost("message")
+        defer { app.terminate() }
+        XCTAssertTrue(Self.yapStackIsUp(in: app, timeout: 5), "The YapStack keyboard isn't up")
+        let origin = XCUIApplication(bundleIdentifier: "com.apple.springboard").coordinate(withNormalizedOffset: .zero)
+        func row(_ prefix: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        }
+        let panels: [(seed: String, row: XCUIElement, empty: (CGRect) -> CGPoint)] = [
+            ("menu", row("Keyboard dictation"), { row in
+                CGPoint(x: (row.maxX + app.buttons["Start keyboard dictation"].frame.minX) / 2, y: row.midY)
+            }),
+            ("recents", row("Thanks, that works"), { row in CGPoint(x: app.frame.maxX - 40, y: row.midY) }),
+            ("slotsAIFailed", row("Clean & Focus"), { row in CGPoint(x: app.frame.maxX - 80, y: row.midY) }),
+        ]
+        for panel in panels {
+            guard seed(panel.seed) else { continue }
+            Capture.settle(1.2)
+            guard panel.row.waitForExistence(timeout: 2) else {
+                XCTFail("No row to follow in \(panel.seed)")
+                continue
+            }
+            let before = panel.row.frame
+            let start = panel.empty(before)
+            origin.withOffset(CGVector(dx: start.x, dy: start.y))
+                .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: start.x, dy: start.y - 60)))
+            Capture.settle(1.0)
+            XCTAssertLessThan(panel.row.frame.minY, before.minY - 4, "\(panel.seed) didn't scroll from empty space at \(start)")
+        }
+        seed("idle")
+    }
+
     /// States whose accessibility tree is saved beside the shot, for the VoiceOver review.
     static let accessibilityStates: Set<String> = ["idle", "typing", "recording", "error-noSpeech", "inserted", "compact", "compactRecording", "slots"]
 

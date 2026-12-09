@@ -114,12 +114,6 @@ public enum KeyboardPreference {
     public static let learnedWordsReset = "keyboardLearnedWordsReset"
     /// The `learnedWords` a reset took away, for the spell checker to unlearn.
     public static let wordsToUnlearn = "keyboardWordsToUnlearn"
-    /// Temporary strip tuner on the Try page: remove these two once the owner picks the values.
-    /// The gap from the strip's faces to the first key row under the system's glass, in points.
-    public static let stripSpaceBelow = "stripSpaceBelow"
-    public static let stripSpaceBelowChoices: [Double] = [3, 8, 11, 17]
-    /// Whether the strip's outermost faces line up with the key rows' side inset.
-    public static let stripSidesFollowKeys = "stripSidesFollowKeys"
 
     /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.
     public static var shared: UserDefaults? { UserDefaults(suiteName: AppGroup.identifier) }

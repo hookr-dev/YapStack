@@ -128,9 +128,9 @@ public struct KeyGrid: Equatable, Sendable {
             (408, 45, 56, -7),
         ]
 
-        /// Under the glass the first row starts 3pt below the strip, 52pt below the glass's top
-        /// edge as Apple's does. Where Apple's last row ends lower than a keyboard view reaches,
-        /// ours ends at the view's bottom edge.
+        /// Under the glass the grid's first row starts 3pt below its top; the keyboard adds the
+        /// rest of the strip's equal bottom margin above the grid. Where Apple's last row ends
+        /// lower than a keyboard view reaches, ours ends at the view's bottom edge.
         static func faceIDPortrait(width: CGFloat, underGlass: Bool, rowScale: CGFloat) -> Metrics {
             let rows = faceIDPortraitRows.last { width >= $0.minWidth }!
             return Metrics(
