@@ -32,7 +32,7 @@ struct CompactFace: View {
                 .accessibilityLabel(state.returnKey.label)
             }
         }
-        .padding(.horizontal, KeyboardStripView.cornerClearance)
+        .padding(.horizontal, state.stripEdgeClearance)
         .frame(maxWidth: Self.maxWidth)
         .frame(maxWidth: .infinity)
         .frame(height: KeyboardState.compactHeight)

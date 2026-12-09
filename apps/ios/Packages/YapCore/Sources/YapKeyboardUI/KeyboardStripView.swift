@@ -26,10 +26,13 @@ struct KeyboardStripView: View {
     static let glyphFont = Font.system(size: 17, weight: .regular)
     /// The mic's face is wider than tall, so it reads as the strip's one key.
     static let micFaceWidth: CGFloat = 44
-    /// From the glass edge to the outermost faces.
-    static let cornerClearance: CGFloat = 12
-    /// From the glass edge to the outermost touch frames: the key grid's side inset.
-    static let edgeInset: CGFloat = cornerClearance - (hitSize - faceSize) / 2
+    /// Every strip icon fits this box, so glyphs of different shapes share one size and centre line.
+    static let glyphBox = CGSize(width: 22, height: 18)
+
+    /// From the glass edge to the outermost touch frames.
+    private var edgeInset: CGFloat {
+        state.stripEdgeClearance - (Self.hitSize - Self.faceSize) / 2
+    }
 
     var body: some View {
         if state.stripKind == .globeOnly {
@@ -38,7 +41,7 @@ struct KeyboardStripView: View {
                     .frame(width: Self.hitSize, height: state.stripHeight)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, Self.edgeInset)
+            .padding(.horizontal, edgeInset)
             .frame(height: state.stripHeight)
         } else {
             fullStrip
@@ -51,7 +54,7 @@ struct KeyboardStripView: View {
             StripKey(systemImage: nil, label: "YapStack menu", isActive: state.panel == .menu) {
                 state.panel = state.panel == .menu ? nil : .menu
             } glyph: {
-                // The artwork has margins: a 22pt frame draws the mark 17pt tall, a symbol's height.
+                // The artwork has margins: a 22pt frame draws the mark as tall as the glyph box.
                 Image.yapStackMark.resizable().renderingMode(.template).scaledToFit().frame(height: 22)
             }
             // "Make the keyboard shorter", not the system's dismiss-keyboard glyph.
@@ -74,7 +77,7 @@ struct KeyboardStripView: View {
                 MicKey(state: state, mic: strip.mic)
             }
         }
-        .padding(.horizontal, Self.edgeInset)
+        .padding(.horizontal, edgeInset)
         .frame(height: state.stripHeight)
         .environment(\.touchHeight, state.stripHeight)
         // A fixed bar, like the system keyboard's suggestion bar, which doesn't grow with
@@ -122,7 +125,9 @@ private struct StripKey<Glyph: View>: View {
         Button(action: action) {
             Group {
                 if let systemImage {
-                    Image(systemName: systemImage).font(KeyboardStripView.glyphFont)
+                    Image(systemName: systemImage).resizable().scaledToFit()
+                        .fontWeight(.regular)
+                        .frame(width: KeyboardStripView.glyphBox.width, height: KeyboardStripView.glyphBox.height)
                 } else {
                     glyph
                 }
