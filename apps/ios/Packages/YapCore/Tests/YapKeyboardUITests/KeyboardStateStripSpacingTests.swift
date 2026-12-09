@@ -58,4 +58,15 @@ struct KeyboardStateStripSpacingTests {
         #expect(state.gridTop == 0)
         #expect(state.stripExtraSpace == 0)
     }
+
+    /// A decimal pad on a Home button phone keeps a strip for the globe alone; it sits under the
+    /// crown with the even side margin but adds no space below.
+    @Test func aGlobeOnlyStripAddsNoSpaceBelow() {
+        let state = Self.state()
+        state.showsGlobeKey = true
+        state.fieldKeyboard = .decimalPad
+        #expect(state.stripKind == .globeOnly)
+        #expect(state.stripExtraSpace == 0)
+        #expect(state.gridTop == state.stripHeight + state.systemTopInset)
+    }
 }
