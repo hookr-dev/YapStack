@@ -25,6 +25,8 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::audio_level::{set_surface_visible, LevelSurface};
 use super::error::CommandError;
+#[cfg(target_os = "macos")]
+use super::pointer_display::focus_now;
 use super::pointer_display::{read_active, set_following, Focus, Follower, ScreenId};
 use super::tray_panel::Bounds;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -538,9 +540,9 @@ fn targets() -> Option<Vec<Target>> {
 }
 
 /// Every screen as a target, and the index of the one the user works on,
-/// reading the focused window as `focus` says. Main thread only.
+/// recording `focus` with it. Main thread only.
 #[cfg(target_os = "macos")]
-fn screen_targets(app: &AppHandle, focus: Focus<()>) -> Option<(Vec<Target>, usize)> {
+fn screen_targets(app: &AppHandle, focus: Focus<Bounds>) -> Option<(Vec<Target>, usize)> {
     let targets = targets()?;
     let (_, _, active) = read_active(app, focus)?;
     let index = targets.iter().position(|t| t.id == active.id)?;
@@ -844,9 +846,8 @@ pub async fn active_ambient_display(app: AppHandle) -> Result<AmbientDisplay, Co
         let (tx, rx) = tokio::sync::oneshot::channel();
         let handle = app.clone();
         app.run_on_main_thread(move || {
-            let _ = tx.send(
-                screen_targets(&handle, Focus::Read(())).map(|(targets, i)| targets[i].display),
-            );
+            let _ = tx
+                .send(screen_targets(&handle, focus_now()).map(|(targets, i)| targets[i].display));
         })
         .map_err(|e| CommandError::Internal {
             message: e.to_string(),

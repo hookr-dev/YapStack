@@ -171,15 +171,18 @@ pub enum Signal {
 }
 
 /// What a reading knows of the focused window. A plain read counts as a
-/// move only when the window is on a new display; a read after an app or
-/// Space switch counts as one even onto the same display, since the switch
-/// is newer than wherever the pointer went unseen.
+/// move only when the window is on a new display; a read after an app
+/// switch counts as one even onto the same display, since the switch is
+/// newer than wherever the pointer went unseen. An app that comes to the
+/// front with no window on screen leaves the pointer to decide.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Focus<W> {
     Unread,
     Read(W),
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Switched(W),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Windowless,
 }
 
 impl<W> Focus<W> {
@@ -188,6 +191,7 @@ impl<W> Focus<W> {
             Self::Unread => Focus::Unread,
             Self::Read(w) => Focus::Read(f(w)),
             Self::Switched(w) => Focus::Switched(f(w)),
+            Self::Windowless => Focus::Windowless,
         }
     }
 }
@@ -195,8 +199,7 @@ impl<W> Focus<W> {
 /// The display each signal last showed the user on, and when it moved
 /// there. The user works on the display the later of the two moved to: the
 /// pointer's after a mouse move, the focused window's after an app or Space
-/// switch from the keyboard. Equal times go to focus: only a switch moves
-/// both in one reading, and the switch is the newer.
+/// switch from the keyboard. Equal times go to focus.
 #[derive(Debug)]
 pub struct Recency<T> {
     pointer: Option<(T, Instant)>,
@@ -223,7 +226,17 @@ impl<T: Copy + PartialEq> Recency<T> {
         match focus {
             Focus::Read(value) if !moved(&self.focus, value) => {}
             Focus::Read(value) | Focus::Switched(value) => self.focus = Some((value, now)),
+            Focus::Windowless => self.focus = None,
             Focus::Unread => {}
+        }
+    }
+
+    /// Forgets the focused window's display unless `present` still has it,
+    /// so a display unplugged and plugged back in can't bring stale focus
+    /// back with it.
+    pub fn forget_focus_unless(&mut self, present: impl Fn(T) -> bool) {
+        if self.focus.is_some_and(|(focus, _)| !present(focus)) {
+            self.focus = None;
         }
     }
 
@@ -256,6 +269,7 @@ pub fn active_display(
 ) -> Option<usize> {
     let locate = |(x, y): (f64, f64)| display_containing(screens.iter().map(|s| s.frame), x, y);
     let pointer = locate(cursor)?;
+    recency.forget_focus_unless(|id| screens.iter().any(|s| s.id == id));
     // A window across two displays counts where its centre is.
     let focus =
         focus.map(|window| locate(window.center()).map_or(screens[pointer].id, |i| screens[i].id));
@@ -266,17 +280,21 @@ pub fn active_display(
         .or(Some(pointer))
 }
 
+/// The frontmost app's window as a plain read: no window says nothing.
+/// Main thread only.
+pub fn focus_now() -> Focus<Bounds> {
+    focused_window(None).map_or(Focus::Unread, Focus::Read)
+}
+
 /// Every display, the pointer, and the display the user works on, after
-/// recording this reading. `focus` says whether to read the focused window
-/// and why; the follow watch leaves it to app and Space switches, which
+/// recording this reading with `focus`. The follow watch passes
+/// [`Focus::Unread`] and leaves focus to app and Space switches, which
 /// report it. Main thread on macOS.
-pub fn read_active(app: &AppHandle, focus: Focus<()>) -> Option<(Vec<Screen>, (f64, f64), Screen)> {
+pub fn read_active(
+    app: &AppHandle,
+    focus: Focus<Bounds>,
+) -> Option<(Vec<Screen>, (f64, f64), Screen)> {
     let (screens, cursor) = read(app)?;
-    let focus = match focus {
-        Focus::Unread => Focus::Unread,
-        Focus::Read(()) => focused_window().map_or(Focus::Unread, Focus::Read),
-        Focus::Switched(()) => focused_window().map_or(Focus::Unread, Focus::Switched),
-    };
     let state = app.state::<ActiveDisplay>();
     let mut recency = state.0.lock().unwrap_or_else(PoisonError::into_inner);
     let before = recency.active().map(|(id, _)| id);
@@ -313,12 +331,12 @@ struct FollowState {
     settle: Settle<ScreenId>,
 }
 
-/// The shown followers and the pointer watch that runs while there are any.
+/// The shown followers and the follow watch that runs while there are any.
 #[derive(Default)]
 pub struct Following(Mutex<FollowState>);
 
-/// Records whether `follower` is shown, and starts watching the pointer
-/// when the first follower shows. The watch ends by itself once none is.
+/// Records whether `follower` is shown, and starts the follow watch, which
+/// tracks the active display, when the first follower shows. The watch ends by itself once none is.
 pub fn set_following(app: &AppHandle, follower: Follower, shown: bool) {
     let state = app.state::<Following>();
     let Ok(mut s) = state.0.lock() else {
@@ -334,7 +352,7 @@ pub fn set_following(app: &AppHandle, follower: Follower, shown: bool) {
     s.settle = Settle::default();
     let handle = app.clone();
     s.polling = std::thread::Builder::new()
-        .name("pointer-display".into())
+        .name("follow-display".into())
         .spawn(move || watch(handle))
         .is_ok();
 }
@@ -416,6 +434,12 @@ pub fn watch_screens(app: &AppHandle) {
     std::mem::forget(observer);
 }
 
+/// How long after an app switch that found no window to look once more:
+/// a switch to another Space or a full-screen app announces the app before
+/// its window is on screen.
+#[cfg(target_os = "macos")]
+const SWITCH_RETRY: Duration = Duration::from_millis(150);
+
 /// Records which display the frontmost app's window is on each time the
 /// user switches apps or Spaces, so a keyboard switch moves them as a mouse
 /// move does. An app switch always counts; a Space switch counts only if it
@@ -427,33 +451,57 @@ pub fn watch_focus(app: &AppHandle) {
     use block2::RcBlock;
     use std::ptr::NonNull;
     use tauri_nspanel::objc2_app_kit::{
-        NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
-        NSWorkspaceDidActivateApplicationNotification,
+        NSRunningApplication, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+        NSWorkspaceApplicationKey, NSWorkspaceDidActivateApplicationNotification,
     };
     use tauri_nspanel::objc2_foundation::{NSNotification, NSOperationQueue};
+    let handle = app.clone();
+    let activated = RcBlock::new(move |note: NonNull<NSNotification>| {
+        // SAFETY: AppKit hands the block a live notification, and its key
+        // is an immutable static.
+        let pid = unsafe { note.as_ref() }
+            .userInfo()
+            .and_then(|info| info.objectForKey(unsafe { NSWorkspaceApplicationKey }))
+            .and_then(|app| app.downcast::<NSRunningApplication>().ok())
+            .map(|app| app.processIdentifier());
+        if let Some(window) = focused_window(pid) {
+            read_active(&handle, Focus::Switched(window));
+            return;
+        }
+        // The window may not be on screen yet. A follow watch never reads
+        // focus, so wait once here rather than for the next show.
+        read_active(&handle, Focus::Windowless);
+        let retry = handle.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(SWITCH_RETRY);
+            let main = retry.clone();
+            let _ = main.run_on_main_thread(move || {
+                if let Some(window) = focused_window(pid) {
+                    read_active(&retry, Focus::Switched(window));
+                }
+            });
+        });
+    });
+    let handle = app.clone();
+    let space = RcBlock::new(move |_: NonNull<NSNotification>| {
+        read_active(&handle, focus_now());
+    });
     let center = NSWorkspace::sharedWorkspace().notificationCenter();
     // SAFETY: AppKit's notification names are immutable statics.
-    let switches = unsafe {
+    let observers = unsafe {
         [
-            (
-                NSWorkspaceDidActivateApplicationNotification,
-                Focus::Switched(()),
-            ),
-            (NSWorkspaceActiveSpaceDidChangeNotification, Focus::Read(())),
+            (NSWorkspaceDidActivateApplicationNotification, &activated),
+            (NSWorkspaceActiveSpaceDidChangeNotification, &space),
         ]
     };
-    for (name, focus) in switches {
-        let handle = app.clone();
-        let switched = RcBlock::new(move |_: NonNull<NSNotification>| {
-            read_active(&handle, focus);
-        });
+    for (name, block) in observers {
         // SAFETY: the block runs on the main queue, where AppKit is read.
         let observer = unsafe {
             center.addObserverForName_object_queue_usingBlock(
                 Some(name),
                 None,
                 Some(&NSOperationQueue::mainQueue()),
-                &switched,
+                block,
             )
         };
         // The observer lives as long as the app.
@@ -465,7 +513,7 @@ pub fn watch_focus(app: &AppHandle) {
 /// its place relative to the display's edges. Called on the main thread on
 /// macOS, before the overlay shows.
 pub fn carry_to_active(app: &AppHandle, label: &str) {
-    if let Some((screens, cursor, to)) = read_active(app, Focus::Read(())) {
+    if let Some((screens, cursor, to)) = read_active(app, focus_now()) {
         carry_window(app, label, &screens, to, cursor);
     }
 }
@@ -547,11 +595,43 @@ pub fn flip(window: Bounds, main_height: f64) -> Bounds {
     }
 }
 
-/// The frame of the frontmost app's front window, in AppKit points; `None`
-/// when that app shows no window, as on the bare desktop. Window frames and
-/// owners need no permission; only titles would. Main thread only.
+/// Windows smaller than this on either side are helpers, not where the
+/// user works.
+#[cfg(any(target_os = "macos", test))]
+const MIN_WINDOW: f64 = 50.0;
+
+/// One on-screen window as the window server lists it.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy)]
+pub struct WindowInfo {
+    pub owner: i32,
+    pub layer: i64,
+    pub alpha: f64,
+    pub bounds: Bounds,
+}
+
+/// The frame of `owner`'s front window among `windows`, listed front to
+/// back: an ordinary window (layer 0), visible, and big enough to work in.
+#[cfg(any(target_os = "macos", test))]
+pub fn front_window(windows: impl IntoIterator<Item = WindowInfo>, owner: i32) -> Option<Bounds> {
+    windows
+        .into_iter()
+        .find(|w| {
+            w.owner == owner
+                && w.layer == 0
+                && w.alpha > 0.0
+                && w.bounds.width >= MIN_WINDOW
+                && w.bounds.height >= MIN_WINDOW
+        })
+        .map(|w| w.bounds)
+}
+
+/// The frame of the front window of the app `pid`, or of the frontmost app
+/// without one, in AppKit points; `None` when that app shows no window, as
+/// on the bare desktop. Window frames and owners need no permission; only
+/// titles would. Main thread only.
 #[cfg(target_os = "macos")]
-fn focused_window() -> Option<Bounds> {
+fn focused_window(pid: Option<i32>) -> Option<Bounds> {
     use tauri_nspanel::objc2::rc::Retained;
     use tauri_nspanel::objc2::runtime::AnyObject;
     use tauri_nspanel::objc2_app_kit::{NSScreen, NSWorkspace};
@@ -567,9 +647,12 @@ fn focused_window() -> Option<Bounds> {
     const EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
     let mtm = MainThreadMarker::new()?;
     let main_height = NSScreen::screens(mtm).firstObject()?.frame().size.height;
-    let pid = NSWorkspace::sharedWorkspace()
-        .frontmostApplication()?
-        .processIdentifier();
+    let pid = match pid {
+        Some(pid) => pid,
+        None => NSWorkspace::sharedWorkspace()
+            .frontmostApplication()?
+            .processIdentifier(),
+    };
     // SAFETY: a Copy function, so the caller owns the CFArray of
     // CFDictionary it returns, toll-free bridged to these types.
     let windows = unsafe {
@@ -583,28 +666,30 @@ fn focused_window() -> Option<Bounds> {
             .and_then(|value| value.downcast::<NSNumber>().ok())
             .map(|value| value.doubleValue())
     };
-    // Front to back; layer 0 holds ordinary windows, not menus or panels.
-    let window = windows.iter().find(|info| {
-        number(info, "kCGWindowOwnerPID") == Some(f64::from(pid))
-            && number(info, "kCGWindowLayer") == Some(0.0)
-    })?;
-    let bounds = window
-        .objectForKey(&NSString::from_str("kCGWindowBounds"))?
-        .downcast::<Info>()
-        .ok()?;
-    let frame = Bounds {
-        x: number(&bounds, "X")?,
-        y: number(&bounds, "Y")?,
-        width: number(&bounds, "Width")?,
-        height: number(&bounds, "Height")?,
-    };
-    Some(flip(frame, main_height))
+    let listed = windows.iter().filter_map(|info| {
+        let bounds = info
+            .objectForKey(&NSString::from_str("kCGWindowBounds"))?
+            .downcast::<Info>()
+            .ok()?;
+        Some(WindowInfo {
+            owner: number(&info, "kCGWindowOwnerPID")? as i32,
+            layer: number(&info, "kCGWindowLayer")? as i64,
+            alpha: number(&info, "kCGWindowAlpha").unwrap_or(1.0),
+            bounds: Bounds {
+                x: number(&bounds, "X")?,
+                y: number(&bounds, "Y")?,
+                width: number(&bounds, "Width")?,
+                height: number(&bounds, "Height")?,
+            },
+        })
+    });
+    front_window(listed, pid).map(|frame| flip(frame, main_height))
 }
 
 /// Off macOS the focused window isn't read: the pointer alone says where
 /// the user is.
 #[cfg(not(target_os = "macos"))]
-fn focused_window() -> Option<Bounds> {
+fn focused_window(_: Option<i32>) -> Option<Bounds> {
     None
 }
 
@@ -956,6 +1041,72 @@ mod tests {
         let later = start + Duration::from_secs(1);
         assert_eq!(
             active_display(&mut recency, &screens[..1], cursor, Focus::Unread, later),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn a_switch_whose_window_shows_late_counts_once_the_retry_finds_it() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut recency = Recency::default();
+        recency.observe(ON_LAPTOP, Focus::Switched(ON_LAPTOP), at(0));
+        // Cmd-Tab to a full-screen app on the external display: the switch
+        // arrives before its window is listed, then the retry finds it.
+        recency.observe(ON_LAPTOP, Focus::Windowless, at(4_000));
+        recency.observe(ON_LAPTOP, Focus::Switched(ON_EXTERNAL), at(4_150));
+        assert_eq!(recency.active(), Some((ON_EXTERNAL, Signal::Focus)));
+    }
+
+    #[test]
+    fn a_switch_to_an_app_without_windows_leaves_it_to_the_pointer() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut recency = Recency::default();
+        recency.observe(ON_LAPTOP, Focus::Switched(ON_EXTERNAL), at(1_000));
+        assert_eq!(recency.active(), Some((ON_EXTERNAL, Signal::Focus)));
+        // Finder with no windows comes to the front; the pointer sat on the
+        // laptop all along, so the stale focus can't outrank it.
+        recency.observe(ON_LAPTOP, Focus::Windowless, at(2_000));
+        assert_eq!(recency.active(), Some((ON_LAPTOP, Signal::Pointer)));
+    }
+
+    #[test]
+    fn helper_and_transparent_windows_do_not_decide_the_display() {
+        let window = |owner, layer, alpha, bounds| WindowInfo {
+            owner,
+            layer,
+            alpha,
+            bounds,
+        };
+        let main = bounds(1800.0, 100.0, 1200.0, 800.0);
+        let listed = [
+            window(7, 0, 1.0, bounds(0.0, 0.0, 900.0, 600.0)),
+            window(42, 25, 1.0, bounds(10.0, 0.0, 300.0, 24.0)),
+            window(42, 0, 0.0, bounds(0.0, 0.0, 1512.0, 982.0)),
+            window(42, 0, 1.0, bounds(700.0, 500.0, 40.0, 40.0)),
+            window(42, 0, 1.0, main),
+        ];
+        assert_eq!(front_window(listed, 42), Some(main));
+        assert_eq!(front_window(listed, 99), None);
+    }
+
+    #[test]
+    fn focus_on_an_unplugged_display_does_not_come_back_with_it() {
+        let [laptop, external] = desk();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut recency = Recency::default();
+        let cursor = (700.0, 500.0);
+        let window = bounds(2000.0, 100.0, 800.0, 600.0);
+        let both = [laptop, external];
+        active_display(&mut recency, &both, cursor, Focus::Switched(window), at(0));
+        assert_eq!(recency.active(), Some((ON_EXTERNAL, Signal::Focus)));
+        // Unplugged: the record of it goes.
+        active_display(&mut recency, &[laptop], cursor, Focus::Unread, at(1_000));
+        // Plugged back in, the user is still on the laptop.
+        assert_eq!(
+            active_display(&mut recency, &both, cursor, Focus::Unread, at(2_000)),
             Some(0)
         );
     }
