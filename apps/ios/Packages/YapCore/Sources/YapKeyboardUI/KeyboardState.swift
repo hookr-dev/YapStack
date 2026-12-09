@@ -207,8 +207,7 @@ public final class KeyboardState {
     /// does in portrait, and adds it to the keyboard's height; nothing can draw or be touched there.
     public var systemGlassAbove = false
 
-    /// Under the system's glass the strip is its faces' height, so the band and the strip together
-    /// reach the first key row about where Apple's suggestion bar does.
+    /// Under the system's glass the strip is its faces' height.
     public var stripHeight: CGFloat {
         underSystemGlass ? Self.stripHeightUnderGlass : Self.stripHeightPlain
     }
@@ -222,25 +221,18 @@ public final class KeyboardState {
     /// From the glass's side edges to the strip's outermost faces. Under the system's glass crown it
     /// equals the crown, so those faces sit as far from the glass's sides as from its top;
     /// otherwise it is the clearance the glass's rounded corner needs.
-    public var stripEdgeClearance: CGFloat {
-        guard underSystemGlass else { return 12 }
-        return tunesStrip && stripSidesFollowKeys ? gridMetrics.sideInset : KeyGrid.Metrics.systemBand
-    }
+    public var stripEdgeClearance: CGFloat { underSystemGlass ? KeyGrid.Metrics.systemBand : 12 }
 
-    /// Temporary strip tuner, set from the Try page (`KeyboardPreference.stripSpaceBelow`); remove
-    /// once the values are chosen. The gap from the strip's faces to the first key row under the
-    /// system's glass. Below the grid's own top inset it changes nothing.
-    public var stripSpaceBelow: CGFloat = 3 {
-        didSet { if stripSpaceBelow != oldValue { onLayoutChange() } }
-    }
-    /// Temporary strip tuner: the strip's outermost faces line up with the key rows' side inset.
-    public var stripSidesFollowKeys = false
-
-    /// The tuner applies under the system's glass only, and never to a digit pad, which has no strip.
-    private var tunesStrip: Bool { underSystemGlass && !fieldKeyboard.isDigitPad }
+    /// Under the system's glass crown the strip has equal margins: its faces sit the crown's depth
+    /// below the glass's top, in from its sides, and above the first key row. That puts the first
+    /// row 66pt below the glass's top where Apple's sits at 52pt, by the owner's choice. A digit
+    /// pad has no strip, so its grid keeps its own top inset.
+    var stripHasEqualMargins: Bool { underSystemGlass && !fieldKeyboard.isDigitPad }
 
     /// Space between the strip and the grid beyond the grid's own top inset.
-    var stripExtraSpace: CGFloat { tunesStrip ? max(stripSpaceBelow - gridMetrics.topInset, 0) : 0 }
+    var stripExtraSpace: CGFloat {
+        stripHasEqualMargins ? max(KeyGrid.Metrics.systemBand - gridMetrics.topInset, 0) : 0
+    }
 
     /// The input view's top safe-area inset, as the controller reads it. On a device iOS 27
     /// sometimes draws its band of glass inside the view as this inset instead of above the view.

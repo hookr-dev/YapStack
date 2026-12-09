@@ -3,67 +3,59 @@ import Testing
 import YapCore
 @testable import YapKeyboardUI
 
-/// The temporary strip tuner (`KeyboardState.stripSpaceBelow`, `stripSidesFollowKeys`).
+/// Under the system's glass crown the strip's faces sit the crown's depth from the glass's top,
+/// from its sides, and from the first key row.
 @MainActor
 struct KeyboardStateStripSpacingTests {
-    static func state(glass: Bool = true, orientation: KeyGrid.Orientation = .portrait) -> KeyboardState {
+    static let crown = KeyGrid.Metrics.systemBand
+
+    static func state(glass: Bool = true, orientation: KeyGrid.Orientation = .portrait, width: CGFloat = 402) -> KeyboardState {
         let state = KeyboardState()
+        state.width = width
         state.systemGlassAbove = glass
         state.orientation = orientation
         return state
     }
 
-    @Test(arguments: [(8, 5), (11, 8), (17, 14)] as [(CGFloat, CGFloat)])
-    func extraSpaceBelowTheStripAddsToHeightAndGridTopUnderTheGlass(spaceBelow: CGFloat, extra: CGFloat) {
-        let state = Self.state()
-        let height = state.height
-        let gridTop = state.gridTop
-        state.stripSpaceBelow = spaceBelow
-        #expect(state.height == height + extra)
-        #expect(state.gridTop == gridTop + extra)
-        #expect(state.grid.metrics == Self.state().grid.metrics)
+    @Test(arguments: [375, 393, 402, 440] as [CGFloat])
+    func theStripHasEqualMarginsUnderTheCrown(width: CGFloat) {
+        let state = Self.state(width: width)
+        let firstRow = state.gridTop + state.grid.slot(for: .character("q"))!.frame.minY
+        #expect(firstRow - state.stripHeight == Self.crown)
+        #expect(state.stripEdgeClearance == Self.crown)
+        #expect(Self.crown + firstRow == 66)
     }
 
-    @Test func theCompactFaceAndPanelsGrowByTheSameSpace() {
+    @Test func theSpaceBelowAddsToTheHeightNotTheKeys() {
+        let glass = Self.state()
+        let plain = Self.state(glass: false)
+        #expect(glass.grid.metrics.rowPitch == plain.grid.metrics.rowPitch)
+        #expect(glass.grid.metrics.keyHeight == plain.grid.metrics.keyHeight)
+        #expect(glass.gridTop == glass.stripHeight + 14)
+        #expect(glass.height == glass.gridTop + glass.grid.height)
+    }
+
+    @Test func theCompactFaceAndPanelsKeepTheSameSpaceBelowTheStrip() {
         let state = Self.state()
         state.face = .compact
-        let compact = state.height
+        #expect(state.height == state.stripHeight + 14 + KeyboardState.compactHeight)
         state.panel = .menu
-        let panel = state.height
-        state.stripSpaceBelow = 11
-        #expect(state.height == panel + 8)
-        state.panel = nil
-        #expect(state.height == compact + 8)
+        #expect(state.gridTop == state.stripHeight + 14)
     }
 
     @Test(arguments: [(false, KeyGrid.Orientation.portrait), (true, .landscape)])
-    func spaceBelowChangesNothingOutsideTheGlass(glass: Bool, orientation: KeyGrid.Orientation) {
+    func outsideTheCrownTheStripSitsOnTheGrid(glass: Bool, orientation: KeyGrid.Orientation) {
         let state = Self.state(glass: glass, orientation: orientation)
-        let height = state.height
-        let gridTop = state.gridTop
-        state.stripSpaceBelow = 17
-        #expect(state.height == height)
-        #expect(state.gridTop == gridTop)
+        #expect(state.gridTop == state.stripHeight)
+        #expect(state.stripEdgeClearance == 12)
     }
 
     @Test(arguments: [FieldTraits.Keyboard.numberPad, .decimalPad])
-    func digitPadsIgnoreTheTuner(keyboard: FieldTraits.Keyboard) {
+    func digitPadsKeepTheirOwnTopInset(keyboard: FieldTraits.Keyboard) {
         let state = Self.state()
+        state.showsGlobeKey = false
         state.fieldKeyboard = keyboard
-        let height = state.height
-        state.stripSpaceBelow = 17
-        state.stripSidesFollowKeys = true
-        #expect(state.height == height)
-        #expect(state.stripEdgeClearance == KeyGrid.Metrics.systemBand)
-    }
-
-    @Test func sidesInLineWithTheKeysUseTheGridSideInsetUnderTheGlass() {
-        let state = Self.state()
-        #expect(state.stripEdgeClearance == KeyGrid.Metrics.systemBand)
-        state.stripSidesFollowKeys = true
-        #expect(state.stripEdgeClearance == state.grid.metrics.sideInset)
-        #expect(state.stripEdgeClearance == 6.5)
-        state.orientation = .landscape
-        #expect(state.stripEdgeClearance == 12)
+        #expect(state.gridTop == 0)
+        #expect(state.stripExtraSpace == 0)
     }
 }
