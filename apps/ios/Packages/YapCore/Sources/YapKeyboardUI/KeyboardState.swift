@@ -225,7 +225,7 @@ public final class KeyboardState {
 
     /// Under the system's glass crown the strip has equal margins: its faces sit the crown's depth
     /// below the glass's top, in from its sides, and above the first key row. That puts the first
-    /// row 66pt below the glass's top where Apple's sits at 52pt, by the owner's choice. A digit
+    /// row 66pt below the glass's top, where Apple's sits at 52pt, so the strip reads centred. A digit
     /// pad has no strip, so its grid keeps its own top inset.
     var stripHasEqualMargins: Bool { underSystemGlass && !fieldKeyboard.isDigitPad }
 
