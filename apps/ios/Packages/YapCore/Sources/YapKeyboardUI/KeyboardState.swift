@@ -243,6 +243,11 @@ public final class KeyboardState {
     /// The band only appears in portrait, so this is what the strip and the grid both follow.
     var underSystemGlass: Bool { systemGlassAbove && orientation == .portrait }
 
+    /// From the glass's side edges to the strip's outermost faces. Under the system's glass crown it
+    /// equals the crown, so those faces sit as far from the glass's sides as from its top;
+    /// otherwise it is the clearance the glass's rounded corner needs.
+    public var stripEdgeClearance: CGFloat { underSystemGlass ? KeyGrid.Metrics.systemBand : 12 }
+
     /// The input view's top safe-area inset, as the controller reads it. On a device iOS 27
     /// sometimes draws its band of glass inside the view as this inset instead of above the view.
     public var reportedTopInset: CGFloat = 0 {
