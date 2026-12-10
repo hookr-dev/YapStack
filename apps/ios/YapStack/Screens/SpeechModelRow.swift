@@ -36,7 +36,7 @@ struct SpeechModelRow: View {
                     Text(failure.message(manifest: model.speechInstaller.manifest))
                         .font(.subheadline)
                         .foregroundStyle(.failure)
-                    downloadButton("Try Again")
+                    downloadButton("Try again")
                 }
             }
         }

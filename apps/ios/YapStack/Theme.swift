@@ -46,6 +46,16 @@ struct InkCapsuleStyle: ButtonStyle {
     }
 }
 
+/// The system switch in the system green. The app's ink tint would draw an On switch in dark
+/// mode as a white track under a white knob.
+struct SystemSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration)
+            .toggleStyle(.switch)
+            .tint(.green)
+    }
+}
+
 /// Any custom-drawn button: shrinks a little while pressed.
 struct PressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

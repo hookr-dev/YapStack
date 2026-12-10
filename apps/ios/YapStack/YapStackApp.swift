@@ -60,6 +60,7 @@ struct YapStackApp: App {
         .environment(ai)
         .environment(personalWords)
         .tint(.ink)
+        .toggleStyle(SystemSwitchStyle())
         .onOpenURL { url in
             guard let request = DictationRequest(url: url) else { return }
             Task {

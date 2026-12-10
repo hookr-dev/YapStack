@@ -133,12 +133,12 @@ struct AIConnectView: View {
         }
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
-        .navigationTitle(hasOtherAccount ? "Add another \(kind.name)" : "Connect \(kind.name)")
+        .navigationTitle(kind.name)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 6) {
                     ProviderMarkView(kind: kind, size: 16)
-                    Text(hasOtherAccount ? "Add another \(kind.name)" : "Connect \(kind.name)")
+                    Text(kind.name)
                         .font(.headline)
                 }
                 .accessibilityElement(children: .combine)
@@ -147,13 +147,13 @@ struct AIConnectView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel") { dismiss() }
+                Button("Cancel", systemImage: "xmark") { dismiss() }
             }
             ToolbarItem(placement: .confirmationAction) {
                 if isConnecting {
                     ProgressView()
                 } else {
-                    Button(failure == nil ? "Connect" : "Try again") { connect() }
+                    Button(failure != nil ? "Try again" : hasOtherAccount ? "Add" : "Connect") { connect() }
                         .disabled(!canConnect)
                 }
             }
