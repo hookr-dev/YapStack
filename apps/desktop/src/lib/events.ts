@@ -243,16 +243,18 @@ export interface TrayPanelSnapshot {
   } | null;
   latest: TrayPanelItem | null;
   recent: TrayPanelItem[];
-  updateVersion: string | null;
+  /** The update pill, or null when no update is ready. `queued` once the
+   *  user chose to update after the recording. */
+  update: { label: string; queued: boolean } | null;
   /** Why the last "Turn on Rewind" failed, or null. */
   rewindError: string | null;
 }
 
 export type TrayPanelDestination = "app" | "settings" | { session: string };
 
-/** Work the panel hands to main: its own "Turn on Rewind", or the action a
- *  needs-you presence offers. */
-export type TrayPanelAction = "start_rewind" | PresenceActionKind;
+/** Work the panel hands to main: its own "Turn on Rewind" and update pill,
+ *  or the action a needs-you presence offers. */
+export type TrayPanelAction = "start_rewind" | "install_update" | PresenceActionKind;
 
 /** Payload for {@link EVENTS.INSIGHT_CHANGE_ACTIVE}. Emitted by the overlay
  *  when the user picks a different Insight (or "None") from the in-header

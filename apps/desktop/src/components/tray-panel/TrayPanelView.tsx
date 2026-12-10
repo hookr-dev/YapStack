@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   AppWindow,
   AudioLines,
+  Check,
   ChevronDown,
   ClipboardPaste,
   Copy,
@@ -9,6 +10,7 @@ import {
   EyeOff,
   Mic,
   Power,
+  RotateCw,
   Settings,
   Square,
 } from "lucide-react";
@@ -457,14 +459,15 @@ export function TrayPanelView({
       </section>
 
       <footer className="flex h-10 shrink-0 items-center justify-between gap-2 border-t border-border px-2">
-        {snapshot?.updateVersion ? (
+        {snapshot?.update ? (
           <Button
-            variant="secondary"
+            variant="outline"
             size="xs"
-            className="rounded-full px-2.5"
-            onClick={() => actions.open("app")}
+            className="min-w-0 rounded-full border-primary/25 px-2.5"
+            onClick={() => actions.run("install_update")}
           >
-            Update ready
+            {snapshot.update.queued ? <Check /> : <RotateCw />}
+            <span className="truncate">{snapshot.update.label}</span>
           </Button>
         ) : (
           <span />

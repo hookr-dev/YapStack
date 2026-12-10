@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { exit } from "@tauri-apps/plugin-process";
 import { getCurrentWindow, availableMonitors } from "@tauri-apps/api/window";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { AppLayout } from "@/components/AppLayout";
 import { useAppStore } from "@/stores/appStore";
@@ -30,6 +31,20 @@ interface WindowPosition {
   height: number;
 }
 
+/** Paints the native window in the theme's `--background`, so showing,
+ *  resizing or a slow first paint never flashes a different colour. The
+ *  token is OKLch, so a canvas resolves it to the RGB the window takes. */
+function syncWindowBackground() {
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return;
+  ctx.fillStyle = getComputedStyle(document.documentElement)
+    .getPropertyValue("--background")
+    .trim();
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  void getCurrentWebviewWindow().setBackgroundColor([r, g, b]);
+}
+
 // Determine window type from URL params
 const params = new URLSearchParams(window.location.search);
 const windowType = params.get("window");
@@ -46,7 +61,7 @@ function MainApp() {
   useTrayPanelFeed();
 
   // Apply theme on mount and when setting changes
-  useEffect(() => applyTheme(theme), [theme]);
+  useEffect(() => applyTheme(theme, syncWindowBackground), [theme]);
 
   // Restore window position on mount, save on move/resize
   useEffect(() => {

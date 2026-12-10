@@ -54,7 +54,7 @@ const snapshot = (s: Partial<TrayPanelSnapshot> = {}): TrayPanelSnapshot => ({
     { kind: "session", id: "s1", text: "Weekly sync", at: Date.now() - 3_600_000, meta: "32 min" },
     { kind: "dictation", id: "d2", text: "Sounds good", at: Date.now() - 7_200_000, meta: "Clean" },
   ],
-  updateVersion: null,
+  update: null,
   rewindError: null,
   ...s,
 });

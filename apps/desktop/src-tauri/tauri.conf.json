@@ -26,6 +26,7 @@
         "hiddenTitle": true,
         "acceptFirstMouse": true,
         "backgroundThrottling": "disabled",
+        "backgroundColor": "#0e0d0c",
         "trafficLightPosition": {
           "x": 12,
           "y": 20

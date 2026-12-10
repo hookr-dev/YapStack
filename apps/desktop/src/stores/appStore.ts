@@ -583,6 +583,11 @@ interface AppState {
   // Update availability (runtime, not persisted)
   updateAvailable: { version: string; body: string | undefined } | null;
   updateDismissedVersion: string | null;
+  /** The available update has finished downloading in the background. */
+  updateReady: boolean;
+  /** The user chose to update once the current recording has saved.
+   *  In memory only: the next launch's check finds the update again. */
+  updateAfterRecording: boolean;
 
   // Settings (persisted)
   settings: Settings;
@@ -1197,6 +1202,8 @@ function createAppStore() {
       setCurrentInsightId: (id) => set({ currentInsightId: id }),
       updateAvailable: null,
       updateDismissedVersion: null,
+      updateReady: false,
+      updateAfterRecording: false,
       settings: defaultSettings,
       syncConfig: defaultSyncConfig,
       syncStatus: null,

@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useAppStore } from "@/stores/appStore";
 import { parseDbTimestampMs } from "@/lib/db";
+import { pressUpdatePill, updatePillLabel } from "@/hooks/useUpdateCheck";
 import {
   EVENTS,
   WINDOWS,
@@ -31,6 +32,8 @@ const INPUTS = [
   "captureStatus",
   "updateAvailable",
   "updateDismissedVersion",
+  "updateReady",
+  "updateAfterRecording",
   "settings",
   "rewindError",
 ] as const satisfies readonly (keyof StoreState)[];
@@ -77,6 +80,8 @@ export function projectTrayPanel(s: StoreState, now: number): TrayPanelSnapshot 
     .sort((a, b) => b.at - a.at)
     .slice(0, RECENT_LIMIT);
 
+  const updateLabel = updatePillLabel(s);
+
   return {
     theme: s.settings.theme,
     hideText: s.settings.hideText,
@@ -89,10 +94,7 @@ export function projectTrayPanel(s: StoreState, now: number): TrayPanelSnapshot 
     rewindError: s.rewindError,
     latest,
     recent,
-    updateVersion:
-      s.updateAvailable && s.updateAvailable.version !== s.updateDismissedVersion
-        ? s.updateAvailable.version
-        : null,
+    update: updateLabel ? { label: updateLabel, queued: s.updateAfterRecording } : null,
   };
 }
 
@@ -144,6 +146,9 @@ export function useTrayPanelFeed() {
         switch (action) {
           case "retry_speech":
             void autoSetup({ retry: true });
+            break;
+          case "install_update":
+            pressUpdatePill();
             break;
           case "open_audio_settings":
             openMain("settings");
