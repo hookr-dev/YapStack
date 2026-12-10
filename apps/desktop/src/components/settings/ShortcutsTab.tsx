@@ -63,10 +63,12 @@ function ShortcutRow({
       className="group"
       label={<ShortcutLabel shortcut={shortcut} />}
       description={
-        <>
-          {shortcut.description}
-          {conflict && <span className="block text-destructive">Conflicts with: {conflict}</span>}
-        </>
+        (shortcut.description || conflict) && (
+          <>
+            {shortcut.description}
+            {conflict && <span className="block text-destructive">Conflicts with: {conflict}</span>}
+          </>
+        )
       }
       control={
         <>
@@ -238,7 +240,7 @@ export function ShortcutsTab() {
             ? `dictation slot "${conflict.label}"`
             : `"${conflict.label}"`;
         toast.error(
-          `${formatGlobalShortcutDisplay(binding)} is already bound to ${target}. Rebind it first.`,
+          `${formatGlobalShortcutDisplay(binding)} is already used by ${target}.`,
         );
         setRecordingId(null);
         return;
@@ -292,7 +294,7 @@ export function ShortcutsTab() {
       <SettingsSection>
         <SettingRow
           label="Keyboard shortcuts"
-          description="Click a shortcut to change it. Global ones work even when YapStack is in the background."
+          description="Click a shortcut to change it. Global shortcuts work in any app."
           control={
             hasAnyOverride && (
               <Button variant="quiet" size="compact" onClick={handleResetAll}>

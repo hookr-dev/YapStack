@@ -95,7 +95,7 @@ export function InsightsTab() {
           <SettingRow
             id="default-insight"
             label="Default insight"
-            description="Runs from the start of every session. Switching in the overlay doesn’t change it."
+            description="Runs from the start of every recording. Switching in the drawer doesn’t change it."
             control={
               <Select
                 value={insights.defaultInsightId ?? DEFAULT_INSIGHT_NONE}

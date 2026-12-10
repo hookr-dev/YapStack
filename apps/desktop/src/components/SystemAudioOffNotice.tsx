@@ -21,8 +21,8 @@ export function SystemAudioOffNotice() {
       <VolumeOff className="size-3.5 shrink-0" aria-hidden />
       <p className="min-w-0 flex-1">
         {permission === "Requested"
-          ? "System audio is off until YapStack restarts. If you allowed Screen Recording, quit and reopen YapStack to include the other side of calls."
-          : "System audio is off. Allow YapStack in System Settings › Privacy › Screen Recording to include the other side of calls."}
+          ? "System audio turns on after YapStack reopens."
+          : "System audio is off. Allow YapStack in System Settings › Privacy & Security › Screen & System Audio Recording."}
       </p>
       <Button
         variant="outline"

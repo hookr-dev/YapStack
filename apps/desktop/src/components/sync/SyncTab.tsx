@@ -352,10 +352,10 @@ export function SyncTab() {
         ))}
       </SettingsSection>
 
-      <SettingsSection title="On this device">
+      <SettingsSection title="This device">
         <SettingRow
-          label="Sync on this device"
-          description="Pause syncing here without signing out."
+          label="Sync"
+          description="Turn off syncing here and stay signed in."
           control={
             <AlertDialog>
               <AlertDialogTrigger asChild>
@@ -367,8 +367,8 @@ export function SyncTab() {
                 <AlertDialogHeader>
                   <AlertDialogTitle>Turn off sync on this device?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    New changes here stay on this device until you turn sync back on;
-                    nothing is deleted anywhere. You stay signed in.
+                    Changes made here wait until you turn sync back on. Nothing is
+                    deleted, and you stay signed in.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -402,8 +402,7 @@ export function SyncTab() {
                 <AlertDialogHeader>
                   <AlertDialogTitle>Sign out of sync on this device?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    Syncing stops here until you sign in again. Your notes on this
-                    device are untouched, and signing back in won't need a new
+                    Your notes here are untouched, and signing back in won't need a new
                     approval.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
@@ -955,9 +954,7 @@ function DownloadedAudioRow() {
             <AlertDialogHeader>
               <AlertDialogTitle>Clear downloaded audio?</AlertDialogTitle>
               <AlertDialogDescription>
-                Frees {formatBytes(stats.bytes)} on this device. Recordings stay safe on the
-                devices that made them and on your sync server — you can download them
-                again anytime.
+                Frees {formatBytes(stats.bytes)}. You can download them again anytime.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
