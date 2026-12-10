@@ -136,7 +136,7 @@ struct RecordingLogView: View {
                     }
                 }
             } footer: {
-                Text("The log records what happened, never what was said. It stays on this iPhone unless you share it.")
+                Text("The log stays on this iPhone unless you share it.")
             }
         }
         .overlay {

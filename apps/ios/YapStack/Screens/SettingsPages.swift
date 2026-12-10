@@ -15,8 +15,6 @@ struct GeneralSettings: View {
 
             Section {
                 LabeledContent("Usage analytics", value: "None")
-            } footer: {
-                Text("YapStack on iPhone collects no usage data.")
             }
         }
     }
@@ -68,14 +66,14 @@ struct SpeechRecognitionSettings: View {
             Section {
                 if model.speechModel == .ready {
                     LabeledContent("Transcribes", value: "On this iPhone")
-                    LabeledContent("Model", value: model.speechInstaller.manifest.name)
+                    LabeledContent("Speech model", value: "\(model.speechInstaller.manifest.sizeText) · fast, high accuracy")
                 } else {
                     SpeechModelRow()
                         .padding(.vertical, 4)
                 }
                 LabeledContent("Languages", value: "25 European languages")
             } footer: {
-                Text("Speech becomes text on this iPhone, even offline.")
+                Text("Works offline.")
             }
         }
     }
@@ -105,7 +103,7 @@ struct DictationSettings: View {
             } header: {
                 Text("Slots")
             } footer: {
-                Text("The same slots as on your computer. The keyboard dictates with the one you pick: tap its name beside the microphone, or hold the microphone.")
+                Text("The same slots as on your computer. In the keyboard, tap the slot name or hold the mic to switch.")
             }
 
             Section {
@@ -138,7 +136,7 @@ struct DictationSettings: View {
         return switch (slot.model, ai.resolve(.dictation(slot.model))) {
         case (.off, _): "Off"
         case (_, .unavailable): "Unavailable"
-        case (.inherit, _): "Follows default"
+        case (.inherit, _): "Use default"
         case let (.model(ref), _): displayName(ref)
         }
     }
@@ -148,7 +146,7 @@ struct SyncSettings: View {
     var body: some View {
         List {
             Section {
-                Text("Sync with your computer isn't on iPhone yet. Recordings stay on this iPhone. Use Share to move one now.")
+                Text("Sync with your computer isn't available yet. To move a recording now, use Share.")
                     .foregroundStyle(.ink)
             }
         }

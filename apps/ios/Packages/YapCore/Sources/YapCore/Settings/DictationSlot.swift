@@ -14,8 +14,8 @@ public enum DictationStyle: String, Codable, CaseIterable, Sendable {
     /// The desktop's one-line description of each style.
     public var hint: String {
         switch self {
-        case .verbatim: "As recognized. Only your words’ spellings are applied."
-        case .standard: "Removes ums and restarts, and applies spoken punctuation, numbers and your words."
+        case .verbatim: "As heard, plus your personal words."
+        case .standard: "Removes ums and restarts. Applies spoken punctuation, numbers and personal words."
         case .formal: "Standard, plus sentence capitals, full words for gonna or wanna, and a closing period."
         case .casual: "Standard, without the closing period."
         }

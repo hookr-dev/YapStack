@@ -188,12 +188,14 @@ private struct ColdHint: View {
 
     var body: some View {
         VStack(spacing: 3) {
-            Text(dictatesHere ? "Tap to dictate here" : "Tap to start · YapStack opens once")
+            Text(dictatesHere ? "Tap to dictate" : "Tap to start · YapStack opens once")
                 .font(.subheadline)
                 .foregroundStyle(KeyboardPalette.secondaryGlyph)
-            Text(dictatesHere ? "Apple speech recognition, on this iPhone" : "or start it from Control Center")
-                .font(.footnote)
-                .foregroundStyle(KeyboardPalette.tertiaryGlyph)
+            if !dictatesHere {
+                Text("or start it from Control Center")
+                    .font(.footnote)
+                    .foregroundStyle(KeyboardPalette.tertiaryGlyph)
+            }
         }
         .lineLimit(1)
         .minimumScaleFactor(0.85)
@@ -213,16 +215,16 @@ private struct ReadyLine: View {
             Group {
                 if let until {
                     TimelineView(.explicit(MinuteCountdown.timeline(until: until, now: Date()))) { context in
-                        line(detail: "dictate here for \(MinuteCountdown.text(until: until, now: context.date))")
+                        line(detail: "\(MinuteCountdown.text(until: until, now: context.date)) left")
                     }
                 } else {
-                    line(detail: "dictate here until you end it")
+                    line(detail: "until you end it")
                 }
             }
             Button("End", action: end)
                 .buttonStyle(TextAction())
-                .accessibilityLabel("End dictation session")
-                .accessibilityHint("Releases the microphone")
+                .accessibilityLabel("End keyboard dictation")
+                .accessibilityHint("Turns off the microphone")
             Spacer(minLength: 0)
         }
         .padding(.leading, 8)

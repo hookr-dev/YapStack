@@ -77,8 +77,8 @@ struct DictationReadyCoach: View {
 
     private var statusLine: String {
         isListening
-            ? "YapStack is listening. Back in your app, tap Stop on the keyboard to insert the text."
-            : "The microphone is ready. Back in your app, tap the mic on the keyboard."
+            ? "Listening. Back in your app, tap Stop on the keyboard to insert it."
+            : "Back in your app, tap the mic on the keyboard."
     }
 
     private var windowLine: String {

@@ -62,7 +62,7 @@ struct FirstRunView: View {
     @ViewBuilder private var page: some View {
         switch step {
         case .microphone:
-            Hero(symbol: "mic", title: "Record on this iPhone", lead: "YapStack uses the microphone only while you record a meeting or a voice note you start. Audio saves on this iPhone as you record.")
+            Hero(symbol: "mic", title: "Record on this iPhone", lead: "YapStack uses the microphone only when you start it. Audio saves as you record.")
             Spacer()
             Actions {
                 Button("Continue") {
@@ -76,7 +76,7 @@ struct FirstRunView: View {
                 Button("Not now") { step = afterMicrophone }
             }
         case .microphoneOff:
-            Hero(symbol: "mic", title: "The microphone is off for YapStack", lead: "Recording needs it. Turn on Microphone in Settings, then come back. Everything else works as usual.", dimmed: true)
+            Hero(symbol: "mic", title: "The microphone is off for YapStack", lead: "Turn on Microphone in Settings to record. Everything else works without it.", dimmed: true)
             Spacer()
             Actions {
                 Button("Open Settings") {
@@ -133,7 +133,7 @@ private struct SpeechModelStep: View {
     var body: some View {
         switch model.speechModel {
         case .notDownloaded, .downloadFailed:
-            Hero(symbol: "arrow.down.to.line", title: "Download the speech model", lead: "Transcription runs on this iPhone, so your recordings never leave it to be transcribed.", top: 56)
+            Hero(symbol: "arrow.down.to.line", title: "Download the speech model", lead: "Transcription runs on this iPhone, so recordings are never uploaded.", top: 56)
             VStack(spacing: 0) {
                 Fact(name: "Size", value: manifest.sizeText)
                 Divider()
@@ -161,10 +161,10 @@ private struct SpeechModelStep: View {
                 }
                 .buttonStyle(InkCapsuleStyle(expands: true))
             } secondary: {
-                Button(network.kind == .cellular ? "Wait for Wi‑Fi" : "Later · recordings keep their audio", action: next)
+                Button(network.kind == .cellular ? "Wait for Wi‑Fi" : "Later", action: next)
             }
         case .downloading(let fraction):
-            Hero(symbol: "arrow.down.to.line", title: "Downloading the speech model", lead: "Keep YapStack open, or come back later. You can record in the meantime.", top: 56)
+            Hero(symbol: "arrow.down.to.line", title: "Downloading the speech model", lead: "Keep YapStack open, or come back later.", top: 56)
             Progress(fraction: fraction, caption: manifest.progressText(fraction))
             Spacer()
             Actions {
@@ -173,8 +173,8 @@ private struct SpeechModelStep: View {
                 Button("Record in the meantime", action: next)
             }
         case .ready:
-            Hero(symbol: "checkmark", title: "Ready to transcribe", lead: "Speech recognition is on this iPhone now. It works offline, and recordings are transcribed right after you stop.", top: 56)
-            Progress(fraction: 1, caption: "\(manifest.sizeText) · stored on this iPhone")
+            Hero(symbol: "checkmark", title: "Ready to transcribe", lead: "It works offline. Recordings are transcribed when you stop.", top: 56)
+            Progress(fraction: 1, caption: "\(manifest.sizeText) downloaded")
             Spacer()
             Actions {
                 Button("Continue", action: next)

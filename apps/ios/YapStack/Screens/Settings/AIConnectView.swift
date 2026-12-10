@@ -87,7 +87,7 @@ struct AIConnectView: View {
                                 .font(.footnote.weight(.semibold))
                         }
                         if kind.needsKey {
-                            Text("Kept in this iPhone’s Keychain. It never syncs or leaves this iPhone except to \(kind.name).")
+                            Text("Used only with \(kind.name).")
                         }
                     }
                 }
@@ -164,7 +164,7 @@ struct AIConnectView: View {
     private var intro: String {
         switch kind {
         case .foundationModels:
-            "Apple’s on-device model rewrites text on this iPhone. Nothing you dictate leaves it."
+            "Rewrites text on this iPhone. Nothing you dictate leaves it."
         case .openai, .anthropic, .gemini, .openrouter:
             "Paste an API key from \(kind.name). YapStack checks it by listing your models."
         case .custom, .unknown:
@@ -282,7 +282,7 @@ struct UseItStep: View {
                     Toggle(isOn: $forDictation) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Use this model for dictation AI rewrite (\(offered.map(\.name).joined(separator: ", ")))")
-                            Text("Those slots send what you dictate to \(provider.kind.isOnDevice ? "this iPhone’s model" : provider.label) before inserting it.")
+                            Text("Those slots send what you dictate to \(provider.kind.isOnDevice ? "this iPhone’s model" : provider.label).")
                                 .font(.footnote)
                                 .foregroundStyle(.inkSecondary)
                         }
@@ -306,7 +306,7 @@ struct UseItStep: View {
     }
 
     private var connectedText: String {
-        if provider.kind.isOnDevice { return "Apple Intelligence is ready on this iPhone." }
+        if provider.kind.isOnDevice { return "Apple Intelligence is ready." }
         let models = ModelCatalogue.catalogue(for: provider).models
         let plural = { (n: Int) in n == 1 ? "" : "s" }
         guard !models.isEmpty else {

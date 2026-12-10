@@ -34,7 +34,7 @@ struct RecorderView: View {
                 Button("Discard recording", role: .destructive) { model.cancel() }
                 Button("Keep recording", role: .cancel) {}
             } message: {
-                Text("\(model.elapsed.lengthText) of audio will be deleted from this iPhone.")
+                Text("\(model.elapsed.lengthText) of audio will be deleted.")
             }
         }
     }

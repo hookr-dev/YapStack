@@ -31,7 +31,7 @@ public enum JournalEvent: Codable, Sendable, Equatable {
         case .recorderFailed: "The recorder couldn't start"
         case .transcribed: "Transcribed"
         case .transcriptionFailed(let failure): "Not transcribed. \(failure.reason)"
-        case .speechModelUnloadedForMemory: "Speech recognition unloaded to free memory"
+        case .speechModelUnloadedForMemory: "Speech model unloaded to free memory"
         case .pickedUpFromKeyboard: "Keyboard recording picked up. Audio kept"
         }
     }

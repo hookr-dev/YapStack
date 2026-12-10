@@ -36,7 +36,7 @@ struct TogglePauseIntent: LiveActivityIntent {
 
 /// Releases the microphone the warm dictation session holds.
 struct EndDictationSessionIntent: LiveActivityIntent {
-    static let title: LocalizedStringResource = "End Dictation Session"
+    static let title: LocalizedStringResource = "End Keyboard Dictation"
     static let isDiscoverable = false
 
     @MainActor
@@ -64,7 +64,7 @@ enum DictationSessionIntentError: Error, CustomLocalizedStringResourceConvertibl
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .recording: "YapStack is recording. Stop that recording to dictate."
-        case .microphoneUnavailable: "YapStack couldn't use the microphone. Open YapStack to check."
+        case .microphoneUnavailable: "YapStack couldn't use the microphone. Open it to check."
         }
     }
 }
@@ -77,7 +77,7 @@ enum DictationSessionIntentError: Error, CustomLocalizedStringResourceConvertibl
 struct SetDictationSessionIntent: SetValueIntent, AudioRecordingIntent {
     static let title: LocalizedStringResource = "Keyboard Dictation"
     static let description = IntentDescription(
-        "Keeps the microphone ready so the YapStack keyboard can dictate in any app without opening YapStack."
+        "Keeps the microphone on so the YapStack keyboard dictates in any app."
     )
     static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 

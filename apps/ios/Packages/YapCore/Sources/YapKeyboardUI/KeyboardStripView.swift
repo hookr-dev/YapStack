@@ -225,8 +225,7 @@ struct MicKey: View {
     private var hint: String {
         guard mic == .microphone else { return "" }
         let slot = state.slot.map { " with \($0.name)" } ?? ""
-        if state.availability.isReady { return "Dictates\(slot) through YapStack's session" }
-        return state.dictatesHere ? "Dictates\(slot) on this iPhone" : "Opens YapStack once to start the microphone"
+        return state.availability.isReady || state.dictatesHere ? "Dictates\(slot)" : "Opens YapStack to start the microphone"
     }
 
     private func action() {
@@ -462,7 +461,7 @@ private struct SlotChip: View {
                 .buttonStyle(ChipPress())
                 .accessibilityLabel("Dictation slot, \(slot.name)")
                 .accessibilityValue(slot.detail)
-                .accessibilityHint("Shows your slots. You can also hold the microphone.")
+                .accessibilityHint("Shows your slots")
             }
         }
     }
