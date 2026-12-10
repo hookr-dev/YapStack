@@ -40,13 +40,28 @@ public final class LibraryStore: Sendable {
         try database.transcript(sessionId: sessionID)
     }
 
-    /// The transcript as plain text, a paragraph per turn, for Copy and Share.
-    public func transcriptText(of sessionID: String) throws -> String {
-        try transcript(of: sessionID).map(\.text).joined(separator: "\n\n")
-    }
-
     public func notes(of sessionID: String) throws -> String? {
         try database.noteMarkdown(sessionId: sessionID)
+    }
+
+    /// The session as one Markdown document: its title, its notes, then its transcript with the
+    /// desktop export's `**Speaker:** text` turns.
+    public func exportMarkdown(of sessionID: String, title: String) throws -> String {
+        var parts = ["# \(title.isEmpty ? "Untitled" : title)"]
+        if let notes = try notes(of: sessionID) { parts.append(notes) }
+        let turns = try transcript(of: sessionID)
+        if !turns.isEmpty {
+            parts.append("## Transcript")
+            parts += turns.map { "**\($0.speaker):** \($0.text)" }
+        }
+        return parts.joined(separator: "\n\n") + "\n"
+    }
+
+    /// The export's file name: the title without the characters file systems refuse, as the
+    /// desktop's export names its files.
+    public static func exportFileName(title: String) -> String {
+        let stem = title.filter { !"/\\:*?\"<>|".contains($0) }.trimmingCharacters(in: .whitespaces)
+        return (stem.isEmpty ? "Untitled" : stem) + ".md"
     }
 
     /// The session's audio, when it was recorded on this iPhone and the file is still here.
@@ -79,6 +94,25 @@ public final class LibraryStore: Sendable {
             moved += 1
         }
         return moved
+    }
+
+    /// The desktop's name for a note nobody has titled yet.
+    public static let newNoteTitle = "Untitled Note"
+
+    /// Creates a typed note, as the desktop's New note does, and returns its id.
+    public func createTypedNote() throws -> String {
+        try database.createTypedNote(title: Self.newNoteTitle)
+    }
+
+    public func rename(sessionID: String, to title: String) throws {
+        try database.renameSession(sessionId: sessionID, title: title)
+    }
+
+    /// Saves the notes from Markdown. False when the stored note already said that. With
+    /// `keepingPreviousVersion`, the note it replaces is kept in the note's version history.
+    @discardableResult
+    public func saveNotes(_ markdown: String, sessionID: String, keepingPreviousVersion: Bool) throws -> Bool {
+        try database.saveNoteMarkdown(sessionId: sessionID, markdown: markdown, keepPreviousVersion: keepingPreviousVersion)
     }
 
     public func setPinned(_ pinned: Bool, sessionID: String) throws {

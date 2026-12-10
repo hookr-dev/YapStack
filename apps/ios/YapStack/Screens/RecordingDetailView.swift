@@ -131,17 +131,37 @@ private struct PendingRecordingDetail: View {
     }
 }
 
-/// A session from the library: its transcript as turns, and its notes when it has any.
+extension LibraryEntry {
+    /// A typed note is a note; anything recorded is a recording.
+    var deleteTitle: String { isTypedNote ? "Delete this note?" : "Delete this recording?" }
+    var deleteButton: String { isTypedNote ? "Delete Note" : "Delete Recording" }
+    var deleteMessage: String {
+        isTypedNote
+            ? "The note will be deleted from this iPhone."
+            : "The audio and transcript will be deleted from this iPhone."
+    }
+}
+
+/// A session from the library. A typed note is its notes; a recording has its transcript and
+/// its notes side by side on the desktop, and one tab each here. The title edits in place.
 private struct SavedSessionDetail: View {
+    enum Tab: String, CaseIterable {
+        case transcript = "Transcript"
+        case notes = "Notes"
+    }
+
     @Environment(CaptureModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingDelete = false
-    @State private var content: Content?
+    @State private var transcript: Transcript?
+    @State private var draft: NoteDraft?
+    @State private var draftFailed = false
+    @State private var tab = Tab.transcript
+    @State private var exporting: MarkdownFile?
     let item: LibraryEntry
 
-    private struct Content: Sendable {
+    private struct Transcript: Sendable {
         var turns: [TranscriptTurn] = []
-        var notes: String?
         var failed = false
 
         var text: String { turns.map(\.text).joined(separator: "\n\n") }
@@ -150,42 +170,60 @@ private struct SavedSessionDetail: View {
     }
 
     var body: some View {
-        ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(item.title)
-                    .font(.title2.bold())
-                    .foregroundStyle(.ink)
-                    .lineLimit(3)
+                TitleField(item: item)
                 Text(metadata)
                     .font(.footnote)
                     .foregroundStyle(.inkSecondary)
                     .padding(.top, 4)
-                if let content {
-                    body(content)
-                        .padding(.top, 20)
+                if !item.isTypedNote {
+                    Picker("Show", selection: $tab) {
+                        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.top, 16)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.top, 6)
-            .padding(.bottom, 32)
+            if item.isTypedNote || tab == .notes {
+                notes
+                    .padding(.top, 4)
+            } else {
+                ScrollView {
+                    transcriptBody
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 20)
+                        .padding(.bottom, 32)
+                }
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(.canvas)
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: item.id) { content = await load() }
+        .task(id: item.id) {
+            if draft == nil, let library = model.library {
+                do { draft = try NoteDraft(sessionID: item.id, library: library) } catch { draftFailed = true }
+            }
+            if !item.isTypedNote { transcript = await loadTranscript() }
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if let content, !content.turns.isEmpty {
-                    ShareLink(item: content.text) {
+                if let library = model.library {
+                    ShareLink(item: SessionMarkdown(sessionID: item.id, title: item.title, library: library), preview: SharePreview(item.title)) {
                         Label("Share", systemImage: "square.and.arrow.up")
                     }
+                    .simultaneousGesture(TapGesture().onEnded { draft?.flush() })
                 }
                 Menu {
-                    if let content, !content.turns.isEmpty {
+                    if let transcript, !transcript.turns.isEmpty {
                         Button("Copy Transcript", systemImage: "doc.on.doc") {
-                            UIPasteboard.general.string = content.text
+                            UIPasteboard.general.string = transcript.text
                         }
                     }
+                    Button("Export Markdown", systemImage: "square.and.arrow.down") { export() }
                     if let audio = model.library?.audioURL(of: item.id) {
                         ShareLink(item: audio) {
                             Label("Share Audio", systemImage: "waveform")
@@ -198,13 +236,32 @@ private struct SavedSessionDetail: View {
                 }
             }
         }
-        .confirmationDialog("Delete this recording?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete Recording", role: .destructive) {
+        .fileExporter(
+            isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }),
+            document: exporting,
+            contentType: .markdownText,
+            defaultFilename: LibraryStore.exportFileName(title: item.title)
+        ) { _ in }
+        .confirmationDialog(item.deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button(item.deleteButton, role: .destructive) {
                 model.delete(item)
                 dismiss()
             }
         } message: {
-            Text("The audio and transcript will be deleted from this iPhone.")
+            Text(item.deleteMessage)
+        }
+    }
+
+    @ViewBuilder
+    private var notes: some View {
+        if let draft {
+            // A new typed note opens ready to type, as the desktop's New note does.
+            NoteEditor(draft: draft, focusOnAppear: item.isTypedNote && draft.text.isEmpty)
+        } else if draftFailed {
+            Label("Couldn't read these notes.", systemImage: "exclamationmark.circle")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.failure)
+                .padding(16)
         }
     }
 
@@ -215,54 +272,91 @@ private struct SavedSessionDetail: View {
     }
 
     @ViewBuilder
-    private func body(_ content: Content) -> some View {
-        if content.failed {
-            Label("Couldn't read this transcript.", systemImage: "exclamationmark.circle")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.failure)
-        } else {
-            VStack(alignment: .leading, spacing: 16) {
-                ForEach(Array(content.turns.enumerated()), id: \.offset) { _, turn in
-                    VStack(alignment: .leading, spacing: 4) {
-                        if content.showsSpeakers {
-                            Text("\(turn.speaker) · \(turn.at)")
-                                .font(.footnote.weight(.medium).monospacedDigit())
-                                .foregroundStyle(.inkSecondary)
+    private var transcriptBody: some View {
+        if let transcript {
+            if transcript.failed {
+                Label("Couldn't read this transcript.", systemImage: "exclamationmark.circle")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.failure)
+            } else {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(Array(transcript.turns.enumerated()), id: \.offset) { _, turn in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if transcript.showsSpeakers {
+                                Text("\(turn.speaker) · \(turn.at)")
+                                    .font(.footnote.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(.inkSecondary)
+                            }
+                            Text(turn.text)
+                                .font(.body)
+                                .lineSpacing(2)
+                                .foregroundStyle(.ink)
+                                .textSelection(.enabled)
                         }
-                        Text(turn.text)
-                            .font(.body)
-                            .lineSpacing(2)
-                            .foregroundStyle(.ink)
-                            .textSelection(.enabled)
                     }
-                }
-                if let notes = content.notes {
-                    Divider()
-                        .padding(.vertical, 8)
-                    Text("Notes")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.inkSecondary)
-                    Text((try? AttributedString(
-                        markdown: notes,
-                        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-                    )) ?? AttributedString(notes))
-                        .font(.body)
-                        .foregroundStyle(.ink)
-                        .textSelection(.enabled)
                 }
             }
         }
     }
 
-    private func load() async -> Content {
-        guard let library = model.library else { return Content(failed: true) }
+    private func export() {
+        draft?.flush()
+        guard let library = model.library,
+              let markdown = try? library.exportMarkdown(of: item.id, title: item.title) else { return }
+        exporting = MarkdownFile(text: markdown)
+    }
+
+    private func loadTranscript() async -> Transcript {
+        guard let library = model.library else { return Transcript(failed: true) }
         let id = item.id
         return await Task.detached {
             do {
-                return Content(turns: try library.transcript(of: id), notes: try library.notes(of: id))
+                return Transcript(turns: try library.transcript(of: id))
             } catch {
-                return Content(failed: true)
+                return Transcript(failed: true)
             }
         }.value
+    }
+}
+
+/// The title, edited in place. As on the desktop, an empty or unchanged title is never written,
+/// and an untitled session reads "Untitled".
+private struct TitleField: View {
+    @Environment(CaptureModel.self) private var model
+    @FocusState private var focused: Bool
+    @State private var text = ""
+    let item: LibraryEntry
+
+    var body: some View {
+        TextField("Untitled", text: $text, axis: .vertical)
+            .font(.title2.bold())
+            .foregroundStyle(.ink)
+            .lineLimit(1...3)
+            .submitLabel(.done)
+            .focused($focused)
+            .accessibilityIdentifier("noteTitle")
+            .onAppear { text = item.title }
+            .onChange(of: item.title) { _, title in
+                if !focused { text = title }
+            }
+            .onChange(of: text) { _, value in
+                // A vertical field takes Return as a newline; here it ends the edit.
+                if value.contains("\n") {
+                    text = value.replacingOccurrences(of: "\n", with: "")
+                    focused = false
+                }
+            }
+            .onChange(of: focused) { _, isFocused in
+                if !isFocused { commit() }
+            }
+    }
+
+    private func commit() {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != item.title else {
+            text = item.title
+            return
+        }
+        model.rename(item, to: trimmed)
     }
 }

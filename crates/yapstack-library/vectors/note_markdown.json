@@ -1,0 +1,140 @@
+[
+  {
+    "name": "empty note",
+    "markdown": "",
+    "html": "<p></p>",
+    "segments": {}
+  },
+  {
+    "name": "paragraphs and a hard break",
+    "markdown": "First line\nsecond line\n\nNext paragraph",
+    "html": "<p>First line<br>second line</p><p>Next paragraph</p>",
+    "segments": {}
+  },
+  {
+    "name": "headings",
+    "markdown": "# Plan\n\n## Decisions\n\n#### Small print",
+    "html": "<h1>Plan</h1><h2>Decisions</h2><h4>Small print</h4><p></p>",
+    "segments": {}
+  },
+  {
+    "name": "heading with a mark",
+    "markdown": "## The *new* plan",
+    "html": "<h2>The <em>new</em> plan</h2><p></p>",
+    "segments": {}
+  },
+  {
+    "name": "inline marks",
+    "markdown": "We **ship** the *JSON* export, ~~CSV~~ is ==out==, run `cargo test`.",
+    "html": "<p>We <strong>ship</strong> the <em>JSON</em> export, <s>CSV</s> is <mark>out</mark>, run <code>cargo test</code>.</p>",
+    "segments": {}
+  },
+  {
+    "name": "bold and italic together",
+    "markdown": "***both*** and **bold *inner***",
+    "html": "<p><strong><em>both</em></strong> and <strong>bold <em>inner</em></strong></p>",
+    "segments": {}
+  },
+  {
+    "name": "link",
+    "markdown": "See [the doc](https://example.com/a?b=1&c=2) now",
+    "html": "<p>See <a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-primary underline\" href=\"https://example.com/a?b=1&amp;c=2\">the doc</a> now</p>",
+    "segments": {}
+  },
+  {
+    "name": "bold link label",
+    "markdown": "[**Spec**](https://example.com/spec)",
+    "html": "<p><a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-primary underline\" href=\"https://example.com/spec\"><strong>Spec</strong></a></p>",
+    "segments": {}
+  },
+  {
+    "name": "link with an unsafe scheme stays text",
+    "markdown": "[x](javascript:alert(1))",
+    "html": "<p>[x](javascript:alert(1))</p>",
+    "segments": {}
+  },
+  {
+    "name": "nested bullet and ordered lists",
+    "markdown": "- One\n  - One a\n- Two\n\n3. Three\n4. Four",
+    "html": "<ul><li><p>One</p><ul><li><p>One a</p></li></ul></li><li><p>Two</p></li></ul><ol start=\"3\"><li><p>Three</p></li><li><p>Four</p></li></ol><p></p>",
+    "segments": {}
+  },
+  {
+    "name": "ordered list from one",
+    "markdown": "1. First\n2. Second",
+    "html": "<ol><li><p>First</p></li><li><p>Second</p></li></ol><p></p>",
+    "segments": {}
+  },
+  {
+    "name": "checklist",
+    "markdown": "- [x] Send recap\n- [ ] File ticket",
+    "html": "<ul data-type=\"taskList\"><li data-checked=\"true\" data-type=\"taskItem\"><label><input type=\"checkbox\" checked=\"checked\"><span></span></label><div><p>Send recap</p></div></li><li data-checked=\"false\" data-type=\"taskItem\"><label><input type=\"checkbox\"><span></span></label><div><p>File ticket</p></div></li></ul><p></p>",
+    "segments": {}
+  },
+  {
+    "name": "nested checklist",
+    "markdown": "- [ ] Parent\n  - [x] Child",
+    "html": "<ul data-type=\"taskList\"><li data-checked=\"false\" data-type=\"taskItem\"><label><input type=\"checkbox\"><span></span></label><div><p>Parent</p><ul data-type=\"taskList\"><li data-checked=\"true\" data-type=\"taskItem\"><label><input type=\"checkbox\" checked=\"checked\"><span></span></label><div><p>Child</p></div></li></ul></div></li></ul><p></p>",
+    "segments": {}
+  },
+  {
+    "name": "a list item with a hard break",
+    "markdown": "- line one\n  line two",
+    "html": "<ul><li><p>line one<br>line two</p></li></ul><p></p>",
+    "segments": {}
+  },
+  {
+    "name": "a bullet list then a checklist",
+    "markdown": "- Bullet\n\n- [ ] Task",
+    "html": "<ul><li><p>Bullet</p></li></ul><ul data-type=\"taskList\"><li data-checked=\"false\" data-type=\"taskItem\"><label><input type=\"checkbox\"><span></span></label><div><p>Task</p></div></li></ul><p></p>",
+    "segments": {}
+  },
+  {
+    "name": "transcript references",
+    "markdown": "Agreed [seg:seg-42] and [seg:seg-7].",
+    "segments": {
+      "seg-42": 725
+    },
+    "html": "<p>Agreed <span segmentid=\"seg-42\" timestamp=\"12:05\" offsetseconds=\"725\" data-segment-ref=\"\" data-segment-id=\"seg-42\" data-timestamp=\"12:05\" data-offset=\"725\">12:05</span> and <span segmentid=\"seg-7\" timestamp=\"\" offsetseconds=\"0\" data-segment-ref=\"\" data-segment-id=\"seg-7\" data-timestamp=\"\" data-offset=\"0\"></span>.</p>"
+  },
+  {
+    "name": "reference past an hour",
+    "markdown": "Budget [seg:a1b2c3d4-0000]",
+    "segments": {
+      "a1b2c3d4-0000": 3727.5
+    },
+    "html": "<p>Budget <span segmentid=\"a1b2c3d4-0000\" timestamp=\"1:02:07\" offsetseconds=\"3727.5\" data-segment-ref=\"\" data-segment-id=\"a1b2c3d4-0000\" data-timestamp=\"1:02:07\" data-offset=\"3727.5\">1:02:07</span></p>"
+  },
+  {
+    "name": "reference inside bold",
+    "markdown": "**Key [seg:abc123]**",
+    "segments": {
+      "abc123": 61
+    },
+    "html": "<p><strong>Key <span segmentid=\"abc123\" timestamp=\"1:01\" offsetseconds=\"61\" data-segment-ref=\"\" data-segment-id=\"abc123\" data-timestamp=\"1:01\" data-offset=\"61\">1:01</span></strong></p>"
+  },
+  {
+    "name": "quote, code block and rule",
+    "markdown": "> Quoted line\n\n```\nfn main() {\n    x < y\n}\n```\n\n---\n\nAfter",
+    "html": "<blockquote><p>Quoted line</p></blockquote><pre><code>fn main() {\n    x &lt; y\n}</code></pre><hr><p>After</p>",
+    "segments": {}
+  },
+  {
+    "name": "escaped text",
+    "markdown": "Tom & Jerry <3 \"quotes\"",
+    "html": "<p>Tom &amp; Jerry &lt;3 \"quotes\"</p>",
+    "segments": {}
+  },
+  {
+    "name": "lone delimiters stay text",
+    "markdown": "2 * 3 = 6 and a*b ~ c",
+    "html": "<p>2 * 3 = 6 and a*b ~ c</p>",
+    "segments": {}
+  },
+  {
+    "name": "unicode",
+    "markdown": "Café — naïve 😀",
+    "html": "<p>Café — naïve 😀</p>",
+    "segments": {}
+  }
+]

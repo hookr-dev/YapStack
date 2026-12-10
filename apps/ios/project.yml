@@ -136,6 +136,17 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.tests
         GENERATE_INFOPLIST_FILE: YES
+  YapStackUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [YapStackUITests]
+    dependencies:
+      - target: YapStack
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: YapStack
 schemes:
   YapStack:
     build:
@@ -146,6 +157,7 @@ schemes:
     test:
       targets:
         - YapStackTests
+        - YapStackUITests
         - package: YapCore/YapCoreTests
         - package: YapCore/YapSpeechTests
         - package: YapPolish/YapPolishTests

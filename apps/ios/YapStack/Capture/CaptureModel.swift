@@ -359,7 +359,7 @@ final class CaptureModel {
         } catch {
             problem = .libraryFailed
         }
-        reloadSaved()
+        reloadLibrary()
     }
 
     func delete(_ item: LibraryEntry) {
@@ -372,7 +372,7 @@ final class CaptureModel {
         } catch {
             problem = .libraryFailed
         }
-        reloadSaved()
+        reloadLibrary()
     }
 
     func delete(_ recording: Recording) {
@@ -536,7 +536,7 @@ final class CaptureModel {
             return false
         }
         recordings = (try? store.load()) ?? recordings.filter { $0.id != recording.id }
-        reloadSaved()
+        reloadLibrary()
         return true
     }
 
@@ -548,10 +548,36 @@ final class CaptureModel {
             problem = .libraryFailed
         }
         recordings = (try? store.load()) ?? recordings
-        reloadSaved()
+        reloadLibrary()
     }
 
-    private func reloadSaved() {
+    /// Creates a typed note and returns its id, or nil when the library couldn't take it.
+    func createTypedNote() -> LibraryEntry.ID? {
+        guard let library else {
+            problem = .libraryFailed
+            return nil
+        }
+        do {
+            let id = try library.createTypedNote()
+            reloadLibrary()
+            return id
+        } catch {
+            problem = .libraryFailed
+            return nil
+        }
+    }
+
+    func rename(_ item: LibraryEntry, to title: String) {
+        do {
+            try library?.rename(sessionID: item.id, to: title)
+        } catch {
+            problem = .libraryFailed
+        }
+        reloadLibrary()
+    }
+
+    /// Reads the library again, after a write here or elsewhere, such as a saved note.
+    func reloadLibrary() {
         guard let library else { return }
         do {
             saved = try library.items()

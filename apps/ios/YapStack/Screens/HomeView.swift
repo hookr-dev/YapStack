@@ -35,6 +35,12 @@ struct HomeView: View {
                     }
                     .sharedBackgroundVisibility(.hidden)
                     ToolbarItem(placement: .topBarTrailing) {
+                        Button("New note", systemImage: "square.and.pencil") {
+                            if let id = model.createTypedNote() { path = [id] }
+                        }
+                        .disabled(model.library == nil)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink {
                             SettingsView()
                         } label: {

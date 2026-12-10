@@ -45,7 +45,7 @@ struct LibraryStoreTests {
         #expect(item.isPinned)
         #expect(item.kind == .voiceNote)
         #expect(item.status == .saved)
-        #expect(try library.transcriptText(of: note.sessionID) == "Tell Sam the venue moved to the east hall.")
+        #expect(try library.transcript(of: note.sessionID).map(\.text) == ["Tell Sam the venue moved to the east hall."])
         #expect(library.audioURL(of: note.sessionID) == recordings.audioURL(for: note))
     }
 
@@ -84,7 +84,7 @@ struct LibraryStoreTests {
         let note = recording("Words.")
         try library.save(note)
         #expect(try library.notes(of: note.sessionID) == nil)
-        try library.database.upsertNote(sessionId: note.sessionID, html: "<h2>Plan</h2><p>Ship <strong>Friday</strong></p>")
+        _ = try library.saveNotes("## Plan\n\nShip **Friday**", sessionID: note.sessionID, keepingPreviousVersion: false)
         #expect(try library.notes(of: note.sessionID) == "## Plan\n\nShip **Friday**")
     }
 
@@ -125,7 +125,7 @@ struct LibraryStoreTests {
         #expect(saved.map(\.kind) == [.voiceNote, .voiceNote, .meeting])
         #expect(saved.map(\.isPinned) == [false, true, false])
         #expect(try second.transcript(of: committed.sessionID).count == 1)
-        #expect(try second.transcriptText(of: kindOnly.sessionID) == "Only its kind was written.")
+        #expect(try second.transcript(of: kindOnly.sessionID).map(\.text) == ["Only its kind was written."])
         for r in all {
             #expect(FileManager.default.fileExists(atPath: recordings.audioURL(for: r).path))
         }
@@ -142,5 +142,53 @@ struct LibraryStoreTests {
         try library.save(failed)
         #expect(try recordings.load() == [failed])
         #expect(try library.items().isEmpty)
+    }
+}
+
+/// Typed notes and notes edited on the iPhone, saved in the desktop editor's HTML.
+struct LibraryNotesTests {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "notes-\(UUID().uuidString)")
+
+    func launch() throws -> LibraryStore {
+        try LibraryStore(
+            databaseURL: directory.appending(path: "Library/yapstack.db"),
+            recordings: RecordingStore(directory: directory.appending(path: "Recordings"))
+        )
+    }
+
+    @Test func aTypedNoteIsListedWithItsPenAndTitle() throws {
+        let library = try launch()
+        let id = try library.createTypedNote()
+        let items = try library.items()
+        #expect(items.map(\.id) == [id])
+        #expect(items[0].isTypedNote)
+        #expect(items[0].title == "Untitled Note")
+        #expect(items[0].duration == nil)
+        try library.rename(sessionID: id, to: "Groceries")
+        #expect(try library.items()[0].title == "Groceries")
+    }
+
+    @Test func notesSaveFromMarkdownAndSurviveARelaunch() throws {
+        let id = try launch().createTypedNote()
+        let markdown = "## Plan\n\n- [ ] Ship **Friday**\n- [x] Book the room"
+        #expect(try launch().saveNotes(markdown, sessionID: id, keepingPreviousVersion: true))
+        #expect(try !launch().saveNotes(markdown, sessionID: id, keepingPreviousVersion: true))
+        #expect(try launch().notes(of: id) == markdown)
+        #expect(try launch().search("friday").map(\.sessionId) == [id])
+    }
+
+    @Test func exportIsOneMarkdownDocument() throws {
+        let library = try launch()
+        let recording = Recording(
+            kind: .voiceNote, startedAt: Date(timeIntervalSince1970: 1_796_396_400), duration: 12,
+            state: .transcribed(text: "Pick up the prints before six.")
+        )
+        try library.save(recording)
+        try library.saveNotes("- [ ] Prints", sessionID: recording.sessionID, keepingPreviousVersion: false)
+        let markdown = try library.exportMarkdown(of: recording.sessionID, title: "Errands")
+        #expect(markdown.hasPrefix("# Errands\n\n- [ ] Prints\n\n## Transcript\n\n**"))
+        #expect(markdown.hasSuffix(":** Pick up the prints before six.\n"))
+        #expect(LibraryStore.exportFileName(title: "Q4: plan/budget?") == "Q4 planbudget.md")
+        #expect(LibraryStore.exportFileName(title: " / ") == "Untitled.md")
     }
 }
