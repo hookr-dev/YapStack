@@ -7,9 +7,7 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuTrigger,
-  DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { Plus, Rewind, ChevronRight, Inbox, Folder, Pin, Loader2 } from "lucide-react";
 import { useCreateSession } from "@/hooks/useCreateSession";
@@ -17,7 +15,8 @@ import { groupSessionsByDay } from "@/lib/utils";
 import { getFolderPath, getDescendantIds } from "@/lib/folder-tree";
 import { ICON_MAP } from "@/lib/folder-constants";
 import { DictationHistoryList } from "@/components/DictationHistoryList";
-import { BACKFILL_STEPS_SECONDS, formatBackfillSeconds } from "@/lib/backfill";
+import { START_FROM_EARLIER } from "@/lib/backfill";
+import { BackfillMenuItems } from "@/components/BackfillDropdown";
 
 export function NoteCardList() {
   const sessions = useAppStore((s) => s.sessions);
@@ -194,21 +193,14 @@ export function NoteCardList() {
                   <DropdownMenuTrigger asChild>
                     <Button size="sm" variant="outline" disabled={!canCreate}>
                       <Rewind className="mr-2 h-4 w-4" />
-                      Rewind ({formatBackfillSeconds(availableSeconds)})
+                      {START_FROM_EARLIER}
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent>
-                    <DropdownMenuItem onClick={() => handleNew(availableSeconds)}>
-                      Full buffer ({formatBackfillSeconds(availableSeconds)})
-                    </DropdownMenuItem>
-                    {BACKFILL_STEPS_SECONDS.some((d) => d < availableSeconds) && (
-                      <DropdownMenuSeparator />
-                    )}
-                    {BACKFILL_STEPS_SECONDS.filter((d) => d < availableSeconds).map((d) => (
-                      <DropdownMenuItem key={d} onClick={() => handleNew(d)}>
-                        Last {d}s
-                      </DropdownMenuItem>
-                    ))}
+                    <BackfillMenuItems
+                      availableSeconds={availableSeconds}
+                      onBackfill={handleNew}
+                    />
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
