@@ -59,47 +59,166 @@ export function chatContextKey(ctx: ChatContext): string {
   }
 }
 
-// ----- Connection / Profile -----
+// ----- Providers and model references -----
 
-export type AIProviderKind = "openai" | "openrouter" | "custom";
+export type AIProviderKind =
+  | "openai"
+  | "openrouter"
+  | "ollama"
+  | "lmstudio"
+  | "llamacpp"
+  | "custom";
 
-export interface Connection {
-  id: string;
+export interface ProviderKindInfo {
+  /** What the kind is called in the UI, and its first account's label. */
   name: string;
+  /** Where Connect looks first. Custom has none: the user types an address. */
+  defaultBaseUrl: string;
+  /** Cloud kinds need a key; local servers and custom servers usually don't. */
+  needsKey: boolean;
+  keyUrl?: string;
+  /** The model the "Use it" step preselects, when the catalogue lists it. */
+  recommendedModel?: string;
+}
+
+export const PROVIDER_KINDS: Record<AIProviderKind, ProviderKindInfo> = {
+  openai: {
+    name: "OpenAI",
+    defaultBaseUrl: "https://api.openai.com/v1",
+    needsKey: true,
+    keyUrl: "https://platform.openai.com/api-keys",
+    recommendedModel: "gpt-5.4-mini",
+  },
+  openrouter: {
+    name: "OpenRouter",
+    defaultBaseUrl: "https://openrouter.ai/api/v1",
+    needsKey: true,
+    keyUrl: "https://openrouter.ai/settings/keys",
+    recommendedModel: "anthropic/claude-haiku-4.5",
+  },
+  ollama: { name: "Ollama", defaultBaseUrl: "http://127.0.0.1:11434/v1", needsKey: false },
+  lmstudio: { name: "LM Studio", defaultBaseUrl: "http://127.0.0.1:1234/v1", needsKey: false },
+  llamacpp: { name: "llama.cpp", defaultBaseUrl: "http://127.0.0.1:8080/v1", needsKey: false },
+  custom: { name: "Custom server", defaultBaseUrl: "", needsKey: false },
+};
+
+/**
+ * One configured AI backend on this device: a cloud account or a local
+ * server. Records are device-local and never sync, because they hold keys.
+ */
+export interface Provider {
+  /** Device-local opaque id. Never stored inside a `ModelRef`. */
+  id: string;
   kind: AIProviderKind;
+  /** Account label, unique among this device's providers of the same kind. */
+  label: string;
   baseUrl: string;
   apiKey: string;
+  /** Off keeps the key and catalogue; choices that name it read Unavailable. */
+  enabled: boolean;
   availableModels?: string[];
   fetchedAt?: string;
+  /** The last check's failure, in the words the status line shows. */
   fetchError?: string;
 }
 
-export interface Profile {
-  id: string;
-  name: string;
-  connectionId: string;
+/**
+ * A portable model reference: "this provider kind and account, this model".
+ * It is a value stored inline wherever a choice lives, with no identity of its
+ * own, and it never carries a device-local provider id. A reference that
+ * crosses devices (a synced slot, a settings export) means the same thing on
+ * both.
+ *
+ * Resolution rule: on each device a reference resolves to the one provider
+ * with the same `kind` and the same `label`. Labels are unique per kind, so the
+ * match is exact. No match makes the choice Unavailable. A reference never
+ * matches on kind alone and never falls back to another provider.
+ */
+export interface ModelRef {
+  kind: AIProviderKind;
+  label: string;
   model: string;
 }
 
-export interface AIAssignments {
-  chatProfileId: string | null;
-  aiActionsProfileId: string | null;
-}
+/** A choice that can follow its parent default instead of naming a model. */
+export type ModelChoice = ModelRef | "inherit";
+
+/**
+ * A dictation slot's AI rewrite choice. `"off"` is a stored fact: this slot
+ * never sends dictated text to a model, whatever the defaults say.
+ */
+export type SlotModelChoice = ModelChoice | "off";
+
+/** The usages with their own default. Chat uses the main default directly. */
+export type ModelUsage = "actions" | "dictation" | "insights";
 
 export interface AIConfig {
-  connections: Connection[];
-  profiles: Profile[];
-  assignments: AIAssignments;
+  providers: Provider[];
+  /** The main default. `null` means AI isn't set up. */
+  defaultModel: ModelRef | null;
+  usageDefaults: Record<ModelUsage, ModelChoice>;
 }
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
-  connections: [],
-  profiles: [],
-  assignments: {
-    chatProfileId: null,
-    aiActionsProfileId: null,
-  },
+  providers: [],
+  defaultModel: null,
+  usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },
 };
+
+export function sameModelRef(a: ModelRef, b: ModelRef): boolean {
+  return a.kind === b.kind && a.label === b.label && a.model === b.model;
+}
+
+/** The provider on this device that a reference names, by kind and label. */
+export function findProvider(
+  providers: Provider[],
+  ref: Pick<ModelRef, "kind" | "label">,
+): Provider | undefined {
+  return providers.find((p) => p.kind === ref.kind && p.label === ref.label);
+}
+
+/**
+ * `desired` when no other provider of `kind` uses it, otherwise the first free
+ * `desired (2)`, `desired (3)`, and so on. `exceptId` skips the provider being
+ * edited.
+ */
+export function uniqueProviderLabel(
+  providers: Provider[],
+  kind: AIProviderKind,
+  desired: string,
+  exceptId?: string,
+): string {
+  const taken = new Set(
+    providers.filter((p) => p.kind === kind && p.id !== exceptId).map((p) => p.label),
+  );
+  if (!taken.has(desired)) return desired;
+  let n = 2;
+  while (taken.has(`${desired} (${n})`)) n++;
+  return `${desired} (${n})`;
+}
+
+/** True when the address points at this computer (a local server). */
+export function isLoopbackAddress(baseUrl: string): boolean {
+  let host: string;
+  try {
+    host = new URL(baseUrl).hostname;
+  } catch {
+    return false;
+  }
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "[::1]" ||
+    /^127(\.\d{1,3}){3}$/.test(host)
+  );
+}
+
+/** Where a provider's requests go, in the words every picker shows. */
+export function providerLocality(provider: Pick<Provider, "baseUrl" | "label">): string {
+  return isLoopbackAddress(provider.baseUrl)
+    ? "On this computer"
+    : `Sent to ${provider.label}`;
+}
 
 // ----- Vault-wrapping AI connection secrets (CRYPTO_SPEC §4, sync deliverable E) -----
 
@@ -137,23 +256,22 @@ export type AIActionType = string;
 // ----- Client -----
 
 /**
- * Construct an OpenAI client from a Connection. Local OpenAI-compatible
- * servers (custom kind) accept a blank apiKey; the placeholder satisfies
- * the SDK constructor without misleading the remote server.
+ * Construct an OpenAI client for a provider. Local and custom servers accept
+ * a blank key; the placeholder only satisfies the SDK constructor.
  */
-export function createAIClientForConnection(connection: Connection): OpenAI {
+export function createAIClient(provider: Provider): OpenAI {
   const headers: Record<string, string> = {};
-  if (connection.kind === "openrouter") {
+  if (provider.kind === "openrouter") {
     headers["HTTP-Referer"] = "https://yapstack.app";
     headers["X-Title"] = "YapStack";
   }
   const apiKey =
-    connection.kind === "custom" && !connection.apiKey
+    !PROVIDER_KINDS[provider.kind].needsKey && !provider.apiKey
       ? "sk-no-key-required"
-      : connection.apiKey;
+      : provider.apiKey;
   return new OpenAI({
     apiKey,
-    baseURL: connection.baseUrl,
+    baseURL: provider.baseUrl,
     dangerouslyAllowBrowser: true,
     defaultHeaders: Object.keys(headers).length > 0 ? headers : undefined,
     fetch: tauriFetch,
@@ -175,63 +293,110 @@ export function describeAIRequestError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Why listing a provider's models failed, as Connect and the status line tell it. */
+export type ModelListFailure =
+  | "key-rejected"
+  | "unreachable"
+  | "not-compatible"
+  | "timed-out"
+  | "other";
+
+export class ModelListError extends Error {
+  constructor(
+    readonly failure: ModelListFailure,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ModelListError";
+  }
+}
+
+const MODEL_LIST_TIMEOUT_MS = 10_000;
+
 /**
- * Fetch the `/models` catalog from an OpenAI-compatible endpoint.
+ * List the models an OpenAI-compatible server offers. This is how Connect
+ * validates a provider and how Test checks it. Failures throw a
+ * `ModelListError` carrying the class Connect shows.
  *
- * OpenAI requires `Authorization: Bearer <key>` on this endpoint (returns
- * 401 without it). OpenRouter accepts the same header but works unauthed.
- * Local OpenAI-compatible servers (Ollama, llama.cpp, LM Studio, vLLM)
- * typically don't require auth — passing the header is a no-op for them.
- * Send it whenever the caller has a key; omit otherwise.
+ * The key goes in `Authorization: Bearer` when there is one. OpenAI needs it;
+ * local servers ignore it.
  */
-export async function fetchCustomModels(
-  baseUrl: string,
-  apiKey?: string,
-): Promise<string[]> {
-  const url = baseUrl.replace(/\/$/, "") + "/models";
-  const trimmedKey = apiKey?.trim();
-  const res = trimmedKey
-    ? await tauriFetch(url, {
-        headers: { Authorization: `Bearer ${trimmedKey}` },
-      })
-    : await tauriFetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const json = (await res.json()) as { data?: Array<{ id?: unknown }> };
-  if (!Array.isArray(json.data)) throw new Error("Unexpected response shape");
+export async function fetchModelList(baseUrl: string, apiKey?: string): Promise<string[]> {
+  const url = baseUrl.trim().replace(/\/$/, "") + "/models";
+  const key = apiKey?.trim();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MODEL_LIST_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await tauriFetch(url, {
+      headers: key ? { Authorization: `Bearer ${key}` } : undefined,
+      signal: controller.signal,
+    });
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    throw new ModelListError(controller.signal.aborted ? "timed-out" : "unreachable", message);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw new ModelListError("key-rejected", `HTTP ${res.status}`);
+  }
+  if (res.status === 404) throw new ModelListError("not-compatible", "HTTP 404");
+  if (!res.ok) throw new ModelListError("other", `HTTP ${res.status}`);
+  let json: { data?: Array<{ id?: unknown }> };
+  try {
+    json = (await res.json()) as typeof json;
+  } catch {
+    throw new ModelListError("not-compatible", "The response isn't JSON");
+  }
+  if (!Array.isArray(json.data)) {
+    throw new ModelListError("not-compatible", "The response has no model list");
+  }
   return json.data
     .map((m) => (typeof m.id === "string" ? m.id : null))
     .filter((id): id is string => !!id);
 }
 
+/** `host:port` for copy, or the raw address when it doesn't parse. */
+export function displayAddress(baseUrl: string): string {
+  try {
+    return new URL(baseUrl).host;
+  } catch {
+    return baseUrl;
+  }
+}
+
 /**
- * Decide whether the Connection editor should kick off a background model
- * re-fetch when the dialog is saved.
- *
- *  - On create: refresh only if the user hasn't already fetched a catalog in
- *    the dialog (otherwise we'd duplicate the fetch they just ran).
- *  - On edit: refresh when the endpoint OR the credentials changed since the
- *    dialog opened — a corrected API key must re-validate just like a changed
- *    base URL, otherwise a stale `fetchError` / model list sticks around. A
- *    manual "Refresh" inside the dialog moves the baseline forward (the caller
- *    resets the baseline to the just-fetched values), so this returns false
- *    and we don't fire a redundant second fetch on save.
- *  - Never while a fetch is already in flight.
+ * A model-list failure in plain words: `summary` for the status line and the
+ * Connect step, `detail` (the raw reason) only for failures we can't name.
  */
-export function shouldAutoRefreshModels(params: {
-  mode: "create" | "edit";
-  hasLocalModels: boolean;
-  fetching: boolean;
-  baseUrl: string;
-  baseUrlBaseline: string;
-  apiKey: string;
-  apiKeyBaseline: string;
-}): boolean {
-  if (params.fetching) return false;
-  if (params.mode === "create") return !params.hasLocalModels;
-  return (
-    params.baseUrl !== params.baseUrlBaseline ||
-    params.apiKey !== params.apiKeyBaseline
-  );
+export function describeModelListError(
+  err: unknown,
+  kind: AIProviderKind,
+  baseUrl: string,
+): { summary: string; detail?: string } {
+  const failure = err instanceof ModelListError ? err.failure : "other";
+  const host = displayAddress(baseUrl);
+  switch (failure) {
+    case "key-rejected":
+      return { summary: "Key rejected. Check the key and try again." };
+    case "unreachable":
+      return {
+        summary:
+          kind === "ollama" || kind === "lmstudio" || kind === "llamacpp"
+            ? `Can't reach ${host}. Is ${PROVIDER_KINDS[kind].name} running?`
+            : `Can't reach ${host}. Check the address and your connection.`,
+      };
+    case "not-compatible":
+      return { summary: `${host} didn't answer like an OpenAI-compatible server.` };
+    case "timed-out":
+      return { summary: `${host} took too long to answer.` };
+    case "other":
+      return {
+        summary: `Couldn't list models from ${host}.`,
+        detail: err instanceof Error ? err.message : String(err),
+      };
+  }
 }
 
 // ----- Context Assembly -----
@@ -500,27 +665,25 @@ export async function* streamChatWithTools(
   yield { type: "done" };
 }
 
-// ----- Connection Test -----
+// ----- Model Test -----
 
 /**
- * Issue a minimal chat completion against a Connection to confirm it
- * reaches a working server with valid credentials. Used by both the
- * Connection editor's "Test Connection" affordance and the onboarding
- * AI step.
+ * Send a tiny completion to confirm a provider answers for a model with
+ * valid credentials. Used by the Models section's Test buttons and the
+ * onboarding AI step.
  */
-export async function testConnection(
-  connection: Connection,
+export async function testModel(
+  provider: Provider,
   model: string,
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
-    const client = createAIClientForConnection(connection);
-    await client.chat.completions.create({
+    await createAIClient(provider).chat.completions.create({
       model,
       messages: [{ role: "user", content: "Hi" }],
     });
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return { ok: false, error: describeAIRequestError(e) };
   }
 }
 
