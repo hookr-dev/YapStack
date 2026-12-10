@@ -30,7 +30,7 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
         // Ready green while Rewind is on, the status dot's colour on hud.
         <History aria-label="Rewind" className={cn(GLYPH, on ? "text-hud-ready" : "text-hud-muted")} />,
         <span className="tabular-nums text-hud-muted">
-          {on ? formatTime(rewindSeconds) : "Off"}
+          {on ? formatTime(rewindSeconds) : "Paused"}
         </span>,
       ];
     }
@@ -68,7 +68,7 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
         <MicOff className={cn(GLYPH, "text-hud-destructive")} />
       );
       if (inCard) return [glyph, null];
-      return [glyph, <span>{speech ? "Speech failed" : "Mic unavailable"}</span>];
+      return [glyph, <span>{speech ? "Speech didn't load" : "Mic unavailable"}</span>];
     }
     case "saved":
       return [
