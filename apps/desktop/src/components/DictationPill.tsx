@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { X } from "lucide-react";
 import { EVENTS, listenEvent, type BubbleState, type DictationStateEvent } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
+import { LevelBars } from "@/components/LevelBars";
 import { HUD_DROP_SHADOW, HUD_OUTER_EDGE } from "@/lib/hud";
 import { TAB_FILLET, tabSegments } from "@/lib/tab-path";
 import { formatTime, isMac } from "@/lib/utils";
@@ -28,44 +29,6 @@ const CAPSULE_RADIUS = 16;
 const TAB_HEIGHT = 18;
 /** The 360px-wide window less the shadow's reach at each side. */
 const MAX_WIDTH = 336;
-const BAR_COUNT = 7;
-const CENTER = (BAR_COUNT - 1) / 2;
-const BAR_HEIGHT = 18;
-const BAR_WIDTH = 3;
-
-/** The mic level as a ripple: the newest level sits in the middle bar and
- *  older ones move outward, tapering toward the ends. */
-function LevelBars() {
-  const [history, setHistory] = useState<number[]>(() => Array(CENTER + 1).fill(0));
-
-  useEffect(() => {
-    const unlisten = listenEvent(EVENTS.AUDIO_LEVEL, ({ source, level }) => {
-      if (source === "mic") setHistory((h) => [level, ...h.slice(0, CENTER)]);
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, []);
-
-  return (
-    <span className="flex h-[18px] items-center gap-0.5" aria-hidden>
-      {Array.from({ length: BAR_COUNT }, (_, i) => {
-        const age = Math.abs(i - CENTER);
-        const taper = 1 - (age / BAR_COUNT) * 0.9;
-        // Silence rests as a round dot, as tall as the bar is wide.
-        const height = Math.max(BAR_WIDTH, history[age] * taper * BAR_HEIGHT);
-        return (
-          <i
-            key={i}
-            data-testid="level-bar"
-            className="w-[3px] rounded-full bg-hud-foreground transition-[height] duration-[95ms] ease-(--ease-state) motion-reduce:transition-none"
-            style={{ height: `${height.toFixed(2)}px` }}
-          />
-        );
-      })}
-    </span>
-  );
-}
 
 function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(since);
@@ -111,7 +74,7 @@ function Glyph({ glyph }: { glyph: Glyph }) {
       return (
         <>
           <span className="size-[7px] shrink-0 rounded-full bg-hud-capture" aria-hidden />
-          <LevelBars />
+          <LevelBars count={7} className="text-hud-foreground" />
         </>
       );
     case "spinner":

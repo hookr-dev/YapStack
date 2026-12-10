@@ -1,5 +1,11 @@
 import { clsx, type ClassValue } from "clsx"
-import { twMerge } from "tailwind-merge"
+import { extendTailwindMerge } from "tailwind-merge"
+
+// The font size index.css adds, so `text-2xs` is read as a size and not a
+// colour that would knock out `text-foreground`.
+const twMerge = extendTailwindMerge({
+  extend: { theme: { text: ["2xs"] } },
+})
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))

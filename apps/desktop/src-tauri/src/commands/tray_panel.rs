@@ -13,7 +13,10 @@ use std::sync::Mutex;
 use serde::Serialize;
 use specta::Type;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, Rect, WebviewWindow};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, Rect,
+    WebviewWindow,
+};
 
 use super::audio_level::{set_surface_visible, LevelSurface};
 use super::dictation::clipboard_paste;
@@ -24,8 +27,17 @@ pub const WINDOW_TRAY_PANEL: &str = "tray-panel";
 pub const OPENED_EVENT: &str = "tray-panel:opened";
 pub const CLOSED_EVENT: &str = "tray-panel:closed";
 
-/// Logical points between the tray icon and the panel.
+/// Logical points between the panel and the menu bar or taskbar: tight under
+/// the macOS menu bar, the Fluent flyout margin on Windows.
+#[cfg(target_os = "macos")]
 const ANCHOR_GAP: f64 = 6.0;
+#[cfg(not(target_os = "macos"))]
+const ANCHOR_GAP: f64 = 12.0;
+
+/// The panel's logical width, and the tallest it grows before its list
+/// scrolls.
+const PANEL_WIDTH: f64 = 320.0;
+const PANEL_MAX_HEIGHT: f64 = 560.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bounds {
@@ -47,24 +59,126 @@ impl Bounds {
     fn right(&self) -> f64 {
         self.x + self.width
     }
+
+    fn center(&self) -> (f64, f64) {
+        (self.x + self.width / 2.0, self.y + self.height / 2.0)
+    }
 }
 
-/// Top-left corner for a `width` × `height` panel hung off `icon`: below the
-/// icon when it fits in the work area (macOS menu bar, top taskbar),
-/// otherwise above it (bottom taskbar). Then clamped into the work area,
-/// which also puts it beside a left or right taskbar.
-pub fn anchor(icon: Bounds, width: f64, height: f64, work: Bounds, gap: f64) -> (f64, f64) {
-    let below = icon.bottom() + gap;
-    let y = if below + height <= work.bottom() {
-        below
-    } else {
-        icon.y - gap - height
+/// The screen edge a menu bar or taskbar runs along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// The edge the icon's bar runs along: the side of the work area the icon
+/// lies beyond, or, when the bar hides and the work area spans the whole
+/// monitor, the edge nearest the icon.
+pub fn bar_edge(icon: Bounds, work: Bounds) -> Edge {
+    let (cx, cy) = icon.center();
+    [
+        (cy - work.y, Edge::Top),
+        (work.bottom() - cy, Edge::Bottom),
+        (cx - work.x, Edge::Left),
+        (work.right() - cx, Edge::Right),
+    ]
+    .into_iter()
+    .min_by(|a, b| a.0.total_cmp(&b.0))
+    .map_or(Edge::Top, |(_, edge)| edge)
+}
+
+/// Where the panel may sit: the work area, less a `bar`-thick band along
+/// `edge` of the monitor. An auto-hidden taskbar leaves the work area
+/// spanning the whole monitor, so the band is what keeps the panel off the
+/// bar once it slides in.
+pub fn panel_area(work: Bounds, monitor: Bounds, edge: Edge, bar: f64) -> Bounds {
+    let (mut top, mut bottom, mut left, mut right) = (work.y, work.bottom(), work.x, work.right());
+    match edge {
+        Edge::Top => top = top.max(monitor.y + bar),
+        Edge::Bottom => bottom = bottom.min(monitor.bottom() - bar),
+        Edge::Left => left = left.max(monitor.x + bar),
+        Edge::Right => right = right.min(monitor.right() - bar),
+    }
+    Bounds {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    }
+}
+
+/// Top-left corner for a `width` × `height` panel hung off `icon`: `gap`
+/// inside the `area` edge its bar runs along, centred on the icon along that
+/// edge, and kept `gap` inside the area's other edges.
+pub fn anchor(
+    icon: Bounds,
+    width: f64,
+    height: f64,
+    area: Bounds,
+    edge: Edge,
+    gap: f64,
+) -> (f64, f64) {
+    let (cx, cy) = icon.center();
+    let along_x = (cx - width / 2.0)
+        .min(area.right() - gap - width)
+        .max(area.x + gap);
+    let along_y = (cy - height / 2.0)
+        .min(area.bottom() - gap - height)
+        .max(area.y + gap);
+    match edge {
+        Edge::Top => (along_x, area.y + gap),
+        Edge::Bottom => (along_x, area.bottom() - gap - height),
+        Edge::Left => (area.x + gap, along_y),
+        Edge::Right => (area.right() - gap - width, along_y),
+    }
+}
+
+/// How far the bar holding `icon` reaches in from `edge`, in physical
+/// pixels: at least to the icon's far side. That also covers a macOS menu bar
+/// set to hide, which leaves the work area spanning the whole screen.
+fn bar_thickness(icon: Bounds, monitor: Bounds, edge: Edge) -> f64 {
+    let reach = match edge {
+        Edge::Top => icon.bottom() - monitor.y,
+        Edge::Bottom => monitor.bottom() - icon.y,
+        Edge::Left => icon.right() - monitor.x,
+        Edge::Right => monitor.right() - icon.x,
     };
-    let x = icon.x + icon.width / 2.0 - width / 2.0;
-    (
-        x.min(work.right() - width).max(work.x),
-        y.min(work.bottom() - height).max(work.y),
-    )
+    reach.max(taskbar_thickness(icon, edge).unwrap_or(0.0))
+}
+
+/// The thickness of the taskbar holding `icon`, from the shell. Its rect keeps
+/// its size while an auto-hidden bar is slid away. The shell reports only the
+/// primary taskbar, so an icon outside it gets `None`.
+#[cfg(target_os = "windows")]
+fn taskbar_thickness(icon: Bounds, edge: Edge) -> Option<f64> {
+    use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETTASKBARPOS, APPBARDATA};
+    let mut data = APPBARDATA {
+        cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: ABM_GETTASKBARPOS only fills `data`, whose size is in cbSize.
+    if unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) } == 0 {
+        return None;
+    }
+    let bar = Bounds {
+        x: data.rc.left.into(),
+        y: data.rc.top.into(),
+        width: (data.rc.right - data.rc.left).into(),
+        height: (data.rc.bottom - data.rc.top).into(),
+    };
+    let (cx, cy) = icon.center();
+    bar.contains(cx, cy).then_some(match edge {
+        Edge::Top | Edge::Bottom => bar.height,
+        Edge::Left | Edge::Right => bar.width,
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn taskbar_thickness(_icon: Bounds, _edge: Edge) -> Option<f64> {
+    None
 }
 
 /// The rect containing (`x`, `y`), or the nearest one when the point falls
@@ -153,25 +267,50 @@ pub fn on_tray_event(app: &AppHandle, event: &TrayIconEvent) {
     }
 }
 
+/// Sizes the panel to `height` logical points (capped) and hangs it off
+/// `icon` on the icon's monitor.
+fn place(window: &WebviewWindow, icon: Bounds, height: f64) {
+    let (cx, cy) = icon.center();
+    let Some(monitor) = monitor_containing_physical_point(window.app_handle(), cx, cy) else {
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let size = LogicalSize::new(PANEL_WIDTH, height.clamp(1.0, PANEL_MAX_HEIGHT))
+        .to_physical::<f64>(scale);
+    let rect = |position: PhysicalPosition<i32>, size: PhysicalSize<u32>| Bounds {
+        x: position.x.into(),
+        y: position.y.into(),
+        width: size.width.into(),
+        height: size.height.into(),
+    };
+    let screen = rect(*monitor.position(), *monitor.size());
+    let work = monitor.work_area();
+    let work = rect(work.position, work.size);
+    let edge = bar_edge(icon, work);
+    let area = panel_area(work, screen, edge, bar_thickness(icon, screen, edge));
+    let (x, y) = anchor(
+        icon,
+        size.width,
+        size.height,
+        area,
+        edge,
+        ANCHOR_GAP * scale,
+    );
+    let _ = window.set_size(PhysicalSize::new(
+        size.width.round() as u32,
+        size.height.round() as u32,
+    ));
+    let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+fn icon_bounds(app: &AppHandle) -> Option<Bounds> {
+    app.state::<TrayIconBounds>().0.lock().ok().and_then(|b| *b)
+}
+
 fn show(app: &AppHandle, window: &WebviewWindow, icon: Bounds) {
-    let center = (icon.x + icon.width / 2.0, icon.y + icon.height / 2.0);
-    let monitor = monitor_containing_physical_point(app, center.0, center.1);
-    if let (Some(monitor), Ok(size)) = (monitor, window.outer_size()) {
-        let area = monitor.work_area();
-        let work = Bounds {
-            x: area.position.x.into(),
-            y: area.position.y.into(),
-            width: area.size.width.into(),
-            height: area.size.height.into(),
-        };
-        let (x, y) = anchor(
-            icon,
-            size.width.into(),
-            size.height.into(),
-            work,
-            ANCHOR_GAP * monitor.scale_factor(),
-        );
-        let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    if let Ok(size) = window.inner_size() {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        place(window, icon, f64::from(size.height) / scale);
     }
     // The window's `show` makes the panel key and orders it front without
     // activating the app. The nspanel `show` only orders it front, so the
@@ -198,13 +337,7 @@ fn hide(app: &AppHandle) {
 }
 
 fn dismiss_on_blur(app: &AppHandle) {
-    let bounds = app
-        .state::<TrayIconBounds>()
-        .0
-        .lock()
-        .ok()
-        .and_then(|bounds| *bounds);
-    let on_icon = match (bounds, app.cursor_position()) {
+    let on_icon = match (icon_bounds(app), app.cursor_position()) {
         (Some(icon), Ok(cursor)) => icon.contains(cursor.x, cursor.y),
         _ => false,
     };
@@ -278,6 +411,18 @@ pub fn hide_tray_panel(app: AppHandle) {
     hide(&app);
 }
 
+/// Fits the panel to its content's `height` in logical points, re-hung off
+/// the tray icon so a panel rising from a bottom taskbar keeps its bottom edge.
+#[tauri::command]
+#[specta::specta]
+pub fn fit_tray_panel(app: AppHandle, height: f64) {
+    if let (Some(window), Some(icon)) =
+        (app.get_webview_window(WINDOW_TRAY_PANEL), icon_bounds(&app))
+    {
+        place(&window, icon, height);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelPaste {
@@ -322,8 +467,8 @@ fn reopen(app: &AppHandle) {
 mod tests {
     use super::*;
 
-    const WIDTH: f64 = 680.0;
-    const HEIGHT: f64 = 960.0;
+    const WIDTH: f64 = 640.0;
+    const HEIGHT: f64 = 900.0;
 
     fn bounds(x: f64, y: f64, width: f64, height: f64) -> Bounds {
         Bounds {
@@ -334,59 +479,123 @@ mod tests {
         }
     }
 
+    /// Everything `place` does short of moving a window.
+    fn hang(
+        icon: Bounds,
+        width: f64,
+        height: f64,
+        work: Bounds,
+        screen: Bounds,
+        gap: f64,
+    ) -> (f64, f64) {
+        let edge = bar_edge(icon, work);
+        let area = panel_area(work, screen, edge, bar_thickness(icon, screen, edge));
+        anchor(icon, width, height, area, edge, gap)
+    }
+
     #[test]
     fn hangs_under_a_menu_bar_icon() {
         // 2x display, 3024×1964 with a 74 px menu bar.
+        let screen = bounds(0.0, 0.0, 3024.0, 1964.0);
         let work = bounds(0.0, 74.0, 3024.0, 1890.0);
         let icon = bounds(2400.0, 0.0, 60.0, 74.0);
         assert_eq!(
-            anchor(icon, WIDTH, HEIGHT, work, 12.0),
+            hang(icon, WIDTH, HEIGHT, work, screen, 12.0),
             (2430.0 - WIDTH / 2.0, 86.0)
         );
     }
 
     #[test]
+    fn stays_clear_of_a_hidden_menu_bar() {
+        // "Automatically hide the menu bar": the work area is the whole screen.
+        let screen = bounds(0.0, 0.0, 3024.0, 1964.0);
+        let icon = bounds(2400.0, 0.0, 60.0, 74.0);
+        assert_eq!(hang(icon, WIDTH, HEIGHT, screen, screen, 12.0).1, 86.0);
+    }
+
+    #[test]
     fn stays_on_screen_for_an_icon_at_the_right_edge() {
+        let screen = bounds(0.0, 0.0, 3024.0, 1964.0);
         let work = bounds(0.0, 74.0, 3024.0, 1890.0);
         let icon = bounds(2990.0, 0.0, 34.0, 74.0);
-        assert_eq!(anchor(icon, WIDTH, HEIGHT, work, 12.0).0, 3024.0 - WIDTH);
+        assert_eq!(
+            hang(icon, WIDTH, HEIGHT, work, screen, 12.0).0,
+            3024.0 - 12.0 - WIDTH
+        );
     }
 
     #[test]
     fn rises_from_a_bottom_taskbar() {
         // 1920×1080 at 100% with a 48 px taskbar at the bottom.
+        let screen = bounds(0.0, 0.0, 1920.0, 1080.0);
         let work = bounds(0.0, 0.0, 1920.0, 1032.0);
         let icon = bounds(1700.0, 1040.0, 24.0, 32.0);
-        let (x, y) = anchor(icon, 340.0, 480.0, work, 6.0);
-        // Above the icon, resting on the top edge of the taskbar.
-        assert_eq!((x, y), (1712.0 - 170.0, 1032.0 - 480.0));
+        assert_eq!(
+            hang(icon, 320.0, 480.0, work, screen, 12.0),
+            (1712.0 - 160.0, 1032.0 - 12.0 - 480.0)
+        );
     }
 
     #[test]
     fn sits_beside_a_side_taskbar() {
         // Left taskbar 62 px wide; the icon is near the bottom of it.
+        let screen = bounds(0.0, 0.0, 1920.0, 1080.0);
         let work = bounds(62.0, 0.0, 1858.0, 1080.0);
         let icon = bounds(19.0, 980.0, 24.0, 24.0);
-        let (x, y) = anchor(icon, 340.0, 480.0, work, 6.0);
-        assert_eq!(x, 62.0);
-        assert_eq!(y, 980.0 - 6.0 - 480.0);
+        assert_eq!(
+            hang(icon, 320.0, 480.0, work, screen, 12.0),
+            (74.0, 1080.0 - 12.0 - 480.0)
+        );
 
-        // Right taskbar, icon near the top: below the icon, clamped left of the bar.
+        // Right taskbar, icon near the top: left of the bar, top-aligned.
         let work = bounds(0.0, 0.0, 1858.0, 1080.0);
         let icon = bounds(1877.0, 40.0, 24.0, 24.0);
         assert_eq!(
-            anchor(icon, 340.0, 480.0, work, 6.0),
-            (1858.0 - 340.0, 70.0)
+            hang(icon, 320.0, 480.0, work, screen, 12.0),
+            (1858.0 - 12.0 - 320.0, 12.0)
         );
     }
 
     #[test]
-    fn a_secondary_monitor_uses_its_own_work_area() {
+    fn hangs_under_a_top_taskbar() {
+        let screen = bounds(0.0, 0.0, 1920.0, 1080.0);
+        let work = bounds(0.0, 48.0, 1920.0, 1032.0);
+        let icon = bounds(1700.0, 8.0, 24.0, 32.0);
+        assert_eq!(hang(icon, 320.0, 480.0, work, screen, 12.0), (1552.0, 60.0));
+    }
+
+    #[test]
+    fn keeps_off_an_auto_hidden_taskbar_on_every_edge() {
+        // Auto-hide: the work area is the whole monitor, and the icon sits in
+        // the bar that just slid in. The panel must clear the icon's side.
+        let screen = bounds(0.0, 0.0, 1920.0, 1080.0);
+        let cases = [
+            (bounds(1700.0, 1040.0, 24.0, 32.0), Edge::Bottom),
+            (bounds(1700.0, 8.0, 24.0, 32.0), Edge::Top),
+            (bounds(19.0, 980.0, 24.0, 24.0), Edge::Left),
+            (bounds(1877.0, 980.0, 24.0, 24.0), Edge::Right),
+        ];
+        for (icon, edge) in cases {
+            assert_eq!(bar_edge(icon, screen), edge);
+            let (x, y) = hang(icon, 320.0, 480.0, screen, screen, 12.0);
+            let clear = match edge {
+                Edge::Bottom => y + 480.0 <= icon.y - 12.0,
+                Edge::Top => y >= icon.bottom() + 12.0,
+                Edge::Left => x >= icon.right() + 12.0,
+                Edge::Right => x + 320.0 <= icon.x - 12.0,
+            };
+            assert!(clear, "{edge:?}: panel at ({x}, {y}) overlaps the bar");
+        }
+    }
+
+    #[test]
+    fn a_secondary_monitor_uses_its_own_area() {
         // Second display to the left of the main one, with negative x.
+        let screen = bounds(-2560.0, 0.0, 2560.0, 1440.0);
         let work = bounds(-2560.0, 50.0, 2560.0, 1390.0);
         let icon = bounds(-1000.0, 0.0, 44.0, 50.0);
         assert_eq!(
-            anchor(icon, WIDTH, HEIGHT, work, 12.0),
+            hang(icon, WIDTH, HEIGHT, work, screen, 12.0),
             (-978.0 - WIDTH / 2.0, 62.0)
         );
     }
