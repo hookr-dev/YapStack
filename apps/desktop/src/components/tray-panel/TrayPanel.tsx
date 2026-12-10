@@ -140,7 +140,7 @@ export function TrayPanel() {
         void (seconds === "all"
           ? emitEvent(EVENTS.TRAY_NEW_SESSION_ALL)
           : emitEvent(EVENTS.TRAY_NEW_SESSION, seconds)),
-      run: (action) => void emitEvent(EVENTS.TRAY_PANEL_RUN, action),
+      run: (action) => void emitEvent(EVENTS.SHELL_RUN, action),
       copy: (item) => {
         void commands.clipboardPaste(item.text, false).then((r) => {
           const ok = r.status === "ok";
@@ -161,7 +161,7 @@ export function TrayPanel() {
         void commands.hideTrayPanel();
       },
       open: (destination) => {
-        void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, destination);
+        void emitEvent(EVENTS.SHELL_OPEN_MAIN, destination);
         void commands.hideTrayPanel();
       },
       setHideText: (hide) => void emitEvent(EVENTS.TRAY_PANEL_SET_HIDE_TEXT, hide),

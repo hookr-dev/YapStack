@@ -244,6 +244,20 @@
       "why": "Tailwind binding for --hud-destructive.",
       "decision": "#228"
     },
+    "--color-hud-ready": {
+      "values": {
+        "@theme inline": "var(--hud-ready)"
+      },
+      "why": "Tailwind binding for --hud-ready.",
+      "decision": "owner ruling 2026-12-04: green Ready dot restored"
+    },
+    "--color-notch": {
+      "values": {
+        "@theme inline": "var(--notch)"
+      },
+      "why": "Tailwind binding for --notch.",
+      "decision": "#233"
+    },
     "--color-border": {
       "values": {
         "@theme inline": "var(--border)"
@@ -344,6 +358,27 @@
       },
       "why": "Draws a check or cross stroke in on the pill's outcome states (path with stroke-dasharray 16).",
       "decision": "#228"
+    },
+    "--animate-morph-in": {
+      "values": {
+        "@theme inline": "morph-in 120ms 200ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards"
+      },
+      "why": "Content arriving in a morphing shape: a 120 ms fade that starts about 60% through the shape's spring.",
+      "decision": "#233"
+    },
+    "--animate-morph-out": {
+      "values": {
+        "@theme inline": "morph-out 80ms cubic-bezier(0.4, 0, 1, 1) forwards"
+      },
+      "why": "Content leaving a morphing shape: gone in 80 ms, before the shape settles. Opacity only, so Reduce Motion keeps it.",
+      "decision": "#233"
+    },
+    "--animate-morph-in-reduced": {
+      "values": {
+        "@theme inline": "morph-in-reduced 150ms linear backwards"
+      },
+      "why": "Reduce Motion variant of morph-in: a plain 150 ms fade with no delay or blur.",
+      "decision": "#233"
     },
     "--radius": {
       "values": {
@@ -719,6 +754,20 @@
       "why": "Error and cancel red on --hud. Equals the dark --destructive for the same reason as --hud-capture.",
       "decision": "#228; owner ruling 3 (2026-12-04)"
     },
+    "--hud-ready": {
+      "values": {
+        ":root": "oklch(0.74 0.12 150)"
+      },
+      "why": "Ready green on --hud: the Rewind glyph on the notch and pill while Rewind is on and nothing is wrong. Equals the dark --ready, because the hud is dark in both themes. 7.6:1 on opaque --hud, 9.6:1 on the --notch black, and 4.0:1 on --hud composited over white, so it passes 3:1 as a non-text glyph over any window.",
+      "decision": "owner ruling 2026-12-04: green Ready dot restored"
+    },
+    "--notch": {
+      "values": {
+        ":root": "oklch(0 0 0)"
+      },
+      "why": "The ambient notch is opaque true black in every state and frame so it fuses with the camera housing. Only the notch itself; the torn-off insight card and pills use --hud (owner ruling 4).",
+      "decision": "#233; owner ruling 4 (2026-12-04) limits it to the notch"
+    },
     "--tt-color-highlight-yellow": {
       "values": {
         ":root": "#fef3a3",
@@ -757,7 +806,9 @@
     "--hud-muted": "Secondary ink on the always-dark hud.",
     "--hud-edge": "Edge of the always-dark hud.",
     "--hud-capture": "Capture amber on the always-dark hud.",
-    "--hud-destructive": "Error red on the always-dark hud."
+    "--hud-destructive": "Error red on the always-dark hud.",
+    "--hud-ready": "Ready green on the always-dark hud.",
+    "--notch": "Matches the hardware camera housing, which is black whatever the theme."
   },
   "literalAllowList": [
     {

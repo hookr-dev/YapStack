@@ -48,11 +48,11 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    fn contains(&self, x: f64, y: f64) -> bool {
+    pub fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
     }
 
-    fn bottom(&self) -> f64 {
+    pub fn bottom(&self) -> f64 {
         self.y + self.height
     }
 
@@ -60,7 +60,7 @@ impl Bounds {
         self.x + self.width
     }
 
-    fn center(&self) -> (f64, f64) {
+    pub fn center(&self) -> (f64, f64) {
         (self.x + self.width / 2.0, self.y + self.height / 2.0)
     }
 }
@@ -149,11 +149,21 @@ fn bar_thickness(icon: Bounds, monitor: Bounds, edge: Edge) -> f64 {
     reach.max(taskbar_thickness(icon, edge).unwrap_or(0.0))
 }
 
-/// The thickness of the taskbar holding `icon`, from the shell. Its rect keeps
-/// its size while an auto-hidden bar is slid away. The shell reports only the
+/// The thickness of the taskbar holding `icon`. The shell reports only the
 /// primary taskbar, so an icon outside it gets `None`.
-#[cfg(target_os = "windows")]
 fn taskbar_thickness(icon: Bounds, edge: Edge) -> Option<f64> {
+    let bar = primary_taskbar()?;
+    let (cx, cy) = icon.center();
+    bar.contains(cx, cy).then_some(match edge {
+        Edge::Top | Edge::Bottom => bar.height,
+        Edge::Left | Edge::Right => bar.width,
+    })
+}
+
+/// The primary taskbar's rect in physical pixels, from the shell. It keeps
+/// its size while an auto-hidden bar is slid away.
+#[cfg(target_os = "windows")]
+pub fn primary_taskbar() -> Option<Bounds> {
     use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETTASKBARPOS, APPBARDATA};
     let mut data = APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
@@ -163,21 +173,16 @@ fn taskbar_thickness(icon: Bounds, edge: Edge) -> Option<f64> {
     if unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) } == 0 {
         return None;
     }
-    let bar = Bounds {
+    Some(Bounds {
         x: data.rc.left.into(),
         y: data.rc.top.into(),
         width: (data.rc.right - data.rc.left).into(),
         height: (data.rc.bottom - data.rc.top).into(),
-    };
-    let (cx, cy) = icon.center();
-    bar.contains(cx, cy).then_some(match edge {
-        Edge::Top | Edge::Bottom => bar.height,
-        Edge::Left | Edge::Right => bar.width,
     })
 }
 
 #[cfg(not(target_os = "windows"))]
-fn taskbar_thickness(_icon: Bounds, _edge: Edge) -> Option<f64> {
+pub fn primary_taskbar() -> Option<Bounds> {
     None
 }
 

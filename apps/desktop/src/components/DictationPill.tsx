@@ -3,9 +3,10 @@ import { X } from "lucide-react";
 import { EVENTS, listenEvent, type BubbleState, type DictationStateEvent } from "@/lib/events";
 import { useOverlayStyles } from "@/hooks/useOverlayStyles";
 import { LevelBars } from "@/components/LevelBars";
+import { CaptureDot, Elapsed } from "@/components/ambient/parts";
 import { HUD_DROP_SHADOW, HUD_OUTER_EDGE } from "@/lib/hud";
 import { TAB_FILLET, tabSegments } from "@/lib/tab-path";
-import { formatTime, isMac } from "@/lib/utils";
+import { isMac } from "@/lib/utils";
 
 type Glyph = "live" | "spinner" | "check" | "xmark" | "none";
 
@@ -29,19 +30,6 @@ const CAPSULE_RADIUS = 16;
 const TAB_HEIGHT = 18;
 /** The 360px-wide window less the shadow's reach at each side. */
 const MAX_WIDTH = 336;
-
-function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(since);
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 250);
-    return () => window.clearInterval(timer);
-  }, []);
-  return (
-    <span aria-hidden className="tabular-nums text-hud-muted">
-      {formatTime((now - since) / 1000)}
-    </span>
-  );
-}
 
 function Spinner() {
   return (
@@ -73,7 +61,7 @@ function Glyph({ glyph }: { glyph: Glyph }) {
     case "live":
       return (
         <>
-          <span className="size-[7px] shrink-0 rounded-full bg-hud-capture" aria-hidden />
+          <CaptureDot />
           <LevelBars count={7} className="text-hud-foreground" />
         </>
       );
@@ -149,7 +137,11 @@ export function DictationPill() {
       ) : (
         detail && <span className="min-w-0 truncate text-hud-muted">{detail}</span>
       )}
-      {glyph === "live" && !note && <Elapsed since={startedAt} />}
+      {glyph === "live" && !note && (
+        <span aria-hidden>
+          <Elapsed since={startedAt} className="text-hud-muted" />
+        </span>
+      )}
     </span>
   );
 

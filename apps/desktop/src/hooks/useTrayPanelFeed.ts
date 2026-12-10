@@ -140,8 +140,8 @@ export function useTrayPanelFeed() {
         stopFeed?.();
         stopFeed = null;
       }),
-      listenEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, openMain),
-      listenEvent(EVENTS.TRAY_PANEL_RUN, (action) => {
+      listenEvent(EVENTS.SHELL_OPEN_MAIN, openMain),
+      listenEvent(EVENTS.SHELL_RUN, (action) => {
         const { autoSetup, startRewind } = useAppStore.getState();
         switch (action) {
           case "retry_speech":

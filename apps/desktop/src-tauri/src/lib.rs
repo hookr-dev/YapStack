@@ -366,6 +366,7 @@ pub fn run() {
             commands::tray_panel::hide_tray_panel,
             commands::tray_panel::fit_tray_panel,
             commands::tray_panel::paste_from_panel,
+            commands::ambient::fit_ambient,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
@@ -423,6 +424,7 @@ pub fn run() {
             commands::tray_panel::hide_tray_panel,
             commands::tray_panel::fit_tray_panel,
             commands::tray_panel::paste_from_panel,
+            commands::ambient::fit_ambient,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
@@ -1106,6 +1108,7 @@ pub fn run() {
             }
 
             commands::tray_panel::install(app.handle());
+            commands::ambient::install(app.handle());
             quit_guard::install(app.handle());
 
             // Every command dependency is managed — unblock frontends that
