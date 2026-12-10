@@ -91,6 +91,7 @@ enum KeyboardHarness {
             "seed=\(lastSeed ?? "none")",
             "simulatedInset=\(simulatedTopInset)",
             "stateHeight=\(state.height)",
+            "phone=\(state.phone.systemRowBelow ? "faceID" : "homeButton")x\(state.phone.rowScale)",
             "face=\(state.face)",
             "panel=\(state.panel.map { "\($0)" } ?? "nil")",
             "view=\(rect(view.convert(view.bounds, to: window)))",

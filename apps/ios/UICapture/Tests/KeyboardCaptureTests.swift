@@ -64,7 +64,8 @@ final class KeyboardCaptureTests: XCTestCase {
         let orientations = Capture.list("ORIENTATIONS", default: ["portrait", "landscape"])
         let everyState = KeyboardSeedNames.typingFace + KeyboardSeedNames.errors + KeyboardSeedNames.compactFace
         let hostStates = ["idle", "typing", "autocorrect", "recording", "error-noSpeech", "inserted", "recents", "slots", "compact", "compactRecording"]
-        let landscapeStates = ["idle", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "slots", "numbers", "compact", "compactRecording", "compactError"]
+        let onlyStates = Capture.env["CAPTURE_STATES"].flatMap { $0.isEmpty ? nil : Set($0.split(separator: ",").map(String.init)) }
+        let landscapeStates = ["idle", "typing", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "menu", "slots", "numbers", "compact", "compactRecording", "compactError"]
 
         // The keyboard choice persists across apps, so it is switched once, in portrait, for each pass.
         XCUIDevice.shared.orientation = .portrait
@@ -72,23 +73,26 @@ final class KeyboardCaptureTests: XCTestCase {
         for orientation in orientations {
             for host in hosts {
                 let app = launchHost(host, orientation: orientation)
-                guard app.buttons["YapStack menu"].waitForExistence(timeout: 5) else {
+                guard Self.yapStackIsUp(in: app, timeout: 5) else {
                     XCTFail("The YapStack keyboard isn't up in \(host) \(orientation)")
                     app.terminate()
                     continue
                 }
                 if let inset = Self.topInset { Capture.post("dev.yapstack.harness.topInset.\(inset)") }
                 let states = orientation == "landscape" ? landscapeStates : (host == "message" ? everyState : hostStates)
-                for state in states {
+                for state in states where onlyStates?.contains(state) ?? true {
                     guard seed(state) else { continue }
                     Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
                     namer.shot(group: "keyboard", state: state, host: label(host))
-                    if orientation == "portrait", host == "message", Self.accessibilityStates.contains(state) {
+                    if state == "idle" || (orientation == "portrait" && host == "message" && Self.accessibilityStates.contains(state)) {
                         namer.accessibilityTree(of: app, state: state, host: label(host))
                     }
                 }
                 seed("idle")
                 Capture.settle(0.5)
+                if orientation == "portrait", host == "message" {
+                    captureRotation(host: host, namer: namer)
+                }
                 if orientation == "portrait", host == "message" || host == "notes" {
                     captureFaceSwitch(app: app, host: host, namer: namer)
                 }
@@ -104,6 +108,7 @@ final class KeyboardCaptureTests: XCTestCase {
                     let app = launchHost(host, orientation: orientation)
                     Capture.settle(0.5)
                     namer.shot(group: "keyboard", state: "apple", host: host)
+                    namer.accessibilityTree(of: app, state: "apple", host: host)
                     app.terminate()
                 }
             }
@@ -112,6 +117,59 @@ final class KeyboardCaptureTests: XCTestCase {
         }
         XCUIDevice.shared.orientation = .portrait
         _ = switchKeyboard(yapStack: true)
+    }
+
+    /// Apple's return key for every return key type, so its fill and glyph can be read. Shots are
+    /// `keyboard__apple__returnkey-<raw value>__...`.
+    func testCaptureAppleReturnKeys() throws {
+        let namer = try ShotNamer()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: false), "Apple's keyboard never showed")
+        defer { _ = switchKeyboard(yapStack: true) }
+        for type in 0...11 {
+            let app = launchHost("returnkey", arguments: ["-returnKeyType", "\(type)"])
+            namer.shot(group: "keyboard", state: "apple", host: "returnkey-\(type)")
+            namer.accessibilityTree(of: app, state: "apple", host: "returnkey-\(type)")
+            app.terminate()
+        }
+    }
+
+    /// What holding a key offers on Apple's keyboard, which no screenshot can catch: each hold
+    /// drags to a point above the key and lets go there, and the field records what that typed.
+    /// Writes `alternates__apple__<host>__<device>.txt`, one line per key.
+    func testProbeAppleAlternates() throws {
+        let namer = try ShotNamer()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: false), "Apple's keyboard never showed")
+        defer { _ = switchKeyboard(yapStack: true) }
+        let probes = [("url", [".com", ".", "/"]), ("email", [".", "@"]), ("websearch", ["."])]
+        for (host, labels) in probes {
+            let app = launchHost(host)
+            let field = app.textFields["hostField"]
+            var lines: [String] = []
+            for label in labels {
+                let key = app.keys[label]
+                guard key.waitForExistence(timeout: 3) else {
+                    lines.append("\(label): no such key")
+                    namer.shot(group: "alternates", state: "missing", host: host)
+                    namer.accessibilityTree(of: app, state: "alternatesMissing", host: host)
+                    continue
+                }
+                var typed: [String] = []
+                for dx in stride(from: -150, through: 150, by: 25) {
+                    let before = (field.value as? String) ?? ""
+                    let start = key.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    start.press(forDuration: 1.2, thenDragTo: start.withOffset(CGVector(dx: CGFloat(dx), dy: -55)))
+                    Capture.settle(0.4)
+                    let after = (field.value as? String) ?? ""
+                    typed.append("\(dx):" + (after.hasPrefix(before) ? String(after.dropFirst(before.count)) : "?\(after)"))
+                }
+                lines.append("\(label): " + typed.joined(separator: " "))
+            }
+            let name = ["alternates", "apple", host, namer.device].joined(separator: "__")
+            try lines.joined(separator: "\n").write(to: namer.dir.appendingPathComponent(name + ".txt"), atomically: true, encoding: .utf8)
+            app.terminate()
+        }
     }
 
     /// Safari's address bar, a host with its own bar right above the keyboard.
@@ -155,12 +213,35 @@ final class KeyboardCaptureTests: XCTestCase {
         Self.topInset.map { "\(host)-inset\($0)" } ?? host
     }
 
+    /// The YapStack keyboard is on screen: its strip's menu key, or on a digit pad, which has no
+    /// strip, its digit keys as buttons (Apple's show as keys).
+    static func yapStackIsUp(in app: XCUIApplication, timeout: TimeInterval) -> Bool {
+        let menu = app.buttons["YapStack menu"]
+        let pad = app.buttons["5"]
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if menu.exists || (pad.exists && !app.keys["5"].exists) { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        return false
+    }
+
     /// Applies a seed, failing the test unless the keyboard acknowledges it.
     @discardableResult
     private func seed(_ name: String) -> Bool {
         let applied = Capture.post(KeyboardHarnessChannel.seed + name, awaiting: KeyboardHarnessChannel.applied + name, timeout: 3)
         XCTAssertTrue(applied, "The keyboard never applied seed \(name)")
         return applied
+    }
+
+    /// Turns the phone with the keyboard up, then back, so the keyboard lays out again for each.
+    private func captureRotation(host: String, namer: ShotNamer) {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        Capture.settle(1.5)
+        namer.shot(group: "keyboard", state: "rotated", host: label(host))
+        XCUIDevice.shared.orientation = .portrait
+        Capture.settle(1.5)
+        namer.shot(group: "keyboard", state: "rotatedBack", host: label(host))
     }
 
     /// The face key's own path: the choice persists, and the next appearance starts compact
@@ -188,10 +269,10 @@ final class KeyboardCaptureTests: XCTestCase {
         third.terminate()
     }
 
-    private func launchHost(_ host: String, orientation: String = "portrait") -> XCUIApplication {
+    private func launchHost(_ host: String, orientation: String = "portrait", arguments: [String] = []) -> XCUIApplication {
         XCUIDevice.shared.orientation = orientation == "landscape" ? .landscapeLeft : .portrait
         let app = XCUIApplication(bundleIdentifier: Self.hostBundle)
-        app.launchArguments = ["-host", host]
+        app.launchArguments = ["-host", host] + arguments
         app.launch()
         _ = app.textViews["hostField"].waitForExistence(timeout: 5) || app.textFields["hostField"].waitForExistence(timeout: 5)
         Capture.settle(1.5)

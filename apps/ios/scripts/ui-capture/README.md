@@ -15,7 +15,7 @@ python3 scripts/ui-capture/contact_sheet.py <out-dir>/shots <out-dir>/sheets
 4. Runs the keyboard and app captures in light, then in dark.
 5. Shuts the simulator down.
 
-The device types default to iPhone SE (3rd generation), iPhone 17 Pro and iPhone 17 Pro Max. Set `APPEARANCES`, `TESTS` (`keyboard`, `safari`, `app`; all three by default), `CAPTURE_HOSTS`, `CAPTURE_ORIENTATIONS` or `CAPTURE_SCREENS` to narrow a run. Set `SKIP_BUILD=1` to reuse the last build. A failed test run doesn't stop the rest of the matrix, but `capture.sh` exits non-zero at the end, and an interrupted run still shuts its simulator down.
+The device types default to iPhone SE (3rd generation), iPhone 17 Pro and iPhone 17 Pro Max. Set `APPEARANCES`, `TESTS` (`keyboard`, `safari`, `app`, all three by default, or `alternates`, which holds Apple's `.com`, `.`, `/` and `@` keys and records what each offers, or `returnkeys`, which shoots Apple's return key for every return key type), `CAPTURE_HOSTS`, `CAPTURE_ORIENTATIONS`, `CAPTURE_STATES` or `CAPTURE_SCREENS` to narrow a run. Set `SKIP_BUILD=1` to reuse the last build. A failed test run doesn't stop the rest of the matrix, but `capture.sh` exits non-zero at the end, and an interrupted run still shuts its simulator down.
 
 ## How the keyboard gets into a state
 
@@ -33,10 +33,14 @@ The device types default to iPhone SE (3rd generation), iPhone 17 Pro and iPhone
 - `message`: a chat-style text view;
 - `notes`: a full-screen text view with a formatting toolbar as its input accessory, as Notes has;
 - `search`: a search bar;
+- `websearch`: a text field for a web address or a search, as a browser's address bar has;
+- `searchfield`: an empty web search field asking for Search, which greys its return key until it has text;
 - `url`: a URL field;
-- `email`: an email field.
+- `email`: an email field;
+- `numberpad`, `decimalpad`, `asciinumberpad`: empty digit fields;
+- `returnkey`: a text field holding text, with the return key type given by `-returnKeyType`.
 
-Each pass also shoots Apple's keyboard in the same host, for reference.
+Each pass also shoots Apple's keyboard in the same host, for reference. Apple's accessibility tree is saved in both orientations, and ours in the idle state, so the two keyboards' key frames can be compared.
 
 ## Shots
 

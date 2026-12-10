@@ -150,6 +150,19 @@ public final class KeyboardState {
     }
     /// The width the keyboard lays out for; the controller sets it from its view.
     public var width: CGFloat = 402
+    /// The controller sets it from the host's vertical size class.
+    public var orientation: KeyGrid.Orientation = .portrait
+    /// The host field's keyboard type, which picks the letters' bottom row, or a digit pad.
+    public var fieldKeyboard: FieldTraits.Keyboard = .other {
+        didSet {
+            guard fieldKeyboard != oldValue else { return }
+            // A pad has no strip to close a panel from.
+            if fieldKeyboard.isDigitPad { panel = nil }
+            onLayoutChange()
+        }
+    }
+    /// The decimal pad's separator key, from the user's region.
+    public var decimalSeparator = "."
     /// Whether a warm session holds the microphone, so a tap dictates here instead of opening YapStack.
     public var availability: DictationAvailability = .cold
     /// With no warm session, whether a tap dictates in the keyboard itself rather than opening YapStack.
@@ -160,7 +173,11 @@ public final class KeyboardState {
     /// The warm session's input level history, oldest first, at most `levelHistory` samples.
     public private(set) var levels: [Double] = []
     public var recent: [RecentDictation] = []
-    public var showsGlobeKey = true
+    public var showsGlobeKey = true {
+        didSet { if showsGlobeKey != oldValue, fieldKeyboard == .decimalPad { onLayoutChange() } }
+    }
+    /// The controller reads it from the screen before the first layout.
+    public var phone = KeyGrid.Phone.faceID
     public var shift = ShiftLatch(.once)
     public var layer: TypingRules.Layer = .letters
     public var suggestions: SuggestionSlots = .empty
@@ -176,19 +193,98 @@ public final class KeyboardState {
     public var discardConfirmation = DiscardConfirmation()
     /// The key under each finger, and what its long press offers.
     public var press = KeyPress()
-    /// Title for the return key when the field asks for one ("send", "go"); nil shows "return".
-    public var returnKeyTitle: String?
+    public var returnKey = ReturnKeyFace.plain
+    /// False while the field asks for text before return works (`enablesReturnKeyAutomatically`)
+    /// and has none: the key greys and does nothing, as Apple's does.
+    public var returnKeyEnabled = true
     public private(set) var hapticCue: KeyboardHapticCue?
 
     public static let levelHistory = 64
-    public static let stripHeight: CGFloat = 40
     /// The compact face's area under the strip.
     public static let compactHeight: CGFloat = 84
 
-    /// Strip plus the key area, or the compact area. A panel needs the key area's height.
+    /// Whether the system draws a band of keyboard glass, about 17pt, above the input view. iOS 27
+    /// does in portrait, and adds it to the keyboard's height; nothing can draw or be touched there.
+    public var systemGlassAbove = false
+
+    /// Under the system's glass the strip is its faces' height, so the band and the strip together
+    /// reach the first key row about where Apple's suggestion bar does.
+    public var stripHeight: CGFloat {
+        underSystemGlass ? Self.stripHeightUnderGlass : Self.stripHeightPlain
+    }
+
+    public static let stripHeightPlain: CGFloat = 40
+    public static let stripHeightUnderGlass: CGFloat = 32
+
+    /// The band only appears in portrait, so this is what the strip and the grid both follow.
+    var underSystemGlass: Bool { systemGlassAbove && orientation == .portrait }
+
+    /// From the glass's side edges to the strip's outermost faces. Under the system's glass crown it
+    /// equals the crown, so those faces sit as far from the glass's sides as from its top;
+    /// otherwise it is the clearance the glass's rounded corner needs.
+    public var stripEdgeClearance: CGFloat { underSystemGlass ? KeyGrid.Metrics.systemBand : 12 }
+
+    /// The input view's top safe-area inset, as the controller reads it. On a device iOS 27
+    /// sometimes draws its band of glass inside the view as this inset instead of above the view.
+    public var reportedTopInset: CGFloat = 0 {
+        didSet { if reportedTopInset != oldValue, underSystemGlass { onLayoutChange() } }
+    }
+
+    /// The inset the keyboard goes under, so the glass above the strip is the same band whether
+    /// iOS draws it inside the view or above it. Only the band counts: an inset in landscape or
+    /// before iOS 27 never pads the keyboard, and the orientation drops it in the same change.
+    public var systemTopInset: CGFloat {
+        underSystemGlass ? min(reportedTopInset, KeyGrid.Metrics.systemBand) : 0
+    }
+
+    /// What the strip carries: everything, or on a digit pad nothing, as it needs no dictation.
+    /// A decimal pad's keys fill every corner, so on a phone without the system's globe its strip
+    /// holds the globe and only it.
+    public enum StripKind: Equatable, Sendable {
+        case full
+        case globeOnly
+        case none
+    }
+
+    public var stripKind: StripKind {
+        guard fieldKeyboard.isDigitPad else { return .full }
+        return fieldKeyboard == .decimalPad && showsGlobeKey ? .globeOnly : .none
+    }
+
+    public var showsStrip: Bool { stripKind != .none }
+
+    /// The strip's share of the height: none when the strip is hidden.
+    var stripShare: CGFloat { showsStrip ? stripHeight : 0 }
+
+    /// The inset, then the strip plus the key area, or the compact area. A panel needs the key
+    /// area's height.
     public var height: CGFloat {
-        let grid = KeyGrid.Metrics.forWidth(width).height
-        return Self.stripHeight + (face == .typing || panel != nil ? grid : Self.compactHeight)
+        let grid = KeyGrid.Metrics.for(
+            width: width, orientation: orientation, systemGlassAbove: underSystemGlass, phone: phone, keyboard: fieldKeyboard,
+            stripAbove: showsStrip
+        ).height
+        return systemTopInset + stripShare + (showsKeys || panel != nil ? grid : Self.compactHeight)
+    }
+
+    /// The typing face's keys, which a digit pad always shows: the compact face would hide the
+    /// only way to type the digits the field asks for.
+    public var showsKeys: Bool { face == .typing || fieldKeyboard.isDigitPad }
+
+    /// The key area's top in the view, below the inset and the strip.
+    public var gridTop: CGFloat { systemTopInset + stripShare }
+
+    /// What holding a character key offers. Only the letters carry the field's keys, so on the
+    /// other layers `.` keeps its plain alternates. A digit pad's keys offer nothing, as Apple's don't.
+    public func alternates(for character: String) -> [String]? {
+        guard !fieldKeyboard.isDigitPad else { return nil }
+        return KeyAlternates.alternates(for: displayed(character), in: layer == .letters ? fieldKeyboard : .other)
+    }
+
+    public var grid: KeyGrid {
+        KeyGrid(
+            width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard,
+            systemGlassAbove: underSystemGlass, phone: phone, decimalSeparator: decimalSeparator, stripAbove: showsStrip
+        )
     }
 
     /// The strip's slots, from the resolver in YapCore.
@@ -231,9 +327,10 @@ public final class KeyboardState {
 
     public var isUppercase: Bool { shift.state != .off }
 
-    /// A character key's text as it types now: upper case while shifted, on the letters.
+    /// A character key's text as it types now: upper case while shifted, on the letters. A key
+    /// that types several characters, such as `.com`, never shifts.
     public func displayed(_ character: String) -> String {
-        layer == .letters && isUppercase ? character.uppercased() : character
+        layer == .letters && isUppercase && character.count == 1 ? character.uppercased() : character
     }
 
     /// A keystroke clears the receipt of the last insert and any waiting chip, as typing past a
@@ -317,6 +414,47 @@ public final class KeyboardState {
         case (_, .inserted): play(.inserted)
         case (_, .failed): play(.failed)
         default: break
+        }
+    }
+}
+
+/// The return key's face for the field's return key type, as Apple's iOS 27 keyboard draws it:
+/// a symbol for every type. Where Apple fills the key with its blue, ours is an action key,
+/// filled with capture amber.
+public struct ReturnKeyFace: Equatable, Sendable {
+    /// VoiceOver's label.
+    public let label: String
+    public let symbol: String
+    public let isAction: Bool
+
+    public init(label: String, symbol: String, isAction: Bool = false) {
+        self.label = label
+        self.symbol = symbol
+        self.isAction = isAction
+    }
+
+    public static let plain = ReturnKeyFace(label: "Return", symbol: "return")
+
+    /// A field with `enablesReturnKeyAutomatically` disables return until it has text.
+    public static func isEnabled(enablesAutomatically: Bool, hasText: Bool) -> Bool {
+        !enablesAutomatically || hasText
+    }
+    public static let go = ReturnKeyFace(label: "go", symbol: "arrow.right", isAction: true)
+
+    /// Apple's iOS 27 return key for a `UIReturnKeyType` raw value. Nil for the default type.
+    public static func forReturnKeyType(_ rawValue: Int) -> ReturnKeyFace? {
+        let search = ReturnKeyFace(label: "search", symbol: "magnifyingglass", isAction: true)
+        return switch rawValue {
+        case 1: go
+        case 2, 6, 8: search
+        case 3: ReturnKeyFace(label: "join", symbol: "arrow.right", isAction: true)
+        case 4: ReturnKeyFace(label: "next", symbol: "chevron.right")
+        case 5: ReturnKeyFace(label: "route", symbol: "arrow.right", isAction: true)
+        case 7: ReturnKeyFace(label: "send", symbol: "arrow.up", isAction: true)
+        case 9: ReturnKeyFace(label: "done", symbol: "checkmark", isAction: true)
+        case 10: ReturnKeyFace(label: "emergency call", symbol: "phone", isAction: true)
+        case 11: ReturnKeyFace(label: "continue", symbol: "chevron.right")
+        default: nil
         }
     }
 }

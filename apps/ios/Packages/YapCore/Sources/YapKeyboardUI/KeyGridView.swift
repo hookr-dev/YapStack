@@ -9,7 +9,7 @@ struct KeyGridView: View {
     let state: KeyboardState
 
     var body: some View {
-        let grid = KeyGrid(width: state.width, layer: state.layer, showsGlobe: state.showsGlobeKey)
+        let grid = state.grid
         ZStack(alignment: .topLeading) {
             ForEach(grid.slots, id: \.key) { slot in
                 KeyCap(slot: slot, state: state)
@@ -41,25 +41,41 @@ private struct KeyCap: View {
             .accessibilityElement()
             .accessibilityLabel(accessibilityLabel)
             .accessibilityAddTraits(.isKeyboardKey)
+            .disabled(slot.key == .return && !state.returnKeyEnabled)
             .accessibilityAction { activate() }
     }
 
     /// Every key is a letter-key face, as on Apple's iOS 26 keyboard; a pressed function key darkens.
+    /// A digit pad draws only its digits as keys, as Apple's does: the separator, globe and delete
+    /// sit on the glass, and a pressed digit darkens since it shows no balloon.
     private func fill(isDown: Bool) -> Color {
-        if case .character = slot.key { return KeyboardPalette.letterKey }
-        return isDown ? KeyboardPalette.pressedLetterKey : KeyboardPalette.letterKey
+        if state.fieldKeyboard.isDigitPad {
+            return switch slot.key {
+            case let .character(character) where character.first?.isNumber == true:
+                isDown ? KeyboardPalette.pressedLetterKey : KeyboardPalette.letterKey
+            default: isDown ? KeyboardPalette.letterKey : .clear
+            }
+        }
+        return switch slot.key {
+        case .character: KeyboardPalette.letterKey
+        case .return where !state.returnKeyEnabled: KeyboardPalette.disabledKey
+        case .return where state.returnKey.isAction: isDown ? KeyboardPalette.pressedActionKey : KeyboardPalette.actionKey
+        default: isDown ? KeyboardPalette.pressedLetterKey : KeyboardPalette.letterKey
+        }
     }
 
     @ViewBuilder private var glyph: some View {
         switch slot.key {
+        case let .character(character) where state.fieldKeyboard.isDigitPad:
+            PadKeyFace(character: character, landscape: state.orientation == .landscape)
         case let .character(character):
             Text(state.displayed(character))
-                .font(.system(size: state.layer == .letters ? 25 : 23, weight: .regular))
+                .font(.system(size: character.count > 1 ? 18 : state.layer == .letters ? 25 : 23, weight: .regular))
                 .offset(y: state.layer == .letters && !state.isUppercase ? -1.5 : 0)
         case .shift:
             Image(systemName: shiftSymbol).font(.system(size: 19, weight: .medium))
         case .delete:
-            Image(systemName: "delete.left").font(.system(size: 19, weight: .regular))
+            Image(systemName: "delete.left").font(.system(size: state.fieldKeyboard.isDigitPad ? 22 : 19, weight: .regular))
         case let .layer(target):
             Text(Self.layerTitle(target, from: state.layer)).font(.system(size: 17))
         case .globe:
@@ -68,12 +84,14 @@ private struct KeyCap: View {
             // Blank, as Apple's is.
             Color.clear
         case .return:
-            if let title = state.returnKeyTitle {
-                Text(title).font(.system(size: 16))
-            } else {
-                Image(systemName: "return").font(.system(size: 19))
-            }
+            Image(systemName: state.returnKey.symbol).font(.system(size: 19))
+                .foregroundStyle(returnGlyph)
         }
+    }
+
+    private var returnGlyph: Color {
+        if !state.returnKeyEnabled { return KeyboardPalette.tertiaryGlyph }
+        return state.returnKey.isAction ? KeyboardPalette.onActionKey : KeyboardPalette.glyph
     }
 
     private var shiftSymbol: String {
@@ -100,7 +118,7 @@ private struct KeyCap: View {
         case let .layer(target): target == .letters ? "Letters" : target == .numbers ? "Numbers" : "Symbols"
         case .globe: "Next keyboard"
         case .space: "Space"
-        case .return: state.returnKeyTitle ?? "Return"
+        case .return: state.returnKey.label
         }
     }
 
@@ -112,6 +130,38 @@ private struct KeyCap: View {
     }
 }
 
+/// A digit pad key: the digit over its telephone letters, as Apple's number pad draws it.
+private struct PadKeyFace: View {
+    let character: String
+    /// Landscape keys are short, so Apple sets the letters beside the digit instead of under it.
+    let landscape: Bool
+
+    var body: some View {
+        if character.first?.isNumber == true {
+            let letters = Text(Self.letters[character] ?? "").font(.system(size: landscape ? 8 : 9.5, weight: .semibold)).tracking(1.6)
+            if landscape {
+                // 1 and 0 stay centred; the others centre the digit and letters together, as Apple's do.
+                HStack(spacing: 6) {
+                    Text(character).font(.system(size: 21))
+                    if Self.letters[character] != nil { letters }
+                }
+            } else {
+                // 1 and 0 keep the letters' line, empty, so every digit sits at one height.
+                VStack(spacing: -2) {
+                    Text(character).font(.system(size: 26))
+                    letters.frame(height: 12)
+                }
+            }
+        } else {
+            Text(character).font(.system(size: landscape ? 21 : 26))
+        }
+    }
+
+    static let letters = [
+        "2": "ABC", "3": "DEF", "4": "GHI", "5": "JKL", "6": "MNO", "7": "PQRS", "8": "TUV", "9": "WXYZ",
+    ]
+}
+
 /// Draws over the whole keyboard (strip included) so the top row's balloon has room to rise
 /// into the strip: a keyboard extension can't draw above its own frame.
 struct KeyPopover: View {
@@ -120,7 +170,7 @@ struct KeyPopover: View {
     let gridTop: CGFloat
 
     var body: some View {
-        let grid = KeyGrid(width: state.width, layer: state.layer, showsGlobe: state.showsGlobeKey)
+        let grid = state.grid
         ZStack(alignment: .topLeading) {
             if let alternates = state.press.alternates, let slot = grid.slot(for: alternates.key) {
                 AlternatesStrip(alternates: alternates, key: slot.frame.offsetBy(dx: 0, dy: gridTop), width: state.width)
@@ -203,17 +253,16 @@ private struct AlternatesStrip: View {
     let key: CGRect
     let width: CGFloat
 
-    static let cellWidth: CGFloat = 34
-    static let height: CGFloat = 46
-
     var body: some View {
-        let frame = Self.frame(count: alternates.options.count, key: key, width: width)
+        let layout = AlternatesLayout(options: alternates.options, key: key, width: width)
+        let frame = layout.frame
+        let cellWidth = layout.cellWidth
         HStack(spacing: 0) {
-            ForEach(Array(alternates.options.enumerated()), id: \.offset) { index, option in
-                Text(option)
-                    .font(.system(size: 24))
+            ForEach(layout.drawOrder, id: \.self) { index in
+                Text(alternates.options[index])
+                    .font(.system(size: cellWidth > 34 ? 19 : 24))
                     .foregroundStyle(index == alternates.selected ? KeyboardPalette.onInk : KeyboardPalette.glyph)
-                    .frame(width: Self.cellWidth, height: Self.height - 8)
+                    .frame(width: cellWidth, height: AlternatesLayout.height - 8)
                     .background(index == alternates.selected ? KeyboardPalette.ink : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
         }
@@ -221,15 +270,6 @@ private struct AlternatesStrip: View {
         .background(KeyboardPalette.letterKey, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .shadow(color: KeyboardPalette.keyShadow.opacity(0.6), radius: 1.5, x: 0, y: 1)
         .offset(x: frame.minX, y: frame.minY)
-    }
-
-    /// Above the key, starting at its left edge and moving left when it would leave the keyboard.
-    static func frame(count: Int, key: CGRect, width: CGFloat) -> CGRect {
-        let stripWidth = CGFloat(count) * cellWidth + 8
-        var x = key.midX - cellWidth / 2 - 4
-        x = min(max(x, 2), width - stripWidth - 2)
-        let y = max(key.minY - height - 2, 0)
-        return CGRect(x: x, y: y, width: stripWidth, height: height)
     }
 }
 
@@ -265,6 +305,8 @@ final class KeyTouchView: UIView {
         var start: CGPoint
         var longPress: Timer?
         var trackpadX: CGFloat?
+        /// Where the finger was when the long-press options opened.
+        var alternatesAnchorX: CGFloat?
     }
 
     private var touches: [ObjectIdentifier: Tracked] = [:]
@@ -296,6 +338,8 @@ final class KeyTouchView: UIView {
         guard let grid, let state else { return }
         for touch in touches {
             guard let slot = grid.slot(at: touch.location(in: self)) else { continue }
+            // A greyed return does nothing, so it gives no feedback either.
+            if slot.key == .return, !state.returnKeyEnabled { continue }
             // Rollover: a new finger commits the letters already down.
             for (id, tracked) in self.touches where Self.commitsOnRelease(tracked.key) && tracked.trackpadX == nil
                 && state.press.alternates?.key != tracked.key {
@@ -314,8 +358,9 @@ final class KeyTouchView: UIView {
             case .globe:
                 state.inputModeController?.handleInputModeList(from: self, with: event ?? UIEvent())
             case let .character(character):
-                state.press.balloon = slot.key
-                if KeyAlternates.alternates(for: state.displayed(character)) != nil {
+                // A digit pad's key darkens instead, as Apple's does.
+                if !state.fieldKeyboard.isDigitPad { state.press.balloon = slot.key }
+                if state.alternates(for: character) != nil {
                     tracked.longPress = timer(after: Self.alternatesDelay) { [weak self] in self?.showAlternates(for: touch) }
                 }
             case .space:
@@ -337,9 +382,8 @@ final class KeyTouchView: UIView {
             if tracked.key == .globe {
                 state.inputModeController?.handleInputModeList(from: self, with: event ?? UIEvent())
             } else if var alternates = state.press.alternates, alternates.key == tracked.key, let slot = grid.slot(for: tracked.key) {
-                let frame = AlternatesStrip.frame(count: alternates.options.count, key: slot.frame, width: grid.width)
-                let index = Int((point.x - frame.minX - 4) / AlternatesStrip.cellWidth)
-                alternates.selected = min(max(index, 0), alternates.options.count - 1)
+                let layout = AlternatesLayout(options: alternates.options, key: slot.frame, width: grid.width)
+                alternates.selected = layout.option(atX: point.x, anchoredAt: tracked.alternatesAnchorX ?? point.x)
                 state.press.alternates = alternates
             } else if let anchor = tracked.trackpadX {
                 let steps = Int((point.x - anchor) / Self.trackpadStep)
@@ -353,7 +397,7 @@ final class KeyTouchView: UIView {
                 tracked.longPress?.invalidate()
                 state.press.down.remove(tracked.key)
                 state.press.down.insert(slot.key)
-                state.press.balloon = slot.key
+                if !state.fieldKeyboard.isDigitPad { state.press.balloon = slot.key }
                 tracked.key = slot.key
                 self.touches[id] = tracked
             } else if tracked.key == .space, tracked.longPress != nil, abs(point.x - tracked.start.x) > 16 {
@@ -428,8 +472,11 @@ final class KeyTouchView: UIView {
     }
 
     private func showAlternates(for touch: UITouch) {
-        guard let state, let tracked = touches[ObjectIdentifier(touch)], case let .character(character) = tracked.key,
-              let options = KeyAlternates.alternates(for: state.displayed(character)) else { return }
+        let id = ObjectIdentifier(touch)
+        guard let state, var tracked = touches[id], case let .character(character) = tracked.key,
+              let options = state.alternates(for: character) else { return }
+        tracked.alternatesAnchorX = touch.location(in: self).x
+        touches[id] = tracked
         state.press.balloon = nil
         state.press.alternates = KeyPress.Alternates(key: tracked.key, options: options, selected: 0)
         haptics.impactOccurred(intensity: 0.5)

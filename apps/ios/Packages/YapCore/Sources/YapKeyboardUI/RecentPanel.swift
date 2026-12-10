@@ -50,59 +50,63 @@ struct MenuPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             PanelHeader(title: "YapStack", detail: nil) { state.panel = nil }
-            VStack(spacing: 0) {
-                row {
-                    switch state.availability {
-                    case let .ready(until):
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Dictation session on").font(.body).foregroundStyle(KeyboardPalette.glyph)
-                            Group {
-                                if let until {
-                                    TimelineView(.explicit(MinuteCountdown.timeline(until: until, now: Date()))) { context in
-                                        Text("The microphone stays ready for \(MinuteCountdown.text(until: until, now: context.date))")
+            // Scrolls in landscape, where the key area is shorter than the three rows.
+            ScrollView {
+                VStack(spacing: 0) {
+                    row {
+                        switch state.availability {
+                        case let .ready(until):
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Dictation session on").font(.body).foregroundStyle(KeyboardPalette.glyph)
+                                Group {
+                                    if let until {
+                                        TimelineView(.explicit(MinuteCountdown.timeline(until: until, now: Date()))) { context in
+                                            Text("The microphone stays ready for \(MinuteCountdown.text(until: until, now: context.date))")
+                                        }
+                                    } else {
+                                        Text("The microphone stays ready until you end it")
                                     }
-                                } else {
-                                    Text("The microphone stays ready until you end it")
                                 }
+                                .font(.footnote)
+                                .foregroundStyle(KeyboardPalette.secondaryGlyph)
                             }
-                            .font(.footnote)
-                            .foregroundStyle(KeyboardPalette.secondaryGlyph)
+                            Spacer(minLength: 8)
+                            Button("End", action: state.onEndSession)
+                                .buttonStyle(CapsuleAction())
+                                .accessibilityLabel("End dictation session")
+                                .accessibilityHint("Releases the microphone")
+                        case .cold:
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(state.dictatesHere ? "Dictates on this iPhone" : "Dictation opens YapStack once")
+                                    .font(.body).foregroundStyle(KeyboardPalette.glyph)
+                                Text(state.dictatesHere ? "Apple speech recognition, in the keyboard" : "or start a session from Control Center")
+                                    .font(.footnote).foregroundStyle(KeyboardPalette.secondaryGlyph)
+                            }
+                            Spacer(minLength: 0)
                         }
+                    }
+                    Rectangle().fill(KeyboardPalette.hairline).frame(height: 0.33).padding(.horizontal, 16)
+                    row {
+                        Text(state.face == .typing ? "Compact keyboard" : "Full keyboard")
+                            .font(.body).foregroundStyle(KeyboardPalette.glyph)
                         Spacer(minLength: 8)
-                        Button("End", action: state.onEndSession)
-                            .buttonStyle(CapsuleAction())
-                            .accessibilityLabel("End dictation session")
-                            .accessibilityHint("Releases the microphone")
-                    case .cold:
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(state.dictatesHere ? "Dictates on this iPhone" : "Dictation opens YapStack once")
-                                .font(.body).foregroundStyle(KeyboardPalette.glyph)
-                            Text(state.dictatesHere ? "Apple speech recognition, in the keyboard" : "or start a session from Control Center")
-                                .font(.footnote).foregroundStyle(KeyboardPalette.secondaryGlyph)
+                        Button("Use") {
+                            state.panel = nil
+                            state.show(state.face == .typing ? .compact : .typing)
                         }
-                        Spacer(minLength: 0)
-                    }
-                }
-                Rectangle().fill(KeyboardPalette.hairline).frame(height: 0.33).padding(.horizontal, 16)
-                row {
-                    Text(state.face == .typing ? "Compact keyboard" : "Full keyboard")
-                        .font(.body).foregroundStyle(KeyboardPalette.glyph)
-                    Spacer(minLength: 8)
-                    Button("Use") {
-                        state.panel = nil
-                        state.show(state.face == .typing ? .compact : .typing)
-                    }
-                    .buttonStyle(CapsuleAction())
-                }
-                Rectangle().fill(KeyboardPalette.hairline).frame(height: 0.33).padding(.horizontal, 16)
-                row {
-                    Text("Open YapStack").font(.body).foregroundStyle(KeyboardPalette.glyph)
-                    Spacer(minLength: 8)
-                    Button("Open", action: state.onOpenApp)
                         .buttonStyle(CapsuleAction())
+                    }
+                    Rectangle().fill(KeyboardPalette.hairline).frame(height: 0.33).padding(.horizontal, 16)
+                    row {
+                        Text("Open YapStack").font(.body).foregroundStyle(KeyboardPalette.glyph)
+                        Spacer(minLength: 8)
+                        Button("Open", action: state.onOpenApp)
+                            .buttonStyle(CapsuleAction())
+                    }
                 }
             }
-            Spacer(minLength: 0)
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollEdgeEffectHidden(true, for: .all)
         }
     }
 

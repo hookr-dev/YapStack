@@ -4,8 +4,12 @@ import YapCore
 
 /// The compact face, an opt-in for people who mostly dictate: the strip over an 84pt area with a
 /// 56pt mic (Stop while recording) on the left, the voice line in the middle, and delete above
-/// return on the right.
+/// return on the right. In landscape it keeps a phone's portrait width, centred, so the mic and
+/// the keys stay within a thumb's reach of each other.
 struct CompactFace: View {
+    /// The widest phone in portrait, so the cap only ever applies in landscape.
+    static let maxWidth: CGFloat = 440
+
     let state: KeyboardState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -18,24 +22,33 @@ struct CompactFace: View {
             VStack(spacing: 6) {
                 CompactDeleteKey(state: state)
                 Button { state.onKey(.return, nil) } label: {
-                    Group {
-                        if let title = state.returnKeyTitle {
-                            Text(title).font(.system(size: 16))
-                        } else {
-                            Image(systemName: "return").font(.system(size: 17))
-                        }
-                    }
-                    .foregroundStyle(KeyboardPalette.glyph)
+                    Image(systemName: state.returnKey.symbol).font(.system(size: 17))
+                    .foregroundStyle(returnGlyph)
                     .frame(width: 76, height: 34)
                 }
-                .buttonStyle(KeyFace(fill: KeyboardPalette.letterKey, pressedFill: KeyboardPalette.pressedLetterKey))
+                .buttonStyle(returnFace)
+                .disabled(!state.returnKeyEnabled)
                 .frame(width: 76, height: 34)
-                .accessibilityLabel(state.returnKeyTitle ?? "Return")
+                .accessibilityLabel(state.returnKey.label)
             }
         }
-        .padding(.horizontal, KeyboardStripView.cornerClearance)
+        .padding(.horizontal, state.stripEdgeClearance)
+        .frame(maxWidth: Self.maxWidth)
+        .frame(maxWidth: .infinity)
         .frame(height: KeyboardState.compactHeight)
         .animation(reduceMotion ? .easeInOut(duration: 0.2) : .snappy(duration: 0.26), value: state.phase)
+    }
+
+    private var returnGlyph: Color {
+        if !state.returnKeyEnabled { return KeyboardPalette.tertiaryGlyph }
+        return state.returnKey.isAction ? KeyboardPalette.onActionKey : KeyboardPalette.glyph
+    }
+
+    private var returnFace: KeyFace {
+        if !state.returnKeyEnabled { return KeyFace(fill: KeyboardPalette.disabledKey, pressedFill: KeyboardPalette.disabledKey) }
+        return state.returnKey.isAction
+            ? KeyFace(fill: KeyboardPalette.actionKey, pressedFill: KeyboardPalette.pressedActionKey)
+            : KeyFace(fill: KeyboardPalette.letterKey, pressedFill: KeyboardPalette.pressedLetterKey)
     }
 }
 

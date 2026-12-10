@@ -79,22 +79,24 @@ public struct SuggestionSlots: Equatable, Sendable {
 }
 
 /// Fields where suggestions would leak or mislead: passwords, one-time codes, URLs and email
-/// addresses, and fields that turn autocorrection off.
+/// addresses, digit pads, and fields that turn autocorrection off.
 public struct SuggestionPolicy: Equatable, Sendable {
     public var isSecure: Bool
     public var isURLOrEmail: Bool
     public var isOneTimeCode: Bool
     public var autocorrectionDisabled: Bool
+    public var isDigitPad: Bool
 
-    public init(isSecure: Bool = false, isURLOrEmail: Bool = false, isOneTimeCode: Bool = false, autocorrectionDisabled: Bool = false) {
+    public init(isSecure: Bool = false, isURLOrEmail: Bool = false, isOneTimeCode: Bool = false, autocorrectionDisabled: Bool = false, isDigitPad: Bool = false) {
         self.isSecure = isSecure
         self.isURLOrEmail = isURLOrEmail
         self.isOneTimeCode = isOneTimeCode
         self.autocorrectionDisabled = autocorrectionDisabled
+        self.isDigitPad = isDigitPad
     }
 
     public var allowsSuggestions: Bool {
-        !(isSecure || isURLOrEmail || isOneTimeCode || autocorrectionDisabled)
+        !(isSecure || isURLOrEmail || isOneTimeCode || autocorrectionDisabled || isDigitPad)
     }
 
     /// Passwords, codes, user names, email addresses and URLs: dictated text there never goes to
@@ -111,7 +113,8 @@ public struct SuggestionPolicy: Equatable, Sendable {
             isURLOrEmail: field.keyboard == .url || field.keyboard == .email
                 || content == .url || content == .email || content == .username,
             isOneTimeCode: content == .oneTimeCode,
-            autocorrectionDisabled: field.autocorrectionDisabled
+            autocorrectionDisabled: field.autocorrectionDisabled,
+            isDigitPad: field.keyboard.isDigitPad
         )
     }
 }
@@ -132,7 +135,13 @@ public struct FieldTraits: Equatable, Sendable {
     }
 
     public enum Keyboard: Sendable {
-        case url, email, other
+        case url, webSearch, email, other
+        /// Digits only: `.numberPad` and `.asciiCapableNumberPad`.
+        case numberPad
+        /// Digits and the decimal separator.
+        case decimalPad
+
+        public var isDigitPad: Bool { self == .numberPad || self == .decimalPad }
     }
 
     public var contentType: ContentType?
@@ -153,14 +162,20 @@ public struct FieldTraits: Equatable, Sendable {
 /// Adapted from KeyboardKit 9.9.2 (`Callouts+Actions.swift`, MIT, Copyright (c) 2016-2025 Daniel
 /// Saidi). See apps/ios/THIRD_PARTY_NOTICES.md.
 public enum KeyAlternates: Sendable {
-    public static func alternates(for key: String) -> [String]? {
+    public static func alternates(for key: String, in keyboard: FieldTraits.Keyboard = .other) -> [String]? {
         let lower = key.lowercased()
         if let letters = englishLetters[lower] {
             let characters = letters.map(String.init)
             return key == lower ? characters : characters.map { $0.uppercased() }
         }
+        if key == ".com" { return domains }
+        if key == ".", keyboard == .email || keyboard == .webSearch { return ["."] + domains }
         return symbols[key].map { $0.map(String.init) }
     }
+
+    /// The endings Apple's iOS 27 keyboard offers on the URL row's `.com` key, and on `.` in email
+    /// and web search fields. A URL field's `.` offers only the ellipsis, as Apple's does.
+    static let domains = [".com", ".net", ".org", ".edu", ".us"]
 
     static let englishLetters: [String: String] = [
         "a": "aàáâäǎæãåāăą",

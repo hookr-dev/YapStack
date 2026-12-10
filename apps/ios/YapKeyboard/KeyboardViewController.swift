@@ -55,14 +55,18 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidLoad()
         state.inputModeController = self
         state.face = Self.storedFace
+        // iOS 27 draws 17pt of keyboard glass above the keyboard in portrait. Usually it sits above
+        // the input view, outside its bounds, and nothing reports it; the layout absorbs it
+        // (`KeyboardState.systemGlassAbove`). Sometimes on a device it sits inside the view as a top
+        // safe-area inset instead, and the keyboard goes under it (`viewSafeAreaInsetsDidChange`).
+        if #available(iOS 27, *) { state.systemGlassAbove = true }
         state.knowsMicHold = KeyboardPreference.shared?.bool(forKey: KeyboardPreference.knowsMicHold) ?? false
         wireActions()
 
         let host = UIHostingController(rootView: YapKeyboardView(state: state))
         host.view.backgroundColor = .clear
-        // iOS 27 gives the input view a top safe-area inset of about 17pt. The keyboard draws its
-        // own fixed layout, so SwiftUI must not pad for it: the padding pushed the bar down into
-        // the system's glass edge and blurred it.
+        // The keyboard draws its own fixed layout and pads itself for the system's glass
+        // (`KeyboardState.systemTopInset`), so SwiftUI must not pad it again.
         host.safeAreaRegions = []
         host.view.translatesAutoresizingMaskIntoConstraints = false
         addChild(host)
@@ -79,6 +83,7 @@ final class KeyboardViewController: UIInputViewController {
             height,
         ])
         host.didMove(toParent: self)
+        state.decimalSeparator = Locale.current.decimalSeparator ?? "."
 
         observers = [
             DarwinNotificationObserver(name: DictationSignal.sessionChanged) { [weak self] in
@@ -106,6 +111,10 @@ final class KeyboardViewController: UIInputViewController {
         appliesLayoutInstantly = true
         state.panel = nil
         state.face = Self.storedFace
+        // The keyboard may have gone away in the other orientation.
+        state.orientation = orientation
+        if let phone = currentPhone() { state.phone = phone }
+        state.reportedTopInset = view.safeAreaInsets.top
         appliesLayoutInstantly = false
         heightConstraint?.constant = state.height
         memory.sample("appear")
@@ -131,14 +140,42 @@ final class KeyboardViewController: UIInputViewController {
         documentConnected = false
     }
 
+    /// The phone this keyboard is on, from its window's screen. The view has a window from its first
+    /// layout pass, before the system first sizes the keyboard, so the first height is already the
+    /// phone's.
+    private func currentPhone() -> KeyGrid.Phone? {
+        view.window?.windowScene.map {
+            KeyGrid.Phone(screenSize: $0.screen.bounds.size, scale: $0.screen.scale, nativeScale: $0.screen.nativeScale)
+        }
+    }
+
+    /// The system moves the inset as part of its own layout (appearing, rotating), so the height
+    /// follows it at once rather than animating.
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        appliesLayoutInstantly = true
+        state.reportedTopInset = view.safeAreaInsets.top
+        appliesLayoutInstantly = false
+    }
+
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
-        if view.bounds.width > 0, view.bounds.width != state.width {
+        let phone = currentPhone() ?? state.phone
+        if phone != state.phone {
+            state.phone = phone
+            heightConstraint?.constant = state.height
+        }
+        if view.bounds.width > 0, view.bounds.width != state.width || orientation != state.orientation {
             state.width = view.bounds.width
+            state.orientation = orientation
             heightConstraint?.constant = state.height
         }
         guard documentConnected else { return }
         state.showsGlobeKey = needsInputModeSwitchKey
+    }
+
+    private var orientation: KeyGrid.Orientation {
+        traitCollection.verticalSizeClass == .compact ? .landscape : .portrait
     }
 
     override func didReceiveMemoryWarning() {
@@ -193,7 +230,9 @@ final class KeyboardViewController: UIInputViewController {
         case .light: .light
         default: .unspecified
         }
-        state.returnKeyTitle = Self.returnKeyTitle(for: textDocumentProxy.returnKeyType)
+        state.fieldKeyboard = fieldKeyboard
+        state.returnKey = textDocumentProxy.returnKeyType.flatMap { ReturnKeyFace.forReturnKeyType($0.rawValue) }
+            ?? (state.fieldKeyboard == .url ? .go : .plain)
         refreshTyping()
     }
 
@@ -202,6 +241,9 @@ final class KeyboardViewController: UIInputViewController {
     /// After every keystroke and document change: the auto-capital and the suggestions.
     private func refreshTyping() {
         let context = documentContext
+        state.returnKeyEnabled = ReturnKeyFace.isEnabled(
+            enablesAutomatically: textDocumentProxy.enablesReturnKeyAutomatically == true, hasText: textDocumentProxy.hasText
+        )
         TypingSuggestions.session.observe(context)
         state.shift.autoCapitalize(AutoCapitalization.shouldCapitalize(mode: autocapitalization, before: context.before))
         // In-keyboard dictation holds the microphone; the spell checker stays released until it ends.
@@ -224,16 +266,22 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private var suggestionPolicy: SuggestionPolicy {
-        let proxy = textDocumentProxy
-        let keyboard: FieldTraits.Keyboard = switch proxy.keyboardType {
+    private var fieldKeyboard: FieldTraits.Keyboard {
+        switch textDocumentProxy.keyboardType {
         case .URL: .url
+        case .webSearch: .webSearch
         case .emailAddress: .email
+        case .numberPad, .asciiCapableNumberPad: .numberPad
+        case .decimalPad: .decimalPad
         default: .other
         }
+    }
+
+    private var suggestionPolicy: SuggestionPolicy {
+        let proxy = textDocumentProxy
         return SuggestionPolicy(FieldTraits(
             contentType: (proxy.textContentType ?? nil).map { FieldTraits.ContentType(rawValue: $0.rawValue) },
-            keyboard: keyboard,
+            keyboard: fieldKeyboard,
             isSecureTextEntry: proxy.isSecureTextEntry == true,
             autocorrectionDisabled: proxy.autocorrectionType == .no
         ))
@@ -268,6 +316,7 @@ final class KeyboardViewController: UIInputViewController {
             }
             state.layer = TypingRules.layer(after: " ", on: state.layer)
         case .return:
+            guard state.returnKeyEnabled else { return }
             state.typed()
             correction = autocorrect(endingWith: "\n")
             textDocumentProxy.insertText("\n")
@@ -349,20 +398,6 @@ final class KeyboardViewController: UIInputViewController {
     private func apply(_ edit: WordEdit) {
         for _ in 0..<edit.deleteCount { textDocumentProxy.deleteBackward() }
         textDocumentProxy.insertText(edit.insert)
-    }
-
-    private static func returnKeyTitle(for type: UIReturnKeyType?) -> String? {
-        switch type {
-        case .go: "go"
-        case .google, .yahoo, .search: "search"
-        case .join: "join"
-        case .next: "next"
-        case .route: "route"
-        case .send: "send"
-        case .done: "done"
-        case .continue: "continue"
-        default: nil
-        }
     }
 
     private func wireActions() {

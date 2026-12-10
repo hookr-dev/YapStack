@@ -2,7 +2,7 @@
 import SwiftUI
 import YapCore
 
-/// The keyboard: the 40pt strip over the typing keys (or the compact face), with a panel taking
+/// The keyboard: the strip over the typing keys (or the compact face), with a panel taking
 /// the keys' place when the clock or the mark opens one. The background stays clear so the
 /// system keyboard glass shows through.
 public struct YapKeyboardView: View {
@@ -14,24 +14,28 @@ public struct YapKeyboardView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            KeyboardStripView(state: state, showsMic: state.face == .typing || state.panel != nil)
+            if state.showsStrip {
+                KeyboardStripView(state: state, showsMic: state.face == .typing || state.panel != nil)
+            }
             Group {
                 switch state.panel {
                 case .recents: RecentPanel(state: state)
                 case .menu: MenuPanel(state: state)
                 case .slots: SlotPanel(state: state)
                 case nil:
-                    switch state.face {
-                    case .typing: KeyGridView(state: state)
-                    case .compact: CompactFace(state: state)
+                    if state.showsKeys {
+                        KeyGridView(state: state)
+                    } else {
+                        CompactFace(state: state)
                     }
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
         }
+        .padding(.top, state.systemTopInset)
         .overlay(alignment: .topLeading) {
-            if state.panel == nil, state.face == .typing {
-                KeyPopover(state: state, gridTop: KeyboardState.stripHeight)
+            if state.panel == nil, state.showsKeys {
+                KeyPopover(state: state, gridTop: state.gridTop)
             }
         }
         .frame(width: state.width, height: state.height, alignment: .top)
