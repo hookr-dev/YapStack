@@ -709,6 +709,10 @@ The `tray-panel` window (340×480, own entry `tray-panel.html`, own capability w
 
 `paste_from_panel` (macOS; the Paste control is absent on Windows) checks `AXIsProcessTrusted`. Without Accessibility it copies the text and returns `needs_accessibility`, and the panel shows a sentence with a button to System Settings. Otherwise it hides the panel, which hands key focus back to the user's app because the panel never activated YapStack, then runs the dictation paste path (`clipboard_paste(text, true)`).
 
+### Quit guard (`quit_guard.rs`)
+
+Every quit (⌘Q, the tray menu's Quit, the panel's Quit through `process:allow-exit`) arrives as `RunEvent::ExitRequested`. While a session is recording or saving (read from the same capture truth the presence loop reads), Rust calls `prevent_exit`, shows the main window and emits `app:confirm-quit`. The main window's `QuitConfirmDialog` asks the user. On confirm it stops the session and emits `app:quit-confirmed`. Rust then quits as soon as the session has finished saving. Otherwise quit is immediate, and the shutdown signal goes out only once an exit is allowed. `AppHandle::restart` (the updater) is not preventable.
+
 ### Autostart Commands (`commands/mod.rs`)
 | Command | Args | Returns |
 |---------|------|---------|

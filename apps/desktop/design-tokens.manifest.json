@@ -289,6 +289,13 @@
       "why": "11px type floor: nothing renders below 11px. Replaces text-[9px] and text-[10px].",
       "decision": "#186"
     },
+    "--animate-presence-pulse": {
+      "values": {
+        "@theme inline": "presence-pulse calc(var(--duration-state) * 8) steps(4, jump-none) infinite"
+      },
+      "why": "The one looping animation on presence surfaces (bubble ring, floating indicator, sidebar beacon, recording dots): stepped so it repaints a few times per cycle, and timed off --duration-state so Reduce Motion stops it.",
+      "decision": "#209"
+    },
     "--radius": {
       "values": {
         ":root": "0.625rem"

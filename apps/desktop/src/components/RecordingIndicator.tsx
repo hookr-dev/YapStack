@@ -35,7 +35,7 @@ export function RecordingIndicator() {
         data-tauri-drag-region
       >
         <button
-          className="flex items-center justify-center rounded-full p-1 ring-2 ring-capture animate-pulse cursor-pointer"
+          className="flex items-center justify-center rounded-full p-1 ring-2 ring-capture animate-presence-pulse cursor-pointer"
           onClick={() => emitEvent(EVENTS.RECORDING_INDICATOR_OPEN_MAIN)}
         >
           <YapStackIcon className="pointer-events-none h-3 w-3 text-capture" />

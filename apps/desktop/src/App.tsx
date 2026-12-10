@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { exit } from "@tauri-apps/plugin-process";
 import { getCurrentWindow, availableMonitors } from "@tauri-apps/api/window";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { AppLayout } from "@/components/AppLayout";
@@ -15,6 +16,9 @@ import { useTrayPanelFeed } from "@/hooks/useTrayPanelFeed";
 import { DictationBubble } from "@/components/DictationBubble";
 import { RecordingIndicator } from "@/components/RecordingIndicator";
 import { InsightOverlay } from "@/components/InsightOverlay";
+import { QuitConfirmDialog } from "@/components/QuitConfirmDialog";
+import { FirstCloseNotice, type FirstCloseChoice } from "@/components/FirstCloseNotice";
+import { isMac } from "@/lib/utils";
 import { WINDOWS } from "@/lib/events";
 
 const WINDOW_POS_KEY = "yapstack-window-position";
@@ -111,11 +115,18 @@ function MainApp() {
     };
   }, []);
 
-  // Close-to-minimize: hide window instead of destroying it
+  // Close-to-minimize: hide window instead of destroying it. The first close
+  // with Rewind on explains that the mic stays open first.
+  const [closeNotice, setCloseNotice] = useState(false);
   useEffect(() => {
     const appWindow = getCurrentWindow();
     const unlisten = appWindow.onCloseRequested(async (event) => {
       event.preventDefault();
+      const { settings, captureStatus } = useAppStore.getState();
+      if (!settings.closeNoticeShown && captureStatus?.state === "Capturing") {
+        setCloseNotice(true);
+        return;
+      }
       await appWindow.hide();
     });
 
@@ -124,9 +135,23 @@ function MainApp() {
     };
   }, []);
 
+  const chooseOnClose = async (choice: FirstCloseChoice) => {
+    setCloseNotice(false);
+    useAppStore.getState().updateSettings({ closeNoticeShown: true });
+    if (choice === "quit") {
+      void exit(0);
+      return;
+    }
+    // A failed pause keeps the window up, where its toast says why.
+    if (choice === "pause" && !(await useAppStore.getState().pauseRewind())) return;
+    void getCurrentWindow().hide();
+  };
+
   return (
     <div className="h-screen w-screen overflow-hidden bg-background text-foreground">
       <AppLayout />
+      <QuitConfirmDialog />
+      <FirstCloseNotice open={closeNotice} isMac={isMac} onChoose={chooseOnClose} />
     </div>
   );
 }

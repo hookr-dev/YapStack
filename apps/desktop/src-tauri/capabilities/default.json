@@ -31,6 +31,7 @@
     "aptabase:allow-track-event",
     "updater:default",
     "process:allow-restart",
+    "process:allow-exit",
     {
       "identifier": "http:default",
       "allow": [

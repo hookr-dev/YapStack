@@ -5,6 +5,7 @@ mod db;
 mod db_service;
 mod device_broker;
 mod logging;
+mod quit_guard;
 mod recording_journal;
 mod system_volume;
 // YapStack Sync (Gate 5B, T010b). Behind the off-by-default `sync` feature so
@@ -660,6 +661,7 @@ pub fn run() {
         .manage(Arc::new(Mutex::new(AudioManager::new())) as commands::audio::AudioManagerState)
         .manage(Arc::new(Mutex::new(None::<TrayIcon>)) as TrayState)
         .manage(commands::tray_panel::TrayIconBounds::default())
+        .manage(quit_guard::QuitGuard::default())
         .manage(Arc::new(commands::presence::PresenceHub::new()) as commands::presence::PresenceHubState)
         .manage(
             Arc::new(Mutex::new(commands::live_transcription::LiveTranscriptionSlots::new()))
@@ -954,11 +956,7 @@ pub fn run() {
                     "open" => {
                         show_main_window(app);
                     }
-                    "quit" => {
-                        let shutdown = app.state::<ShutdownSignal>();
-                        let _ = shutdown.send(true);
-                        app.exit(0);
-                    }
+                    "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
@@ -1032,6 +1030,9 @@ pub fn run() {
                         commands::audio::CaptureStateDto::Error => Mic::Failed,
                     };
                     let truth = CaptureTruth::read(mic, &*live_state.lock().await);
+                    handle
+                        .state::<quit_guard::QuitGuard>()
+                        .observe(&handle, truth.session);
                     let changed = presence.update(truth);
                     if let Some(p) = &changed {
                         let _ = handle.emit(PRESENCE_EVENT, p);
@@ -1100,6 +1101,7 @@ pub fn run() {
             }
 
             commands::tray_panel::install(app.handle());
+            quit_guard::install(app.handle());
 
             // Every command dependency is managed — unblock frontends that
             // gate on `backend_ready` before their first engine command.
@@ -1117,6 +1119,11 @@ pub fn run() {
             std::process::exit(1);
         })
         .run(|_app, event| match event {
+            RunEvent::ExitRequested { api, .. } => {
+                if _app.state::<quit_guard::QuitGuard>().on_exit_requested(_app, &api) {
+                    let _ = _app.state::<ShutdownSignal>().send(true);
+                }
+            }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen {
                 has_visible_windows: false,

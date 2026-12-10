@@ -362,6 +362,9 @@ export interface Settings {
   /// Draw transcript and dictation text in the menu bar panel as neutral
   /// bars, for screen sharing. Persisted so it doesn't reset on restart.
   hideText: boolean;
+  /// Whether the one-time "still running" notice has been shown on closing
+  /// the main window with Rewind on.
+  closeNoticeShown: boolean;
   /// Opt out of anonymous usage analytics. Default true (ON), matching the
   /// behavior before the toggle existed. Device-local by design: consent is
   /// per-machine and must never travel over sync (SYNC_SPEC §4.5).
@@ -655,6 +658,8 @@ interface AppState {
   /// Starts Rewind capture with the saved mic, source and length. A failure
   /// lands in `rewindError`.
   startRewind: () => Promise<void>;
+  /// Stops Rewind capture. Toasts a failure; resolves whether it stopped.
+  pauseRewind: () => Promise<boolean>;
   loadSessions: () => Promise<void>;
   loadFolders: () => Promise<void>;
   /**
@@ -950,6 +955,7 @@ const defaultSettings: Settings = {
   insights: DEFAULT_INSIGHTS_SETTINGS,
   showRecordingIndicator: true,
   hideText: false,
+  closeNoticeShown: false,
   analyticsEnabled: true,
   dictationDuckEnabled: false,
   dictationDuckAmount: 0.8,
@@ -2249,6 +2255,15 @@ function createAppStore() {
         if (result.status === "error") {
           set({ rewindError: `Couldn't start Rewind: ${commandErrorMessage(result.error)}` });
         }
+      },
+
+      pauseRewind: async () => {
+        const result = await commands.stopCapture();
+        if (result.status === "error") {
+          toast.error(`Couldn't pause Rewind: ${commandErrorMessage(result.error)}`);
+          return false;
+        }
+        return true;
       },
 
       autoSetup: (opts) => {
