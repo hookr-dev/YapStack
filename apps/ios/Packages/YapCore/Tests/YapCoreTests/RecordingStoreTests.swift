@@ -1,0 +1,81 @@
+import Foundation
+import Testing
+@testable import YapCore
+
+struct RecordingStoreTests {
+    let store = RecordingStore(
+        directory: FileManager.default.temporaryDirectory.appending(path: "recordings-\(UUID().uuidString)")
+    )
+
+    @Test func newestRecordingComesFirstAndUpdatesInPlace() throws {
+        let older = Recording(kind: .meeting, startedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        let newer = Recording(kind: .voiceNote, startedAt: Date(timeIntervalSince1970: 1_800_000_100))
+        try store.upsert(older)
+        try store.upsert(newer)
+
+        var finished = older
+        finished.duration = 2_880
+        finished.state = .transcriptionFailed(.engineNotInstalled)
+        try store.upsert(finished)
+
+        #expect(try store.load() == [newer, finished])
+    }
+
+    @Test func recordingLeftCapturingIsRecoveredOnceAsInterrupted() throws {
+        let killed = Recording(kind: .meeting, startedAt: Date(), duration: 42)
+        try store.upsert(killed)
+
+        #expect(try store.recoverInterrupted().map(\.id) == [killed.id])
+        #expect(try store.load().first?.state == .interrupted)
+        #expect(try store.load().first?.duration == 42)
+        #expect(try store.recoverInterrupted().isEmpty)
+    }
+
+    @Test func deleteRemovesTheEntryAndItsAudio() throws {
+        let recording = Recording(kind: .voiceNote, startedAt: Date())
+        try store.upsert(recording)
+        try Data([0, 1, 2]).write(to: store.audioURL(for: recording))
+
+        try store.delete(recording)
+
+        #expect(try store.load().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: store.audioURL(for: recording).path))
+    }
+
+    @Test func savedAudioWithoutTranscriptAsksForOne() {
+        #expect(RecordingState.interrupted.needsTranscript)
+        #expect(RecordingState.transcriptionFailed(.engineNotInstalled).needsTranscript)
+        #expect(!RecordingState.transcribed(text: "hi").needsTranscript)
+        #expect(!RecordingState.capturing.needsTranscript)
+    }
+}
+
+struct RecordingJournalTests {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "journal-\(UUID().uuidString)")
+
+    @Test func entriesReadNewestFirst() throws {
+        let journal = RecordingJournal(directory: directory)
+        let id = UUID()
+        try journal.append(.started(.meeting), recordingID: id, at: Date(timeIntervalSince1970: 1))
+        try journal.append(.stopped, recordingID: id, at: Date(timeIntervalSince1970: 2))
+
+        #expect(try journal.entries().map(\.event) == [.stopped, .started(.meeting)])
+        #expect(try journal.entries().first?.event.phrase == "Stopped and saved")
+    }
+
+    @Test func keepsOnlyTheNewestEntriesUpToCapacity() throws {
+        let journal = RecordingJournal(directory: directory, capacity: 3)
+        for event in [JournalEvent.started(.voiceNote), .pausedByUser, .resumed, .stopped] {
+            try journal.append(event, recordingID: nil)
+        }
+
+        #expect(try journal.entries().map(\.event) == [.stopped, .resumed, .pausedByUser])
+    }
+
+    @Test func isExcludedFromBackup() throws {
+        let journal = RecordingJournal(directory: directory)
+        try journal.append(.microphoneDenied, recordingID: nil)
+
+        #expect(try journal.fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+}
