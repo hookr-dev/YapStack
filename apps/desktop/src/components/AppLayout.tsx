@@ -15,7 +15,7 @@ import { AppSidebar } from "@/components/AppSidebar";
 import { NoteDetailView } from "@/components/NoteDetailView";
 import { NoteCardList } from "@/components/NoteCardList";
 import { ListContextBar } from "@/components/ListContextBar";
-import { OnboardingModal } from "@/components/OnboardingModal";
+import { WelcomePage } from "@/components/welcome/WelcomePage";
 import {
   ResizablePanelGroup,
   ResizablePanel,
@@ -194,7 +194,7 @@ export function AppLayout() {
 
   return (
     <>
-    <OnboardingModal />
+    <WelcomePage />
     <TooltipProvider>
       <DndContext sensors={sensors} onDragStart={handleDragStart} onDragEnd={handleDragEnd}>
         <div className="flex h-full flex-col select-none">

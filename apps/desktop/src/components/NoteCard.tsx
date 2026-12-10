@@ -168,7 +168,7 @@ export const NoteCard = memo(function NoteCard({ session }: { session: DbSession
             <div className="flex min-w-0 items-center gap-2">
               {isRecording && (
                 <span
-                  className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-destructive"
+                  className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-capture"
                   aria-hidden
                 />
               )}
@@ -196,7 +196,7 @@ export const NoteCard = memo(function NoteCard({ session }: { session: DbSession
                     <TooltipTrigger asChild>
                       <span
                         className={cn(
-                          "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors",
+                          "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs font-medium transition-colors",
                           f.color ? "bg-muted/50" : "bg-muted text-muted-foreground",
                         )}
                         style={folderBadgeStyle(f.color)}

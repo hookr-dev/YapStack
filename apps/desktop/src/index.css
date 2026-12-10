@@ -26,6 +26,19 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-capture: var(--capture);
+  --color-listening: var(--listening);
+  --color-ready: var(--ready);
+  --color-record: var(--record);
+  --color-category-1: var(--category-1);
+  --color-category-2: var(--category-2);
+  --color-category-3: var(--category-3);
+  --color-category-4: var(--category-4);
+  --color-overlay: var(--overlay);
+  --color-chat-bubble: var(--chat-bubble);
+  --color-chat-bubble-foreground: var(--chat-bubble-foreground);
+  --color-note-accent: var(--note-accent);
+  --color-note-accent-foreground: var(--note-accent-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -42,6 +55,7 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --text-2xs: 11px;
 }
 
 :root {
@@ -61,9 +75,27 @@
   --accent: oklch(0.91 0.014 65);
   --accent-foreground: oklch(0.22 0.010 65);
   --destructive: oklch(0.577 0.245 27.325);
+  --capture: oklch(0.64 0.15 65);
+  --listening: oklch(0.30 0.010 65);
+  /* On and healthy: the Ready status dot only (owner ruling 2026-12-04). */
+  --ready: oklch(0.52 0.11 150);
+  --record: oklch(0.51 0.20 27);
+  /* Categories (speakers, search result kinds): four hues that are neither
+     amber (capture) nor red (error, Record). */
+  --category-1: oklch(0.47 0.11 255);
+  --category-2: oklch(0.47 0.10 150);
+  --category-3: oklch(0.47 0.12 10);
+  --category-4: oklch(0.47 0.08 200);
+  /* Scrim behind dialogs and sheets: warm charcoal in both themes, used at the
+     scrim's own alpha (bg-overlay/50 to /80). */
+  --overlay: oklch(0.16 0.003 60);
+  --chat-bubble: oklch(0.22 0.010 65);
+  --chat-bubble-foreground: oklch(0.98 0.006 65);
+  --note-accent: oklch(0.22 0.010 65);
+  --note-accent-foreground: oklch(0.98 0.006 65);
   --border: oklch(0.87 0.012 65);
   --input: oklch(0.88 0.010 65);
-  --ring: oklch(0.68 0.15 65);
+  --ring: oklch(0.50 0.012 65);
   --chart-1: oklch(0.68 0.15 65);
   --chart-2: oklch(0.62 0.10 200);
   --chart-3: oklch(0.60 0.13 20);
@@ -76,7 +108,10 @@
   --sidebar-accent: oklch(0.91 0.014 65);
   --sidebar-accent-foreground: oklch(0.22 0.010 65);
   --sidebar-border: oklch(0.87 0.012 65);
-  --sidebar-ring: oklch(0.68 0.15 65);
+  --sidebar-ring: oklch(0.50 0.012 65);
+
+  --duration-state: 200ms;
+  --ease-state: cubic-bezier(0.32, 0.72, 0, 1);
 
   /* Editor highlight palette. Light: pastel tints. Dark (below): saturated
      darks so the inherited foreground stays readable. */
@@ -94,7 +129,7 @@
   --card-foreground: oklch(0.96 0.003 60);
   --popover: oklch(0.20 0.003 60);
   --popover-foreground: oklch(0.96 0.003 60);
-  --primary: oklch(0.78 0.14 65);
+  --primary: oklch(0.93 0.004 60);
   --primary-foreground: oklch(0.18 0.003 60);
   --secondary: oklch(0.24 0.003 60);
   --secondary-foreground: oklch(0.96 0.003 60);
@@ -103,9 +138,21 @@
   --accent: oklch(0.26 0.004 60);
   --accent-foreground: oklch(0.96 0.003 60);
   --destructive: oklch(0.704 0.191 22.216);
+  --capture: oklch(0.78 0.14 65);
+  --listening: oklch(0.88 0.004 60);
+  --ready: oklch(0.74 0.12 150);
+  --record: oklch(0.704 0.191 22.216);
+  --category-1: oklch(0.78 0.09 255);
+  --category-2: oklch(0.78 0.09 150);
+  --category-3: oklch(0.78 0.09 10);
+  --category-4: oklch(0.78 0.07 200);
+  --chat-bubble: oklch(0.78 0.14 65);
+  --chat-bubble-foreground: oklch(0.18 0.003 60);
+  --note-accent: oklch(0.78 0.14 65);
+  --note-accent-foreground: oklch(0.18 0.003 60);
   --border: oklch(0.30 0.004 60 / 60%);
   --input: oklch(0.30 0.004 60 / 70%);
-  --ring: oklch(0.78 0.14 65);
+  --ring: oklch(0.70 0.004 60);
   --chart-1: oklch(0.78 0.14 65);
   --chart-2: oklch(0.70 0.10 200);
   --chart-3: oklch(0.68 0.13 20);
@@ -113,18 +160,24 @@
   --chart-5: oklch(0.68 0.004 60);
   --sidebar: oklch(0.18 0.003 60);
   --sidebar-foreground: oklch(0.96 0.003 60);
-  --sidebar-primary: oklch(0.78 0.14 65);
+  --sidebar-primary: oklch(0.93 0.004 60);
   --sidebar-primary-foreground: oklch(0.18 0.003 60);
   --sidebar-accent: oklch(0.26 0.004 60);
   --sidebar-accent-foreground: oklch(0.96 0.003 60);
   --sidebar-border: oklch(0.30 0.004 60 / 60%);
-  --sidebar-ring: oklch(0.78 0.14 65);
+  --sidebar-ring: oklch(0.70 0.004 60);
 
   --tt-color-highlight-yellow: #6b5a1c;
   --tt-color-highlight-green: #1f5536;
   --tt-color-highlight-blue: #1f3f66;
   --tt-color-highlight-purple: #4a2a6e;
   --tt-color-highlight-red: #6b2a26;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-state: 0ms;
+  }
 }
 
 @layer base {
@@ -266,21 +319,21 @@
     position: relative;
   }
   .tiptap-editor ul[data-type="taskList"] li > label input[type="checkbox"]:hover {
-    border-color: var(--primary);
+    border-color: var(--note-accent);
   }
   .tiptap-editor ul[data-type="taskList"] li > label input[type="checkbox"]:focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
   .tiptap-editor ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
-    background: var(--primary);
-    border-color: var(--primary);
+    background: var(--note-accent);
+    border-color: var(--note-accent);
   }
   .tiptap-editor ul[data-type="taskList"] li > label input[type="checkbox"]:checked::after {
     content: "";
     width: 0.6em;
     height: 0.6em;
-    background: var(--primary-foreground);
+    background: var(--note-accent-foreground);
     clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0, 43% 62%);
   }
   .tiptap-editor ul[data-type="taskList"] li[data-checked="true"] > div > p {
@@ -295,7 +348,7 @@
     padding: 0 2px;
   }
   .tiptap-editor a {
-    color: var(--primary);
+    color: var(--note-accent);
     text-decoration: underline;
     cursor: pointer;
   }
@@ -310,7 +363,7 @@
     color: var(--accent-foreground);
     border-radius: 0.25rem;
     padding: 1px 4px;
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 500;
     cursor: pointer;
     vertical-align: baseline;
@@ -432,7 +485,7 @@
   }
 
   .view-enter {
-    animation: viewFadeIn 0.15s ease-out;
+    animation: viewFadeIn var(--duration-state) var(--ease-state);
   }
   @keyframes viewFadeIn {
     from {

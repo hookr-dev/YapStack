@@ -9,6 +9,7 @@ import { inheritTarget } from "@/lib/ai-config";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
+import { AdvancedFold } from "./AdvancedFold";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -414,41 +415,19 @@ export function DictationTab() {
 
           <Separator />
 
-          {/* Volume Duck */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <Label className="text-xs">Lower Volume</Label>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  Quiets system audio by a set percentage.
-                </p>
-              </div>
-              <Switch
-                checked={dictationDuckEnabled}
-                onCheckedChange={(checked) =>
-                  updateSettings({ dictationDuckEnabled: checked })
-                }
-              />
+          <div className="flex items-center justify-between">
+            <div>
+              <Label className="text-xs">Lower volume while dictating</Label>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                Quiets system audio by a set percentage.
+              </p>
             </div>
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label className="text-[11px] text-muted-foreground">Reduce volume by</Label>
-                <span className="text-[11px] text-muted-foreground tabular-nums">
-                  {Math.round(dictationDuckAmount * 100)}%
-                </span>
-              </div>
-              <Slider
-                min={0}
-                max={100}
-                step={5}
-                value={[Math.round(dictationDuckAmount * 100)]}
-                disabled={!dictationDuckEnabled}
-                onValueChange={(values) => {
-                  const pct = values[0] ?? 80;
-                  updateSettings({ dictationDuckAmount: pct / 100 });
-                }}
-              />
-            </div>
+            <Switch
+              checked={dictationDuckEnabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ dictationDuckEnabled: checked })
+              }
+            />
           </div>
 
           <Separator />
@@ -480,6 +459,28 @@ export function DictationTab() {
               Add Slot
             </Button>
           </div>
+
+          <AdvancedFold>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs text-muted-foreground">Reduce volume by</Label>
+                <span className="text-[11px] text-muted-foreground tabular-nums">
+                  {Math.round(dictationDuckAmount * 100)}%
+                </span>
+              </div>
+              <Slider
+                min={0}
+                max={100}
+                step={5}
+                value={[Math.round(dictationDuckAmount * 100)]}
+                disabled={!dictationDuckEnabled}
+                onValueChange={(values) => {
+                  const pct = values[0] ?? 80;
+                  updateSettings({ dictationDuckAmount: pct / 100 });
+                }}
+              />
+            </div>
+          </AdvancedFold>
         </>
       )}
     </>
