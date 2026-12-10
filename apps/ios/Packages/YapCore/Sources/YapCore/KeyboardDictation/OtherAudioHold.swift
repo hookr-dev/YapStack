@@ -1,10 +1,13 @@
+import Foundation
+
 /// Whether the keyboard holds other apps' audio (music, podcasts) for a dictation. The keyboard
 /// interrupts that audio from its own process, because it runs in the foreground host app while
 /// YapStack records in the background, where iOS refuses a session that doesn't mix. Releasing
 /// with `notifyOthersOnDeactivation` lets the other app resume.
 ///
-/// Pure bookkeeping: the caller activates when `begin` says so and deactivates when `end` says so,
-/// so nothing is ever released that this hold didn't take, and nothing is taken twice.
+/// Pure bookkeeping, keyed by the dictation that took the hold: a late release or activation
+/// failure from an earlier dictation can't drop a later one's hold, and nothing is released that
+/// wasn't taken.
 public struct OtherAudioHold: Equatable, Sendable {
     /// How other audio is held.
     public enum Style: Equatable, Sendable {
@@ -15,26 +18,35 @@ public struct OtherAudioHold: Equatable, Sendable {
         case duck
     }
 
-    public private(set) var isHeld = false
+    /// The dictation holding other audio, if any.
+    public private(set) var owner: UUID?
 
     public init() {}
 
-    /// True when the caller should activate now: other audio is playing and nothing is held yet.
-    /// With nothing playing there is nothing to pause and nothing to resume later.
-    public mutating func begin(otherAudioPlaying: Bool) -> Bool {
-        guard !isHeld, otherAudioPlaying else { return false }
-        isHeld = true
+    /// True when the caller should activate now. `interruptibleAudioPlaying` is audio a session
+    /// that doesn't mix would pause; with none there is nothing to pause or resume later.
+    public mutating func begin(_ dictation: UUID, interruptibleAudioPlaying: Bool) -> Bool {
+        guard owner == nil, interruptibleAudioPlaying else { return false }
+        owner = dictation
         return true
     }
 
-    /// The activation failed, so there is nothing to release.
-    public mutating func activationFailed() {
-        isHeld = false
+    /// The activation failed, so `dictation` has nothing to release.
+    public mutating func activationFailed(_ dictation: UUID) {
+        if owner == dictation { owner = nil }
     }
 
     /// True when the caller should deactivate with `notifyOthersOnDeactivation` now.
-    public mutating func end() -> Bool {
-        defer { isHeld = false }
-        return isHeld
+    public mutating func end(_ dictation: UUID) -> Bool {
+        guard owner == dictation else { return false }
+        owner = nil
+        return true
+    }
+
+    /// For endings that don't belong to one dictation: the keyboard hiding, an interruption, the
+    /// watchdog. True when something was held.
+    public mutating func endAny() -> Bool {
+        defer { owner = nil }
+        return owner != nil
     }
 }

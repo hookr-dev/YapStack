@@ -36,23 +36,40 @@ final class OtherAudioPause {
 
     private init() {
         let center = NotificationCenter.default
-        let release: (String) -> @Sendable (Notification) -> Void = { reason in
-            { _ in Task { @MainActor in await OtherAudioPause.shared.release(reason) } }
+        let releaseAll: (String) -> @Sendable (Notification) -> Void = { reason in
+            { _ in Task { @MainActor in await OtherAudioPause.shared.releaseAny(reason) } }
         }
         observers = [
-            center.addObserver(forName: .NSExtensionHostWillResignActive, object: nil, queue: .main, using: release("host resigned")),
-            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main, using: release("interruption")),
-            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main, using: release("media services reset")),
+            center.addObserver(forName: .NSExtensionHostWillResignActive, object: nil, queue: .main, using: releaseAll("host resigned")),
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main, using: releaseAll("media services reset")),
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
+                let info = note.userInfo ?? [:]
+                let type = info[AVAudioSessionInterruptionTypeKey] as? UInt
+                let reason = info[AVAudioSessionInterruptionReasonKey] as? UInt ?? 99
+                let suspended = info[AVAudioSessionInterruptionWasSuspendedKey] as? Bool ?? false
+                Task { @MainActor in
+                    let pause = OtherAudioPause.shared
+                    pause.log.notice("interruption type \(type ?? 99, privacy: .public) reason \(reason, privacy: .public) was suspended \(suspended, privacy: .public)")
+                    guard type == AVAudioSession.InterruptionType.began.rawValue else { return }
+                    await pause.releaseAny("interruption")
+                }
+            },
         ]
+        if #available(iOS 27, *) {
+            observers.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil, queue: .main, using: releaseAll("became inactive")))
+        }
     }
 
-    /// Pauses other audio when some is playing. Returns once the session is active, or at once
-    /// when there's nothing to pause or iOS refused; dictation goes ahead either way.
-    func begin(for recorder: Recorder) async {
+    /// Pauses other audio when another app's non-mixing audio is playing. Returns once the
+    /// session is active, or at once when there's nothing to pause or iOS refused; dictation goes
+    /// ahead either way.
+    func begin(_ dictation: UUID, for recorder: Recorder) async {
         let session = AVAudioSession.sharedInstance()
-        let playing = session.isOtherAudioPlaying
-        log.notice("hold: other audio playing \(playing, privacy: .public), style \(String(describing: Self.style), privacy: .public)")
-        guard hold.begin(otherAudioPlaying: playing) else { return }
+        // The hint counts only audio that a session that doesn't mix would pause, which leaves out
+        // YapStack's own mixing recorder. `isOtherAudioPlaying` is logged beside it.
+        let interruptible = session.secondaryAudioShouldBeSilencedHint
+        log.notice("hold: non-mixing audio playing \(interruptible, privacy: .public), other audio playing \(session.isOtherAudioPlaying, privacy: .public), style \(String(describing: Self.style), privacy: .public)")
+        guard hold.begin(dictation, interruptibleAudioPlaying: interruptible) else { return }
         let (category, mode, options) = Self.configuration(for: recorder)
         let result = await Task.detached(priority: .userInitiated) { () -> Int? in
             do {
@@ -64,34 +81,45 @@ final class OtherAudioPause {
             }
         }.value
         if let code = result {
-            hold.activationFailed()
+            hold.activationFailed(dictation)
             log.error("hold: activation failed \(code, privacy: .public)")
             return
         }
-        log.notice("hold: active, other audio playing \(session.isOtherAudioPlaying, privacy: .public)")
-        guard hold.isHeld else {
-            // The dictation ended while the session was activating.
+        log.notice("hold: active, non-mixing audio playing \(session.secondaryAudioShouldBeSilencedHint, privacy: .public)")
+        guard hold.owner != nil else {
+            // The dictation ended while the session was activating, and nothing else holds it.
             await deactivate("ended while activating")
             return
         }
+        guard hold.owner == dictation else { return }
         watchdog?.cancel()
         watchdog = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.watchdog)
             guard !Task.isCancelled else { return }
-            await self?.release("watchdog")
+            await self?.releaseAny("watchdog")
         }
     }
 
-    /// Lets other audio resume. Safe to call from every ending; only a held session is released.
-    func release(_ reason: String) async {
+    /// Lets other audio resume after `dictation`. A release for a dictation that no longer holds
+    /// it does nothing.
+    func release(_ dictation: UUID, _ reason: String) async {
+        guard hold.end(dictation) else { return }
         watchdog?.cancel()
         watchdog = nil
-        guard hold.end() else { return }
+        await deactivate(reason)
+    }
+
+    /// For endings that don't belong to one dictation.
+    func releaseAny(_ reason: String) async {
+        guard hold.endAny() else { return }
+        watchdog?.cancel()
+        watchdog = nil
         await deactivate(reason)
     }
 
     private func deactivate(_ reason: String) async {
         let session = AVAudioSession.sharedInstance()
+        log.notice("release (\(reason, privacy: .public)): category \(session.category.rawValue, privacy: .public), other audio playing \(session.isOtherAudioPlaying, privacy: .public), non-mixing audio playing \(session.secondaryAudioShouldBeSilencedHint, privacy: .public)")
         let code = await Task.detached(priority: .userInitiated) { () -> Int? in
             do {
                 try session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -105,8 +133,10 @@ final class OtherAudioPause {
         } else {
             log.notice("release (\(reason, privacy: .public)): released")
         }
-        try? await Task.sleep(for: .milliseconds(500))
-        log.notice("release (\(reason, privacy: .public)): other audio playing \(session.isOtherAudioPlaying, privacy: .public)")
+        for (wait, label) in [(500, "0.5 s"), (1_500, "2 s")] {
+            try? await Task.sleep(for: .milliseconds(wait))
+            log.notice("release (\(reason, privacy: .public)): after \(label, privacy: .public), other audio playing \(session.isOtherAudioPlaying, privacy: .public), non-mixing audio playing \(session.secondaryAudioShouldBeSilencedHint, privacy: .public)")
+        }
     }
 
     /// `.playback` with no options pauses other audio without opening an input that could compete
