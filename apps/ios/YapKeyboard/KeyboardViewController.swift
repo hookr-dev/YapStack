@@ -135,6 +135,7 @@ final class KeyboardViewController: UIInputViewController {
         // The microphone never outlives the keyboard on screen, as when the screen locks. What it
         // captured is still transcribed, then handed to the next appearance (`finishHere`).
         ownDictation?.stopNow()
+        Task { await OtherAudioPause.shared.release("keyboard hidden") }
         holdRewrite()
     }
 
@@ -560,13 +561,16 @@ final class KeyboardViewController: UIInputViewController {
         state.liveText = LiveText()
         let request = DictationRequest()
         writePending(request, startedPrivate: startedPrivate)
-        DarwinNotificationObserver.post(DictationSignal.startRequested)
         acknowledgement = Task { @MainActor [weak self] in
+            // The keyboard pauses other audio, since YapStack in the background can't.
+            await OtherAudioPause.shared.begin(for: .app)
+            DarwinNotificationObserver.post(DictationSignal.startRequested)
             try? await Task.sleep(for: Self.acknowledgementWindow)
             guard !Task.isCancelled, let self else { return }
             acknowledgement = nil
             exchange.pendingRequest.clear()
             state.phase = .failed(.appNotRunning)
+            await OtherAudioPause.shared.release("app not running")
         }
     }
 
@@ -681,6 +685,7 @@ final class KeyboardViewController: UIInputViewController {
         DarwinNotificationObserver.post(DictationSignal.stopRequested)
         state.phase = .finishing(elapsed: elapsed)
         stopLevel()
+        Task { await OtherAudioPause.shared.release("stop") }
     }
 
     /// Discard never confirms: dictation is short.
@@ -694,6 +699,7 @@ final class KeyboardViewController: UIInputViewController {
         exchange?.pendingRequest.clear()
         state.phase = .idle
         stopLevel()
+        Task { await OtherAudioPause.shared.release("discard") }
     }
 
     private func perform(_ action: KeyboardFailure.Action) {
@@ -735,6 +741,7 @@ final class KeyboardViewController: UIInputViewController {
                 exchange.pendingRequest.clear()
                 state.phase = .idle
                 stopLevel()
+                Task { await OtherAudioPause.shared.release("session ended") }
             }
             return
         }
@@ -748,6 +755,8 @@ final class KeyboardViewController: UIInputViewController {
             state.phase = .paused(elapsed: elapsed)
             stopLevel()
         case .finishing:
+            // Stopped here, or from the Live Activity.
+            Task { await OtherAudioPause.shared.release("finishing") }
             if case .finishing = state.phase { break }
             state.phase = .finishing(elapsed: elapsed)
             stopLevel()
@@ -790,6 +799,7 @@ final class KeyboardViewController: UIInputViewController {
             let result = exchange.mailbox.take(requestID: pending)
         else { return }
         exchange.pendingRequest.clear()
+        Task { await OtherAudioPause.shared.release("result") }
         let origin = exchange.origin.read()
         let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: origin)
         let inPlace = DictationOrigin.insertsInPlace(pending, stored: origin, document: fingerprint)

@@ -5,9 +5,10 @@ import YapCore
 
 /// The warm dictation session the keyboard dictates through. While it lasts the app holds the
 /// microphone, with a Live Activity saying so, and keeps audio only between a request and its
-/// Stop. Other apps' audio keeps playing throughout: dictations start and stop while the app is in
-/// the background, where iOS lets an app mix with other audio but not pause it. The text is
-/// transcribed on this iPhone and posted to the keyboard through the App Group.
+/// Stop. The session mixes with other apps' audio throughout: dictations start and stop while the
+/// app is in the background, where iOS lets an app mix but not pause others. The keyboard pauses
+/// music itself (`OtherAudioPause`). The text is transcribed on this iPhone and posted to the
+/// keyboard through the App Group.
 @Observable @MainActor
 final class DictationSession {
     /// Nil while there is no session.
@@ -259,6 +260,8 @@ private final class DictationInput: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var file: AVAudioFile?
+    private var buffers = 0
+    private var sessionObservers: [NSObjectProtocol] = []
     private var paused = false
     private var envelope = LevelEnvelope()
 
@@ -283,6 +286,7 @@ private final class DictationInput: @unchecked Sendable {
             self?.process(buffer)
         }
         engine.prepare()
+        observeSession()
         do {
             try engine.start()
         } catch {
@@ -292,6 +296,8 @@ private final class DictationInput: @unchecked Sendable {
     }
 
     func close() {
+        sessionObservers.forEach(NotificationCenter.default.removeObserver)
+        sessionObservers = []
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         do {
@@ -301,10 +307,29 @@ private final class DictationInput: @unchecked Sendable {
         }
     }
 
+    /// Logged, so a device log shows whether the keyboard pausing other audio interrupts this
+    /// recorder too.
+    private func observeSession() {
+        let center = NotificationCenter.default
+        sessionObservers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 99
+                let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt ?? 99
+                guard let self else { return }
+                log.notice("interruption type \(type, privacy: .public) options \(options, privacy: .public) reason \(reason, privacy: .public), engine running \(self.engine.isRunning, privacy: .public)")
+            },
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.log.error("media services were reset")
+            },
+        ]
+    }
+
     func startWriting(to url: URL) throws {
         let file = try AVAudioFile(forWriting: url, settings: engine.inputNode.outputFormat(forBus: 0).settings)
         lock.withLock {
             self.file = file
+            buffers = 0
             paused = false
             envelope = LevelEnvelope()
         }
@@ -315,6 +340,7 @@ private final class DictationInput: @unchecked Sendable {
         lock.withLock {
             defer { file = nil }
             guard let file else { return nil }
+            log.notice("dictation kept \(self.buffers, privacy: .public) buffers, engine running \(self.engine.isRunning, privacy: .public)")
             return Double(file.length) / file.processingFormat.sampleRate
         }
     }
@@ -323,6 +349,7 @@ private final class DictationInput: @unchecked Sendable {
         lock.withLock {
             guard let file, !paused else { return }
             try? file.write(from: buffer)
+            buffers += 1
             guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             var sum: Float = 0
             for index in 0..<Int(buffer.frameLength) { sum += samples[index] * samples[index] }
