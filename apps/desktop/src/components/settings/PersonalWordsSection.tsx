@@ -28,7 +28,7 @@ function WordForm({
 
   return (
     <form
-      className="flex items-center gap-2 py-1.5"
+      className="flex items-center gap-2 py-3"
       onSubmit={(e) => {
         e.preventDefault();
         if (!spelling.trim()) return;
@@ -83,14 +83,13 @@ export function PersonalWordsSection() {
   const save = (personalWords: PersonalWord[]) => updateSettings({ personalWords });
 
   return (
-    <SettingsSection id="personal-words" title="Personal words">
-      <SettingDescription className="mt-0 mb-1">
-        Dictation writes these exactly as you spell them. Add what it mishears under
-        “sounds like”. Kept on this device only.
-      </SettingDescription>
-
+    <SettingsSection
+      id="personal-words"
+      title="Personal words"
+      description="Dictation writes these exactly as you spell them. Add what it mishears under “sounds like”."
+    >
       {full ? (
-        <SettingDescription className="py-2">
+        <SettingDescription className="py-3">
           You’ve saved {MAX_PERSONAL_WORDS} words, the most dictation can hold.
         </SettingDescription>
       ) : (

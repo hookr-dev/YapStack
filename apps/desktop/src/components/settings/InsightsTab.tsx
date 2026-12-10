@@ -75,24 +75,23 @@ export function InsightsTab() {
 
   return (
     <>
-      <SettingRow
-        id="insights"
-        label="Live insights"
-        htmlFor="settings-insights"
-        description="AI commentary on the live transcript while you record."
-        control={
-          <Switch
-            id="settings-insights"
-            size="md"
-            checked={insights.enabled}
-            onCheckedChange={handleToggleEnabled}
-          />
-        }
-      />
-
-      {insights.enabled && (
-        <>
-          {/* Default Insight picker — drives session-start auto-load only. */}
+      <SettingsSection>
+        <SettingRow
+          id="insights"
+          label="Live insights"
+          htmlFor="settings-insights"
+          description="AI commentary on the live transcript while you record."
+          control={
+            <Switch
+              id="settings-insights"
+              size="md"
+              checked={insights.enabled}
+              onCheckedChange={handleToggleEnabled}
+            />
+          }
+        />
+        {/* Default Insight picker — drives session-start auto-load only. */}
+        {insights.enabled && (
           <SettingRow
             id="default-insight"
             label="Default insight"
@@ -116,10 +115,13 @@ export function InsightsTab() {
               </Select>
             }
           />
+        )}
+      </SettingsSection>
 
-          <div data-setting-id="insight-list" className="mt-9">
+      {insights.enabled && (
+        <>
+          <div data-setting-id="insight-list" className="flex flex-col gap-8">
             <SettingsSection
-              className="first:mt-0"
               title="Insights"
               footer={
                 hasSlots ? (
@@ -136,8 +138,8 @@ export function InsightsTab() {
               }
             >
               {hasSlots ? (
-                insights.slots.map((insight, index) => (
-                  <div key={insight.id} className={index > 0 ? "mt-4" : undefined}>
+                insights.slots.map((insight) => (
+                  <div key={insight.id}>
                     <InsightCard
                       insight={insight}
                       onUpdate={handleSlotUpdate}
@@ -146,7 +148,7 @@ export function InsightsTab() {
                   </div>
                 ))
               ) : (
-                <SettingDescription className="py-2">
+                <SettingDescription className="py-3">
                   No insights yet. An insight is a prompt that runs on the live
                   transcript as you record.
                 </SettingDescription>
@@ -155,13 +157,15 @@ export function InsightsTab() {
 
             {customSlots.length > 0 && (
               <AdvancedFold>
-                {customSlots.map((insight) => (
-                  <InsightCadenceKnobs
-                    key={insight.id}
-                    insight={insight}
-                    onUpdate={handleSlotUpdate}
-                  />
-                ))}
+                <SettingsSection>
+                  {customSlots.map((insight) => (
+                    <InsightCadenceKnobs
+                      key={insight.id}
+                      insight={insight}
+                      onUpdate={handleSlotUpdate}
+                    />
+                  ))}
+                </SettingsSection>
               </AdvancedFold>
             )}
           </div>

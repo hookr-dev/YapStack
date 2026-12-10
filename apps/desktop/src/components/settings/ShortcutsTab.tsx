@@ -240,7 +240,7 @@ export function ShortcutsTab() {
             ? `dictation slot "${conflict.label}"`
             : `"${conflict.label}"`;
         toast.error(
-          `${formatGlobalShortcutDisplay(binding)} is already bound to ${target}. Rebind it first.`,
+          `${formatGlobalShortcutDisplay(binding)} is already used by ${target}.`,
         );
         setRecordingId(null);
         return;
@@ -290,19 +290,21 @@ export function ShortcutsTab() {
   const hasAnyOverride = Object.keys(overrides).length > 0;
 
   return (
-    <div data-setting-id="shortcuts">
-      <SettingRow
-        label="Keyboard shortcuts"
-        description="Click a shortcut to change it. Global shortcuts work in any app."
-        control={
-          hasAnyOverride && (
-            <Button variant="quiet" size="compact" onClick={handleResetAll}>
-              <RotateCcw />
-              Reset all
-            </Button>
-          )
-        }
-      />
+    <div data-setting-id="shortcuts" className="flex flex-col gap-8">
+      <SettingsSection>
+        <SettingRow
+          label="Keyboard shortcuts"
+          description="Click a shortcut to change it. Global shortcuts work in any app."
+          control={
+            hasAnyOverride && (
+              <Button variant="quiet" size="compact" onClick={handleResetAll}>
+                <RotateCcw />
+                Reset all
+              </Button>
+            )
+          }
+        />
+      </SettingsSection>
 
       {groups.map((group) => (
         <SettingsSection key={group.category} title={group.category}>

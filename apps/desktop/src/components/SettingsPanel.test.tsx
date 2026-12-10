@@ -219,6 +219,22 @@ describe("SettingsPanel", () => {
     },
   );
 
+  // The page column owns the gap between groups; a section margin would let a
+  // wrapper around it change the gap again.
+  it.each(Object.keys(PAGE_ID) as Page[])(
+    "%s spaces its groups from the page column, not from section margins",
+    async (page) => {
+      render(<SettingsPanel />);
+      await openPage(page);
+      const body = activePanel().querySelector("h2")?.nextElementSibling;
+      expect(body?.className.split(" ")).toEqual(expect.arrayContaining(["flex-col", "gap-8"]));
+      const withMargin = [...activePanel().querySelectorAll("section")].filter((el) =>
+        /(^|\s)-?m[tby]?-/.test(el.className),
+      );
+      expect(withMargin.map((el) => el.className)).toEqual([]);
+    },
+  );
+
   it("opens each page's Advanced fold closed on every visit", async () => {
     render(<SettingsPanel />);
     await openPage("Recording");
