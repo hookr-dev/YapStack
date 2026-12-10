@@ -224,7 +224,7 @@ function WelcomeRow() {
         size="sm"
         variant="outline"
         className="text-xs gap-1.5"
-        onClick={() => setWelcomeVisibility("open")}
+        onClick={() => setWelcomeVisibility("open-at-start")}
       >
         <PlayCircle className="h-3.5 w-3.5" />
         Show the welcome

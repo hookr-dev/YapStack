@@ -9,7 +9,7 @@ import {
 
 const PLATFORM: Platform = isMac ? "macos" : isWindows ? "windows" : "other";
 
-/// The welcome checklist's rows, derived from live state. `micHeard` is the
+/// The setup rows, derived from live state. `micHeard` is the
 /// caller's in-memory mic test result.
 export function useSetupChecklist(micHeard = false): SetupRow[] {
   const enginePhase = useAppStore((s) => s.enginePhase);
@@ -26,7 +26,6 @@ export function useSetupChecklist(micHeard = false): SetupRow[] {
   const pasteBlocked = useAppStore((s) => s.pasteBlocked);
   const hasDictated = useAppStore((s) => s.dictationHistory.length > 0);
   const aiConnected = useAppStore((s) => s.settings.aiConfig.providers.some((p) => p.enabled));
-  const syncEnabled = useAppStore((s) => s.syncConfig.syncEnabled);
 
   return useMemo(
     () =>
@@ -43,7 +42,6 @@ export function useSetupChecklist(micHeard = false): SetupRow[] {
         automation,
         pasteBlocked,
         aiConnected,
-        syncEnabled,
       }),
     [
       enginePhase,
@@ -57,7 +55,6 @@ export function useSetupChecklist(micHeard = false): SetupRow[] {
       automation,
       pasteBlocked,
       aiConnected,
-      syncEnabled,
     ],
   );
 }

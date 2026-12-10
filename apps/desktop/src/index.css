@@ -487,6 +487,44 @@
   .view-enter {
     animation: viewFadeIn var(--duration-state) var(--ease-state);
   }
+  /* Setup flow: steps slide in the way they're going, a check draws itself,
+     and the "picked up" note leaves on its own. */
+  .setup-step-in {
+    animation: setupStepIn calc(var(--duration-state) * 1.6) var(--ease-state) both;
+  }
+  .setup-step-back {
+    animation: setupStepBack calc(var(--duration-state) * 1.6) var(--ease-state) both;
+  }
+  .setup-check path {
+    stroke-dasharray: 24;
+    stroke-dashoffset: 24;
+    animation: setupCheckDraw calc(var(--duration-state) * 1.5) 50ms var(--ease-state) forwards;
+  }
+  .setup-fade-out {
+    animation: setupFadeOut 400ms 3.5s ease forwards;
+  }
+  @keyframes setupStepIn {
+    from {
+      opacity: 0;
+      transform: translateX(14px);
+    }
+  }
+  @keyframes setupStepBack {
+    from {
+      opacity: 0;
+      transform: translateX(-14px);
+    }
+  }
+  @keyframes setupCheckDraw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  @keyframes setupFadeOut {
+    to {
+      opacity: 0;
+    }
+  }
   @keyframes viewFadeIn {
     from {
       opacity: 0;

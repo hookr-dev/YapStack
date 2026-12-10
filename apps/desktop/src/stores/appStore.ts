@@ -320,7 +320,10 @@ export type SettingsRequest =
   | "diagnostics"
   | null;
 
-export type WelcomeVisibility = "auto" | "open" | "closed";
+/// "auto" shows setup until it is finished, resuming where it was left. The
+/// "open-at-" values open it for this launch at its first screen (About) or at
+/// the first step with something off ("Finish setup", a stopped paste).
+export type WelcomeVisibility = "auto" | "closed" | "open-at-start" | "open-at-blocked";
 
 export interface OsPermissions {
   microphone: PermissionStatusDto;
@@ -676,6 +679,10 @@ interface AppState {
   /// Re-reads the mic, Accessibility, Automation and Screen Recording
   /// permissions without prompting.
   refreshPermissions: () => Promise<void>;
+  /// Reopens capture with the current settings, then re-reads permissions.
+  /// Opening the mic is what asks macOS for it, and what clears a Windows
+  /// privacy block once the switch is back on. Skipped during a recording.
+  restartCapture: () => Promise<void>;
   setPasteBlocked: (blocked: boolean) => void;
   setBufferInfo: (info: BufferStatusDto) => void;
   setModelDownloadProgress: (p: number | null) => void;
@@ -718,9 +725,9 @@ interface AppState {
    */
   settingsRequest: SettingsRequest;
   setSettingsRequest: (request: SettingsRequest) => void;
-  /** This launch's override of the welcome: `"auto"` shows it until
-   *  `completedFlows.initial` is set; `"open"` and `"closed"` come from About,
-   *  "Finish setup" and "Not now". Never persisted. */
+  /** This launch's override of setup: `"auto"` shows it until
+   *  `completedFlows.initial` is set; the others come from About, "Finish
+   *  setup", a stopped paste and "Not now". Never persisted. */
   welcomeVisibility: WelcomeVisibility;
   setWelcomeVisibility: (visibility: WelcomeVisibility) => void;
   setListFilter: (filter: ListFilter) => void;
@@ -2695,31 +2702,27 @@ function createAppStore() {
           partial.selectedMicDeviceId !== undefined ||
           partial.bufferMaxSeconds !== undefined;
 
-        // Don't restart capture during an active live transcription session —
-        // it would corrupt the in-progress recording.
-        if (
-          needsRestart &&
-          get().captureStatus?.state === "Capturing" &&
-          get().activeSessionId === null
-        ) {
-          const next = get().settings;
-          commands
-            .stopCapture()
-            .then(() =>
-              commands.startCapture(
-                next.selectedMicDeviceId,
-                effectiveCaptureSource(
-                  next.captureSource,
-                  get().screenCapturePermission,
-                ),
-                next.bufferMaxSeconds,
-              ),
-            )
-            .catch((e) => {
-              console.error("Failed to restart capture after settings change:", e);
-              toast.error("Failed to restart capture");
-            });
+        if (needsRestart && get().captureStatus?.state === "Capturing") {
+          void get().restartCapture();
         }
+      },
+
+      restartCapture: async () => {
+        // A restart during a live session would corrupt the recording.
+        if (get().activeSessionId !== null) return;
+        const { settings, screenCapturePermission } = get();
+        try {
+          await commands.stopCapture();
+          await commands.startCapture(
+            settings.selectedMicDeviceId,
+            effectiveCaptureSource(settings.captureSource, screenCapturePermission),
+            settings.bufferMaxSeconds,
+          );
+        } catch (e) {
+          console.error("Failed to restart capture:", e);
+          toast.error("Failed to restart capture");
+        }
+        await get().refreshPermissions();
       },
 
       clearAllSessions: async () => {

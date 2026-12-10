@@ -1,80 +1,139 @@
-/// Copy for the first-run welcome checklist. Owner-ruled strings live here so
-/// tests reference the constants rather than restating the words.
+/// Copy for the first-run setup flow. Owner-ruled strings live here so tests
+/// reference the constants rather than restating the words.
+
+export const SETUP_LABEL = "YapStack setup";
+export const NOT_NOW = "Not now";
+export const BACK = "Back";
+export const CONTINUE = "Continue";
+export const SKIP = "Skip";
+export const SKIP_FOR_NOW = "Skip for now";
+export const RESUMED = "Picked up where you left off.";
+export const PROGRESS_LABEL = "Setup progress";
+export const SPEECH_CHIP = "Speech model";
 
 export const WELCOME_TITLE = "Welcome to YapStack";
-export const WELCOME_LEAD =
-  "Check these and you're ready. Everything after the first two can wait.";
+export const WELCOME_BODY =
+  "It transcribes your meetings, types what you say into any app, and can rewind the last few minutes.";
+export const WELCOME_NOTE =
+  "Setup takes about a minute.";
+export const GET_STARTED = "Get started";
 
-export const SPEECH_TITLE = "Speech recognition";
-export const SPEECH_DONE = (size: string | null) =>
-  size ? `Ready · ${size} on this computer` : "Ready on this computer";
+export const MIC_TITLE = "Let YapStack hear you";
+export const MIC_TITLE_WINDOWS = "Check your microphone";
+export const MIC_BODY = "YapStack listens only when you record, dictate, or turn on Rewind.";
+export const MIC_BODY_WINDOWS =
+  "Say a few words. Meetings capture both sides; no extra permission is needed.";
+export const MIC_ALLOW = "Allow mic";
+export const MIC_ASKING = "Waiting for your answer…";
+export const MIC_NOTHING_RECORDED = "Nothing is recorded during this check.";
+export const MIC_SAY_SOMETHING = "Say something to test it.";
+export const MIC_HEARD = "YapStack can hear you.";
+export const MIC_OFF = "The mic is off for YapStack.";
+export const MIC_OFF_HOW =
+  "In System Settings › Privacy & Security › Microphone, turn on YapStack.";
+export const MIC_WAITING = "Waiting for the change in System Settings…";
+export const DEFAULT_DEVICE = "System Default";
+export const DEVICE_LABEL = "Microphone";
 
-export const MIC_TITLE = "Your mic";
-export const MIC_OPEN = "Say a few words to check that YapStack can hear you.";
-export const MIC_TEST = "Test your mic";
-export const MIC_LISTENING = "Listening. Say something.";
-export const MIC_DONE = "YapStack can hear you";
-export const MIC_BLOCKED = "Your mic is turned off for YapStack in System Settings.";
-
-export const WINDOWS_MIC_TITLE = "Windows is blocking your mic";
+export const WINDOWS_MIC_TITLE = "Check Windows mic access";
 export const WINDOWS_MIC_BODY =
-  "Turn on 'Let desktop apps access your microphone', then come back.";
+  "Windows has one switch that lets desktop apps use the microphone. YapStack needs it on.";
+export const WINDOWS_MIC_SWITCH = "Let desktop apps access your microphone";
+export const WINDOWS_MIC_WHERE = "Settings › Privacy & security › Microphone";
+export const WINDOWS_MIC_ON = "On";
+export const WINDOWS_MIC_OFF = "Off";
+export const WINDOWS_MIC_BLOCKED =
+  "Windows is blocking the mic for desktop apps. Turn this switch on.";
+export const WINDOWS_MIC_WAITING = "Waiting for the change in Windows Settings…";
 
-export const DICTATION_TITLE = "Your first dictation";
-export const DICTATION_HOLD = (key: string) =>
-  `Hold ${key} in any app, speak, then let go. Your words are typed where you were.`;
-export const DICTATION_TOGGLE = (key: string) =>
-  `Press ${key} in any app, speak, then press it again. Your words are typed where you were.`;
-export const DICTATION_OFF = "Dictation is off.";
-export const DICTATION_TURN_ON = "Turn on dictation";
-export const DICTATION_DONE = "You've dictated";
+export const SYSTEM_AUDIO_TITLE = "Hear the other side of calls";
+export const SYSTEM_AUDIO_BODY =
+  "To record what others say, YapStack needs system audio. macOS lists this under Screen & System Audio Recording; YapStack never captures your screen.";
+export const SYSTEM_AUDIO_YOU = "Your voice";
+export const SYSTEM_AUDIO_YOU_FROM = "From the microphone";
+export const SYSTEM_AUDIO_OTHERS = "Everyone else on the call";
+export const SYSTEM_AUDIO_OTHERS_FROM = "From system audio";
+export const READY = "Ready";
+export const NOT_SET_UP = "Not set up";
+export const ALLOWED = "Allowed";
+export const OFF = "Off";
+export const SYSTEM_AUDIO_ALLOW = "Allow…";
+export const SYSTEM_AUDIO_NOTE_OPEN = "Optional. Without it, meeting recordings only have your side.";
+export const SYSTEM_AUDIO_NOTE_ASKED =
+  "If you allowed it, macOS applies this after YapStack reopens. You can do that at the end of setup.";
+export const SYSTEM_AUDIO_NOTE_OFF =
+  "Recordings will use your mic only. Change this in Settings › Recording.";
 
-export const SYSTEM_AUDIO_TITLE = "This computer's sound";
-export const SYSTEM_AUDIO_OPEN =
-  "To hear the other side of calls, macOS needs Screen Recording allowed. Until then, recordings use your mic only.";
-export const SYSTEM_AUDIO_DONE = "Allowed";
-export const SYSTEM_AUDIO_ALLOW = "Allow";
-export const SYSTEM_AUDIO_BLOCKED =
-  "Screen Recording is off for YapStack, so recordings use your mic only.";
+export const SPEECH_TITLE = "Download speech recognition";
+export const SPEECH_BODY =
+  "Speech turns into text on this computer, so YapStack downloads its speech model once.";
+export const SPEECH_SIZE = "Size";
+export const SPEECH_SIZE_VALUE = (size: string) => `${size}, downloaded once`;
+export const SPEECH_FROM = "From";
+export const SPEECH_PROGRESS = (percent: number, of: string | null) =>
+  of ? `${percent}% of ${of}` : `${percent}%`;
+export const SPEECH_PREPARING = "Getting speech ready…";
+export const SPEECH_READY = "Ready";
+export const SPEECH_BACKGROUND = "You can keep going. It finishes in the background.";
+export const SPEECH_FAILED = "The download stopped.";
+export const TRY_AGAIN = "Try again";
 
-export const PASTE_TITLE = "Paste into other apps";
-export const PASTE_OPEN =
-  "Dictation pastes your words by pressing ⌘V for you. macOS needs Accessibility allowed for that, and asks about System Events on the first paste.";
-export const PASTE_ROW_BLOCKED = "macOS is stopping YapStack from pasting.";
-export const PASTE_DONE = "Allowed";
+export const PRACTICE_TITLE = "Try your first dictation";
+export const PRACTICE_BODY =
+  "Hold the shortcut, say a sentence, then let go. Your words land where the cursor is.";
+export const PRACTICE_TOGGLE_BODY =
+  "Press the shortcut, say a sentence, then press it again. Your words land where the cursor is.";
+export const PRACTICE_FIELD = "Practice box";
+export const PRACTICE_PLACEHOLDER = "Click here, then hold the shortcut and talk.";
+export const PRACTICE_HINT = "Hold the keys, or hold this:";
+export const HOLD_TO_TALK = "Hold to talk";
+export const PRACTICE_NEEDS_MIC = "Dictation needs the microphone.";
+export const SET_UP_MIC = "Set up mic";
+export const PRACTICE_WAITING = "Getting speech ready…";
+export const PRACTICE_OFF = "Dictation is off.";
+export const TURN_ON = "Turn on";
+export const PRACTICE_DONE = "That's it. It works the same in any app.";
+export const HUD_DICTATING = "Dictating";
+export const HUD_TRANSCRIBING = "Transcribing";
+export const HUD_PASTED = "Pasted";
+export const HUD_NO_SPEECH = "Hold a little longer while you talk";
+export const HUD_NO_INPUT = "No audio detected";
+export const HUD_FAILED = "That didn't work. Try again.";
+
+export const PASTE_ASK = "Let YapStack paste into other apps";
+export const PASTE_ASK_OPEN =
+  "macOS needs Accessibility allowed for this. Until then, your words are copied.";
+export const PASTE_ASK_OFF = "Off. Your words are copied, then you press ⌘V.";
+
+export const AI_TITLE = "Rewrite with AI, if you want";
+export const AI_BODY = "A model you choose can tidy dictations and summarize meetings.";
+export const AI_SKIP = "Continue without AI";
+
+export const DONE_TITLE = "You're set";
+export const DONE_WHERE = (where: string) => `YapStack is in the ${where}`;
+export const DONE_WHERE_MAC = "menu bar";
+export const DONE_WHERE_WINDOWS = "system tray, next to the clock";
+export const DONE_WHERE_NOTE = "Click its icon to record, turn on Rewind, or see recent dictations.";
+export const DONE_DICTATES = "dictates into any app";
+export const DONE_DICTATES_NOTE = "Change shortcuts in Settings › Dictation.";
+export const DONE_PASTES = "Pastes into other apps";
+export const DONE_PASTES_NOTE = "Your words land where the cursor is.";
+export const DONE_COPIES = "Copies your words";
+export const DONE_COPIES_NOTE = "Press ⌘V to paste. Allow pasting in Settings › Dictation.";
+export const DONE_REOPEN = "Reopen once for call audio";
+export const DONE_REOPEN_NOTE = "macOS turns on system audio after YapStack reopens.";
+export const QUIT_AND_REOPEN = "Quit & reopen";
+export const START = "Start using YapStack";
+
+export const FINISH_SETUP = "Finish setup";
+export const FINISH_SETUP_LABEL = (left: number) => `Finish setup, ${left} left`;
+
+/// Shared with the status card and the stopped-paste toast.
+export const HELPER_STEP = "Turn on YapStack in the list, then come back.";
+export const OPEN_SYSTEM_SETTINGS = "Open System Settings";
+export const OPEN_WINDOWS_SETTINGS = "Open Windows Settings";
 
 export const PASTE_BLOCKED_TITLE = "Paste needs your permission";
 export const PASTE_BLOCKED_BODY =
   "Your words were copied instead. Allow YapStack in System Settings, then paste with ⌘V.";
 export const PASTE_BLOCKED_ACTION = "Show me how";
-
-export const HELPER_STEP = "Turn on YapStack in the list, then come back.";
-export const HELPER_STEP_RELAUNCH =
-  "Turn on YapStack in the list, then quit and reopen YapStack.";
-export const OPEN_SYSTEM_SETTINGS = "Open System Settings";
-export const OPEN_WINDOWS_SETTINGS = "Open Windows settings";
-export const QUIT_AND_REOPEN = "Quit and reopen";
-
-export const AI_TITLE = "AI rewrite";
-export const AI_OPEN =
-  "Tidy dictations and summarize recordings with a provider you choose. It stays off until you connect one.";
-export const AI_CONNECT = "Connect a provider";
-export const AI_DONE = "A provider is connected";
-
-export const SYNC_TITLE = "Use on more than one device";
-export const SYNC_OPEN =
-  "Sync keeps your notes the same everywhere, end-to-end encrypted to a relay you run.";
-export const SYNC_SET_UP = "Set up sync";
-export const SYNC_DONE = "Sync is on";
-
-export const OPTIONAL = "Optional";
-
-export const START = "Start using YapStack";
-export const FINISH_LATER = "Finish later";
-export const NOT_NOW = "Not now";
-export const YOURE_SET = (record: string, dictate: string) =>
-  `You're set. New recording: ${record}. Dictate: ${dictate}.`;
-export const WHAT_LEAVES_LINK = "What leaves this computer";
-export const ANALYTICS_CHANGE = "Change";
-
-export const FINISH_SETUP = (left: number) => `Finish setup · ${left} left`;

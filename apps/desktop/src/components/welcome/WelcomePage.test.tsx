@@ -1,4 +1,4 @@
-import { render, screen, within, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -12,7 +12,9 @@ import {
 } from "@/test/tauri-mocks";
 import { setupMatchMedia } from "@/test/match-media";
 import { DEFAULT_AI_CONFIG } from "@/lib/ai";
+import { focusedDictationTarget } from "@/lib/dictation-target";
 import { DEFAULT_DICTATION_SETTINGS, useAppStore } from "@/stores/appStore";
+import { ANALYTICS_LABEL } from "@/components/settings/privacy-copy";
 import { WelcomePage } from "./WelcomePage";
 import { FinishSetupEntry } from "./FinishSetupEntry";
 import { AboutTab } from "@/components/settings/AboutTab";
@@ -24,18 +26,21 @@ vi.mock("@tauri-apps/api/window", () => tauriWindowMock());
 vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
 vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: vi.fn().mockResolvedValue("1.0.0") }));
+vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: vi.fn() }));
 vi.mock("@/lib/db-backend", () => tauriSqlMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
 const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: fetchMock }));
 
 const initial = useAppStore.getState();
+const FINISHED = { initial: "2026-01-01T00:00:00.000Z" };
 
 function seed(completedFlows: Record<string, string> = {}) {
   useAppStore.setState({
     ...initial,
     welcomeVisibility: "auto",
     enginePhase: "ready",
+    osPermissions: { microphone: "Granted", accessibility: "Unavailable", automation: "Unavailable" },
     settings: {
       ...initial.settings,
       onboarding: { completedFlows },
@@ -43,6 +48,14 @@ function seed(completedFlows: Record<string, string> = {}) {
       dictation: DEFAULT_DICTATION_SETTINGS,
     },
   });
+}
+
+function heading() {
+  return screen.getByRole("heading", { level: 1 }).textContent;
+}
+
+async function press(name: string) {
+  await userEvent.click(screen.getByRole("button", { name }));
 }
 
 beforeEach(() => {
@@ -53,18 +66,17 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-describe("WelcomePage", () => {
-  it("shows on first launch with each setup row", () => {
+describe("setup", () => {
+  it("opens on the welcome screen at first launch", () => {
     seed();
     render(<WelcomePage />);
-    expect(screen.getByRole("dialog", { name: copy.WELCOME_TITLE })).toBeInTheDocument();
-    for (const title of [copy.SPEECH_TITLE, copy.MIC_TITLE, copy.DICTATION_TITLE, copy.AI_TITLE, copy.SYNC_TITLE]) {
-      expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
-    }
+    expect(screen.getByRole("dialog", { name: copy.SETUP_LABEL })).toBeInTheDocument();
+    expect(heading()).toBe(copy.WELCOME_TITLE);
+    expect(screen.getByRole("progressbar", { name: copy.PROGRESS_LABEL })).toHaveAttribute("aria-valuenow", "1");
   });
 
   it("never shows to an existing user", () => {
-    seed({ initial: "2026-01-01T00:00:00.000Z" });
+    seed(FINISHED);
     render(<WelcomePage />);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -73,40 +85,59 @@ describe("WelcomePage", () => {
     seed();
     const before = useAppStore.getState().settings;
     render(<WelcomePage />);
-    await userEvent.click(screen.getByRole("button", { name: copy.NOT_NOW }));
+    await press(copy.GET_STARTED);
+    await press(copy.NOT_NOW);
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(useAppStore.getState().settings).toBe(before);
   });
 
-  it("labels the primary button by whether the required rows are done", async () => {
+  it("walks forward and back through one decision per step", async () => {
     seed();
     render(<WelcomePage />);
-    // The mic hasn't been tested yet.
-    await userEvent.click(screen.getByRole("button", { name: copy.FINISH_LATER }));
+    await press(copy.GET_STARTED);
+    expect(heading()).toBe(copy.MIC_TITLE_WINDOWS);
+    expect(screen.getByRole("button", { name: copy.CONTINUE })).toBeDisabled();
 
-    expect(useAppStore.getState().settings.onboarding.completedFlows.initial).toEqual(expect.any(String));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await press(copy.SKIP);
+    expect(heading()).toBe(copy.SPEECH_TITLE);
+    expect(screen.getByText(copy.SPEECH_READY)).toBeInTheDocument();
+    await press(copy.BACK);
+    expect(heading()).toBe(copy.MIC_TITLE_WINDOWS);
   });
 
-  it("says Start using YapStack once a dictation has proven the mic", () => {
+  it("the mic check moves on once it hears a voice", async () => {
     seed();
-    useAppStore.setState({
-      dictationHistory: [{ id: "d1" }] as never,
-    });
+    const { commands } = await import("@/lib/tauri");
+    vi.mocked(commands.peekCaptureEnergy).mockResolvedValue({ status: "ok", data: { mic_rms: 0.05, system_rms: 0 } });
     render(<WelcomePage />);
-    expect(screen.getByRole("button", { name: copy.START })).toBeInTheDocument();
+    await press(copy.GET_STARTED);
+
+    expect(await screen.findByText(copy.MIC_HEARD, {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: copy.CONTINUE })).toBeEnabled();
   });
 
-  it("marks the first row that still needs the person", () => {
+  it("shows the model download on later steps and keeps going in the background", async () => {
     seed();
+    useAppStore.setState({ enginePhase: "downloading", modelDownloadProgress: 42 });
     render(<WelcomePage />);
-    const current = screen.getAllByRole("listitem").find((li) => li.getAttribute("aria-current") === "step");
-    expect(current).toHaveTextContent(copy.MIC_TITLE);
+    expect(screen.getByText(copy.SPEECH_CHIP)).toBeInTheDocument();
+    expect(screen.getByText("42%")).toBeInTheDocument();
+    await press(copy.GET_STARTED);
+    await press(copy.SKIP);
+
+    expect(heading()).toBe(copy.SPEECH_TITLE);
+    expect(screen.queryByText(copy.SPEECH_CHIP)).not.toBeInTheDocument();
+    expect(screen.getByText(copy.SPEECH_BACKGROUND)).toBeInTheDocument();
+    await press(copy.CONTINUE);
+    expect(heading()).toBe(copy.PRACTICE_TITLE);
+    expect(screen.getByText(copy.PRACTICE_WAITING)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: copy.PRACTICE_FIELD })).toBeDisabled();
   });
 
-  it("About reopens it for an existing user", async () => {
-    seed({ initial: "2026-01-01T00:00:00.000Z" });
+  it("About reopens it at the welcome screen for an existing user, writing nothing", async () => {
+    seed(FINISHED);
+    useAppStore.setState({ dictationHistory: [{ id: "d1" }] as never });
     const before = useAppStore.getState().settings;
     render(
       <>
@@ -114,14 +145,41 @@ describe("WelcomePage", () => {
         <WelcomePage />
       </>,
     );
-    await userEvent.click(screen.getByRole("button", { name: "Show the welcome" }));
+    await press("Show the welcome");
 
-    expect(screen.getByRole("dialog", { name: copy.WELCOME_TITLE })).toBeInTheDocument();
+    expect(heading()).toBe(copy.WELCOME_TITLE);
     expect(useAppStore.getState().settings).toBe(before);
+  });
+
+  it("finishing marks setup done and keeps analytics on by default", async () => {
+    seed();
+    useAppStore.setState({ dictationHistory: [{ id: "d1" }] as never });
+    render(<WelcomePage />);
+    // A dictation from an earlier launch resumes past the mic and practice.
+    expect(heading()).toBe(copy.AI_TITLE);
+    expect(screen.getByText(copy.RESUMED)).toBeInTheDocument();
+    await press(copy.AI_SKIP);
+
+    expect(heading()).toBe(copy.DONE_TITLE);
+    expect(screen.getByRole("switch", { name: ANALYTICS_LABEL })).toBeChecked();
+    await press(copy.START);
+    expect(useAppStore.getState().settings.onboarding.completedFlows.initial).toEqual(expect.any(String));
+    expect(useAppStore.getState().settings.analyticsEnabled).toBe(true);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("turning analytics off on the last step saves it", async () => {
+    seed();
+    useAppStore.setState({ dictationHistory: [{ id: "d1" }] as never });
+    render(<WelcomePage />);
+    await press(copy.AI_SKIP);
+    await userEvent.click(screen.getByRole("switch", { name: ANALYTICS_LABEL }));
+    expect(useAppStore.getState().settings.analyticsEnabled).toBe(false);
   });
 
   it("connects an AI provider inline with the Settings Connect flow", async () => {
     seed();
+    useAppStore.setState({ dictationHistory: [{ id: "d1" }] as never });
     fetchMock.mockResolvedValue({
       ok: true,
       status: 200,
@@ -129,76 +187,96 @@ describe("WelcomePage", () => {
     } as unknown as Response);
     render(<WelcomePage />);
 
-    await userEvent.click(screen.getByRole("button", { name: copy.AI_CONNECT }));
-    await userEvent.click(screen.getByRole("button", { name: "Connect Ollama" }));
+    await press("Connect Ollama");
     expect(await screen.findByText("Ollama is connected and lists 1 model.")).toBeInTheDocument();
-    await userEvent.click(
-      screen.getByRole("switch", {
-        name: /Use this model for dictation AI rewrite \(Clean & Focus, Engineer\)/,
-      }),
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+    await press("Done");
 
-    const { aiConfig, dictation } = useAppStore.getState().settings;
-    expect(aiConfig.providers).toEqual([
+    expect(useAppStore.getState().settings.aiConfig.providers).toEqual([
       expect.objectContaining({ kind: "ollama", label: "Ollama", enabled: true }),
     ]);
-    expect(dictation.slots.map((s) => s.model)).toEqual(["off", "inherit", "inherit"]);
-    const aiRow = screen.getByRole("heading", { name: copy.AI_TITLE }).closest("li")!;
-    expect(within(aiRow).getByText(copy.AI_DONE)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: copy.CONTINUE })).toBeInTheDocument();
+  });
+});
+
+describe("the practice dictation", () => {
+  async function toPractice() {
+    render(<WelcomePage />);
+    await press(copy.GET_STARTED);
+    await press(copy.SKIP);
+    await press(copy.CONTINUE);
+    expect(heading()).toBe(copy.PRACTICE_TITLE);
+  }
+
+  it("shows the shortcut as keycaps that light while the keys are held", async () => {
+    seed();
+    await toPractice();
+    const keys = screen.getByRole("img", { name: "Control+Shift+D" });
+    expect(keys).toHaveTextContent("Ctrl");
+    const user = userEvent.setup();
+    await user.keyboard("{Control>}");
+    expect(keys.querySelector(".bg-primary")).toHaveTextContent("Ctrl");
+    await user.keyboard("{/Control}");
+    expect(keys.querySelector(".bg-primary")).toBeNull();
   });
 
-  it("cancelling a failed connect saves nothing and leaves dictation without AI", async () => {
+  it("Hold to Talk runs the real dictation start and stop", async () => {
     seed();
-    fetchMock.mockRejectedValue(new Error("Connection refused"));
-    render(<WelcomePage />);
+    await toPractice();
+    const starts: unknown[] = [];
+    const stops: unknown[] = [];
+    const onStart = (e: Event) => starts.push((e as CustomEvent).detail);
+    const onStop = () => stops.push(true);
+    window.addEventListener("yapstack:dictation-start", onStart);
+    window.addEventListener("yapstack:dictation-stop", onStop);
 
-    await userEvent.click(screen.getByRole("button", { name: copy.AI_CONNECT }));
-    await userEvent.click(screen.getByRole("button", { name: "Connect Ollama" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Is Ollama running?");
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    const user = userEvent.setup();
+    await user.pointer({ keys: "[MouseLeft>]", target: screen.getByRole("button", { name: copy.HOLD_TO_TALK }) });
+    expect(starts).toEqual([{ slotId: DEFAULT_DICTATION_SETTINGS.slots[0].id }]);
+    expect(screen.getByRole("textbox", { name: copy.PRACTICE_FIELD })).toHaveFocus();
+    await user.pointer({ keys: "[/MouseLeft]" });
+    expect(stops).toHaveLength(1);
 
-    const { aiConfig, dictation } = useAppStore.getState().settings;
-    expect(aiConfig.providers).toEqual([]);
-    expect(dictation.slots.map((s) => s.model)).toEqual(["off", "off", "off"]);
+    window.removeEventListener("yapstack:dictation-start", onStart);
+    window.removeEventListener("yapstack:dictation-stop", onStop);
   });
 
-  it("sync links out to the setup wizard in Settings", async () => {
+  it("types a dictation into the focused practice field and celebrates once", async () => {
     seed();
-    render(<WelcomePage />);
-    await userEvent.click(screen.getByRole("button", { name: copy.SYNC_SET_UP }));
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    await toPractice();
+    const field = screen.getByRole("textbox", { name: copy.PRACTICE_FIELD });
+    expect(focusedDictationTarget()).toBeNull();
+    act(() => field.focus());
 
-    const state = useAppStore.getState();
-    expect(state.settingsRequest).toBe("sync-setup");
-    expect(state.currentView).toBe("settings");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => focusedDictationTarget()?.("Remind me to send the deck"));
+    expect(await screen.findByText(copy.PRACTICE_DONE)).toBeInTheDocument();
+    expect(field).toHaveValue("Remind me to send the deck");
+    expect(screen.getByRole("button", { name: copy.CONTINUE })).toBeEnabled();
+
+    act(() => field.blur());
+    expect(focusedDictationTarget()).toBeNull();
   });
 
-  it("discloses the speech model's download size and host while it downloads", () => {
+  it("asks to turn dictation on when it is off", async () => {
     seed();
-    useAppStore.setState({
-      enginePhase: "downloading",
-      modelDownloadProgress: 42,
-      parakeetModels: [
-        { variant: "TdtV3Int8", downloaded: false, approximate_size_bytes: 640_000_000 },
-      ] as never,
-      recommendedParakeetVariant: "TdtV3Int8",
-    });
-    render(<WelcomePage />);
-    expect(screen.getByText("Speech recognition is a one-time 640 MB download from huggingface.co.")).toBeInTheDocument();
-    expect(screen.getByText("Downloading · 42%")).toBeInTheDocument();
+    useAppStore.setState((s) => ({
+      settings: { ...s.settings, dictation: { ...s.settings.dictation, enabled: false } },
+    }));
+    await toPractice();
+    await press(copy.TURN_ON);
+    expect(useAppStore.getState().settings.dictation.enabled).toBe(true);
   });
 });
 
 describe("FinishSetupEntry", () => {
-  it("stays hidden while every required row works", () => {
-    seed({ initial: "2026-01-01T00:00:00.000Z" });
+  it("stays hidden while nothing is off", () => {
+    seed(FINISHED);
     render(<FinishSetupEntry />);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("appears when a required row breaks for an existing user and reopens the welcome", async () => {
-    seed({ initial: "2026-01-01T00:00:00.000Z" });
+  it("appears when something breaks for an existing user and opens setup at that step", async () => {
+    seed(FINISHED);
     useAppStore.setState({ enginePhase: "error" });
     render(
       <>
@@ -206,12 +284,12 @@ describe("FinishSetupEntry", () => {
         <WelcomePage />
       </>,
     );
-    await userEvent.click(screen.getByRole("button", { name: copy.FINISH_SETUP(1) }));
-    expect(screen.getByRole("dialog", { name: copy.WELCOME_TITLE })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: copy.FINISH_SETUP_LABEL(1) }));
+    expect(heading()).toBe(copy.SPEECH_TITLE);
   });
 
   it("never shows during a recording", () => {
-    seed({ initial: "2026-01-01T00:00:00.000Z" });
+    seed(FINISHED);
     useAppStore.setState({ enginePhase: "error", liveTranscriptionActive: true });
     render(<FinishSetupEntry />);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
