@@ -4,15 +4,13 @@ import { useAppStore } from "@/stores/appStore";
 import type { PersonalWord } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   MAX_PERSONAL_WORDS,
   addSoundsLike,
   canAddWord,
   parseSoundsLike,
 } from "@/lib/personalWords";
-
-const FIELD = "!h-6 rounded border-border px-2 text-xs shadow-none md:text-xs";
+import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
 
 function WordForm({
   initial,
@@ -30,7 +28,7 @@ function WordForm({
 
   return (
     <form
-      className="flex items-center gap-1.5"
+      className="flex items-center gap-2 py-1.5"
       onSubmit={(e) => {
         e.preventDefault();
         if (!spelling.trim()) return;
@@ -48,25 +46,27 @@ function WordForm({
       }}
     >
       <Input
+        density="compact"
         aria-label="Spelling"
         placeholder="Word or phrase"
         value={spelling}
         onChange={(e) => setSpelling(e.target.value)}
         autoFocus={!!initial}
-        className={`${FIELD} w-[140px] shrink-0`}
+        className="w-40 shrink-0"
       />
       <Input
+        density="compact"
         aria-label="Sounds like"
         placeholder="Sounds like (optional)"
         value={soundsLike}
         onChange={(e) => setSoundsLike(e.target.value)}
-        className={`${FIELD} min-w-0 flex-1`}
+        className="min-w-0 flex-1"
       />
-      <Button type="submit" variant="outline" size="xs" disabled={!spelling.trim()}>
+      <Button type="submit" variant="secondary" size="compact" disabled={!spelling.trim()}>
         {submitLabel}
       </Button>
       {onCancel && (
-        <Button type="button" variant="ghost" size="xs" onClick={onCancel}>
+        <Button type="button" variant="quiet" size="compact" onClick={onCancel}>
           Cancel
         </Button>
       )}
@@ -83,19 +83,16 @@ export function PersonalWordsSection() {
   const save = (personalWords: PersonalWord[]) => updateSettings({ personalWords });
 
   return (
-    <div data-setting-id="personal-words" className="space-y-2">
-      <div>
-        <Label className="text-xs text-muted-foreground">Your words</Label>
-        <p className="text-[11px] text-muted-foreground mt-0.5">
-          Dictation writes these exactly as you spell them. Add what it mishears under
-          “sounds like”. Kept on this device only.
-        </p>
-      </div>
+    <SettingsSection id="personal-words" title="Personal words">
+      <SettingDescription className="mt-0 mb-1">
+        Dictation writes these exactly as you spell them. Add what it mishears under
+        “sounds like”. Kept on this device only.
+      </SettingDescription>
 
       {full ? (
-        <p className="text-[11px] text-muted-foreground">
+        <SettingDescription className="py-2">
           You’ve saved {MAX_PERSONAL_WORDS} words, the most dictation can hold.
-        </p>
+        </SettingDescription>
       ) : (
         <WordForm
           submitLabel="Add"
@@ -104,10 +101,10 @@ export function PersonalWordsSection() {
       )}
 
       {words.length > 0 && (
-        <ul className="max-h-64 overflow-y-auto rounded-lg border divide-y divide-border">
+        <ul className="max-h-64 overflow-y-auto">
           {words.map((word) =>
             word.id === editingId ? (
-              <li key={word.id} className="px-2 py-1.5">
+              <li key={word.id}>
                 <WordForm
                   initial={word}
                   submitLabel="Save"
@@ -125,42 +122,45 @@ export function PersonalWordsSection() {
                 />
               </li>
             ) : (
-              <li key={word.id} className="group flex items-center gap-2 px-2.5 py-1.5">
-                <span className="text-xs font-medium truncate shrink-0 max-w-[45%]">
-                  {word.spelling}
-                </span>
-                {word.soundsLike.length > 0 && (
-                  <span
-                    className="text-[11px] text-muted-foreground truncate min-w-0"
-                    title={word.soundsLike.join(", ")}
-                  >
-                    sounds like {word.soundsLike.join(", ")}
-                  </span>
-                )}
-                <div className="ml-auto flex shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`Edit ${word.spelling}`}
-                    onClick={() => setEditingId(word.id)}
-                  >
-                    <Pencil />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`Delete ${word.spelling}`}
-                    className="hover:text-destructive"
-                    onClick={() => save(words.filter((w) => w.id !== word.id))}
-                  >
-                    <Trash2 />
-                  </Button>
-                </div>
+              <li key={word.id}>
+                <SettingRow
+                  className="group"
+                  label={<span className="truncate">{word.spelling}</span>}
+                  description={
+                    word.soundsLike.length > 0 && (
+                      <span className="line-clamp-1" title={word.soundsLike.join(", ")}>
+                        sounds like {word.soundsLike.join(", ")}
+                      </span>
+                    )
+                  }
+                  control={
+                    <div className="flex opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Edit ${word.spelling}`}
+                        className="text-muted-foreground"
+                        onClick={() => setEditingId(word.id)}
+                      >
+                        <Pencil />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Delete ${word.spelling}`}
+                        className="text-muted-foreground hover:text-destructive"
+                        onClick={() => save(words.filter((w) => w.id !== word.id))}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  }
+                />
               </li>
             ),
           )}
         </ul>
       )}
-    </div>
+    </SettingsSection>
   );
 }

@@ -11,11 +11,13 @@ import { trackDictationSlotCreated, trackDictationSlotDeleted, trackDictationSlo
 import { Switch } from "@/components/ui/switch";
 import { ModelPicker } from "@/components/ai/ModelPicker";
 import { inheritTarget } from "@/lib/ai-config";
-import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
 import { Slider } from "@/components/ui/slider";
 import { AdvancedFold } from "./AdvancedFold";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { KbdKeys } from "@/components/ui/kbd";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -30,15 +32,21 @@ import {
 } from "@/lib/shortcuts";
 import { toast } from "sonner";
 import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
-import { cn, formatGlobalShortcutDisplay } from "@/lib/utils";
+import { formatGlobalShortcutDisplay, shortcutKeys } from "@/lib/utils";
 import { Plus, Trash2 } from "lucide-react";
 import { PersonalWordsSection } from "./PersonalWordsSection";
+import { SettingRow, SettingsSection } from "./SettingRow";
 
 const OUTPUT_ACTION_LABELS: Record<DictationOutputAction, string> = {
   paste: "Paste",
   clipboard: "Clipboard Only",
   "new-note": "New Note",
 };
+
+const ACTIVATION_OPTIONS: { value: DictationActivationMode; label: string }[] = [
+  { value: "hold", label: "Hold" },
+  { value: "toggle", label: "Toggle" },
+];
 
 function KeybindRecorder({
   slotId,
@@ -66,12 +74,19 @@ function KeybindRecorder({
   }
 
   return (
-    <button
+    <Button
+      variant="ghost"
+      size="compact"
+      aria-label={formatGlobalShortcutDisplay(binding)}
       onClick={() => setRecording(true)}
-      className="inline-flex items-center justify-center rounded border px-1.5 py-1 keybind-display text-xs min-w-[56px] transition-colors border-border bg-background text-foreground hover:bg-muted cursor-pointer"
+      className="min-w-22 justify-end px-1"
     >
-      {formatGlobalShortcutDisplay(binding)}
-    </button>
+      {binding ? (
+        <KbdKeys keys={shortcutKeys(binding)} />
+      ) : (
+        <span className="text-muted-foreground">Not set</span>
+      )}
+    </Button>
   );
 }
 
@@ -157,10 +172,11 @@ function KeybindCaptureInline({
   }, []);
 
   return (
-    <div ref={containerRef} className="flex items-center gap-1">
-      <span className="inline-flex items-center justify-center rounded border-2 border-primary bg-primary/5 px-1.5 py-1 keybind-display text-xs min-w-[56px] animate-pulse text-primary">
-        {pendingDisplay ?? "Press keys..."}
-      </span>
+    <div
+      ref={containerRef}
+      className="inline-flex h-6 min-w-22 items-center justify-center rounded-sm px-2 text-muted-foreground ring-2 ring-ring"
+    >
+      {pendingDisplay ?? "Press keys..."}
     </div>
   );
 }
@@ -194,7 +210,7 @@ function StylePicker({
     <div
       role="radiogroup"
       aria-label={`Style for ${slotName}`}
-      className="inline-flex h-6 items-center rounded-md border border-border bg-muted/60 p-0.5"
+      className="inline-flex h-6 shrink-0 gap-0.5 rounded-sm bg-secondary p-0.5"
       onKeyDown={(e) => {
         const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
         if (!step) return;
@@ -218,12 +234,7 @@ function StylePicker({
             data-style={style.value}
             title={style.hint}
             onClick={() => onChange(style.value)}
-            className={cn(
-              "h-full rounded-[4px] px-2 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              checked
-                ? "bg-background font-medium text-foreground shadow-xs"
-                : "text-muted-foreground hover:text-foreground",
-            )}
+            className="rounded-[calc(var(--radius-sm)-2px)] px-2.25 whitespace-nowrap text-muted-foreground outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-checked:bg-card aria-checked:text-foreground aria-checked:shadow-xs"
           >
             {style.label}
           </button>
@@ -233,7 +244,7 @@ function StylePicker({
   );
 }
 
-function SlotCard({
+function SlotRows({
   slot,
   binding,
   onUpdate,
@@ -247,98 +258,106 @@ function SlotCard({
   onDelete: (id: string) => void;
 }) {
   const inheritModel = useAppStore((s) => inheritTarget(s.settings.aiConfig, "dictation"));
-  return (
-    <div className="rounded-lg border p-3 space-y-2">
-      {/* Row 1: name input + delete */}
-      <div className="flex items-center justify-between gap-2">
-        <input
-          type="text"
-          value={slot.name}
-          onChange={(e) => onUpdate(slot.id, { name: e.target.value })}
-          className="h-6 text-xs font-medium rounded border border-border bg-transparent px-2 outline-none max-w-[160px] focus:border-primary transition-colors"
-        />
-        <button
-          onClick={() => onDelete(slot.id)}
-          className="p-0.5 text-muted-foreground/50 hover:text-destructive transition-colors"
-          title="Delete slot"
-        >
-          <Trash2 className="h-3 w-3" />
-        </button>
-      </div>
+  const style = STYLES.find((s) => s.value === slot.style);
+  const outputAction = slot.outputAction ?? "paste";
+  const summary = [style?.label, OUTPUT_ACTION_LABELS[outputAction], slot.model !== "off" && "AI rewrite"]
+    .filter(Boolean)
+    .join(" · ");
 
-      {/* Row 2: keybind + output */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-[11px] text-muted-foreground shrink-0">
-            Keybind
-          </span>
+  return (
+    <>
+      <SettingRow
+        label={
+          <Input
+            density="compact"
+            value={slot.name}
+            onChange={(e) => onUpdate(slot.id, { name: e.target.value })}
+            className="-my-1 -ml-2 w-44 border-transparent font-medium hover:border-input data-[density=compact]:bg-transparent"
+          />
+        }
+        description={summary}
+        control={
+          <>
+            {binding && <KbdKeys keys={shortcutKeys(binding)} />}
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => onDelete(slot.id)}
+              className="text-muted-foreground hover:text-destructive"
+              title="Delete slot"
+            >
+              <Trash2 />
+            </Button>
+          </>
+        }
+      />
+      <SettingRow
+        inset
+        label="Keybind"
+        control={
           <KeybindRecorder
             slotId={`global.dictation-${slot.id}`}
             binding={binding}
             onCapture={onKeybindCapture}
           />
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-[11px] text-muted-foreground">
-            Output
-          </span>
-          <Select
-            value={slot.outputAction ?? "paste"}
-            onValueChange={(v) =>
-              onUpdate(slot.id, { outputAction: v as DictationOutputAction })
-            }
-          >
-            <SelectTrigger className="!h-6 w-[110px] text-[11px] px-2 py-0">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="paste" className="text-[11px]">
-                {OUTPUT_ACTION_LABELS.paste}
-              </SelectItem>
-              <SelectItem value="clipboard" className="text-[11px]">
-                {OUTPUT_ACTION_LABELS.clipboard}
-              </SelectItem>
-              <SelectItem value="new-note" className="text-[11px]">
-                {OUTPUT_ACTION_LABELS["new-note"]}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      {/* Row 3: style + AI rewrite, always visible */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-[11px] text-muted-foreground">Style</span>
+        }
+      />
+      <SettingRow
+        inset
+        label="Style"
+        description={style?.hint}
+        control={
           <StylePicker
             slotName={slot.name}
             value={slot.style}
-            onChange={(style) => onUpdate(slot.id, { style })}
+            onChange={(next) => onUpdate(slot.id, { style: next })}
           />
-        </div>
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="text-[11px] text-muted-foreground shrink-0">AI rewrite</span>
+        }
+      />
+      <SettingRow
+        inset
+        label="Output"
+        control={
+          <Select
+            value={outputAction}
+            onValueChange={(v) => onUpdate(slot.id, { outputAction: v as DictationOutputAction })}
+          >
+            <SelectTrigger size="xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="paste">{OUTPUT_ACTION_LABELS.paste}</SelectItem>
+              <SelectItem value="clipboard">{OUTPUT_ACTION_LABELS.clipboard}</SelectItem>
+              <SelectItem value="new-note">{OUTPUT_ACTION_LABELS["new-note"]}</SelectItem>
+            </SelectContent>
+          </Select>
+        }
+      />
+      <SettingRow
+        inset
+        label="AI rewrite"
+        control={
           <ModelPicker
             ariaLabel={`AI rewrite model for ${slot.name}`}
+            variant="field"
             modes="off-or-inherit"
             value={slot.model}
             inheritTarget={inheritModel}
             onChange={(next) => onUpdate(slot.id, { model: next })}
           />
-        </div>
-      </div>
-
-      {/* Body (conditional): AI rewrite instructions, shown unless AI is off */}
-      {slot.model !== "off" && (
-        <textarea
-          value={slot.prompt}
-          onChange={(e) => onUpdate(slot.id, { prompt: e.target.value })}
-          placeholder="Instructions for the AI rewrite. With none, the rewrite is skipped."
-          rows={3}
-          className="w-full rounded-md border bg-muted/50 px-2.5 py-1.5 text-xs outline-none resize-none focus:border-primary transition-colors placeholder:text-muted-foreground/50"
-        />
-      )}
-    </div>
+        }
+      >
+        {slot.model !== "off" && (
+          <Textarea
+            value={slot.prompt}
+            onChange={(e) => onUpdate(slot.id, { prompt: e.target.value })}
+            placeholder="Instructions for the AI rewrite. With none, the rewrite is skipped."
+            rows={3}
+            className="mt-2 min-h-0 resize-none rounded-sm bg-card px-2 py-1.5 text-sm shadow-none focus-visible:border-foreground/35 focus-visible:ring-0"
+          />
+        )}
+      </SettingRow>
+    </>
   );
 }
 
@@ -453,124 +472,108 @@ export function DictationTab() {
 
   return (
     <>
-      {/* Main toggle */}
-      <div data-setting-id="dictation" className="flex items-center justify-between">
-        <div>
-          <h3 className="text-xs font-medium">Voice Dictation</h3>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Hold a keybind to dictate, release to transcribe. Captures
-            your microphone only — system audio is never included.
-          </p>
-        </div>
-        <Switch
-          checked={dictation.enabled}
-          onCheckedChange={handleToggleEnabled}
-        />
-      </div>
+      <SettingRow
+        id="dictation"
+        label="Voice Dictation"
+        htmlFor="settings-dictation"
+        description="Hold a keybind to dictate, release to transcribe. Captures your microphone only — system audio is never included."
+        control={
+          <Switch
+            id="settings-dictation"
+            size="md"
+            checked={dictation.enabled}
+            onCheckedChange={handleToggleEnabled}
+          />
+        }
+      />
 
       {dictation.enabled && (
         <>
-          <Separator />
+          <SettingRow
+            id="activation-mode"
+            label="Activation Mode"
+            description={
+              dictation.activationMode === "toggle"
+                ? "Press keybind once to start, press again to stop."
+                : "Hold keybind to record, release to stop."
+            }
+            control={
+              <SegmentedControl
+                aria-label="Activation Mode"
+                value={dictation.activationMode ?? "hold"}
+                onValueChange={(activationMode) =>
+                  updateSettings({ dictation: { ...dictation, activationMode } })
+                }
+                options={ACTIVATION_OPTIONS}
+              />
+            }
+          />
+          <SettingRow
+            id="lower-volume"
+            label="Lower volume while dictating"
+            htmlFor="settings-lower-volume"
+            description="Quiets system audio by a set percentage."
+            control={
+              <Switch
+                id="settings-lower-volume"
+                size="md"
+                checked={dictationDuckEnabled}
+                onCheckedChange={(checked) => updateSettings({ dictationDuckEnabled: checked })}
+              />
+            }
+          />
 
-          {/* Activation mode */}
-          <div data-setting-id="activation-mode" className="flex items-center justify-between">
-            <div>
-              <Label className="text-xs">Activation Mode</Label>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
-                {dictation.activationMode === "toggle"
-                  ? "Press keybind once to start, press again to stop."
-                  : "Hold keybind to record, release to stop."}
-              </p>
-            </div>
-            <Select
-              value={dictation.activationMode ?? "hold"}
-              onValueChange={(v) =>
-                updateSettings({
-                  dictation: { ...dictation, activationMode: v as DictationActivationMode },
-                })
-              }
-            >
-              <SelectTrigger className="w-[100px] text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="hold" className="text-xs">Hold</SelectItem>
-                <SelectItem value="toggle" className="text-xs">Toggle</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <Separator />
-
-          <div data-setting-id="lower-volume" className="flex items-center justify-between">
-            <div>
-              <Label className="text-xs">Lower volume while dictating</Label>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
-                Quiets system audio by a set percentage.
-              </p>
-            </div>
-            <Switch
-              checked={dictationDuckEnabled}
-              onCheckedChange={(checked) =>
-                updateSettings({ dictationDuckEnabled: checked })
-              }
-            />
-          </div>
-
-          <Separator />
-
-          {/* Slots */}
-          <div data-setting-id="dictation-slots" className="space-y-2">
-            <Label className="text-xs text-muted-foreground">
-              Dictation Slots
-            </Label>
-            <div className="space-y-2">
-              {dictation.slots.map((slot) => (
-                <SlotCard
-                  key={slot.id}
-                  slot={slot}
-                  binding={shortcutBindings[`global.dictation-${slot.id}`] ?? ""}
-                  onUpdate={handleSlotUpdate}
-                  onKeybindCapture={handleKeybindCapture}
-                  onDelete={handleDeleteSlot}
-                />
-              ))}
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleAddSlot}
-              className="w-full text-xs"
-            >
-              <Plus className="h-3 w-3 mr-1" />
-              Add Slot
-            </Button>
-          </div>
-
-          <Separator />
+          <SettingsSection
+            id="dictation-slots"
+            title="Dictation Slots"
+            footer={
+              <>
+                <Button variant="secondary" size="compact" onClick={handleAddSlot}>
+                  <Plus />
+                  Add Slot
+                </Button>
+                <span>Each slot has its own keybind, style, output and AI rewrite.</span>
+              </>
+            }
+          >
+            {dictation.slots.map((slot) => (
+              <SlotRows
+                key={slot.id}
+                slot={slot}
+                binding={shortcutBindings[`global.dictation-${slot.id}`] ?? ""}
+                onUpdate={handleSlotUpdate}
+                onKeybindCapture={handleKeybindCapture}
+                onDelete={handleDeleteSlot}
+              />
+            ))}
+          </SettingsSection>
 
           <PersonalWordsSection />
 
           <AdvancedFold>
-            <div data-setting-id="duck-amount" className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs text-muted-foreground">Reduce volume by</Label>
-                <span className="text-[11px] text-muted-foreground tabular-nums">
-                  {Math.round(dictationDuckAmount * 100)}%
-                </span>
-              </div>
-              <Slider
-                min={0}
-                max={100}
-                step={5}
-                value={[Math.round(dictationDuckAmount * 100)]}
-                disabled={!dictationDuckEnabled}
-                onValueChange={(values) => {
-                  const pct = values[0] ?? 80;
-                  updateSettings({ dictationDuckAmount: pct / 100 });
-                }}
-              />
-            </div>
+            <SettingRow
+              id="duck-amount"
+              label="Reduce volume by"
+              control={
+                <>
+                  <Slider
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={[Math.round(dictationDuckAmount * 100)]}
+                    disabled={!dictationDuckEnabled}
+                    onValueChange={(values) => {
+                      const pct = values[0] ?? 80;
+                      updateSettings({ dictationDuckAmount: pct / 100 });
+                    }}
+                    className="w-32"
+                  />
+                  <span className="w-8 text-right text-muted-foreground tabular-nums">
+                    {Math.round(dictationDuckAmount * 100)}%
+                  </span>
+                </>
+              }
+            />
           </AdvancedFold>
         </>
       )}

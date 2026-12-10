@@ -29,7 +29,7 @@ type HostChoice =
 
 export type ModelPickerProps = HostChoice & {
   ariaLabel: string;
-  /** `pill` for card rows and the chat bar, `field` for full-width settings rows. */
+  /** `pill` for card rows and the chat bar, `field` for a settings row's control, sized to its content. */
   variant?: "pill" | "field";
   /** The model "inherit" resolves to now, named on the Use default row and the trigger. */
   inheritTarget?: ModelRef | null;
@@ -71,11 +71,10 @@ export function ModelPicker(props: ModelPickerProps) {
           }`}
           title={shownProvider ? providerLocality(shownProvider) : undefined}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-md border transition-colors",
-            "hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "inline-flex min-w-0 items-center gap-1.5 border transition-[color,border-color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
             variant === "pill"
-              ? "h-6 max-w-[180px] border-border px-2 text-xs"
-              : "h-9 w-full justify-between border-input bg-transparent px-3 text-sm",
+              ? "h-6 max-w-[180px] rounded-md border-border px-2 text-xs hover:bg-accent hover:text-accent-foreground"
+              : "h-6 max-w-65 justify-between rounded-sm border-input bg-card pr-1.5 pl-2.25 text-sm hover:border-foreground/25",
             (value === "off" || value === null) && "text-muted-foreground",
             unavailable && "border-destructive/50 text-destructive",
           )}

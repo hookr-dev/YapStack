@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/appStore";
+import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import { testModel, type AIConfig, type ModelChoice, type ModelUsage } from "@/lib/ai";
 import { resolveModel, type ModelRequest } from "@/lib/ai-config";
 import { LocalityBadge, ModelPicker } from "./ModelPicker";
@@ -28,59 +30,54 @@ export function ModelsSection() {
     setConfig({ usageDefaults: { ...aiConfig.usageDefaults, [usage]: choice } });
 
   return (
-    <div data-setting-id="models" className="space-y-3">
-      <div>
-        <h4 className="text-xs font-medium uppercase text-muted-foreground">Models</h4>
-        <p className="text-sm text-muted-foreground">
-          Every AI feature uses the default model unless you choose another here.
-        </p>
-      </div>
-      <div className="divide-y divide-border rounded-md border border-border bg-card">
-        {/* Keyed on the choices a row resolves through, so a stale Test result clears. */}
-        <ModelRow
-          key={JSON.stringify(aiConfig.defaultModel)}
-          label="Default model"
-          subtitle={
-            aiConfig.defaultModel
-              ? "Chat, and everything left on Use default."
-              : "Not set. AI features need a model."
-          }
-          request={{ usage: "chat", override: null }}
-        >
-          <ModelPicker
-            ariaLabel="Default model"
-            variant="field"
-            modes="none"
-            value={aiConfig.defaultModel}
-            onChange={(next) => setConfig({ defaultModel: next })}
-          />
-        </ModelRow>
-        {USAGE_ROWS.map(({ usage, label, usedBy }) => {
-          const choice = aiConfig.usageDefaults[usage];
-          return (
-            <ModelRow
-              key={`${usage}:${JSON.stringify([choice, aiConfig.defaultModel])}`}
-              label={label}
-              subtitle={choice === "inherit" ? `Follows Default model. ${usedBy}` : usedBy}
-              request={
-                usage === "actions"
-                  ? { usage, override: null }
-                  : { usage, choice: "inherit" }
-              }
-            >
-              <ModelPicker
-                ariaLabel={label}
-                variant="field"
-                modes="inherit"
-                value={choice}
-                inheritTarget={aiConfig.defaultModel}
-                onChange={(next) => setUsageDefault(usage, next)}
-              />
-            </ModelRow>
-          );
-        })}
-      </div>
-    </div>
+    <SettingsSection
+      id="models"
+      title="Models"
+    >
+      {/* Keyed on the choices a row resolves through, so a stale Test result clears. */}
+      <ModelRow
+        key={JSON.stringify(aiConfig.defaultModel)}
+        label="Default model"
+        subtitle={
+          aiConfig.defaultModel
+            ? "Chat, and everything left on Use default."
+            : "Not set. AI features need a model."
+        }
+        request={{ usage: "chat", override: null }}
+      >
+        <ModelPicker
+          ariaLabel="Default model"
+          variant="field"
+          modes="none"
+          value={aiConfig.defaultModel}
+          onChange={(next) => setConfig({ defaultModel: next })}
+        />
+      </ModelRow>
+      {USAGE_ROWS.map(({ usage, label, usedBy }) => {
+        const choice = aiConfig.usageDefaults[usage];
+        return (
+          <ModelRow
+            key={`${usage}:${JSON.stringify([choice, aiConfig.defaultModel])}`}
+            label={label}
+            subtitle={choice === "inherit" ? `Follows Default model. ${usedBy}` : usedBy}
+            request={
+              usage === "actions"
+                ? { usage, override: null }
+                : { usage, choice: "inherit" }
+            }
+          >
+            <ModelPicker
+              ariaLabel={label}
+              variant="field"
+              modes="inherit"
+              value={choice}
+              inheritTarget={aiConfig.defaultModel}
+              onChange={(next) => setUsageDefault(usage, next)}
+            />
+          </ModelRow>
+        );
+      })}
+    </SettingsSection>
   );
 }
 
@@ -117,35 +114,42 @@ function ModelRow({
   }
 
   return (
-    <div className="space-y-1.5 px-3 py-2.5">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium">{label}</div>
-          <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
-          {resolved.status === "ready" && <LocalityBadge provider={resolved.provider} />}
-        </div>
-        <div className="w-72 shrink-0">{children}</div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-9 w-16 shrink-0"
-          onClick={runTest}
-          disabled={test?.status === "running"}
-          aria-label={`Test ${label}`}
-        >
-          {test?.status === "running" ? <Loader2 className="size-3 animate-spin" /> : "Test"}
-        </Button>
-      </div>
+    <SettingRow
+      label={label}
+      description={
+        <>
+          {subtitle}
+          {resolved.status === "ready" && (
+            <LocalityBadge provider={resolved.provider} className="mt-0.5 flex" />
+          )}
+        </>
+      }
+      control={
+        <>
+          {children}
+          <Button
+            variant="secondary"
+            size="compact"
+            onClick={runTest}
+            disabled={test?.status === "running"}
+            aria-label={`Test ${label}`}
+          >
+            {test?.status === "running" ? <Loader2 className="animate-spin" /> : "Test"}
+          </Button>
+        </>
+      }
+    >
       {test && test.status !== "running" && (
         <p
           role="status"
-          className={
-            test.status === "ok" ? "text-xs text-muted-foreground" : "text-xs text-destructive"
-          }
+          className={cn(
+            "mt-1 text-2xs/3.5",
+            test.status === "ok" ? "text-muted-foreground" : "text-destructive",
+          )}
         >
           {test.status === "ok" ? `${test.model} answered.` : test.message}
         </p>
       )}
-    </div>
+    </SettingRow>
   );
 }

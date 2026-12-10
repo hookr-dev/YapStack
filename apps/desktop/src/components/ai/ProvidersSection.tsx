@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { SettingsSection } from "@/components/settings/SettingRow";
 import { ConnectFlow, type ConnectRequest } from "./ConnectFlow";
 import { ProvidersList } from "./ProvidersList";
 
@@ -9,14 +10,13 @@ export function ProvidersSection() {
   const close = () => setConnecting(null);
 
   return (
-    <div data-setting-id="providers" className="space-y-2">
-      <div>
-        <h4 className="text-xs font-medium uppercase text-muted-foreground">Providers</h4>
-        <p className="text-sm text-muted-foreground">
-          The AI services and local servers YapStack can use.
-        </p>
-      </div>
-      <ProvidersList onConnect={setConnecting} />
+    <>
+      <SettingsSection
+        id="providers"
+        title="Providers"
+      >
+        <ProvidersList onConnect={setConnecting} />
+      </SettingsSection>
       <Dialog open={connecting !== null} onOpenChange={(open) => !open && close()}>
         <DialogContent className="max-w-md">
           {connecting && (
@@ -30,6 +30,6 @@ export function ProvidersSection() {
           )}
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   );
 }

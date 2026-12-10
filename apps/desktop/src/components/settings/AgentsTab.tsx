@@ -1,5 +1,5 @@
-import { useEffect, useId, useState, type ReactNode } from "react";
-import { Check, ChevronRight, Copy, PlugZap, X } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { Check, ChevronRight, X } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import {
@@ -7,7 +7,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
@@ -15,7 +14,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import {
   clearAgentActivity,
@@ -39,8 +37,7 @@ import {
   type HandshakeVerdict,
 } from "@/lib/agents";
 import { cn } from "@/lib/utils";
-
-const sectionHeading = "text-xs font-medium text-muted-foreground";
+import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
 
 export function AgentsTab() {
   const [access, setAccess] = useState<AgentAccess | null>(null);
@@ -79,90 +76,72 @@ export function AgentsTab() {
 
   return (
     <>
-      <section data-setting-id="agent-access" aria-labelledby="agents-switch-label" className="space-y-3">
-        <div className="flex items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <Label
-              id="agents-switch-label"
-              htmlFor="agents-enabled"
-              className="text-xs"
-            >
-              Let AI apps on this computer read my YapStack library
-            </Label>
-            <p className="max-w-prose text-2xs leading-relaxed text-muted-foreground">
+      <SettingRow
+        id="agent-access"
+        label="Let AI apps on this computer read my YapStack library"
+        htmlFor="agents-enabled"
+        description={
+          <>
+            <p>
               Apps you connect can search and read your sessions, notes and
               dictations, including ones synced from your other devices.
               YapStack never sends your library anywhere; the app you connect
               may send what it reads to its AI provider.
             </p>
-            <p className="max-w-prose text-2xs leading-relaxed text-muted-foreground">
+            <p className="mt-1.5">
               Your library is stored unencrypted on this computer. This switch
               and the choices below limit what YapStack hands to connected apps.
               They don't stop other software running as you from opening the
               library, and they don't control what an app does with what it
               reads.
             </p>
-            <p
-              className={cn(
-                "text-2xs font-medium",
-                access.enabled ? "text-foreground" : "text-muted-foreground",
-              )}
-            >
+            <p className={cn("mt-1.5", access.enabled && "text-foreground")}>
               Status: {status}
             </p>
-          </div>
+          </>
+        }
+        control={
           <Switch
             id="agents-enabled"
-            size="sm"
+            size="md"
             checked={access.enabled}
             onCheckedChange={(enabled) => save(setAgentAccessEnabled(enabled))}
           />
-        </div>
+        }
+      >
         {error && <ErrorLine message={error} />}
-      </section>
+      </SettingRow>
 
-      <Separator />
-
-      <section data-setting-id="agent-view" aria-labelledby="agents-view-heading" className="space-y-3">
-        <h3 id="agents-view-heading" className={sectionHeading}>
-          What apps can read by default
-        </h3>
+      <SettingsSection id="agent-view" title="What apps can read by default">
         <ViewEditor
           view={access.defaultView}
           onChange={(view) => save(setAgentView(null, view))}
         />
-      </section>
+      </SettingsSection>
 
-      <Separator />
-
-      <section data-setting-id="agent-setup" aria-labelledby="agents-setup-heading" className="space-y-3">
-        <h3 id="agents-setup-heading" className={sectionHeading}>
-          Set up an app
-        </h3>
+      <SettingsSection id="agent-setup" title="Set up an app">
         {movePath && (
-          <p className="text-2xs leading-relaxed break-all text-destructive">
+          <SettingDescription className="mb-1 max-w-none break-all text-destructive">
             Move YapStack to your Applications folder first. It is running from{" "}
             {movePath}, which macOS removes later.
-          </p>
+          </SettingDescription>
         )}
         {!access.enabled && (
-          <p className="text-2xs text-muted-foreground">
+          <SettingDescription className="mb-1">
             Access is off. Connected apps are told so until you turn it on.
-          </p>
+          </SettingDescription>
         )}
-        <ul className="divide-y">
-          {PRIMARY_CLIENTS.map((c) => (
-            <ClientRow
-              key={c.id}
-              info={c}
-              access={access}
-              canCopy={!movePath}
-              save={save}
-            />
-          ))}
-        </ul>
+        {PRIMARY_CLIENTS.map((c) => (
+          <ClientRow
+            key={c.id}
+            info={c}
+            access={access}
+            canCopy={!movePath}
+            save={save}
+          />
+        ))}
         <Collapsible className="group/more">
-          <CollapsibleTrigger className={foldTrigger}>
+          <CollapsibleTrigger className={cn(foldTrigger, "my-2")}>
             <ChevronRight
               className={foldChevron("group-data-[state=open]/more:rotate-90")}
               aria-hidden
@@ -170,79 +149,74 @@ export function AgentsTab() {
             {MORE_CLIENTS.length} more apps
           </CollapsibleTrigger>
           <CollapsibleContent>
-            <ul className="divide-y">
-              {MORE_CLIENTS.map((c) => (
-                <ClientRow
-                  key={c.id}
-                  info={c}
-                  access={access}
-                  canCopy={!movePath}
-                  save={save}
-                />
-              ))}
-            </ul>
+            {MORE_CLIENTS.map((c) => (
+              <ClientRow
+                key={c.id}
+                info={c}
+                access={access}
+                canCopy={!movePath}
+                save={save}
+              />
+            ))}
           </CollapsibleContent>
         </Collapsible>
-        <ul className="border-t">
-          <ClientRow
-            info={OTHER_CLIENT}
-            access={access}
-            canCopy={!movePath}
-            save={save}
-          />
-        </ul>
-      </section>
+        <ClientRow
+          info={OTHER_CLIENT}
+          access={access}
+          canCopy={!movePath}
+          save={save}
+        />
+      </SettingsSection>
 
-      <Separator />
-
-      <section data-setting-id="agent-activity" aria-labelledby="agents-activity-heading" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 id="agents-activity-heading" className={sectionHeading}>
-            Recent activity
-          </h3>
-          <Button
-            size="xs"
-            variant="ghost"
-            disabled={!activity?.recent.length}
-            onClick={() =>
-              clearAgentActivity().then(
-                () => setActivity({ recent: [], clientsThisWeek: [] }),
-                (e: Error) => setActivityError(e.message),
-              )
-            }
-          >
-            Clear
-          </Button>
-        </div>
+      <SettingsSection
+        id="agent-activity"
+        title="Recent activity"
+        footer={
+          <>
+            <span>No queries or content are recorded.</span>
+            <Button
+              size="compact"
+              variant="quiet"
+              className="ml-auto"
+              disabled={!activity?.recent.length}
+              onClick={() =>
+                clearAgentActivity().then(
+                  () => setActivity({ recent: [], clientsThisWeek: [] }),
+                  (e: Error) => setActivityError(e.message),
+                )
+              }
+            >
+              Clear
+            </Button>
+          </>
+        }
+      >
         {activityError && <ErrorLine message={activityError} />}
         {!activity ? null : activity.recent.length ? (
-          <ol className="space-y-1">
+          <ol>
             {activity.recent.map((r, i) => (
-              <li key={`${r.at}-${i}`} className="flex gap-3 text-2xs">
+              <li key={`${r.at}-${i}`} className="flex min-h-8.5 items-start gap-3 py-2">
                 <time
                   dateTime={r.at}
-                  className="w-16 shrink-0 tabular-nums text-muted-foreground"
+                  className="w-16 shrink-0 text-muted-foreground tabular-nums"
                 >
                   {formatWhen(r.at)}
                 </time>
-                <span className="w-24 shrink-0 truncate font-medium">
+                <span className="w-24 shrink-0 truncate">
                   {clientName(r.client)}
                 </span>
-                <span className="min-w-0 text-muted-foreground">
+                <span className="min-w-0 text-muted-foreground tabular-nums">
                   {describeRequest(r)}
                 </span>
               </li>
             ))}
           </ol>
         ) : (
-          <p className="text-2xs text-muted-foreground">
+          <p className="py-2 text-muted-foreground">
             No app has read your library yet.
           </p>
         )}
-        <p className="text-2xs text-muted-foreground">
-          No queries or content are recorded.
-        </p>
-      </section>
+      </SettingsSection>
     </>
   );
 }
@@ -258,7 +232,7 @@ const foldChevron = (openRotation: string) =>
 
 function ErrorLine({ message }: { message: string }) {
   return (
-    <p role="alert" className="text-2xs text-destructive">
+    <p role="alert" className="mt-1 text-2xs/3.5 text-destructive">
       {message}
     </p>
   );
@@ -337,45 +311,45 @@ function ClientRow({
           : "text-destructive";
 
   return (
-    <li className="space-y-1.5 py-2.5">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium">{info.name}</p>
-          <p className="text-2xs text-muted-foreground">{info.pasteInto}</p>
-        </div>
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={!canCopy}
-          aria-label={
-            copied
-              ? `Copied setup for ${info.name}`
-              : `Copy setup for ${info.name}`
-          }
-          onClick={copy}
-        >
-          {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-          {copied ? "Copied" : "Copy setup"}
-        </Button>
-        <Button
-          size="xs"
-          variant="outline"
-          disabled={test.phase === "running"}
-          aria-label={`Test ${info.name}`}
-          onClick={runTest}
-        >
-          <PlugZap aria-hidden />
-          {test.phase === "running" ? "Testing…" : "Test"}
-        </Button>
-      </div>
-      {test.phase === "done" && (
-        <p role="status" className={cn("text-2xs", verdictTone)}>
-          {describeVerdict(test.verdict, view)}
-        </p>
-      )}
-      {rowError && <ErrorLine message={rowError} />}
-      <Collapsible className="group/own">
-        <CollapsibleTrigger className={foldTrigger}>
+    <Collapsible className="group/own">
+      <SettingRow
+        label={info.name}
+        description={info.pasteInto}
+        control={
+          <>
+            <Button
+              size="compact"
+              variant="secondary"
+              disabled={!canCopy}
+              aria-label={
+                copied
+                  ? `Copied setup for ${info.name}`
+                  : `Copy setup for ${info.name}`
+              }
+              onClick={copy}
+            >
+              {copied && <Check aria-hidden />}
+              {copied ? "Copied" : "Copy setup"}
+            </Button>
+            <Button
+              size="compact"
+              variant="secondary"
+              disabled={test.phase === "running"}
+              aria-label={`Test ${info.name}`}
+              onClick={runTest}
+            >
+              {test.phase === "running" ? "Testing…" : "Test"}
+            </Button>
+          </>
+        }
+      >
+        {test.phase === "done" && (
+          <p role="status" className={cn("mt-1 text-2xs/3.5", verdictTone)}>
+            {describeVerdict(test.verdict, view)}
+          </p>
+        )}
+        {rowError && <ErrorLine message={rowError} />}
+        <CollapsibleTrigger className={cn(foldTrigger, "mt-1")}>
           <ChevronRight
             className={foldChevron("group-data-[state=open]/own:rotate-90")}
             aria-hidden
@@ -384,23 +358,23 @@ function ClientRow({
           read
           {ownView ? " · its own choices" : ""}
         </CollapsibleTrigger>
-        <CollapsibleContent className="space-y-3 pt-2 pl-4">
-          <SwitchRow
-            label="Same as the default"
-            checked={ownView === null}
-            onChange={(same) =>
-              save(setAgentView(info.id, same ? null : access.defaultView))
-            }
+      </SettingRow>
+      <CollapsibleContent className="pl-5">
+        <SwitchRow
+          label="Same as the default"
+          checked={ownView === null}
+          onChange={(same) =>
+            save(setAgentView(info.id, same ? null : access.defaultView))
+          }
+        />
+        {ownView && (
+          <ViewEditor
+            view={ownView}
+            onChange={(v) => save(setAgentView(info.id, v))}
           />
-          {ownView && (
-            <ViewEditor
-              view={ownView}
-              onChange={(v) => save(setAgentView(info.id, v))}
-            />
-          )}
-        </CollapsibleContent>
-      </Collapsible>
-    </li>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -409,44 +383,37 @@ function SwitchRow({
   description,
   checked,
   disabled,
+  inset,
   onChange,
-  children,
 }: {
   label: string;
   description?: string;
   checked: boolean;
   disabled?: boolean;
+  inset?: boolean;
   onChange: (checked: boolean) => void;
-  children?: ReactNode;
 }) {
   const id = useId();
   return (
-    <div className="space-y-2">
-      <div className="flex items-center justify-between gap-4">
-        <div className="space-y-0.5">
-          <Label
-            htmlFor={id}
-            className={cn("text-xs", disabled && "text-muted-foreground")}
-          >
-            {label}
-          </Label>
-          {description && (
-            <p className="text-2xs text-muted-foreground">{description}</p>
-          )}
-        </div>
+    <SettingRow
+      label={
+        <span className={cn(disabled && "text-muted-foreground")}>{label}</span>
+      }
+      htmlFor={id}
+      description={description}
+      inset={inset}
+      control={
         <Switch
           id={id}
-          size="sm"
+          size="md"
           checked={checked}
           disabled={disabled}
           onCheckedChange={onChange}
         />
-      </div>
-      {children}
-    </div>
+      }
+    />
   );
 }
-
 /// Kinds, dictation options and hidden folders. The last kind left on can't
 /// be turned off: an app that should see nothing is simply not connected.
 function ViewEditor({
@@ -470,7 +437,7 @@ function ViewEditor({
   const addable = folders.filter((f) => !view.hiddenFolders.includes(f.id));
 
   return (
-    <div className="space-y-3">
+    <>
       <SwitchRow
         label="Meeting and session transcripts"
         description={lastKind(view.transcripts)}
@@ -494,81 +461,74 @@ function ViewEditor({
         checked={view.dictations}
         disabled={view.dictations && kindsOn === 1}
         onChange={(dictations) => set({ dictations })}
-      >
-        <div className="space-y-2 border-l pl-4">
-          <SwitchRow
-            label="Include dictations pasted or copied into other apps"
-            checked={view.dictationsSentElsewhere}
-            disabled={!view.dictations}
-            onChange={(dictationsSentElsewhere) =>
-              set({ dictationsSentElsewhere })
-            }
-          />
-          <SwitchRow
-            label="Include the words as heard, before clean-up"
-            checked={view.rawDictationText}
-            disabled={!view.dictations}
-            onChange={(rawDictationText) => set({ rawDictationText })}
-          />
-        </div>
-      </SwitchRow>
-      <div className="space-y-2">
-        <p className="text-xs">Hide these folders</p>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {view.hiddenFolders.map((id) => (
-            <span
-              key={id}
-              className="inline-flex h-6 items-center gap-1 rounded-md border bg-muted/50 pr-1 pl-2 text-2xs"
-            >
-              {folderName(id)}
-              <button
-                type="button"
-                aria-label={`Show ${folderName(id)} again`}
-                className="rounded-sm p-0.5 text-muted-foreground hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-                onClick={() =>
-                  set({
-                    hiddenFolders: view.hiddenFolders.filter((f) => f !== id),
-                  })
-                }
-              >
-                <X className="size-3" aria-hidden />
-              </button>
-            </span>
-          ))}
-          {addable.length > 0 && (
+      />
+      <SwitchRow
+        label="Include dictations pasted or copied into other apps"
+        checked={view.dictationsSentElsewhere}
+        disabled={!view.dictations}
+        inset
+        onChange={(dictationsSentElsewhere) => set({ dictationsSentElsewhere })}
+      />
+      <SwitchRow
+        label="Include the words as heard, before clean-up"
+        checked={view.rawDictationText}
+        disabled={!view.dictations}
+        inset
+        onChange={(rawDictationText) => set({ rawDictationText })}
+      />
+      <SettingRow
+        label="Hide these folders"
+        description="Sessions in a hidden folder, or in any folder inside it, stay hidden even when they are filed elsewhere too."
+        control={
+          addable.length > 0 && (
             <Select
               value=""
               onValueChange={(id) =>
                 set({ hiddenFolders: [...view.hiddenFolders, id] })
               }
             >
-              <SelectTrigger
-                size="sm"
-                className="text-2xs data-[size=sm]:h-6"
-                aria-label="Hide a folder"
-              >
+              <SelectTrigger size="xs" aria-label="Hide a folder">
                 <SelectValue placeholder="Add folder" />
               </SelectTrigger>
               <SelectContent>
                 {addable.map((f) => (
-                  <SelectItem key={f.id} value={f.id} className="text-xs">
+                  <SelectItem key={f.id} value={f.id}>
                     {f.name}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-          )}
-          {view.hiddenFolders.length === 0 && addable.length === 0 && (
-            <span className="text-2xs text-muted-foreground">
-              You have no folders yet.
-            </span>
-          )}
-        </div>
-        <p className="text-2xs text-muted-foreground">
-          Sessions in a hidden folder, or in any folder inside it, stay hidden
-          even when they are filed elsewhere too.
-        </p>
-      </div>
-    </div>
+          )
+        }
+      >
+        {view.hiddenFolders.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {view.hiddenFolders.map((id) => (
+              <span
+                key={id}
+                className="inline-flex h-5.5 items-center gap-0.5 rounded-sm bg-muted pr-0.5 pl-2"
+              >
+                {folderName(id)}
+                <button
+                  type="button"
+                  aria-label={`Show ${folderName(id)} again`}
+                  className="grid size-4.5 place-items-center rounded-sm text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  onClick={() =>
+                    set({
+                      hiddenFolders: view.hiddenFolders.filter((f) => f !== id),
+                    })
+                  }
+                >
+                  <X className="size-2.5" aria-hidden />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        {view.hiddenFolders.length === 0 && addable.length === 0 && (
+          <SettingDescription>You have no folders yet.</SettingDescription>
+        )}
+      </SettingRow>
+    </>
   );
 }

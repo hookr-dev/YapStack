@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Download, Trash2 } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
@@ -6,6 +6,7 @@ import { Progress } from "@/components/ui/progress";
 import { Notice } from "@/components/Notice";
 import { accelDisplayLabel } from "@/lib/accel";
 import type { ParakeetVariantDto } from "@/lib/tauri";
+import { SettingRow } from "./SettingRow";
 import { formatModelSize } from "./speech-model";
 import {
   MODEL_ACTION_FAILED_BODY,
@@ -68,69 +69,58 @@ export function SpeechDetails() {
   };
 
   return (
-    <div className="space-y-3">
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
-        <dt className="text-muted-foreground">Speech model</dt>
-        <dd className="text-foreground">{SPEECH_MODEL_NAME}</dd>
+    <>
+      <dl>
+        <Fact term="Speech model">{SPEECH_MODEL_NAME}</Fact>
         {loadedEngineInfo?.accel && (
-          <>
-            <dt className="text-muted-foreground">Runs on</dt>
-            <dd className="text-foreground">
-              {accelDisplayLabel(
-                loadedEngineInfo.accel,
-                loadedEngineInfo.accelFallback,
-                loadedEngineInfo.accelPartial,
-              )}
-            </dd>
-          </>
+          <Fact term="Runs on">
+            {accelDisplayLabel(
+              loadedEngineInfo.accel,
+              loadedEngineInfo.accelFallback,
+              loadedEngineInfo.accelPartial,
+            )}
+          </Fact>
         )}
-        <dt className="text-muted-foreground">Downloaded from</dt>
-        <dd className="text-foreground">
+        <Fact term="Downloaded from">
           {SPEECH_MODEL_HOST}
           {bytesOnDisk > 0 && (
-            <span className="text-muted-foreground">
+            <span>
               {" "}
               · {formatModelSize(bytesOnDisk)} on disk
             </span>
           )}
-        </dd>
+        </Fact>
       </dl>
 
-      <div className="space-y-0.5">
-        {models.map((model) => {
-          const isActive =
-            model.variant === selectedVariant &&
-            model.downloaded &&
-            enginePhase === "ready";
-          const showProgress =
-            isDownloading && model.variant === progressVariant;
-          // Mirrors the store's guard: while autoSetup downloads or loads a
-          // model it may fall back to any row. The selected model is in use
-          // unless its setup failed.
-          const canDelete =
-            enginePhase !== "downloading" &&
-            enginePhase !== "initializing" &&
-            (model.variant !== selectedVariant || enginePhase === "error");
-          return (
-            <div
-              key={model.variant}
-              className="-mx-2 flex min-h-8 items-center justify-between gap-2 rounded-md px-2 py-1 hover:bg-muted/50"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <span
-                  className={
-                    isActive
-                      ? "truncate text-xs font-medium text-foreground"
-                      : "truncate text-xs text-muted-foreground"
-                  }
-                >
-                  {model.display_name}
-                </span>
-                <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                  {formatModelSize(model.approximate_size_bytes)}
-                </span>
-              </div>
-              {showProgress ? (
+      {models.map((model) => {
+        const isActive =
+          model.variant === selectedVariant &&
+          model.downloaded &&
+          enginePhase === "ready";
+        const showProgress =
+          isDownloading && model.variant === progressVariant;
+        // Mirrors the store's guard: while autoSetup downloads or loads a
+        // model it may fall back to any row. The selected model is in use
+        // unless its setup failed.
+        const canDelete =
+          enginePhase !== "downloading" &&
+          enginePhase !== "initializing" &&
+          (model.variant !== selectedVariant || enginePhase === "error");
+        return (
+          <SettingRow
+            key={model.variant}
+            label={
+              <span className={isActive ? undefined : "text-muted-foreground"}>
+                {model.display_name}
+              </span>
+            }
+            description={
+              <span className="tabular-nums">
+                {formatModelSize(model.approximate_size_bytes)}
+              </span>
+            }
+            control={
+              showProgress ? (
                 <Progress
                   value={modelDownloadProgress ?? 0}
                   className="h-1.5 w-24"
@@ -159,28 +149,39 @@ export function SpeechDetails() {
                 >
                   <Download />
                 </Button>
-              )}
-            </div>
-          );
-        })}
-      </div>
+              )
+            }
+          />
+        );
+      })}
 
       {failure && (
-        <Notice
-          tone="error"
-          title={
-            failure.kind === "download"
-              ? MODEL_DOWNLOAD_FAILED_TITLE
-              : MODEL_DELETE_FAILED_TITLE
-          }
-          body={MODEL_ACTION_FAILED_BODY}
-          action={{
-            label: "Try again",
-            run: () => run(failure.kind, failure.variant),
-          }}
-          details={failure.message}
-        />
+        <div className="py-2">
+          <Notice
+            tone="error"
+            title={
+              failure.kind === "download"
+                ? MODEL_DOWNLOAD_FAILED_TITLE
+                : MODEL_DELETE_FAILED_TITLE
+            }
+            body={MODEL_ACTION_FAILED_BODY}
+            action={{
+              label: "Try again",
+              run: () => run(failure.kind, failure.variant),
+            }}
+            details={failure.message}
+          />
+        </div>
       )}
+    </>
+  );
+}
+
+function Fact({ term, children }: { term: string; children: ReactNode }) {
+  return (
+    <div className="grid grid-cols-[140px_1fr] gap-4 py-2">
+      <dt>{term}</dt>
+      <dd className="text-muted-foreground">{children}</dd>
     </div>
   );
 }

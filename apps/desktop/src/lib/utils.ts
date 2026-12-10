@@ -1,5 +1,9 @@
 import { clsx, type ClassValue } from "clsx"
-import { twMerge } from "tailwind-merge"
+import { extendTailwindMerge } from "tailwind-merge"
+
+// Our custom font size, so `cn` doesn't read it as a text color and drop
+// one when a color class follows.
+const twMerge = extendTailwindMerge({ extend: { theme: { text: ["2xs"] } } })
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -146,6 +150,67 @@ export const SOURCE_LABELS_FULL = {
 /** Whether the current platform is macOS. */
 export const isMac = /Mac|iPod|iPhone|iPad/.test(navigator.userAgent);
 
+/** One key of a shortcut as a keycap shows it. `word` names a symbol glyph
+ *  under it on the keycap (a Mac modifier, an arrow), and is empty when the
+ *  glyph is already a word. */
+export interface KeyPart {
+  glyph: string;
+  word: string;
+}
+
+const key = (glyph: string, word = ""): KeyPart => ({ glyph, word });
+/** Named keys that read the same on every platform. */
+const SHARED_KEY: Record<string, KeyPart> = {
+  arrowup: key("↑", "up"),
+  arrowdown: key("↓", "down"),
+  arrowleft: key("←", "left"),
+  arrowright: key("→", "right"),
+  space: key("Space"),
+  " ": key("Space"),
+  tab: key("Tab"),
+  escape: key("Esc"),
+  esc: key("Esc"),
+};
+const MAC_KEY: Record<string, KeyPart> = {
+  ...SHARED_KEY,
+  mod: key("⌘", "command"),
+  ctrl: key("⌃", "control"),
+  shift: key("⇧", "shift"),
+  alt: key("⌥", "option"),
+  backspace: key("⌫", "delete"),
+  enter: key("↩", "return"),
+  return: key("↩", "return"),
+};
+const OTHER_KEY: Record<string, KeyPart> = {
+  ...SHARED_KEY,
+  mod: key("Ctrl"),
+  ctrl: key("Ctrl"),
+  shift: key("Shift"),
+  alt: key("Alt"),
+  backspace: key("Backspace"),
+  enter: key("Enter"),
+  return: key("Enter"),
+};
+/** Global-shortcut names ("CommandOrControl", "Control") as app-binding names. */
+const KEY_ALIAS: Record<string, string> = { commandorcontrol: "mod", control: "ctrl" };
+
+/**
+ * The keys of a binding, app ("mod+shift+n") or global
+ * ("CommandOrControl+Shift+N"): ⌘ ⇧ N on a Mac, Ctrl Shift N elsewhere.
+ */
+export function shortcutKeyParts(binding: string, mac: boolean = isMac): KeyPart[] {
+  return binding.split("+").map((part) => {
+    const lower = part.toLowerCase();
+    const name = KEY_ALIAS[lower] ?? lower;
+    return (mac ? MAC_KEY : OTHER_KEY)[name] ?? key(part.charAt(0).toUpperCase() + part.slice(1));
+  });
+}
+
+/** The glyph of each key of a binding, as `shortcutKeyParts` names them. */
+export function shortcutKeys(binding: string): string[] {
+  return shortcutKeyParts(binding).map((k) => k.glyph);
+}
+
 /** Whether the current platform is Windows. */
 export const isWindows = /Windows/.test(navigator.userAgent);
 
@@ -154,29 +219,7 @@ export const isWindows = /Windows/.test(navigator.userAgent);
  * On non-Mac: "Ctrl+Shift+N".
  */
 export function formatShortcutDisplay(binding: string): string {
-  const parts = binding.toLowerCase().split("+");
-  if (isMac) {
-    const symbols: string[] = [];
-    for (const p of parts) {
-      if (p === "mod") symbols.push("⌘");
-      else if (p === "shift") symbols.push("⇧");
-      else if (p === "alt") symbols.push("⌥");
-      else if (p === "backspace") symbols.push("⌫");
-      else if (p === "escape") symbols.push("⎋");
-      else symbols.push(p.toUpperCase());
-    }
-    return symbols.join("");
-  }
-  const labels: string[] = [];
-  for (const p of parts) {
-    if (p === "mod") labels.push("Ctrl");
-    else if (p === "shift") labels.push("Shift");
-    else if (p === "alt") labels.push("Alt");
-    else if (p === "backspace") labels.push("Backspace");
-    else if (p === "escape") labels.push("Esc");
-    else labels.push(p.toUpperCase());
-  }
-  return labels.join("+");
+  return shortcutKeys(binding).join(isMac ? "" : "+");
 }
 
 /**
@@ -185,21 +228,5 @@ export function formatShortcutDisplay(binding: string): string {
  */
 export function formatGlobalShortcutDisplay(binding: string): string {
   if (!binding) return "Not set";
-  const parts = binding.split("+");
-  if (isMac) {
-    const symbols: string[] = [];
-    for (const p of parts) {
-      if (p === "CommandOrControl") symbols.push("⌘");
-      else if (p === "Control") symbols.push("⌃");
-      else if (p === "Shift") symbols.push("⇧");
-      else if (p === "Alt") symbols.push("⌥");
-      else if (p === "Backspace") symbols.push("⌫");
-      else if (p === "Escape") symbols.push("⎋");
-      else symbols.push(p.toUpperCase());
-    }
-    return symbols.join("");
-  }
-  return parts
-    .map((p) => (p === "CommandOrControl" || p === "Control" ? "Ctrl" : p))
-    .join("+");
+  return shortcutKeys(binding).join(isMac ? "" : "+");
 }

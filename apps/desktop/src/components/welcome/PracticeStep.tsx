@@ -9,7 +9,7 @@ import { openPrivacyPane } from "@/lib/os-permissions";
 import { stepStatus } from "@/lib/setup-checklist";
 import { cn, isMac } from "@/lib/utils";
 import { DrawnCheck, ProgressBar, SMALL_BUTTON, Spinner, Status, StepScreen } from "./SetupFrame";
-import { shortcutKeys, useSetupFlow } from "./setup-flow";
+import { shortcutKeycaps, useSetupFlow } from "./setup-flow";
 import * as copy from "./welcome-copy";
 
 /// How long the field's pill holds a finished or failed state.
@@ -48,7 +48,7 @@ export function PracticeStep() {
 
   const slot = dictation.slots[0];
   const binding = slot ? (bindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? "") : "";
-  const keys = useMemo(() => shortcutKeys(binding), [binding]);
+  const keys = useMemo(() => shortcutKeycaps(binding), [binding]);
 
   const [text, setText] = useState("");
   const [delivered, setDelivered] = useState(false);

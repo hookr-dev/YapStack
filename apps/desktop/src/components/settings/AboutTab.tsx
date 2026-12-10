@@ -1,8 +1,6 @@
 import { useState, useEffect, type ReactNode } from "react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import { Separator } from "@/components/ui/separator";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,13 +12,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Progress } from "@/components/ui/progress";
-import { PlayCircle, RefreshCw, Download, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { toast } from "sonner";
 import { toastNotice } from "@/components/toast-notice";
 import { checkForUpdate, downloadAndInstallUpdate } from "@/lib/updater";
 import type { UpdateStatus } from "@/lib/updater";
 import { trackUpdateInstallStarted, trackUpdateInstallFailed } from "@/lib/analytics";
+import appMark from "@/assets/icon.svg";
 import {
   ANALYTICS_DEFAULT,
   ANALYTICS_SUMMARY,
@@ -30,22 +29,21 @@ import {
   LEAVES_SYNC,
   LEAVES_TITLE,
 } from "./privacy-copy";
+import { SettingRow, SettingsSection } from "./SettingRow";
 
-/// Settings › About: version and updates, the welcome, and what leaves this
-/// computer.
 export const UPDATE_CHECK_FAILED = "Couldn't check for updates.";
 export const UPDATE_INSTALL_FAILED = "Couldn't install the update.";
 export const UPDATE_FAILED_BODY = "This version of YapStack keeps working.";
 
+/// Settings › About: version and updates, the welcome, and what leaves this
+/// computer.
 export function AboutTab({ onOpenGeneral }: { onOpenGeneral: () => void }) {
   return (
-    <div className="max-w-3xl space-y-5">
+    <>
       <UpdatesRow />
-      <Separator />
       <WelcomeRow />
-      <Separator />
       <WhatLeaves onOpenGeneral={onOpenGeneral} />
-      <p className="pt-6 text-center text-2xs text-muted-foreground">
+      <p className="mt-7.5 text-2xs/3.5 text-muted-foreground">
         ✨ by{" "}
         <a
           href="https://hookr.dev"
@@ -56,7 +54,7 @@ export function AboutTab({ onOpenGeneral }: { onOpenGeneral: () => void }) {
           hookr.dev
         </a>
       </p>
-    </div>
+    </>
   );
 }
 
@@ -156,52 +154,48 @@ function UpdatesRow() {
   };
 
   return (
-    <div data-setting-id="updates" className="space-y-2">
-      <div className="flex items-center justify-between">
-        <div className="space-y-0.5">
-          <Label className="text-xs">YapStack</Label>
-          <p className="text-2xs text-muted-foreground">
+    <div data-setting-id="updates" className="pt-1 pb-2">
+      <div className="flex items-center gap-3">
+        <span className="flex size-9 flex-none items-center justify-center" aria-hidden>
+          <span
+            className="h-8 w-6.5 bg-foreground mask-contain mask-center mask-no-repeat"
+            style={{ maskImage: `url("${appMark}")` }}
+          />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold">YapStack</div>
+          <div className="text-2xs/3.5 text-muted-foreground tabular-nums">
             {appVersion ? `Version ${appVersion}` : "Checking version..."}
-          </p>
+          </div>
         </div>
         {!updateStatus?.available && (
           <Button
-            size="sm"
-            variant="outline"
-            className="text-xs gap-1.5"
+            size="compact"
+            variant="secondary"
             disabled={checking}
             onClick={handleCheckForUpdate}
           >
-            {checking ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
-            )}
+            {checking && <Loader2 className="animate-spin" />}
             Check for updates
           </Button>
         )}
       </div>
       {updateStatus?.available && (
-        <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">
+        <div className="mt-3 flex items-center gap-5 pl-12">
+          <div className="min-w-0 flex-1">
             Version {updateStatus.version} is available
-          </p>
-          {installing ? (
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                <span className="text-xs text-muted-foreground">Installing update...</span>
+            {installing && (
+              <div className="mt-1.5 space-y-1.5">
+                <div className="flex items-center gap-1.5 text-2xs/3.5 text-muted-foreground">
+                  <Loader2 className="size-3 animate-spin" />
+                  Installing update...
+                </div>
+                <Progress value={installProgress} className="h-1.5" />
               </div>
-              <Progress value={installProgress} className="h-1.5" />
-            </div>
-          ) : (
-            <Button
-              size="sm"
-              variant="default"
-              className="text-xs gap-1.5"
-              onClick={handleInstallUpdate}
-            >
-              <Download className="h-3.5 w-3.5" />
+            )}
+          </div>
+          {!installing && (
+            <Button size="compact" variant="default" onClick={handleInstallUpdate}>
               Install update
             </Button>
           )}
@@ -236,23 +230,20 @@ function UpdatesRow() {
 function WelcomeRow() {
   const setWelcomeVisibility = useAppStore((s) => s.setWelcomeVisibility);
   return (
-    <div data-setting-id="welcome" className="flex items-center justify-between">
-      <div className="space-y-0.5">
-        <Label className="text-xs">Welcome</Label>
-        <p className="text-2xs text-muted-foreground">
-          Walk through the setup guide again
-        </p>
-      </div>
-      <Button
-        size="sm"
-        variant="outline"
-        className="text-xs gap-1.5"
-        onClick={() => setWelcomeVisibility("open-at-start")}
-      >
-        <PlayCircle className="h-3.5 w-3.5" />
-        Show the welcome
-      </Button>
-    </div>
+    <SettingRow
+      id="welcome"
+      label="Welcome"
+      description="Walk through the setup guide again"
+      control={
+        <Button
+          size="compact"
+          variant="secondary"
+          onClick={() => setWelcomeVisibility("open-at-start")}
+        >
+          Show the welcome
+        </Button>
+      }
+    />
   );
 }
 
@@ -261,11 +252,8 @@ function WhatLeaves({ onOpenGeneral }: { onOpenGeneral: () => void }) {
   const analyticsEnabled = useAppStore((s) => s.settings.analyticsEnabled);
 
   return (
-    <section data-setting-id="what-leaves" aria-labelledby="what-leaves-heading" className="space-y-3">
-      <h3 id="what-leaves-heading" className="text-xs font-medium text-muted-foreground">
-        {LEAVES_TITLE}
-      </h3>
-      <dl className="grid grid-cols-[8.5rem_1fr] gap-x-4 gap-y-3 text-xs">
+    <SettingsSection id="what-leaves" title={LEAVES_TITLE}>
+      <dl>
         <LeavesRow term="Speech recognition">{LEAVES_SPEECH}</LeavesRow>
         <LeavesRow term="Speech model">{LEAVES_MODEL}</LeavesRow>
         <LeavesRow term="AI">{LEAVES_AI}</LeavesRow>
@@ -279,7 +267,7 @@ function WhatLeaves({ onOpenGeneral }: { onOpenGeneral: () => void }) {
           </Button>
         </LeavesRow>
       </dl>
-    </section>
+    </SettingsSection>
   );
 }
 
@@ -293,12 +281,10 @@ function LeavesRow({
   children: ReactNode;
 }) {
   return (
-    <>
-      <dt className="flex items-baseline gap-2 font-medium text-foreground">
-        {term}
-        {state && <span className="text-2xs font-normal text-muted-foreground">{state}</span>}
-      </dt>
-      <dd className="leading-relaxed text-muted-foreground">{children}</dd>
-    </>
+    <div className="grid grid-cols-[140px_1fr_auto] gap-4 py-2">
+      <dt>{term}</dt>
+      <dd className="text-pretty text-muted-foreground">{children}</dd>
+      <dd className="min-w-14 text-right text-muted-foreground">{state}</dd>
+    </div>
   );
 }

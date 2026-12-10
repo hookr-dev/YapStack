@@ -11,7 +11,6 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { Separator } from "@/components/ui/separator";
 import { Notice } from "@/components/Notice";
 import { accelDisplayLabel } from "@/lib/accel";
 import { cn } from "@/lib/utils";
@@ -21,6 +20,7 @@ import {
 } from "@/hooks/usePreparingModel";
 import { formatModelSize } from "./speech-model";
 import { InfoSheet } from "./InfoSheet";
+import { SettingsSection } from "./SettingRow";
 import {
   DOWNLOAD_DISCLOSURE,
   DOWNLOAD_FAILED_TITLE,
@@ -113,11 +113,10 @@ const RECOGNITION_DOT: Record<EnginePhase, StepDot> = {
 
 export function TranscriptionTab() {
   return (
-    <div className="max-w-2xl space-y-5">
+    <>
       <LanguagesSection />
-      <Separator />
       <FlowSection />
-    </div>
+    </>
   );
 }
 
@@ -140,14 +139,11 @@ function LanguagesSection() {
     );
 
   return (
-    <section data-setting-id="languages" className="space-y-2" aria-labelledby="languages-heading">
-      <h3 id="languages-heading" className="text-xs font-medium text-muted-foreground">
-        Languages
-      </h3>
-      <Collapsible className="space-y-2">
-        <p className="text-xs leading-relaxed text-muted-foreground">
+    <SettingsSection id="languages" title="Languages">
+      <Collapsible className="space-y-1 py-2">
+        <p className="text-pretty">
           {LANGUAGES_SUMMARY(languages.length || 25)}{" "}
-          <CollapsibleTrigger className="group inline-flex items-center gap-0.5 text-foreground underline-offset-4 hover:underline">
+          <CollapsibleTrigger className="group inline-flex items-center gap-0.5 rounded-sm text-muted-foreground outline-none transition-colors duration-(--duration-state) ease-(--ease-state) hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
             See the list
             <ChevronRight
               className="size-3 transition-transform duration-(--duration-state) ease-(--ease-state) group-data-[state=open]:rotate-90"
@@ -156,7 +152,7 @@ function LanguagesSection() {
           </CollapsibleTrigger>
         </p>
         <CollapsibleContent>
-          <p className="text-xs leading-relaxed text-foreground">
+          <p className="max-w-[58ch] text-2xs/3.5 text-pretty text-muted-foreground">
             {languages.join(", ")}
           </p>
         </CollapsibleContent>
@@ -168,7 +164,7 @@ function LanguagesSection() {
           body={LANGUAGE_UNSUPPORTED_BODY}
         />
       )}
-    </section>
+    </SettingsSection>
   );
 }
 
@@ -190,14 +186,22 @@ function FlowSection() {
         : RECOGNITION_STATUS[enginePhase];
 
   return (
-    <section data-setting-id="speech-flow" className="space-y-3" aria-labelledby="flow-heading">
-      <div className="flex items-center gap-1.5">
-        <h3 id="flow-heading" className="text-xs font-medium text-muted-foreground">
+    <SettingsSection
+      id="speech-flow"
+      title={
+        <span className="flex items-center gap-1">
           {FLOW_TITLE}
-        </h3>
-        <PrivacySheet syncEnabled={syncEnabled} />
-      </div>
-      <ol>
+          <PrivacySheet syncEnabled={syncEnabled} />
+        </span>
+      }
+      footer={DOWNLOAD_DISCLOSURE(
+        recommended
+          ? formatModelSize(recommended.approximate_size_bytes)
+          : null,
+        recommended?.downloaded ?? false,
+      )}
+    >
+      <ol className="py-2">
         <FlowStep
           dot="step"
           label="You speak"
@@ -225,15 +229,7 @@ function FlowSection() {
           last
         />
       </ol>
-      <p className="text-2xs text-muted-foreground">
-        {DOWNLOAD_DISCLOSURE(
-          recommended
-            ? formatModelSize(recommended.approximate_size_bytes)
-            : null,
-          recommended?.downloaded ?? false,
-        )}
-      </p>
-    </section>
+    </SettingsSection>
   );
 }
 
@@ -272,8 +268,8 @@ function FlowStep({
         aria-hidden
       />
       <div className="min-w-0 space-y-0.5">
-        <p className="flex items-baseline gap-2 text-xs">
-          <span className="font-medium text-foreground">{label}</span>
+        <p className="flex items-baseline gap-2">
+          <span>{label}</span>
           {status && (
             <span
               className={cn(
@@ -285,9 +281,9 @@ function FlowStep({
             </span>
           )}
         </p>
-        <p className="text-xs leading-relaxed text-muted-foreground">{detail}</p>
+        <p className="max-w-[58ch] text-2xs/3.5 text-pretty text-muted-foreground">{detail}</p>
         {note && (
-          <p role="status" className="text-xs leading-relaxed text-muted-foreground">
+          <p role="status" className="max-w-[58ch] text-2xs/3.5 text-pretty text-muted-foreground">
             {note}
           </p>
         )}
