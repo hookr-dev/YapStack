@@ -18,7 +18,7 @@ import { YapStackIcon } from "@/components/YapStackIcon";
 import { ConnectFlow, type ConnectRequest } from "@/components/ai/ConnectFlow";
 import { ProvidersList } from "@/components/ai/ProvidersList";
 import { formatModelSize } from "@/components/settings/speech-model";
-import { SPEECH_MODEL_HOST, SPEECH_MODEL_NAME } from "@/components/settings/transcription-copy";
+import { SPEECH_MODEL_HOST } from "@/components/settings/transcription-copy";
 import { ANALYTICS_LABEL, ANALYTICS_SUMMARY } from "@/components/settings/privacy-copy";
 import { useSetupChecklist } from "@/hooks/useSetupChecklist";
 import {
@@ -196,7 +196,7 @@ function SpeechStep() {
   } else if (enginePhase === "ready") {
     status = (
       <Status ok mark={<DrawnCheck />}>
-        {copy.SPEECH_READY(size)}
+        {copy.SPEECH_READY}
       </Status>
     );
   } else if (enginePhase === "error") {
@@ -225,8 +225,6 @@ function SpeechStep() {
     >
       <Group>
         <dl className="m-0 grid grid-cols-[96px_1fr] gap-y-1.5 p-3">
-          <dt className="text-muted-foreground">{copy.SPEECH_MODEL}</dt>
-          <dd>{SPEECH_MODEL_NAME}</dd>
           {size && (
             <>
               <dt className="text-muted-foreground">{copy.SPEECH_SIZE}</dt>
@@ -235,8 +233,6 @@ function SpeechStep() {
           )}
           <dt className="text-muted-foreground">{copy.SPEECH_FROM}</dt>
           <dd>{SPEECH_MODEL_HOST}</dd>
-          <dt className="text-muted-foreground">{copy.SPEECH_KEPT}</dt>
-          <dd>{copy.SPEECH_KEPT_VALUE}</dd>
         </dl>
         {status && <Row>{status}</Row>}
       </Group>
@@ -268,7 +264,6 @@ function AIStep() {
           <ProvidersList onConnect={setConnecting} />
         )}
       </div>
-      <Note>{copy.AI_NOTE}</Note>
     </StepScreen>
   );
 }

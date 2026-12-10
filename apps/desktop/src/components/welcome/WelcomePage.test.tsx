@@ -101,7 +101,7 @@ describe("setup", () => {
 
     await press(copy.SKIP);
     expect(heading()).toBe(copy.SPEECH_TITLE);
-    expect(screen.getByText(copy.SPEECH_READY(null))).toBeInTheDocument();
+    expect(screen.getByText(copy.SPEECH_READY)).toBeInTheDocument();
     await press(copy.BACK);
     expect(heading()).toBe(copy.MIC_TITLE_WINDOWS);
   });

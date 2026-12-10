@@ -38,7 +38,6 @@ import { InfoSheet } from "./InfoSheet";
 import {
   REWIND_DEFINITION,
   REWIND_SHEET_DICTATION,
-  REWIND_SHEET_LEAD,
   REWIND_SHEET_MIC_DOT,
   REWIND_SHEET_PAUSE,
 } from "@/lib/backfill";
@@ -132,7 +131,6 @@ export function RecordingTab() {
           label="Rewind length"
           aside={
             <InfoSheet label="About Rewind">
-              <p className="leading-relaxed text-foreground">{REWIND_SHEET_LEAD}</p>
               <ul className="list-disc space-y-1.5 pl-4 leading-relaxed text-muted-foreground">
                 <li>{REWIND_SHEET_MIC_DOT}</li>
                 <li>{REWIND_SHEET_PAUSE}</li>
@@ -140,7 +138,7 @@ export function RecordingTab() {
               </ul>
             </InfoSheet>
           }
-          description={REWIND_DEFINITION(bufferMaxSeconds / 60)}
+          description={REWIND_DEFINITION}
           control={
             <SegmentedControl
               aria-label="Rewind length"

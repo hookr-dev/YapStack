@@ -63,10 +63,12 @@ function ShortcutRow({
       className="group"
       label={<ShortcutLabel shortcut={shortcut} />}
       description={
-        <>
-          {shortcut.description}
-          {conflict && <span className="block text-destructive">Conflicts with: {conflict}</span>}
-        </>
+        (shortcut.description || conflict) && (
+          <>
+            {shortcut.description}
+            {conflict && <span className="block text-destructive">Conflicts with: {conflict}</span>}
+          </>
+        )
       }
       control={
         <>
