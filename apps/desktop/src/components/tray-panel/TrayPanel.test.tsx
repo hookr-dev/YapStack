@@ -1,27 +1,39 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { tauriEventMock, tauriCommandsMock } from "@/test/tauri-mocks";
+import { tauriEventMock, tauriCommandsMock, tauriOpenerMock } from "@/test/tauri-mocks";
 import { setupMatchMedia } from "@/test/match-media";
 import { emit, listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { commands } from "@/lib/tauri";
 import { EVENTS, type TrayPanelSnapshot } from "@/lib/events";
 import { TrayPanel } from "./TrayPanel";
-import type { PanelPresence } from "./TrayPanelView";
+import type { ShellPresence } from "@/lib/tauri";
 
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
+vi.mock("@tauri-apps/plugin-opener", () => tauriOpenerMock());
+
+const platform = vi.hoisted(() => ({ isMac: false }));
+vi.mock("@/lib/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/utils")>()),
+  get isMac() {
+    return platform.isMac;
+  },
+}));
 
 let handlers: Record<string, (payload: unknown) => void> = {};
 const fire = (event: string, payload?: unknown) =>
   act(() => handlers[event](payload));
 
-const presence = (p: Partial<PanelPresence> = {}): PanelPresence => ({
+const presence = (p: Partial<ShellPresence> = {}): ShellPresence => ({
   seq: 1,
   state: "rewind_on",
   title: "Ready",
   detail: null,
-    ...p,
+  kept: "Keeping recent sound in memory · nothing saved",
+  action: null,
+  ...p,
 });
 
 const snapshot = (s: Partial<TrayPanelSnapshot> = {}): TrayPanelSnapshot => ({
@@ -48,7 +60,7 @@ const snapshot = (s: Partial<TrayPanelSnapshot> = {}): TrayPanelSnapshot => ({
 const emitted = (event: string) =>
   vi.mocked(emit).mock.calls.filter(([name]) => name === event).map(([, p]) => p);
 
-async function openPanel(s?: Partial<TrayPanelSnapshot>, p?: Partial<PanelPresence>) {
+async function openPanel(s?: Partial<TrayPanelSnapshot>, p?: Partial<ShellPresence>) {
   vi.mocked(commands.getShellPresence).mockResolvedValue(presence(p));
   vi.mocked(commands.getBufferInfo).mockResolvedValue({
     status: "ok",
@@ -73,6 +85,7 @@ async function openPanel(s?: Partial<TrayPanelSnapshot>, p?: Partial<PanelPresen
 
 beforeEach(() => {
   vi.clearAllMocks();
+  platform.isMac = false;
   setupMatchMedia();
   handlers = {};
   vi.mocked(listen).mockImplementation(async (event, handler) => {
@@ -198,5 +211,58 @@ describe("TrayPanel", () => {
     );
     await user.click(screen.getByRole("button", { name: "Open settings" }));
     expect(emitted(EVENTS.TRAY_PANEL_RUN)).toEqual(["open_audio_settings"]);
+  });
+
+  it("offers Copy only off macOS", async () => {
+    await openPanel();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Paste/ })).not.toBeInTheDocument();
+  });
+
+  it("pastes the latest dictation into the previous app on macOS", async () => {
+    platform.isMac = true;
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(screen.getByRole("button", { name: /Paste/ }));
+    expect(commands.pasteFromPanel).toHaveBeenCalledWith("Move the review to Thursday");
+  });
+
+  it("says so in the panel when a paste fails", async () => {
+    platform.isMac = true;
+    vi.mocked(commands.pasteFromPanel).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Internal", message: "osascript failed" },
+    });
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(screen.getByRole("button", { name: /Paste/ }));
+    expect(await screen.findByText("Couldn't paste")).toBeInTheDocument();
+  });
+
+  it("pastes the selected dictation with Command-Return", async () => {
+    platform.isMac = true;
+    const user = userEvent.setup();
+    await openPanel();
+    await user.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{Meta>}{Enter}{/Meta}");
+    expect(commands.pasteFromPanel).toHaveBeenCalledWith("Sounds good");
+  });
+
+  it("copies and points to Accessibility when macOS blocks the paste", async () => {
+    platform.isMac = true;
+    vi.mocked(commands.pasteFromPanel).mockResolvedValueOnce({
+      status: "ok",
+      data: "needs_accessibility",
+    });
+    const user = userEvent.setup();
+    await openPanel();
+    await user.click(screen.getByRole("button", { name: /Paste/ }));
+    expect(
+      await screen.findByText(/Copied\. To paste into apps, allow YapStack in Accessibility\./),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open Accessibility Settings" }));
+    expect(openUrl).toHaveBeenCalledWith(
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    );
+    expect(commands.hideTrayPanel).toHaveBeenCalled();
   });
 });

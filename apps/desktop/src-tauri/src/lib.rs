@@ -5,6 +5,7 @@ mod db;
 mod db_service;
 mod device_broker;
 mod logging;
+mod recording_journal;
 mod system_volume;
 // YapStack Sync (Gate 5B, T010b). Behind the off-by-default `sync` feature so
 // the default build never links the vendored cr-sqlite CRR engine (nightly +
@@ -361,10 +362,12 @@ pub fn run() {
             commands::presence::get_shell_presence,
             commands::presence::claim_shell_presence,
             commands::tray_panel::hide_tray_panel,
+            commands::tray_panel::paste_from_panel,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
             commands::logs::reveal_log_dir,
+            commands::logs::read_recording_journal,
             commands::logs::log_frontend,
             db_service::db_execute,
             db_service::db_select,
@@ -414,10 +417,12 @@ pub fn run() {
             commands::presence::get_shell_presence,
             commands::presence::claim_shell_presence,
             commands::tray_panel::hide_tray_panel,
+            commands::tray_panel::paste_from_panel,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
             commands::logs::reveal_log_dir,
+            commands::logs::read_recording_journal,
             commands::logs::log_frontend,
             db_service::db_execute,
             db_service::db_select,

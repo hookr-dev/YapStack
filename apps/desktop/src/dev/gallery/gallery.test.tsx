@@ -1,0 +1,28 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { setupMatchMedia } from "@/test/match-media";
+import { useAppStore } from "@/stores/appStore";
+import { installTauriShim } from "./ipc";
+import { EMPTY_LIBRARY } from "./library";
+import { STATES_BY_ID } from "./states";
+import { GalleryFrame } from "./Gallery";
+
+function mountState(id: string) {
+  const state = STATES_BY_ID.get(id)!;
+  const library = state.library?.(Date.now()) ?? EMPTY_LIBRARY;
+  installTauriShim(() => library);
+  useAppStore.setState({ ...useAppStore.getInitialState(), ...state.store?.() }, true);
+  return render(<GalleryFrame state={state} />);
+}
+
+beforeEach(setupMatchMedia);
+afterEach(cleanup);
+
+describe("state gallery", () => {
+  it("serves the seeded library to components that load from the database", async () => {
+    mountState("dictations-seeded");
+    expect(
+      await screen.findByText("Thanks for the update. I'll review the pull request this afternoon."),
+    ).toBeInTheDocument();
+  });
+});

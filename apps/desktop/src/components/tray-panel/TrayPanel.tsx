@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { commands, type BufferStatusDto } from "@/lib/tauri";
 import {
   EVENTS,
@@ -12,12 +13,15 @@ import { isMac } from "@/lib/utils";
 import { applyTheme } from "@/lib/theme";
 import {
   TrayPanelView,
-  type CopyOutcome,
+  type ItemOutcome,
   type TrayPanelActions,
 } from "./TrayPanelView";
 
 /** How long a row says "Copied" before its time comes back. */
-const COPIED_MS = 1500;
+const OUTCOME_MS = 1500;
+
+const ACCESSIBILITY_SETTINGS =
+  "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 function availableSeconds(buffer: BufferStatusDto): number {
   return Math.max(
@@ -46,8 +50,9 @@ export function TrayPanel() {
   const [rewindSeconds, setRewindSeconds] = useState(0);
   const [rewindCapacity, setRewindCapacity] = useState(0);
   const [now, setNow] = useState(() => Date.now());
-  const [copied, setCopied] = useState<CopyOutcome | null>(null);
-  const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const [outcome, setOutcome] = useState<ItemOutcome | null>(null);
+  const [needsAccessibility, setNeedsAccessibility] = useState(false);
+  const outcomeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => {
     const unlisteners = [
@@ -55,6 +60,7 @@ export function TrayPanel() {
       listenEvent(EVENTS.TRAY_PANEL_OPENED, () => {
         setOpen(true);
         setOpens((n) => n + 1);
+        setNeedsAccessibility(false);
         setNow(Date.now());
       }),
       listenEvent(EVENTS.TRAY_PANEL_CLOSED, () => setOpen(false)),
@@ -88,10 +94,15 @@ export function TrayPanel() {
     };
   }, [open]);
 
-  useEffect(() => () => clearTimeout(copiedTimer.current), []);
+  useEffect(() => () => clearTimeout(outcomeTimer.current), []);
 
-  const actions = useMemo<TrayPanelActions>(
-    () => ({
+  const actions = useMemo<TrayPanelActions>(() => {
+    const flash = (next: ItemOutcome) => {
+      clearTimeout(outcomeTimer.current);
+      setOutcome(next);
+      outcomeTimer.current = setTimeout(() => setOutcome(null), OUTCOME_MS);
+    };
+    return {
       record: () => void emitEvent(EVENTS.TRAY_NEW_SESSION, 0),
       stop: () => void emitEvent(EVENTS.TRAY_STOP_SESSION),
       startFromEarlier: (seconds) =>
@@ -101,10 +112,22 @@ export function TrayPanel() {
       run: (action) => void emitEvent(EVENTS.TRAY_PANEL_RUN, action),
       copy: (item) => {
         void commands.clipboardPaste(item.text, false).then((r) => {
-          clearTimeout(copiedTimer.current);
-          setCopied({ id: item.id, ok: r.status === "ok" });
-          copiedTimer.current = setTimeout(() => setCopied(null), COPIED_MS);
+          const ok = r.status === "ok";
+          flash({ id: item.id, ok, label: ok ? "Copied" : "Couldn't copy" });
         });
+      },
+      paste: (item) => {
+        void commands.pasteFromPanel(item.text).then((r) => {
+          if (r.status === "error") {
+            flash({ id: item.id, ok: false, label: "Couldn't paste" });
+          } else {
+            setNeedsAccessibility(r.data === "needs_accessibility");
+          }
+        });
+      },
+      openAccessibilitySettings: () => {
+        void openUrl(ACCESSIBILITY_SETTINGS);
+        void commands.hideTrayPanel();
       },
       open: (destination) => {
         void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, destination);
@@ -112,9 +135,8 @@ export function TrayPanel() {
       },
       setHideText: (hide) => void emitEvent(EVENTS.TRAY_PANEL_SET_HIDE_TEXT, hide),
       close: () => void commands.hideTrayPanel(),
-    }),
-    [],
-  );
+    };
+  }, []);
 
   return (
     <div className="h-screen w-screen">
@@ -125,7 +147,8 @@ export function TrayPanel() {
         rewindSeconds={rewindSeconds}
         rewindCapacity={rewindCapacity}
         now={now}
-        copied={copied}
+        outcome={outcome}
+        needsAccessibility={needsAccessibility}
         isMac={isMac}
         actions={actions}
       />

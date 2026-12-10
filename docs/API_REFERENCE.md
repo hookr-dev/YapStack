@@ -668,6 +668,13 @@ Writes `text` to system clipboard via `pbcopy` (macOS) or `clip` (Windows). If `
 
 Writes `contents` to `path` (the user's save-dialog choice) for transcript export. A trusted-renderer boundary: it refuses any path whose extension is not a text-export type (`md`/`markdown`/`txt`/`text`), and the `fs` plugin grant stays read-only so this is the only renderer-side write path.
 
+### Recording Journal (`recording_journal.rs`, `commands/logs.rs`)
+| Command | Args | Returns |
+|---------|------|---------|
+| `read_recording_journal` | — | `Vec<RecordingJournalEntry { ts_ms, session_id, elapsed_ms, event }>` |
+
+The live loop writes one `tracing` event per recording milestone on the `recording_journal` target: started, Rewind saved, device switched or kept, stream restarted, restart failed, fell behind, chunk failed, stopped (with a reason), audio saved, no audio, and interrupted (written by the launch sweep for recordings the app didn't finish). Each line body is JSON with the session id, the time since the recording started, and a typed `RecordingJournalEvent` that has no field for transcript text. Dictation runs are not journalled. The events live in the rotating daily `yapstack.log.*` files, so they share that retention; `read_recording_journal` scans those files and Settings › Advanced › Diagnostics shows one session at a time, with Copy.
+
 ### System Volume Commands (`commands/system_volume.rs`)
 | Command | Args | Returns |
 |---------|------|---------|
@@ -690,14 +697,17 @@ Platform-specific: macOS uses `tauri-nspanel` `ManagerExt::get_webview_panel()` 
 | `get_shell_presence` | — | `ShellPresence` |
 | `claim_shell_presence` | `generation: u64, claims: PresenceClaim[]` | `()` |
 
-`ShellPresence` is `{ seq, state, title, detail }`, where `state` is `idle`, `rewind_on`, `capture` or `needs_you` (precedence `needs_you` > `capture` > `rewind_on` > `idle`) and `title`/`detail` are the words every surface shows. Rust derives it from capture truth: the audio manager status plus the session and dictation runtime slots. The main window holds the speech-engine phase (`speech_loading`, `speech_failed`) as a leased claim, renewed every 1.5 s and dropped 5 s after the last renewal; a claim with a generation no newer than the last one accepted is ignored, and an empty set releases the lease. Live capture always outranks a claim. Every change is emitted as the `shell-presence` event with a `seq` that increases by one; windows listen first, then call the getter, and keep the highest `seq`.
+`ShellPresence` is `{ seq, state, title, detail, kept, action }`, where `state` is `idle`, `rewind_on`, `capture` or `needs_you` (precedence `needs_you` > `capture` > `rewind_on` > `idle`) and `title`/`detail` are the words every surface shows. `kept` says whether any audio is being saved and is read from capture truth alone, never from a claim. `action` is set only for `needs_you`: `{ kind, label }` with `kind` `retry_speech` or `open_audio_settings`; the status card runs it. Rust derives it from capture truth: the audio manager status plus the session and dictation runtime slots. The main window holds the speech-engine phase (`speech_loading`, `speech_failed`) as a leased claim, renewed every 1.5 s and dropped 5 s after the last renewal; a claim with a generation no newer than the last one accepted is ignored, and an empty set releases the lease. Live capture always outranks a claim. Every change is emitted as the `shell-presence` event with a `seq` that increases by one; windows listen first, then call the getter, and keep the highest `seq`.
 
 ### Tray Panel Commands (`commands/tray_panel.rs`)
 | Command | Args | Returns |
 |---------|------|---------|
 | `hide_tray_panel` | — | `()` |
+| `paste_from_panel` | `text: String` | `Result<PanelPaste, CommandError>` (`pasted` \| `needs_accessibility`) |
 
-The `tray-panel` window (340×480, own entry `tray-panel.html`, own capability with `core:default` only) is created hidden at startup. Left click on the tray icon toggles it; right click keeps the native menu. Rust anchors it under the icon (or above a bottom taskbar), clamped to the monitor work area, and emits `tray-panel:opened` / `tray-panel:closed`. On macOS it is a key-capable, non-activating `NSPanel` at `PopUpMenu` level that joins all Spaces and full-screen apps; it closes when it resigns key. On Windows it closes on blur. Neither closes while the pointer is on the tray icon, so the icon click itself is the toggle. The panel never opens the database: on `tray-panel:opened` the main window (`useTrayPanelFeed`) replies with a `tray-panel:snapshot` projected from loaded store data and pushes a new one whenever an input changes while the panel is open. Panel requests go to main as `tray:new-session`, `tray:new-session-all`, `tray:stop-session`, `tray-panel:open-main`, `tray-panel:run` and `tray-panel:set-hide-text`.
+The `tray-panel` window (340×480, own entry `tray-panel.html`, own capability with `core:default` plus `opener:allow-open-url` scoped to the Accessibility pane of System Settings) is created hidden at startup. Left click on the tray icon toggles it; right click keeps the native menu. Rust anchors it under the icon (or above a bottom taskbar), clamped to the monitor work area, and emits `tray-panel:opened` / `tray-panel:closed`. On macOS it is a key-capable, non-activating `NSPanel` at `PopUpMenu` level that joins all Spaces and full-screen apps; it closes when it resigns key. On Windows it closes on blur. Neither closes while the pointer is on the tray icon, so the icon click itself is the toggle. The panel never opens the database: on `tray-panel:opened` the main window (`useTrayPanelFeed`) replies with a `tray-panel:snapshot` projected from loaded store data and pushes a new one whenever an input changes while the panel is open. Panel requests go to main as `tray:new-session`, `tray:new-session-all`, `tray:stop-session`, `tray-panel:open-main`, `tray-panel:run` and `tray-panel:set-hide-text`.
+
+`paste_from_panel` (macOS; the Paste control is absent on Windows) checks `AXIsProcessTrusted`. Without Accessibility it copies the text and returns `needs_accessibility`, and the panel shows a sentence with a button to System Settings. Otherwise it hides the panel, which hands key focus back to the user's app because the panel never activated YapStack, then runs the dictation paste path (`clipboard_paste(text, true)`).
 
 ### Autostart Commands (`commands/mod.rs`)
 | Command | Args | Returns |

@@ -5,6 +5,7 @@ import type {
   BufferStatusDto,
   EngineKindDto,
   LiveTranscriptionStatus,
+  PresenceActionKind,
   ShellPresence,
 } from "@/lib/tauri";
 import type { LiveSegmentEvent } from "@/lib/tauri";
@@ -208,6 +209,8 @@ export interface InsightStateEvent {
    *  in-header switcher has a list to render without needing direct
    *  Zustand access. */
   slots: { id: string; name: string }[];
+  /** Draw the result as neutral bars (the Hide text setting). */
+  hideText: boolean;
 }
 
 /** One row in the tray panel, projected by the main window from its loaded
@@ -244,7 +247,7 @@ export type TrayPanelDestination = "app" | "settings" | { session: string };
 
 /** Work the panel hands to main: its own "Turn on Rewind", or the action a
  *  needs-you presence offers. */
-export type TrayPanelAction = "start_rewind" | "retry_speech" | "open_audio_settings";
+export type TrayPanelAction = "start_rewind" | PresenceActionKind;
 
 /** Payload for {@link EVENTS.INSIGHT_CHANGE_ACTIVE}. Emitted by the overlay
  *  when the user picks a different Insight (or "None") from the in-header

@@ -1,0 +1,10 @@
+[
+  { "kind": "device_switched", "input": "Mic", "device": "MacBook Pro Microphone" },
+  { "kind": "device_switched", "input": "System", "device": "MacBook Pro Speakers" },
+  { "kind": "device_switched", "input": "Mic", "device": "AirPods Pro" },
+  { "kind": "device_kept", "input": "System", "device": "MacBook Pro Speakers" },
+  { "kind": "device_switched", "input": "Mic", "device": "MacBook Pro Microphone" },
+  { "kind": "device_kept", "input": "System", "device": "MacBook Pro Speakers" },
+  { "kind": "device_kept", "input": "Mic", "device": "MacBook Pro Microphone" },
+  { "kind": "device_kept", "input": "System", "device": "MacBook Pro Speakers" }
+]

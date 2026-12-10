@@ -394,6 +394,19 @@ async hideTrayPanel() : Promise<void> {
     await TAURI_INVOKE("hide_tray_panel");
 },
 /**
+ * Pastes `text` into the app the user was in before opening the panel. The
+ * panel never activates YapStack, so hiding it hands key focus back to that
+ * app's window, and the dictation paste then lands there.
+ */
+async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("paste_from_panel", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Snapshot of recent entries from the in-memory ring buffer.
  * `limit` caps the number returned (default 500 = the full buffer).
  */
@@ -437,6 +450,18 @@ async getLogDir() : Promise<Result<string, CommandError>> {
 async revealLogDir() : Promise<Result<null, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("reveal_log_dir") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Every recording-journal entry still in the rotating log files, oldest
+ * first. The Diagnostics recording log groups them by session.
+ */
+async readRecordingJournal() : Promise<Result<RecordingJournalEntry[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("read_recording_journal") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -901,6 +926,7 @@ export type AudioPreparePartDto =
  * Any other fetch/IO fault, surfaced verbatim (never auto-routed).
  */
 { state: "error"; message: string }
+export type AudioSourceLabel = "Mic" | "System"
 export type BufferStatusDto = { mic: RingBufferInfoDto | null; system: RingBufferInfoDto | null }
 /**
  * One device holding up a floor raise, as lane status shows it.
@@ -1089,6 +1115,12 @@ export type LogLevel = "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
  */
 export type LoginBeginResultDto = { saltMismatch: boolean }
 export type MixConfigDto = { mic_gain: number; system_gain: number; normalize: boolean }
+export type PanelPaste = "pasted" |
+/**
+ * Copied only: macOS won't let YapStack send the paste keystroke until
+ * it is allowed in Accessibility.
+ */
+"needs_accessibility"
 export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 /**
  * Parakeet model variant: the int8 ONNX bundle, or the CoreML build that
@@ -1096,6 +1128,11 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+/**
+ * The one thing the user can do about a `NeedsYou` state.
+ */
+export type PresenceAction = { kind: PresenceActionKind; label: string }
+export type PresenceActionKind = "retry_speech" | "open_audio_settings"
 export type PresenceClaim = "speech_loading" | "speech_failed"
 /**
  * The four states the tray draws as four glyph shapes, in precedence order
@@ -1105,6 +1142,33 @@ export type PresenceState = "idle" | "rewind_on" | "capture" | "needs_you"
 /**
  * The workspace's sync capability levels as lane status shows them.
  */
+export type RecordingJournalEntry = { ts_ms: number; session_id: string;
+/**
+ * Time since the recording started. `None` for events written outside
+ * the recording, such as `Interrupted`.
+ */
+elapsed_ms: number | null; event: RecordingJournalEvent }
+export type RecordingJournalEvent = { kind: "started"; source: CaptureSourceDto;
+/**
+ * 0 for a new recording, N when resuming onto part N.
+ */
+part_index: number } | { kind: "rewind_saved"; seconds: number } | { kind: "device_switched"; input: AudioSourceLabel; device: string | null } |
+/**
+ * A device change ended on the device already in use.
+ */
+{ kind: "device_kept"; input: AudioSourceLabel; device: string | null } |
+/**
+ * The stream stalled and was restarted on the same device.
+ */
+{ kind: "stream_restarted"; input: AudioSourceLabel; attempt: number } | { kind: "restart_failed"; input: AudioSourceLabel; attempt: number; gave_up: boolean } |
+/**
+ * The first live chunk that left captured audio waiting behind it.
+ */
+{ kind: "fell_behind"; seconds: number } | { kind: "chunk_failed" } | { kind: "stopped"; reason: StopReason } | { kind: "audio_saved"; format: AudioExportFormatDto; seconds: number; encode_ms: number } | { kind: "audio_save_failed" } | { kind: "no_audio" } |
+/**
+ * Found at launch: the app ended while this recording was running.
+ */
+{ kind: "interrupted" }
 export type RelayCapabilityDto = {
 /**
  * The floor: the relay refuses a push of rows above this level.
@@ -1171,7 +1235,11 @@ export type ShellPresence = {
  * with the highest `seq` it has seen, so a getter reply that races the
  * event can't roll it back.
  */
-seq: number; state: PresenceState; title: string; detail: string | null }
+seq: number; state: PresenceState; title: string; detail: string | null;
+/**
+ * Whether any audio is being saved, read from capture truth alone.
+ */
+kept: string; action: PresenceAction | null }
 /**
  * Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
  */
@@ -1185,6 +1253,7 @@ export type SortformerVariantDto = "V2_1"
 /**
  * A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.
  */
+export type StopReason = "requested" | "device_lost" | "engine_failed"
 export type SyncCapabilityNoticeDto =
 /**
  * The relay refused this device's pull: the workspace floor is above this build's
