@@ -87,17 +87,17 @@ fn buffer_display_changed(
 const TRAY_TOOLTIP_PREFIX: &str = "YapStack · ";
 const TRAY_OPEN: &str = "Open YapStack";
 const TRAY_QUIT: &str = "Quit YapStack";
-const TRAY_REWIND_ON: &str = "Turn Rewind On";
+const TRAY_REWIND_ON: &str = "Turn On Rewind";
 const TRAY_REWIND_PAUSE: &str = "Pause Rewind";
 const TRAY_START_RECORDING: &str = "Start Recording";
 const TRAY_STOP_RECORDING: &str = "Stop Recording";
 const TRAY_START_FROM_EARLIER: &str = "Start from Earlier";
 const TRAY_EARLIER_ITEMS: [(&str, &str); 5] = [
-    ("new_session_bf_30", "30 Seconds Ago"),
-    ("new_session_bf_60", "1 Minute Ago"),
-    ("new_session_bf_120", "2 Minutes Ago"),
-    ("new_session_bf_300", "5 Minutes Ago"),
-    ("new_session_bf_all", "As Far Back as Possible"),
+    ("new_session_bf_30", "30 Sec Ago"),
+    ("new_session_bf_60", "1 Min Ago"),
+    ("new_session_bf_120", "2 Min Ago"),
+    ("new_session_bf_300", "5 Min Ago"),
+    ("new_session_bf_all", "Earliest"),
 ];
 
 fn build_tray_menu(
