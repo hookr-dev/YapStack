@@ -96,4 +96,35 @@ struct OtherAudioHoldTests {
         #expect(!releaseNow)
         #expect(hold.endAny() == nil)
     }
+
+    @Test func aStaleReleaseKeepsAnInterruptedHold() {
+        var hold = OtherAudioHold()
+        _ = hold.begin(first, interruptibleAudioPlaying: true, keepsThroughInterruption: true)
+        _ = hold.interruptionBegan()
+        let stale = hold.end(second)
+        #expect(stale == nil)
+        #expect(hold.owner == first)
+        #expect(hold.isInterrupted)
+    }
+
+    @Test func aFailedReactivationIsRetriedOnce() {
+        var hold = OtherAudioHold()
+        _ = hold.begin(first, interruptibleAudioPlaying: true, keepsThroughInterruption: true)
+        _ = hold.interruptionBegan()
+        _ = hold.end(first)
+        hold.reactivationFailed()
+        let retries = [hold.retryResume(), hold.retryResume()]
+        #expect(retries == [true, false])
+    }
+
+    @Test func aNewHoldDropsAnOwedResume() {
+        var hold = OtherAudioHold()
+        _ = hold.begin(first, interruptibleAudioPlaying: true, keepsThroughInterruption: true)
+        _ = hold.interruptionBegan()
+        _ = hold.end(first)
+        hold.reactivationFailed()
+        _ = hold.begin(second, interruptibleAudioPlaying: true)
+        let retry = hold.retryResume()
+        #expect(!retry)
+    }
 }

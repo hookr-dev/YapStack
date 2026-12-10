@@ -32,6 +32,9 @@ public struct OtherAudioHold: Equatable, Sendable {
     /// Something interrupted the hold's own session while it was kept, as WebKit's capture does
     /// in the keyboard.
     public private(set) var isInterrupted = false
+    /// A release's reactivation failed, so the other audio never got the notice. One more try is
+    /// owed, at the next interruption ending or keyboard appearance.
+    public private(set) var owesResume = false
     private var keepsThroughInterruption = false
 
     public init() {}
@@ -43,6 +46,8 @@ public struct OtherAudioHold: Equatable, Sendable {
         guard owner == nil, interruptibleAudioPlaying else { return false }
         owner = dictation
         isInterrupted = false
+        // Something is playing, so whatever an earlier release failed to resume has resumed.
+        owesResume = false
         self.keepsThroughInterruption = keepsThroughInterruption
         return true
     }
@@ -72,6 +77,17 @@ public struct OtherAudioHold: Equatable, Sendable {
         guard owner != nil else { return nil }
         defer { clear() }
         return isInterrupted ? .reactivateThenDeactivate : .deactivate
+    }
+
+    /// The reactivation of a `.reactivateThenDeactivate` release failed.
+    public mutating func reactivationFailed() {
+        owesResume = true
+    }
+
+    /// True once after a failed reactivation: the caller reactivates and deactivates again.
+    public mutating func retryResume() -> Bool {
+        defer { owesResume = false }
+        return owesResume && owner == nil
     }
 
     private mutating func clear() {
