@@ -23,6 +23,12 @@ public struct YapKeyboardView: View {
                 case let .recents(fromMenu): RecentPanel(state: state, fromMenu: fromMenu)
                 case .menu: MenuPanel(state: state)
                 case .slots: SlotPanel(state: state)
+                case .emoji where state.isSearchingEmoji:
+                    VStack(spacing: 0) {
+                        EmojiSearchBand(state: state)
+                        KeyGridView(state: state)
+                    }
+                case .emoji: EmojiPanel(state: state)
                 case nil:
                     if state.showsKeys {
                         KeyGridView(state: state)
@@ -37,7 +43,7 @@ public struct YapKeyboardView: View {
         }
         .padding(.top, state.systemTopInset)
         .overlay(alignment: .topLeading) {
-            if state.panel == nil, state.showsKeys {
+            if state.showsKeyGrid {
                 KeyPopover(state: state, gridTop: state.gridTop)
             }
         }

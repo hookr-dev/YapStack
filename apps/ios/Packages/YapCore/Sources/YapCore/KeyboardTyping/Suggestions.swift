@@ -14,6 +14,8 @@ public struct SuggestionSlots: Equatable, Sendable {
             case candidate
             /// A likely next word, offered when no word is being typed.
             case prediction
+            /// An emoji the typed word names, with its name for VoiceOver: replaces the word.
+            case emoji(name: String)
         }
 
         public let text: String
@@ -42,6 +44,15 @@ public struct SuggestionSlots: Equatable, Sendable {
         SuggestionSlots(typed: "", slots: words.prefix(3).map { Slot(text: $0, kind: .prediction) }, autocorrection: nil)
     }
     public var middleIsCorrection: Bool { autocorrection != nil }
+
+    /// The slots with an emoji the typed word names in the last place: after the word as typed and
+    /// the marked correction or best candidate, in place of the other candidate, which ranks below
+    /// both. Never the middle when a correction holds it. `glyph` is the emoji in the user's tone.
+    public func offering(emoji: Emoji?, as glyph: String? = nil) -> SuggestionSlots {
+        guard let emoji, !typed.isEmpty, !slots.isEmpty else { return self }
+        let slot = Slot(text: glyph ?? emoji.glyph, kind: .emoji(name: emoji.name))
+        return SuggestionSlots(typed: typed, slots: slots.prefix(2) + [slot], autocorrection: autocorrection)
+    }
 
     /// - Parameters:
     ///   - typed: the partial word before the cursor.
@@ -178,10 +189,13 @@ public struct FieldTraits: Equatable, Sendable {
     public var spellCheckingDisabled: Bool
     /// The field set `inlinePredictionType` to `.no`.
     public var predictionDisabled: Bool
+    /// The field asked for `.asciiCapable`: Apple's keyboard offers no emoji there.
+    public var isASCIICapable: Bool
 
     public init(
         contentType: ContentType? = nil, keyboard: Keyboard = .other, isSecureTextEntry: Bool = false,
-        autocorrectionDisabled: Bool = false, spellCheckingDisabled: Bool = false, predictionDisabled: Bool = false
+        autocorrectionDisabled: Bool = false, spellCheckingDisabled: Bool = false, predictionDisabled: Bool = false,
+        isASCIICapable: Bool = false
     ) {
         self.contentType = contentType
         self.keyboard = keyboard
@@ -189,6 +203,7 @@ public struct FieldTraits: Equatable, Sendable {
         self.autocorrectionDisabled = autocorrectionDisabled
         self.spellCheckingDisabled = spellCheckingDisabled
         self.predictionDisabled = predictionDisabled
+        self.isASCIICapable = isASCIICapable
     }
 }
 

@@ -80,6 +80,8 @@ private struct KeyCap: View {
             Text(Self.layerTitle(target, from: state.layer)).font(.system(size: 17))
         case .globe:
             Image(systemName: "globe").font(.system(size: 19))
+        case .emoji:
+            Image(systemName: "face.smiling").font(.system(size: 20))
         case .space:
             // Blank, as Apple's is.
             Color.clear
@@ -117,6 +119,7 @@ private struct KeyCap: View {
         case .delete: "Delete"
         case let .layer(target): target == .letters ? "Letters" : target == .numbers ? "Numbers" : "Symbols"
         case .globe: "Next keyboard"
+        case .emoji: "Emoji"
         case .space: "Space"
         case .return: state.returnKey.label
         }
@@ -125,6 +128,7 @@ private struct KeyCap: View {
     private func activate() {
         switch slot.key {
         case .delete: state.onDelete(.character)
+        case .emoji: state.openEmoji()
         default: state.onKey(slot.key, nil)
         }
     }
@@ -364,7 +368,7 @@ final class KeyTouchView: UIView {
                 }
             case .space:
                 tracked.longPress = timer(after: Self.trackpadDelay) { [weak self] in self?.startTrackpad(for: touch) }
-            case .return:
+            case .return, .emoji:
                 break
             }
             state.press.down.insert(slot.key)
@@ -428,7 +432,7 @@ final class KeyTouchView: UIView {
 
     private static func commitsOnRelease(_ key: KeyGrid.Key) -> Bool {
         switch key {
-        case .character, .space, .return: true
+        case .character, .space, .return, .emoji: true
         default: false
         }
     }
@@ -458,6 +462,7 @@ final class KeyTouchView: UIView {
         tracked.longPress?.invalidate()
         switch tracked.key {
         case .character, .space, .return: state.onKey(tracked.key, nil)
+        case .emoji: state.openEmoji()
         default: break
         }
         if state.press.balloon == tracked.key { state.press.balloon = nil }
@@ -483,7 +488,8 @@ final class KeyTouchView: UIView {
 
     private func startTrackpad(for touch: UITouch) {
         let id = ObjectIdentifier(touch)
-        guard let state, var tracked = touches[id], tracked.key == .space else { return }
+        // Emoji search types its query on these keys; the cursor it would move is the document's.
+        guard let state, !state.isSearchingEmoji, var tracked = touches[id], tracked.key == .space else { return }
         tracked.trackpadX = touch.location(in: self).x
         tracked.longPress = nil
         touches[id] = tracked
