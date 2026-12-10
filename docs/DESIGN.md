@@ -46,7 +46,7 @@ The test checks every row's light and dark values against `index.css`. "No consu
 
 | Token | Light | Dark | Role | Allowed uses | Banned uses |
 | --- | --- | --- | --- | --- | --- |
-| `--background` | `oklch(0.97 0.008 65)` | `oklch(0.16 0.003 60)` | Page and window base (warm paper / charcoal) | `body`, view backgrounds, dialog and sheet bodies, the dictation bubble, inset code on chat markdown | Raised or floating surfaces (use `card` / `popover`) |
+| `--background` | `oklch(0.97 0.008 65)` | `oklch(0.16 0.003 60)` | Page and window base (warm paper / charcoal) | `body`, view backgrounds, dialog and sheet bodies, inset code on chat markdown | Raised or floating surfaces (use `card` / `popover`) |
 | `--foreground` | `oklch(0.22 0.010 65)` | `oklch(0.96 0.003 60)` | Primary ink | Body text, headings, icons at full emphasis | Fills behind text; status meaning |
 | `--card` | `oklch(0.985 0.006 65)` | `oklch(0.20 0.003 60)` | Raised content surface | `Card`, note cards, settings cards | The page base; floating menus (use `popover`) |
 | `--card-foreground` | `oklch(0.22 0.010 65)` | `oklch(0.96 0.003 60)` | Ink on `card` | Text on cards | Text on other surfaces |
@@ -64,7 +64,7 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--border` | `oklch(0.87 0.012 65)` | `oklch(0.30 0.004 60 / 60%)` | Hairline | Default border on every element (`* { border-border }`), separators, blockquote rules, scrollbar thumb | Text |
 | `--input` | `oklch(0.88 0.010 65)` | `oklch(0.30 0.004 60 / 70%)` | Form control stroke and dark fill | Input, select and textarea borders; unchecked switch track; dark outline-button fill (`bg-input/30`) | Non-form borders |
 | `--ring` | `oklch(0.50 0.012 65)` | `oklch(0.70 0.004 60)` | Focus indicator, neutral ink (owner ruling 2) | `focus-visible` rings and borders, default outline (`outline-ring/50`) | Selection, status, decoration; an amber or per-surface ring |
-| `--capture` | `oklch(0.64 0.15 65)` | `oklch(0.78 0.14 65)` | Capture in progress (amber) | Recording and dictation dots, rings and tints: the sidebar beacon, the floating recording indicator, the dictation bubble's recording ring, the note and session-list live dots | Warnings, badges, categories, emphasis, focus; text on a light surface (it fails contrast, so labels stay `foreground` beside an amber dot) |
+| `--capture` | `oklch(0.64 0.15 65)` | `oklch(0.78 0.14 65)` | Capture in progress (amber) | Recording and dictation dots, rings and tints: the sidebar beacon, the floating recording indicator, the note and session-list live dots | Warnings, badges, categories, emphasis, focus; text on a light surface (it fails contrast, so labels stay `foreground` beside an amber dot) |
 | `--listening` | `oklch(0.30 0.010 65)` | `oklch(0.88 0.004 60)` | Passive listening drawn as a signal | Live level traces, Rewind's fill bar, the Diagnostics level meter | The status dot (use `ready`); pulsing; anything that means "recording" |
 | `--ready` | `oklch(0.52 0.11 150)` | `oklch(0.74 0.12 150)` | On and healthy: Ready (owner ruling 2026-12-04) | The Ready status dot and its matching glyph on every surface that shows Rewind's status | Warnings, buttons, text, fills, outcomes (Pasted, Copied); any other state |
 | `--record` | `oklch(0.51 0.20 27)` | `oklch(0.704 0.191 22.216)` | The Record control (red) | The session header's recording timer and stop pill, Resume recording in the audio player (owner ruling 5) | Errors (use `destructive`); other live-recording surfaces (they use `capture`) |
@@ -77,6 +77,12 @@ The test checks every row's light and dark values against `index.css`. "No consu
 | `--category-3` | `oklch(0.47 0.12 10)` | `oklch(0.78 0.09 10)` | Category hue 3, rose | Search "Transcript" badge, speaker 2 | Error meaning (use `destructive`) |
 | `--category-4` | `oklch(0.47 0.08 200)` | `oklch(0.78 0.07 200)` | Category hue 4, teal | Search "Dictation" badge, speaker 1 | Status meaning |
 | `--overlay` | `oklch(0.16 0.003 60)` | — | Scrim behind dialogs, sheets and the command palette, the same in both themes. **Unruled:** the recommended option, pending the owner's ruling | `bg-overlay/50` to `/80` on dialog, sheet, alert-dialog and command-palette scrims | Surfaces, fills, text |
+| `--hud` | `oklch(0.235 0.004 60 / 90%)` | — | Floating heads-up surface, dark in both themes on warm hue 60 (owner ruling 3); 90% since 2026-12-07, because the overlay windows have no native blur and `hud-muted` over a white window needs the contrast (3.93:1 at 80%, about 4.95:1 at 90%) | The dictation pill and other surfaces that float over other apps | Surfaces inside the main window |
+| `--hud-foreground` | `oklch(1 0 0 / 92%)` | — | Ink on `hud` | Text and icons on hud surfaces | Elsewhere |
+| `--hud-muted` | `oklch(1 0 0 / 55%)` | — | Secondary ink on `hud` | Secondary text, idle icons on hud surfaces | Elsewhere |
+| `--hud-edge` | `oklch(1 0 0 / 8%)` | — | Hairline on `hud` | The edge of a hud surface | Elsewhere |
+| `--hud-capture` | `oklch(0.78 0.14 65)` | — | Capture amber on `hud` | The capture dot and ring on hud surfaces | Anything but capture |
+| `--hud-destructive` | `oklch(0.704 0.191 22.216)` | — | Error red on `hud` | Failed state and cancel on hud surfaces | Anything but errors |
 | `--chart-1` | `oklch(0.68 0.15 65)` | `oklch(0.78 0.14 65)` | Chart series 1 (amber) | Charts only. No consumers on `main` | Anything that is not a data series |
 | `--chart-2` | `oklch(0.62 0.10 200)` | `oklch(0.70 0.10 200)` | Chart series 2 (teal) | Charts only. No consumers | As above |
 | `--chart-3` | `oklch(0.60 0.13 20)` | `oklch(0.68 0.13 20)` | Chart series 3 (brick) | Charts only. No consumers | As above |
@@ -162,10 +168,11 @@ Flat by default. Structure comes from tone steps (page, sidebar, card, popover) 
 ### Shadow Vocabulary
 - **Hint** (`shadow-xs`): outline buttons and inputs.
 - **Resting card** (`shadow-sm`): `Card`.
-- **Floating** (`shadow-md`, `shadow-lg`): dropdown and context menus, popovers, dialogs, the dictation bubble.
+- **Floating** (`shadow-md`, `shadow-lg`): dropdown and context menus, popovers, dialogs.
+- **Hud** (`0 6px 18px oklch(0 0 0 / 28%)`): the floating hud pills over other apps. The dictation pill draws it as `drop-shadow(0 6px 9px …)` on its outline (a drop-shadow's blur is a standard deviation, half a box-shadow's blur radius), with a black hairline at 45% just outside the edge.
 - **Palette** (`shadow-2xl`): the command palette.
 
-**The Lift Only When Floating Rule.** In-flow surfaces separate by tone and border; only layers that float over content get `shadow-md` or more.
+**The Lift Only When Floating Rule.** In-flow surfaces separate by tone and border; only layers that float over content get `shadow-md` or more, or the hud shadow.
 
 ## Shapes
 
@@ -207,7 +214,7 @@ One base radius, `--radius: 0.625rem` (10px, on `:root`, the same in both themes
 - **Dialog:** `bg-background`, `shadow-lg`, `rounded-lg` from the `sm` breakpoint, over a `bg-overlay/80` scrim (sheets `/80`, alert dialogs and the command palette `/50`, the setup and sync wizards `/60`).
 
 ### Signature: live and recording indicators
-The sidebar recording beacon (`capture`, pulsing with a ping dot), the floating recording indicator (`capture` ring), the session header's timer and stop pill (`record`), and the dictation bubble (`bg-background` capsule; `capture` ring while recording, `muted-foreground` while working, `foreground` for Pasted, Copied and Note Created, `destructive` for Failed) are the app's signature status surfaces. Labels beside an amber dot stay `foreground` or `muted-foreground`.
+The sidebar recording beacon (`capture`, pulsing with a ping dot), the floating recording indicator (`capture` ring), the session header's timer and stop pill (`record`), and the dictation pill are the app's signature status surfaces. The dictation pill is a `hud` capsule with the slot's name in a tab on top, drawn as one outlined shape (`hud-edge` inside, a dark hairline outside, the hud shadow); a `hud-capture` dot and level bars while recording, the spinner and its copy in `hud-foreground` while working, a `hud-foreground` check for Pasted, Copied and Note Created, and a `hud-destructive` X for Failed. Labels beside an amber dot stay `foreground` or `muted-foreground`.
 
 ### Motion
 `--duration-state` (200ms) and `--ease-state` (`cubic-bezier(0.32, 0.72, 0, 1)`) drive state changes and `.view-enter`; under `prefers-reduced-motion: reduce` the duration is 0ms. Also in use: Tailwind `transition-colors`/`transition-all` (150ms default), `tw-animate-css` `animate-in`/`animate-out` for Radix layers (200ms on dialogs) the chat collapsible (200ms open, 150ms close), onboarding slides (200ms ease-out, 24px), the editor checkbox (120ms), and `animate-pulse`, `animate-ping` and `animate-spin` for live and loading states.
@@ -226,7 +233,7 @@ Which token family each surface uses:
 | Command palette | `popover`, `border`, `bg-overlay/50` scrim, `category-*` result badges, plus the allow-listed selected-row wash and amber highlight literals |
 | Settings | `card`, `muted`, `input`, `ring`, shadcn primitives; sync warnings neutral `Alert` + icon, failures `destructive` |
 | Dialogs, sheets | `background`, `border`, `overlay` scrims |
-| Dictation bubble (overlay window) | `background` capsule; `capture`, `muted-foreground`, `foreground`, `destructive` state rings |
+| Dictation pill (overlay window) | `hud` capsule with `hud-edge`, `hud-foreground`, `hud-muted`; `hud-capture` while recording, `hud-destructive` for Failed |
 | Recording indicator (overlay window) | `capture` ring and icon |
 | Insight overlay (overlay window) | `card` at 75% (translucent), `muted`, `.ai-chat-markdown.markdown-overlay` |
 | Status popover | `popover`, status dot `ready`, level meter `listening`, `destructive` for lag; warnings `foreground` |

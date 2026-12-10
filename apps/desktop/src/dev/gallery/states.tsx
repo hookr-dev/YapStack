@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { DictationBubble } from "@/components/DictationBubble";
+import { DictationPill } from "@/components/DictationPill";
 import { RecordingIndicator } from "@/components/RecordingIndicator";
 import { RecordingBeacon } from "@/components/RecordingBeacon";
 import { TitleBar } from "@/components/TitleBar";
 import { NoteCardList } from "@/components/NoteCardList";
 import { Toaster } from "@/components/ui/sonner";
-import { EVENTS, emitEvent, type BubbleState } from "@/lib/events";
+import { EVENTS, emitEvent, type BubbleState, type DictationStateEvent } from "@/lib/events";
 import type { useAppStore } from "@/stores/appStore";
 import { seededLibrary, type Library } from "./library";
 import { EmitOnMount } from "./EmitOnMount";
@@ -47,16 +47,19 @@ const bubbleLabels: Record<BubbleState, string> = {
   cancelled: "Cancelled",
 };
 
-function bubble(id: string, label: string, state: BubbleState, slotName?: string): GalleryState {
-  const emit = () => void emitEvent(EVENTS.DICTATION_STATE, { state, slotName });
+const retryShortcut = { keys: "⌃⇧D", hold: true };
+
+// Framed at the overlay window's real size, 360 × 104.
+function bubble(id: string, label: string, payload: DictationStateEvent): GalleryState {
+  const emit = () => void emitEvent(EVENTS.DICTATION_STATE, { shortcut: retryShortcut, ...payload });
   return {
     id,
     label,
-    width: 240,
-    height: 64,
+    width: 360,
+    height: 104,
     render: () => (
       <>
-        <DictationBubble />
+        <DictationPill />
         <EmitOnMount run={emit} />
       </>
     ),
@@ -84,12 +87,13 @@ const persistent = { duration: Infinity } as const;
 
 export const GALLERY: GalleryGroup[] = [
   {
-    title: "Dictation bubble",
+    title: "Dictation pill",
     states: [
       ...(Object.keys(bubbleLabels) as BubbleState[]).map((s) =>
-        bubble(`bubble-${s}`, bubbleLabels[s], s),
+        bubble(`bubble-${s}`, bubbleLabels[s], { state: s }),
       ),
-      bubble("bubble-recording-slot", "Recording, named slot", "recording", "Email"),
+      bubble("bubble-recording-slot", "Recording, named slot", { state: "recording", slotName: "Clean up" }),
+      bubble("bubble-transcribing-slot", "Transcribing, named slot", { state: "transcribing", slotName: "Clean up" }),
     ],
   },
   {

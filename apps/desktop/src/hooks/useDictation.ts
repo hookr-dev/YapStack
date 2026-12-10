@@ -3,9 +3,11 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor } from "@tauri-apps/api/window";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { register as registerGlobalShortcut, unregister as unregisterGlobalShortcut } from "@tauri-apps/plugin-global-shortcut";
-import { useAppStore } from "@/stores/appStore";
+import { useAppStore, type DictationSlot } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
 import { EVENTS, WINDOWS, listenEvent, emitEvent, type BubbleState } from "@/lib/events";
+import { formatGlobalShortcutDisplay } from "@/lib/utils";
+import { dictationBinding } from "@/lib/shortcuts";
 import { resolveAndCreateClient, markdownToBasicHtml } from "@/lib/ai";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
@@ -13,15 +15,17 @@ import { trackDictationStarted, trackDictationCompleted, trackDictationFailed, t
 
 type DictationState = "idle" | "recording" | "transcribing" | "processing" | "cancelling" | "done";
 
-// How long the bubble shows "Cancelled" before hiding. Mirrors the existing
-// no-speech / error self-hide window.
+// How long the pill shows each kind of outcome before hiding. A new
+// dictation replaces a failure at once.
 const CANCEL_DISPLAY_MS = 450;
+const SUCCESS_DISPLAY_MS = 1600;
+const FAILURE_DISPLAY_MS = 4000;
 // How long to wait after stopLiveTranscription for the part to be finalized
 // (session-part-ready) so we can delete it on cancel. Past this we give up.
 const CANCEL_WAV_GRACE_MS = 1500;
 
-const BUBBLE_WIDTH = 220;
-const BUBBLE_HEIGHT = 96;
+const BUBBLE_WIDTH = 360;
+const BUBBLE_HEIGHT = 104;
 const BOTTOM_MARGIN = 30;
 
 const ENERGY_SILENCE_THRESHOLD = 0.005;
@@ -71,8 +75,13 @@ async function hideBubble() {
   }
 }
 
-async function emitBubbleState(state: BubbleState, slotName?: string) {
-  await emitEvent(EVENTS.DICTATION_STATE, { state, slotName }).catch(() => {});
+async function emitBubbleState(state: BubbleState, slot: DictationSlot) {
+  const { settings } = useAppStore.getState();
+  const binding = dictationBinding(slot, settings.shortcutBindings);
+  const shortcut = binding
+    ? { keys: formatGlobalShortcutDisplay(binding), hold: settings.dictation.activationMode === "hold" }
+    : undefined;
+  await emitEvent(EVENTS.DICTATION_STATE, { state, slotName: slot.name, shortcut }).catch(() => {});
 }
 
 async function registerCancelHotkey() {
@@ -123,6 +132,7 @@ export function useDictation() {
   const stoppedDeferredRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   const wavInfoRef = useRef<{ path: string; duration: number } | null>(null);
   const energyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const outcomeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const silentPollCountRef = useRef(0);
   const noInputShownRef = useRef(false);
   // Tauri command tasks have no inter-task ordering guarantee, so a fast
@@ -183,6 +193,10 @@ export function useDictation() {
 
     async function handleStart(e: Event) {
       const detail = (e as CustomEvent<{ slotId: string }>).detail;
+      if (outcomeTimerRef.current) {
+        endOutcome();
+        setIdle();
+      }
       if (stateRef.current !== "idle") return;
 
       const s = useAppStore.getState();
@@ -270,7 +284,7 @@ export function useDictation() {
               // Always restore bubble on first text (belt-and-suspenders with energy polling)
               if (isFirstText && stateRef.current === "recording") {
                 noInputShownRef.current = false;
-                emitBubbleState("recording", slot.name);
+                emitBubbleState("recording", slot);
               }
             }
           }
@@ -357,13 +371,13 @@ export function useDictation() {
         return;
       }
 
-      emitBubbleState("recording", slot.name);
+      emitBubbleState("recording", slot);
       showBubble();
 
       // Start energy-based no-input detection (setTimeout chain to avoid overlap)
       silentPollCountRef.current = 0;
       noInputShownRef.current = false;
-      const slotName = slot.name;
+      const pollSlot = slot;
       async function pollEnergy() {
         if (stateRef.current !== "recording") return;
         try {
@@ -376,13 +390,13 @@ export function useDictation() {
             silentPollCountRef.current = 0;
             if (noInputShownRef.current) {
               noInputShownRef.current = false;
-              emitBubbleState("recording", slotName);
+              emitBubbleState("recording", pollSlot);
             }
           } else {
             silentPollCountRef.current++;
             if (silentPollCountRef.current >= SILENT_POLLS_FOR_NO_INPUT && !accumulatedTextRef.current.trim() && !noInputShownRef.current) {
               noInputShownRef.current = true;
-              emitBubbleState("no-input", slotName);
+              emitBubbleState("no-input", pollSlot);
             }
           }
         } catch (err) {
@@ -418,7 +432,7 @@ export function useDictation() {
       try {
         // Signal stop — the loop will force-transcribe remaining audio
         stateRef.current = "transcribing";
-        emitBubbleState("transcribing", slot.name);
+        emitBubbleState("transcribing", slot);
         // Release the duck the moment we leave "recording" so the user's
         // normal volume is back before transcription / AI / output work
         // begins. Restore runs in the background; the awaits below give
@@ -440,11 +454,8 @@ export function useDictation() {
 
         if (isNonActionable(text)) {
           stateRef.current = "done";
-          emitBubbleState("no-speech");
-          setTimeout(() => {
-            hideBubble();
-            setIdle();
-          }, 1200);
+          emitBubbleState("no-speech", slot);
+          holdOutcome(FAILURE_DISPLAY_MS);
           return;
         }
 
@@ -457,7 +468,7 @@ export function useDictation() {
         // delivered raw text rather than failing the dictation outright.
         if (slot.profileId !== null && slot.prompt) {
           stateRef.current = "processing";
-          emitBubbleState("processing", slot.name);
+          emitBubbleState("processing", slot);
 
           try {
             const { client, model } = resolveAndCreateClient(
@@ -527,6 +538,11 @@ export function useDictation() {
 
         if (phase() === "cancelling") return;
 
+        // Show the outcome now and save the history behind it. The paste
+        // path hid the pill to hand focus back; it comes back here.
+        emitBubbleState(resultState, slot);
+        await showBubble();
+
         trackDictationCompleted({
           slot_id: slotIdRef.current,
           duration_ms: Date.now() - startTimeRef.current,
@@ -562,21 +578,7 @@ export function useDictation() {
         }
 
         stateRef.current = "done";
-        if (resultState === "error") {
-          // Surface only failures to the user — success is implied by the
-          // paste/copy/note action itself, so don't add an extra "Done" popup.
-          emitBubbleState("error");
-          await showBubble();
-          setTimeout(() => {
-            hideBubble();
-            setIdle();
-          }, 1200);
-        } else {
-          // Success: hide immediately. Paste path already hid the bubble
-          // pre-paste for focus transfer; copy/note paths hide it here.
-          await hideBubble();
-          setIdle();
-        }
+        holdOutcome(resultState === "error" ? FAILURE_DISPLAY_MS : SUCCESS_DISPLAY_MS);
       } catch (err) {
         if (abort.signal.aborted) return;
         console.error("Dictation failed:", err);
@@ -585,14 +587,28 @@ export function useDictation() {
           error_reason: err instanceof Error ? err.message : String(err),
         });
         stateRef.current = "done";
-        emitBubbleState("error");
-        setTimeout(() => {
-          hideBubble();
-          setIdle();
-        }, 1200);
+        emitBubbleState("error", slot);
+        holdOutcome(FAILURE_DISPLAY_MS);
       } finally {
         cleanupListeners();
         abortRef.current = null;
+      }
+    }
+
+    /** Keeps the outcome on screen for `ms`, then hides the pill. A new
+     *  dictation or Escape ends it sooner. */
+    function holdOutcome(ms: number) {
+      outcomeTimerRef.current = setTimeout(() => {
+        outcomeTimerRef.current = null;
+        hideBubble();
+        setIdle();
+      }, ms);
+    }
+
+    function endOutcome() {
+      if (outcomeTimerRef.current) {
+        clearTimeout(outcomeTimerRef.current);
+        outcomeTimerRef.current = null;
       }
     }
 
@@ -613,6 +629,7 @@ export function useDictation() {
       // Post-success / post-error display window: just dismiss the bubble fast.
       // No teardown work remains.
       if (startPhase === "done") {
+        endOutcome();
         await hideBubble();
         setIdle();
         return;
@@ -631,7 +648,10 @@ export function useDictation() {
       // Unblock handleStop's wait on the Stopped/Error status event.
       stoppedDeferredRef.current?.resolve();
 
-      emitBubbleState("cancelled");
+      const slot = useAppStore
+        .getState()
+        .settings.dictation.slots.find((sl) => sl.id === slotIdRef.current);
+      if (slot) emitBubbleState("cancelled", slot);
 
       trackDictationCancelled({
         slot_id: slotIdRef.current,
@@ -683,6 +703,7 @@ export function useDictation() {
       window.removeEventListener("yapstack:dictation-stop", handleStop);
       window.removeEventListener("yapstack:dictation-cancel", handleCancel);
       abortRef.current?.abort();
+      endOutcome();
       if (stateRef.current !== "idle" && stateRef.current !== "done") {
         commands.stopLiveTranscription("dictation").catch(() => {});
         safeRestoreVolume();

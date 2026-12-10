@@ -130,6 +130,8 @@ export type AudioLevelEvent = {
 export type DictationStateEvent = {
   state: BubbleState;
   slotName?: string;
+  /** The slot's shortcut, display-formatted, for "try again" hints. */
+  shortcut?: { keys: string; hold: boolean };
 };
 
 // --- Centralized window label constants ---
