@@ -9,7 +9,6 @@ import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -192,12 +191,11 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
               <AlertDialogTitle>Remove “{removing.provider.label}”?</AlertDialogTitle>
               <AlertDialogDescription asChild>
                 <div className="space-y-2 text-sm">
-                  <p>Its API key and model list are deleted from this computer.</p>
+                  <p>Its API key and model list are deleted.</p>
                   {removing.affected.length > 0 && (
                     <>
                       <p>
-                        These keep their model choice and show as Unavailable until you pick
-                        another model:
+                        These show as Unavailable until you pick another model:
                       </p>
                       <ul className="list-disc pl-5 text-muted-foreground">
                         {removing.affected.map((name) => (
@@ -207,8 +205,8 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
                     </>
                   )}
                   <p className="text-muted-foreground">
-                    Chats that picked one of its models show it as Unavailable too. To keep
-                    everything but stop using it, turn it off instead.
+                    Chats that use it do too. To stop using it but keep everything, turn it
+                    off instead.
                   </p>
                 </div>
               </AlertDialogDescription>
@@ -403,7 +401,7 @@ function RenameDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="max-w-sm">
+      <DialogContent className="max-w-sm" aria-describedby={undefined}>
         <form
           className="contents"
           onSubmit={(e) => {
@@ -413,9 +411,6 @@ function RenameDialog({
         >
           <DialogHeader>
             <DialogTitle>Rename {provider.label}</DialogTitle>
-            <DialogDescription>
-              Model choices find this provider by name, so each {kindName} provider needs its own.
-            </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5 py-2">
             <Label htmlFor="rename-label" className="text-sm text-muted-foreground">
@@ -435,7 +430,7 @@ function RenameDialog({
             ) : (
               changed && (
                 <p className="text-xs text-muted-foreground">
-                  Model choices on this computer that use “{provider.label}” move to “{trimmed}”.
+                  Model choices that use “{provider.label}” move to “{trimmed}”.
                 </p>
               )
             )}
