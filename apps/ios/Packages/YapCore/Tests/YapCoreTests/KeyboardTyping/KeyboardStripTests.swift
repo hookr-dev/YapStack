@@ -29,6 +29,19 @@ struct KeyboardStripTests {
         #expect(KeyboardStrip.resolve(Input()).lane == .empty)
     }
 
+    @Test func theSlotFillsTheLaneOnlyWhenNothingElseNeedsIt() {
+        #expect(KeyboardStrip.resolve(Input(hasSlot: true)).lane == .slot)
+        #expect(KeyboardStrip.resolve(Input(hasSuggestions: true, hasSlot: true)).lane == .suggestions)
+        #expect(KeyboardStrip.resolve(Input(warning: .fullAccess, hasSlot: true)).lane == .warning)
+        #expect(KeyboardStrip.resolve(Input(dictation: .rewriting, hasSlot: true)).lane == .dictation)
+    }
+
+    @Test func theMicWaitsWhileTheRewriteRuns() {
+        let strip = KeyboardStrip.resolve(Input(dictation: .rewriting, hasSlot: true))
+        #expect(strip.mic == .processing)
+        #expect(strip.companion == .none)
+    }
+
     @Test func theReceiptAfterAnInsertIsADictationLane() {
         for status in [KeyboardStrip.DictationStatus.inserted, .undone, .kept] {
             #expect(KeyboardStrip.resolve(Input(dictation: status, hasSuggestions: true)).lane == .dictation)

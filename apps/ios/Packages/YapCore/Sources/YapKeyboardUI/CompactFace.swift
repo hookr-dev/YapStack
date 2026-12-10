@@ -101,6 +101,11 @@ private struct VoiceLine: View {
                     SweepLine(height: 18)
                 }
             }
+        case let .rewriting(provider):
+            VStack(spacing: 4) {
+                hint("Rewriting with \(provider)…")
+                SweepLine(height: 18)
+            }
         case .opening:
             hint("Waiting for YapStack…")
         case .starting:

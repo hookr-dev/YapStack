@@ -19,6 +19,7 @@ public struct YapKeyboardView: View {
                 switch state.panel {
                 case .recents: RecentPanel(state: state)
                 case .menu: MenuPanel(state: state)
+                case .slots: SlotPanel(state: state)
                 case nil:
                     switch state.face {
                     case .typing: KeyGridView(state: state)

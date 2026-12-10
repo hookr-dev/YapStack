@@ -4,10 +4,12 @@ import UIKit
 import os
 import YapCore
 import YapKeyboardUI
+import YapPolish
 
 /// Each tap takes one route (`DictationRoute`): the app's warm session dictates and posts the
 /// text back; otherwise the keyboard records through a web view and transcribes with Apple's
-/// on-device dictation model itself; otherwise YapStack opens. Every route inserts through `insert`.
+/// on-device dictation model itself; otherwise YapStack opens. Every route's text goes through
+/// `deliver`, which applies the chosen slot (`DictationPipeline`), then inserts through `insert`.
 final class KeyboardViewController: UIInputViewController {
     private let state = KeyboardState()
     /// Nil without Full Access: the App Group is unreachable.
@@ -24,6 +26,15 @@ final class KeyboardViewController: UIInputViewController {
     private var ownDictation: InKeyboardDictation?
     /// True while a tap is being routed, so a second tap can't start another.
     private var isRouting = false
+
+    private let pipeline = DictationPipeline(polisher: RustPolisher(), rewriter: TextRewriter(keys: ProviderKeychain()))
+    /// The slot's AI rewrite in progress: the polished text Skip inserts, and the document as it
+    /// was, so the result goes in only if nothing moved (`DocumentSnapshot`).
+    private var rewrite: PendingRewrite?
+    /// A dictation waiting in the strip whose slot rewrite hasn't run: tapping Insert runs it.
+    private var rescuedRewrite: RewriteInput?
+    /// The user's own edits (keys, deletes, cursor moves, picked suggestions), for the snapshot.
+    private var edits = 0
 
     private let suggestions = TypingSuggestions()
     private var heightConstraint: NSLayoutConstraint?
@@ -44,6 +55,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewDidLoad()
         state.inputModeController = self
         state.face = Self.storedFace
+        state.knowsMicHold = KeyboardPreference.shared?.bool(forKey: KeyboardPreference.knowsMicHold) ?? false
         wireActions()
 
         let host = UIHostingController(rootView: YapKeyboardView(state: state))
@@ -107,6 +119,7 @@ final class KeyboardViewController: UIInputViewController {
         stopLevel()
         // The microphone never outlives the keyboard on screen; the audio waits for the app.
         ownDictation?.abandon()
+        holdRewrite()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -135,11 +148,13 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         connectDocument()
+        holdRewriteIfFieldChanged()
     }
 
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
         connectDocument()
+        holdRewriteIfFieldChanged()
     }
 
     // MARK: Host document
@@ -159,6 +174,7 @@ final class KeyboardViewController: UIInputViewController {
         suggestions.load(from: self)
         TypingSuggestions.forgetLearnedWordsIfAsked()
         loadRecent()
+        loadSlots()
         syncSession()
         // A result waiting now finished while the keyboard was away. Coming back from YapStack
         // after it opened to dictate, it goes in as before; otherwise the keyboard may be in
@@ -207,15 +223,17 @@ final class KeyboardViewController: UIInputViewController {
 
     private var suggestionPolicy: SuggestionPolicy {
         let proxy = textDocumentProxy
-        let content = proxy.textContentType ?? nil
-        let privateContent: [UITextContentType] = [.password, .newPassword, .oneTimeCode, .URL, .emailAddress, .username]
-        return SuggestionPolicy(
-            isSecure: proxy.isSecureTextEntry == true || content == .password || content == .newPassword,
-            isURLOrEmail: proxy.keyboardType == .URL || proxy.keyboardType == .emailAddress
-                || content.map { privateContent.contains($0) && $0 != .oneTimeCode } == true,
-            isOneTimeCode: content == .oneTimeCode,
+        let keyboard: FieldTraits.Keyboard = switch proxy.keyboardType {
+        case .URL: .url
+        case .emailAddress: .email
+        default: .other
+        }
+        return SuggestionPolicy(FieldTraits(
+            contentType: (proxy.textContentType ?? nil).map { FieldTraits.ContentType(rawValue: $0.rawValue) },
+            keyboard: keyboard,
+            isSecureTextEntry: proxy.isSecureTextEntry == true,
             autocorrectionDisabled: proxy.autocorrectionType == .no
-        )
+        ))
     }
 
     private func type(_ key: KeyGrid.Key, alternate: String?) {
@@ -352,19 +370,48 @@ final class KeyboardViewController: UIInputViewController {
         state.onUndo = { [weak self] in self?.undo() }
         state.onInsertRecent = { [weak self] item in self?.insert(item.text) }
         state.onFailureAction = { [weak self] action in self?.perform(action) }
-        state.onKey = { [weak self] key, alternate in self?.type(key, alternate: alternate) }
-        state.onDelete = { [weak self] unit in self?.delete(unit) }
+        state.onKey = { [weak self] key, alternate in
+            self?.edits += 1
+            self?.type(key, alternate: alternate)
+        }
+        state.onDelete = { [weak self] unit in
+            self?.edits += 1
+            self?.delete(unit)
+        }
         state.onMoveCursor = { [weak self] offset in
+            self?.edits += 1
             TypingSuggestions.session.settle()
             self?.textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
         }
         state.onTrackpadEnd = { [weak self] in self?.refreshTyping() }
-        state.onSuggestion = { [weak self] slot in self?.pick(slot) }
+        state.onSuggestion = { [weak self] slot in
+            self?.edits += 1
+            self?.pick(slot)
+        }
         state.onRedo = { [weak self] in self?.redo() }
         state.onInsertRescued = { [weak self] in
             guard let self, let rescued = state.rescued else { return }
             state.rescued = nil
-            insert(rescued.text)
+            let pending = rescuedRewrite
+            rescuedRewrite = nil
+            if let pending, pending.rewritesOnInsert(of: rescued.text, fieldNowPrivate: suggestionPolicy.isPrivateField) {
+                startRewrite(pending)
+            } else {
+                insert(rescued.text, notice: rescued.notice)
+            }
+        }
+        state.onSelectSlot = { [weak self] id in
+            KeyboardPreference.shared?.set(id, forKey: KeyboardPreference.dictationSlot)
+            self?.loadSlots()
+        }
+        state.onSkipRewrite = { [weak self] in
+            guard let self, let rewrite else { return }
+            rewrite.task.cancel()
+            self.rewrite = nil
+            insert(rewrite.input.polished)
+        }
+        state.onLearnedMicHold = {
+            KeyboardPreference.shared?.set(true, forKey: KeyboardPreference.knowsMicHold)
         }
         state.onOpenApp = { [weak self] in
             guard let self, let url = URL(string: "\(DictationRequest.scheme)://") else { return }
@@ -417,7 +464,8 @@ final class KeyboardViewController: UIInputViewController {
             state.play(.failed)
             return
         }
-        guard acknowledgement == nil, ownDictation == nil, !isRouting else { return }
+        guard acknowledgement == nil, ownDictation == nil, rewrite == nil, !isRouting else { return }
+        let startedPrivate = suggestionPolicy.isPrivateField
         isRouting = true
         Task { @MainActor in
             let warm = if case .ready = exchange.session.read() { true } else { false }
@@ -425,22 +473,29 @@ final class KeyboardViewController: UIInputViewController {
             isRouting = false
             state.dictatesHere = readiness.blocker == nil
             switch DictationRoute.decide(warmSessionReady: warm, inKeyboard: readiness) {
-            case .warmSession: dictateThroughSession(exchange)
-            case .inKeyboard: dictateHere()
+            case .warmSession: dictateThroughSession(exchange, startedPrivate: startedPrivate)
+            case .inKeyboard: dictateHere(startedPrivate: startedPrivate)
             case let .cannotDictateHere(blocker): state.phase = .failed(.cannotDictateHere(blocker))
             case .openApp:
                 let request = DictationRequest()
-                try? exchange.pendingRequest.write(request.id)
+                writePending(request, startedPrivate: startedPrivate)
                 dictateInApp(request)
             }
         }
     }
 
-    private func dictateThroughSession(_ exchange: DictationExchange) {
+    /// The request and whether its field was private, which the result is held to wherever it
+    /// goes in, even after the keyboard relaunches.
+    private func writePending(_ request: DictationRequest, startedPrivate: Bool) {
+        try? exchange?.origin.write(DictationOrigin(requestID: request.id, startedInPrivateField: startedPrivate))
+        try? exchange?.pendingRequest.write(request.id)
+    }
+
+    private func dictateThroughSession(_ exchange: DictationExchange, startedPrivate: Bool) {
         state.source = .app
         state.liveText = LiveText()
         let request = DictationRequest()
-        try? exchange.pendingRequest.write(request.id)
+        writePending(request, startedPrivate: startedPrivate)
         DarwinNotificationObserver.post(DictationSignal.startRequested)
         acknowledgement = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.acknowledgementWindow)
@@ -469,7 +524,7 @@ final class KeyboardViewController: UIInputViewController {
         return readiness
     }
 
-    private func dictateHere() {
+    private func dictateHere(startedPrivate: Bool) {
         suggestions.release()
         memory.sample("dictation start")
         guard let inbox = SealedAudioInbox.keyboardCaptures() else {
@@ -496,18 +551,18 @@ final class KeyboardViewController: UIInputViewController {
             let outcome = await dictation.run(in: view)
             memory.sample("dictation end")
             ownDictation = nil
-            finishHere(outcome)
+            finishHere(outcome, startedPrivate: startedPrivate)
         }
     }
 
-    private func finishHere(_ outcome: InKeyboardOutcome) {
+    private func finishHere(_ outcome: InKeyboardOutcome, startedPrivate: Bool) {
         var holdOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey)
         defer { holdOff.save(to: .standard, key: Self.holdOffKey) }
         state.liveText = LiveText()
         holdOff.record(outcome)
         switch outcome {
         case let .text(text):
-            insert(text)
+            deliver(text, startedPrivate: startedPrivate)
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech)))
         case let .failed(failure):
@@ -550,7 +605,7 @@ final class KeyboardViewController: UIInputViewController {
         switch action {
         case .dictateInApp:
             let request = DictationRequest()
-            try? exchange?.pendingRequest.write(request.id)
+            writePending(request, startedPrivate: suggestionPolicy.isPrivateField)
             dictateInApp(request)
         case .openApp:
             if let url = URL(string: "\(DictationRequest.scheme)://") { HostAppOpener.open(url, from: self) }
@@ -633,14 +688,27 @@ final class KeyboardViewController: UIInputViewController {
             let result = exchange.mailbox.take(requestID: pending)
         else { return }
         exchange.pendingRequest.clear()
+        let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: exchange.origin.read())
         stopLevel()
         switch result.outcome {
         case let .transcribed(text):
             if rescue {
+                // Polish is instant and local. The slot's rewrite runs when the user taps Insert,
+                // into whatever field is open then.
                 state.phase = .idle
-                state.rescued = RescuedDictation(text: text)
+                let settings = SlotSettings.load()
+                if let slot = settings.current {
+                    if let polished = pipeline.polish(text, slot: slot, words: settings.words) {
+                        state.rescued = RescuedDictation(text: polished)
+                        rescuedRewrite = RewriteInput(
+                            raw: text, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate
+                        )
+                    }
+                } else {
+                    state.rescued = RescuedDictation(text: text)
+                }
             } else {
-                insert(text)
+                deliver(text, startedPrivate: startedPrivate)
             }
             loadRecent()
         case let .failed(failure):
@@ -648,11 +716,94 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    // MARK: Slots
+
+    private func loadSlots() {
+        guard exchange != nil else {
+            state.slots = []
+            return
+        }
+        let settings = SlotSettings.load()
+        state.slots = settings.options
+        state.slotID = settings.current?.id
+    }
+
+    /// Applies the chosen slot to a dictation's text: its style and personal words, then its AI
+    /// rewrite if it has one. A rewrite that fails or can't run leaves the polished text, inserted
+    /// with the reason; nothing else is tried.
+    private func deliver(_ raw: String, startedPrivate: Bool) {
+        let settings = SlotSettings.load()
+        state.slots = settings.options
+        state.slotID = settings.current?.id
+        guard let slot = settings.current else {
+            insert(raw)
+            return
+        }
+        guard let polished = pipeline.polish(raw, slot: slot, words: settings.words) else {
+            state.phase = .failed(.dictation(.transcription(.noSpeech)))
+            return
+        }
+        let input = RewriteInput(raw: raw, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate)
+        guard input.mayRewrite(fieldNowPrivate: suggestionPolicy.isPrivateField) else {
+            insert(polished)
+            return
+        }
+        startRewrite(input)
+    }
+
+    /// Runs the slot's rewrite. The result goes in only if the user didn't type, move the cursor
+    /// or switch fields meanwhile; otherwise it waits in the strip.
+    private func startRewrite(_ input: RewriteInput) {
+        guard input.mayRewrite(fieldNowPrivate: suggestionPolicy.isPrivateField) else {
+            insert(input.polished)
+            return
+        }
+        stopLevel()
+        state.phase = .rewriting(provider: pipeline.rewriteTarget(input.slot, config: input.config)?.label ?? input.slot.name)
+        memory.sample("rewrite start")
+        let token = UUID()
+        let snapshot = DocumentSnapshot(ProxyDocument(proxy: textDocumentProxy), edits: edits)
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await pipeline.rewrite(input)
+            guard !Task.isCancelled, rewrite?.token == token else { return }
+            rewrite = nil
+            memory.sample("rewrite end")
+            if snapshot.allowsInsert(into: ProxyDocument(proxy: textDocumentProxy), edits: edits, fieldNowPrivate: suggestionPolicy.isPrivateField) {
+                insert(result.text, notice: AINotice(result.ai))
+            } else {
+                state.phase = .idle
+                state.rescued = RescuedDictation(text: result.text, notice: AINotice(result.ai))
+            }
+        }
+        rewrite = PendingRewrite(token: token, task: task, input: input, snapshot: snapshot)
+    }
+
+    /// The document is going away or changed under the rewrite: the polished text waits in the
+    /// strip, and Insert runs the rewrite again in whatever field is open then.
+    private func holdRewrite() {
+        guard let rewrite else { return }
+        rewrite.task.cancel()
+        self.rewrite = nil
+        state.phase = .idle
+        state.rescued = RescuedDictation(text: rewrite.input.polished)
+        rescuedRewrite = rewrite.input
+    }
+
+    /// Any document change while a rewrite runs counts as an edit, so a short context that
+    /// happens to match after a tap elsewhere can't let it in; another field holds it at once.
+    private func holdRewriteIfFieldChanged() {
+        guard let rewrite else { return }
+        edits += 1
+        if !rewrite.snapshot.isSameField(as: ProxyDocument(proxy: textDocumentProxy)) { holdRewrite() }
+    }
+
     // MARK: Insertion
 
-    private func insert(_ text: String) {
+    private func insert(_ text: String, notice: AINotice? = nil) {
         TypingSuggestions.session.settle()
         textDocumentProxy.insertText(text)
+        state.aiNotice = notice
         state.phase = .inserted(text: text)
         dismissReceipt(after: Self.receiptDuration)
         refreshTyping()

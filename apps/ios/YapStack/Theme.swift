@@ -2,7 +2,8 @@ import SwiftUI
 import YapKeyboardUI
 
 /// Monochrome system colours plus one hue. Capture (amber) marks a recording in progress and
-/// nothing else. Failure (red) marks errors only. Success is a checkmark in ink, never green.
+/// nothing else, apart from the desktop's dark-mode chat bubble. Failure (red) marks errors only.
+/// Success is a checkmark in ink, never green.
 extension ShapeStyle where Self == Color {
     static var canvas: Color { Color(.systemBackground) }
     static var ink: Color { Color(.label) }
@@ -13,6 +14,10 @@ extension ShapeStyle where Self == Color {
     static var controlFill: Color { Color(.tertiarySystemFill) }
     static var capture: Color { .captureAmber }
     static var failure: Color { Color(.systemRed) }
+    /// The user's AI chat bubble: the desktop's `--chat-bubble` tokens, ink in light and amber in
+    /// dark, by the owner's call for the desktop chat. Used for that bubble and nothing else.
+    static var chatBubble: Color { Color("ChatBubble") }
+    static var onChatBubble: Color { Color("ChatBubbleForeground") }
 }
 
 extension Animation {

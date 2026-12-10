@@ -47,12 +47,15 @@ public struct DictationExchange: Sendable {
     public let pendingRequest: SharedFile<UUID>
     public let recent: SharedFile<[RecentDictation]>
     public let mailbox: DictationMailbox
+    /// Written by the keyboard with each pending request.
+    public let origin: SharedFile<DictationOrigin>
 
     public init(directory: URL) {
         session = SharedFile(url: directory.appending(path: "session.json"))
         pendingRequest = SharedFile(url: directory.appending(path: "pending-request.json"))
         recent = SharedFile(url: directory.appending(path: "recent.json"))
         mailbox = DictationMailbox(directory: directory.appending(path: "Results", directoryHint: .isDirectory))
+        origin = SharedFile(url: directory.appending(path: "pending-origin.json"))
     }
 
     /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.

@@ -47,3 +47,16 @@ struct DictationSlotTests {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
+
+struct DictationSlotRewriteTests {
+    @Test func aSlotRewritesOnlyWithAModelAndInstructions() {
+        var slot = DictationSlot.defaults[1]
+        slot.model = .inherit
+        #expect(slot.rewritesText)
+        slot.prompt = " \n"
+        #expect(!slot.rewritesText)
+        slot.prompt = "Clean it."
+        slot.model = .off
+        #expect(!slot.rewritesText)
+    }
+}

@@ -2,8 +2,9 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 
 // Mock db.ts to prevent Tauri import chain
 vi.mock("@/lib/db", () => ({}));
-// Mock openai to prevent network imports
-vi.mock("openai", () => ({
+// Mock the openai client to prevent network calls; keep its real error classes.
+vi.mock("openai", async () => ({
+  ...(await vi.importActual<typeof import("openai")>("openai")),
   default: vi.fn(),
 }));
 // Mock the Tauri HTTP plugin — AI requests go through it to bypass CORS.
@@ -13,6 +14,13 @@ vi.mock("@tauri-apps/plugin-http", () => ({
 }));
 
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import {
+  APIConnectionError,
+  APIConnectionTimeoutError,
+  AuthenticationError,
+  InternalServerError,
+  NotFoundError,
+} from "openai";
 
 import {
   chatContextKey,
@@ -21,9 +29,11 @@ import {
   assembleNoteContext,
   formatSegmentSpeaker,
   markdownToBasicHtml,
-  fetchCustomModels,
-  shouldAutoRefreshModels,
+  fetchModelList,
+  describeModelListError,
+  ModelListError,
   isVisibleSegment,
+  describeAIRequestError,
   type ChatContext,
 } from "./ai";
 import type { DbSegment } from "./db";
@@ -335,167 +345,85 @@ describe("markdownToBasicHtml", () => {
   });
 });
 
-describe("fetchCustomModels", () => {
+describe("fetchModelList", () => {
   const mockFetch = vi.mocked(tauriFetch);
+  const ok = (data: unknown) =>
+    ({ ok: true, status: 200, json: async () => data }) as unknown as Response;
 
   afterEach(() => {
     mockFetch.mockReset();
   });
 
-  it("appends /models to baseUrl and returns string ids", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        data: [{ id: "qwen2.5-7b" }, { id: "llama-3.1-8b" }],
-      }),
-    } as unknown as Response);
-
-    const ids = await fetchCustomModels("http://127.0.0.1:8080/v1");
-    expect(ids).toEqual(["qwen2.5-7b", "llama-3.1-8b"]);
-    expect(mockFetch).toHaveBeenCalledWith("http://127.0.0.1:8080/v1/models");
+  it("lists string ids from <address>/models", async () => {
+    mockFetch.mockResolvedValue(ok({ data: [{ id: "a" }, { id: 42 }, { notId: "x" }, { id: "b" }] }));
+    await expect(fetchModelList("http://127.0.0.1:8080/v1/")).resolves.toEqual(["a", "b"]);
+    expect(mockFetch.mock.calls[0]![0]).toBe("http://127.0.0.1:8080/v1/models");
   });
 
-  it("strips trailing slash before appending /models", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [] }),
-    } as unknown as Response);
-
-    await fetchCustomModels("http://127.0.0.1:8080/v1/");
-    expect(mockFetch).toHaveBeenCalledWith("http://127.0.0.1:8080/v1/models");
+  it("sends the key as a bearer token, and no header for a blank key", async () => {
+    mockFetch.mockResolvedValue(ok({ data: [] }));
+    await fetchModelList("https://api.openai.com/v1", "sk-test-key");
+    expect(mockFetch.mock.calls[0]![1]).toMatchObject({
+      headers: { Authorization: "Bearer sk-test-key" },
+    });
+    await fetchModelList("http://x/v1", "   ");
+    expect(mockFetch.mock.calls[1]![1]).toMatchObject({ headers: undefined });
   });
 
-  it("throws HTTP status on non-OK response", async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 404,
-    } as unknown as Response);
-
-    await expect(fetchCustomModels("http://x/v1")).rejects.toThrow("HTTP 404");
-  });
-
-  it("throws on unexpected response shape", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ models: [] }),
-    } as unknown as Response);
-
-    await expect(fetchCustomModels("http://x/v1")).rejects.toThrow(
-      "Unexpected response shape",
-    );
-  });
-
-  it("filters out entries without a string id", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        data: [{ id: "a" }, { id: 42 }, { notId: "x" }, { id: "b" }],
-      }),
-    } as unknown as Response);
-
-    const ids = await fetchCustomModels("http://x/v1");
-    expect(ids).toEqual(["a", "b"]);
-  });
-
-  it("sends Bearer auth header when apiKey is provided (required by OpenAI)", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [{ id: "gpt-4o-mini" }] }),
-    } as unknown as Response);
-
-    await fetchCustomModels("https://api.openai.com/v1", "sk-test-key");
-    expect(mockFetch).toHaveBeenCalledWith(
-      "https://api.openai.com/v1/models",
-      { headers: { Authorization: "Bearer sk-test-key" } },
-    );
-  });
-
-  it("treats whitespace-only apiKey as no auth", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [] }),
-    } as unknown as Response);
-
-    await fetchCustomModels("http://x/v1", "   ");
-    expect(mockFetch).toHaveBeenCalledWith("http://x/v1/models");
+  it.each([
+    ["key-rejected", () => mockFetch.mockResolvedValue({ ok: false, status: 401 } as Response)],
+    ["key-rejected", () => mockFetch.mockResolvedValue({ ok: false, status: 403 } as Response)],
+    ["not-compatible", () => mockFetch.mockResolvedValue({ ok: false, status: 404 } as Response)],
+    ["not-compatible", () => mockFetch.mockResolvedValue(ok({ models: [] }))],
+    [
+      "not-compatible",
+      () =>
+        mockFetch.mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new SyntaxError("<html>");
+          },
+        } as unknown as Response),
+    ],
+    ["unreachable", () => mockFetch.mockRejectedValue(new Error("Connection refused"))],
+    ["other", () => mockFetch.mockResolvedValue({ ok: false, status: 500 } as Response)],
+  ])("classifies a %s failure", async (failure, arrange) => {
+    arrange();
+    const err = await fetchModelList("http://x/v1").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ModelListError);
+    expect((err as ModelListError).failure).toBe(failure);
   });
 });
 
-describe("shouldAutoRefreshModels", () => {
-  const base = {
-    baseUrl: "https://api.openai.com/v1",
-    baseUrlBaseline: "https://api.openai.com/v1",
-    apiKey: "sk-key",
-    apiKeyBaseline: "sk-key",
-  };
-
-  it("never refreshes while a fetch is already in flight", () => {
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "create",
-        hasLocalModels: false,
-        fetching: true,
-      }),
-    ).toBe(false);
+describe("describeModelListError", () => {
+  it.each([
+    ["key-rejected", "openai", "https://api.openai.com/v1", "Key rejected. Check the key and try again."],
+    ["unreachable", "ollama", "http://127.0.0.1:11434/v1", "Can't reach 127.0.0.1:11434. Is Ollama running?"],
+    ["unreachable", "openrouter", "https://openrouter.ai/api/v1", "Can't reach openrouter.ai. Check the address and your connection."],
+    ["not-compatible", "custom", "http://127.0.0.1:9000/v1", "127.0.0.1:9000 didn't answer like an OpenAI-compatible server."],
+    ["timed-out", "lmstudio", "http://127.0.0.1:1234/v1", "127.0.0.1:1234 took too long to answer."],
+  ] as const)("words a %s failure for %s", (failure, kind, baseUrl, summary) => {
+    const d = describeModelListError(new ModelListError(failure, "raw"), kind, baseUrl);
+    expect(d).toEqual({ summary });
   });
 
-  it("on create, refreshes only when no catalog was fetched in the dialog", () => {
+  it("keeps the raw reason as detail only when the failure has no name", () => {
     expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "create",
-        hasLocalModels: false,
-        fetching: false,
-      }),
-    ).toBe(true);
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "create",
-        hasLocalModels: true,
-        fetching: false,
-      }),
-    ).toBe(false);
+      describeModelListError(new ModelListError("other", "HTTP 502"), "custom", "http://h:1/v1"),
+    ).toEqual({ summary: "Couldn't list models from h:1.", detail: "HTTP 502" });
   });
+});
 
-  it("on edit, refreshes when the base URL changed", () => {
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "edit",
-        hasLocalModels: true,
-        fetching: false,
-        baseUrl: "http://localhost:1234/v1",
-      }),
-    ).toBe(true);
-  });
-
-  // Regression: fixing only the API key (base URL unchanged) must still
-  // re-validate, otherwise a stale fetchError / model list sticks around.
-  it("on edit, refreshes when only the API key changed", () => {
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "edit",
-        hasLocalModels: true,
-        fetching: false,
-        apiKey: "sk-corrected-key",
-      }),
-    ).toBe(true);
-  });
-
-  // Regression: a manual Refresh in the dialog moves the baselines forward, so
-  // saving must NOT fire a redundant second fetch (which on a flaky endpoint
-  // could overwrite the just-fetched good catalog with an error).
-  it("on edit, does not refresh when nothing changed since the baseline", () => {
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "edit",
-        hasLocalModels: true,
-        fetching: false,
-      }),
-    ).toBe(false);
+describe("describeAIRequestError", () => {
+  it.each([
+    [new AuthenticationError(401, undefined, "bad key", new Headers()), "The API key was rejected."],
+    [new NotFoundError(404, undefined, "no model", new Headers()), "The model wasn't found."],
+    [new APIConnectionTimeoutError(), "The request timed out."],
+    [new APIConnectionError({ message: "refused" }), "Couldn't reach the AI server."],
+    [new InternalServerError(500, undefined, "boom", new Headers()), "The AI server returned an error (500)."],
+    [new Error("No AI Profile assigned. Open Settings → AI to set one up."), "No AI Profile assigned. Open Settings → AI to set one up."],
+  ])("describes %s", (err, reason) => {
+    expect(describeAIRequestError(err)).toBe(reason);
   });
 });

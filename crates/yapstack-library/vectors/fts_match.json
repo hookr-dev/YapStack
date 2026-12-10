@@ -1,0 +1,16 @@
+[
+  { "query": "export format", "match": "\"export\"* \"format\"*" },
+  { "query": "  export   format  ", "match": "\"export\"* \"format\"*" },
+  { "query": "", "match": null },
+  { "query": "   ", "match": null },
+  { "query": "\"quoted phrase\"", "match": "\"quoted\"* \"phrase\"*" },
+  { "query": "NEAR(a b)", "match": "\"NEARa\"* \"b\"*" },
+  { "query": "title:roadmap", "match": "\"titleroadmap\"*" },
+  { "query": "-not +plus ^caret", "match": "\"not\"* \"plus\"* \"caret\"*" },
+  { "query": "a*b, c", "match": "\"ab\"* \"c\"*" },
+  { "query": "OR AND NOT", "match": "\"OR\"* \"AND\"* \"NOT\"*" },
+  { "query": "-- : * ()", "match": null },
+  { "query": "don't e.g. v1.2", "match": "\"don't\"* \"e.g.\"* \"v1.2\"*" },
+  { "query": "café naïve", "match": "\"café\"* \"naïve\"*" },
+  { "query": "tab\tseparated\nlines", "match": "\"tab\"* \"separated\"* \"lines\"*" }
+]

@@ -17,6 +17,33 @@ public enum KeyboardFace: String, Sendable {
 public enum KeyboardPanel: Equatable, Sendable {
     case recents
     case menu
+    /// The turned-on dictation slots, to pick the one the mic dictates with.
+    case slots
+}
+
+/// One slot as the keyboard lists it: its name, and its style and AI in a few words.
+public struct SlotOption: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let detail: String
+
+    public init(id: String, name: String, detail: String) {
+        self.id = id
+        self.name = name
+        self.detail = detail
+    }
+}
+
+/// Why the last insert is the polished text rather than the slot's AI rewrite. The receipt
+/// shows `headline`; the slot list repeats it with `detail`.
+public struct AINotice: Equatable, Sendable {
+    public let headline: String
+    public let detail: String
+
+    public init(headline: String, detail: String) {
+        self.headline = headline
+        self.detail = detail
+    }
 }
 
 /// What the fingers are doing on the keys: which keys are down, which one shows its balloon, and
@@ -45,9 +72,12 @@ public struct KeyPress: Equatable, Sendable {
 /// A dictation that finished while the keyboard was away, waiting in the strip for one tap.
 public struct RescuedDictation: Equatable, Sendable {
     public let text: String
+    /// Why the text isn't the slot's rewrite, shown after it goes in.
+    public let notice: AINotice?
 
-    public init(text: String) {
+    public init(text: String, notice: AINotice? = nil) {
         self.text = text
+        self.notice = notice
     }
 }
 
@@ -61,6 +91,8 @@ public enum DictationPhase: Equatable, Sendable {
     case listening(startedAt: Date)
     case paused(elapsed: TimeInterval)
     case finishing(elapsed: TimeInterval)
+    /// The slot's AI rewrite is running at `provider`.
+    case rewriting(provider: String)
     case inserted(text: String)
     /// Undo removed the insert; Redo puts it back.
     case undone(text: String)
@@ -192,6 +224,12 @@ public final class KeyboardState {
     public var suggestions: SuggestionSlots = .empty
     public var rescued: RescuedDictation?
     public var warning: KeyboardStrip.Warning?
+    /// The turned-on slots, and the one the mic dictates with. Empty without Full Access.
+    public var slots: [SlotOption] = []
+    public var slotID: String?
+    public var aiNotice: AINotice?
+    /// Whether the user has held the mic to open the slot list; until then the list says so.
+    public var knowsMicHold = false
     /// Cancel while capturing needs a second tap within a few seconds.
     public var discardConfirmation = DiscardConfirmation()
     /// The key under each finger, and what its long press offers.
@@ -218,8 +256,13 @@ public final class KeyboardState {
             hasRescued: rescued != nil || failure != nil,
             warning: warning,
             hasSuggestions: !suggestions.isEmpty,
-            isComposingWord: !suggestions.typed.isEmpty
+            isComposingWord: !suggestions.typed.isEmpty,
+            hasSlot: slot != nil
         ))
+    }
+
+    public var slot: SlotOption? {
+        slots.first { $0.id == slotID }
     }
 
     /// A failure shown as a chip in the strip; Full Access is a warning instead.
@@ -235,6 +278,7 @@ public final class KeyboardState {
         case .listening: .recording(pausable: source == .app)
         case .paused: .paused
         case .finishing: .transcribing
+        case .rewriting: .rewriting
         case .inserted: .inserted
         case .undone: .undone
         case .kept: .kept
@@ -256,6 +300,7 @@ public final class KeyboardState {
         default: break
         }
         rescued = nil
+        aiNotice = nil
     }
 
     @ObservationIgnored public var onDictate: () -> Void = {}
@@ -280,6 +325,10 @@ public final class KeyboardState {
     @ObservationIgnored public var onOpenApp: () -> Void = {}
     @ObservationIgnored public var onOpenSettings: () -> Void = {}
     @ObservationIgnored public var onPause: () -> Void = {}
+    @ObservationIgnored public var onSelectSlot: (String) -> Void = { _ in }
+    @ObservationIgnored public var onLearnedMicHold: () -> Void = {}
+    /// Inserts the polished text now, without waiting for the AI rewrite.
+    @ObservationIgnored public var onSkipRewrite: () -> Void = {}
     #if canImport(UIKit)
     /// The globe key sends its touches here, so a long press shows the system keyboard list.
     @ObservationIgnored public weak var inputModeController: UIInputViewController?
