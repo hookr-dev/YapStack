@@ -352,6 +352,9 @@ export interface Settings {
   /** Live insights — overlay-driven LLM extractions on a cadence trigger. */
   insights: InsightsSettings;
   showRecordingIndicator: boolean;
+  /// Draw transcript and dictation text in the menu bar panel as neutral
+  /// bars, for screen sharing. Persisted so it doesn't reset on restart.
+  hideText: boolean;
   /// Opt out of anonymous usage analytics. Default true (ON), matching the
   /// behavior before the toggle existed. Device-local by design: consent is
   /// per-machine and must never travel over sync (SYNC_SPEC §4.5).
@@ -399,6 +402,9 @@ interface AppState {
   // Capture (pushed from backend events)
   captureStatus: CaptureStatusDto | null;
   bufferInfo: BufferStatusDto | null;
+  /// Why the last Rewind start failed, shown where it was asked for; null
+  /// once a start is attempted again.
+  rewindError: string | null;
 
   // Navigation
   currentView: "note-list" | "note-detail" | "settings";
@@ -636,6 +642,9 @@ interface AppState {
   // Actions
   /// `retry`: an explicit user Retry, which ignores `coreMlSwitchFailure`.
   autoSetup: (opts?: { retry?: boolean }) => Promise<void>;
+  /// Starts Rewind capture with the saved mic, source and length. A failure
+  /// lands in `rewindError`.
+  startRewind: () => Promise<void>;
   loadSessions: () => Promise<void>;
   loadFolders: () => Promise<void>;
   /**
@@ -934,6 +943,7 @@ const defaultSettings: Settings = {
   dictation: DEFAULT_DICTATION_SETTINGS,
   insights: DEFAULT_INSIGHTS_SETTINGS,
   showRecordingIndicator: true,
+  hideText: false,
   analyticsEnabled: true,
   dictationDuckEnabled: false,
   dictationDuckAmount: 0.8,
@@ -1117,6 +1127,7 @@ function createAppStore() {
       initializingParakeet: null,
       captureStatus: null,
       bufferInfo: null,
+      rewindError: null,
       currentView: "note-list",
       selectedSessionId: null,
       listFilter: { type: "all" },
@@ -2218,6 +2229,19 @@ function createAppStore() {
             : "Selected microphone disappeared — using system default",
           { id: "mic-disappeared" },
         );
+      },
+
+      startRewind: async () => {
+        set({ rewindError: null });
+        const { selectedMicDeviceId, captureSource, bufferMaxSeconds } = get().settings;
+        const result = await commands.startCapture(
+          selectedMicDeviceId,
+          captureSource,
+          bufferMaxSeconds,
+        );
+        if (result.status === "error") {
+          set({ rewindError: `Couldn't start Rewind: ${commandErrorMessage(result.error)}` });
+        }
       },
 
       autoSetup: (opts) => {

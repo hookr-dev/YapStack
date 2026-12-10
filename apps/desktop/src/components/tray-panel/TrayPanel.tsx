@@ -1,0 +1,134 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { commands, type BufferStatusDto } from "@/lib/tauri";
+import {
+  EVENTS,
+  emitEvent,
+  listenEvent,
+  type TrayPanelSnapshot,
+} from "@/lib/events";
+import { useShellPresence } from "@/hooks/useShellPresence";
+import { useOverlayStyles } from "@/hooks/useOverlayStyles";
+import { isMac } from "@/lib/utils";
+import { applyTheme } from "@/lib/theme";
+import {
+  TrayPanelView,
+  type CopyOutcome,
+  type TrayPanelActions,
+} from "./TrayPanelView";
+
+/** How long a row says "Copied" before its time comes back. */
+const COPIED_MS = 1500;
+
+function availableSeconds(buffer: BufferStatusDto): number {
+  return Math.max(
+    buffer.mic?.available_seconds ?? 0,
+    buffer.system?.available_seconds ?? 0,
+  );
+}
+
+/** The Rewind length set in Settings, as the buffers report it. */
+function capacitySeconds(buffer: BufferStatusDto): number {
+  return Math.max(
+    buffer.mic?.capacity_seconds ?? 0,
+    buffer.system?.capacity_seconds ?? 0,
+  );
+}
+
+/** The menu bar / tray panel window. Presence comes from Rust; everything
+ *  else comes from the main window as snapshots, so this webview never
+ *  loads the store or the database. */
+export function TrayPanel() {
+  useOverlayStyles();
+  const presence = useShellPresence();
+  const [snapshot, setSnapshot] = useState<TrayPanelSnapshot | null>(null);
+  const [opens, setOpens] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [rewindSeconds, setRewindSeconds] = useState(0);
+  const [rewindCapacity, setRewindCapacity] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const [copied, setCopied] = useState<CopyOutcome | null>(null);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(() => {
+    const unlisteners = [
+      listenEvent(EVENTS.TRAY_PANEL_SNAPSHOT, setSnapshot),
+      listenEvent(EVENTS.TRAY_PANEL_OPENED, () => {
+        setOpen(true);
+        setOpens((n) => n + 1);
+        setNow(Date.now());
+      }),
+      listenEvent(EVENTS.TRAY_PANEL_CLOSED, () => setOpen(false)),
+    ];
+    return () => {
+      for (const unlisten of unlisteners) void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  const theme = snapshot?.theme ?? "system";
+  useEffect(() => applyTheme(theme), [theme]);
+
+  // Rewind length and the clock only matter while the panel is on screen.
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    const take = (buffer: BufferStatusDto) => {
+      if (!active) return;
+      setRewindSeconds(availableSeconds(buffer));
+      setRewindCapacity(capacitySeconds(buffer));
+    };
+    const unlisten = listenEvent(EVENTS.BUFFER_INFO, take);
+    void commands.getBufferInfo().then((r) => {
+      if (r.status === "ok") take(r.data);
+    });
+    const clock = setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      active = false;
+      clearInterval(clock);
+      void unlisten.then((fn) => fn());
+    };
+  }, [open]);
+
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
+
+  const actions = useMemo<TrayPanelActions>(
+    () => ({
+      record: () => void emitEvent(EVENTS.TRAY_NEW_SESSION, 0),
+      stop: () => void emitEvent(EVENTS.TRAY_STOP_SESSION),
+      startFromEarlier: (seconds) =>
+        void (seconds === "all"
+          ? emitEvent(EVENTS.TRAY_NEW_SESSION_ALL)
+          : emitEvent(EVENTS.TRAY_NEW_SESSION, seconds)),
+      run: (action) => void emitEvent(EVENTS.TRAY_PANEL_RUN, action),
+      copy: (item) => {
+        void commands.clipboardPaste(item.text, false).then((r) => {
+          clearTimeout(copiedTimer.current);
+          setCopied({ id: item.id, ok: r.status === "ok" });
+          copiedTimer.current = setTimeout(() => setCopied(null), COPIED_MS);
+        });
+      },
+      open: (destination) => {
+        void emitEvent(EVENTS.TRAY_PANEL_OPEN_MAIN, destination);
+        void commands.hideTrayPanel();
+      },
+      setHideText: (hide) => void emitEvent(EVENTS.TRAY_PANEL_SET_HIDE_TEXT, hide),
+      close: () => void commands.hideTrayPanel(),
+    }),
+    [],
+  );
+
+  return (
+    <div className="h-screen w-screen">
+      <TrayPanelView
+        key={opens}
+        presence={presence}
+        snapshot={snapshot}
+        rewindSeconds={rewindSeconds}
+        rewindCapacity={rewindCapacity}
+        now={now}
+        copied={copied}
+        isMac={isMac}
+        actions={actions}
+      />
+    </div>
+  );
+}

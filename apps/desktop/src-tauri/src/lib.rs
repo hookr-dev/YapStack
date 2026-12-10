@@ -360,6 +360,7 @@ pub fn run() {
             commands::set_overlay_ignore_cursor_events,
             commands::presence::get_shell_presence,
             commands::presence::claim_shell_presence,
+            commands::tray_panel::hide_tray_panel,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
@@ -412,6 +413,7 @@ pub fn run() {
             commands::set_overlay_ignore_cursor_events,
             commands::presence::get_shell_presence,
             commands::presence::claim_shell_presence,
+            commands::tray_panel::hide_tray_panel,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
@@ -652,6 +654,7 @@ pub fn run() {
         })
         .manage(Arc::new(Mutex::new(AudioManager::new())) as commands::audio::AudioManagerState)
         .manage(Arc::new(Mutex::new(None::<TrayIcon>)) as TrayState)
+        .manage(commands::tray_panel::TrayIconBounds::default())
         .manage(Arc::new(commands::presence::PresenceHub::new()) as commands::presence::PresenceHubState)
         .manage(
             Arc::new(Mutex::new(commands::live_transcription::LiveTranscriptionSlots::new()))
@@ -890,6 +893,10 @@ pub fn run() {
                 .icon_as_template(cfg!(target_os = "macos"))
                 .tooltip(format!("{TRAY_TOOLTIP_PREFIX}{words}"))
                 .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    commands::tray_panel::on_tray_event(tray.app_handle(), &event);
+                })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "start_capture" => {
                         let app = app.clone();
@@ -1086,6 +1093,8 @@ pub fn run() {
                     );
                 }
             }
+
+            commands::tray_panel::install(app.handle());
 
             // Every command dependency is managed — unblock frontends that
             // gate on `backend_ready` before their first engine command.

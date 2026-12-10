@@ -83,6 +83,22 @@
         "focus": false,
         "shadow": false,
         "backgroundThrottling": "disabled"
+      },
+      {
+        "label": "tray-panel",
+        "title": "YapStack",
+        "url": "tray-panel.html",
+        "width": 340,
+        "height": 480,
+        "visible": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "visibleOnAllWorkspaces": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "shadow": true
       }
     ],
     "security": {
