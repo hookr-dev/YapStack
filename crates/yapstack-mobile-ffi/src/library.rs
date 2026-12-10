@@ -17,7 +17,7 @@ pub enum LibraryError {
 }
 
 impl LibraryError {
-    fn new(message: impl ToString) -> Self {
+    pub(crate) fn new(message: impl ToString) -> Self {
         LibraryError::Failed {
             message: message.to_string(),
         }

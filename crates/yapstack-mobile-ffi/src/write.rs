@@ -170,7 +170,7 @@ impl LibraryDatabase {
     }
 }
 
-fn poisoned<T>(_: std::sync::PoisonError<T>) -> LibraryError {
+pub(crate) fn poisoned<T>(_: std::sync::PoisonError<T>) -> LibraryError {
     LibraryError::Failed {
         message: "The library database is unavailable after an earlier failure.".into(),
     }

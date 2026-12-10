@@ -10,7 +10,8 @@ struct HomeView: View {
     /// A meeting keeps recording when its recorder is minimized to the live capsule.
     @State private var isMeetingMinimized = false
     #if DEBUG
-    /// `-openSettings root|providers|<page>` opens Settings or one of its pages, for screenshots.
+    /// `-openSettings root|providers|provider-<id>|slot-<id>|picker-<id>|<page>` opens Settings or
+    /// one of its pages, for screenshots.
     @State private var settingsOnLaunch: String?
     #endif
 
@@ -57,6 +58,12 @@ struct HomeView: View {
                         SettingsPageView(page: page)
                     } else if name == "providers" {
                         AIProvidersView()
+                    } else if name.hasPrefix("slot-") {
+                        DictationSlotView(id: String(name.dropFirst(5)))
+                    } else if name.hasPrefix("picker-") {
+                        SlotPickerPreview(slotID: String(name.dropFirst(7)))
+                    } else if name.hasPrefix("provider-") {
+                        ProviderDetailView(id: String(name.dropFirst(9)))
                     } else {
                         SettingsView()
                     }
