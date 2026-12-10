@@ -332,6 +332,7 @@ pub fn run() {
             commands::audio::check_system_audio_permission,
             commands::audio::get_buffer_info,
             commands::audio::peek_capture_energy,
+            commands::audio_level::get_rewind_waveform,
             commands::capture::delete_session_wav,
             commands::capture::delete_audio_files,
             commands::capture::audio_files_exist,
@@ -387,6 +388,7 @@ pub fn run() {
             commands::audio::check_system_audio_permission,
             commands::audio::get_buffer_info,
             commands::audio::peek_capture_energy,
+            commands::audio_level::get_rewind_waveform,
             commands::capture::delete_session_wav,
             commands::capture::delete_audio_files,
             commands::capture::audio_files_exist,
@@ -661,6 +663,7 @@ pub fn run() {
         .manage(Arc::new(Mutex::new(AudioManager::new())) as commands::audio::AudioManagerState)
         .manage(Arc::new(Mutex::new(None::<TrayIcon>)) as TrayState)
         .manage(commands::tray_panel::TrayIconBounds::default())
+        .manage(commands::audio_level::LevelStream::default())
         .manage(quit_guard::QuitGuard::default())
         .manage(Arc::new(commands::presence::PresenceHub::new()) as commands::presence::PresenceHubState)
         .manage(

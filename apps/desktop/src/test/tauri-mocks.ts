@@ -201,6 +201,10 @@ export const tauriCommandsMock = () => ({
       status: "ok",
       data: { mic_rms: 0, system_rms: 0 },
     }),
+    getRewindWaveform: vi.fn().mockResolvedValue({
+      status: "ok",
+      data: { bins: [], seconds: 0 },
+    }),
     getAutostartEnabled: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: false }),
