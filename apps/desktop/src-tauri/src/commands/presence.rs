@@ -32,8 +32,8 @@ pub const TITLE_READY: &str = "Ready";
 pub const TITLE_REWIND_ON: &str = "Rewind on";
 pub const TITLE_RECORDING: &str = "Recording";
 pub const TITLE_DICTATING: &str = "Dictating";
-pub const TITLE_MIC_UNAVAILABLE: &str = "Microphone unavailable";
-pub const TITLE_SPEECH_FAILED: &str = "Speech recognition didn't load";
+pub const TITLE_MIC_UNAVAILABLE: &str = "Mic unavailable";
+pub const TITLE_SPEECH_FAILED: &str = "Speech didn't load";
 pub const DETAIL_SAVING: &str = "Saving…";
 pub const DETAIL_SETTING_UP: &str = "Setting up…";
 
