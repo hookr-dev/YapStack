@@ -43,6 +43,18 @@ final class InKeyboardDictation {
         }
         transcriber.onText = { [weak self] in self?.onText($0) }
         microphone.onEvent = { [weak self] in self?.handle($0) }
+        // Before capture, so other audio pauses for this keyboard rather than for WebKit, which
+        // never tells it to resume.
+        await OtherAudioPause.shared.begin(for: .keyboard)
+        if stopRequested {
+            // Stopped or discarded while other audio was pausing: nothing was recorded.
+            if !discarded {
+                try? writer?.seal()
+                discardCapture()
+            }
+            await OtherAudioPause.shared.release("stopped before capture")
+            return discarded ? .discarded : .noSpeech
+        }
         microphone.start(in: host)
         Task { await prepareTranscriber() }
         return await withCheckedContinuation { completion = $0 }
@@ -102,6 +114,7 @@ final class InKeyboardDictation {
             receive(buffer)
         case let .stopped(reason):
             microphone.tearDown()
+            Task { await OtherAudioPause.shared.release("capture stopped") }
             Task { await finish(stoppedBy: reason) }
         case .failed:
             microphone.tearDown()
@@ -190,6 +203,7 @@ final class InKeyboardDictation {
     }
 
     private func complete(_ outcome: InKeyboardOutcome) {
+        Task { await OtherAudioPause.shared.release("dictation ended") }
         guard let completion else { return }
         self.completion = nil
         completion.resume(returning: outcome)
