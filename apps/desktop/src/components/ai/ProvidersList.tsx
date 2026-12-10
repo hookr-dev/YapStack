@@ -280,7 +280,9 @@ function ProviderStatus({ provider, checking }: { provider: Provider; checking: 
     return (
       <span className="inline-flex min-w-0 items-center gap-1 text-destructive">
         <AlertTriangle className="size-3 shrink-0" />
-        <span className="truncate">{provider.fetchError}</span>
+        <span className="truncate" title={provider.fetchError}>
+          {provider.fetchError}
+        </span>
       </span>
     );
   }

@@ -4,7 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { useAppStore } from "@/stores/appStore";
+import { Switch } from "@/components/ui/switch";
+import { DEFAULT_DICTATION_SLOTS, useAppStore } from "@/stores/appStore";
 import {
   PROVIDER_KINDS,
   describeModelListError,
@@ -24,6 +25,11 @@ import { LocalityBadge, ModelPicker } from "./ModelPicker";
 export type ConnectRequest = { kind: AIProviderKind; provider?: Provider };
 
 const LOCAL_KINDS: ReadonlySet<AIProviderKind> = new Set(["ollama", "lmstudio", "llamacpp"]);
+
+/** The shipped dictation slots that come with AI instructions. */
+const SHIPPED_AI_SLOT_IDS: ReadonlySet<string> = new Set(
+  DEFAULT_DICTATION_SLOTS.filter((s) => s.prompt !== "").map((s) => s.id),
+);
 
 type ConnectStatus =
   | { phase: "idle" }
@@ -335,16 +341,35 @@ function UseItStep({
   Description: ElementType;
 }) {
   const currentDefault = useAppStore((s) => s.settings.aiConfig.defaultModel);
+  const dictationFollowsDefault = useAppStore(
+    (s) => s.settings.aiConfig.usageDefaults.dictation === "inherit",
+  );
+  const slots = useAppStore((s) => s.settings.dictation.slots);
   const [defaultModel, setDefaultModel] = useState<ModelRef | null>(
     () => currentDefault ?? recommendedRef(provider),
   );
+  const [useForDictation, setUseForDictation] = useState(false);
   const count = provider.availableModels?.length ?? 0;
+
+  // Shipped slots that come with instructions and still have AI off. Ticking
+  // the switch is the consent to send their dictated text to a model.
+  const offerSlots = slots.filter((s) => SHIPPED_AI_SLOT_IDS.has(s.id) && s.model === "off");
+  const offerDictation = dictationFollowsDefault && defaultModel !== null && offerSlots.length > 0;
 
   function done() {
     const { settings, updateSettings } = useAppStore.getState();
-    if (defaultModel) {
-      updateSettings({ aiConfig: { ...settings.aiConfig, defaultModel } });
-    }
+    const followIds = new Set(offerDictation && useForDictation ? offerSlots.map((s) => s.id) : []);
+    updateSettings({
+      ...(defaultModel && { aiConfig: { ...settings.aiConfig, defaultModel } }),
+      ...(followIds.size > 0 && {
+        dictation: {
+          ...settings.dictation,
+          slots: settings.dictation.slots.map((s) =>
+            followIds.has(s.id) ? { ...s, model: "inherit" as const } : s,
+          ),
+        },
+      }),
+    });
     onDone();
   }
 
@@ -371,6 +396,19 @@ function UseItStep({
           Chat and every AI feature use this model unless you pick another.
         </p>
       </div>
+      {offerDictation && (
+        <label className="flex items-start gap-3 rounded-md border border-border px-3 py-2.5">
+          <span className="min-w-0 flex-1 space-y-0.5">
+            <span className="block text-sm font-medium">
+              Use this model for dictation AI rewrite ({offerSlots.map((s) => s.name).join(", ")})
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              Those slots send what you dictate to this model before pasting it.
+            </span>
+          </span>
+          <Switch checked={useForDictation} onCheckedChange={setUseForDictation} />
+        </label>
+      )}
       <div className="flex justify-end">
         <Button size="sm" onClick={done}>
           Done
