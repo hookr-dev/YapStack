@@ -15,8 +15,6 @@ public enum InKeyboardOutcome: Equatable, Sendable {
     case noSpeech
     case failed(InKeyboardFailure)
     case discarded
-    /// The keyboard went away mid-dictation; the sealed audio stays for the app.
-    case setAside
 
     /// A capture whose loudest sample stays under this holds no speech worth keeping.
     public static let voicedPeak: Float = 0.02
@@ -37,7 +35,7 @@ public enum InKeyboardOutcome: Equatable, Sendable {
     public var keepsAudio: Bool {
         switch self {
         case .text, .noSpeech, .discarded, .failed(.microphone): false
-        case .failed, .setAside: true
+        case .failed: true
         }
     }
 }
@@ -48,7 +46,7 @@ extension FailureHoldOff {
         switch outcome {
         case .text: recordSuccess()
         case .failed: recordFailure(at: now)
-        case .noSpeech, .discarded, .setAside: break
+        case .noSpeech, .discarded: break
         }
     }
 }

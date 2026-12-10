@@ -16,6 +16,8 @@ final class InKeyboardDictation {
 
     private let inbox: SealedAudioInbox
     private let microphone = WebMicrophone()
+    /// Names this dictation's hold on other audio.
+    private let holdID = UUID()
     private let transcriber = KeyboardTranscriber()
     private var writer: SealedAudioWriter?
     private var converter: StreamingAudioConverter?
@@ -27,6 +29,7 @@ final class InKeyboardDictation {
     private var transcriberFailed = false
     private var stopRequested = false
     private var discarded = false
+    private var finishing = false
     private var completion: CheckedContinuation<InKeyboardOutcome, Never>?
 
     init(inbox: SealedAudioInbox) {
@@ -42,6 +45,18 @@ final class InKeyboardDictation {
         }
         transcriber.onText = { [weak self] in self?.onText($0) }
         microphone.onEvent = { [weak self] in self?.handle($0) }
+        // Before capture, so other audio pauses for this keyboard rather than for WebKit, which
+        // never tells it to resume.
+        await OtherAudioPause.shared.begin(holdID, for: .keyboard)
+        if stopRequested {
+            // Stopped or discarded while other audio was pausing: nothing was recorded.
+            if !discarded {
+                try? writer?.seal()
+                discardCapture()
+            }
+            await OtherAudioPause.shared.release(holdID, "stopped before capture")
+            return discarded ? .discarded : .noSpeech
+        }
         microphone.start(in: host)
         Task { await prepareTranscriber() }
         return await withCheckedContinuation { completion = $0 }
@@ -66,14 +81,15 @@ final class InKeyboardDictation {
         complete(.discarded)
     }
 
-    /// The keyboard is going away: close the microphone and leave the audio for the app.
-    func abandon() {
-        guard completion != nil else { return }
+    /// The keyboard is going away, as when the screen locks: close the microphone at once, without
+    /// waiting for the page, and finish with the audio captured so far.
+    func stopNow() {
+        // Set first: during the hold's activation there is no completion yet, and this keeps
+        // `run` from opening the microphone once the keyboard has gone.
         stopRequested = true
+        guard completion != nil, !discarded else { return }
         microphone.tearDown()
-        transcriber.cancel()
-        try? sealTail()
-        complete(.setAside)
+        Task { await finish(stoppedBy: "user") }
     }
 
     private func prepareTranscriber() async {
@@ -102,6 +118,7 @@ final class InKeyboardDictation {
             receive(buffer)
         case let .stopped(reason):
             microphone.tearDown()
+            Task { [holdID] in await OtherAudioPause.shared.captureStopped(holdID, "capture stopped") }
             Task { await finish(stoppedBy: reason) }
         case .failed:
             microphone.tearDown()
@@ -148,7 +165,10 @@ final class InKeyboardDictation {
         try writer?.seal()
     }
 
+    /// Runs once, whether the page reported its stop or the keyboard stopped without it.
     private func finish(stoppedBy reason: String) async {
+        guard !finishing, completion != nil else { return }
+        finishing = true
         do {
             try sealTail()
         } catch {
@@ -176,15 +196,24 @@ final class InKeyboardDictation {
             return
         }
         let outcome = InKeyboardOutcome.finished(text: text, peak: peak)
-        if !outcome.keepsAudio { discardCapture() }
+        // Text keeps its audio until the keyboard has placed it, so words it can't place stay
+        // saved for the app.
+        if outcome == .noSpeech { discardCapture() }
         complete(outcome)
     }
 
-    private func discardCapture() {
+    func discardCapture() {
         if let id = writer?.audio.id { inbox.discard(id) }
     }
 
     private func complete(_ outcome: InKeyboardOutcome) {
+        Task { [holdID] in
+            if outcome == .discarded {
+                await OtherAudioPause.shared.release(holdID, "discarded")
+            } else {
+                await OtherAudioPause.shared.captureStopped(holdID, "dictation ended")
+            }
+        }
         guard let completion else { return }
         self.completion = nil
         completion.resume(returning: outcome)

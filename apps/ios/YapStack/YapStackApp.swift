@@ -89,6 +89,12 @@ struct YapStackApp: App {
                 model.reloadLibrary()
             }
         }
+        // The screen stays on while a dictation runs with YapStack in front; iOS ignores this
+        // while it is in the background. Meetings and voice notes let the phone lock: background
+        // audio keeps them recording.
+        .onChange(of: router.dictation.state?.requestID != nil, initial: true) { _, dictating in
+            UIApplication.shared.isIdleTimerDisabled = dictating
+        }
         .sensoryFeedback(trigger: model.hapticCue) { _, cue in
             hapticsEnabled ? cue?.haptic.feedback : nil
         }

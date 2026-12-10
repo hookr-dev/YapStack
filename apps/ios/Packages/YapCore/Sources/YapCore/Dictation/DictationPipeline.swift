@@ -138,16 +138,19 @@ public struct RewriteInput: Sendable {
     }
 }
 
-/// Whether the field was private when the keyboard asked for a dictation, kept beside the
-/// pending request in the App Group, so a result collected after the keyboard relaunched still
-/// knows. Only the keyboard writes it.
+/// What the keyboard knew of the field when it asked for a dictation, kept beside the pending
+/// request in the App Group, so a result collected after the keyboard relaunched still knows.
+/// Only the keyboard writes it.
 public struct DictationOrigin: Codable, Equatable, Sendable {
     public let requestID: UUID
     public let startedInPrivateField: Bool
+    /// Nil in a file written before fingerprints were kept.
+    public let document: DocumentFingerprint?
 
-    public init(requestID: UUID, startedInPrivateField: Bool) {
+    public init(requestID: UUID, startedInPrivateField: Bool, document: DocumentFingerprint? = nil) {
         self.requestID = requestID
         self.startedInPrivateField = startedInPrivateField
+        self.document = document
     }
 
     /// Whether the result for `requestID` started in a private field. A result whose origin
@@ -155,5 +158,13 @@ public struct DictationOrigin: Codable, Equatable, Sendable {
     public static func startedInPrivateField(_ requestID: UUID, stored: DictationOrigin?) -> Bool {
         guard let stored, stored.requestID == requestID else { return true }
         return stored.startedInPrivateField
+    }
+
+    /// Whether the result for `requestID` goes straight into `document`: the text around the
+    /// cursor is what it was when the dictation started, as after the screen locks and unlocks.
+    /// Otherwise the user may be in another field or app, and the text waits in the strip.
+    public static func insertsInPlace(_ requestID: UUID, stored: DictationOrigin?, document: DocumentFingerprint) -> Bool {
+        guard let stored, stored.requestID == requestID, let started = stored.document else { return false }
+        return started == document
     }
 }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// What the keyboard can read of the host document.
@@ -32,5 +33,40 @@ public struct DocumentSnapshot: Equatable, Sendable {
     /// False once the user is in another field: the rewrite is held at once.
     public func isSameField(as document: some DictationDocument) -> Bool {
         identifier == document.identifier
+    }
+}
+
+/// A field's input traits as UIKit's raw values, which tell a search box from a compose box. Only
+/// traits that stay the same on every appearance of one field are kept.
+public struct InputTraits: Equatable, Sendable {
+    public var keyboardType: Int
+    public var returnKeyType: Int
+    public var autocapitalizationType: Int
+    public var textContentType: String?
+    public var isSecureTextEntry: Bool
+
+    public init(keyboardType: Int, returnKeyType: Int, autocapitalizationType: Int, textContentType: String?, isSecureTextEntry: Bool) {
+        self.keyboardType = keyboardType
+        self.returnKeyType = returnKeyType
+        self.autocapitalizationType = autocapitalizationType
+        self.textContentType = textContentType
+        self.isSecureTextEntry = isSecureTextEntry
+    }
+}
+
+/// The field's traits and the text around the cursor, kept as a digest so the App Group never
+/// holds what the user typed. It is the only sign of the field that survives the keyboard going
+/// away and coming back: iOS gives each appearance a new `documentIdentifier`, even when the
+/// screen only locked.
+public struct DocumentFingerprint: Codable, Equatable, Sendable {
+    public let digest: String
+
+    public init(_ document: some DictationDocument, traits: InputTraits) {
+        let fields = [
+            "\(traits.keyboardType)", "\(traits.returnKeyType)", "\(traits.autocapitalizationType)",
+            traits.textContentType ?? "", "\(traits.isSecureTextEntry)",
+            document.contextBefore ?? "", document.contextAfter ?? "",
+        ]
+        digest = SHA256.hash(data: Data(fields.joined(separator: "\u{0}").utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }

@@ -1,10 +1,14 @@
 import AVFoundation
 import Observation
+import os
 import YapCore
 
 /// The warm dictation session the keyboard dictates through. While it lasts the app holds the
 /// microphone, with a Live Activity saying so, and keeps audio only between a request and its
-/// Stop. The text is transcribed on this iPhone and posted to the keyboard through the App Group.
+/// Stop. The session mixes with other apps' audio throughout: dictations start and stop while the
+/// app is in the background, where iOS lets an app mix but not pause others. The keyboard pauses
+/// music itself (`OtherAudioPause`). The text is transcribed on this iPhone and posted to the
+/// keyboard through the App Group.
 @Observable @MainActor
 final class DictationSession {
     /// Nil while there is no session.
@@ -102,6 +106,7 @@ final class DictationSession {
 
     private func arm() async -> Bool {
         guard await AVAudioApplication.requestRecordPermission() else { return false }
+        input.onInterruptionBegan = { [weak self] in self?.failInterruptedDictation() }
         do {
             try input.open()
         } catch {
@@ -197,6 +202,14 @@ final class DictationSession {
         }
     }
 
+    /// iOS took the microphone mid-dictation. What was kept is incomplete, so the keyboard is told
+    /// why instead of getting text that reads as the whole dictation, or no speech.
+    private func failInterruptedDictation() {
+        guard let id = state?.requestID, state != .finishing(requestID: id) else { return }
+        discard()
+        post(DictationResult(requestID: id, outcome: .failed(.interrupted)))
+    }
+
     private func discard() {
         guard let id = state?.requestID else { return }
         _ = input.stopWriting()
@@ -243,9 +256,14 @@ final class DictationSession {
 /// file is being written. Its state is shared between the main actor and AVAudioEngine's tap
 /// queue (not the real-time render thread), so a lock is fine here.
 private final class DictationInput: @unchecked Sendable {
+    private let log = Logger(subsystem: "dev.yapstack.app", category: "dictation-session")
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var file: AVAudioFile?
+    private var buffers = 0
+    private var sessionObservers: [NSObjectProtocol] = []
+    /// Runs on the main actor when an interruption begins, as for a call.
+    var onInterruptionBegan: @MainActor () -> Void = {}
     private var paused = false
     private var envelope = LevelEnvelope()
 
@@ -261,7 +279,10 @@ private final class DictationInput: @unchecked Sendable {
 
     func open() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default)
+        // Mixing, so arming doesn't stop music that nothing would restart until the session ends.
+        // Speaker and A2DP keep that music where it was playing; the input stays the built-in
+        // or wired microphone, since Bluetooth HFP isn't allowed.
+        try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true)
         engine.inputNode.installTap(onBus: 0, bufferSize: 2_048, format: nil) { [weak self] buffer, _ in
             self?.process(buffer)
@@ -273,18 +294,46 @@ private final class DictationInput: @unchecked Sendable {
             engine.inputNode.removeTap(onBus: 0)
             throw error
         }
+        observeSession()
     }
 
     func close() {
+        sessionObservers.forEach(NotificationCenter.default.removeObserver)
+        sessionObservers = []
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            log.error("audio session deactivation failed: \((error as NSError).code, privacy: .public)")
+        }
+    }
+
+    /// Logged, so a device log shows whether the keyboard pausing other audio interrupts this
+    /// recorder too.
+    private func observeSession() {
+        let center = NotificationCenter.default
+        sessionObservers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 99
+                let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt ?? 99
+                guard let self else { return }
+                log.notice("interruption type \(type, privacy: .public) options \(options, privacy: .public) reason \(reason, privacy: .public), engine running \(self.engine.isRunning, privacy: .public)")
+                guard type == AVAudioSession.InterruptionType.began.rawValue else { return }
+                MainActor.assumeIsolated { self.onInterruptionBegan() }
+            },
+            center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.log.error("media services were reset")
+            },
+        ]
     }
 
     func startWriting(to url: URL) throws {
         let file = try AVAudioFile(forWriting: url, settings: engine.inputNode.outputFormat(forBus: 0).settings)
         lock.withLock {
             self.file = file
+            buffers = 0
             paused = false
             envelope = LevelEnvelope()
         }
@@ -295,6 +344,7 @@ private final class DictationInput: @unchecked Sendable {
         lock.withLock {
             defer { file = nil }
             guard let file else { return nil }
+            log.notice("dictation kept \(self.buffers, privacy: .public) buffers, engine running \(self.engine.isRunning, privacy: .public)")
             return Double(file.length) / file.processingFormat.sampleRate
         }
     }
@@ -303,6 +353,7 @@ private final class DictationInput: @unchecked Sendable {
         lock.withLock {
             guard let file, !paused else { return }
             try? file.write(from: buffer)
+            buffers += 1
             guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             var sum: Float = 0
             for index in 0..<Int(buffer.frameLength) { sum += samples[index] * samples[index] }

@@ -18,6 +18,9 @@ final class KeyboardViewController: UIInputViewController {
     private let level = DarwinNotifyState(name: DictationSignal.level)
     private var levelTimer: Timer?
     private var acknowledgement: Task<Void, Never>?
+    /// How long after Stop the keyboard waits for the app's `.finishing` before it lets other
+    /// audio resume itself.
+    private static let stopReleaseFallback: Duration = .milliseconds(1_500)
     private var receiptDismissal: Task<Void, Never>?
     /// Re-reads the session when its countdown runs out, in case the app isn't alive to say so.
     private var availabilityExpiry: Task<Void, Never>?
@@ -90,7 +93,7 @@ final class KeyboardViewController: UIInputViewController {
                 Task { @MainActor in self?.syncSession() }
             },
             DarwinNotificationObserver(name: DictationSignal.resultPosted) { [weak self] in
-                Task { @MainActor in self?.collectResult(rescue: false) }
+                Task { @MainActor in self?.collectResult() }
             },
             DarwinNotificationObserver(name: DictationSignal.recentsChanged) { [weak self] in
                 Task { @MainActor in self?.loadRecent() }
@@ -123,21 +126,21 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         connectDocument()
+        Task { await OtherAudioPause.shared.retryResume("keyboard appeared") }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         memory.sample("disappear")
-        stopLevel()
-        // The microphone never outlives the keyboard on screen; the audio waits for the app.
-        ownDictation?.abandon()
-        holdRewrite()
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        // The next appearance may be in another host, whose document connects afresh.
+        // The next appearance may be in another host, whose document connects afresh. Until then
+        // nothing goes into this one.
         documentConnected = false
+        stopLevel()
+        // The microphone never outlives the keyboard on screen, as when the screen locks. What it
+        // captured is still transcribed, then handed to the next appearance (`finishHere`).
+        ownDictation?.stopNow()
+        Task { await OtherAudioPause.shared.releaseAny("keyboard hidden") }
+        holdRewrite()
     }
 
     /// The phone this keyboard is on, from its window's screen. The view has a window from its first
@@ -216,11 +219,8 @@ final class KeyboardViewController: UIInputViewController {
         loadRecent()
         loadSlots()
         syncSession()
-        // A result waiting now finished while the keyboard was away. Coming back from YapStack
-        // after it opened to dictate, it goes in as before; otherwise the keyboard may be in
-        // another app, so it waits in the strip for a tap rather than landing in whatever field
-        // is open.
-        collectResult(rescue: state.phase != .opening)
+        // A result waiting now finished while the keyboard was away.
+        collectResult()
         Task { state.dictatesHere = await inKeyboardReadiness().blocker == nil }
     }
 
@@ -526,8 +526,19 @@ final class KeyboardViewController: UIInputViewController {
     /// The request and whether its field was private, which the result is held to wherever it
     /// goes in, even after the keyboard relaunches.
     private func writePending(_ request: DictationRequest, startedPrivate: Bool) {
-        try? exchange?.origin.write(DictationOrigin(requestID: request.id, startedInPrivateField: startedPrivate))
+        try? exchange?.origin.write(origin(of: request.id, startedPrivate: startedPrivate))
         try? exchange?.pendingRequest.write(request.id)
+    }
+
+    private func origin(of requestID: UUID, startedPrivate: Bool) -> DictationOrigin {
+        DictationOrigin(
+            requestID: requestID, startedInPrivateField: startedPrivate,
+            document: fingerprint
+        )
+    }
+
+    private var fingerprint: DocumentFingerprint {
+        DocumentFingerprint(ProxyDocument(proxy: textDocumentProxy), traits: InputTraits(textDocumentProxy))
     }
 
     private func dictateThroughSession(_ exchange: DictationExchange, startedPrivate: Bool) {
@@ -535,13 +546,16 @@ final class KeyboardViewController: UIInputViewController {
         state.liveText = LiveText()
         let request = DictationRequest()
         writePending(request, startedPrivate: startedPrivate)
-        DarwinNotificationObserver.post(DictationSignal.startRequested)
         acknowledgement = Task { @MainActor [weak self] in
+            // The keyboard pauses other audio, since YapStack in the background can't.
+            await OtherAudioPause.shared.begin(request.id, for: .app)
+            DarwinNotificationObserver.post(DictationSignal.startRequested)
             try? await Task.sleep(for: Self.acknowledgementWindow)
             guard !Task.isCancelled, let self else { return }
             acknowledgement = nil
             exchange.pendingRequest.clear()
             state.phase = .failed(.appNotRunning)
+            await OtherAudioPause.shared.release(request.id, "app not running")
         }
     }
 
@@ -571,6 +585,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         let dictation = InKeyboardDictation(inbox: inbox)
+        let origin = origin(of: UUID(), startedPrivate: startedPrivate)
         dictation.onStarted = { [weak self] in
             guard let self, state.phase == .starting else { return }
             state.phase = .listening(startedAt: Date())
@@ -590,25 +605,55 @@ final class KeyboardViewController: UIInputViewController {
             let outcome = await dictation.run(in: view)
             memory.sample("dictation end")
             ownDictation = nil
-            finishHere(outcome, startedPrivate: startedPrivate)
+            finishHere(outcome, of: dictation, origin: origin)
         }
     }
 
-    private func finishHere(_ outcome: InKeyboardOutcome, startedPrivate: Bool) {
+    private func finishHere(_ outcome: InKeyboardOutcome, of dictation: InKeyboardDictation, origin: DictationOrigin) {
         var holdOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey)
         defer { holdOff.save(to: .standard, key: Self.holdOffKey) }
-        state.liveText = LiveText()
         holdOff.record(outcome)
+        state.liveText = LiveText()
+        guard documentConnected else {
+            // iOS can bring this same controller back, so its bar can't stay mid-dictation. The
+            // result shows when a document connects (`collectResult`).
+            state.phase = .idle
+            handOff(outcome, of: dictation, from: origin)
+            return
+        }
         switch outcome {
         case let .text(text):
-            deliver(text, startedPrivate: startedPrivate)
+            dictation.discardCapture()
+            deliver(text, startedPrivate: origin.startedInPrivateField)
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech)))
         case let .failed(failure):
             state.phase = .failed(.inKeyboard(failure))
-        case .discarded, .setAside:
+        case .discarded:
             if state.phase != .idle { state.phase = .idle }
         }
+    }
+
+    /// iOS builds a new controller for each appearance, in the same process, so the one that
+    /// started a dictation can be gone when it ends. Its text goes through the App Group like the
+    /// app's results; a failure's reason shows on the next appearance.
+    private static var failureWhileAway: KeyboardFailure?
+
+    private func handOff(_ outcome: InKeyboardOutcome, of dictation: InKeyboardDictation, from origin: DictationOrigin) {
+        switch outcome {
+        case let .text(text):
+            if let exchange, (try? exchange.handOff(.transcribed(text), from: origin)) != nil {
+                dictation.discardCapture()
+            } else {
+                // The words couldn't be passed on; their audio stays saved for the app.
+                Self.failureWhileAway = .inKeyboard(.stoppedEarly)
+            }
+        case let .failed(failure):
+            Self.failureWhileAway = .inKeyboard(failure)
+        case .noSpeech, .discarded:
+            return
+        }
+        DarwinNotificationObserver.post(DictationSignal.resultPosted)
     }
 
     private func dictateInApp(_ request: DictationRequest) {
@@ -625,6 +670,13 @@ final class KeyboardViewController: UIInputViewController {
         DarwinNotificationObserver.post(DictationSignal.stopRequested)
         state.phase = .finishing(elapsed: elapsed)
         stopLevel()
+        // The app's `.finishing` releases the hold; this covers an app that doesn't answer.
+        if let pending = exchange?.pendingRequest.read() {
+            Task {
+                try? await Task.sleep(for: Self.stopReleaseFallback)
+                await OtherAudioPause.shared.release(pending, "stop, app silent")
+            }
+        }
     }
 
     /// Discard never confirms: dictation is short.
@@ -635,6 +687,9 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         DarwinNotificationObserver.post(DictationSignal.discardRequested)
+        if let pending = exchange?.pendingRequest.read() {
+            Task { await OtherAudioPause.shared.release(pending, "discard") }
+        }
         exchange?.pendingRequest.clear()
         state.phase = .idle
         stopLevel()
@@ -679,6 +734,7 @@ final class KeyboardViewController: UIInputViewController {
                 exchange.pendingRequest.clear()
                 state.phase = .idle
                 stopLevel()
+                Task { await OtherAudioPause.shared.release(pending, "session ended") }
             }
             return
         }
@@ -692,6 +748,8 @@ final class KeyboardViewController: UIInputViewController {
             state.phase = .paused(elapsed: elapsed)
             stopLevel()
         case .finishing:
+            // Stopped here, or from the Live Activity.
+            Task { await OtherAudioPause.shared.release(pending, "finishing") }
             if case .finishing = state.phase { break }
             state.phase = .finishing(elapsed: elapsed)
             stopLevel()
@@ -719,19 +777,29 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    /// `rescue` holds the text in the strip instead of inserting it.
-    private func collectResult(rescue: Bool) {
+    /// Takes the pending result once. Its text goes in where the dictation started if the field
+    /// is as it was (`DictationOrigin.insertsInPlace`); otherwise it waits in the strip, since the
+    /// keyboard may be in another field or app.
+    private func collectResult() {
+        guard documentConnected else { return }
+        if let failure = Self.failureWhileAway {
+            Self.failureWhileAway = nil
+            state.phase = .failed(failure)
+        }
         guard
             let exchange,
             let pending = exchange.pendingRequest.read(),
             let result = exchange.mailbox.take(requestID: pending)
         else { return }
         exchange.pendingRequest.clear()
-        let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: exchange.origin.read())
+        Task { await OtherAudioPause.shared.release(pending, "result") }
+        let origin = exchange.origin.read()
+        let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: origin)
+        let inPlace = DictationOrigin.insertsInPlace(pending, stored: origin, document: fingerprint)
         stopLevel()
         switch result.outcome {
         case let .transcribed(text):
-            if rescue {
+            if !inPlace {
                 // Polish is instant and local. The slot's rewrite runs when the user taps Insert,
                 // into whatever field is open then.
                 state.phase = .idle

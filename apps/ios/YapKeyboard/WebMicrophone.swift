@@ -1,6 +1,7 @@
 import AVFoundation
 import UIKit
 import WebKit
+import os
 import YapCore
 
 /// Records the microphone through an offscreen web view, because a keyboard extension can't open
@@ -17,6 +18,7 @@ final class WebMicrophone: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
     }
 
     var onEvent: (Event) -> Void = { _ in }
+    private let log = Logger(subsystem: "dev.yapstack.app.keyboard", category: "microphone")
     private var webView: WKWebView?
     private var heartbeat: Task<Void, Never>?
     private var sampleRate: Double = 0
@@ -87,6 +89,10 @@ final class WebMicrophone: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
             onEvent(sampleRate > 0 ? .started : .failed("no sample rate"))
         case "stopped":
             finish(.stopped(reason: body["reason"] as? String ?? "?"))
+        case "wakeLock":
+            let state = body["state"] as? String ?? "?"
+            let reason = body["reason"] as? String ?? ""
+            log.notice("screen wake lock \(state, privacy: .public) \(reason, privacy: .public)")
         case "error":
             finish(.failed("\(body["stage"] ?? "?"): \(body["name"] ?? "") \(body["message"] ?? "")"))
         default:
