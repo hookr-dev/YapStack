@@ -57,7 +57,7 @@ function WordForm({
       />
       <Input
         aria-label="Sounds like"
-        placeholder="Sounds like (optional, comma-separated)"
+        placeholder="Sounds like (optional)"
         value={soundsLike}
         onChange={(e) => setSoundsLike(e.target.value)}
         className={`${FIELD} min-w-0 flex-1`}
