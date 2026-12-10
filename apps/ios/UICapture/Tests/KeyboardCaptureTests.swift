@@ -163,8 +163,11 @@ final class KeyboardCaptureTests: XCTestCase {
             return true
         }
 
-        // The memory seed steps through the panel on its own clock and closes it at the end, about 11s on.
-        if seed("emojiMemory") { Capture.settle(14) }
+        // The memory seed runs on its own clock; it says when its last step is logged.
+        if seed("emojiMemory") {
+            let measured = Capture.post("dev.yapstack.harness.emojiMemory.wait", awaiting: "dev.yapstack.harness.emojiMemory.done", timeout: 120)
+            XCTAssertTrue(measured, "The emoji memory steps never finished")
+        }
         for state in KeyboardSeedNames.emoji {
             guard seed(state) else { continue }
             Capture.settle(1.2)
@@ -178,16 +181,24 @@ final class KeyboardCaptureTests: XCTestCase {
         if seed("emoji-people") {
             Capture.settle(1.2)
             let cell = element("grinning face")
-            if cell.waitForExistence(timeout: 2) {
+            // Six columns in, on screen before and after the drag: it must have moved left with the grid.
+            let later = element("star-struck")
+            if cell.waitForExistence(timeout: 2), later.exists {
                 let before = cell.frame
+                let laterBefore = later.frame
                 // Above the first row, beside the section title, where no emoji is.
                 let start = CGPoint(x: app.frame.midX + 60, y: before.minY - 12)
-                origin.withOffset(CGVector(dx: start.x, dy: start.y))
-                    .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: start.x - 150, dy: start.y)))
+                // Slow, and held at the end, so the grid moves the drag's 150pt and doesn't fling on.
+                origin.withOffset(CGVector(dx: start.x, dy: start.y)).press(
+                    forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: start.x - 150, dy: start.y)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3
+                )
                 Capture.settle(1.0)
                 // The grid reuses its cells, so 😀 scrolled off screen is no longer an element at all.
                 let moved = !cell.exists || cell.frame.minX < before.minX - 20
                 XCTAssertTrue(moved, "The emoji grid didn't scroll from the title band at \(start)")
+                XCTAssertTrue(element("Letters").exists, "The emoji panel closed during the drag")
+                XCTAssertTrue(later.exists && later.frame.minX < laterBefore.minX - 20, "A later emoji didn't move with the grid")
                 namer.shot(group: "keyboard", state: "emojiDragged", host: label("message"))
                 namer.accessibilityTree(of: app, state: "emojiDragged", host: label("message"))
             } else {
@@ -196,6 +207,10 @@ final class KeyboardCaptureTests: XCTestCase {
             }
         }
 
+        XCTAssertTrue(
+            Capture.post("dev.yapstack.harness.emojiFallbacks", awaiting: "dev.yapstack.harness.emojiFallbacks.none", timeout: 3),
+            "An emoji was drawn with the shared emoji font"
+        )
         seed("idle")
         Capture.settle(0.5)
         guard ["p", "i", "z", "z", "a"].allSatisfy(tap) else { return XCTFail("Couldn't type with the keyboard's keys") }

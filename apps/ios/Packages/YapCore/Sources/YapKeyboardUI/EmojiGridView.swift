@@ -42,7 +42,12 @@ struct EmojiGridView: UIViewRepresentable {
         view.delegate = context.coordinator
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.held(_:)))
         hold.minimumPressDuration = 0.4
+        hold.delegate = context.coordinator
         view.addGestureRecognizer(hold)
+        context.coordinator.watchPurges(of: view)
+        #if DEBUG
+        context.coordinator.watchScrollThrough(of: view)
+        #endif
         return view
     }
 
@@ -52,11 +57,14 @@ struct EmojiGridView: UIViewRepresentable {
         EmojiRenderer.shared.scale = view.traitCollection.displayScale
         let layout = view.collectionViewLayout as! EmojiGridLayout
         if coordinator.sections != sections || layout.rows != rows || layout.headerHeight != headerHeight {
+            let resultsChanged = headerHeight == 0 && coordinator.sections.first?.items != sections.first?.items
             coordinator.sections = sections
             layout.rows = rows
             layout.headerHeight = headerHeight
             layout.counts = sections.map(\.items.count)
             view.reloadData()
+            // New results start from their best match.
+            if resultsChanged { view.setContentOffset(.zero, animated: false) }
             // The grid took the keys' place: VoiceOver, and anything reading the screen, moves into it.
             if !coordinator.announced {
                 coordinator.announced = true
@@ -77,7 +85,7 @@ struct EmojiGridView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate {
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegate, UIGestureRecognizerDelegate {
         var parent: EmojiGridView?
         var sections: [EmojiGridSection] = []
         /// The section the grid last moved to or scrolled into, so the bar and the grid don't chase
@@ -123,6 +131,47 @@ struct EmojiGridView: UIViewRepresentable {
             state.onInsertEmoji(sections[path.section].items[path.item].glyph)
         }
 
+        /// A purge while the grid is on screen, as on a memory warning, draws what shows again.
+        func watchPurges(of view: UICollectionView) {
+            NotificationCenter.default.addObserver(forName: EmojiRenderer.purged, object: nil, queue: .main) { [weak view] _ in
+                DispatchQueue.main.async {
+                    guard let view, view.window != nil else { return }
+                    view.reconfigureItems(at: view.indexPathsForVisibleItems)
+                }
+            }
+        }
+
+        #if DEBUG
+        private var scrollTimer: Timer?
+
+        func watchScrollThrough(of view: UICollectionView) {
+            NotificationCenter.default.addObserver(forName: EmojiRendering.scrollThrough, object: nil, queue: .main) { [weak self, weak view] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let view, view.window != nil, self.sections.count > 1 else { return }
+                    view.setContentOffset(.zero, animated: false)
+                    self.scrollTimer?.invalidate()
+                    self.scrollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self, weak view] _ in
+                        MainActor.assumeIsolated {
+                            let end = view.map { max($0.contentSize.width - $0.bounds.width, 0) } ?? 0
+                            let next = min((view?.contentOffset.x ?? end) + 40, end)
+                            view?.setContentOffset(CGPoint(x: next, y: 0), animated: false)
+                            guard next >= end else { return }
+                            self?.scrollTimer?.invalidate()
+                            self?.scrollTimer = nil
+                            EmojiRendering.scrolledThrough = true
+                        }
+                    }
+                }
+            }
+        }
+        #endif
+
+        /// Only over an emoji with skin tones, so a slow tap on any other still types it.
+        func gestureRecognizerShouldBegin(_ hold: UIGestureRecognizer) -> Bool {
+            guard let view = hold.view as? UICollectionView, let path = view.indexPathForItem(at: hold.location(in: view)) else { return false }
+            return sections[path.section].items[path.item].emoji?.takesTones == true
+        }
+
         @objc func held(_ hold: UILongPressGestureRecognizer) {
             guard hold.state == .began, let view = hold.view as? UICollectionView, let state = parent?.state,
                   let path = view.indexPathForItem(at: hold.location(in: view)),
@@ -144,7 +193,8 @@ struct EmojiGridView: UIViewRepresentable {
             else { return }
             let index = layout.section(atX: view.contentOffset.x + 1)
             let section = sections[index].id
-            guard section != state.emojiSection else { return }
+            // Search's results have no place on the bar, which keeps its category.
+            guard section != .results, section != state.emojiSection else { return }
             shownSection = section
             state.emojiSection = section
         }

@@ -37,9 +37,12 @@ final class EmojiRenderer {
     /// Least recently used first.
     private var order: [String] = []
     private var bytes = 0
-    /// Our own copies of the emoji faces, by PostScript name.
+    /// Our own copies of the emoji faces, by PostScript name and size.
     private var fonts: [String: CTFont] = [:]
     private var rendersWithFonts = 0
+    /// Emoji drawn with the shared emoji font because the file had no matching face: each one stays
+    /// in the cache this renderer exists to avoid. Kept for the process; the harness fails above zero.
+    private(set) var fallbacks = 0
     private var idle: Task<Void, Never>?
     /// The emoji font file's faces, read from the file mapped into memory when first needed.
     private var faces: [String: CTFontDescriptor]?
@@ -56,15 +59,17 @@ final class EmojiRenderer {
         return available > 0 && available < 24 << 20 ? 512 << 10 : 2 << 20
     }
 
-    func glyph(_ text: String) -> Glyph? {
-        if let hit = cache[text] {
-            if let index = order.firstIndex(of: text) { order.remove(at: index) }
-            order.append(text)
+    /// `pointSize` is the panel's by default; the suggestion bar draws its one emoji smaller.
+    func glyph(_ text: String, pointSize: CGFloat = pointSize) -> Glyph? {
+        let key = "\(pointSize) \(text)"
+        if let hit = cache[key] {
+            if let index = order.firstIndex(of: key) { order.remove(at: index) }
+            order.append(key)
             return hit
         }
-        guard let made = autoreleasepool(invoking: { draw(text) }) else { return nil }
-        cache[text] = made
-        order.append(text)
+        guard let made = autoreleasepool(invoking: { draw(text, pointSize: pointSize) }) else { return nil }
+        cache[key] = made
+        order.append(key)
         bytes += Self.cost(made)
         while bytes > byteLimit, order.count > 1 {
             let oldest = order.removeFirst()
@@ -95,7 +100,7 @@ final class EmojiRenderer {
     #if DEBUG
     /// For the capture harness: what the renderer holds.
     var summary: String {
-        "bitmaps \(cache.count) (\(bytes / 1024) KB), font copies \(fonts.count), faces \(faces?.count ?? 0)"
+        "bitmaps \(cache.count) (\(bytes / 1024) KB), font copies \(fonts.count), faces \(faces?.count ?? 0), fallbacks \(fallbacks)"
     }
     #endif
 
@@ -108,9 +113,9 @@ final class EmojiRenderer {
         glyph.image.bytesPerRow * glyph.image.height
     }
 
-    private func draw(_ text: String) -> Glyph? {
+    private func draw(_ text: String, pointSize: CGFloat) -> Glyph? {
         let line = CTLineCreateWithAttributedString(
-            NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: Self.pointSize)])
+            NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: pointSize)])
         )
         var ascent: CGFloat = 0, descent: CGFloat = 0, leading: CGFloat = 0
         let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
@@ -134,21 +139,32 @@ final class EmojiRenderer {
             let attributes = CTRunGetAttributes(run) as NSDictionary
             guard let value = attributes[kCTFontAttributeName] else { continue }
             let runFont = value as! CTFont
-            CTFontDrawGlyphs(ownCopy(of: runFont) ?? runFont, glyphs, positions, count, context)
+            // A run in another face, such as a keycap's digit, is plain text: no colour bitmap to cache.
+            let font = ownCopy(of: runFont) ?? runFont
+            if font === runFont, Self.isEmojiFace(runFont) {
+                fallbacks += 1
+                assertionFailure("No copy of \(CTFontCopyPostScriptName(runFont)) in the emoji font file")
+            }
+            CTFontDrawGlyphs(font, glyphs, positions, count, context)
         }
         return context.makeImage().map { Glyph(image: $0, size: size) }
+    }
+
+    private static func isEmojiFace(_ font: CTFont) -> Bool {
+        (CTFontCopyPostScriptName(font) as String).contains("AppleColorEmoji")
     }
 
     /// Our copy of the face the layout chose, at its size; nil for a face that isn't the emoji font.
     private func ownCopy(of runFont: CTFont) -> CTFont? {
         let name = CTFontCopyPostScriptName(runFont) as String
-        if let font = fonts[name] { return font }
+        let key = "\(CTFontGetSize(runFont)) \(name)"
+        if let font = fonts[key] { return font }
         let faces = faces ?? Self.readFaces()
         self.faces = faces
         guard let descriptor = faces[name] else { return nil }
         let face = CTFontCreateWithFontDescriptor(descriptor, Self.pointSize, nil)
         let font = CTFontCreateWithGraphicsFont(CTFontCopyGraphicsFont(face, nil), CTFontGetSize(runFont), nil, nil)
-        fonts[name] = font
+        fonts[key] = font
         return font
     }
 

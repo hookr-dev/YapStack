@@ -32,6 +32,13 @@ enum KeyboardHarness {
                 MainActor.assumeIsolated { apply(seed.name) }
             }
         }
+        // Answers only when no emoji fell back to the shared emoji font, so a test waiting on it fails otherwise.
+        var fallbackToken: Int32 = 0
+        notify_register_dispatch("dev.yapstack.harness.emojiFallbacks", &fallbackToken, .main) { _ in
+            MainActor.assumeIsolated {
+                if EmojiRendering.fallbacks == 0 { notify_post("dev.yapstack.harness.emojiFallbacks.none") }
+            }
+        }
         var token: Int32 = 0
         notify_register_dispatch("dev.yapstack.harness.geometry", &token, .main) { _ in
             MainActor.assumeIsolated { logGeometry(reason: "request") }
@@ -193,37 +200,57 @@ struct KeyboardSeed: Sendable {
         state.emojiSection = section
     }
 
-    /// The footprint before the catalog, once it is read, with the panel drawn, after jumping through
-    /// every category to Flags, while searching, and once the panel has closed.
+    /// Posted once `measureEmoji` has logged its last step, so the test waits on it, not a clock.
+    static let emojiMeasured = "dev.yapstack.harness.emojiMemory.done"
+
+    /// The footprint at each step a user could take: the catalog read, 50 typed words that each
+    /// name an emoji, the panel drawn, a jump through every category, a scroll past every emoji,
+    /// a search, and the panel closed with the catalog kept, as it is for the suggestion bar.
     private static func measureEmoji(_ state: KeyboardState) {
         func log(_ moment: String) {
             KeyboardHarness.log.notice("footprint emoji \(moment, privacy: .public): \(MemoryFootprint.current() ?? -1, format: .fixed(precision: 2), privacy: .public) MB")
         }
-        let loaded = state.emojiCatalog != nil
-        log(loaded ? "catalog already loaded" : "before catalog")
-        emoji(state, .category(.smileysAndPeople))
-        log("catalog read (\(state.emojiCatalog?.emoji.count ?? 0) emoji)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        func pause(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+        Task { @MainActor in
+            log(state.emojiCatalog == nil ? "before catalog" : "catalog already loaded")
+            state.onOpenEmoji()
+            guard let catalog = state.emojiCatalog else { return log("no catalog") }
+            log("catalog read (\(catalog.emoji.count) emoji)")
+            let words = catalog.emoji.lazy.map { $0.name.lowercased() }.filter { catalog.suggestion(for: $0) != nil }.prefix(50)
+            for word in words {
+                let emoji = catalog.suggestion(for: word)
+                state.suggestions = SuggestionSlots.arrange(typed: word, corrections: [], completions: [])
+                    .offering(emoji: emoji, as: emoji.map(state.glyph(for:)))
+                await pause(0.15)
+            }
+            state.suggestions = .empty
+            await pause(1)
+            log("typed \(words.count) words that name an emoji")
+            emoji(state, .category(.smileysAndPeople))
+            await pause(1.5)
             log("panel drawn")
-            for (step, category) in EmojiCategory.allCases.enumerated() {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5 * Double(step)) { state.emojiSection = .category(category) }
+            for category in EmojiCategory.allCases {
+                state.emojiSection = .category(category)
+                await pause(0.5)
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5 * Double(EmojiCategory.allCases.count) + 1) {
-                log("every category, ending on flags")
-                state.emojiSearch = "heart"
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                    log("searching heart (\(state.emojiCatalog?.search("heart").count ?? 0) results)")
-                    state.panel = nil
-                    state.emojiCatalog = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        log("panel closed, catalog released; renderer holds \(EmojiRendering.summary)")
-                        // Freed memory the allocator hasn't handed back still counts; this hands it back,
-                        // so what remains is memory something still holds.
-                        malloc_zone_pressure_relief(nil, 0)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { log("after the allocator returns freed pages") }
-                    }
-                }
-            }
+            await pause(1)
+            log("every category, ending on flags")
+            EmojiRendering.scrollThroughEveryEmoji()
+            for _ in 0..<120 where !EmojiRendering.scrolledThrough { await pause(0.5) }
+            await pause(1)
+            log("scrolled past every emoji")
+            state.emojiSearch = "heart"
+            await pause(1.5)
+            log("searching heart (\(catalog.search("heart").count) results)")
+            state.panel = nil
+            await pause(1.5)
+            log("panel closed, catalog kept; renderer holds \(EmojiRendering.summary)")
+            // Freed memory the allocator hasn't handed back still counts; this hands it back, so what
+            // remains is memory something still holds.
+            malloc_zone_pressure_relief(nil, 0)
+            await pause(0.5)
+            log("after the allocator returns freed pages")
+            notify_post(emojiMeasured)
         }
     }
 

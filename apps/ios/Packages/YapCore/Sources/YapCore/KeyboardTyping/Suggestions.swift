@@ -189,10 +189,13 @@ public struct FieldTraits: Equatable, Sendable {
     public var spellCheckingDisabled: Bool
     /// The field set `inlinePredictionType` to `.no`.
     public var predictionDisabled: Bool
+    /// The field asked for `.asciiCapable`: Apple's keyboard offers no emoji there.
+    public var isASCIICapable: Bool
 
     public init(
         contentType: ContentType? = nil, keyboard: Keyboard = .other, isSecureTextEntry: Bool = false,
-        autocorrectionDisabled: Bool = false, spellCheckingDisabled: Bool = false, predictionDisabled: Bool = false
+        autocorrectionDisabled: Bool = false, spellCheckingDisabled: Bool = false, predictionDisabled: Bool = false,
+        isASCIICapable: Bool = false
     ) {
         self.contentType = contentType
         self.keyboard = keyboard
@@ -200,6 +203,7 @@ public struct FieldTraits: Equatable, Sendable {
         self.autocorrectionDisabled = autocorrectionDisabled
         self.spellCheckingDisabled = spellCheckingDisabled
         self.predictionDisabled = predictionDisabled
+        self.isASCIICapable = isASCIICapable
     }
 }
 

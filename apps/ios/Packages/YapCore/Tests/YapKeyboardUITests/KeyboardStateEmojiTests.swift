@@ -13,6 +13,25 @@ struct KeyboardStateEmojiTests {
         }
     }
 
+    @Test func anASCIIOnlyFieldGetsNoEmojiKey() {
+        let state = KeyboardState()
+        state.fieldIsASCIICapable = true
+        #expect(state.grid.slot(for: .emoji) == nil)
+    }
+
+    @Test func endingSearchOrClosingThePanelGivesTypingBack() {
+        let state = KeyboardState()
+        var resumed = 0
+        state.onTypingResumed = { resumed += 1 }
+        state.openEmoji()
+        state.emojiSearch = "cat"
+        state.emojiSearch = nil
+        #expect(resumed == 1)
+        state.emojiSearch = "dog"
+        state.panel = nil
+        #expect(resumed >= 2)
+    }
+
     @Test func theEmojiKeyOpensThePanelLoadingItFirst() {
         let state = KeyboardState()
         var loaded = false

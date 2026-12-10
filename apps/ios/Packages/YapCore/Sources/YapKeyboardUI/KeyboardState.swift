@@ -192,6 +192,7 @@ public final class KeyboardState {
                 emojiSearch = nil
                 emojiTonePicker = nil
                 releaseEmojiDrawing()
+                onTypingResumed()
             }
             onLayoutChange()
         }
@@ -208,8 +209,9 @@ public final class KeyboardState {
     public var emojiSearch: String? {
         didSet {
             guard (emojiSearch == nil) != (oldValue == nil) else { return }
-            // A query isn't a sentence: it starts in lower case.
-            if emojiSearch != nil { shift = ShiftLatch(.off) }
+            // A query isn't a sentence: it starts in lower case. Ending it gives the document its
+            // capital back.
+            if emojiSearch != nil { shift = ShiftLatch(.off) } else { onTypingResumed() }
             onLayoutChange()
         }
     }
@@ -225,6 +227,10 @@ public final class KeyboardState {
             if fieldKeyboard.isDigitPad { panel = nil }
             onLayoutChange()
         }
+    }
+    /// The field asked for ASCII only, so the emoji key stays off its row.
+    public var fieldIsASCIICapable = false {
+        didSet { if fieldIsASCIICapable != oldValue { onLayoutChange() } }
     }
     /// The decimal pad's separator key, from the user's region.
     public var decimalSeparator = "."
@@ -387,7 +393,7 @@ public final class KeyboardState {
     /// Apple's emoji key, in fields where an emoji can go. Emoji search types on the same keys, so
     /// there it would only reopen what is open.
     var showsEmojiKey: Bool {
-        (fieldKeyboard == .other || fieldKeyboard == .webSearch) && !isSearchingEmoji
+        (fieldKeyboard == .other || fieldKeyboard == .webSearch) && !fieldIsASCIICapable && !isSearchingEmoji
     }
 
     /// The emoji key's and the panel's way in: loads what the panel shows, then opens it.
@@ -508,6 +514,9 @@ public final class KeyboardState {
     @ObservationIgnored public var onTrackpadEnd: () -> Void = {}
     @ObservationIgnored public var onSuggestion: (SuggestionSlots.Slot) -> Void = { _ in }
     @ObservationIgnored public var onRedo: () -> Void = {}
+    /// Emoji search or the panel gave the keys back to the document: its capitals and suggestions
+    /// follow it again.
+    @ObservationIgnored public var onTypingResumed: () -> Void = {}
     /// Loads the catalog, frequently used and the chosen tones into the state.
     @ObservationIgnored public var onOpenEmoji: () -> Void = {}
     /// Types an emoji as a key would, and counts it as used.

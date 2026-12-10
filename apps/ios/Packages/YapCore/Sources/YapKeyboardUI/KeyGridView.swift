@@ -488,7 +488,8 @@ final class KeyTouchView: UIView {
 
     private func startTrackpad(for touch: UITouch) {
         let id = ObjectIdentifier(touch)
-        guard let state, var tracked = touches[id], tracked.key == .space else { return }
+        // Emoji search types its query on these keys; the cursor it would move is the document's.
+        guard let state, !state.isSearchingEmoji, var tracked = touches[id], tracked.key == .space else { return }
         tracked.trackpadX = touch.location(in: self).x
         tracked.longPress = nil
         touches[id] = tracked

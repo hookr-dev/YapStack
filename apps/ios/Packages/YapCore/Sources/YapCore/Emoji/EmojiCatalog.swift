@@ -115,18 +115,13 @@ public struct EmojiCatalog: Sendable {
         byGlyph[glyph].map { emoji[$0] }
     }
 
-    /// The emoji the suggestion bar offers for a typed word: one named by it, then one with it in
-    /// its name, then one with it as a keyword. Words under three letters ("on", "up") name too much
-    /// to be worth a slot.
+    /// The emoji the suggestion bar offers for a typed word: only one the word names outright, such
+    /// as "pizza" or "dog". Keywords would offer one for "you", "time" or "good", taking a word's slot
+    /// in ordinary typing.
     public func suggestion(for word: String) -> Emoji? {
         let word = word.lowercased()
-        guard word.count >= 3, let matches = byWord[word] else { return nil }
-        func rank(_ item: Emoji) -> Int {
-            let name = item.name.lowercased()
-            if name == word { return 0 }
-            return name.split(separator: " ").contains { $0 == word } ? 1 : 2
-        }
-        return matches.map { emoji[$0] }.min { rank($0) < rank($1) }
+        guard word.count >= 3 else { return nil }
+        return byWord[word]?.lazy.map { emoji[$0] }.first { $0.name.lowercased() == word }
     }
 
     /// Emoji whose name or keywords hold a word starting with each word of the query. The name

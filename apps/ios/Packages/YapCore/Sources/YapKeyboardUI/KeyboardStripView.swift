@@ -659,6 +659,8 @@ private struct SuggestionRow: View {
     @Environment(\.touchHeight) private var touchHeight
 
     private static let fontSize: CGFloat = 16
+    /// An emoji reads at the size of a word's capitals and descenders together.
+    private static let emojiSize: CGFloat = 20
     private static let minimumScale: CGFloat = 0.7
     private static let textInset: CGFloat = 4
 
@@ -674,11 +676,17 @@ private struct SuggestionRow: View {
                 }
                 let marked = index == 1 && suggestions.middleIsCorrection
                 Button { state.onSuggestion(slot) } label: {
-                    Text(Self.displayed(slot))
-                        .font(.system(size: Self.fontSize * scale, weight: marked ? .semibold : .regular))
-                        .foregroundStyle(KeyboardPalette.glyph)
-                        .lineLimit(1)
-                        .allowsTightening(true)
+                    Group {
+                        if case .emoji = slot.kind {
+                            EmojiImage(glyph: slot.text, pointSize: Self.emojiSize)
+                        } else {
+                            Text(Self.displayed(slot))
+                                .font(.system(size: Self.fontSize * scale, weight: marked ? .semibold : .regular))
+                                .foregroundStyle(KeyboardPalette.glyph)
+                                .lineLimit(1)
+                                .allowsTightening(true)
+                        }
+                    }
                         .padding(.horizontal, Self.textInset)
                         // minWidth 0 makes the three slots equal, whatever their words.
                         .frame(minWidth: 0, maxWidth: .infinity, minHeight: KeyboardStripView.faceSize)
@@ -707,6 +715,7 @@ private struct SuggestionRow: View {
         let room = (width - CGFloat(slots.count - 1) * 0.5) / CGFloat(slots.count) - 2 * textInset
         func fits(_ size: CGFloat) -> Bool {
             slots.enumerated().allSatisfy { index, slot in
+                if case .emoji = slot.kind { return true }
                 let weight: UIFont.Weight = index == 1 && suggestions.middleIsCorrection ? .semibold : .regular
                 let font = UIFont.systemFont(ofSize: size, weight: weight)
                 return (displayed(slot) as NSString).size(withAttributes: [.font: font]).width <= room

@@ -142,12 +142,14 @@ private struct ToneRow: View {
     static let toneNames = ["light skin tone", "medium-light skin tone", "medium skin tone", "medium-dark skin tone", "dark skin tone"]
 }
 
-/// An emoji drawn by `EmojiRenderer`, for the few shown outside the grid.
-private struct EmojiImage: View {
+/// An emoji drawn by `EmojiRenderer`, for the few shown outside the grid: the skin tones and the
+/// suggestion bar's. Drawn as text, each would stay in the shared emoji font's cache.
+struct EmojiImage: View {
     let glyph: String
+    var pointSize = EmojiRenderer.pointSize
 
     var body: some View {
-        if let drawn = EmojiRenderer.shared.glyph(glyph) {
+        if let drawn = EmojiRenderer.shared.glyph(glyph, pointSize: pointSize) {
             Image(decorative: drawn.image, scale: EmojiRenderer.shared.scale)
         }
     }
@@ -278,9 +280,20 @@ extension EmojiSection {
 }
 
 #if DEBUG
-/// For the capture harness's memory log.
+/// For the capture harness: what the renderer holds, and a scroll past every emoji.
+@MainActor
 public enum EmojiRendering {
-    @MainActor public static var summary: String { EmojiRenderer.shared.summary }
+    public static var summary: String { EmojiRenderer.shared.summary }
+    public static var fallbacks: Int { EmojiRenderer.shared.fallbacks }
+    static let scrollThrough = Notification.Name("EmojiRendering.scrollThrough")
+    /// Set once the grid has scrolled from its start to its end.
+    public internal(set) static var scrolledThrough = false
+
+    /// Scrolls the open grid from its start to its end, 40pt a frame, as a fast finger would.
+    public static func scrollThroughEveryEmoji() {
+        scrolledThrough = false
+        NotificationCenter.default.post(name: scrollThrough, object: nil)
+    }
 }
 #endif
 

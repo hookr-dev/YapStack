@@ -23,13 +23,19 @@ struct EmojiKeywordTests {
         #expect(shipped.suggestion(for: "Pizza")?.glyph == "🍕")
     }
 
-    @Test func anEmojiNamedByTheWordBeatsOneWithItAsAKeyword() {
-        // 🍕 lists "cheese" among its keywords; 🧀 is named "cheese wedge".
-        #expect(shipped.suggestion(for: "cheese")?.glyph == "🧀")
+    @Test func onlyAWordNamingAnEmojiOutrightSuggestsIt() {
+        #expect(shipped.suggestion(for: "dog")?.glyph == "🐕")
+        #expect(shipped.suggestion(for: "cat")?.glyph == "🐈")
+        // 🧀 is "cheese wedge"; 🍕 lists cheese and pepperoni as keywords.
+        #expect(shipped.suggestion(for: "cheese") == nil)
+        #expect(shipped.suggestion(for: "pepperoni") == nil)
     }
 
-    @Test func aKeywordAloneStillSuggests() {
-        #expect(shipped.suggestion(for: "pepperoni")?.glyph == "🍕")
+    /// Words a sentence is made of name no emoji outright, though thousands are keywords.
+    @Test func everydayWordsSuggestNothing() {
+        for word in ["you", "time", "love", "good", "like", "yes", "happy", "home"] {
+            #expect(shipped.suggestion(for: word) == nil, "\(word)")
+        }
     }
 
     @Test func shortWordsAndWordsNamingNothingSuggestNothing() {
@@ -44,6 +50,7 @@ struct EmojiKeywordTests {
         #expect(results.prefix(12).contains { $0.glyph == "🐱" })
         #expect(results.contains { $0.glyph == "😺" })
         #expect(shipped.search("red hea").first?.glyph == "❤️")
+        #expect(shipped.search("japan").prefix(3).contains { $0.glyph == "🇯🇵" })
         #expect(shipped.search("   ").isEmpty)
         #expect(shipped.search("zzzqqq").isEmpty)
     }
@@ -59,6 +66,8 @@ struct EmojiKeywordTests {
         #expect(shipped.emoji(for: "👍🏽")?.glyph == "👍")
         #expect(shipped.emoji(for: "👍")?.tones.count == 5)
         #expect(shipped.emoji(for: "🍕")?.takesTones == false)
+        // Hair styles take tones too: "man: light skin tone, red hair" is a tone of "man: red hair".
+        #expect(shipped.emoji(for: "👨🏽‍🦰")?.glyph == "👨‍🦰")
     }
 }
 

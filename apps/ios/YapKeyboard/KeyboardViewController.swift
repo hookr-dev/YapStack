@@ -53,6 +53,11 @@ final class KeyboardViewController: UIInputViewController {
     private let emojiUsage = EmojiUsageStore(defaults: [KeyboardPreference.shared, .standard].compactMap { $0 })
     /// The emoji catalog is being read off the main thread for a keyword lookup.
     private var loadingEmoji = false
+    /// Raised whenever the catalog is released, so a read already under way doesn't bring it back.
+    private var emojiGeneration = 0
+    /// After a memory warning the suggestion bar stops reading the catalog until the keyboard next
+    /// appears; the panel still reads it when opened.
+    private var emojiSuggestionsHeld = false
     /// Set while `viewWillAppear` restores the face, so that height change never animates.
     private var appliesLayoutInstantly = false
     private static let holdOffKey = "inKeyboardFailureHoldOff"
@@ -122,6 +127,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         appliesLayoutInstantly = true
         state.panel = nil
+        emojiSuggestionsHeld = false
         state.face = Self.storedFace
         // The keyboard may have gone away in the other orientation.
         state.orientation = orientation
@@ -152,6 +158,7 @@ final class KeyboardViewController: UIInputViewController {
         holdRewrite()
         // The next appearance reads it again on demand; until then it is memory the host may need.
         state.releaseEmoji()
+        emojiGeneration += 1
     }
 
     /// The phone this keyboard is on, from its window's screen. The view has a window from its first
@@ -196,7 +203,11 @@ final class KeyboardViewController: UIInputViewController {
         super.didReceiveMemoryWarning()
         state.suggestions = .empty
         suggestions.release()
-        if state.panel != .emoji { state.emojiCatalog = nil }
+        if state.panel != .emoji {
+            state.emojiCatalog = nil
+            emojiGeneration += 1
+        }
+        emojiSuggestionsHeld = true
         memory.sample("memory warning")
     }
 
@@ -254,7 +265,9 @@ final class KeyboardViewController: UIInputViewController {
         default: .unspecified
         }
         state.fieldKeyboard = fieldKeyboard
-        run.observe(fieldTraits)
+        let traits = fieldTraits
+        state.fieldIsASCIICapable = traits.isASCIICapable
+        run.observe(traits)
         state.returnKey = textDocumentProxy.returnKeyType.flatMap { ReturnKeyFace.forReturnKeyType($0.rawValue) }
             ?? (state.fieldKeyboard == .url ? .go : .plain)
         refreshTyping()
@@ -292,7 +305,7 @@ final class KeyboardViewController: UIInputViewController {
     private func withEmoji(_ slots: SuggestionSlots) -> SuggestionSlots {
         guard !slots.isEmpty, documentIsEnglish else { return slots }
         guard let catalog = state.emojiCatalog else {
-            loadEmojiInBackground()
+            if !emojiSuggestionsHeld { loadEmojiInBackground() }
             return slots
         }
         let emoji = catalog.suggestion(for: slots.typed)
@@ -309,11 +322,15 @@ final class KeyboardViewController: UIInputViewController {
         guard !loadingEmoji, let file = Self.emojiFile else { return }
         loadingEmoji = true
         let supported = Self.supportedEmoji
+        let generation = emojiGeneration
         Task.detached(priority: .utility) {
             let catalog = EmojiCatalog(contentsOf: file, supported: supported)
             await MainActor.run {
                 self.loadingEmoji = false
-                guard self.state.emojiCatalog == nil, let catalog else { return }
+                // Released while it was read (hidden, or a memory warning): it stays released.
+                guard generation == self.emojiGeneration, self.view.window != nil, !self.emojiSuggestionsHeld,
+                      self.state.emojiCatalog == nil, let catalog
+                else { return }
                 self.state.emojiCatalog = catalog
                 self.memory.sample("emoji loaded")
                 self.refreshTyping()
@@ -413,7 +430,8 @@ final class KeyboardViewController: UIInputViewController {
             isSecureTextEntry: proxy.isSecureTextEntry == true,
             autocorrectionDisabled: proxy.autocorrectionType == .no,
             spellCheckingDisabled: proxy.spellCheckingType == .no,
-            predictionDisabled: proxy.inlinePredictionType == .no
+            predictionDisabled: proxy.inlinePredictionType == .no,
+            isASCIICapable: proxy.keyboardType == .asciiCapable
         )
     }
 
@@ -582,6 +600,7 @@ final class KeyboardViewController: UIInputViewController {
             delete(unit)
         }
         state.onOpenEmoji = { [weak self] in self?.openEmoji() }
+        state.onTypingResumed = { [weak self] in self?.refreshTyping() }
         state.onInsertEmoji = { [weak self] glyph in self?.typeEmoji(glyph) }
         state.onChooseTone = { [weak self] glyph, emoji in
             guard let self else { return }
@@ -591,6 +610,7 @@ final class KeyboardViewController: UIInputViewController {
             state.emojiTones = tones
         }
         state.onMoveCursor = { [weak self] offset in
+            guard self?.state.isSearchingEmoji == false else { return }
             self?.edits += 1
             TypingSuggestions.session.settle()
             self?.run.breakRun()

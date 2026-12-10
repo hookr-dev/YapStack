@@ -238,26 +238,26 @@
 👦	0	0.6	boy	bright-eyed|child|grandson|kid|son|young|younger	👦🏻 👦🏼 👦🏽 👦🏾 👦🏿	1.0
 👧	0	0.6	girl	bright-eyed|child|daughter|granddaughter|kid|virgo|young|younger|zodiac	👧🏻 👧🏼 👧🏽 👧🏾 👧🏿	1.0
 🧑	0	5.0	person	adult	🧑🏻 🧑🏼 🧑🏽 🧑🏾 🧑🏿	
-👱	0	0.6	person: blond hair	blond|blond-haired|human|person		
+👱	0	0.6	person: blond hair	blond|blond-haired|human|person	👱🏻 👱🏼 👱🏽 👱🏾 👱🏿	1.0
 👨	0	0.6	man	adult|bro	👨🏻 👨🏼 👨🏽 👨🏾 👨🏿	1.0
-🧔	0	5.0	person: beard	beard|bearded|person|whiskers		
-🧔‍♂️	0	13.1	man: beard	beard|bearded|man|whiskers		
-🧔‍♀️	0	13.1	woman: beard	beard|bearded|whiskers|woman		
-👨‍🦰	0	11.0	man: red hair			
-👨‍🦱	0	11.0	man: curly hair			
-👨‍🦳	0	11.0	man: white hair			
-👨‍🦲	0	11.0	man: bald			
+🧔	0	5.0	person: beard	beard|bearded|person|whiskers	🧔🏻 🧔🏼 🧔🏽 🧔🏾 🧔🏿	
+🧔‍♂️	0	13.1	man: beard	beard|bearded|man|whiskers	🧔🏻‍♂️ 🧔🏼‍♂️ 🧔🏽‍♂️ 🧔🏾‍♂️ 🧔🏿‍♂️	
+🧔‍♀️	0	13.1	woman: beard	beard|bearded|whiskers|woman	🧔🏻‍♀️ 🧔🏼‍♀️ 🧔🏽‍♀️ 🧔🏾‍♀️ 🧔🏿‍♀️	
+👨‍🦰	0	11.0	man: red hair	adult|bro|man|red hair	👨🏻‍🦰 👨🏼‍🦰 👨🏽‍🦰 👨🏾‍🦰 👨🏿‍🦰	
+👨‍🦱	0	11.0	man: curly hair	adult|bro|curly hair|man	👨🏻‍🦱 👨🏼‍🦱 👨🏽‍🦱 👨🏾‍🦱 👨🏿‍🦱	
+👨‍🦳	0	11.0	man: white hair	adult|bro|man|white hair	👨🏻‍🦳 👨🏼‍🦳 👨🏽‍🦳 👨🏾‍🦳 👨🏿‍🦳	
+👨‍🦲	0	11.0	man: bald	adult|bald|bro|man	👨🏻‍🦲 👨🏼‍🦲 👨🏽‍🦲 👨🏾‍🦲 👨🏿‍🦲	
 👩	0	0.6	woman	adult|lady	👩🏻 👩🏼 👩🏽 👩🏾 👩🏿	1.0
-👩‍🦰	0	11.0	woman: red hair			
-🧑‍🦰	0	12.1	person: red hair			
-👩‍🦱	0	11.0	woman: curly hair			
-🧑‍🦱	0	12.1	person: curly hair			
-👩‍🦳	0	11.0	woman: white hair			
-🧑‍🦳	0	12.1	person: white hair			
-👩‍🦲	0	11.0	woman: bald			
-🧑‍🦲	0	12.1	person: bald			
-👱‍♀️	0	4.0	woman: blond hair	blond|blond-haired|blonde|hair|woman		
-👱‍♂️	0	4.0	man: blond hair	blond|blond-haired|hair|man		
+👩‍🦰	0	11.0	woman: red hair	adult|lady|red hair|woman	👩🏻‍🦰 👩🏼‍🦰 👩🏽‍🦰 👩🏾‍🦰 👩🏿‍🦰	
+🧑‍🦰	0	12.1	person: red hair	adult|person|red hair	🧑🏻‍🦰 🧑🏼‍🦰 🧑🏽‍🦰 🧑🏾‍🦰 🧑🏿‍🦰	
+👩‍🦱	0	11.0	woman: curly hair	adult|curly hair|lady|woman	👩🏻‍🦱 👩🏼‍🦱 👩🏽‍🦱 👩🏾‍🦱 👩🏿‍🦱	
+🧑‍🦱	0	12.1	person: curly hair	adult|curly hair|person	🧑🏻‍🦱 🧑🏼‍🦱 🧑🏽‍🦱 🧑🏾‍🦱 🧑🏿‍🦱	
+👩‍🦳	0	11.0	woman: white hair	adult|lady|white hair|woman	👩🏻‍🦳 👩🏼‍🦳 👩🏽‍🦳 👩🏾‍🦳 👩🏿‍🦳	
+🧑‍🦳	0	12.1	person: white hair	adult|person|white hair	🧑🏻‍🦳 🧑🏼‍🦳 🧑🏽‍🦳 🧑🏾‍🦳 🧑🏿‍🦳	
+👩‍🦲	0	11.0	woman: bald	adult|bald|lady|woman	👩🏻‍🦲 👩🏼‍🦲 👩🏽‍🦲 👩🏾‍🦲 👩🏿‍🦲	
+🧑‍🦲	0	12.1	person: bald	adult|bald|person	🧑🏻‍🦲 🧑🏼‍🦲 🧑🏽‍🦲 🧑🏾‍🦲 🧑🏿‍🦲	
+👱‍♀️	0	4.0	woman: blond hair	blond|blond-haired|blonde|hair|woman	👱🏻‍♀️ 👱🏼‍♀️ 👱🏽‍♀️ 👱🏾‍♀️ 👱🏿‍♀️	
+👱‍♂️	0	4.0	man: blond hair	blond|blond-haired|hair|man	👱🏻‍♂️ 👱🏼‍♂️ 👱🏽‍♂️ 👱🏾‍♂️ 👱🏿‍♂️	
 🧓	0	5.0	older person	adult|elderly|grandparent|old|person|wise	🧓🏻 🧓🏼 🧓🏽 🧓🏾 🧓🏿	
 👴	0	0.6	old man	adult|bald|elderly|gramps|grandfather|grandpa|man|old|wise	👴🏻 👴🏼 👴🏽 👴🏾 👴🏿	1.0
 👵	0	0.6	old woman	adult|elderly|grandma|grandmother|granny|lady|old|wise|woman	👵🏻 👵🏼 👵🏽 👵🏾 👵🏿	1.0
@@ -415,42 +415,42 @@
 🚶	0	0.6	person walking	amble|gait|hike|man|pace|pedestrian|person|stride|stroll|walk|walking	🚶🏻 🚶🏼 🚶🏽 🚶🏾 🚶🏿	1.0
 🚶‍♂️	0	4.0	man walking	amble|gait|hike|man|pace|pedestrian|stride|stroll|walk|walking	🚶🏻‍♂️ 🚶🏼‍♂️ 🚶🏽‍♂️ 🚶🏾‍♂️ 🚶🏿‍♂️	
 🚶‍♀️	0	4.0	woman walking	amble|gait|hike|man|pace|pedestrian|stride|stroll|walk|walking|woman	🚶🏻‍♀️ 🚶🏼‍♀️ 🚶🏽‍♀️ 🚶🏾‍♀️ 🚶🏿‍♀️	
-🚶‍➡️	0	15.1	person walking facing right		🚶🏻‍➡️ 🚶🏼‍➡️ 🚶🏽‍➡️ 🚶🏾‍➡️ 🚶🏿‍➡️	
-🚶‍♀️‍➡️	0	15.1	woman walking facing right		🚶🏻‍♀️‍➡️ 🚶🏼‍♀️‍➡️ 🚶🏽‍♀️‍➡️ 🚶🏾‍♀️‍➡️ 🚶🏿‍♀️‍➡️	
-🚶‍♂️‍➡️	0	15.1	man walking facing right		🚶🏻‍♂️‍➡️ 🚶🏼‍♂️‍➡️ 🚶🏽‍♂️‍➡️ 🚶🏾‍♂️‍➡️ 🚶🏿‍♂️‍➡️	
+🚶‍➡️	0	15.1	person walking: facing right	amble|facing|gait|hike|man|pace|pedestrian|person|right|stride|stroll|walk|walking	🚶🏻‍➡️ 🚶🏼‍➡️ 🚶🏽‍➡️ 🚶🏾‍➡️ 🚶🏿‍➡️	
+🚶‍♀️‍➡️	0	15.1	woman walking: facing right	amble|facing|gait|hike|man|pace|pedestrian|right|stride|stroll|walk|walking|woman	🚶🏻‍♀️‍➡️ 🚶🏼‍♀️‍➡️ 🚶🏽‍♀️‍➡️ 🚶🏾‍♀️‍➡️ 🚶🏿‍♀️‍➡️	
+🚶‍♂️‍➡️	0	15.1	man walking: facing right	amble|facing|gait|hike|man|pace|pedestrian|right|stride|stroll|walk|walking	🚶🏻‍♂️‍➡️ 🚶🏼‍♂️‍➡️ 🚶🏽‍♂️‍➡️ 🚶🏾‍♂️‍➡️ 🚶🏿‍♂️‍➡️	
 🧍	0	12.0	person standing	person|stand|standing	🧍🏻 🧍🏼 🧍🏽 🧍🏾 🧍🏿	
 🧍‍♂️	0	12.0	man standing	man|stand|standing	🧍🏻‍♂️ 🧍🏼‍♂️ 🧍🏽‍♂️ 🧍🏾‍♂️ 🧍🏿‍♂️	
 🧍‍♀️	0	12.0	woman standing	stand|standing|woman	🧍🏻‍♀️ 🧍🏼‍♀️ 🧍🏽‍♀️ 🧍🏾‍♀️ 🧍🏿‍♀️	
 🧎	0	12.0	person kneeling	kneel|kneeling|knees|person	🧎🏻 🧎🏼 🧎🏽 🧎🏾 🧎🏿	
 🧎‍♂️	0	12.0	man kneeling	kneel|kneeling|knees|man	🧎🏻‍♂️ 🧎🏼‍♂️ 🧎🏽‍♂️ 🧎🏾‍♂️ 🧎🏿‍♂️	
 🧎‍♀️	0	12.0	woman kneeling	kneel|kneeling|knees|woman	🧎🏻‍♀️ 🧎🏼‍♀️ 🧎🏽‍♀️ 🧎🏾‍♀️ 🧎🏿‍♀️	
-🧎‍➡️	0	15.1	person kneeling facing right		🧎🏻‍➡️ 🧎🏼‍➡️ 🧎🏽‍➡️ 🧎🏾‍➡️ 🧎🏿‍➡️	
-🧎‍♀️‍➡️	0	15.1	woman kneeling facing right		🧎🏻‍♀️‍➡️ 🧎🏼‍♀️‍➡️ 🧎🏽‍♀️‍➡️ 🧎🏾‍♀️‍➡️ 🧎🏿‍♀️‍➡️	
-🧎‍♂️‍➡️	0	15.1	man kneeling facing right		🧎🏻‍♂️‍➡️ 🧎🏼‍♂️‍➡️ 🧎🏽‍♂️‍➡️ 🧎🏾‍♂️‍➡️ 🧎🏿‍♂️‍➡️	
+🧎‍➡️	0	15.1	person kneeling: facing right	facing|kneel|kneeling|knees|person|right	🧎🏻‍➡️ 🧎🏼‍➡️ 🧎🏽‍➡️ 🧎🏾‍➡️ 🧎🏿‍➡️	
+🧎‍♀️‍➡️	0	15.1	woman kneeling: facing right	facing|kneel|kneeling|knees|right|woman	🧎🏻‍♀️‍➡️ 🧎🏼‍♀️‍➡️ 🧎🏽‍♀️‍➡️ 🧎🏾‍♀️‍➡️ 🧎🏿‍♀️‍➡️	
+🧎‍♂️‍➡️	0	15.1	man kneeling: facing right	facing|kneel|kneeling|knees|man|right	🧎🏻‍♂️‍➡️ 🧎🏼‍♂️‍➡️ 🧎🏽‍♂️‍➡️ 🧎🏾‍♂️‍➡️ 🧎🏿‍♂️‍➡️	
 🧑‍🦯	0	12.1	person with white cane	accessibility|blind|cane|person|probing|white	🧑🏻‍🦯 🧑🏼‍🦯 🧑🏽‍🦯 🧑🏾‍🦯 🧑🏿‍🦯	
-🧑‍🦯‍➡️	0	15.1	person with white cane facing right		🧑🏻‍🦯‍➡️ 🧑🏼‍🦯‍➡️ 🧑🏽‍🦯‍➡️ 🧑🏾‍🦯‍➡️ 🧑🏿‍🦯‍➡️	
+🧑‍🦯‍➡️	0	15.1	person with white cane: facing right	accessibility|blind|cane|facing|person|probing|right|white	🧑🏻‍🦯‍➡️ 🧑🏼‍🦯‍➡️ 🧑🏽‍🦯‍➡️ 🧑🏾‍🦯‍➡️ 🧑🏿‍🦯‍➡️	
 👨‍🦯	0	12.0	man with white cane	accessibility|blind|cane|man|probing|white	👨🏻‍🦯 👨🏼‍🦯 👨🏽‍🦯 👨🏾‍🦯 👨🏿‍🦯	
-👨‍🦯‍➡️	0	15.1	man with white cane facing right		👨🏻‍🦯‍➡️ 👨🏼‍🦯‍➡️ 👨🏽‍🦯‍➡️ 👨🏾‍🦯‍➡️ 👨🏿‍🦯‍➡️	
+👨‍🦯‍➡️	0	15.1	man with white cane: facing right	accessibility|blind|cane|facing|man|probing|right|white	👨🏻‍🦯‍➡️ 👨🏼‍🦯‍➡️ 👨🏽‍🦯‍➡️ 👨🏾‍🦯‍➡️ 👨🏿‍🦯‍➡️	
 👩‍🦯	0	12.0	woman with white cane	accessibility|blind|cane|probing|white|woman	👩🏻‍🦯 👩🏼‍🦯 👩🏽‍🦯 👩🏾‍🦯 👩🏿‍🦯	
-👩‍🦯‍➡️	0	15.1	woman with white cane facing right		👩🏻‍🦯‍➡️ 👩🏼‍🦯‍➡️ 👩🏽‍🦯‍➡️ 👩🏾‍🦯‍➡️ 👩🏿‍🦯‍➡️	
+👩‍🦯‍➡️	0	15.1	woman with white cane: facing right	accessibility|blind|cane|facing|probing|right|white|woman	👩🏻‍🦯‍➡️ 👩🏼‍🦯‍➡️ 👩🏽‍🦯‍➡️ 👩🏾‍🦯‍➡️ 👩🏿‍🦯‍➡️	
 🧑‍🦼	0	12.1	person in motorized wheelchair	accessibility|motorized|person|wheelchair	🧑🏻‍🦼 🧑🏼‍🦼 🧑🏽‍🦼 🧑🏾‍🦼 🧑🏿‍🦼	
-🧑‍🦼‍➡️	0	15.1	person in motorized wheelchair facing right		🧑🏻‍🦼‍➡️ 🧑🏼‍🦼‍➡️ 🧑🏽‍🦼‍➡️ 🧑🏾‍🦼‍➡️ 🧑🏿‍🦼‍➡️	
+🧑‍🦼‍➡️	0	15.1	person in motorized wheelchair: facing right	accessibility|facing|motorized|person|right|wheelchair	🧑🏻‍🦼‍➡️ 🧑🏼‍🦼‍➡️ 🧑🏽‍🦼‍➡️ 🧑🏾‍🦼‍➡️ 🧑🏿‍🦼‍➡️	
 👨‍🦼	0	12.0	man in motorized wheelchair	accessibility|man|motorized|wheelchair	👨🏻‍🦼 👨🏼‍🦼 👨🏽‍🦼 👨🏾‍🦼 👨🏿‍🦼	
-👨‍🦼‍➡️	0	15.1	man in motorized wheelchair facing right		👨🏻‍🦼‍➡️ 👨🏼‍🦼‍➡️ 👨🏽‍🦼‍➡️ 👨🏾‍🦼‍➡️ 👨🏿‍🦼‍➡️	
+👨‍🦼‍➡️	0	15.1	man in motorized wheelchair: facing right	accessibility|facing|man|motorized|right|wheelchair	👨🏻‍🦼‍➡️ 👨🏼‍🦼‍➡️ 👨🏽‍🦼‍➡️ 👨🏾‍🦼‍➡️ 👨🏿‍🦼‍➡️	
 👩‍🦼	0	12.0	woman in motorized wheelchair	accessibility|motorized|wheelchair|woman	👩🏻‍🦼 👩🏼‍🦼 👩🏽‍🦼 👩🏾‍🦼 👩🏿‍🦼	
-👩‍🦼‍➡️	0	15.1	woman in motorized wheelchair facing right		👩🏻‍🦼‍➡️ 👩🏼‍🦼‍➡️ 👩🏽‍🦼‍➡️ 👩🏾‍🦼‍➡️ 👩🏿‍🦼‍➡️	
+👩‍🦼‍➡️	0	15.1	woman in motorized wheelchair: facing right	accessibility|facing|motorized|right|wheelchair|woman	👩🏻‍🦼‍➡️ 👩🏼‍🦼‍➡️ 👩🏽‍🦼‍➡️ 👩🏾‍🦼‍➡️ 👩🏿‍🦼‍➡️	
 🧑‍🦽	0	12.1	person in manual wheelchair	accessibility|manual|person|wheelchair	🧑🏻‍🦽 🧑🏼‍🦽 🧑🏽‍🦽 🧑🏾‍🦽 🧑🏿‍🦽	
-🧑‍🦽‍➡️	0	15.1	person in manual wheelchair facing right		🧑🏻‍🦽‍➡️ 🧑🏼‍🦽‍➡️ 🧑🏽‍🦽‍➡️ 🧑🏾‍🦽‍➡️ 🧑🏿‍🦽‍➡️	
+🧑‍🦽‍➡️	0	15.1	person in manual wheelchair: facing right	accessibility|facing|manual|person|right|wheelchair	🧑🏻‍🦽‍➡️ 🧑🏼‍🦽‍➡️ 🧑🏽‍🦽‍➡️ 🧑🏾‍🦽‍➡️ 🧑🏿‍🦽‍➡️	
 👨‍🦽	0	12.0	man in manual wheelchair	accessibility|man|manual|wheelchair	👨🏻‍🦽 👨🏼‍🦽 👨🏽‍🦽 👨🏾‍🦽 👨🏿‍🦽	
-👨‍🦽‍➡️	0	15.1	man in manual wheelchair facing right		👨🏻‍🦽‍➡️ 👨🏼‍🦽‍➡️ 👨🏽‍🦽‍➡️ 👨🏾‍🦽‍➡️ 👨🏿‍🦽‍➡️	
+👨‍🦽‍➡️	0	15.1	man in manual wheelchair: facing right	accessibility|facing|man|manual|right|wheelchair	👨🏻‍🦽‍➡️ 👨🏼‍🦽‍➡️ 👨🏽‍🦽‍➡️ 👨🏾‍🦽‍➡️ 👨🏿‍🦽‍➡️	
 👩‍🦽	0	12.0	woman in manual wheelchair	accessibility|manual|wheelchair|woman	👩🏻‍🦽 👩🏼‍🦽 👩🏽‍🦽 👩🏾‍🦽 👩🏿‍🦽	
-👩‍🦽‍➡️	0	15.1	woman in manual wheelchair facing right		👩🏻‍🦽‍➡️ 👩🏼‍🦽‍➡️ 👩🏽‍🦽‍➡️ 👩🏾‍🦽‍➡️ 👩🏿‍🦽‍➡️	
+👩‍🦽‍➡️	0	15.1	woman in manual wheelchair: facing right	accessibility|facing|manual|right|wheelchair|woman	👩🏻‍🦽‍➡️ 👩🏼‍🦽‍➡️ 👩🏽‍🦽‍➡️ 👩🏾‍🦽‍➡️ 👩🏿‍🦽‍➡️	
 🏃	0	0.6	person running	fast|hurry|marathon|move|person|quick|race|racing|run|rush|speed	🏃🏻 🏃🏼 🏃🏽 🏃🏾 🏃🏿	1.0
 🏃‍♂️	0	4.0	man running	fast|hurry|man|marathon|move|quick|race|racing|run|rush|speed	🏃🏻‍♂️ 🏃🏼‍♂️ 🏃🏽‍♂️ 🏃🏾‍♂️ 🏃🏿‍♂️	
 🏃‍♀️	0	4.0	woman running	fast|hurry|marathon|move|quick|race|racing|run|rush|speed|woman	🏃🏻‍♀️ 🏃🏼‍♀️ 🏃🏽‍♀️ 🏃🏾‍♀️ 🏃🏿‍♀️	
-🏃‍➡️	0	15.1	person running facing right		🏃🏻‍➡️ 🏃🏼‍➡️ 🏃🏽‍➡️ 🏃🏾‍➡️ 🏃🏿‍➡️	
-🏃‍♀️‍➡️	0	15.1	woman running facing right		🏃🏻‍♀️‍➡️ 🏃🏼‍♀️‍➡️ 🏃🏽‍♀️‍➡️ 🏃🏾‍♀️‍➡️ 🏃🏿‍♀️‍➡️	
-🏃‍♂️‍➡️	0	15.1	man running facing right		🏃🏻‍♂️‍➡️ 🏃🏼‍♂️‍➡️ 🏃🏽‍♂️‍➡️ 🏃🏾‍♂️‍➡️ 🏃🏿‍♂️‍➡️	
+🏃‍➡️	0	15.1	person running: facing right	facing|fast|hurry|marathon|move|person|quick|race|racing|right|run|rush|speed	🏃🏻‍➡️ 🏃🏼‍➡️ 🏃🏽‍➡️ 🏃🏾‍➡️ 🏃🏿‍➡️	
+🏃‍♀️‍➡️	0	15.1	woman running: facing right	facing|fast|hurry|marathon|move|quick|race|racing|right|run|rush|speed|woman	🏃🏻‍♀️‍➡️ 🏃🏼‍♀️‍➡️ 🏃🏽‍♀️‍➡️ 🏃🏾‍♀️‍➡️ 🏃🏿‍♀️‍➡️	
+🏃‍♂️‍➡️	0	15.1	man running: facing right	facing|fast|hurry|man|marathon|move|quick|race|racing|right|run|rush|speed	🏃🏻‍♂️‍➡️ 🏃🏼‍♂️‍➡️ 🏃🏽‍♂️‍➡️ 🏃🏾‍♂️‍➡️ 🏃🏿‍♂️‍➡️	
 🧑‍🩰	0	17.0	ballet dancer	ballet|dancer	🧑🏻‍🩰 🧑🏼‍🩰 🧑🏽‍🩰 🧑🏾‍🩰 🧑🏿‍🩰	
 💃	0	0.6	woman dancing	dance|dancer|dancing|elegant|festive|flair|flamenco|groove|let’s|salsa|tango|woman	💃🏻 💃🏼 💃🏽 💃🏾 💃🏿	1.0
 🕺	0	3.0	man dancing	dance|dancer|dancing|elegant|festive|flair|flamenco|groove|let’s|man|salsa|tango	🕺🏻 🕺🏼 🕺🏽 🕺🏾 🕺🏿	
@@ -517,38 +517,38 @@
 👫	0	0.6	woman and man holding hands	bae|bestie|bff|couple|dating|flirt|friends|hand|hold|man|twins|woman	👫🏻 👫🏼 👫🏽 👫🏾 👫🏿	12.0
 👬	0	1.0	men holding hands	bae|bestie|bff|boys|brothers|couple|dating|flirt|friends|hand|hold|men|twins	👬🏻 👬🏼 👬🏽 👬🏾 👬🏿	12.0
 💏	0	0.6	kiss	anniversary|babe|bae|couple|date|dating|heart|love|mwah|person|romance|together|xoxo	💏🏻 💏🏼 💏🏽 💏🏾 💏🏿	13.1
-👩‍❤️‍💋‍👨	0	2.0	kiss: woman, man			
-👨‍❤️‍💋‍👨	0	2.0	kiss: man, man			
-👩‍❤️‍💋‍👩	0	2.0	kiss: woman, woman			
+👩‍❤️‍💋‍👨	0	2.0	kiss: woman, man	anniversary|babe|bae|couple|date|dating|heart|kiss|love|man|mwah|person|romance|together|woman|xoxo		
+👨‍❤️‍💋‍👨	0	2.0	kiss: man, man	anniversary|babe|bae|couple|date|dating|heart|kiss|love|man|mwah|person|romance|together|xoxo		
+👩‍❤️‍💋‍👩	0	2.0	kiss: woman, woman	anniversary|babe|bae|couple|date|dating|heart|kiss|love|mwah|person|romance|together|woman|xoxo		
 💑	0	0.6	couple with heart	anniversary|babe|bae|couple|dating|heart|kiss|love|person|relationship|romance|together|you	💑🏻 💑🏼 💑🏽 💑🏾 💑🏿	13.1
-👩‍❤️‍👨	0	2.0	couple with heart: woman, man			
-👨‍❤️‍👨	0	2.0	couple with heart: man, man			
-👩‍❤️‍👩	0	2.0	couple with heart: woman, woman			
-👨‍👩‍👦	0	2.0	family: man, woman, boy			
-👨‍👩‍👧	0	2.0	family: man, woman, girl			
-👨‍👩‍👧‍👦	0	2.0	family: man, woman, girl, boy			
-👨‍👩‍👦‍👦	0	2.0	family: man, woman, boy, boy			
-👨‍👩‍👧‍👧	0	2.0	family: man, woman, girl, girl			
-👨‍👨‍👦	0	2.0	family: man, man, boy			
-👨‍👨‍👧	0	2.0	family: man, man, girl			
-👨‍👨‍👧‍👦	0	2.0	family: man, man, girl, boy			
-👨‍👨‍👦‍👦	0	2.0	family: man, man, boy, boy			
-👨‍👨‍👧‍👧	0	2.0	family: man, man, girl, girl			
-👩‍👩‍👦	0	2.0	family: woman, woman, boy			
-👩‍👩‍👧	0	2.0	family: woman, woman, girl			
-👩‍👩‍👧‍👦	0	2.0	family: woman, woman, girl, boy			
-👩‍👩‍👦‍👦	0	2.0	family: woman, woman, boy, boy			
-👩‍👩‍👧‍👧	0	2.0	family: woman, woman, girl, girl			
-👨‍👦	0	4.0	family: man, boy			
-👨‍👦‍👦	0	4.0	family: man, boy, boy			
-👨‍👧	0	4.0	family: man, girl			
-👨‍👧‍👦	0	4.0	family: man, girl, boy			
-👨‍👧‍👧	0	4.0	family: man, girl, girl			
-👩‍👦	0	4.0	family: woman, boy			
-👩‍👦‍👦	0	4.0	family: woman, boy, boy			
-👩‍👧	0	4.0	family: woman, girl			
-👩‍👧‍👦	0	4.0	family: woman, girl, boy			
-👩‍👧‍👧	0	4.0	family: woman, girl, girl			
+👩‍❤️‍👨	0	2.0	couple with heart: woman, man	anniversary|babe|bae|couple|dating|heart|kiss|love|man|person|relationship|romance|together|woman|you		
+👨‍❤️‍👨	0	2.0	couple with heart: man, man	anniversary|babe|bae|couple|dating|heart|kiss|love|man|person|relationship|romance|together|you		
+👩‍❤️‍👩	0	2.0	couple with heart: woman, woman	anniversary|babe|bae|couple|dating|heart|kiss|love|person|relationship|romance|together|woman|you		
+👨‍👩‍👦	0	2.0	family: man, woman, boy	boy|child|family|man|woman		
+👨‍👩‍👧	0	2.0	family: man, woman, girl	child|family|girl|man|woman		
+👨‍👩‍👧‍👦	0	2.0	family: man, woman, girl, boy	boy|child|family|girl|man|woman		
+👨‍👩‍👦‍👦	0	2.0	family: man, woman, boy, boy	boy|child|family|man|woman		
+👨‍👩‍👧‍👧	0	2.0	family: man, woman, girl, girl	child|family|girl|man|woman		
+👨‍👨‍👦	0	2.0	family: man, man, boy	boy|child|family|man		
+👨‍👨‍👧	0	2.0	family: man, man, girl	child|family|girl|man		
+👨‍👨‍👧‍👦	0	2.0	family: man, man, girl, boy	boy|child|family|girl|man		
+👨‍👨‍👦‍👦	0	2.0	family: man, man, boy, boy	boy|child|family|man		
+👨‍👨‍👧‍👧	0	2.0	family: man, man, girl, girl	child|family|girl|man		
+👩‍👩‍👦	0	2.0	family: woman, woman, boy	boy|child|family|woman		
+👩‍👩‍👧	0	2.0	family: woman, woman, girl	child|family|girl|woman		
+👩‍👩‍👧‍👦	0	2.0	family: woman, woman, girl, boy	boy|child|family|girl|woman		
+👩‍👩‍👦‍👦	0	2.0	family: woman, woman, boy, boy	boy|child|family|woman		
+👩‍👩‍👧‍👧	0	2.0	family: woman, woman, girl, girl	child|family|girl|woman		
+👨‍👦	0	4.0	family: man, boy	boy|child|family|man		
+👨‍👦‍👦	0	4.0	family: man, boy, boy	boy|child|family|man		
+👨‍👧	0	4.0	family: man, girl	child|family|girl|man		
+👨‍👧‍👦	0	4.0	family: man, girl, boy	boy|child|family|girl|man		
+👨‍👧‍👧	0	4.0	family: man, girl, girl	child|family|girl|man		
+👩‍👦	0	4.0	family: woman, boy	boy|child|family|woman		
+👩‍👦‍👦	0	4.0	family: woman, boy, boy	boy|child|family|woman		
+👩‍👧	0	4.0	family: woman, girl	child|family|girl|woman		
+👩‍👧‍👦	0	4.0	family: woman, girl, boy	boy|child|family|girl|woman		
+👩‍👧‍👧	0	4.0	family: woman, girl, girl	child|family|girl|woman		
 🗣️	0	0.7	speaking head	face|head|silhouette|speak|speaking		
 👤	0	0.6	bust in silhouette	bust|mysterious|shadow|silhouette		
 👥	0	1.0	busts in silhouette	bff|bust|busts|everyone|friend|friends|people|silhouette		
@@ -1565,8 +1565,8 @@
 ®️	6	0.6	registered	r		
 ™️	6	0.6	trade mark	mark|tm|trade|trademark		
 🫟	6	16.0	splatter	drip|holi|ink|liquid|mess|paint|spill|stain		
-#️⃣	6	0.6	keycap: #			
-*️⃣	6	2.0	keycap: *			
+#️⃣	6	0.6	keycap: #	keycap		
+*️⃣	6	2.0	keycap: *	keycap		
 0️⃣	6	0.6	keycap: 0	0|keycap|zero		
 1️⃣	6	0.6	keycap: 1	1|keycap|one		
 2️⃣	6	0.6	keycap: 2	2|keycap|two		
@@ -1577,7 +1577,7 @@
 7️⃣	6	0.6	keycap: 7	7|keycap|seven		
 8️⃣	6	0.6	keycap: 8	8|eight|keycap		
 9️⃣	6	0.6	keycap: 9	9|keycap|nine		
-🔟	6	0.6	keycap: 10			
+🔟	6	0.6	keycap: 10	keycap		
 🔠	6	0.6	input latin uppercase	abcd|input|latin|letters|uppercase		
 🔡	6	0.6	input latin lowercase	abcd|input|latin|letters|lowercase		
 🔢	6	0.6	input numbers	1234|input|numbers		
@@ -1659,265 +1659,265 @@
 🏳️‍🌈	7	4.0	rainbow flag	bisexual|flag|gay|genderqueer|glbt|glbtq|lesbian|lgbt|lgbtq|lgbtqia|pride|queer|rainbow|trans|transgender		
 🏳️‍⚧️	7	13.0	transgender flag	blue|flag|light|pink|transgender|white		
 🏴‍☠️	7	11.0	pirate flag	flag|jolly|pirate|plunder|roger|treasure		
-🇦🇨	7	2.0	flag: Ascension Island			
-🇦🇩	7	2.0	flag: Andorra			
-🇦🇪	7	2.0	flag: United Arab Emirates			
-🇦🇫	7	2.0	flag: Afghanistan			
-🇦🇬	7	2.0	flag: Antigua & Barbuda			
-🇦🇮	7	2.0	flag: Anguilla			
-🇦🇱	7	2.0	flag: Albania			
-🇦🇲	7	2.0	flag: Armenia			
-🇦🇴	7	2.0	flag: Angola			
-🇦🇶	7	2.0	flag: Antarctica			
-🇦🇷	7	2.0	flag: Argentina			
-🇦🇸	7	2.0	flag: American Samoa			
-🇦🇹	7	2.0	flag: Austria			
-🇦🇺	7	2.0	flag: Australia			
-🇦🇼	7	2.0	flag: Aruba			
-🇦🇽	7	2.0	flag: Åland Islands			
-🇦🇿	7	2.0	flag: Azerbaijan			
-🇧🇦	7	2.0	flag: Bosnia & Herzegovina			
-🇧🇧	7	2.0	flag: Barbados			
-🇧🇩	7	2.0	flag: Bangladesh			
-🇧🇪	7	2.0	flag: Belgium			
-🇧🇫	7	2.0	flag: Burkina Faso			
-🇧🇬	7	2.0	flag: Bulgaria			
-🇧🇭	7	2.0	flag: Bahrain			
-🇧🇮	7	2.0	flag: Burundi			
-🇧🇯	7	2.0	flag: Benin			
-🇧🇱	7	2.0	flag: St. Barthélemy			
-🇧🇲	7	2.0	flag: Bermuda			
-🇧🇳	7	2.0	flag: Brunei			
-🇧🇴	7	2.0	flag: Bolivia			
-🇧🇶	7	2.0	flag: Caribbean Netherlands			
-🇧🇷	7	2.0	flag: Brazil			
-🇧🇸	7	2.0	flag: Bahamas			
-🇧🇹	7	2.0	flag: Bhutan			
-🇧🇻	7	2.0	flag: Bouvet Island			
-🇧🇼	7	2.0	flag: Botswana			
-🇧🇾	7	2.0	flag: Belarus			
-🇧🇿	7	2.0	flag: Belize			
-🇨🇦	7	2.0	flag: Canada			
-🇨🇨	7	2.0	flag: Cocos (Keeling) Islands			
-🇨🇩	7	2.0	flag: Congo - Kinshasa			
-🇨🇫	7	2.0	flag: Central African Republic			
-🇨🇬	7	2.0	flag: Congo - Brazzaville			
-🇨🇭	7	2.0	flag: Switzerland			
-🇨🇮	7	2.0	flag: Côte d’Ivoire			
-🇨🇰	7	2.0	flag: Cook Islands			
-🇨🇱	7	2.0	flag: Chile			
-🇨🇲	7	2.0	flag: Cameroon			
-🇨🇳	7	0.6	flag: China			
-🇨🇴	7	2.0	flag: Colombia			
-🇨🇵	7	2.0	flag: Clipperton Island			
-🇨🇶	7	16.0	flag: Sark			
-🇨🇷	7	2.0	flag: Costa Rica			
-🇨🇺	7	2.0	flag: Cuba			
-🇨🇻	7	2.0	flag: Cape Verde			
-🇨🇼	7	2.0	flag: Curaçao			
-🇨🇽	7	2.0	flag: Christmas Island			
-🇨🇾	7	2.0	flag: Cyprus			
-🇨🇿	7	2.0	flag: Czechia			
-🇩🇪	7	0.6	flag: Germany			
-🇩🇬	7	2.0	flag: Diego Garcia			
-🇩🇯	7	2.0	flag: Djibouti			
-🇩🇰	7	2.0	flag: Denmark			
-🇩🇲	7	2.0	flag: Dominica			
-🇩🇴	7	2.0	flag: Dominican Republic			
-🇩🇿	7	2.0	flag: Algeria			
-🇪🇦	7	2.0	flag: Ceuta & Melilla			
-🇪🇨	7	2.0	flag: Ecuador			
-🇪🇪	7	2.0	flag: Estonia			
-🇪🇬	7	2.0	flag: Egypt			
-🇪🇭	7	2.0	flag: Western Sahara			
-🇪🇷	7	2.0	flag: Eritrea			
-🇪🇸	7	0.6	flag: Spain			
-🇪🇹	7	2.0	flag: Ethiopia			
-🇪🇺	7	2.0	flag: European Union			
-🇫🇮	7	2.0	flag: Finland			
-🇫🇯	7	2.0	flag: Fiji			
-🇫🇰	7	2.0	flag: Falkland Islands			
-🇫🇲	7	2.0	flag: Micronesia			
-🇫🇴	7	2.0	flag: Faroe Islands			
-🇫🇷	7	0.6	flag: France			
-🇬🇦	7	2.0	flag: Gabon			
-🇬🇧	7	0.6	flag: United Kingdom			
-🇬🇩	7	2.0	flag: Grenada			
-🇬🇪	7	2.0	flag: Georgia			
-🇬🇫	7	2.0	flag: French Guiana			
-🇬🇬	7	2.0	flag: Guernsey			
-🇬🇭	7	2.0	flag: Ghana			
-🇬🇮	7	2.0	flag: Gibraltar			
-🇬🇱	7	2.0	flag: Greenland			
-🇬🇲	7	2.0	flag: Gambia			
-🇬🇳	7	2.0	flag: Guinea			
-🇬🇵	7	2.0	flag: Guadeloupe			
-🇬🇶	7	2.0	flag: Equatorial Guinea			
-🇬🇷	7	2.0	flag: Greece			
-🇬🇸	7	2.0	flag: South Georgia & South Sandwich Islands			
-🇬🇹	7	2.0	flag: Guatemala			
-🇬🇺	7	2.0	flag: Guam			
-🇬🇼	7	2.0	flag: Guinea-Bissau			
-🇬🇾	7	2.0	flag: Guyana			
-🇭🇰	7	2.0	flag: Hong Kong SAR China			
-🇭🇲	7	2.0	flag: Heard Island & McDonald Islands			
-🇭🇳	7	2.0	flag: Honduras			
-🇭🇷	7	2.0	flag: Croatia			
-🇭🇹	7	2.0	flag: Haiti			
-🇭🇺	7	2.0	flag: Hungary			
-🇮🇨	7	2.0	flag: Canary Islands			
-🇮🇩	7	2.0	flag: Indonesia			
-🇮🇪	7	2.0	flag: Ireland			
-🇮🇱	7	2.0	flag: Israel			
-🇮🇲	7	2.0	flag: Isle of Man			
-🇮🇳	7	2.0	flag: India			
-🇮🇴	7	2.0	flag: British Indian Ocean Territory			
-🇮🇶	7	2.0	flag: Iraq			
-🇮🇷	7	2.0	flag: Iran			
-🇮🇸	7	2.0	flag: Iceland			
-🇮🇹	7	0.6	flag: Italy			
-🇯🇪	7	2.0	flag: Jersey			
-🇯🇲	7	2.0	flag: Jamaica			
-🇯🇴	7	2.0	flag: Jordan			
-🇯🇵	7	0.6	flag: Japan			
-🇰🇪	7	2.0	flag: Kenya			
-🇰🇬	7	2.0	flag: Kyrgyzstan			
-🇰🇭	7	2.0	flag: Cambodia			
-🇰🇮	7	2.0	flag: Kiribati			
-🇰🇲	7	2.0	flag: Comoros			
-🇰🇳	7	2.0	flag: St. Kitts & Nevis			
-🇰🇵	7	2.0	flag: North Korea			
-🇰🇷	7	0.6	flag: South Korea			
-🇰🇼	7	2.0	flag: Kuwait			
-🇰🇾	7	2.0	flag: Cayman Islands			
-🇰🇿	7	2.0	flag: Kazakhstan			
-🇱🇦	7	2.0	flag: Laos			
-🇱🇧	7	2.0	flag: Lebanon			
-🇱🇨	7	2.0	flag: St. Lucia			
-🇱🇮	7	2.0	flag: Liechtenstein			
-🇱🇰	7	2.0	flag: Sri Lanka			
-🇱🇷	7	2.0	flag: Liberia			
-🇱🇸	7	2.0	flag: Lesotho			
-🇱🇹	7	2.0	flag: Lithuania			
-🇱🇺	7	2.0	flag: Luxembourg			
-🇱🇻	7	2.0	flag: Latvia			
-🇱🇾	7	2.0	flag: Libya			
-🇲🇦	7	2.0	flag: Morocco			
-🇲🇨	7	2.0	flag: Monaco			
-🇲🇩	7	2.0	flag: Moldova			
-🇲🇪	7	2.0	flag: Montenegro			
-🇲🇫	7	2.0	flag: St. Martin			
-🇲🇬	7	2.0	flag: Madagascar			
-🇲🇭	7	2.0	flag: Marshall Islands			
-🇲🇰	7	2.0	flag: North Macedonia			
-🇲🇱	7	2.0	flag: Mali			
-🇲🇲	7	2.0	flag: Myanmar (Burma)			
-🇲🇳	7	2.0	flag: Mongolia			
-🇲🇴	7	2.0	flag: Macao SAR China			
-🇲🇵	7	2.0	flag: Northern Mariana Islands			
-🇲🇶	7	2.0	flag: Martinique			
-🇲🇷	7	2.0	flag: Mauritania			
-🇲🇸	7	2.0	flag: Montserrat			
-🇲🇹	7	2.0	flag: Malta			
-🇲🇺	7	2.0	flag: Mauritius			
-🇲🇻	7	2.0	flag: Maldives			
-🇲🇼	7	2.0	flag: Malawi			
-🇲🇽	7	2.0	flag: Mexico			
-🇲🇾	7	2.0	flag: Malaysia			
-🇲🇿	7	2.0	flag: Mozambique			
-🇳🇦	7	2.0	flag: Namibia			
-🇳🇨	7	2.0	flag: New Caledonia			
-🇳🇪	7	2.0	flag: Niger			
-🇳🇫	7	2.0	flag: Norfolk Island			
-🇳🇬	7	2.0	flag: Nigeria			
-🇳🇮	7	2.0	flag: Nicaragua			
-🇳🇱	7	2.0	flag: Netherlands			
-🇳🇴	7	2.0	flag: Norway			
-🇳🇵	7	2.0	flag: Nepal			
-🇳🇷	7	2.0	flag: Nauru			
-🇳🇺	7	2.0	flag: Niue			
-🇳🇿	7	2.0	flag: New Zealand			
-🇴🇲	7	2.0	flag: Oman			
-🇵🇦	7	2.0	flag: Panama			
-🇵🇪	7	2.0	flag: Peru			
-🇵🇫	7	2.0	flag: French Polynesia			
-🇵🇬	7	2.0	flag: Papua New Guinea			
-🇵🇭	7	2.0	flag: Philippines			
-🇵🇰	7	2.0	flag: Pakistan			
-🇵🇱	7	2.0	flag: Poland			
-🇵🇲	7	2.0	flag: St. Pierre & Miquelon			
-🇵🇳	7	2.0	flag: Pitcairn Islands			
-🇵🇷	7	2.0	flag: Puerto Rico			
-🇵🇸	7	2.0	flag: Palestinian Territories			
-🇵🇹	7	2.0	flag: Portugal			
-🇵🇼	7	2.0	flag: Palau			
-🇵🇾	7	2.0	flag: Paraguay			
-🇶🇦	7	2.0	flag: Qatar			
-🇷🇪	7	2.0	flag: Réunion			
-🇷🇴	7	2.0	flag: Romania			
-🇷🇸	7	2.0	flag: Serbia			
-🇷🇺	7	0.6	flag: Russia			
-🇷🇼	7	2.0	flag: Rwanda			
-🇸🇦	7	2.0	flag: Saudi Arabia			
-🇸🇧	7	2.0	flag: Solomon Islands			
-🇸🇨	7	2.0	flag: Seychelles			
-🇸🇩	7	2.0	flag: Sudan			
-🇸🇪	7	2.0	flag: Sweden			
-🇸🇬	7	2.0	flag: Singapore			
-🇸🇭	7	2.0	flag: St. Helena, Ascension & Tristan da Cunha			
-🇸🇮	7	2.0	flag: Slovenia			
-🇸🇯	7	2.0	flag: Svalbard & Jan Mayen			
-🇸🇰	7	2.0	flag: Slovakia			
-🇸🇱	7	2.0	flag: Sierra Leone			
-🇸🇲	7	2.0	flag: San Marino			
-🇸🇳	7	2.0	flag: Senegal			
-🇸🇴	7	2.0	flag: Somalia			
-🇸🇷	7	2.0	flag: Suriname			
-🇸🇸	7	2.0	flag: South Sudan			
-🇸🇹	7	2.0	flag: São Tomé & Príncipe			
-🇸🇻	7	2.0	flag: El Salvador			
-🇸🇽	7	2.0	flag: Sint Maarten			
-🇸🇾	7	2.0	flag: Syria			
-🇸🇿	7	2.0	flag: Eswatini			
-🇹🇦	7	2.0	flag: Tristan da Cunha			
-🇹🇨	7	2.0	flag: Turks & Caicos Islands			
-🇹🇩	7	2.0	flag: Chad			
-🇹🇫	7	2.0	flag: French Southern and Antarctic Lands			
-🇹🇬	7	2.0	flag: Togo			
-🇹🇭	7	2.0	flag: Thailand			
-🇹🇯	7	2.0	flag: Tajikistan			
-🇹🇰	7	2.0	flag: Tokelau			
-🇹🇱	7	2.0	flag: Timor-Leste			
-🇹🇲	7	2.0	flag: Turkmenistan			
-🇹🇳	7	2.0	flag: Tunisia			
-🇹🇴	7	2.0	flag: Tonga			
-🇹🇷	7	2.0	flag: Türkiye			
-🇹🇹	7	2.0	flag: Trinidad & Tobago			
-🇹🇻	7	2.0	flag: Tuvalu			
-🇹🇼	7	2.0	flag: Taiwan			
-🇹🇿	7	2.0	flag: Tanzania			
-🇺🇦	7	2.0	flag: Ukraine			
-🇺🇬	7	2.0	flag: Uganda			
-🇺🇲	7	2.0	flag: U.S. Outlying Islands			
-🇺🇳	7	4.0	flag: United Nations			
-🇺🇸	7	0.6	flag: United States			
-🇺🇾	7	2.0	flag: Uruguay			
-🇺🇿	7	2.0	flag: Uzbekistan			
-🇻🇦	7	2.0	flag: Vatican City			
-🇻🇨	7	2.0	flag: St. Vincent & Grenadines			
-🇻🇪	7	2.0	flag: Venezuela			
-🇻🇬	7	2.0	flag: British Virgin Islands			
-🇻🇮	7	2.0	flag: U.S. Virgin Islands			
-🇻🇳	7	2.0	flag: Vietnam			
-🇻🇺	7	2.0	flag: Vanuatu			
-🇼🇫	7	2.0	flag: Wallis & Futuna			
-🇼🇸	7	2.0	flag: Samoa			
-🇽🇰	7	2.0	flag: Kosovo			
-🇾🇪	7	2.0	flag: Yemen			
-🇾🇹	7	2.0	flag: Mayotte			
-🇿🇦	7	2.0	flag: South Africa			
-🇿🇲	7	2.0	flag: Zambia			
-🇿🇼	7	2.0	flag: Zimbabwe			
-🏴󠁧󠁢󠁥󠁮󠁧󠁿	7	5.0	flag: England			
-🏴󠁧󠁢󠁳󠁣󠁴󠁿	7	5.0	flag: Scotland			
-🏴󠁧󠁢󠁷󠁬󠁳󠁿	7	5.0	flag: Wales			
+🇦🇨	7	2.0	flag: Ascension Island	flag		
+🇦🇩	7	2.0	flag: Andorra	flag		
+🇦🇪	7	2.0	flag: United Arab Emirates	flag		
+🇦🇫	7	2.0	flag: Afghanistan	flag		
+🇦🇬	7	2.0	flag: Antigua &amp; Barbuda	flag		
+🇦🇮	7	2.0	flag: Anguilla	flag		
+🇦🇱	7	2.0	flag: Albania	flag		
+🇦🇲	7	2.0	flag: Armenia	flag		
+🇦🇴	7	2.0	flag: Angola	flag		
+🇦🇶	7	2.0	flag: Antarctica	flag		
+🇦🇷	7	2.0	flag: Argentina	flag		
+🇦🇸	7	2.0	flag: American Samoa	flag		
+🇦🇹	7	2.0	flag: Austria	flag		
+🇦🇺	7	2.0	flag: Australia	flag		
+🇦🇼	7	2.0	flag: Aruba	flag		
+🇦🇽	7	2.0	flag: Åland Islands	flag		
+🇦🇿	7	2.0	flag: Azerbaijan	flag		
+🇧🇦	7	2.0	flag: Bosnia &amp; Herzegovina	flag		
+🇧🇧	7	2.0	flag: Barbados	flag		
+🇧🇩	7	2.0	flag: Bangladesh	flag		
+🇧🇪	7	2.0	flag: Belgium	flag		
+🇧🇫	7	2.0	flag: Burkina Faso	flag		
+🇧🇬	7	2.0	flag: Bulgaria	flag		
+🇧🇭	7	2.0	flag: Bahrain	flag		
+🇧🇮	7	2.0	flag: Burundi	flag		
+🇧🇯	7	2.0	flag: Benin	flag		
+🇧🇱	7	2.0	flag: St. Barthélemy	flag		
+🇧🇲	7	2.0	flag: Bermuda	flag		
+🇧🇳	7	2.0	flag: Brunei	flag		
+🇧🇴	7	2.0	flag: Bolivia	flag		
+🇧🇶	7	2.0	flag: Caribbean Netherlands	flag		
+🇧🇷	7	2.0	flag: Brazil	flag		
+🇧🇸	7	2.0	flag: Bahamas	flag		
+🇧🇹	7	2.0	flag: Bhutan	flag		
+🇧🇻	7	2.0	flag: Bouvet Island	flag		
+🇧🇼	7	2.0	flag: Botswana	flag		
+🇧🇾	7	2.0	flag: Belarus	flag		
+🇧🇿	7	2.0	flag: Belize	flag		
+🇨🇦	7	2.0	flag: Canada	flag		
+🇨🇨	7	2.0	flag: Cocos (Keeling) Islands	flag		
+🇨🇩	7	2.0	flag: Congo - Kinshasa	flag		
+🇨🇫	7	2.0	flag: Central African Republic	flag		
+🇨🇬	7	2.0	flag: Congo - Brazzaville	flag		
+🇨🇭	7	2.0	flag: Switzerland	flag		
+🇨🇮	7	2.0	flag: Côte d’Ivoire	flag		
+🇨🇰	7	2.0	flag: Cook Islands	flag		
+🇨🇱	7	2.0	flag: Chile	flag		
+🇨🇲	7	2.0	flag: Cameroon	flag		
+🇨🇳	7	0.6	flag: China	flag		
+🇨🇴	7	2.0	flag: Colombia	flag		
+🇨🇵	7	2.0	flag: Clipperton Island	flag		
+🇨🇶	7	16.0	flag: Sark	flag		
+🇨🇷	7	2.0	flag: Costa Rica	flag		
+🇨🇺	7	2.0	flag: Cuba	flag		
+🇨🇻	7	2.0	flag: Cape Verde	flag		
+🇨🇼	7	2.0	flag: Curaçao	flag		
+🇨🇽	7	2.0	flag: Christmas Island	flag		
+🇨🇾	7	2.0	flag: Cyprus	flag		
+🇨🇿	7	2.0	flag: Czechia	flag		
+🇩🇪	7	0.6	flag: Germany	flag		
+🇩🇬	7	2.0	flag: Diego Garcia	flag		
+🇩🇯	7	2.0	flag: Djibouti	flag		
+🇩🇰	7	2.0	flag: Denmark	flag		
+🇩🇲	7	2.0	flag: Dominica	flag		
+🇩🇴	7	2.0	flag: Dominican Republic	flag		
+🇩🇿	7	2.0	flag: Algeria	flag		
+🇪🇦	7	2.0	flag: Ceuta &amp; Melilla	flag		
+🇪🇨	7	2.0	flag: Ecuador	flag		
+🇪🇪	7	2.0	flag: Estonia	flag		
+🇪🇬	7	2.0	flag: Egypt	flag		
+🇪🇭	7	2.0	flag: Western Sahara	flag		
+🇪🇷	7	2.0	flag: Eritrea	flag		
+🇪🇸	7	0.6	flag: Spain	flag		
+🇪🇹	7	2.0	flag: Ethiopia	flag		
+🇪🇺	7	2.0	flag: European Union	flag		
+🇫🇮	7	2.0	flag: Finland	flag		
+🇫🇯	7	2.0	flag: Fiji	flag		
+🇫🇰	7	2.0	flag: Falkland Islands	flag		
+🇫🇲	7	2.0	flag: Micronesia	flag		
+🇫🇴	7	2.0	flag: Faroe Islands	flag		
+🇫🇷	7	0.6	flag: France	flag		
+🇬🇦	7	2.0	flag: Gabon	flag		
+🇬🇧	7	0.6	flag: United Kingdom	flag		
+🇬🇩	7	2.0	flag: Grenada	flag		
+🇬🇪	7	2.0	flag: Georgia	flag		
+🇬🇫	7	2.0	flag: French Guiana	flag		
+🇬🇬	7	2.0	flag: Guernsey	flag		
+🇬🇭	7	2.0	flag: Ghana	flag		
+🇬🇮	7	2.0	flag: Gibraltar	flag		
+🇬🇱	7	2.0	flag: Greenland	flag		
+🇬🇲	7	2.0	flag: Gambia	flag		
+🇬🇳	7	2.0	flag: Guinea	flag		
+🇬🇵	7	2.0	flag: Guadeloupe	flag		
+🇬🇶	7	2.0	flag: Equatorial Guinea	flag		
+🇬🇷	7	2.0	flag: Greece	flag		
+🇬🇸	7	2.0	flag: South Georgia &amp; South Sandwich Islands	flag		
+🇬🇹	7	2.0	flag: Guatemala	flag		
+🇬🇺	7	2.0	flag: Guam	flag		
+🇬🇼	7	2.0	flag: Guinea-Bissau	flag		
+🇬🇾	7	2.0	flag: Guyana	flag		
+🇭🇰	7	2.0	flag: Hong Kong SAR China	flag		
+🇭🇲	7	2.0	flag: Heard Island &amp; McDonald Islands	flag		
+🇭🇳	7	2.0	flag: Honduras	flag		
+🇭🇷	7	2.0	flag: Croatia	flag		
+🇭🇹	7	2.0	flag: Haiti	flag		
+🇭🇺	7	2.0	flag: Hungary	flag		
+🇮🇨	7	2.0	flag: Canary Islands	flag		
+🇮🇩	7	2.0	flag: Indonesia	flag		
+🇮🇪	7	2.0	flag: Ireland	flag		
+🇮🇱	7	2.0	flag: Israel	flag		
+🇮🇲	7	2.0	flag: Isle of Man	flag		
+🇮🇳	7	2.0	flag: India	flag		
+🇮🇴	7	2.0	flag: British Indian Ocean Territory	flag		
+🇮🇶	7	2.0	flag: Iraq	flag		
+🇮🇷	7	2.0	flag: Iran	flag		
+🇮🇸	7	2.0	flag: Iceland	flag		
+🇮🇹	7	0.6	flag: Italy	flag		
+🇯🇪	7	2.0	flag: Jersey	flag		
+🇯🇲	7	2.0	flag: Jamaica	flag		
+🇯🇴	7	2.0	flag: Jordan	flag		
+🇯🇵	7	0.6	flag: Japan	flag		
+🇰🇪	7	2.0	flag: Kenya	flag		
+🇰🇬	7	2.0	flag: Kyrgyzstan	flag		
+🇰🇭	7	2.0	flag: Cambodia	flag		
+🇰🇮	7	2.0	flag: Kiribati	flag		
+🇰🇲	7	2.0	flag: Comoros	flag		
+🇰🇳	7	2.0	flag: St. Kitts &amp; Nevis	flag		
+🇰🇵	7	2.0	flag: North Korea	flag		
+🇰🇷	7	0.6	flag: South Korea	flag		
+🇰🇼	7	2.0	flag: Kuwait	flag		
+🇰🇾	7	2.0	flag: Cayman Islands	flag		
+🇰🇿	7	2.0	flag: Kazakhstan	flag		
+🇱🇦	7	2.0	flag: Laos	flag		
+🇱🇧	7	2.0	flag: Lebanon	flag		
+🇱🇨	7	2.0	flag: St. Lucia	flag		
+🇱🇮	7	2.0	flag: Liechtenstein	flag		
+🇱🇰	7	2.0	flag: Sri Lanka	flag		
+🇱🇷	7	2.0	flag: Liberia	flag		
+🇱🇸	7	2.0	flag: Lesotho	flag		
+🇱🇹	7	2.0	flag: Lithuania	flag		
+🇱🇺	7	2.0	flag: Luxembourg	flag		
+🇱🇻	7	2.0	flag: Latvia	flag		
+🇱🇾	7	2.0	flag: Libya	flag		
+🇲🇦	7	2.0	flag: Morocco	flag		
+🇲🇨	7	2.0	flag: Monaco	flag		
+🇲🇩	7	2.0	flag: Moldova	flag		
+🇲🇪	7	2.0	flag: Montenegro	flag		
+🇲🇫	7	2.0	flag: St. Martin	flag		
+🇲🇬	7	2.0	flag: Madagascar	flag		
+🇲🇭	7	2.0	flag: Marshall Islands	flag		
+🇲🇰	7	2.0	flag: North Macedonia	flag		
+🇲🇱	7	2.0	flag: Mali	flag		
+🇲🇲	7	2.0	flag: Myanmar (Burma)	flag		
+🇲🇳	7	2.0	flag: Mongolia	flag		
+🇲🇴	7	2.0	flag: Macao SAR China	flag		
+🇲🇵	7	2.0	flag: Northern Mariana Islands	flag		
+🇲🇶	7	2.0	flag: Martinique	flag		
+🇲🇷	7	2.0	flag: Mauritania	flag		
+🇲🇸	7	2.0	flag: Montserrat	flag		
+🇲🇹	7	2.0	flag: Malta	flag		
+🇲🇺	7	2.0	flag: Mauritius	flag		
+🇲🇻	7	2.0	flag: Maldives	flag		
+🇲🇼	7	2.0	flag: Malawi	flag		
+🇲🇽	7	2.0	flag: Mexico	flag		
+🇲🇾	7	2.0	flag: Malaysia	flag		
+🇲🇿	7	2.0	flag: Mozambique	flag		
+🇳🇦	7	2.0	flag: Namibia	flag		
+🇳🇨	7	2.0	flag: New Caledonia	flag		
+🇳🇪	7	2.0	flag: Niger	flag		
+🇳🇫	7	2.0	flag: Norfolk Island	flag		
+🇳🇬	7	2.0	flag: Nigeria	flag		
+🇳🇮	7	2.0	flag: Nicaragua	flag		
+🇳🇱	7	2.0	flag: Netherlands	flag		
+🇳🇴	7	2.0	flag: Norway	flag		
+🇳🇵	7	2.0	flag: Nepal	flag		
+🇳🇷	7	2.0	flag: Nauru	flag		
+🇳🇺	7	2.0	flag: Niue	flag		
+🇳🇿	7	2.0	flag: New Zealand	flag		
+🇴🇲	7	2.0	flag: Oman	flag		
+🇵🇦	7	2.0	flag: Panama	flag		
+🇵🇪	7	2.0	flag: Peru	flag		
+🇵🇫	7	2.0	flag: French Polynesia	flag		
+🇵🇬	7	2.0	flag: Papua New Guinea	flag		
+🇵🇭	7	2.0	flag: Philippines	flag		
+🇵🇰	7	2.0	flag: Pakistan	flag		
+🇵🇱	7	2.0	flag: Poland	flag		
+🇵🇲	7	2.0	flag: St. Pierre &amp; Miquelon	flag		
+🇵🇳	7	2.0	flag: Pitcairn Islands	flag		
+🇵🇷	7	2.0	flag: Puerto Rico	flag		
+🇵🇸	7	2.0	flag: Palestinian Territories	flag		
+🇵🇹	7	2.0	flag: Portugal	flag		
+🇵🇼	7	2.0	flag: Palau	flag		
+🇵🇾	7	2.0	flag: Paraguay	flag		
+🇶🇦	7	2.0	flag: Qatar	flag		
+🇷🇪	7	2.0	flag: Réunion	flag		
+🇷🇴	7	2.0	flag: Romania	flag		
+🇷🇸	7	2.0	flag: Serbia	flag		
+🇷🇺	7	0.6	flag: Russia	flag		
+🇷🇼	7	2.0	flag: Rwanda	flag		
+🇸🇦	7	2.0	flag: Saudi Arabia	flag		
+🇸🇧	7	2.0	flag: Solomon Islands	flag		
+🇸🇨	7	2.0	flag: Seychelles	flag		
+🇸🇩	7	2.0	flag: Sudan	flag		
+🇸🇪	7	2.0	flag: Sweden	flag		
+🇸🇬	7	2.0	flag: Singapore	flag		
+🇸🇭	7	2.0	flag: St. Helena, Ascension &amp; Tristan da Cunha	flag		
+🇸🇮	7	2.0	flag: Slovenia	flag		
+🇸🇯	7	2.0	flag: Svalbard &amp; Jan Mayen	flag		
+🇸🇰	7	2.0	flag: Slovakia	flag		
+🇸🇱	7	2.0	flag: Sierra Leone	flag		
+🇸🇲	7	2.0	flag: San Marino	flag		
+🇸🇳	7	2.0	flag: Senegal	flag		
+🇸🇴	7	2.0	flag: Somalia	flag		
+🇸🇷	7	2.0	flag: Suriname	flag		
+🇸🇸	7	2.0	flag: South Sudan	flag		
+🇸🇹	7	2.0	flag: São Tomé &amp; Príncipe	flag		
+🇸🇻	7	2.0	flag: El Salvador	flag		
+🇸🇽	7	2.0	flag: Sint Maarten	flag		
+🇸🇾	7	2.0	flag: Syria	flag		
+🇸🇿	7	2.0	flag: Eswatini	flag		
+🇹🇦	7	2.0	flag: Tristan da Cunha	flag		
+🇹🇨	7	2.0	flag: Turks &amp; Caicos Islands	flag		
+🇹🇩	7	2.0	flag: Chad	flag		
+🇹🇫	7	2.0	flag: French Southern and Antarctic Lands	flag		
+🇹🇬	7	2.0	flag: Togo	flag		
+🇹🇭	7	2.0	flag: Thailand	flag		
+🇹🇯	7	2.0	flag: Tajikistan	flag		
+🇹🇰	7	2.0	flag: Tokelau	flag		
+🇹🇱	7	2.0	flag: Timor-Leste	flag		
+🇹🇲	7	2.0	flag: Turkmenistan	flag		
+🇹🇳	7	2.0	flag: Tunisia	flag		
+🇹🇴	7	2.0	flag: Tonga	flag		
+🇹🇷	7	2.0	flag: Türkiye	flag		
+🇹🇹	7	2.0	flag: Trinidad &amp; Tobago	flag		
+🇹🇻	7	2.0	flag: Tuvalu	flag		
+🇹🇼	7	2.0	flag: Taiwan	flag		
+🇹🇿	7	2.0	flag: Tanzania	flag		
+🇺🇦	7	2.0	flag: Ukraine	flag		
+🇺🇬	7	2.0	flag: Uganda	flag		
+🇺🇲	7	2.0	flag: U.S. Outlying Islands	flag		
+🇺🇳	7	4.0	flag: United Nations	flag		
+🇺🇸	7	0.6	flag: United States	flag		
+🇺🇾	7	2.0	flag: Uruguay	flag		
+🇺🇿	7	2.0	flag: Uzbekistan	flag		
+🇻🇦	7	2.0	flag: Vatican City	flag		
+🇻🇨	7	2.0	flag: St. Vincent &amp; Grenadines	flag		
+🇻🇪	7	2.0	flag: Venezuela	flag		
+🇻🇬	7	2.0	flag: British Virgin Islands	flag		
+🇻🇮	7	2.0	flag: U.S. Virgin Islands	flag		
+🇻🇳	7	2.0	flag: Vietnam	flag		
+🇻🇺	7	2.0	flag: Vanuatu	flag		
+🇼🇫	7	2.0	flag: Wallis &amp; Futuna	flag		
+🇼🇸	7	2.0	flag: Samoa	flag		
+🇽🇰	7	2.0	flag: Kosovo	flag		
+🇾🇪	7	2.0	flag: Yemen	flag		
+🇾🇹	7	2.0	flag: Mayotte	flag		
+🇿🇦	7	2.0	flag: South Africa	flag		
+🇿🇲	7	2.0	flag: Zambia	flag		
+🇿🇼	7	2.0	flag: Zimbabwe	flag		
+🏴󠁧󠁢󠁥󠁮󠁧󠁿	7	5.0	flag: England	flag		
+🏴󠁧󠁢󠁳󠁣󠁴󠁿	7	5.0	flag: Scotland	flag		
+🏴󠁧󠁢󠁷󠁬󠁳󠁿	7	5.0	flag: Wales	flag		

@@ -319,8 +319,8 @@ and Australian word list.  It is under the following copyright:
 
 ## Unicode emoji data and CLDR English annotations
 
-- Sources: Unicode Emoji 18.0 `emoji-test.txt` (https://unicode.org/Public/18.0.0/emoji/emoji-test.txt, SHA-256 `8f3735cda1f92a779d78af67cf86066bb1f07143dc22f2ac29394d9bc57ab21a`), and CLDR 49 `common/annotations/en.xml` (https://github.com/unicode-org/cldr, tag `release-49`, commit `96e54b273d2da4ec6fbad350ba19ff23fa24a588`, SHA-256 `14d0e9bb5003c085250df4ac7bd7ba1e26d92e74174d7a3a2f42dc16e07fb155`).
-- Used in: `YapKeyboard/emoji-en.tsv`, made by `scripts/emoji-data.py`: each emoji's category, emoji version and skin tones from `emoji-test.txt`, and its English name and keywords from CLDR. The keyboard's emoji panel, emoji search and the suggestion bar's emoji read it.
+- Sources: Unicode Emoji 18.0 `emoji-test.txt` (https://unicode.org/Public/18.0.0/emoji/emoji-test.txt, SHA-256 `8f3735cda1f92a779d78af67cf86066bb1f07143dc22f2ac29394d9bc57ab21a`), and CLDR 49 `common/annotations/en.xml` and `common/annotationsDerived/en.xml` (https://github.com/unicode-org/cldr, tag `release-49`, commit `96e54b273d2da4ec6fbad350ba19ff23fa24a588`, SHA-256 `14d0e9bb5003c085250df4ac7bd7ba1e26d92e74174d7a3a2f42dc16e07fb155` and `a4a6c1a4c341d94179cb116623c5f44c47400a5bc55da483423ef7430ecf622e`).
+- Used in: `YapKeyboard/emoji-en.tsv`, made by `scripts/emoji-data.py`: each emoji's category, emoji version and skin tones from `emoji-test.txt`, and its English name and keywords from CLDR, with the derived annotations filling in sequences such as flags. The keyboard's emoji panel, emoji search and the suggestion bar's emoji read it.
 - Licence: Unicode License V3, reproduced below.
 
 ```
