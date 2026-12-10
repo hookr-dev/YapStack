@@ -143,7 +143,7 @@ struct OverlayVisibility<'a> {
 
 /// Records that an overlay was shown or hidden: the dictation overlay draws
 /// the live level while it is shown, surfaces that share its spot on screen
-/// make way for it, and the torn-off Insight card follows the pointer
+/// make way for it, and the torn-off Insight card follows the user
 /// between displays while shown.
 fn set_overlay_visible(app: &tauri::AppHandle, label: &str, visible: bool) {
     if label == "dictation" {
@@ -172,7 +172,7 @@ pub async fn show_overlay_panel(
         let app_clone = app.clone();
         app.run_on_main_thread(move || {
             use tauri_nspanel::ManagerExt;
-            pointer_display::carry_to_pointer(&app_clone, &label);
+            pointer_display::carry_to_active(&app_clone, &label);
             if let Ok(panel) = app_clone.get_webview_panel(&label) {
                 panel.show();
             }
@@ -183,7 +183,7 @@ pub async fn show_overlay_panel(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        pointer_display::carry_to_pointer(&app, &label);
+        pointer_display::carry_to_active(&app, &label);
         if let Some(window) = app.get_webview_window(&label) {
             window.set_always_on_top(true).ok();
             window.show().map_err(|e| error::CommandError::Internal {

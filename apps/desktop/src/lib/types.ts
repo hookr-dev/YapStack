@@ -399,7 +399,7 @@ async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
 /**
  * Places the ambient window as a `width` × `height` envelope in logical
  * points, hung from a display's notch, menu bar or taskbar, and shows it.
- * A surface appears on the display under the pointer and stays there while
+ * A surface appears on the display the user works on and stays there while
  * shown. An empty envelope hides it. `levels` says whether the fitted face
  * draws the live level, which streams only while it does. `hit` is the rect
  * the page draws in, in the window's top-left space: the window takes
@@ -416,14 +416,15 @@ async fitAmbient(width: number, height: number, levels: boolean, hit: WindowRect
 }
 },
 /**
- * The display under the pointer, where the surface would appear now. Main
- * asks as a dictation starts: a notch shows the dictation in its wings,
- * any other display uses the dictation pill. Reads the screens only; the
- * window and its placement are untouched.
+ * The display the user works on, where the surface would appear now. Main
+ * asks as a dictation starts on macOS: a notch shows the dictation in its
+ * wings, any other display uses the dictation pill. Reads the screens only;
+ * the window and its placement are untouched. Elsewhere there is no notch,
+ * so main never asks and this reports an error.
  */
-async ambientDisplayUnderPointer() : Promise<Result<AmbientDisplay, CommandError>> {
+async activeAmbientDisplay() : Promise<Result<AmbientDisplay, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("ambient_display_under_pointer") };
+    return { status: "ok", data: await TAURI_INVOKE("active_ambient_display") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };

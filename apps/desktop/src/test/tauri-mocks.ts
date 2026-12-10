@@ -184,7 +184,7 @@ export const tauriCommandsMock = () => ({
     fitAmbient: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: { kind: "notch", width: 191, height: 32 } }),
-    ambientDisplayUnderPointer: vi
+    activeAmbientDisplay: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: { kind: "pill", anchor: "top" } }),
     applyVolumeDuck: vi.fn().mockResolvedValue(undefined),
