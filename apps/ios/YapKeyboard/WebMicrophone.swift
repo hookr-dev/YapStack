@@ -50,10 +50,28 @@ final class WebMicrophone: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
     func tearDown() {
         heartbeat?.cancel()
         heartbeat = nil
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: MicrophonePage.handlerName)
-        webView?.stopLoading()
-        webView?.removeFromSuperview()
-        webView = nil
+        guard let webView else { return }
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: MicrophonePage.handlerName)
+        webView.stopLoading()
+        webView.removeFromSuperview()
+        self.webView = nil
+        releaseAudioSession()
+    }
+
+    /// WebKit stops other apps' audio when capture starts and never deactivates with
+    /// `notifyOthersOnDeactivation`, so music paused for the dictation would stay paused. The
+    /// keyboard can't reach WebKit's own call; once the page has let go of the microphone it
+    /// deactivates its session with the notice, which is how other apps learn they may resume.
+    private func releaseAudioSession() {
+        let log = log
+        Task.detached(priority: .userInitiated) {
+            do {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                log.notice("audio session released")
+            } catch {
+                log.error("audio session release failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     private func finish(_ event: Event) {
