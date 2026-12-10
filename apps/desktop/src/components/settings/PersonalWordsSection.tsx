@@ -57,7 +57,7 @@ function WordForm({
       <Input
         density="compact"
         aria-label="Sounds like"
-        placeholder="Sounds like (optional, comma-separated)"
+        placeholder="Sounds like (optional)"
         value={soundsLike}
         onChange={(e) => setSoundsLike(e.target.value)}
         className="min-w-0 flex-1"

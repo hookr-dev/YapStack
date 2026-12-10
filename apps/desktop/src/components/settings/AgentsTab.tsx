@@ -123,14 +123,12 @@ export function AgentsTab() {
         {movePath && (
           <SettingDescription className="mb-1 max-w-none break-all text-destructive">
             Move YapStack to your Applications folder first. It is running from{" "}
-            {movePath}, a temporary location macOS removes, so setup text
-            pointing there would stop working.
+            {movePath}, which macOS removes later.
           </SettingDescription>
         )}
         {!access.enabled && (
           <SettingDescription className="mb-1">
-            Access is off, so a connected app is told that until you turn it on
-            above.
+            Access is off. Connected apps are told so until you turn it on.
           </SettingDescription>
         )}
         {PRIMARY_CLIENTS.map((c) => (
@@ -215,8 +213,7 @@ export function AgentsTab() {
           </ol>
         ) : (
           <p className="py-2 text-muted-foreground">
-            No app has read your library yet. Requests show up here once a
-            connected app uses it.
+            No app has read your library yet.
           </p>
         )}
       </SettingsSection>
@@ -459,7 +456,7 @@ function ViewEditor({
         label="Dictations"
         description={
           lastKind(view.dictations) ??
-          "Dictations saved as notes. Pasted and copied ones stay hidden unless you include them."
+          "Dictations saved as notes."
         }
         checked={view.dictations}
         disabled={view.dictations && kindsOn === 1}

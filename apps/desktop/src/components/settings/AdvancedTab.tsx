@@ -47,7 +47,7 @@ function YourData() {
             </AlertDialogTrigger>
             <AlertDialogContent>
               <AlertDialogHeader>
-                <AlertDialogTitle>Clear all sessions?</AlertDialogTitle>
+                <AlertDialogTitle>Delete all sessions?</AlertDialogTitle>
                 <AlertDialogDescription>
                   This can't be undone.
                 </AlertDialogDescription>

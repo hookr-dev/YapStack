@@ -197,7 +197,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "personal-words",
     page: "dictation",
-    title: "Your words",
+    title: "Personal words",
     keywords: ["personal words", "vocabulary", "dictionary", "custom words", "spelling", "names", "jargon"],
   },
   {
@@ -292,7 +292,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
       id: `shortcut-${s.id}`,
       page: "shortcuts",
       title: s.label,
-      keywords: [s.description, "shortcut", "keybind", "hotkey"],
+      keywords: [...(s.description ? [s.description] : []), "shortcut", "keybind", "hotkey"],
     }),
   ),
   {
@@ -316,7 +316,7 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "clear-all-sessions",
     page: "advanced",
-    title: "Clear all sessions",
+    title: "Delete all sessions",
     keywords: ["delete", "erase", "wipe", "reset", "your data"],
   },
   {

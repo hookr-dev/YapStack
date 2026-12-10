@@ -140,7 +140,7 @@ export function RecordingTab() {
               </ul>
             </InfoSheet>
           }
-          description={REWIND_DEFINITION(bufferMaxSeconds / 60)}
+          description={REWIND_DEFINITION}
           control={
             <SegmentedControl
               aria-label="Keep the last"
