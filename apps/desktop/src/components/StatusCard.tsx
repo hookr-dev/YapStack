@@ -6,6 +6,9 @@ import { PRESENCE_DOT } from "@/components/presence-dot";
 import { useCaptureLevelHistory } from "@/hooks/useCaptureLevels";
 import type { PresenceActionKind, ShellPresence } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
+import { openPrivacyPane } from "@/lib/os-permissions";
+import { HELPER_STEP } from "@/components/welcome/welcome-copy";
+import { OPEN_PRIVACY_SETTINGS } from "@/components/welcome/PermissionHelper";
 import { rewindKeeping } from "@/lib/rewind-copy";
 import {
   BACKGROUND_CATCHING_UP,
@@ -105,7 +108,25 @@ function NeedsYou({
   const autoSetup = useAppStore((s) => s.autoSetup);
   const engineError = useAppStore((s) => s.engineError);
   const captureError = useAppStore((s) => s.captureStatus?.error_message ?? null);
+  const micDenied = useAppStore((s) => s.osPermissions?.microphone === "Denied");
   const action = presence.action;
+
+  // Audio settings can't fix a mic the OS has turned off: link to the OS
+  // privacy page instead.
+  if (action?.kind === "open_audio_settings" && micDenied) {
+    return (
+      <Notice
+        tone="error"
+        title={presence.title}
+        body={HELPER_STEP}
+        action={{
+          label: OPEN_PRIVACY_SETTINGS,
+          run: () => openPrivacyPane("Microphone"),
+        }}
+        details={captureError}
+      />
+    );
+  }
 
   const run: Record<PresenceActionKind, () => Promise<void>> = {
     // autoSetup records its own failure in enginePhase/engineError.

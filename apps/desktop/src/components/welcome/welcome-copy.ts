@@ -14,7 +14,7 @@ export const MIC_OPEN = "Say a few words to check that YapStack can hear you.";
 export const MIC_TEST = "Test your mic";
 export const MIC_LISTENING = "Listening. Say something.";
 export const MIC_DONE = "YapStack can hear you";
-export const MIC_BLOCKED = "YapStack can't use your mic.";
+export const MIC_BLOCKED = "Your mic is turned off for YapStack in System Settings.";
 
 export const WINDOWS_MIC_TITLE = "Windows is blocking your mic";
 export const WINDOWS_MIC_BODY =
@@ -33,6 +33,27 @@ export const SYSTEM_AUDIO_TITLE = "This computer's sound";
 export const SYSTEM_AUDIO_OPEN =
   "To hear the other side of calls, macOS needs Screen Recording allowed. Until then, recordings use your mic only.";
 export const SYSTEM_AUDIO_DONE = "Allowed";
+export const SYSTEM_AUDIO_ALLOW = "Allow";
+export const SYSTEM_AUDIO_BLOCKED =
+  "Screen Recording is off for YapStack, so recordings use your mic only.";
+
+export const PASTE_TITLE = "Paste into other apps";
+export const PASTE_OPEN =
+  "Dictation pastes your words by pressing ⌘V for you. macOS needs Accessibility allowed for that, and asks about System Events on the first paste.";
+export const PASTE_ROW_BLOCKED = "macOS is stopping YapStack from pasting.";
+export const PASTE_DONE = "Allowed";
+
+export const PASTE_BLOCKED_TITLE = "Paste needs your permission";
+export const PASTE_BLOCKED_BODY =
+  "Your words were copied instead. Allow YapStack in System Settings, then paste with ⌘V.";
+export const PASTE_BLOCKED_ACTION = "Show me how";
+
+export const HELPER_STEP = "Turn on YapStack in the list, then come back.";
+export const HELPER_STEP_RELAUNCH =
+  "Turn on YapStack in the list, then quit and reopen YapStack.";
+export const OPEN_SYSTEM_SETTINGS = "Open System Settings";
+export const OPEN_WINDOWS_SETTINGS = "Open Windows settings";
+export const QUIT_AND_REOPEN = "Quit and reopen";
 
 export const AI_TITLE = "AI rewrite";
 export const AI_OPEN =

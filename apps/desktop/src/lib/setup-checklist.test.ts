@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  brokenRequiredRows,
+  blockedRows,
   deriveSetupChecklist,
   firstUnsatisfiedRow,
   requiredDone,
@@ -18,6 +18,10 @@ const FRESH: SetupSnapshot = {
   captureSource: "Mixed",
   systemAudio: "NotDetermined",
   hasDictated: false,
+  pastes: true,
+  accessibility: "NotDetermined",
+  automation: "NotDetermined",
+  pasteBlocked: false,
   aiConnected: false,
   syncEnabled: false,
 };
@@ -42,6 +46,12 @@ describe("deriveSetupChecklist rows", () => {
     ["system audio not asked", { systemAudio: "NotDetermined" }, "system-audio", "open"],
     ["system audio allowed", { systemAudio: "Granted" }, "system-audio", "done"],
     ["system audio denied", { systemAudio: "Denied" }, "system-audio", "blocked"],
+    ["system audio asked this launch", { systemAudio: "Requested" }, "system-audio", "blocked"],
+    ["paste not yet allowed", {}, "paste", "open"],
+    ["paste allowed, System Events not yet asked", { accessibility: "Granted" }, "paste", "done"],
+    ["paste allowed", { accessibility: "Granted", automation: "Granted" }, "paste", "done"],
+    ["paste's System Events turned off", { accessibility: "Granted", automation: "Denied" }, "paste", "blocked"],
+    ["a paste this launch was stopped", { pasteBlocked: true }, "paste", "blocked"],
     ["no AI provider", {}, "ai", "open"],
     ["AI provider connected", { aiConnected: true }, "ai", "done"],
     ["sync off", {}, "sync", "open"],
@@ -54,6 +64,11 @@ describe("deriveSetupChecklist rows", () => {
     expect(statusOf({ ...FRESH, captureSource: "MicOnly" }, "system-audio")).toBeUndefined();
     expect(statusOf({ ...FRESH, platform: "windows" }, "system-audio")).toBeUndefined();
     expect(statusOf({ ...FRESH, captureSource: "SystemOnly" }, "system-audio")).toBe("open");
+  });
+
+  it("asks about paste only on a Mac with a dictation slot that pastes", () => {
+    expect(statusOf({ ...FRESH, pastes: false }, "paste")).toBeUndefined();
+    expect(statusOf({ ...FRESH, platform: "windows" }, "paste")).toBeUndefined();
   });
 
   it("shows the Windows mic privacy row in place of the mic row only when Windows denies the mic", () => {
@@ -76,19 +91,27 @@ describe("deriveSetupChecklist rows", () => {
 });
 
 describe("the Finish setup entry", () => {
-  const finished = { ...FRESH, enginePhase: "ready" as const, micPermission: "Granted" as const, hasDictated: true };
+  const finished: SetupSnapshot = {
+    ...FRESH,
+    enginePhase: "ready",
+    micPermission: "Granted",
+    hasDictated: true,
+    accessibility: "Granted",
+  };
 
   it("stays away when nothing required is broken, even with optional rows open", () => {
-    expect(brokenRequiredRows(deriveSetupChecklist({ ...finished, micHeard: false }))).toBe(0);
-    expect(brokenRequiredRows(deriveSetupChecklist({ ...finished, systemAudio: "Denied" }))).toBe(0);
+    expect(blockedRows(deriveSetupChecklist({ ...finished, micHeard: false }))).toBe(0);
+    expect(blockedRows(deriveSetupChecklist({ ...finished, systemAudio: "NotDetermined" }))).toBe(0);
   });
 
   it.each<[string, Partial<SetupSnapshot>]>([
     ["speech recognition fails", { enginePhase: "error" }],
     ["the mic is turned off", { micPermission: "Denied" }],
     ["Windows blocks the mic", { platform: "windows", micPermission: "Denied" }],
+    ["Screen Recording is turned off for a source that needs it", { systemAudio: "Denied" }],
+    ["a paste is stopped for want of permission", { pasteBlocked: true }],
   ])("comes back when %s", (_name, patch) => {
-    expect(brokenRequiredRows(deriveSetupChecklist({ ...finished, ...patch }))).toBe(1);
+    expect(blockedRows(deriveSetupChecklist({ ...finished, ...patch }))).toBe(1);
   });
 });
 
@@ -108,6 +131,17 @@ const STEPS: { did: string; state: Partial<SetupSnapshot>; resumesAt: SetupRowId
   {
     did: "allowed this computer's sound",
     state: { enginePhase: "ready", micPermission: "Granted", hasDictated: true, systemAudio: "Granted" },
+    resumesAt: "paste",
+  },
+  {
+    did: "allowed paste",
+    state: {
+      enginePhase: "ready",
+      micPermission: "Granted",
+      hasDictated: true,
+      systemAudio: "Granted",
+      accessibility: "Granted",
+    },
     resumesAt: "ai",
   },
   {
@@ -117,6 +151,7 @@ const STEPS: { did: string; state: Partial<SetupSnapshot>; resumesAt: SetupRowId
       micPermission: "Granted",
       hasDictated: true,
       systemAudio: "Granted",
+      accessibility: "Granted",
       aiConnected: true,
     },
     resumesAt: "sync",
@@ -128,6 +163,7 @@ const STEPS: { did: string; state: Partial<SetupSnapshot>; resumesAt: SetupRowId
       micPermission: "Granted",
       hasDictated: true,
       systemAudio: "Granted",
+      accessibility: "Granted",
       aiConnected: true,
       syncEnabled: true,
     },
