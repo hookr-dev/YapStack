@@ -17,6 +17,23 @@ public enum DictationSessionState: Codable, Equatable, Sendable {
         case let .dictating(id, _), let .paused(id, _), let .finishing(id): id
         }
     }
+
+    /// Other apps' audio stops only while words are being kept, as with the system's dictation.
+    /// A paused dictation still holds it; Stop gives it back before the text is ready.
+    public var audioSharing: AudioSharing {
+        switch self {
+        case .ready, .finishing: .mixWithOthers
+        case .dictating, .paused: .interruptOthers
+        }
+    }
+}
+
+/// How an active audio session treats other apps' audio, such as music.
+public enum AudioSharing: Equatable, Sendable {
+    /// Other audio keeps playing.
+    case mixWithOthers
+    /// Other audio stops. It may resume once this session deactivates and notifies others.
+    case interruptOthers
 }
 
 /// A dictation the keyboard can insert again. Text only, kept for a day.
