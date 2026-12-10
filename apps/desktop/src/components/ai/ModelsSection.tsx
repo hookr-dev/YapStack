@@ -1,21 +1,15 @@
-import { useState } from "react";
-import { Loader2 } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/appStore";
-import { testModel, type AIConfig, type ModelChoice, type ModelUsage } from "@/lib/ai";
+import type { AIConfig, ModelChoice, ModelUsage } from "@/lib/ai";
 import { resolveModel, type ModelRequest } from "@/lib/ai-config";
 import { LocalityBadge, ModelPicker } from "./ModelPicker";
+import { TestedChoice } from "./TestedChoice";
+import { USAGE_ROWS } from "./useModelTest";
 
-const USAGE_ROWS: { usage: ModelUsage; label: string; usedBy: string }[] = [
-  { usage: "actions", label: "AI actions & summaries", usedBy: "Summaries and chat-bar actions." },
-  { usage: "dictation", label: "Dictation AI rewrite", usedBy: "Dictation slots set to Use default." },
-  { usage: "insights", label: "Live insights", usedBy: "Insights set to Use default." },
-];
-
-type TestState =
-  | { status: "running" }
-  | { status: "ok"; model: string }
-  | { status: "failed"; message: string };
+const USED_BY: Record<ModelUsage, string> = {
+  actions: "Summaries and chat-bar actions.",
+  dictation: "Dictation slots set to Use default.",
+  insights: "Insights set to Use default.",
+};
 
 /** Settings → AI → Models: the main default and one optional default per usage. */
 export function ModelsSection() {
@@ -36,15 +30,14 @@ export function ModelsSection() {
         </p>
       </div>
       <div className="divide-y divide-border rounded-md border border-border bg-card">
-        {/* Keyed on the choices a row resolves through, so a stale Test result clears. */}
         <ModelRow
-          key={JSON.stringify(aiConfig.defaultModel)}
           label="Default model"
           subtitle={
             aiConfig.defaultModel
               ? "Chat, and everything left on Use default."
               : "Not set. AI features need a model."
           }
+          config={aiConfig}
           request={{ usage: "chat", override: null }}
         >
           <ModelPicker
@@ -55,18 +48,15 @@ export function ModelsSection() {
             onChange={(next) => setConfig({ defaultModel: next })}
           />
         </ModelRow>
-        {USAGE_ROWS.map(({ usage, label, usedBy }) => {
+        {USAGE_ROWS.map(({ usage, label, request }) => {
           const choice = aiConfig.usageDefaults[usage];
           return (
             <ModelRow
-              key={`${usage}:${JSON.stringify([choice, aiConfig.defaultModel])}`}
+              key={usage}
               label={label}
-              subtitle={choice === "inherit" ? `Follows Default model. ${usedBy}` : usedBy}
-              request={
-                usage === "actions"
-                  ? { usage, override: null }
-                  : { usage, choice: "inherit" }
-              }
+              subtitle={USED_BY[usage]}
+              config={aiConfig}
+              request={request}
             >
               <ModelPicker
                 ariaLabel={label}
@@ -87,65 +77,30 @@ export function ModelsSection() {
 function ModelRow({
   label,
   subtitle,
+  config,
   request,
   children,
 }: {
   label: string;
   subtitle: string;
+  config: AIConfig;
   /** What this row's feature asks the resolver, so Test runs what the feature would. */
   request: ModelRequest;
   children: React.ReactNode;
 }) {
-  const [test, setTest] = useState<TestState | null>(null);
-  const aiConfig = useAppStore((s) => s.settings.aiConfig);
-  const resolved = resolveModel(aiConfig, request);
-
-  async function runTest() {
-    const resolution = resolveModel(useAppStore.getState().settings.aiConfig, request);
-    if (resolution.status === "off") return;
-    if (resolution.status === "unavailable") {
-      setTest({ status: "failed", message: resolution.message });
-      return;
-    }
-    setTest({ status: "running" });
-    const result = await testModel(resolution.provider, resolution.model);
-    setTest(
-      result.ok
-        ? { status: "ok", model: resolution.model }
-        : { status: "failed", message: result.error },
-    );
-  }
-
+  const resolved = resolveModel(config, request);
   return (
-    <div className="space-y-1.5 px-3 py-2.5">
-      <div className="flex items-center gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium">{label}</div>
-          <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
-          {resolved.status === "ready" && <LocalityBadge provider={resolved.provider} />}
-        </div>
-        <div className="w-72 shrink-0">{children}</div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-9 w-16 shrink-0"
-          onClick={runTest}
-          disabled={test?.status === "running"}
-          aria-label={`Test ${label}`}
-        >
-          {test?.status === "running" ? <Loader2 className="size-3 animate-spin" /> : "Test"}
-        </Button>
+    <div className="flex items-start gap-3 px-3 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="text-sm font-medium">{label}</div>
+        <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+        {resolved.status === "ready" && <LocalityBadge provider={resolved.provider} />}
       </div>
-      {test && test.status !== "running" && (
-        <p
-          role="status"
-          className={
-            test.status === "ok" ? "text-xs text-muted-foreground" : "text-xs text-destructive"
-          }
-        >
-          {test.status === "ok" ? `${test.model} answered.` : test.message}
-        </p>
-      )}
+      <div className="w-[23rem] shrink-0">
+        <TestedChoice label={label} config={config} request={request}>
+          {children}
+        </TestedChoice>
+      </div>
     </div>
   );
 }
