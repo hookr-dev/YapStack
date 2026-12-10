@@ -24,16 +24,21 @@ export function SettingsPanel() {
       ? "ai"
       : settingsRequest === "sync" || settingsRequest === "sync-setup"
         ? "sync"
-        : "general";
+        : settingsRequest === "audio"
+          ? "audio"
+          : "general";
   const [tab, setTab] = useState(initialTab);
 
-  // Handle a sync request that arrives while the panel is already open: switch to
-  // the Sync tab. `"sync"` is consumed here; `"sync-setup"` is left for SyncTab,
-  // which needs to be mounted to open the wizard from it.
+  // Handle a sync or audio request that arrives while the panel is already open:
+  // switch tabs. `"sync"` and `"audio"` are consumed here; `"sync-setup"` is left
+  // for SyncTab, which needs to be mounted to open the wizard from it.
   useEffect(() => {
     if (settingsRequest === "sync" || settingsRequest === "sync-setup") {
       setTab("sync");
       if (settingsRequest === "sync") setSettingsRequest(null);
+    } else if (settingsRequest === "audio") {
+      setTab("audio");
+      setSettingsRequest(null);
     }
   }, [settingsRequest, setSettingsRequest]);
 

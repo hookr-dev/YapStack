@@ -21,7 +21,11 @@ import { getBinding } from "@/lib/shortcuts";
 import { Search, PanelLeftClose, PanelLeftOpen, Plus, PenLine, Minus, Square, X, Loader2 } from "lucide-react";
 import { SearchCommand } from "@/components/SearchCommand";
 import { BackfillDropdown } from "@/components/BackfillDropdown";
-import { StatusPopover } from "@/components/StatusPopover";
+import {
+  CAPTURE_FAILED_STATUS,
+  ENGINE_FAILED_STATUS,
+  StatusPopover,
+} from "@/components/StatusPopover";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 function StatusDot({ color, pulse }: { color: string; pulse?: boolean }) {
@@ -35,7 +39,6 @@ function StatusDot({ color, pulse }: { color: string; pulse?: boolean }) {
 
 export function TitleBar() {
   const enginePhase = useAppStore((s) => s.enginePhase);
-  const engineError = useAppStore((s) => s.engineError);
   const captureStatus = useAppStore((s) => s.captureStatus);
   const modelDownloadProgress = useAppStore((s) => s.modelDownloadProgress);
   const preparingModel = usePreparingModel();
@@ -53,6 +56,7 @@ export function TitleBar() {
     ),
   );
   const [searchOpen, setSearchOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
   const { canCreate, creatingSession, handleNew } = useCreateSession();
 
   const onCreateSession = useCallback(() => handleNew(), [handleNew]);
@@ -86,14 +90,14 @@ export function TitleBar() {
     dotPulse = true;
   } else if (enginePhase === "error") {
     dotColor = "bg-destructive";
-    statusText = engineError ?? "Error";
+    statusText = ENGINE_FAILED_STATUS;
   } else if (enginePhase === "ready") {
     if (captureStatus?.state === "Capturing") {
       dotColor = "bg-ready";
       statusText = "Listening";
     } else if (captureStatus?.state === "Error") {
       dotColor = "bg-destructive";
-      statusText = captureStatus.error_message ?? "Capture error";
+      statusText = CAPTURE_FAILED_STATUS;
     } else {
       dotColor = "bg-muted-foreground/60";
       statusText = "Engine ready";
@@ -177,7 +181,7 @@ export function TitleBar() {
 
         <div className="flex items-center gap-1">
             {/* Status dot + popover */}
-            <Popover>
+            <Popover open={statusOpen} onOpenChange={setStatusOpen}>
               <PopoverTrigger asChild>
                 <button className="flex items-center gap-1.5 rounded px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted">
                   <StatusDot color={dotColor} pulse={dotPulse} />
@@ -185,7 +189,7 @@ export function TitleBar() {
                 </button>
               </PopoverTrigger>
               <PopoverContent className="w-auto p-0" align="end">
-                <StatusPopover />
+                <StatusPopover onNavigate={() => setStatusOpen(false)} />
               </PopoverContent>
             </Popover>
 

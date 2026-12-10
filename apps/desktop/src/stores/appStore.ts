@@ -57,6 +57,7 @@ import type {
   EngineDescriptorDto,
   ParakeetModelInfoDto,
   SortformerModelInfoDto,
+  InterruptedRecording,
 } from "@/lib/tauri";
 import {
   createSession as dbCreateSession,
@@ -109,6 +110,7 @@ import { findBranchConflicts, buildFolderTree, buildChildMap, type FolderTreeNod
 import type { DbSession, DbSegment, DbFolder, DbAudioPart } from "@/lib/db";
 import type { SessionPartReadyEvent } from "@/lib/events";
 import { toast } from "sonner";
+import { toastNotice } from "@/components/toast-notice";
 import { DEFAULT_AI_CONFIG } from "@/lib/ai";
 import {
   DEFAULT_INSIGHTS_SETTINGS,
@@ -295,9 +297,15 @@ export const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
 /**
  * One-shot deep links into Settings. `"sync"` lands on the Sync tab; `"sync-setup"`
  * lands there AND opens the setup wizard (from first-run onboarding or the not-set-up
- * hero); `"ai-add-connection"` opens the AI connection editor.
+ * hero); `"ai-add-connection"` opens the AI connection editor; `"audio"` lands on the
+ * Audio tab.
  */
-export type SettingsRequest = "ai-add-connection" | "sync" | "sync-setup" | null;
+export type SettingsRequest =
+  | "ai-add-connection"
+  | "audio"
+  | "sync"
+  | "sync-setup"
+  | null;
 
 export interface OnboardingState {
   completedFlows: Record<string, string>; // flowId → ISO timestamp
@@ -369,9 +377,10 @@ export interface Settings {
 }
 
 /// A switch to the recommended Parakeet model failed and the previous one
-/// stays: the warning toast's title and the Settings line.
+/// stays: the title and body of the toast and of the Settings notice.
 export const COREML_SWITCH_FAILED =
   "Couldn't switch to the faster, battery-saving speech setup.";
+export const SWITCH_FAILED_BODY = "Transcription still works.";
 
 export type EnginePhase =
   | "idle"
@@ -667,6 +676,12 @@ interface AppState {
    */
   settingsRequest: SettingsRequest;
   setSettingsRequest: (request: SettingsRequest) => void;
+
+  /// The recording the last run left unfinished, until the person opens or
+  /// dismisses its notice. Memory only: the backend hands it over once per launch.
+  interruptedRecording: InterruptedRecording | null;
+  takeInterruptedRecording: () => Promise<void>;
+  dismissInterruptedRecording: () => void;
   setListFilter: (filter: ListFilter) => void;
   refreshDevices: () => Promise<void>;
   /**
@@ -2053,6 +2068,15 @@ function createAppStore() {
         set({ settingsRequest: request });
       },
 
+      interruptedRecording: null,
+      takeInterruptedRecording: async () => {
+        // The boot sweep fills the backend's inbox during setup.
+        await waitForBackendReady();
+        const interrupted = await commands.takeInterruptedRecording();
+        if (interrupted) set({ interruptedRecording: interrupted });
+      },
+      dismissInterruptedRecording: () => set({ interruptedRecording: null }),
+
       setSyncConfig: (partial) => {
         set({ syncConfig: { ...get().syncConfig, ...partial } });
       },
@@ -2406,14 +2430,28 @@ function createAppStore() {
                 `couldn't switch to Parakeet ${recommended}; staying on ${variant}:`,
                 switchFailure,
               );
-              toast.warning(
-                COREML_SWITCH_FAILED,
-                {
-                  id: "parakeet-model-switch",
-                  description: switchFailure,
-                  duration: Infinity,
-                },
-              );
+              const showSwitchFailed = (details: string): void =>
+                toastNotice(
+                  {
+                    tone: "neutral",
+                    title: COREML_SWITCH_FAILED,
+                    body: SWITCH_FAILED_BODY,
+                    action: {
+                      label: "Try again",
+                      run: () =>
+                        get()
+                          .retryCoreMlSwitch()
+                          .catch((e) =>
+                            showSwitchFailed(
+                              e instanceof Error ? e.message : String(e),
+                            ),
+                          ),
+                    },
+                    details,
+                  },
+                  { id: "parakeet-model-switch" },
+                );
+              showSwitchFailed(switchFailure);
             } else if (previous !== null && variant === recommended) {
               // `recommended` loaded and warmed up: `previous` is dead weight.
               const del = await commands.deleteParakeetModel(previous);

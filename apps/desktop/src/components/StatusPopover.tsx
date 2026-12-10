@@ -11,6 +11,16 @@ import {
   TabsTrigger,
 } from "@/components/ui/tabs";
 import { LogsPanel } from "@/components/LogsPanel";
+import {
+  DETAILS_COPIED,
+  DETAILS_COPY_FAILED,
+  Notice,
+  type NoticeAction,
+} from "@/components/Notice";
+import {
+  SETUP_FAILED_BODY,
+  SETUP_FAILED_TITLE,
+} from "@/components/settings/transcription-copy";
 import { formatBytes, formatElapsed, SOURCE_LABELS_FULL } from "@/lib/utils";
 import { accelDisplayLabel } from "@/lib/accel";
 import {
@@ -29,12 +39,17 @@ import {
   Activity,
   HardDrive,
   Cpu,
-  AlertCircle,
   Radio,
   Copy,
   Hash,
 } from "lucide-react";
 import { toast } from "sonner";
+
+/// Short status labels for the title bar and this popover's header.
+export const ENGINE_FAILED_STATUS = "Transcription isn't working";
+export const CAPTURE_FAILED_STATUS = "Audio isn't coming in";
+export const CAPTURE_FAILED_TITLE = "YapStack can't hear any audio right now.";
+export const CAPTURE_FAILED_BODY = "Everything recorded so far is saved.";
 
 type Tone = "listening" | "working" | "error" | "idle";
 
@@ -171,7 +186,8 @@ function Section({
   );
 }
 
-export function StatusPopover() {
+/// `onNavigate` closes the popover when an action leaves for another view.
+export function StatusPopover({ onNavigate }: { onNavigate?: () => void }) {
   const enginePhase = useAppStore((s) => s.enginePhase);
   const preparingModel = usePreparingModel();
   const engineError = useAppStore((s) => s.engineError);
@@ -194,6 +210,9 @@ export function StatusPopover() {
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const activeSessionStartTime = useAppStore((s) => s.activeSessionStartTime);
   const activeSessionSegments = useAppStore((s) => s.activeSessionSegments);
+  const autoSetup = useAppStore((s) => s.autoSetup);
+  const navigateTo = useAppStore((s) => s.navigateTo);
+  const setSettingsRequest = useAppStore((s) => s.setSettingsRequest);
 
   const [rms, setRms] = useState<{
     mic: number | null;
@@ -260,8 +279,8 @@ export function StatusPopover() {
       : "Preparing transcription runtime";
     tone = "working";
   } else if (enginePhase === "error") {
-    headerTitle = "Engine error";
-    headerSub = engineError ?? "Unknown";
+    headerTitle = ENGINE_FAILED_STATUS;
+    headerSub = "";
     tone = "error";
   } else if (enginePhase === "ready") {
     if (captureStatus?.state === "Capturing") {
@@ -271,8 +290,8 @@ export function StatusPopover() {
         : "Capturing audio";
       tone = "listening";
     } else if (captureStatus?.state === "Error") {
-      headerTitle = "Capture error";
-      headerSub = captureStatus.error_message ?? "Unknown capture fault";
+      headerTitle = CAPTURE_FAILED_STATUS;
+      headerSub = "";
       tone = "error";
     } else {
       headerTitle = "Ready";
@@ -285,8 +304,39 @@ export function StatusPopover() {
     tone = "working";
   }
 
-  const displayError =
-    captureStatus?.state === "Error" ? null : engineError ?? null;
+  // The error Notice below carries the body, so the header shows only the label.
+  let errorNotice: {
+    title: string;
+    body: string;
+    action: NoticeAction;
+    details: string | null;
+  } | null = null;
+  if (enginePhase === "error") {
+    errorNotice = {
+      title: SETUP_FAILED_TITLE,
+      body: SETUP_FAILED_BODY,
+      action: {
+        label: "Retry",
+        // autoSetup records its own failure in enginePhase/engineError.
+        run: () => autoSetup({ retry: true }).catch(() => {}),
+      },
+      details: engineError,
+    };
+  } else if (enginePhase === "ready" && captureStatus?.state === "Error") {
+    errorNotice = {
+      title: CAPTURE_FAILED_TITLE,
+      body: CAPTURE_FAILED_BODY,
+      action: {
+        label: "Open settings",
+        run: async () => {
+          setSettingsRequest("audio");
+          navigateTo("settings");
+          onNavigate?.();
+        },
+      },
+      details: captureStatus.error_message,
+    };
+  }
 
   const elapsedMs = activeSessionStartTime
     ? Math.max(0, now - activeSessionStartTime)
@@ -295,7 +345,7 @@ export function StatusPopover() {
 
   const copyDebug = async () => {
     const lines = [
-      `Phase: ${headerTitle} — ${headerSub}`,
+      `Phase: ${headerTitle}${headerSub ? ` — ${headerSub}` : ""}`,
       `Engine: ${selectedEngine} / ${modelLabel}${
         selectedEngine === "Parakeet" && diarizationEnabled
           ? " + Diarization"
@@ -355,9 +405,9 @@ export function StatusPopover() {
       .join("\n");
     try {
       await navigator.clipboard.writeText(lines);
-      toast.success("Debug info copied");
+      toast.success(DETAILS_COPIED);
     } catch {
-      toast.error("Failed to copy");
+      toast.error(DETAILS_COPY_FAILED);
     }
   };
 
@@ -373,9 +423,11 @@ export function StatusPopover() {
         />
         <div className="min-w-0 flex-1">
           <p className="truncate text-xs font-semibold">{headerTitle}</p>
-          <p className="truncate text-2xs text-muted-foreground">
-            {headerSub}
-          </p>
+          {headerSub && (
+            <p className="truncate text-2xs text-muted-foreground">
+              {headerSub}
+            </p>
+          )}
         </div>
         {backfillActive && (
           <Badge className="border-blue-500/30 bg-blue-500/15 px-1.5 py-0 text-2xs text-blue-500">
@@ -384,12 +436,9 @@ export function StatusPopover() {
         )}
       </div>
 
-      {displayError && (
-        <div className="mx-3 mt-2.5 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5">
-          <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-destructive" />
-          <p className="text-[11px] leading-relaxed text-destructive">
-            {displayError}
-          </p>
+      {errorNotice && (
+        <div className="mx-3 mt-2.5">
+          <Notice tone="error" {...errorNotice} />
         </div>
       )}
 
