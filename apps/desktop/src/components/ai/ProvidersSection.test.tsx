@@ -341,7 +341,7 @@ describe("Providers list", () => {
     const name = screen.getByLabelText("Name");
     await userEvent.clear(name);
     await userEvent.type(name, "Office");
-    expect(screen.getByText("Model choices on this computer that use “Work” move to “Office”.")).toBeInTheDocument();
+    expect(screen.getByText("Model choices that use “Work” move to “Office”.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Rename" }));
 
     const moved = { ...WORK, label: "Office" };

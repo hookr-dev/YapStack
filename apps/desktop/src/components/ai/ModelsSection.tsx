@@ -54,7 +54,7 @@ export function ModelsSection() {
             <ModelRow
               key={usage}
               label={label}
-              subtitle={choice === "inherit" ? `Follows Default model. ${USED_BY[usage]}` : USED_BY[usage]}
+              subtitle={USED_BY[usage]}
               config={aiConfig}
               request={request}
             >
