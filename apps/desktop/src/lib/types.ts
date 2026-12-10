@@ -416,6 +416,20 @@ async fitAmbient(width: number, height: number, levels: boolean, hit: WindowRect
 }
 },
 /**
+ * The display under the pointer, where the surface would appear now. Main
+ * asks as a dictation starts: a notch shows the dictation in its wings,
+ * any other display uses the dictation pill. Reads the screens only; the
+ * window and its placement are untouched.
+ */
+async ambientDisplayUnderPointer() : Promise<Result<AmbientDisplay, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("ambient_display_under_pointer") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Snapshot of recent entries from the in-memory ring buffer.
  * `limit` caps the number returned (default 500 = the full buffer).
  */

@@ -34,6 +34,13 @@ vi.mock("@/lib/analytics", () => ({
   trackDictationCancelled: vi.fn(),
 }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), info: vi.fn() } }));
+const platform = vi.hoisted(() => ({ isMac: false }));
+vi.mock("@/lib/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/utils")>()),
+  get isMac() {
+    return platform.isMac;
+  },
+}));
 
 import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import { commands } from "@/lib/tauri";
@@ -41,7 +48,7 @@ import { resolveAndCreateClient } from "@/lib/ai";
 import { EVENTS, WINDOWS } from "@/lib/events";
 import { useAppStore, type DictationSlot } from "@/stores/appStore";
 import OpenAI from "openai";
-import { rewriteFailureReason, useDictation } from "./useDictation";
+import { chooseDictationSurface, rewriteFailureReason, useDictation } from "./useDictation";
 
 let handlers: Record<string, (payload: unknown) => void> = {};
 
@@ -87,7 +94,8 @@ async function dictate(text: string) {
   act(() => {
     window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId: "s1" } }));
   });
-  await waitFor(() => expect(pill("show")).toBe(1));
+  // Up in the pill or in the notch, wherever the dictation shows.
+  await waitFor(() => expect(pill("show") === 1 || toNotch().includes("phase:recording")).toBe(true));
   const id = vi.mocked(commands.startLiveTranscription).mock.lastCall![0].session_id;
   act(() => {
     handlers[EVENTS.LIVE_TRANSCRIPTION_SEGMENT]({
@@ -109,6 +117,7 @@ async function dictate(text: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  platform.isMac = false;
   handlers = {};
   vi.mocked(emit).mockResolvedValue();
   vi.mocked(emitTo).mockResolvedValue();
@@ -228,5 +237,103 @@ describe("rewriteFailureReason", () => {
     expect(reason).toHaveLength(60);
     expect(reason.endsWith("…")).toBe(true);
     expect(rewriteFailureReason(new Error(""))).toBe("The AI rewrite failed.");
+  });
+});
+
+const NOTCH = { kind: "notch", width: 191, height: 32 } as const;
+const MENU_BAR = { kind: "pill", anchor: "top" } as const;
+/** Puts the pointer on a display: what Rust reports as under it. */
+const pointerOn = (display: typeof NOTCH | typeof MENU_BAR) =>
+  vi.mocked(commands.ambientDisplayUnderPointer).mockResolvedValue({ status: "ok", data: display });
+/** What main sent the notch, in order. */
+const toNotch = () =>
+  vi
+    .mocked(emitTo)
+    .mock.calls.filter(([to]) => to === WINDOWS.AMBIENT)
+    .map(([, name, p]) =>
+      name === EVENTS.AMBIENT_DICTATION
+        ? `phase:${(p as { state: string }).state}`
+        : `flash:${(p as { kind: string }).kind}`,
+    );
+
+describe("where a dictation shows", () => {
+  it.each([
+    ["a Mac's notched display", true, NOTCH, "notch"],
+    ["a Mac display without a notch", true, MENU_BAR, "pill"],
+    ["an external display on a notched Mac", true, MENU_BAR, "pill"],
+    ["Windows", false, MENU_BAR, "pill"],
+  ] as const)("on %s: %s", async (_, mac, display, surface) => {
+    platform.isMac = mac;
+    pointerOn(display);
+    expect(await chooseDictationSurface()).toBe(surface);
+  });
+
+  it("never asks on Windows, and falls back to the pill if the screens can't be read", async () => {
+    expect(await chooseDictationSurface()).toBe("pill");
+    expect(commands.ambientDisplayUnderPointer).not.toHaveBeenCalled();
+    platform.isMac = true;
+    vi.mocked(commands.ambientDisplayUnderPointer).mockResolvedValue({
+      status: "error",
+      error: { kind: "Internal", message: "the screens are missing" },
+    } as never);
+    expect(await chooseDictationSurface()).toBe("pill");
+  });
+
+  it("dictates in the notch on a notched display: no pill, live phases, then the copy toast", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    setup({ outputAction: "clipboard" });
+    act(() => {
+      window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId: "s1" } }));
+    });
+    await waitFor(() => expect(toNotch()).toContain("phase:recording"));
+    const id = vi.mocked(commands.startLiveTranscription).mock.lastCall![0].session_id;
+    act(() => {
+      handlers[EVENTS.LIVE_TRANSCRIPTION_SEGMENT]({ source_kind: "dictation", session_id: id, segments: [{ text: "hello there" }] });
+      handlers[EVENTS.SESSION_PART_READY]({ session_id: id, file_path: "/a.wav", duration_seconds: 2 });
+      window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+      handlers[EVENTS.LIVE_TRANSCRIPTION_STATUS]({ source_kind: "dictation", session_id: id, phase: "Stopped" });
+    });
+    await waitFor(() => expect(flashes()).toHaveLength(1));
+    expect(flashes()[0]).toMatchObject({ kind: "delivered", delivery: "copied" });
+    expect(commands.showOverlayPanel).not.toHaveBeenCalled();
+    expect(pillStates()).toEqual([]);
+    expect(toNotch().filter((e) => e !== "phase:recording")).toEqual([
+      "phase:transcribing",
+      "phase:idle",
+      "flash:delivered",
+    ]);
+    expect(vi.mocked(emitTo).mock.calls.find(([, name]) => name === EVENTS.AMBIENT_DICTATION)?.[2]).toEqual({
+      state: "recording",
+      slotName: "Email",
+    });
+  });
+
+  it("toasts a dictation that caught nothing in the notch, with the slot's shortcut", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    setup({ defaultBinding: "Control+Shift+D" });
+    await dictate("thanks for watching");
+    await waitFor(() => expect(flashes()).toHaveLength(1));
+    expect(flashes()[0]).toMatchObject({ kind: "dictation-issue", issue: "no-speech", retry: { hold: true } });
+    // The live wings end before the toast shows.
+    const sent = toNotch();
+    expect(sent.indexOf("phase:idle")).toBeLessThan(sent.indexOf("flash:dictation-issue"));
+    expect(commands.showOverlayPanel).not.toHaveBeenCalled();
+    expect(pillStates()).toEqual([]);
+  });
+
+  it.each([
+    ["a Mac display without a notch", true],
+    ["an external display on a notched Mac", true],
+    ["Windows", false],
+  ] as const)("keeps the pill as today on %s, with nothing for the notch", async (_, mac) => {
+    platform.isMac = mac;
+    pointerOn(MENU_BAR);
+    setup();
+    await dictate("thanks for watching");
+    await waitFor(() => expect(pillStates()).toContain("no-speech"));
+    expect(pill("show")).toBe(1);
+    expect(toNotch()).toEqual([]);
   });
 });

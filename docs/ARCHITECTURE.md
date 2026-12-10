@@ -473,7 +473,7 @@ Startup also runs `db::ensure_runtime_schema()` *before* the command backend ser
 - **Speaker labels (`lib/speakers.ts`)**: `resolveSpeakerLabel(seg, speakers, audience)` is the one source of speaker labels for AI context, search snippets, insights, export and transcript headers. Self → "You" (model) / "Me" (human); a named speaker → its name; a cluster → "Speaker N"; else "Other" / "Them". Only the undiarized mic channel is the user by default; a diarized mic cluster is not. `speaker_key_override` (per segment) and `is_self_override` (per speaker) win over the automatic values.
 - **Global features**: `SearchCommand` (Cmd+K fuzzy search via `cmdk`), drag-and-drop sessions into folders via `@dnd-kit`.
 - **AI Chat**: `AIContextProvider` wraps `FloatingChatBar` to provide context-dependent AI chat. `FloatingChatBar` delegates chat logic to the `useChatMessages` hook and input UI to `ChatInputBar` (with `ContextPill` and `ModelPickerPill` sub-components in `components/chat/`). Factory functions in `ai-context.ts` assemble sources/tools/prompts for session vs. multi-session (folder) contexts. `resolveListContext()` centralizes context resolution for non-session views (all, pinned, folder, dictation). `ListContextBar` renders the floating chat bar for list-level contexts. See [AI Chat & Tool Calling](#ai-chat--tool-calling) below.
-- **Dictation**: `DictationPill` renders in a separate Tauri window. `YapStackIcon` provides a reusable SVG mask-based icon component. See [Dictation](#dictation) below.
+- **Dictation**: shows in the notch's wings on a built-in notched display and in `DictationPill`, a separate Tauri window, everywhere else (see [Where a dictation shows](#where-a-dictation-shows)). `YapStackIcon` provides a reusable SVG mask-based icon component. See [Dictation](#dictation) below.
 - **System Tray**: Icon, tooltip and menu follow the Rust-derived shell presence (`commands/presence.rs`). Four glyph shapes in `icons/tray/` (mark only, hollow dot for Rewind on, solid dot for capture, exclamation for needs you): monochrome templates on macOS, coloured on Windows; `scripts/generate-tray-icons.py` regenerates them. Menu: Open YapStack → presence words → Turn Rewind On / Pause Rewind (disabled while recording or saving) → Start Recording + Start from Earlier submenu → Stop Recording → Quit. Events dispatched via Tauri `emit`/`listen` to `useTrayEvents` hook.
 - **Close-to-minimize**: Main window `closeRequested` event is intercepted — window hides instead of closing. Cmd+Q still exits (OS-level). Tray "Quit" calls `app.exit(0)`.
 - **Cross-platform overlay windows**: The dictation and Insight card windows are converted to NSPanels on macOS via `tauri-nspanel` (`#[cfg(target_os = "macos")]`). NSPanel config: `PanelLevel::MainMenu`, non-activating (`StyleMask::nonactivating_panel`), stationary + `move_to_active_space` + `full_screen_auxiliary` collection behavior. On non-macOS: `visibleOnAllWorkspaces: true` in `tauri.conf.json` + standard WebviewWindow show/hide. Frontend uses `commands.showOverlayPanel(label)` / `commands.hideOverlayPanel(label)` — platform-agnostic.
@@ -875,7 +875,7 @@ Voice dictation via global shortcuts. Supports two activation modes: hold-to-tal
 
 ### No-Input Detection
 
-When recording exceeds 3 seconds with no speech detected (transcription returns empty), the dictation bubble shows a `"no-input"` state (yellow ring, pulsing animation) before returning to idle.
+When 3 seconds pass with no sound and no words yet, the pill shows "No sound from the mic" while recording carries on; in the notch it is a toast for 2.5 s. Sound or the first words send `recording` again, which clears it.
 
 ### Dictation History
 
@@ -928,9 +928,23 @@ Pressing **Escape** while a Dictation is in any non-idle phase (`recording`, `tr
 - **What still happens**: the Sidecar's currently-in-flight Chunk transcribe is allowed to finish; its result is discarded by the cancel reducer (no per-request abort IPC). Capture itself is app-wide and stays running, so the next Dictation can start immediately.
 - **Scope**: a regular Session and a Dictation cannot run concurrently (`LiveTranscriptionState` is single-occupancy on the Rust side), so cancel cannot affect a Session's stream. Pressing Escape during a Session does nothing dictation-related — the hotkey isn't registered.
 
+### Where a dictation shows
+
+Decided once per dictation, as it starts, from the display it will show on: the one under the pointer, where both the ambient surface and the pill go (`chooseDictationSurface` in `useDictation.ts`, which asks Rust's `ambient_display_under_pointer`).
+
+| Display | Live states (recording, transcribing) | No sound / Didn't catch that / Dictation failed | Delivery toasts (Copied, Saved as a note, the fixes) |
+|---|---|---|---|
+| Built-in notched display | Notch wings, with the slot's name in a bottom hat | Notch toasts | Ambient surface |
+| Any other Mac display (no notch, or an external display on a notched Mac) | Floating bottom pill, as before | Bottom pill | Ambient surface |
+| Windows | Floating bottom pill, as before (the taskbar pill gives way to it) | Bottom pill | Ambient surface |
+
+The ambient surface shows nothing for a dictation in the pill: it no longer reads capture presence without a recording as dictating. A plain paste gets no toast anywhere; the words appearing say it.
+
+**In the notch.** `useDictation` sends `ambient:dictation` (`{ state: "recording" | "transcribing" | "processing" | "idle", slotName }`) to the `ambient` window instead of `dictation:state`, never shows the pill window, and sends its issues as `ambient:flash` `{ kind: "dictation-issue", issue: "no-input" | "no-speech" | "error", retry }`. The ambient model turns them into a `dictating` or `finishing` activity, which outranks a running recording's wings; `nextDictation` keeps the start across a repeated `recording`, and every live phase ends any toast on the surface. The left wing has the amber capture dot and four live level bars; the right wing the elapsed time; a spinner and "Transcribing" / "Processing" follow. The slot's name hangs centred below the notch in a **bottom hat**: the pill's name tab turned over (18 pt, `text-2xs`, 10 pt padding, 10 pt corners, truncated at 192 pt), drawn as part of the notch's own path (`notchPath`'s `hw` × `hh`) so it reads as one black shape, with 4 pt concave fillets where it leaves the notch. The hat is in the spring's shape (`Shape.hw`, `Shape.hh`), so it enters and leaves with the wings and snaps under Reduce Motion, and it is inside the reported hit rect, so it takes clicks and the 4 pt hover hysteresis applies to it. It shows through the whole dictation, a no-sound toast included, and goes with the dictation's wings. "No sound from the mic" (neutral glyph, 2.5 s) leaves the recording running; "Didn't catch that" (neutral glyph) and "Dictation failed" (red warning) carry "hold ⌃⇧D to try again" (or "press" in toggle mode) and stay 5 s. A cancel drops the wings at once with no toast. While a dictation is in the notch, the surface holds a move to another display, as the card does, so it stays in the notch it started in.
+
 ### Dictation Pill Window
 
-Separate Tauri window (`?window=dictation`) configured as:
+Used on every display without a notch and on Windows (see above). Separate Tauri window (`?window=dictation`) configured as:
 - 360×104px (room for the pill's shadow), transparent, no decorations, no shadow, always-on-top, skip taskbar, no focus steal
 - Positioned at bottom-center of screen while a dictation runs, and briefly after one fails or is cancelled
 - `DictationPill` is a 32px dark capsule (the `--hud` tokens, the same in both themes) with the slot's name in a small tab on top. While dictating it shows an amber dot, live mic level bars from the `audio-level` event and the elapsed time; then a spinner, or a red xmark with the shortcut to try again. A delivered dictation (pasted, copied, saved as a note) closes the pill at once: `announceDelivery` hides it and sends a `delivered` flash to the ambient surface, which toasts the outcome; the history row keeps it. Its width follows its content on the `--ease-spring` curve, which Reduce Motion turns off

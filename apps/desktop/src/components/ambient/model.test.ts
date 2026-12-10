@@ -12,6 +12,10 @@ import {
   envelopeOf,
   faceOf,
   fixedEnvelope,
+  fullHeight,
+  hatOf,
+  HAT_HEIGHT,
+  nextDictation,
   notchPath,
   padsOf,
   reduce,
@@ -38,25 +42,66 @@ const presence = (p: Partial<ShellPresence>): ShellPresence => ({
 
 const IDLE: Activity = { kind: "idle", rewindOn: true };
 const RECORDING: Activity = { kind: "recording", startedAt: 1000, title: "Standup" };
+const DICTATING: Activity = { kind: "dictating", startedAt: 1000, slotName: "Email" };
+const NO_SOUND: AmbientFlash = { kind: "dictation-issue", issue: "no-input", retry: null };
 const SAVED: AmbientFlash = { kind: "saved", title: "Standup", seconds: 90 };
 const PASTED: AmbientFlash = { kind: "delivered", delivery: "pasted", reason: null };
 const state = (s: Partial<AmbientState>): AmbientState => ({ ...INITIAL, ...s });
 
 describe("activityOf", () => {
-  it("reads blocked over a recording, the recording over dictation, then idle", () => {
-    const session = { title: "Standup", startedAt: 1000 };
+  const session = { title: "Standup", startedAt: 1000 };
+  const dictation = { phase: "recording", slotName: "Email", startedAt: 2000 } as const;
+
+  it("reads blocked over a live dictation, the dictation over a recording, then idle", () => {
     const action = { kind: "open_audio_settings", label: "Open settings" } as const;
-    expect(
-      activityOf(presence({ state: "needs_you", title: "Microphone unavailable", action }), session),
-    ).toEqual({ kind: "blocked", title: "Microphone unavailable", action });
+    const blocked = presence({ state: "needs_you", title: "Microphone unavailable", action });
+    expect(activityOf(blocked, session, dictation)).toEqual({
+      kind: "blocked",
+      title: "Microphone unavailable",
+      action,
+    });
+    expect(activityOf(presence({ state: "capture" }), session, dictation)).toEqual({
+      kind: "dictating",
+      startedAt: 2000,
+      slotName: "Email",
+    });
     expect(activityOf(presence({ state: "capture" }), session)).toEqual({
       kind: "recording",
       title: "Standup",
       startedAt: 1000,
     });
-    expect(activityOf(presence({ state: "capture" }), null)).toEqual({ kind: "dictating" });
     expect(activityOf(presence({ state: "idle" }), null)).toEqual({ kind: "idle", rewindOn: false });
     expect(activityOf(null, null)).toEqual({ kind: "idle", rewindOn: false });
+  });
+
+  it("tells a dictation's transcribing and processing apart", () => {
+    expect(activityOf(null, null, { ...dictation, phase: "transcribing" })).toEqual({
+      kind: "finishing",
+      step: "transcribing",
+      slotName: "Email",
+    });
+    expect(activityOf(null, null, { ...dictation, phase: "processing" })).toEqual({
+      kind: "finishing",
+      step: "processing",
+      slotName: "Email",
+    });
+  });
+
+  it("reads capture main hasn't given it, such as a dictation in the pill, as idle with the mic open", () => {
+    expect(activityOf(presence({ state: "capture" }), null)).toEqual({ kind: "idle", rewindOn: true });
+  });
+});
+
+describe("nextDictation", () => {
+  it("starts the clock on recording and keeps it while the dictation carries on", () => {
+    const rec = nextDictation(null, "recording", "Email", 1000);
+    expect(rec).toEqual({ phase: "recording", slotName: "Email", startedAt: 1000 });
+    expect(nextDictation(rec, "recording", "Email", 5000)?.startedAt).toBe(1000);
+    const busy = nextDictation(rec, "transcribing", "Email", 6000);
+    expect(busy).toEqual({ phase: "transcribing", slotName: "Email", startedAt: 1000 });
+    expect(nextDictation(busy, "idle", null, 7000)).toBeNull();
+    // A new recording after the last one finished starts fresh.
+    expect(nextDictation(busy, "recording", "Email", 8000)?.startedAt).toBe(8000);
   });
 });
 
@@ -115,6 +160,27 @@ describe("faceOf", () => {
       { kind: "wings", parts: "blocked", lifted: false },
     ],
     [
+      "a dictation shows its live wings in the notch",
+      DICTATING,
+      INITIAL,
+      NOTCH,
+      { kind: "wings", parts: "dictating", lifted: false },
+    ],
+    [
+      "a dictation being transcribed shows its own wings",
+      { kind: "finishing", step: "transcribing", slotName: "Email" },
+      INITIAL,
+      NOTCH,
+      { kind: "wings", parts: "finishing", lifted: false },
+    ],
+    [
+      "a dictation toast wins over the dictation's live wings",
+      DICTATING,
+      state({ flash: NO_SOUND }),
+      MENU_BAR,
+      { kind: "wings", parts: "dictation-issue", lifted: false },
+    ],
+    [
       "Pasted under the menu bar",
       IDLE,
       state({ flash: PASTED }),
@@ -134,6 +200,10 @@ describe("drawsLevels", () => {
   it("streams only for live wings and a live card", () => {
     expect(drawsLevels({ kind: "wings", parts: "recording", lifted: false }, RECORDING)).toBe(true);
     expect(drawsLevels({ kind: "card" }, RECORDING)).toBe(true);
+    expect(drawsLevels({ kind: "wings", parts: "dictating", lifted: false }, DICTATING)).toBe(true);
+    const finishing: Activity = { kind: "finishing", step: "processing", slotName: "Email" };
+    expect(drawsLevels({ kind: "wings", parts: "finishing", lifted: false }, finishing)).toBe(false);
+    expect(drawsLevels({ kind: "card" }, finishing)).toBe(false);
     expect(drawsLevels({ kind: "card" }, IDLE)).toBe(false);
     expect(drawsLevels({ kind: "wings", parts: "saved", lifted: false }, IDLE)).toBe(false);
     expect(drawsLevels({ kind: "rest" }, IDLE)).toBe(false);
@@ -146,23 +216,23 @@ describe("geometry", () => {
   it("rests on exactly the hardware notch, with no room around it", () => {
     const face = { kind: "rest" } as const;
     const shape = shapeOf(face, NOTCH, m, true);
-    expect(shape).toEqual({ w: 191, h: 32, rt: 6, rb: 14, o: 1 });
+    expect(shape).toEqual({ w: 191, h: 32, rt: 6, rb: 14, o: 1, hw: 0, hh: 0 });
     expect(envelopeOf(face, shape, padsOf(face, NOTCH))).toEqual({ width: 191, height: 32 });
   });
 
   it("grows wings of content plus 26 (at least 40) each side, at notch height", () => {
     const wings = shapeOf({ kind: "wings", parts: "recording", lifted: false }, NOTCH, m, true);
-    expect(wings).toEqual({ w: 191 + 2 * 62, h: 32, rt: 6, rb: 14, o: 1 });
+    expect(wings).toEqual({ w: 191 + 2 * 62, h: 32, rt: 6, rb: 14, o: 1, hw: 0, hh: 0 });
     const narrow = shapeOf({ kind: "wings", parts: "dictating", lifted: false }, NOTCH, { ...m, wing: 4 }, true);
     expect(narrow.w).toBe(191 + 2 * 40);
     const glance = shapeOf({ kind: "wings", parts: "rewind", lifted: true }, NOTCH, m, true);
-    expect(glance).toEqual({ w: 191 + 2 * 62 + 16, h: 38, rt: 8, rb: 16, o: 1 });
+    expect(glance).toEqual({ w: 191 + 2 * 62 + 16, h: 38, rt: 8, rb: 16, o: 1, hw: 0, hh: 0 });
   });
 
   it("opens a 460-wide card with room for its shadow", () => {
     const face = { kind: "card" } as const;
     const card = shapeOf(face, NOTCH, m, true);
-    expect(card).toEqual({ w: 460, h: 112, rt: 16, rb: 22, o: 1 });
+    expect(card).toEqual({ w: 460, h: 112, rt: 16, rb: 22, o: 1, hw: 0, hh: 0 });
     expect(envelopeOf(face, card, padsOf(face, NOTCH))).toEqual({ width: 508, height: 136 });
   });
 
@@ -176,7 +246,7 @@ describe("geometry", () => {
     expect(padsOf(face, MENU_BAR).near).toBe(6);
     expect(padsOf(face, TASKBAR).near).toBe(12);
     const shape = shapeOf(face, TASKBAR, m, false);
-    expect(shape).toEqual({ w: 120, h: 32, rt: 0, rb: 16, o: 1 });
+    expect(shape).toEqual({ w: 120, h: 32, rt: 0, rb: 16, o: 1, hw: 0, hh: 0 });
     expect(envelopeOf(face, shape, padsOf(face, TASKBAR))).toEqual({ width: 168, height: 68 });
   });
 
@@ -288,9 +358,10 @@ describe("the live insights drawer", () => {
     expect(docked({}, NOTCH, blocked)).toEqual({ kind: "wings", parts: "blocked", lifted: false });
   });
 
-  it("gives way to the card and to the dictation pill, and keeps its place over a flash", () => {
+  it("gives way to the card, the dictation pill and a dictation, and keeps its place over a flash", () => {
     expect(docked({ mode: "card" })).toEqual({ kind: "card" });
     expect(faceOf(RECORDING, INITIAL, TASKBAR, true, true)).toEqual({ kind: "hidden" });
+    expect(docked({}, NOTCH, DICTATING)).toEqual({ kind: "wings", parts: "dictating", lifted: false });
     expect(docked({ flash: PASTED }).kind).toBe("drawer");
   });
 
@@ -324,8 +395,8 @@ describe("the live insights drawer", () => {
     const face = { kind: "drawer", parts: "recording", peek: false } as const;
     expect(drawsLevels(face, RECORDING)).toBe(true);
     const m = { wing: 40, row: 200, body: 180 };
-    expect(shapeOf(face, NOTCH, m, true)).toEqual({ w: 440, h: 32 + 180, rt: 16, rb: 22, o: 1 });
-    expect(shapeOf(face, TASKBAR, m, false)).toEqual({ w: 440, h: 32 + 180, rt: 0, rb: 8, o: 1 });
+    expect(shapeOf(face, NOTCH, m, true)).toEqual({ w: 440, h: 32 + 180, rt: 16, rb: 22, o: 1, hw: 0, hh: 0 });
+    expect(shapeOf(face, TASKBAR, m, false)).toEqual({ w: 440, h: 32 + 180, rt: 0, rb: 8, o: 1, hw: 0, hh: 0 });
     expect(padsOf(face, NOTCH)).toEqual({ near: 0, side: 24, far: 24 });
   });
 
@@ -349,5 +420,44 @@ describe("the live insights drawer", () => {
     });
     // Insights ending doesn't shrink it mid-use.
     expect(fixedEnvelope(notch, room, { width: 224, height: 38 }, false)).toEqual(room);
+  });
+});
+
+describe("the notch's bottom hat", () => {
+  const wings = { kind: "wings", parts: "dictating", lifted: false } as const;
+  const m = { wing: 40, row: 0, body: 0, hat: 64.4 };
+
+  it("hangs the slot's name below a dictation's wings, on a notch only", () => {
+    expect(hatOf(wings, DICTATING, NOTCH)).toBe("Email");
+    const finishing: Activity = { kind: "finishing", step: "transcribing", slotName: "Email" };
+    expect(hatOf({ ...wings, parts: "finishing" }, finishing, NOTCH)).toBe("Email");
+    // Through a no-sound toast while it records.
+    expect(hatOf({ ...wings, parts: "dictation-issue" }, DICTATING, NOTCH)).toBe("Email");
+    expect(hatOf(wings, DICTATING, MENU_BAR)).toBeNull();
+    expect(hatOf({ kind: "card" }, DICTATING, NOTCH)).toBeNull();
+    expect(hatOf({ ...wings, parts: "recording" }, RECORDING, NOTCH)).toBeNull();
+    expect(hatOf(wings, { ...DICTATING, slotName: null } as Activity, NOTCH)).toBeNull();
+  });
+
+  it("adds the hat to the shape, its window and its hit rect", () => {
+    const shape = shapeOf(wings, NOTCH, m, true);
+    expect(shape).toMatchObject({ hw: 65, hh: HAT_HEIGHT, h: 32 });
+    expect(fullHeight(shape)).toBe(32 + HAT_HEIGHT);
+    expect(shapeOf(wings, NOTCH, { ...m, hat: 0 }, true)).toMatchObject({ hw: 0, hh: 0 });
+    expect(envelopeOf(wings, shape, padsOf(wings, NOTCH)).height).toBe(50);
+    expect(shapeRect(shape, { width: 524, height: 184 }, NOTCH, 0)).toEqual({
+      x: (524 - shape.w) / 2,
+      y: 0,
+      width: shape.w,
+      height: 50,
+    });
+  });
+
+  it("draws the hat into the notch's outline, filleted where it leaves it", () => {
+    const plain = notchPath(191, 32, 6, 14);
+    expect(notchPath(191, 32, 6, 14, 0, 0)).toBe(plain);
+    expect(notchPath(191, 32, 6, 14, 61, 18)).toBe(
+      "M0 0 Q6 0 6 6 L6 18 Q6 32 20 32 L61 32 Q65 32 65 36 L65 40 Q65 50 75 50 L116 50 Q126 50 126 40 L126 36 Q126 32 130 32 L171 32 Q185 32 185 18 L185 6 Q185 0 191 0Z",
+    );
   });
 });

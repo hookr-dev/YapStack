@@ -33,6 +33,20 @@ export function Elapsed({
   );
 }
 
+/** Work under way: a quarter arc turning, slower under Reduce Motion. */
+export function Spinner() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className="size-3.5 shrink-0 animate-spin fill-none stroke-current [stroke-linecap:round] [stroke-width:1.6] motion-reduce:[animation-duration:2.4s]"
+      aria-hidden
+    >
+      <circle cx="8" cy="8" r="6" opacity="0.25" />
+      <path d="M8 2a6 6 0 0 1 6 6" />
+    </svg>
+  );
+}
+
 /** The amber capture dot: one 600 ms fade in, then still. */
 export function CaptureDot() {
   return (
@@ -121,6 +135,10 @@ export function CardBody({
       break;
     case "dictating":
       title = "Dictating";
+      detail = "Esc to cancel";
+      break;
+    case "finishing":
+      title = activity.step === "processing" ? "Processing" : "Transcribing";
       detail = "Esc to cancel";
       break;
     case "blocked":

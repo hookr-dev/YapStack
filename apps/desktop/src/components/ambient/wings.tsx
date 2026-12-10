@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
-import { ArrowDownToLine, Check, History, Mic, MicOff, TriangleAlert } from "lucide-react";
+import { ArrowDownToLine, Check, EarOff, History, MicOff, TriangleAlert } from "lucide-react";
 import { LevelBars } from "@/components/LevelBars";
 import { cn, formatTime, isMac } from "@/lib/utils";
 import type { AmbientFlash } from "@/lib/events";
 import type { Activity, Parts } from "./model";
-import { CaptureDot, Elapsed, WingButton, type AmbientActions } from "./parts";
-import { deliveryToast } from "./toast";
+import { CaptureDot, Elapsed, Spinner, WingButton, type AmbientActions } from "./parts";
+import { deliveryToast, issueToast } from "./toast";
 
 export interface PartsContext {
   activity: Activity;
@@ -56,10 +56,24 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
           )}
         </>,
       ];
-    case "dictating":
+    case "dictating": {
+      const live = activity.kind === "dictating" ? activity : null;
       return [
-        <Mic aria-label="Dictating" className={cn(GLYPH, "text-hud-capture")} />,
-        <LevelBars count={7} className="text-hud-foreground" />,
+        <>
+          <span className="sr-only">Dictating</span>
+          <CaptureDot />
+          <LevelBars count={4} className="text-hud-foreground" />
+        </>,
+        // The slot's name hangs below, in the notch's bottom hat.
+        live && <Elapsed since={live.startedAt} />,
+      ];
+    }
+    case "finishing":
+      return [
+        <Spinner />,
+        <span className="text-hud-muted">
+          {activity.kind === "finishing" && activity.step === "processing" ? "Processing" : "Transcribing"}
+        </span>,
       ];
     case "blocked": {
       const speech = activity.kind === "blocked" && activity.action?.kind === "retry_speech";
@@ -108,6 +122,21 @@ export function wingParts(parts: Parts, ctx: PartsContext): [ReactNode, ReactNod
           <span>{toast.title}</span>
         </>,
         trail,
+      ];
+    }
+    case "dictation-issue": {
+      if (flash?.kind !== "dictation-issue") return [null, null];
+      const toast = issueToast(flash);
+      const Icon = flash.issue === "error" ? TriangleAlert : flash.issue === "no-speech" ? EarOff : MicOff;
+      return [
+        <>
+          <Icon
+            aria-hidden
+            className={cn(GLYPH, flash.issue === "error" ? "text-hud-destructive" : "text-hud-muted")}
+          />
+          <span>{toast.title}</span>
+        </>,
+        toast.detail && <span className="max-w-48 truncate font-medium text-hud-muted">{toast.detail}</span>,
       ];
     }
     case "update":

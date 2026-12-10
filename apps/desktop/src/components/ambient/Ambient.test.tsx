@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tauriCommandsMock, tauriEventMock } from "@/test/tauri-mocks";
 import { emit, listen } from "@tauri-apps/api/event";
 import { commands, type AmbientDisplay, type ShellPresence } from "@/lib/tauri";
-import { EVENTS, type DeliveryFlash, type InsightStateEvent } from "@/lib/events";
+import {
+  EVENTS,
+  type DeliveryFlash,
+  type AmbientDictationEvent,
+  type DictationIssueFlash,
+  type InsightStateEvent,
+} from "@/lib/events";
 import { Ambient, BLOCKED_CARD_MS, DWELL_MS, GRACE_MS } from "./Ambient";
 import { ATTENTION_MS, FLASH_MS, RESUME_MIN_MS } from "./toast";
 import { DRAWER_BODY_MAX, GLANCE_HOLD_MS } from "./model";
@@ -124,12 +130,6 @@ describe("Ambient", () => {
     expect(lastFit()).toEqual([...STAGE, false, atTop(191)]);
   });
 
-  it("shows Dictating wings without a recording", async () => {
-    await mount(NOTCH, { state: "capture", title: "Dictating" });
-    expect(screen.getByLabelText("Dictating")).toBeInTheDocument();
-    expect(screen.getAllByTestId("level-bar")).toHaveLength(7);
-  });
-
   it("borrows the surface for an event, then gives it back", async () => {
     await mount(NOTCH);
     vi.useFakeTimers();
@@ -145,11 +145,6 @@ describe("Ambient", () => {
     await tick(1);
     await endFades();
     expect(screen.queryByText("Pasted")).not.toBeInTheDocument();
-  });
-
-  it("learns of a delivery from main, not from the dictation pill's states", async () => {
-    await mount(NOTCH);
-    expect(handlers[EVENTS.DICTATION_STATE]).toBeUndefined();
   });
 
   it("toasts a failed AI rewrite for longer, with its reason and Open provider", async () => {
@@ -438,6 +433,180 @@ describe("Ambient", () => {
     await fire(EVENTS.AMBIENT_HOVER, false);
     await tick(GLANCE_HOLD_MS);
     expect(lastFit()?.[1]).toBe(68);
+  });
+});
+
+describe("Ambient dictation in the notch", () => {
+  const phase = (state: AmbientDictationEvent["state"], slotName = "Email") =>
+    fire(EVENTS.AMBIENT_DICTATION, state === "idle" ? { state } : { state, slotName });
+  const issue = (d: Partial<DictationIssueFlash> = {}): DictationIssueFlash => ({
+    kind: "dictation-issue",
+    issue: "no-speech",
+    retry: { keys: "⌃⇧D", hold: true },
+    ...d,
+  });
+  const hat = () => screen.queryByText("Email");
+
+  it("records in the wings: dot and levels, the time, and the slot's name in a bottom hat", async () => {
+    await mount(NOTCH, { state: "capture", title: "Dictating" });
+    vi.useFakeTimers();
+    await phase("recording");
+    await endFades();
+    expect(screen.getByText("Dictating")).toHaveClass("sr-only");
+    expect(screen.getAllByTestId("level-bar")).toHaveLength(4);
+    expect(screen.getByText("0:00")).toBeInTheDocument();
+    // The hat hangs from the band's bottom, below the wings.
+    expect(hat()?.parentElement).toHaveStyle({ top: "32px" });
+    // Levels stream, in the notch's one window.
+    expect(lastFit()?.slice(0, 3)).toEqual([...STAGE, true]);
+    await tick(3_000);
+    expect(screen.getByText("0:03")).toBeInTheDocument();
+  });
+
+  it("keeps the hat on a lifted glance, hung from the taller band", async () => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await phase("recording");
+    await fire(EVENTS.AMBIENT_HOVER, true);
+    await tick(DWELL_MS);
+    expect(hat()?.parentElement).toHaveStyle({ top: "38px" });
+  });
+
+  it("spins while the words are transcribed and rewritten, levels off, hat kept", async () => {
+    await mount(NOTCH);
+    await phase("recording");
+    await phase("transcribing");
+    await endFades();
+    expect(screen.getByText("Transcribing")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("level-bar")).toHaveLength(0);
+    expect(hat()).toBeInTheDocument();
+    expect(lastFit()?.[2]).toBe(false);
+    await phase("processing");
+    expect(screen.getByText("Processing")).toBeInTheDocument();
+  });
+
+  it("toasts no sound from the mic, and hands back to the recording when sound returns", async () => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await phase("recording");
+    await tick(3_000);
+    await fire(EVENTS.AMBIENT_FLASH, issue({ issue: "no-input", retry: null }));
+    await endFades();
+    expect(screen.getByText("No sound from the mic")).toBeInTheDocument();
+    expect(screen.queryByText(/to try again/)).not.toBeInTheDocument();
+    expect(hat()).toBeInTheDocument();
+
+    await phase("recording");
+    await endFades();
+    expect(screen.queryByText("No sound from the mic")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("level-bar")).toHaveLength(4);
+    // The same dictation, so the same clock.
+    expect(screen.getByText("0:03")).toBeInTheDocument();
+  });
+
+  it("lets a no-sound toast run out while the mic stays quiet", async () => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await phase("recording");
+    await fire(EVENTS.AMBIENT_FLASH, issue({ issue: "no-input", retry: null }));
+    await tick(FLASH_MS);
+    await endFades();
+    expect(screen.queryByText("No sound from the mic")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("level-bar")).toHaveLength(4);
+  });
+
+  it.each([
+    ["no-speech", "Didn't catch that"],
+    ["error", "Dictation failed"],
+  ] as const)("toasts %s with the way to try again, for longer, without the hat", async (kind, title) => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await phase("recording");
+    await phase("transcribing");
+    await phase("idle");
+    await fire(EVENTS.AMBIENT_FLASH, issue({ issue: kind }));
+    await endFades();
+    expect(screen.getByText(title)).toBeInTheDocument();
+    expect(screen.getByText("hold ⌃⇧D to try again")).toBeInTheDocument();
+    expect(hat()).not.toBeInTheDocument();
+    await tick(FLASH_MS);
+    expect(screen.getByText(title)).toBeInTheDocument();
+    await tick(ATTENTION_MS - FLASH_MS);
+    await endFades();
+    expect(screen.queryByText(title)).not.toBeInTheDocument();
+    // Back to the bare notch.
+    expect(lastFit()?.[3]).toEqual(atTop(191));
+  });
+
+  it("gives the surface to a new dictation at once, over the last one's toast", async () => {
+    await mount(NOTCH);
+    await fire(EVENTS.AMBIENT_FLASH, issue({ issue: "error" }));
+    expect(screen.getByText("Dictation failed")).toBeInTheDocument();
+    await phase("recording");
+    await endFades();
+    expect(screen.queryByText("Dictation failed")).not.toBeInTheDocument();
+    expect(hat()).toBeInTheDocument();
+  });
+
+  it("shows over a recording that runs on underneath, which comes back after", async () => {
+    await mount(NOTCH, { state: "capture", title: "Recording" });
+    await fire(EVENTS.AMBIENT_SNAPSHOT, { session: { title: "Standup", startedAt: Date.now() - 65_000 }, insight: null });
+    await phase("recording");
+    await endFades();
+    expect(hat()).toBeInTheDocument();
+    expect(screen.queryByText("1:05")).not.toBeInTheDocument();
+    await phase("idle");
+    await endFades();
+    expect(screen.getByText("1:05")).toBeInTheDocument();
+    expect(hat()).not.toBeInTheDocument();
+  });
+
+  it("lets go at once when the dictation is cancelled", async () => {
+    await mount(NOTCH, { state: "capture", title: "Dictating" });
+    await phase("recording");
+    await phase("idle");
+    await endFades();
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(lastFit()).toEqual([...STAGE, false, atTop(191)]);
+  });
+
+  it("stays in the notch it started in until the dictation ends", async () => {
+    await mount(NOTCH);
+    await phase("recording");
+    vi.mocked(commands.fitAmbient).mockClear();
+    vi.mocked(commands.fitAmbient).mockResolvedValue({ status: "ok", data: MENU_BAR });
+    await fire(EVENTS.AMBIENT_DISPLAY_CHANGED);
+    expect(vi.mocked(commands.fitAmbient).mock.calls).not.toContainEqual([0, 0, false, null]);
+    expect(hat()).toBeInTheDocument();
+    await phase("idle");
+    expect(vi.mocked(commands.fitAmbient).mock.calls).toContainEqual([0, 0, false, null]);
+  });
+
+  it("opens the card on a click while transcribing", async () => {
+    await mount(NOTCH);
+    await phase("recording");
+    await phase("transcribing");
+    act(() => screen.getByRole("status").click());
+    await flush();
+    await endFades();
+    expect(screen.getAllByText("Transcribing").length).toBeGreaterThan(0);
+    expect(screen.getByText("Esc to cancel")).toBeInTheDocument();
+    expect(hat()).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["under the menu bar", MENU_BAR, true],
+    ["above the Windows taskbar", TASKBAR, false],
+  ] as const)("shows nothing for a dictation in the floating pill, %s", async (_, display, mac) => {
+    platform.isMac = mac;
+    await mount(display, { state: "capture", title: "Dictating" });
+    expect(lastFit()).toEqual([0, 0, false, null]);
+    expect(screen.queryAllByTestId("level-bar")).toHaveLength(0);
+  });
+
+  it("rests as the bare notch while a dictation shows in the pill on another display", async () => {
+    await mount(NOTCH, { state: "capture", title: "Dictating" });
+    expect(lastFit()).toEqual([...STAGE, false, atTop(191)]);
   });
 });
 

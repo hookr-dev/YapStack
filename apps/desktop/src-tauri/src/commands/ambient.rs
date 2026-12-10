@@ -503,20 +503,13 @@ fn screen_target(
     }
 }
 
-/// Fits the panel and returns the display it fitted for and whether it
-/// shows.
+/// Every screen as a target, and the index of the one under the pointer.
+/// Main thread only.
 #[cfg(target_os = "macos")]
-fn fit_panel(
-    app: &AppHandle,
-    width: f64,
-    height: f64,
-    hit: Option<WindowRect>,
-) -> Option<(AmbientDisplay, bool)> {
+fn screen_targets() -> Option<(Vec<Target>, usize)> {
     use tauri_nspanel::objc2_app_kit::{NSEvent, NSScreen, NSStatusBar};
-    use tauri_nspanel::objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
-    use tauri_nspanel::ManagerExt;
+    use tauri_nspanel::objc2_foundation::MainThreadMarker;
     let mtm = MainThreadMarker::new()?;
-    let panel = app.get_webview_panel(WINDOW_AMBIENT).ok()?;
     // The first screen holds the menu bar; with separate Spaces every
     // screen has its own.
     let separate = NSScreen::screensHaveSeparateSpaces(mtm);
@@ -528,6 +521,22 @@ fn fit_panel(
         .collect();
     let mouse = NSEvent::mouseLocation();
     let pointer = display_containing(targets.iter().map(|t| t.frame), mouse.x, mouse.y)?;
+    Some((targets, pointer))
+}
+
+/// Fits the panel and returns the display it fitted for and whether it
+/// shows.
+#[cfg(target_os = "macos")]
+fn fit_panel(
+    app: &AppHandle,
+    width: f64,
+    height: f64,
+    hit: Option<WindowRect>,
+) -> Option<(AmbientDisplay, bool)> {
+    use tauri_nspanel::objc2_foundation::{NSPoint, NSRect, NSSize};
+    use tauri_nspanel::ManagerExt;
+    let panel = app.get_webview_panel(WINDOW_AMBIENT).ok()?;
+    let (targets, pointer) = screen_targets()?;
     let (target, show) = place(app, &targets, pointer, width, height, hit);
     if let Some(state) = app.try_state::<AmbientPointer>() {
         let mut pointer = state.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -557,21 +566,17 @@ fn fit_panel(
 }
 
 #[cfg(not(target_os = "macos"))]
-fn fit_window(
-    app: &AppHandle,
-    width: f64,
-    height: f64,
-    hit: Option<WindowRect>,
-) -> Result<(AmbientDisplay, bool), CommandError> {
+fn internal(message: &str) -> CommandError {
+    CommandError::Internal {
+        message: message.into(),
+    }
+}
+
+/// Every display as a target, and the index of the one under the pointer.
+#[cfg(not(target_os = "macos"))]
+fn screen_targets(app: &AppHandle) -> Result<(Vec<Target>, usize), CommandError> {
     use super::pointer_display::read;
     use super::tray_panel::primary_taskbar;
-    use tauri::{PhysicalPosition, PhysicalSize};
-    let internal = |message: &str| CommandError::Internal {
-        message: message.into(),
-    };
-    let window = app
-        .get_webview_window(WINDOW_AMBIENT)
-        .ok_or_else(|| internal("no ambient window"))?;
     let (screens, cursor) = read(app).ok_or_else(|| internal("no displays"))?;
     // The shell reports only the primary taskbar's rect. Another display's
     // taskbar is outside its work area, so the pill rests above a bottom one.
@@ -596,6 +601,21 @@ fn fit_window(
         .collect();
     let pointer = display_containing(targets.iter().map(|t| t.frame), cursor.0, cursor.1)
         .ok_or_else(|| internal("no displays"))?;
+    Ok((targets, pointer))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fit_window(
+    app: &AppHandle,
+    width: f64,
+    height: f64,
+    hit: Option<WindowRect>,
+) -> Result<(AmbientDisplay, bool), CommandError> {
+    use tauri::{PhysicalPosition, PhysicalSize};
+    let window = app
+        .get_webview_window(WINDOW_AMBIENT)
+        .ok_or_else(|| internal("no ambient window"))?;
+    let (targets, pointer) = screen_targets(app)?;
     let (target, show) = place(app, &targets, pointer, width, height, hit);
     watch_pointer(app, hit.filter(|_| show).map(Bounds::from), target.scale);
     if !show {
@@ -737,6 +757,39 @@ pub async fn fit_ambient(
     let (display, shown) = fit_window(&app, width, height, hit)?;
     set_surface_visible(&app, LevelSurface::Ambient, shown && levels);
     Ok(display)
+}
+
+/// The display under the pointer, where the surface would appear now. Main
+/// asks as a dictation starts on macOS: a notch shows the dictation in its
+/// wings, any other display uses the dictation pill. Reads the screens only;
+/// the window and its placement are untouched. Elsewhere there is no notch,
+/// so main never asks and this reports an error.
+#[tauri::command]
+#[specta::specta]
+pub async fn ambient_display_under_pointer(app: AppHandle) -> Result<AmbientDisplay, CommandError> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(screen_targets().map(|(targets, i)| targets[i].display));
+        })
+        .map_err(|e| CommandError::Internal {
+            message: e.to_string(),
+        })?;
+        rx.await
+            .ok()
+            .flatten()
+            .ok_or_else(|| CommandError::Internal {
+                message: "the screens are missing".into(),
+            })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err(CommandError::Internal {
+            message: "only macOS has a notch to show a dictation in".into(),
+        })
+    }
 }
 
 #[cfg(test)]
