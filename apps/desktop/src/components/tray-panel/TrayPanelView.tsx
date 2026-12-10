@@ -330,7 +330,7 @@ export function TrayPanelView({
               )}
               {presence?.state === "idle" && (
                 <p className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-                  Turn on Rewind to keep recent audio.
+                  Rewind is paused.
                   <Button
                     variant="link"
                     size="inline"
@@ -398,7 +398,7 @@ export function TrayPanelView({
           role="status"
           className="shrink-0 border-t border-border px-3 py-2.5 text-xs text-muted-foreground"
         >
-          Copied. To paste straight into apps, allow YapStack in Accessibility.{" "}
+          Copied. To paste into apps, allow YapStack in Accessibility.{" "}
           <Button
             variant="link"
             size="inline"
