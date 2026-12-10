@@ -138,11 +138,11 @@ function KeybindCaptureInline({
 }
 
 const STYLES: { value: DictationStyle; label: string; hint: string }[] = [
-  { value: "verbatim", label: "Verbatim", hint: "As recognized. Only your words’ spellings are applied." },
+  { value: "verbatim", label: "Verbatim", hint: "As recognized, with personal words applied." },
   {
     value: "standard",
     label: "Standard",
-    hint: "Removes ums and restarts, and applies spoken punctuation, numbers and your words.",
+    hint: "Removes ums and restarts, and applies spoken punctuation, numbers and personal words.",
   },
   {
     value: "formal",
@@ -625,7 +625,7 @@ export function DictationTab() {
               id="lower-volume"
               label="Lower volume while dictating"
               htmlFor="settings-lower-volume"
-              description="Quiets other sound on this computer while you talk."
+              description="Quiets other sound while you talk."
               control={
                 <Switch
                   id="settings-lower-volume"
