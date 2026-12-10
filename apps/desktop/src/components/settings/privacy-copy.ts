@@ -1,4 +1,4 @@
-import { SPEECH_MODEL_HOST, SPEECH_MODEL_NAME } from "./transcription-copy";
+import { SPEECH_MODEL_HOST } from "./transcription-copy";
 
 /// Analytics is described with these constants on every surface that
 /// mentions it, so the stated default can't drift between them.
@@ -11,9 +11,9 @@ export const ANALYTICS_DETAIL =
 
 export const LEAVES_TITLE = "What leaves this computer";
 export const LEAVES_SPEECH =
-  "Happens on this computer. Your audio isn't sent anywhere to be transcribed.";
-export const LEAVES_MODEL = `${SPEECH_MODEL_NAME}, downloaded once from ${SPEECH_MODEL_HOST}. That site sees an ordinary connection, like any download.`;
+  "On this computer. Your audio is never uploaded.";
+export const LEAVES_MODEL = `Downloaded once from ${SPEECH_MODEL_HOST}, like any download.`;
 export const LEAVES_AI =
   "Sent to the provider you chose, only for the features you turn on.";
 export const LEAVES_SYNC =
-  "End-to-end encrypted to your relay, only if you set it up. The relay can't read it.";
+  "End-to-end encrypted, only if you set up sync. Your Relay can't read it.";
