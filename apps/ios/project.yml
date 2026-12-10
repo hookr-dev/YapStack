@@ -13,6 +13,10 @@ settings:
 packages:
   YapCore:
     path: Packages/YapCore
+  YapPolish:
+    path: Packages/YapPolish
+  YapLibrary:
+    path: Packages/YapLibrary
 targets:
   YapStack:
     type: application
@@ -28,6 +32,7 @@ targets:
         product: YapKeyboardUI
       - package: YapCore
         product: YapSpeech
+      - package: YapLibrary
       - target: YapKeyboard
       - target: YapWidgets
     info:
@@ -143,3 +148,5 @@ schemes:
         - YapStackTests
         - package: YapCore/YapCoreTests
         - package: YapCore/YapSpeechTests
+        - package: YapPolish/YapPolishTests
+        - package: YapLibrary/YapLibraryTests

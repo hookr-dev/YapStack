@@ -1,25 +1,27 @@
 import SwiftUI
 import YapCore
 
-/// One recording, laid out like the desktop's session row: kind glyph, title and pin on the
-/// first line, "2h ago · 48 min" under it. A recording without a transcript says why.
+/// One session, laid out like the desktop's session row: kind glyph, title and pin on the first
+/// line, "2h ago · 48 min" under it. A recording without a transcript says why; a search match
+/// shows the words around it.
 struct LibraryRow: View {
-    let recording: Recording
+    let item: LibraryEntry
+    var snippet: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                // The desktop's Mic marks a recorded session; every iPhone recording is one.
-                Image(systemName: "mic")
+                // The desktop's glyphs: Mic for a recorded session, Pen for a typed note.
+                Image(systemName: item.isTypedNote ? "pencil" : "mic")
                     .font(.subheadline)
                     .foregroundStyle(.inkSecondary)
                     .accessibilityHidden(true)
-                Text(recording.title)
+                Text(item.title)
                     .font(.body.weight(.medium))
                     .foregroundStyle(.ink)
                     .lineLimit(1)
                     .layoutPriority(1)
-                if recording.isPinned {
+                if item.isPinned {
                     Image(systemName: "pin")
                         .font(.caption)
                         .foregroundStyle(.inkSecondary)
@@ -28,12 +30,18 @@ struct LibraryRow: View {
                 Spacer(minLength: 0)
             }
             TimelineView(.everyMinute) { timeline in
-                Text(LibrarySections(now: timeline.date).detail(for: recording))
+                Text(LibrarySections(now: timeline.date).detail(for: item))
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.inkSecondary)
                     .lineLimit(1)
             }
-            if !hasTranscript {
+            if let snippet {
+                Text(snippet)
+                    .font(.subheadline)
+                    .foregroundStyle(.inkSecondary)
+                    .lineLimit(2)
+            }
+            if let recording = item.pendingRecording, !recording.hasTranscript {
                 Text(recording.state.statusLine)
                     .font(.subheadline)
                     .foregroundStyle(.inkSecondary)
@@ -47,9 +55,11 @@ struct LibraryRow: View {
         }
         .accessibilityElement(children: .combine)
     }
+}
 
-    private var hasTranscript: Bool {
-        if case .transcribed = recording.state { true } else { false }
+private extension Recording {
+    var hasTranscript: Bool {
+        if case .transcribed = state { true } else { false }
     }
 }
 

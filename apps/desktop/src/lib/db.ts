@@ -3,6 +3,7 @@ import { log } from "./logger";
 import { commands } from "./tauri";
 import { stripHtml } from "./utils";
 import { enqueueAudioForDictation } from "./sync";
+import type { ModelRef } from "./ai";
 
 // --- Types ---
 
@@ -227,76 +228,32 @@ export interface DbChatMessage {
 
 // --- Singleton ---
 
-/**
- * The connection handle. Resolves as soon as the Rust-side pool adapter is
- * available; it carries NO dependency on {@link ensureRuntimeSchema}.
- */
 let connectionPromise: Promise<DbConnection> | null = null;
+let backendReadyPromise: Promise<void> | null = null;
 
 /**
- * Single-flight runtime schema patch. Previously the connection was published
- * into the module singleton BEFORE `ensureRuntimeSchema` resolved, so two
- * concurrent first callers either ran the ~25-statement patch pass twice or
- * skipped the gate entirely. One shared promise makes both impossible.
+ * Read handle. Doesn't wait for `backend_ready`, so the library renders as soon
+ * as the DB command backend answers. The schema comes from the Rust migration
+ * list (ADR 0014); the renderer runs no DDL.
  */
-let schemaPatchPromise: Promise<void> | null = null;
-
-async function getConnection(): Promise<DbConnection> {
-  if (!connectionPromise) {
-    connectionPromise = Database.load("sqlite:yapstack.db");
-  }
+async function getDb(): Promise<DbConnection> {
+  connectionPromise ??= Database.load("sqlite:yapstack.db");
   return await connectionPromise;
 }
 
-function startSchemaPatch(): Promise<void> {
-  if (!schemaPatchPromise) {
-    schemaPatchPromise = (async () => {
-      const db = await getConnection();
-      await waitForBackendReady();
-      await ensureRuntimeSchema(db);
-    })().catch((err) => {
-      // ensureRuntimeSchema is internally per-statement-tolerant, so a rejection
-      // here means the whole pass aborted. Never let it poison the shared promise
-      // (an unawaited rejection would surface as an unhandledrejection).
-      log.error(
-        `ensureRuntimeSchema aborted: ${err instanceof Error ? err.message : String(err)}`,
-        "db",
-      );
-    });
-  }
-  return schemaPatchPromise;
-}
-
-/**
- * Read handle. Does NOT await the runtime schema patch: the patch is a
- * ~25-statement WRITE pass that can sit behind the sync drain's write lock for
- * seconds, and gating first reads on it rendered the library blank on boot.
- * The patch is kicked off here (fire-and-forget) so it still runs promptly.
- *
- * Use {@link getPatchedDb} for every write, and for the reads that genuinely
- * depend on something this patch creates (FTS tables, and the belt-and-suspenders
- * CREATEs for `session_audio_parts` / `chat_context_settings` on dev DBs whose
- * `_sqlx_migrations` history is misaligned).
- */
-async function getDb(): Promise<DbConnection> {
-  const db = await getConnection();
-  void startSchemaPatch();
-  return db;
-}
-
-/** Connection + a guarantee that the runtime schema patch pass has completed. */
-async function getPatchedDb(): Promise<DbConnection> {
-  const db = await getConnection();
-  await startSchemaPatch();
+/** Connection once the Rust setup hook has reported `backend_ready`. */
+async function getReadyDb(): Promise<DbConnection> {
+  const db = await getDb();
+  backendReadyPromise ??= waitForBackendReady();
+  await backendReadyPromise;
   return db;
 }
 
 /**
- * Poll the builder-managed `backend_ready` flag before touching the schema.
- * Tauri builds config-declared webview windows BEFORE running the setup hook, so
- * a fast frontend boot can invoke `db_execute`/`db_select` while `db_service` is
- * still unmanaged — surfacing as "state not managed for field 'service'". That
- * made every schema probe fail (and every ALTER get re-attempted) on each boot.
+ * Poll the builder-managed `backend_ready` flag. Tauri builds config-declared
+ * webview windows BEFORE running the setup hook, so a fast frontend boot can
+ * invoke `db_execute`/`db_select` while `db_service` is still unmanaged —
+ * surfacing as "state not managed for field 'service'".
  *
  * `backend_ready` is managed on the BUILDER chain, so it answers from the very
  * first invoke; a THROW therefore means there is no Tauri invoke layer at all
@@ -318,359 +275,11 @@ async function waitForBackendReady(): Promise<void> {
       if (++consecutiveThrows >= BACKEND_READY_MAX_THROWS) return;
     }
     if (Date.now() - start > BACKEND_READY_TIMEOUT_MS) {
-      log.warn(
-        "backend_ready timed out before the runtime schema patch; applying anyway",
-        "db",
-      );
+      log.warn("backend_ready timed out before the first write; writing anyway", "db");
       return;
     }
     await new Promise((resolve) => setTimeout(resolve, BACKEND_READY_POLL_MS));
   }
-}
-
-/**
- * Tri-state schema probe result. `null` means the probe ITSELF failed, which is
- * emphatically not the same as a negative answer — see {@link addColumnIfMissing}.
- */
-type SchemaProbe = boolean | null;
-
-/** One line per app run, not one per failed probe (there are ~9 of them). */
-let schemaProbeFailureLogged = false;
-
-function noteProbeFailure(what: string, err: unknown): null {
-  if (!schemaProbeFailureLogged) {
-    schemaProbeFailureLogged = true;
-    log.warn(
-      `ensureRuntimeSchema: schema probe failed (${what}); skipping runtime schema patches this run: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-      "db",
-    );
-  }
-  return null;
-}
-
-/**
- * True if `table` is cr-sqlite CRR-tracked, detected by the presence of its clock
- * shadow table `<table>__crsql_clock` (the same signal the Rust side uses,
- * `schema::is_crr`). `null` when the probe itself failed — the caller must NOT
- * fall through to the bare ALTER path on an unknown answer.
- */
-async function isCrrTracked(db: DbConnection, table: string): Promise<SchemaProbe> {
-  try {
-    const rows = await db.select<{ n: number }[]>(
-      "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name = $1",
-      [`${table}__crsql_clock`],
-    );
-    return (rows[0]?.n ?? 0) > 0;
-  } catch (err) {
-    return noteProbeFailure(`crsql clock probe for ${table}`, err);
-  }
-}
-
-/**
- * Whether `table` already has `column`. `null` when unknown — either the probe
- * failed, or the table itself doesn't exist (`pragma_table_info` on a missing
- * table returns zero rows rather than erroring, and ALTERing it would be wrong).
- *
- * `table` is interpolated because a pragma table-valued function takes its
- * argument in the FROM clause; every call site passes a hardcoded literal.
- */
-async function hasColumn(
-  db: DbConnection,
-  table: string,
-  column: string,
-): Promise<SchemaProbe> {
-  try {
-    const rows = await db.select<{ name: string }[]>(
-      `SELECT name FROM pragma_table_info('${table}')`,
-    );
-    if (rows.length === 0) return null;
-    return rows.some((r) => r.name === column);
-  } catch (err) {
-    return noteProbeFailure(`table_info probe for ${table}`, err);
-  }
-}
-
-/**
- * Apply one runtime `ALTER TABLE <table> ADD COLUMN` — but ONLY on a non-CRR
- * (pre-sync) DB, and ONLY when a SUCCESSFUL probe positively reports the column
- * absent. On a sync-enabled (cr-sqlite CRR) DB the Rust boot self-heal owns
- * schema evolution: it adds the column through the crsql alter dance so the column
- * is CRR-tracked. A bare ALTER here would RACE that self-heal, and — since we cannot
- * rely on cr-sqlite rejecting a bare `ADD COLUMN` on a CRR table (unverified) — an
- * accepted bare ALTER would land an UN-CRR-tracked column that `apply_out_of_band_alters`
- * then skips, resurrecting the indefinite-quarantine bug. So we GATE: when `table` is
- * CRR-tracked we skip the bare ALTER entirely and let the Rust path own it (logged at
- * debug/info, not error — this is the correct, expected branch on a synced DB).
- *
- * An UNKNOWN probe result (`null`) also skips: treating a probe error as "not CRR"
- * / "column missing" is what produced the per-boot ALTER storm — a whole pass of
- * ALTERs for columns that already existed, each one a rejected write in the Rust
- * writer log. A skipped patch is retried on the next launch; a wrong ALTER is not
- * free.
- */
-async function addColumnIfMissing(
-  db: DbConnection,
-  table: string,
-  column: string,
-  columnType: string,
-): Promise<void> {
-  const sql = `ALTER TABLE ${table} ADD COLUMN ${column} ${columnType}`;
-  const crr = await isCrrTracked(db, table);
-  if (crr === null) return; // probe failed — retry next launch rather than guess
-  if (crr) {
-    log.info(
-      `ensureRuntimeSchema: ${table} is CRR-tracked; deferring ADD COLUMN to the Rust boot self-heal (skipping bare ALTER): ${sql}`,
-      "db",
-    );
-    return;
-  }
-  if ((await hasColumn(db, table, column)) !== false) return;
-  try {
-    await db.execute(sql);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    if (/duplicate column name/i.test(message)) {
-      return; // raced another patcher; the column exists, which is all we wanted
-    }
-    console.error(`ensureRuntimeSchema: runtime ALTER failed: ${sql}: ${message}`);
-    log.error(
-      `runtime ALTER rejected (column not applied — incoming sync changes for it may quarantine until the Rust boot self-heal runs): ${sql}: ${message}`,
-      "db",
-    );
-  }
-}
-
-/**
- * Idempotent runtime schema patches. tauri-plugin-sql can skip a migration
- * on a dev DB whose `_sqlx_migrations` history was written under a prior
- * version-numbering scheme (see CLAUDE.md). Re-applying these on every load
- * ensures the columns/tables/triggers exist; CREATE/ALTER variants use
- * `IF NOT EXISTS` or are wrapped with `.catch()` so the duplicate-column /
- * duplicate-table error on subsequent runs is a silent no-op.
- */
-async function ensureRuntimeSchema(db: DbConnection): Promise<void> {
-  // Single-column patches (column-add only). These bare ALTERs are correct on a
-  // pre-sync (non-CRR) DB and are expected to no-op once the column exists. On a
-  // sync-enabled (cr-sqlite CRR) DB, however, `addColumnIfMissing` skips the bare
-  // ALTER entirely: schema evolution there is owned by the Rust boot self-heal
-  // (apply_out_of_band_alters via the crsql alter dance), which CRR-tracks the new
-  // column. Issuing a bare ALTER on a CRR table would race that self-heal and risk an
-  // un-CRR-tracked column that quarantines incoming changes forever.
-  await addColumnIfMissing(db, "segments", "speaker_id", "INTEGER");
-  await addColumnIfMissing(db, "chat_messages", "tool_calls", "TEXT");
-  // v14: per-LLM-response shape for tool replay.
-  await addColumnIfMissing(db, "chat_messages", "send_id", "TEXT");
-  await addColumnIfMissing(db, "chat_messages", "sequence", "INTEGER");
-  await addColumnIfMissing(db, "chat_messages", "tool_call_id", "TEXT");
-  await addColumnIfMissing(db, "chat_messages", "observation", "TEXT");
-  await addColumnIfMissing(db, "chat_messages", "status", "TEXT");
-  // Backfill legacy rows so they have a self-consistent send group.
-  await db
-    .execute("UPDATE chat_messages SET send_id = id WHERE send_id IS NULL")
-    .catch(() => {});
-  await db
-    .execute("UPDATE chat_messages SET sequence = 0 WHERE sequence IS NULL")
-    .catch(() => {});
-  await db
-    .execute(
-      "CREATE INDEX IF NOT EXISTS idx_chat_messages_send ON chat_messages(context_key, send_id, sequence)",
-    )
-    .catch(() => {});
-
-  // FTS5 search tables. Created idempotently; backfilled only when the FTS
-  // table is empty (i.e. on its very first run). Triggers keep them in sync
-  // with the source tables thereafter.
-  const tables: { name: string; columns: string; backfill: string }[] = [
-    {
-      name: "segments_fts",
-      columns:
-        "segment_id UNINDEXED, session_id UNINDEXED, text, tokenize = 'porter unicode61 remove_diacritics 2'",
-      backfill:
-        "INSERT INTO segments_fts (segment_id, session_id, text) SELECT id, session_id, text FROM segments WHERE deleted_at IS NULL",
-    },
-    {
-      name: "notes_fts",
-      columns:
-        "note_id UNINDEXED, session_id UNINDEXED, content, tokenize = 'porter unicode61 remove_diacritics 2'",
-      backfill:
-        "INSERT INTO notes_fts (note_id, session_id, content) SELECT id, session_id, content FROM notes",
-    },
-    {
-      name: "sessions_fts",
-      columns:
-        "session_id UNINDEXED, title, tokenize = 'porter unicode61 remove_diacritics 2'",
-      backfill:
-        "INSERT INTO sessions_fts (session_id, title) SELECT id, title FROM sessions",
-    },
-    {
-      name: "dictations_fts",
-      columns:
-        "dictation_id UNINDEXED, output_text, input_text, tokenize = 'porter unicode61 remove_diacritics 2'",
-      backfill:
-        "INSERT INTO dictations_fts (dictation_id, output_text, input_text) SELECT id, output_text, input_text FROM dictation_history",
-    },
-  ];
-  for (const t of tables) {
-    await db
-      .execute(`CREATE VIRTUAL TABLE IF NOT EXISTS ${t.name} USING fts5(${t.columns})`)
-      .catch(() => {});
-    const rows = await db
-      .select<{ c: number }[]>(`SELECT count(*) AS c FROM ${t.name}`)
-      .catch(() => [{ c: 1 }]);
-    if (rows[0]?.c === 0) {
-      await db.execute(t.backfill).catch(() => {});
-    }
-  }
-
-  // Triggers: keep FTS in sync with source tables. CREATE TRIGGER IF NOT
-  // EXISTS is a single statement, so we run them one-by-one.
-  const triggers: string[] = [
-    `CREATE TRIGGER IF NOT EXISTS segments_ai AFTER INSERT ON segments
-       WHEN new.deleted_at IS NULL
-     BEGIN
-       INSERT INTO segments_fts (segment_id, session_id, text)
-         VALUES (new.id, new.session_id, new.text);
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS segments_ad AFTER DELETE ON segments
-     BEGIN
-       DELETE FROM segments_fts WHERE segment_id = old.id;
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS segments_au AFTER UPDATE ON segments
-     BEGIN
-       DELETE FROM segments_fts WHERE segment_id = old.id;
-       INSERT INTO segments_fts (segment_id, session_id, text)
-         SELECT new.id, new.session_id, new.text WHERE new.deleted_at IS NULL;
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes
-     BEGIN
-       INSERT INTO notes_fts (note_id, session_id, content)
-         VALUES (new.id, new.session_id, new.content);
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes
-     BEGIN
-       DELETE FROM notes_fts WHERE note_id = old.id;
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE ON notes
-     BEGIN
-       DELETE FROM notes_fts WHERE note_id = old.id;
-       INSERT INTO notes_fts (note_id, session_id, content)
-         VALUES (new.id, new.session_id, new.content);
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS sessions_ai AFTER INSERT ON sessions
-     BEGIN
-       INSERT INTO sessions_fts (session_id, title) VALUES (new.id, new.title);
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS sessions_ad AFTER DELETE ON sessions
-     BEGIN
-       DELETE FROM sessions_fts WHERE session_id = old.id;
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS sessions_au AFTER UPDATE OF title ON sessions
-     BEGIN
-       DELETE FROM sessions_fts WHERE session_id = old.id;
-       INSERT INTO sessions_fts (session_id, title) VALUES (new.id, new.title);
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS dictations_ai AFTER INSERT ON dictation_history
-     BEGIN
-       INSERT INTO dictations_fts (dictation_id, output_text, input_text)
-         VALUES (new.id, new.output_text, new.input_text);
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS dictations_ad AFTER DELETE ON dictation_history
-     BEGIN
-       DELETE FROM dictations_fts WHERE dictation_id = old.id;
-     END`,
-    `CREATE TRIGGER IF NOT EXISTS dictations_au AFTER UPDATE ON dictation_history
-     BEGIN
-       DELETE FROM dictations_fts WHERE dictation_id = old.id;
-       INSERT INTO dictations_fts (dictation_id, output_text, input_text)
-         VALUES (new.id, new.output_text, new.input_text);
-     END`,
-  ];
-  for (const sql of triggers) {
-    await db.execute(sql).catch(() => {});
-  }
-
-  // v15 — session_audio_parts. Created here in addition to the migration so
-  // dev DBs whose `_sqlx_migrations` history is misaligned (and where
-  // tauri-plugin-sql is therefore skipping new migrations) still get the
-  // table. Idempotent: the second run is a no-op.
-  await db
-    .execute(
-      `CREATE TABLE IF NOT EXISTS session_audio_parts (
-         id TEXT PRIMARY KEY,
-         session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-         part_index INTEGER NOT NULL,
-         file_path TEXT NOT NULL,
-         format TEXT NOT NULL CHECK (format IN ('wav','mp3')),
-         duration_seconds REAL NOT NULL,
-         sample_rate INTEGER NOT NULL,
-         created_at TEXT NOT NULL,
-         UNIQUE (session_id, part_index)
-       )`,
-    )
-    .catch(() => {});
-  await db
-    .execute(
-      `CREATE INDEX IF NOT EXISTS idx_audio_parts_session
-         ON session_audio_parts(session_id, part_index)`,
-    )
-    .catch(() => {});
-  // Backfill: every existing session with a wav_file_path becomes part_index=0.
-  //
-  // The NOT EXISTS guard is what makes this idempotent — `INSERT OR IGNORE` is
-  // NOT enough. Each run mints a fresh `randomblob` PK, so OR IGNORE can only
-  // short-circuit on the (session_id, part_index) UNIQUE — and the CRR sync
-  // migration deliberately STRIPS every non-PK UNIQUE (yapstack-sync
-  // `schema.rs`; the dropped constraint is re-enforced app-side by
-  // `uniqueness::dedup_audio_parts`). On a synced DB that made this statement
-  // mint N duplicate parts on EVERY launch, which then synced and were
-  // tombstoned — the relay-bloat bug.
-  //
-  // Wrapped in catch() because pre-v5 DBs don't have wav_file_path yet —
-  // they have no audio to backfill anyway.
-  await db
-    .execute(
-      `INSERT OR IGNORE INTO session_audio_parts (
-         id, session_id, part_index, file_path, format,
-         duration_seconds, sample_rate, created_at
-       )
-       SELECT
-         lower(hex(randomblob(16))),
-         id,
-         0,
-         wav_file_path,
-         CASE WHEN wav_file_path LIKE '%.mp3' THEN 'mp3' ELSE 'wav' END,
-         COALESCE(wav_duration_seconds, 0),
-         48000,
-         COALESCE(updated_at, created_at)
-       FROM sessions
-       WHERE wav_file_path IS NOT NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM session_audio_parts p
-           WHERE p.session_id = sessions.id AND p.part_index = 0
-         )`,
-    )
-    .catch(() => {});
-
-  // chat_context_settings — per-chat-context Profile override for the
-  // AI Connection/Profile refactor. profile_id NULL means "use the live
-  // default Chat Assignment"; non-null persists an explicit override.
-  //
-  // The canonical definition now lives in the Rust `migrations()` list (db.rs
-  // v17); this idempotent IF-NOT-EXISTS CREATE is retained as a harmless
-  // belt-and-suspenders no-op for dev DBs whose `_sqlx_migrations` history is
-  // misaligned (where a higher-numbered sqlx migration can be silently refused)
-  // — the same rationale as the session_audio_parts create above.
-  await db
-    .execute(
-      `CREATE TABLE IF NOT EXISTS chat_context_settings (
-         context_key TEXT PRIMARY KEY,
-         profile_id  TEXT NULL,
-         updated_at  TEXT NOT NULL
-       )`,
-    )
-    .catch(() => {});
 }
 
 // --- Session CRUD ---
@@ -680,7 +289,7 @@ export async function createSession(
   source: string,
   recordingDeviceId: string | null = null,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   // `recording_device_id` stamps the recorder's fingerprint (LIVE_SESSION_STATE D2);
   // NULL when sync is not configured, degrading to today's single-device semantics.
   await db.execute(
@@ -693,7 +302,7 @@ export async function updateSessionTitle(
   id: string,
   title: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "UPDATE sessions SET title = $1, updated_at = datetime('now') WHERE id = $2",
     [title, id],
@@ -711,7 +320,7 @@ export async function completeSession(
   id: string,
   fallbackDurationSeconds: number = 0,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     `UPDATE sessions
      SET status = 'completed',
@@ -738,7 +347,7 @@ export async function markSessionRecording(
   id: string,
   recordingDeviceId: string | null = null,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   // Re-attribute the session to whoever resumed it (LIVE_SESSION_STATE D2): the
   // resuming device stamps its own fingerprint. NULL when sync is not configured.
   await db.execute(
@@ -763,7 +372,7 @@ export async function markSessionRecording(
  * arriving segment is dropped in the interim.
  */
 export async function markSessionCompleted(id: string): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "UPDATE sessions SET status = 'completed', updated_at = datetime('now') WHERE id = $1",
     [id],
@@ -771,7 +380,7 @@ export async function markSessionCompleted(id: string): Promise<void> {
 }
 
 export async function deleteSession(id: string): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute("DELETE FROM sessions WHERE id = $1", [id]);
 }
 
@@ -802,7 +411,7 @@ export async function getSessionsByIds(ids: string[]): Promise<DbSession[]> {
 }
 
 export async function deleteAllSessions(): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   // CASCADE handles child tables: segments, notes (→ note_versions),
   // chat_messages, session_folders
   await db.execute("DELETE FROM sessions");
@@ -811,7 +420,7 @@ export async function deleteAllSessions(): Promise<void> {
 // --- Pin operations ---
 
 export async function togglePin(id: string): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const rows = await db.select<{ is_pinned: number }[]>(
     "SELECT is_pinned FROM sessions WHERE id = $1",
     [id],
@@ -842,7 +451,7 @@ export async function createFolder(
   color: string | null = null,
   description: string | null = null,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "INSERT INTO folders (id, name, parent_id, icon, color, description) VALUES ($1, $2, $3, $4, $5, $6)",
     [id, name, parentId, icon, color, description],
@@ -853,7 +462,7 @@ export async function updateFolder(
   id: string,
   updates: { name?: string; icon?: string | null; color?: string | null; description?: string | null },
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const setClauses: string[] = [];
   const params: unknown[] = [];
   let paramIdx = 1;
@@ -887,7 +496,7 @@ export async function updateFolder(
 }
 
 export async function deleteFolder(id: string): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   // Clean up chat messages for this folder context
   await db.execute(
     "DELETE FROM chat_messages WHERE context_key = $1",
@@ -901,7 +510,7 @@ export async function updateFolderParent(
   folderId: string,
   newParentId: string | null,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "UPDATE folders SET parent_id = $1, updated_at = datetime('now') WHERE id = $2",
     [newParentId, folderId],
@@ -921,7 +530,7 @@ export async function addSessionToFolder(
   sessionId: string,
   folderId: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     // OR IGNORE is load-bearing on the composite PRIMARY KEY, which the CRR
     // migration preserves (unlike non-PK UNIQUEs — see the audio-parts backfill).
@@ -934,7 +543,7 @@ export async function removeSessionFromFolder(
   sessionId: string,
   folderId: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "DELETE FROM session_folders WHERE session_id = $1 AND folder_id = $2",
     [sessionId, folderId],
@@ -944,7 +553,7 @@ export async function removeSessionFromFolder(
 export async function removeSessionFromAllFolders(
   sessionId: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "DELETE FROM session_folders WHERE session_id = $1",
     [sessionId],
@@ -965,7 +574,7 @@ export async function createTag(
   name: string,
   color: string | null = null,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "INSERT INTO tags (id, name, color) VALUES ($1, $2, $3)",
     [id, name, color],
@@ -987,7 +596,7 @@ export async function getTagByName(name: string): Promise<DbTag | null> {
 }
 
 export async function deleteTag(id: string): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute("DELETE FROM tags WHERE id = $1", [id]);
 }
 
@@ -997,7 +606,7 @@ export async function addSessionTag(
   source: "manual" | "auto" | "ai" = "manual",
   confidence: number | null = null,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     // Same as session_folders: the (session_id, tag_id) PRIMARY KEY survives the
     // CRR migration, so OR IGNORE really does short-circuit the duplicate here.
@@ -1010,7 +619,7 @@ export async function removeSessionTag(
   sessionId: string,
   tagId: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "DELETE FROM session_tags WHERE session_id = $1 AND tag_id = $2",
     [sessionId, tagId],
@@ -1044,7 +653,7 @@ export async function getSessionTagRows(
 // --- Segment CRUD ---
 
 export async function insertSegment(segment: DbSegment): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     `INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, chunk_duration_seconds, confidence, chunk_index, speaker_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
@@ -1078,7 +687,7 @@ export async function updateSegmentText(
   id: string,
   newText: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   // Preserve original text on first edit
   await db.execute(
     `UPDATE segments
@@ -1091,7 +700,7 @@ export async function updateSegmentText(
 }
 
 export async function softDeleteSegment(id: string): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "UPDATE segments SET deleted_at = datetime('now') WHERE id = $1",
     [id],
@@ -1099,7 +708,7 @@ export async function softDeleteSegment(id: string): Promise<void> {
 }
 
 export async function toggleSegmentHidden(id: string): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "UPDATE segments SET hidden = CASE WHEN hidden = 0 THEN 1 ELSE 0 END WHERE id = $1",
     [id],
@@ -1108,7 +717,7 @@ export async function toggleSegmentHidden(id: string): Promise<void> {
 
 export async function softDeleteSegments(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const placeholders = ids.map((_, i) => `$${i + 1}`).join(",");
   await db.execute(
     `UPDATE segments SET deleted_at = datetime('now') WHERE id IN (${placeholders})`,
@@ -1121,7 +730,7 @@ export async function setSegmentsHidden(
   hidden: boolean,
 ): Promise<void> {
   if (ids.length === 0) return;
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const placeholders = ids.map((_, i) => `$${i + 2}`).join(",");
   await db.execute(
     `UPDATE segments SET hidden = $1 WHERE id IN (${placeholders})`,
@@ -1144,7 +753,7 @@ export async function saveNote(
   sessionId: string,
   content: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const existing = await getNote(sessionId);
   if (existing) {
     await db.execute(
@@ -1164,7 +773,7 @@ export async function createNoteVersion(
   noteId: string,
   content: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const id = crypto.randomUUID();
   await db.execute(
     "INSERT INTO note_versions (id, note_id, content) VALUES ($1, $2, $3)",
@@ -1211,8 +820,10 @@ export interface DictationSearchResult {
  * Tokenises on whitespace, drops FTS5 special characters from each token,
  * appends `*` for prefix matching, and joins tokens with implicit AND.
  * Returns null if no usable token survives — callers should short-circuit.
+ * `crates/yapstack-library` applies the same rule; its
+ * `vectors/fts_match.json` is the contract both test against.
  */
-function toFts5Match(query: string): string | null {
+export function toFts5Match(query: string): string | null {
   const tokens = query
     .trim()
     .split(/\s+/)
@@ -1227,7 +838,7 @@ export async function searchSegments(
 ): Promise<SearchResult[]> {
   const match = toFts5Match(query);
   if (!match) return [];
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const rows = await db.select<
     {
       session_id: string;
@@ -1270,7 +881,7 @@ export async function searchNotes(
 ): Promise<SearchResult[]> {
   const match = toFts5Match(query);
   if (!match) return [];
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const rows = await db.select<
     { session_id: string; content: string; title: string }[]
   >(
@@ -1296,7 +907,7 @@ export async function searchSessionsByTitle(
 ): Promise<SearchResult[]> {
   const match = toFts5Match(query);
   if (!match) return [];
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const rows = await db.select<{ id: string; title: string }[]>(
     `SELECT s.id AS id, s.title AS title
      FROM sessions_fts
@@ -1332,7 +943,7 @@ export async function searchDictations(
 ): Promise<DictationSearchResult[]> {
   const match = toFts5Match(query);
   if (!match) return [];
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const rows = await db.select<
     {
       id: string;
@@ -1372,7 +983,7 @@ export async function searchDictations(
 export async function reorderFolders(
   updates: { id: string; sort_order: number }[],
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   for (const { id, sort_order } of updates) {
     await db.execute(
       "UPDATE folders SET sort_order = $1, updated_at = datetime('now') WHERE id = $2",
@@ -1386,7 +997,7 @@ export async function reorderFolders(
 export async function listSessionAudioParts(
   sessionId: string,
 ): Promise<DbAudioPart[]> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   return await db.select<DbAudioPart[]>(
     "SELECT * FROM session_audio_parts WHERE session_id = $1 ORDER BY part_index ASC",
     [sessionId],
@@ -1398,7 +1009,7 @@ export async function listSessionAudioParts(
  * bulk-delete flows to avoid an N+1 of `listSessionAudioParts` per session.
  */
 export async function listAllAudioPartPaths(): Promise<string[]> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const rows = await db.select<{ file_path: string }[]>(
     "SELECT file_path FROM session_audio_parts",
   );
@@ -1406,7 +1017,7 @@ export async function listAllAudioPartPaths(): Promise<string[]> {
 }
 
 export async function insertAudioPart(part: DbAudioPart): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     `INSERT INTO session_audio_parts (
        id, session_id, part_index, file_path, format,
@@ -1431,7 +1042,7 @@ export async function insertAudioPart(part: DbAudioPart): Promise<void> {
  * Segment offset base.
  */
 export async function nextAudioPartIndex(sessionId: string): Promise<number> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const rows = await db.select<{ count: number }[]>(
     "SELECT COUNT(*) AS count FROM session_audio_parts WHERE session_id = $1",
     [sessionId],
@@ -1444,7 +1055,7 @@ export async function nextAudioPartIndex(sessionId: string): Promise<number> {
  * `offset_base_seconds` for resumed Segments so their offsets stay continuous.
  */
 export async function sumAudioPartsDuration(sessionId: string): Promise<number> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   const rows = await db.select<{ total: number | null }[]>(
     "SELECT SUM(duration_seconds) AS total FROM session_audio_parts WHERE session_id = $1",
     [sessionId],
@@ -1458,7 +1069,7 @@ export async function createManualSession(
   id: string,
   title: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "INSERT INTO sessions (id, title, source, status, session_type) VALUES ($1, $2, 'MicOnly', 'completed', 'manual')",
     [id, title],
@@ -1468,7 +1079,7 @@ export async function createManualSession(
 // --- Chat messages ---
 
 export async function insertChatMessage(msg: DbChatMessage): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     `INSERT INTO chat_messages
        (id, context_key, session_id, role, content, action, tool_calls,
@@ -1494,7 +1105,7 @@ export async function insertChatMessage(msg: DbChatMessage): Promise<void> {
 export async function getChatMessages(
   contextKey: string,
 ): Promise<DbChatMessage[]> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   // (send_id, sequence) is the load-bearing order. Fall back to created_at
   // for legacy pre-v14 rows where sequence is NULL — COALESCE so nulls sort
   // first within their send group, matching insertion order.
@@ -1511,7 +1122,7 @@ export async function updateChatMessageContent(
   content: string,
   toolCalls: string | null = null,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "UPDATE chat_messages SET content = $1, tool_calls = $2 WHERE id = $3",
     [content, toolCalls, id],
@@ -1521,7 +1132,7 @@ export async function updateChatMessageContent(
 export async function deleteChatMessages(
   contextKey: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "DELETE FROM chat_messages WHERE context_key = $1",
     [contextKey],
@@ -1564,7 +1175,7 @@ export async function markToolCallsAsUndone(
   callIds: string[],
 ): Promise<void> {
   if (callIds.length === 0) return;
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
 
   // 1. Rewrite tool result rows for the undone calls.
   const undoneContent = "(undone by user)";
@@ -1615,73 +1226,99 @@ export async function markToolCallsAsUndone(
   }
 }
 
-// --- Chat context settings (per-chat Profile override) ---
+// --- Chat context settings (per-chat model override) ---
 
-/**
- * Returns the explicit Profile override for a chat context, or null if the
- * context has no row (in which case callers should fall back to the live
- * Chat assignment from AIConfig).
- */
-export async function getChatContextProfileId(
-  contextKey: string,
-): Promise<string | null> {
-  const db = await getPatchedDb();
-  const rows = await db.select<{ profile_id: string | null }[]>(
-    "SELECT profile_id FROM chat_context_settings WHERE context_key = $1 LIMIT 1",
-    [contextKey],
-  );
-  return rows[0]?.profile_id ?? null;
+function parseModelRef(text: string | null): ModelRef | null {
+  if (text === null) return null;
+  const v = JSON.parse(text) as Partial<ModelRef>;
+  return typeof v.kind === "string" && typeof v.label === "string" && typeof v.model === "string"
+    ? { kind: v.kind, label: v.label, model: v.model }
+    : null;
 }
 
 /**
- * Persist a per-chat Profile override. Passing `null` writes a NULL row
- * (treated as "use default" on read). Use `clearChatContextProfile` to
- * remove the row entirely.
+ * The chat-bar override for a chat context, or null when the context follows
+ * the defaults.
  */
-export async function setChatContextProfileId(
-  contextKey: string,
-  profileId: string | null,
-): Promise<void> {
-  const db = await getPatchedDb();
+export async function getChatContextModelRef(contextKey: string): Promise<ModelRef | null> {
+  const db = await getReadyDb();
+  const rows = await db.select<{ model_ref: string | null }[]>(
+    "SELECT model_ref FROM chat_context_settings WHERE context_key = $1 LIMIT 1",
+    [contextKey],
+  );
+  return parseModelRef(rows[0]?.model_ref ?? null);
+}
+
+export async function setChatContextModelRef(contextKey: string, ref: ModelRef): Promise<void> {
+  const db = await getReadyDb();
   await db.execute(
-    `INSERT INTO chat_context_settings (context_key, profile_id, updated_at)
+    `INSERT INTO chat_context_settings (context_key, model_ref, updated_at)
      VALUES ($1, $2, $3)
      ON CONFLICT(context_key) DO UPDATE SET
-       profile_id = excluded.profile_id,
+       model_ref = excluded.model_ref,
        updated_at = excluded.updated_at`,
-    [contextKey, profileId, new Date().toISOString()],
+    [contextKey, JSON.stringify(ref), new Date().toISOString()],
   );
 }
 
-/** Remove a chat's profile override entirely (reverts to the live default). */
-export async function clearChatContextProfile(
-  contextKey: string,
+/** Remove a chat's override, so it follows the defaults again. */
+export async function clearChatContextModelRef(contextKey: string): Promise<void> {
+  const db = await getReadyDb();
+  await db.execute("DELETE FROM chat_context_settings WHERE context_key = $1", [contextKey]);
+}
+
+/**
+ * One-time v35 backfill: translate each row's `profile_id` into `model_ref`
+ * through the keyless Profile → reference map, then null `profile_id`. A row
+ * whose Profile is unknown is deleted: it already followed the defaults,
+ * because the send path skipped a dangling Profile override. Safe to re-run
+ * after an interruption, because translated rows no longer carry a
+ * `profile_id`.
+ */
+export async function backfillChatContextModelRefs(
+  refsByProfileId: Record<string, ModelRef>,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
+  const rows = await db.select<{ context_key: string; profile_id: string }[]>(
+    "SELECT context_key, profile_id FROM chat_context_settings WHERE profile_id IS NOT NULL",
+  );
+  for (const { context_key, profile_id } of rows) {
+    const ref = refsByProfileId[profile_id];
+    if (ref) {
+      await db.execute(
+        "UPDATE chat_context_settings SET model_ref = $1, profile_id = NULL WHERE context_key = $2",
+        [JSON.stringify(ref), context_key],
+      );
+    } else {
+      await db.execute("DELETE FROM chat_context_settings WHERE context_key = $1", [context_key]);
+    }
+  }
   await db.execute(
-    "DELETE FROM chat_context_settings WHERE context_key = $1",
-    [contextKey],
+    "DELETE FROM chat_context_settings WHERE profile_id IS NULL AND model_ref IS NULL",
   );
 }
 
 /**
- * Remove every per-chat override that points at a given Profile. Called when a
- * Profile (or a Connection's dependent Profiles) is deleted — without this,
- * stale overrides would keep targeting a non-existent Profile and chat would
- * fail instead of falling back to the live Chat assignment.
- *
- * Note this matches on `profile_id`, not `context_key`: the rows we want are
- * "any chat whose override IS this profile," which is the opposite column from
- * the per-chat getters above.
+ * Move every chat override that names provider `from` to provider `to`. Runs
+ * in the same user step as renaming a provider, the one action that rewrites
+ * stored choices.
  */
-export async function clearChatContextProfilesByProfileId(
-  profileId: string,
+export async function moveChatContextModelRefs(
+  from: Pick<ModelRef, "kind" | "label">,
+  to: Pick<ModelRef, "kind" | "label">,
 ): Promise<void> {
-  const db = await getPatchedDb();
-  await db.execute(
-    "DELETE FROM chat_context_settings WHERE profile_id = $1",
-    [profileId],
+  const db = await getReadyDb();
+  const rows = await db.select<{ context_key: string; model_ref: string }[]>(
+    "SELECT context_key, model_ref FROM chat_context_settings WHERE model_ref IS NOT NULL",
   );
+  for (const row of rows) {
+    const ref = parseModelRef(row.model_ref);
+    if (!ref || ref.kind !== from.kind || ref.label !== from.label) continue;
+    await db.execute(
+      "UPDATE chat_context_settings SET model_ref = $1 WHERE context_key = $2",
+      [JSON.stringify({ ...ref, kind: to.kind, label: to.label }), row.context_key],
+    );
+  }
 }
 
 // --- Dictation history ---
@@ -1704,7 +1341,7 @@ export interface DbDictationHistory {
 export async function insertDictationHistory(
   entry: Omit<DbDictationHistory, "created_at">,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     `INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, ai_enabled, ai_prompt, output_action, wav_file_path, wav_duration_seconds, session_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
@@ -1753,12 +1390,12 @@ export async function getDictationHistoryEntry(
 export async function deleteDictationHistoryEntry(
   id: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute("DELETE FROM dictation_history WHERE id = $1", [id]);
 }
 
 export async function clearDictationHistory(): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute("DELETE FROM dictation_history");
 }
 
@@ -1766,7 +1403,7 @@ export async function updateDictationHistorySessionId(
   id: string,
   sessionId: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "UPDATE dictation_history SET session_id = $1 WHERE id = $2",
     [sessionId, id],
@@ -1778,7 +1415,7 @@ export async function updateDictationHistorySessionId(
 export async function clearDictationSessionLink(
   sessionId: string,
 ): Promise<void> {
-  const db = await getPatchedDb();
+  const db = await getReadyDb();
   await db.execute(
     "UPDATE dictation_history SET session_id = NULL WHERE session_id = $1",
     [sessionId],

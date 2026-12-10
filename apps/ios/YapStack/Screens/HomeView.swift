@@ -6,7 +6,7 @@ struct HomeView: View {
     @Environment(CaptureModel.self) private var model
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @State private var filter = LibraryFilter.all
-    @State private var path: [Recording.ID] = []
+    @State private var path: [LibraryEntry.ID] = []
     /// A meeting keeps recording when its recorder is minimized to the live capsule.
     @State private var isMeetingMinimized = false
     #if DEBUG
@@ -42,7 +42,7 @@ struct HomeView: View {
                         }
                     }
                 }
-                .navigationDestination(for: Recording.ID.self) { id in
+                .navigationDestination(for: LibraryEntry.ID.self) { id in
                     RecordingDetailView(id: id)
                 }
                 #if DEBUG
@@ -63,11 +63,11 @@ struct HomeView: View {
             settingsOnLaunch = UserDefaults.standard.string(forKey: "openSettings")
             if let file = UserDefaults.standard.string(forKey: "transcribeFile"),
                let id = model.importForTranscription(from: URL(filePath: file)) {
-                path = [id]
+                path = [id.uuidString.lowercased()]
             }
             if let index = Int(UserDefaults.standard.string(forKey: "openRecording") ?? ""),
-               model.recordings.indices.contains(index) {
-                path = [model.recordings[index].id]
+               model.items.indices.contains(index) {
+                path = [model.items[index].id]
             }
         }
         #endif
