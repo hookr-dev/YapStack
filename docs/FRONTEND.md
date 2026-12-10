@@ -18,15 +18,47 @@ Styling is [Tailwind v4](https://tailwindcss.com) with **config-in-CSS**. There 
 
 All colors use [OKLch](https://oklch.com). Runtime values are defined twice: once on `:root` (light), once on `.dark`. Do not inline hex values in components — always consume the tokens.
 
+The design system is locked: [`DESIGN.md`](./DESIGN.md) gives every token's light and dark value, role, allowed and banned uses, and the steps to change one. Any token add, change or remove needs an entry in `apps/desktop/design-tokens.manifest.json` with a `why` and the owner's review; `src/design-tokens.test.ts` fails `pnpm check` otherwise.
+
 | Group | Tokens |
 | --- | --- |
 | Surface | `--background`, `--foreground`, `--card`, `--card-foreground`, `--popover`, `--popover-foreground` |
 | Primary | `--primary`, `--primary-foreground` |
 | Secondary / muted / accent | `--secondary`, `--secondary-foreground`, `--muted`, `--muted-foreground`, `--accent`, `--accent-foreground` |
 | Destructive | `--destructive` |
+| Status | `--ready`, `--capture`, `--listening` |
+| Record | `--record` |
+| Chat and transcript bubbles | `--chat-bubble`, `--chat-bubble-foreground` |
+| Note editor accent | `--note-accent`, `--note-accent-foreground` |
+| Categories (speakers, result kinds) | `--category-1` … `--category-4` |
+| Scrim | `--overlay` |
 | Form | `--border`, `--input`, `--ring` |
 | Charts | `--chart-1` … `--chart-5` |
 | Sidebar | `--sidebar`, `--sidebar-foreground`, `--sidebar-primary`, `--sidebar-primary-foreground`, `--sidebar-accent`, `--sidebar-accent-foreground`, `--sidebar-border`, `--sidebar-ring` |
+
+### Color rules
+
+- **Primary is ink.** `--primary` is near-black in light and near-white in dark. Primary buttons, the switch, slider, progress and tooltip look the same in both themes and carry no hue (owner ruling 1, 2026-12-04: dark-theme controls stay near-white).
+- **Amber means capture in progress.** `capture` is for a recording session or an active dictation: dots, rings and tints on presence surfaces. Never use amber for warnings, badges, categories, focus or emphasis. The other ambers are the dark-mode chat bubble and note editor accent below.
+- **Red means error, or Record.** `destructive` is for failures and destructive actions. `record` is the red of the Record action: the session header's recording timer and stop pill, and Resume recording in the audio player (owner ruling 5). The session list's live dot stays `capture`. It is its own token so the Record control can be tuned without touching errors. No other live-recording surface uses red.
+- **Chat and transcript bubbles keep their own colour.** `chat-bubble` and `chat-bubble-foreground` fill the user's messages in the AI chat and the mic ("you") bubbles in the transcript, with their highlight rings: ink in light, amber in dark. The transcript's "Processing prior audio" dot, the "Jump to current" button and the chat context pills use it too (owner ruling 1). They don't follow `primary`.
+- **The note editor keeps its own accent.** `note-accent` and `note-accent-foreground` colour links and checked task-list checkboxes in the note editor (and the checkbox hover border): ink in light, amber in dark. They don't follow `primary`.
+- **Ready is green.** When Rewind is on and nothing is wrong, the status dot is `ready`, a calm green, beside the word Ready; the tooltip or status card says what Rewind is keeping (owner ruling 2026-12-04: green Ready dot restored). `ready` is for that dot and its matching glyph only: never warnings, buttons, text or fills. Live traces and Rewind's fill stay `listening`, a neutral ink with no pulse. Working states (loading, transcribing, saving) use `muted-foreground`, optionally with `animate-pulse` or a spinner.
+- **No success hue.** Brief outcomes such as Pasted or Copied are ink (`foreground`). The `success` token was deleted (owner ruling 6); `ready` is the one green and means only on-and-healthy.
+- **Warnings are ink with an icon.** A warning is `foreground` text with an `AlertTriangle` or `ShieldAlert` on a neutral surface (the default `Alert`, or `bg-muted/40`). A failure is `destructive`. There is no warning hue (owner ruling 7).
+- **Categories use the category set.** Speakers and search-result kinds use `category-1` … `category-4` (blue, green, rose, teal) as text or a `/10`–`/15` tint with a `/30` border. None is amber (owner ruling 7).
+- **Focus is neutral.** `--ring` is neutral ink in both themes and no surface overrides it (owner ruling 2).
+- **Scrims use `overlay`.** Dialog, sheet and palette scrims are `bg-overlay/<alpha>`, warm charcoal in both themes. This is the recommended option; the owner has not ruled on it yet.
+- Color is never the only signal. Status text sits next to the dot or ring, and amber or green text on a light surface fails contrast, so labels stay `text-foreground` or `text-muted-foreground` beside an amber or green dot. `record` is dark enough in light (about 4.5:1 on its own 15% tint) to be used as text.
+- No inline `rgba()` glows or `border-white/[…]` on overlays. Use `border-border` and the shadow scale.
+
+### Type floor
+
+Nothing renders below **11px**. `text-2xs` (11px, in `@theme`) is the smallest size, for badges, kbd hints and tabular meta. `text-xs` (12px) is secondary text, `text-sm` (14px) is body. Don't add `text-[9px]` or `text-[10px]`; carry hierarchy with color and weight instead.
+
+### Motion
+
+`--duration-state` (200ms) and `--ease-state` live on `:root`. State changes such as a label or ring swap use `transition-colors duration-(--duration-state) ease-(--ease-state)`; CSS animations use `var(--duration-state) var(--ease-state)`. Under `prefers-reduced-motion: reduce` the duration is 0ms, so anything on the token stops animating with no extra code.
 
 ### Radius scale
 
@@ -83,7 +115,7 @@ All 25 shadcn-style primitives live under [`apps/desktop/src/components/ui/`](..
 | `textarea.tsx` | Multi-line text field |
 | `tooltip.tsx` | Hover / focus tips |
 
-**Adding a new primitive:** prefer `npx shadcn add <name>` so the wrapper inherits the project's token conventions. Hand-rolling is fine for app-specific composites (e.g. `ContextPill`, `ModelPickerPill` under `components/chat/`) — those don't belong in `ui/`.
+**Adding a new primitive:** prefer `npx shadcn add <name>` so the wrapper inherits the project's token conventions. Hand-rolling is fine for app-specific composites (e.g. `ContextPill` and `ChatModelPill` under `components/chat/`, `ModelPicker` under `components/ai/`) — those don't belong in `ui/`.
 
 ### Settings slot cards
 
@@ -91,7 +123,7 @@ Repeatable per-item config cards in the Settings tabs (Dictation slots, Insights
 
 - **Card:** `rounded-lg border p-3 space-y-2`.
 - **Row 1 — identity:** `flex items-center justify-between gap-2` → a compact name `<input>` (`h-6 text-xs font-medium rounded border border-border bg-transparent px-2 max-w-[160px]`) on the left, a `Trash2` delete button (`h-3 w-3`, muted → `hover:text-destructive`) on the right.
-- **Row 2 — controls:** `flex items-center justify-between gap-3`. Each control is its own group — `flex items-center gap-1.5 shrink-0` — with an `text-[11px] text-muted-foreground` label followed by a compact control (`Select` triggers are `!h-6 … text-[11px] px-2 py-0`; AI assignment is `<ProfilePicker variant="pill">`). **Use `justify-between` to spread the groups edge-to-edge — do not left-pack with `flex-wrap`/`gap-x-*`.** This even distribution is the signature of the pattern.
+- **Row 2 — controls:** `flex items-center justify-between gap-3`. Each control is its own group — `flex items-center gap-1.5 shrink-0` — with an `text-[11px] text-muted-foreground` label followed by a compact control (`Select` triggers are `!h-6 … text-[11px] px-2 py-0`; the AI model is `<ModelPicker>` from `components/ai/`, the one picker used wherever a model is chosen). **Use `justify-between` to spread the groups edge-to-edge — do not left-pack with `flex-wrap`/`gap-x-*`.** This even distribution is the signature of the pattern.
 - **Body — freeform:** a full-width `textarea` (`w-full rounded-md border bg-muted/50 px-2.5 py-1.5 text-xs resize-none`), shown always or conditionally.
 
 Tab chrome around the cards also matches: a master `Switch` header row (`flex items-center justify-between`), `Separator`s between sections, a `text-xs text-muted-foreground` section label above the card list, and a full-width outline `Button` (`Plus` icon) to add a new card.
@@ -100,7 +132,7 @@ Tab chrome around the cards also matches: a master `Switch` header row (`flex it
 
 Rich-text styling lives in `@layer components` of `index.css`:
 
-- `.tiptap-editor` — headings, lists, blockquotes, code, task lists, segment-ref pills (`span[data-segment-ref]`), link hover, highlight `<mark>`. Themed checklist checkboxes (accent fill, contrast checkmark, focus-visible ring, first-line alignment) and a 5-color highlight palette (yellow/green/blue/purple/red) stored as CSS variable references so highlights re-theme automatically across light/dark. Used by `NoteEditor`.
+- `.tiptap-editor` — headings, lists, blockquotes, code, task lists, segment-ref pills (`span[data-segment-ref]`), link hover, highlight `<mark>`. Themed checklist checkboxes (`note-accent` fill, contrast checkmark, focus-visible ring, first-line alignment) and a 5-color highlight palette (yellow/green/blue/purple/red) stored as CSS variable references so highlights re-theme automatically across light/dark. Used by `NoteEditor`.
 - `.ai-chat-markdown` — smaller type scale, compact margins. Used by the chat response bubble. Headings are intentionally demoted in size (`h1` → `0.875rem`) and the system prompts tell the model to prefer `**bold**` over `#` headings.
 
 **Toolbar / bubble-menu split** mirrors Notion / Linear / Novel:
@@ -203,7 +235,7 @@ Dictation and recording-indicator are real Tauri WebviewWindows. On macOS they a
 
 ## Conventions
 
-- **Token discipline.** No inline hex. If you need a new color, add a token in `index.css` first.
+- **Token discipline.** No inline hex. If you need a new color, propose a token in `index.css` with a manifest entry and a why — see [`DESIGN.md`](./DESIGN.md) § Changing the system.
 - **One icon set.** `lucide-react` throughout. Don't import emoji, heroicons, or inline SVGs for iconography.
 - **State locality.** Component-local state first; reach for the Zustand store only for cross-component or persisted state. Derived state belongs in selectors, not effects.
 - **DB reads are async.** There is no query cache. If you're reading the same data in two components, lift it into the store or into a single parent — don't double-fetch.

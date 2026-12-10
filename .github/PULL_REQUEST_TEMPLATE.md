@@ -36,3 +36,4 @@ Thanks for the PR. A few quick reminders before you submit:
 - [ ] CHANGELOG.md updated (or change is not user-visible)
 - [ ] Docs updated if behavior or APIs changed
 - [ ] No secrets, PII, or large binaries committed
+- [ ] Design tokens or DESIGN.md changed? Link the justification.

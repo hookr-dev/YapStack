@@ -3,6 +3,7 @@ import { log } from "./logger";
 import { commands } from "./tauri";
 import { stripHtml } from "./utils";
 import { enqueueAudioForDictation } from "./sync";
+import type { ModelRef } from "./ai";
 
 // --- Types ---
 
@@ -1225,73 +1226,99 @@ export async function markToolCallsAsUndone(
   }
 }
 
-// --- Chat context settings (per-chat Profile override) ---
+// --- Chat context settings (per-chat model override) ---
 
-/**
- * Returns the explicit Profile override for a chat context, or null if the
- * context has no row (in which case callers should fall back to the live
- * Chat assignment from AIConfig).
- */
-export async function getChatContextProfileId(
-  contextKey: string,
-): Promise<string | null> {
-  const db = await getReadyDb();
-  const rows = await db.select<{ profile_id: string | null }[]>(
-    "SELECT profile_id FROM chat_context_settings WHERE context_key = $1 LIMIT 1",
-    [contextKey],
-  );
-  return rows[0]?.profile_id ?? null;
+function parseModelRef(text: string | null): ModelRef | null {
+  if (text === null) return null;
+  const v = JSON.parse(text) as Partial<ModelRef>;
+  return typeof v.kind === "string" && typeof v.label === "string" && typeof v.model === "string"
+    ? { kind: v.kind, label: v.label, model: v.model }
+    : null;
 }
 
 /**
- * Persist a per-chat Profile override. Passing `null` writes a NULL row
- * (treated as "use default" on read). Use `clearChatContextProfile` to
- * remove the row entirely.
+ * The chat-bar override for a chat context, or null when the context follows
+ * the defaults.
  */
-export async function setChatContextProfileId(
-  contextKey: string,
-  profileId: string | null,
-): Promise<void> {
+export async function getChatContextModelRef(contextKey: string): Promise<ModelRef | null> {
+  const db = await getReadyDb();
+  const rows = await db.select<{ model_ref: string | null }[]>(
+    "SELECT model_ref FROM chat_context_settings WHERE context_key = $1 LIMIT 1",
+    [contextKey],
+  );
+  return parseModelRef(rows[0]?.model_ref ?? null);
+}
+
+export async function setChatContextModelRef(contextKey: string, ref: ModelRef): Promise<void> {
   const db = await getReadyDb();
   await db.execute(
-    `INSERT INTO chat_context_settings (context_key, profile_id, updated_at)
+    `INSERT INTO chat_context_settings (context_key, model_ref, updated_at)
      VALUES ($1, $2, $3)
      ON CONFLICT(context_key) DO UPDATE SET
-       profile_id = excluded.profile_id,
+       model_ref = excluded.model_ref,
        updated_at = excluded.updated_at`,
-    [contextKey, profileId, new Date().toISOString()],
+    [contextKey, JSON.stringify(ref), new Date().toISOString()],
   );
 }
 
-/** Remove a chat's profile override entirely (reverts to the live default). */
-export async function clearChatContextProfile(
-  contextKey: string,
+/** Remove a chat's override, so it follows the defaults again. */
+export async function clearChatContextModelRef(contextKey: string): Promise<void> {
+  const db = await getReadyDb();
+  await db.execute("DELETE FROM chat_context_settings WHERE context_key = $1", [contextKey]);
+}
+
+/**
+ * One-time v35 backfill: translate each row's `profile_id` into `model_ref`
+ * through the keyless Profile → reference map, then null `profile_id`. A row
+ * whose Profile is unknown is deleted: it already followed the defaults,
+ * because the send path skipped a dangling Profile override. Safe to re-run
+ * after an interruption, because translated rows no longer carry a
+ * `profile_id`.
+ */
+export async function backfillChatContextModelRefs(
+  refsByProfileId: Record<string, ModelRef>,
 ): Promise<void> {
   const db = await getReadyDb();
+  const rows = await db.select<{ context_key: string; profile_id: string }[]>(
+    "SELECT context_key, profile_id FROM chat_context_settings WHERE profile_id IS NOT NULL",
+  );
+  for (const { context_key, profile_id } of rows) {
+    const ref = refsByProfileId[profile_id];
+    if (ref) {
+      await db.execute(
+        "UPDATE chat_context_settings SET model_ref = $1, profile_id = NULL WHERE context_key = $2",
+        [JSON.stringify(ref), context_key],
+      );
+    } else {
+      await db.execute("DELETE FROM chat_context_settings WHERE context_key = $1", [context_key]);
+    }
+  }
   await db.execute(
-    "DELETE FROM chat_context_settings WHERE context_key = $1",
-    [contextKey],
+    "DELETE FROM chat_context_settings WHERE profile_id IS NULL AND model_ref IS NULL",
   );
 }
 
 /**
- * Remove every per-chat override that points at a given Profile. Called when a
- * Profile (or a Connection's dependent Profiles) is deleted — without this,
- * stale overrides would keep targeting a non-existent Profile and chat would
- * fail instead of falling back to the live Chat assignment.
- *
- * Note this matches on `profile_id`, not `context_key`: the rows we want are
- * "any chat whose override IS this profile," which is the opposite column from
- * the per-chat getters above.
+ * Move every chat override that names provider `from` to provider `to`. Runs
+ * in the same user step as renaming a provider, the one action that rewrites
+ * stored choices.
  */
-export async function clearChatContextProfilesByProfileId(
-  profileId: string,
+export async function moveChatContextModelRefs(
+  from: Pick<ModelRef, "kind" | "label">,
+  to: Pick<ModelRef, "kind" | "label">,
 ): Promise<void> {
   const db = await getReadyDb();
-  await db.execute(
-    "DELETE FROM chat_context_settings WHERE profile_id = $1",
-    [profileId],
+  const rows = await db.select<{ context_key: string; model_ref: string }[]>(
+    "SELECT context_key, model_ref FROM chat_context_settings WHERE model_ref IS NOT NULL",
   );
+  for (const row of rows) {
+    const ref = parseModelRef(row.model_ref);
+    if (!ref || ref.kind !== from.kind || ref.label !== from.label) continue;
+    await db.execute(
+      "UPDATE chat_context_settings SET model_ref = $1 WHERE context_key = $2",
+      [JSON.stringify({ ...ref, kind: to.kind, label: to.label }), row.context_key],
+    );
+  }
 }
 
 // --- Dictation history ---

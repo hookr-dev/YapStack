@@ -1,12 +1,12 @@
 //! `agents.json`: the app-owned switch and per-client views for local agent
-//! access (ADR 0009). Only the app writes it. Readers parse it on every
-//! request and fail closed: a missing, unreadable or unexpected file means
-//! access is off.
+//! access (ADR 0009). Only the app writes it ([`AgentsSettings::save`]).
+//! Readers parse it on every request and fail closed: a missing, unreadable
+//! or unexpected file means access is off.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::View;
 
@@ -32,15 +32,56 @@ pub const KNOWN_CLIENTS: &[&str] = &[
 
 pub const OTHER_CLIENT: &str = "other";
 
-#[derive(Deserialize)]
+/// The whole of `agents.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AgentsFile {
+pub struct AgentsSettings {
     version: u32,
-    enabled: bool,
+    pub enabled: bool,
     #[serde(default)]
-    default_view: View,
+    pub default_view: View,
+    /// Views for clients that don't use the default, keyed by client id.
     #[serde(default)]
-    clients: HashMap<String, View>,
+    pub clients: BTreeMap<String, View>,
+}
+
+impl Default for AgentsSettings {
+    fn default() -> Self {
+        AgentsSettings {
+            version: VERSION,
+            enabled: false,
+            default_view: View::default(),
+            clients: BTreeMap::new(),
+        }
+    }
+}
+
+impl AgentsSettings {
+    /// The file this build can read, if there is one.
+    fn parse(bytes: &[u8]) -> Option<AgentsSettings> {
+        serde_json::from_slice::<AgentsSettings>(bytes)
+            .ok()
+            .filter(|file| file.version == VERSION)
+    }
+
+    /// The settings in `app_dir`, for the app to change. A missing or
+    /// unreadable file reads as the defaults (off), as the server reads it;
+    /// the next save replaces it.
+    pub fn load(app_dir: &Path) -> AgentsSettings {
+        std::fs::read(app_dir.join(AGENTS_FILE))
+            .ok()
+            .and_then(|bytes| AgentsSettings::parse(&bytes))
+            .unwrap_or_default()
+    }
+
+    /// Writes a temp file beside `agents.json` and renames it over the old
+    /// one, so a server never reads half a file.
+    pub fn save(&self, app_dir: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(app_dir)?;
+        let tmp = app_dir.join(format!("{AGENTS_FILE}.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&tmp, app_dir.join(AGENTS_FILE))
+    }
 }
 
 /// Why access is off for this client.
@@ -73,13 +114,9 @@ impl Access {
     }
 
     fn parse(bytes: &[u8], client: &str) -> Access {
-        let file: AgentsFile = match serde_json::from_slice(bytes) {
-            Ok(f) => f,
-            Err(_) => return Access::Off(Off::Unreadable),
-        };
-        if file.version != VERSION {
+        let Some(file) = AgentsSettings::parse(bytes) else {
             return Access::Off(Off::Unreadable);
-        }
+        };
         if !file.enabled {
             return Access::Off(Off::SwitchedOff);
         }
@@ -152,6 +189,35 @@ mod tests {
         assert_eq!(on("some-new-app"), (false, true, false));
         assert_eq!(on(""), (false, true, false));
         assert_eq!(parse(json, "codex"), Access::Off(Off::Disconnected));
+    }
+
+    #[test]
+    fn the_app_saves_what_the_server_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(AgentsSettings::load(dir.path()), AgentsSettings::default());
+        let mut settings = AgentsSettings::load(dir.path());
+        settings.enabled = true;
+        settings.clients.insert(
+            "cursor".into(),
+            View {
+                dictations: false,
+                hidden_folders: vec!["personal".into()],
+                ..View::default()
+            },
+        );
+        settings.save(dir.path()).unwrap();
+        assert_eq!(AgentsSettings::load(dir.path()), settings);
+        match Access::read(dir.path(), "cursor") {
+            Access::On(v) => assert_eq!(v, settings.clients["cursor"]),
+            off => panic!("{off:?}"),
+        }
+        assert_eq!(
+            Access::read(dir.path(), "codex"),
+            Access::On(View::default())
+        );
+
+        std::fs::write(dir.path().join(AGENTS_FILE), "{").unwrap();
+        assert_eq!(AgentsSettings::load(dir.path()), AgentsSettings::default());
     }
 
     #[test]

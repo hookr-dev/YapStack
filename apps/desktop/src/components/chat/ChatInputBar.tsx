@@ -28,7 +28,7 @@ import type { FileAttachment } from "@/lib/ai";
 import type { ActionDefinition } from "@/lib/ai-actions";
 import type { ContextSource } from "@/lib/ai-context";
 import { ContextPill } from "./ContextPill";
-import { ChatProfilePickerPill } from "./ChatProfilePickerPill";
+import { ChatModelPill } from "./ChatModelPill";
 import { useAppStore } from "@/stores/appStore";
 import { toast } from "sonner";
 
@@ -50,7 +50,7 @@ interface ChatInputBarProps {
   messagesExist: boolean;
   isExpanded: boolean;
   setIsExpanded: (value: boolean) => void;
-  /** Chat context key (used by the per-conversation Profile picker). */
+  /** Chat context key (used by the per-conversation model picker). */
   contextKey: string;
 }
 
@@ -186,7 +186,7 @@ export function ChatInputBar({
                             <span className="text-xs font-medium">
                               {actionDef.label}
                             </span>
-                            <span className="text-[10px] text-muted-foreground">
+                            <span className="text-2xs text-muted-foreground">
                               {actionDef.description}
                             </span>
                           </div>
@@ -227,8 +227,8 @@ export function ChatInputBar({
 
       {/* Context pills */}
       <div className="flex items-center gap-1.5 px-2 pb-2.5">
-        <ChatProfilePickerPill contextKey={contextKey} />
-        <span className="text-muted-foreground/30 text-[9px] select-none">|</span>
+        <ChatModelPill contextKey={contextKey} />
+        <span className="text-muted-foreground/30 text-2xs select-none">|</span>
         {sources.map((source) => (
           <ContextPill
             key={source.id}
@@ -246,7 +246,7 @@ export function ChatInputBar({
         {attachments.map((att, i) => (
           <span
             key={i}
-            className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-[9px] text-foreground"
+            className="inline-flex items-center gap-1 rounded-md border border-chat-bubble/30 bg-chat-bubble/5 px-2 py-0.5 text-2xs text-foreground"
           >
             <Paperclip className="h-2.5 w-2.5" />
             {att.name}
@@ -263,7 +263,7 @@ export function ChatInputBar({
         <button
           onClick={handleAttachFile}
           disabled={isStreaming}
-          className="inline-flex items-center gap-1 rounded-md border border-dashed border-muted-foreground/30 px-2 py-0.5 text-[9px] text-muted-foreground hover:border-foreground/40 hover:text-foreground transition-colors disabled:opacity-50"
+          className="inline-flex items-center gap-1 rounded-md border border-dashed border-muted-foreground/30 px-2 py-0.5 text-2xs text-muted-foreground hover:border-foreground/40 hover:text-foreground transition-colors disabled:opacity-50"
         >
           <Plus className="h-2.5 w-2.5" />
           Add file

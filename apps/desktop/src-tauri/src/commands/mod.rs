@@ -7,6 +7,7 @@ pub mod export;
 pub mod live_transcription;
 pub mod logs;
 pub mod permissions;
+pub mod presence;
 pub mod silero_vad;
 pub mod system_volume;
 pub mod transcription;
@@ -78,6 +79,20 @@ pub type BackendReadyState = std::sync::Arc<BackendReadyFlag>;
 #[specta::specta]
 pub fn backend_ready(state: tauri::State<'_, BackendReadyState>) -> bool {
     state.is_ready()
+}
+
+/// The boot sweep's interrupted recording, held until the frontend takes it.
+pub type InterruptedRecordingInbox =
+    std::sync::Arc<std::sync::Mutex<Option<crate::db::InterruptedRecording>>>;
+
+/// Hands over the recording the last run left unfinished, once per launch: a
+/// second call returns `None`.
+#[tauri::command]
+#[specta::specta]
+pub fn take_interrupted_recording(
+    inbox: tauri::State<'_, InterruptedRecordingInbox>,
+) -> Option<crate::db::InterruptedRecording> {
+    inbox.lock().ok()?.take()
 }
 
 #[tauri::command]

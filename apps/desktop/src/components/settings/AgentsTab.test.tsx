@@ -1,0 +1,169 @@
+import { render, screen, cleanup } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  MOCK_AGENT_ACCESS,
+  tauriCoreMock,
+  tauriEventMock,
+  tauriWindowMock,
+  tauriDpiMock,
+  tauriWebviewWindowMock,
+  tauriSqlMock,
+  tauriCommandsMock,
+} from "@/test/tauri-mocks";
+import { commands } from "@/lib/tauri";
+import { AgentsTab } from "./AgentsTab";
+
+vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
+vi.mock("@tauri-apps/api/event", () => tauriEventMock());
+vi.mock("@tauri-apps/api/window", () => tauriWindowMock());
+vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
+vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
+vi.mock("@tauri-apps/plugin-sql", () => tauriSqlMock());
+vi.mock("@/lib/tauri", () => tauriCommandsMock());
+
+const SWITCH = "Let AI apps on this computer read my YapStack library";
+
+describe("AgentsTab", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+  afterEach(cleanup);
+
+  it("is off until the person turns it on, and says what apps can see", async () => {
+    render(<AgentsTab />);
+    const toggle = await screen.findByRole("switch", { name: SWITCH });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText("Status: Off")).toBeInTheDocument();
+    expect(
+      screen.getByText(/including ones synced from your other devices/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/stored unencrypted on this computer/),
+    ).toBeInTheDocument();
+
+    await userEvent.click(toggle);
+    expect(commands.setAgentAccessEnabled).toHaveBeenCalledWith(true);
+    expect(
+      await screen.findByText("Status: On · no app has used it this week"),
+    ).toBeInTheDocument();
+  });
+
+  it("copies an app's setup text and tests its connection", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    render(<AgentsTab />);
+
+    const copyClaudeCode = await screen.findByRole("button", {
+      name: "Copy setup for Claude Code",
+    });
+    await userEvent.click(copyClaudeCode);
+    expect(commands.getAgentSnippet).toHaveBeenCalledWith("claude-code");
+    expect(writeText).toHaveBeenCalledWith(
+      expect.stringContaining("claude mcp add"),
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: "Copied setup for Claude Code",
+      }),
+    ).toBeInTheDocument();
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Test Claude Code" }),
+    );
+    expect(commands.testAgentConnection).toHaveBeenCalledWith("claude-code");
+    expect(
+      await screen.findByText(
+        "Answers · 6 tools · sees transcripts, notes and dictations",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("offers no setup text while running from a disk image", async () => {
+    vi.mocked(commands.getAgentSnippet).mockResolvedValue({
+      status: "ok",
+      data: {
+        kind: "moveToApplications",
+        serverPath: "/Volumes/YapStack/yapstack-mcp",
+      },
+    });
+    render(<AgentsTab />);
+    expect(
+      await screen.findByText(
+        /Move YapStack to your Applications folder first/,
+      ),
+    ).toBeInTheDocument();
+    for (const button of screen.getAllByRole("button", {
+      name: /^Copy setup for /,
+    })) {
+      expect(button).toBeDisabled();
+    }
+  });
+
+  it("keeps the last kind on, so a view never sees nothing", async () => {
+    vi.mocked(commands.getAgentAccess).mockResolvedValue({
+      status: "ok",
+      data: {
+        ...MOCK_AGENT_ACCESS,
+        defaultView: {
+          ...MOCK_AGENT_ACCESS.defaultView,
+          transcripts: false,
+          dictations: false,
+        },
+      },
+    });
+    render(<AgentsTab />);
+    const [notes] = await screen.findAllByRole("switch", { name: "Notes" });
+    expect(notes).toBeChecked();
+    expect(notes).toBeDisabled();
+    expect(
+      screen.getByText("One kind stays on. To share nothing, turn access off."),
+    ).toBeInTheDocument();
+
+    const [transcripts] = screen.getAllByRole("switch", {
+      name: "Meeting and session transcripts",
+    });
+    await userEvent.click(transcripts);
+    expect(commands.setAgentView).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        transcripts: true,
+        notes: true,
+        dictations: false,
+      }),
+    );
+  });
+
+  it("lists recent requests without content, and clears them", async () => {
+    vi.mocked(commands.getAgentActivity).mockResolvedValue({
+      status: "ok",
+      data: {
+        recent: [
+          {
+            at: new Date().toISOString(),
+            client: "claude-code",
+            kind: "tool",
+            name: "search_library",
+            ok: true,
+            results: 4,
+          },
+        ],
+        clientsThisWeek: ["claude-code"],
+      },
+    });
+    render(<AgentsTab />);
+    expect(
+      await screen.findByText("searched the library · 4 results"),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("Claude Code").length).toBeGreaterThan(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(commands.clearAgentActivity).toHaveBeenCalled();
+    expect(
+      await screen.findByText(/No app has read your library yet/),
+    ).toBeInTheDocument();
+  });
+});
