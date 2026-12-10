@@ -1,10 +1,13 @@
 import AVFoundation
 import Observation
+import os
 import YapCore
 
 /// The warm dictation session the keyboard dictates through. While it lasts the app holds the
 /// microphone, with a Live Activity saying so, and keeps audio only between a request and its
-/// Stop. The text is transcribed on this iPhone and posted to the keyboard through the App Group.
+/// Stop. Other apps' audio keeps playing throughout: dictations start and stop while the app is in
+/// the background, where iOS lets an app mix with other audio but not pause it. The text is
+/// transcribed on this iPhone and posted to the keyboard through the App Group.
 @Observable @MainActor
 final class DictationSession {
     /// Nil while there is no session.
@@ -252,6 +255,7 @@ final class DictationSession {
 /// file is being written. Its state is shared between the main actor and AVAudioEngine's tap
 /// queue (not the real-time render thread), so a lock is fine here.
 private final class DictationInput: @unchecked Sendable {
+    private let log = Logger(subsystem: "dev.yapstack.app", category: "dictation-session")
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var file: AVAudioFile?
@@ -270,7 +274,10 @@ private final class DictationInput: @unchecked Sendable {
 
     func open() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record, mode: .default)
+        // Mixing, so arming doesn't stop music that nothing would restart until the session ends.
+        // Speaker and A2DP keep that music where it was playing; the input stays the built-in
+        // or wired microphone, since Bluetooth HFP isn't allowed.
+        try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true)
         engine.inputNode.installTap(onBus: 0, bufferSize: 2_048, format: nil) { [weak self] buffer, _ in
             self?.process(buffer)
@@ -287,7 +294,11 @@ private final class DictationInput: @unchecked Sendable {
     func close() {
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            log.error("audio session deactivation failed: \((error as NSError).code, privacy: .public)")
+        }
     }
 
     func startWriting(to url: URL) throws {
