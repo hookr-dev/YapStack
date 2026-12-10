@@ -152,7 +152,7 @@ function LanguagesSection() {
           </CollapsibleTrigger>
         </p>
         <CollapsibleContent>
-          <p className="max-w-[58ch] text-2xs/3.5 text-pretty text-muted-foreground">
+          <p className="max-w-[58ch] text-xs/4 text-pretty text-muted-foreground">
             {languages.join(", ")}
           </p>
         </CollapsibleContent>
@@ -273,7 +273,7 @@ function FlowStep({
           {status && (
             <span
               className={cn(
-                "text-2xs",
+                "text-xs",
                 dot === "error" ? "text-destructive" : "text-muted-foreground",
               )}
             >
@@ -281,9 +281,9 @@ function FlowStep({
             </span>
           )}
         </p>
-        <p className="max-w-[58ch] text-2xs/3.5 text-pretty text-muted-foreground">{detail}</p>
+        <p className="max-w-[58ch] text-xs/4 text-pretty text-muted-foreground">{detail}</p>
         {note && (
-          <p role="status" className="max-w-[58ch] text-2xs/3.5 text-pretty text-muted-foreground">
+          <p role="status" className="max-w-[58ch] text-xs/4 text-pretty text-muted-foreground">
             {note}
           </p>
         )}

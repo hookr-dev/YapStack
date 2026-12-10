@@ -126,7 +126,7 @@ export function SpeechDetails() {
                   className="h-1.5 w-24"
                 />
               ) : isActive ? (
-                <span className="text-2xs text-muted-foreground">In use</span>
+                <span className="text-xs text-muted-foreground">In use</span>
               ) : model.downloaded ? (
                 canDelete && (
                   <Button

@@ -2,8 +2,9 @@ import { useId, type ReactNode } from "react";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 
-/// A titled run of setting rows. Whitespace, not a box, sets it apart. `id`
-/// is the search index id when the whole section is one indexed row.
+/// A titled run of setting rows. Whitespace and a foreground heading, not a
+/// box, set it apart. `id` is the search index id when the whole section is
+/// one indexed row.
 export function SettingsSection({
   id,
   title,
@@ -24,20 +25,23 @@ export function SettingsSection({
     <section
       data-setting-id={id}
       aria-labelledby={title ? headingId : undefined}
-      className={cn("mt-6.5", title ? "first:mt-5" : "first:mt-0", className)}
+      className={cn("mt-9", title ? "first:mt-5" : "first:mt-0", className)}
     >
       {title && (
-        <h3
-          id={headingId}
-          className="mb-0.5 flex items-baseline gap-2 font-medium text-muted-foreground"
-        >
-          {title}
-          {description && <span className="text-2xs font-normal">{description}</span>}
-        </h3>
+        <div className="mb-1">
+          <h3 id={headingId} className="font-semibold">
+            {title}
+          </h3>
+          {description && (
+            <p className="mt-0.5 max-w-[60ch] text-xs/4 text-pretty text-muted-foreground">
+              {description}
+            </p>
+          )}
+        </div>
       )}
       {children}
       {footer && (
-        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-2xs/3.5 text-muted-foreground">
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs/4 text-muted-foreground">
           {footer}
         </div>
       )}
@@ -72,14 +76,14 @@ export function SettingRow({
   return (
     <div
       data-setting-id={id}
-      className={cn("flex min-h-8.5 items-start gap-5 py-2", inset && "pl-5", className)}
+      className={cn("flex min-h-10 items-start gap-6 py-2.5", inset && "pl-5", className)}
     >
       <div className="min-w-0 flex-1 pt-0.5">
         <div className="flex items-center gap-1">
           {htmlFor ? (
             <Label
               htmlFor={htmlFor}
-              className="text-sm font-normal"
+              className="text-sm/5 font-normal"
             >
               {label}
             </Label>
@@ -91,12 +95,12 @@ export function SettingRow({
         {description && <SettingDescription>{description}</SettingDescription>}
         {children}
       </div>
-      {control && <div className="flex min-h-5.5 flex-none items-center gap-2">{control}</div>}
+      {control && <div className="flex min-h-6 flex-none items-center gap-2">{control}</div>}
     </div>
   );
 }
 
-/// The muted 11px line under a setting's label.
+/// The muted 12px line under a setting's label.
 export function SettingDescription({
   className,
   children,
@@ -105,7 +109,7 @@ export function SettingDescription({
   children: ReactNode;
 }) {
   return (
-    <div className={cn("mt-0.5 max-w-[58ch] text-2xs/3.5 text-pretty text-muted-foreground", className)}>
+    <div className={cn("mt-0.5 max-w-[60ch] text-xs/4 text-pretty text-muted-foreground", className)}>
       {children}
     </div>
   );

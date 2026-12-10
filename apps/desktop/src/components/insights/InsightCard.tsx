@@ -69,7 +69,7 @@ export function InsightCard({
             density="compact"
             value={insight.name}
             onChange={(e) => onUpdate(insight.id, { name: e.target.value })}
-            className="-my-1 -ml-2 w-44 border-transparent font-medium hover:border-input data-[density=compact]:bg-transparent"
+            className="-my-1 -ml-2 w-44 border-transparent font-semibold hover:border-input data-[density=compact]:text-sm data-[density=compact]:bg-transparent"
           />
         }
         description={describeTrigger(resolveTriggerConfig(insight))}
@@ -126,7 +126,7 @@ export function InsightCard({
       />
       <SettingRow
         inset
-        label="AI"
+        label="Model"
         control={
           <ModelPicker
             ariaLabel={`Model for ${insight.name}`}

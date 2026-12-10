@@ -37,7 +37,7 @@ function YourData() {
       <SettingRow
         id="clear-all-sessions"
         label="Delete all sessions"
-        description="Permanently delete all sessions and transcripts"
+        description="Permanently deletes every session and transcript."
         control={
           <AlertDialog>
             <AlertDialogTrigger asChild>

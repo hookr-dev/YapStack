@@ -292,13 +292,13 @@ export function ShortcutsTab() {
   return (
     <div data-setting-id="shortcuts">
       <SettingRow
-        label="Keyboard Shortcuts"
-        description="Click a binding to rebind. Global shortcuts work even when the app is in the background."
+        label="Keyboard shortcuts"
+        description="Click a shortcut to change it. Global shortcuts work in any app."
         control={
           hasAnyOverride && (
             <Button variant="quiet" size="compact" onClick={handleResetAll}>
               <RotateCcw />
-              Reset All
+              Reset all
             </Button>
           )
         }

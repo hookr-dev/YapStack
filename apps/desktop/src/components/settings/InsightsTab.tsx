@@ -79,7 +79,7 @@ export function InsightsTab() {
         id="insights"
         label="Live insights"
         htmlFor="settings-insights"
-        description="Surface AI commentary on the live transcript while a session is running."
+        description="AI commentary on the live transcript while you record."
         control={
           <Switch
             id="settings-insights"
@@ -95,8 +95,8 @@ export function InsightsTab() {
           {/* Default Insight picker — drives session-start auto-load only. */}
           <SettingRow
             id="default-insight"
-            label="Default Insight"
-            description="Auto-loads at the start of each session. Overlay switches are session-only and don’t change this."
+            label="Default insight"
+            description="Runs from the start of every recording. Switching in the drawer doesn’t change it."
             control={
               <Select
                 value={insights.defaultInsightId ?? DEFAULT_INSIGHT_NONE}
@@ -106,7 +106,7 @@ export function InsightsTab() {
                   <SelectValue placeholder="None" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={DEFAULT_INSIGHT_NONE}>None — no auto-start</SelectItem>
+                  <SelectItem value={DEFAULT_INSIGHT_NONE}>None</SelectItem>
                   {insights.slots.map((s) => (
                     <SelectItem key={s.id} value={s.id}>
                       {s.name}
@@ -117,36 +117,38 @@ export function InsightsTab() {
             }
           />
 
-          <div data-setting-id="insight-list" className="mt-6.5">
+          <div data-setting-id="insight-list" className="mt-9">
             <SettingsSection
+              className="first:mt-0"
               title="Insights"
               footer={
                 hasSlots ? (
                   <Button variant="secondary" size="compact" onClick={handleAddSlot}>
                     <Plus />
-                    Add Insight
+                    Add insight
                   </Button>
                 ) : (
                   <Button size="compact" onClick={handleAddSlot}>
                     <Plus />
-                    Add your first Insight
+                    Add your first insight
                   </Button>
                 )
               }
             >
               {hasSlots ? (
-                insights.slots.map((insight) => (
-                  <InsightCard
-                    key={insight.id}
-                    insight={insight}
-                    onUpdate={handleSlotUpdate}
-                    onDelete={handleDeleteSlot}
-                  />
+                insights.slots.map((insight, index) => (
+                  <div key={insight.id} className={index > 0 ? "mt-4" : undefined}>
+                    <InsightCard
+                      insight={insight}
+                      onUpdate={handleSlotUpdate}
+                      onDelete={handleDeleteSlot}
+                    />
+                  </div>
                 ))
               ) : (
                 <SettingDescription className="py-2">
-                  No Insights yet. Each Insight bundles a system prompt and a cadence
-                  — assign one to feed the overlay during a live session.
+                  No insights yet. An insight is a prompt that runs on the live
+                  transcript as you record.
                 </SettingDescription>
               )}
             </SettingsSection>

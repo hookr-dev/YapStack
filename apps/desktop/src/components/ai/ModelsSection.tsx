@@ -143,7 +143,7 @@ function ModelRow({
         <p
           role="status"
           className={cn(
-            "mt-1 text-2xs/3.5",
+            "mt-1 text-xs/4",
             test.status === "ok" ? "text-muted-foreground" : "text-destructive",
           )}
         >

@@ -128,6 +128,10 @@ Repeatable per-item config cards in the Settings tabs (Dictation slots, Insights
 
 Tab chrome around the cards also matches: a master `Switch` header row (`flex items-center justify-between`), `Separator`s between sections, a `text-xs text-muted-foreground` section label above the card list, and a full-width outline `Button` (`Plus` icon) to add a new card.
 
+### Settings rows
+
+Every settings page is built from `SettingsSection` and `SettingRow` in [`SettingRow.tsx`](../apps/desktop/src/components/settings/SettingRow.tsx). Page content is `text-sm` (14px), like the main window: row labels are 14px, the description under a label is one muted `text-xs` (12px) line, and section headings are 14px semibold in `foreground`. A page has two to five groups, most-used first, with rare or technical rows in its one `AdvancedFold`. Labels and buttons use sentence case.
+
 ### Settings search
 
 The search field at the top of the settings nav (⌘F inside Settings) reads a hand-written index, [`settings-index.ts`](../apps/desktop/src/components/settings/settings-index.ts). Each entry names a page, a title, synonyms (including the technical words the pages no longer show) and whether the row sits behind the page's Advanced fold. The row renders `data-setting-id` with the entry's id.

@@ -215,7 +215,7 @@ describe("SyncTab — on", () => {
     setup({ email: "user@example.com", status: makeStatus({ roster: [SELF, PEER] }) });
     render(<SyncTab />);
     expect(screen.getByText("Mac Studio")).toBeInTheDocument();
-    expect(screen.getByText("This device")).toBeInTheDocument();
+    expect(screen.getAllByText("This device")).toHaveLength(2);
     expect(screen.getByText("Work Laptop")).toBeInTheDocument();
     expect(screen.getByText("Windows")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Add a device/ })).toBeInTheDocument();
