@@ -55,7 +55,7 @@ describe("RecordingLog", () => {
 
     const list = await screen.findByRole("list", { name: "Recording events" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(2);
-    expect(list).toHaveTextContent("Recording started (your mic + computer sound)");
+    expect(list).toHaveTextContent("Recording started (your mic + system audio)");
     expect(list).toHaveTextContent("Microphone switched to MacBook Pro Microphone");
 
     await user.click(screen.getByRole("button", { name: "Copy" }));

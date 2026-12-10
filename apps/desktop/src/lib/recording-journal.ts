@@ -19,13 +19,13 @@ export type JournalSession = {
 
 const SOURCE_PHRASE: Record<CaptureSourceDto, string> = {
   MicOnly: "your mic",
-  SystemOnly: "computer sound",
-  Mixed: "your mic + computer sound",
+  SystemOnly: "system audio",
+  Mixed: "your mic + system audio",
 };
 
 const INPUT_NAME: Record<AudioSourceLabel, string> = {
   Mic: "Microphone",
-  System: "Computer sound",
+  System: "System audio",
 };
 
 const STOP_PHRASE: Record<StopReason, string> = {
