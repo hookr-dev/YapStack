@@ -51,6 +51,8 @@ async function showBubble() {
   try {
     const win = await WebviewWindow.getByLabel(WINDOWS.DICTATION);
     if (win) {
+      // Bottom-centre here; showing carries it, spot kept, to the display
+      // under the pointer.
       const monitor = await currentMonitor();
       if (monitor) {
         const { position, size } = monitor;

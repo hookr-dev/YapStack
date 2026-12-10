@@ -88,7 +88,9 @@ export function useInsightOverlayController() {
       try {
         const win = await WebviewWindow.getByLabel(WINDOWS.INSIGHT);
         if (!win || cancelled) return;
-        // Position top-center on first show, similar to PRD intent.
+        // Seed top-centre of the primary display on first show. Showing
+        // carries it to the display under the pointer, keeping its spot
+        // relative to the edges, and it follows the pointer while shown.
         if (!positionedRef.current) {
           try {
             const monitor = await primaryMonitor();

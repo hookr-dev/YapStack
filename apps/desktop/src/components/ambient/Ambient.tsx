@@ -139,6 +139,9 @@ export function Ambient() {
   const presence = useShellPresence();
   const [session, setSession] = useState<AmbientSnapshot["session"]>(null);
   const [display, setDisplay] = useState<AmbientDisplay | null>(null);
+  // Counts moves to another display, so even a move between two alike
+  // displays remounts the surface.
+  const [moves, setMoves] = useState(0);
   const [dictationUp, setDictationUp] = useState(false);
   const [state, dispatch] = useReducer(reduce, INITIAL);
   const timers = useTimers();
@@ -226,6 +229,29 @@ export function Ambient() {
     (face.kind === "wings" && face.parts === "rewind") ||
     (face.kind === "card" && activity.kind === "idle");
   const rewindSeconds = useRewindSeconds(showsRewind);
+  // The pointer settled on another display: hide, learn the display, and
+  // let a fresh surface appear there. An open card holds it until it closes.
+  const card = face.kind === "card";
+  const moveDue = useRef(false);
+  useEffect(() => {
+    const move = () => {
+      moveDue.current = false;
+      void commands.fitAmbient(0, 0, false, null).then((r) => {
+        if (r.status !== "ok") return;
+        setDisplay(r.data);
+        setMoves((n) => n + 1);
+      });
+    };
+    if (moveDue.current && !card) move();
+    const unlisten = listenEvent(EVENTS.AMBIENT_DISPLAY_CHANGED, () => {
+      if (card) moveDue.current = true;
+      else move();
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, [card]);
+
   const onDisplay = useCallback(
     (next: AmbientDisplay) => setDisplay((prev) => (sameDisplay(prev, next) ? prev : next)),
     [],
@@ -236,7 +262,7 @@ export function Ambient() {
     <AmbientSurface
       // A new display remounts the surface: a fresh spring in the new
       // geometry, starting from a hidden window.
-      key={JSON.stringify(display)}
+      key={`${moves}:${JSON.stringify(display)}`}
       display={display}
       face={face}
       activity={activity}

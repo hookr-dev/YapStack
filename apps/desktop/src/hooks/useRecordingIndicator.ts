@@ -36,7 +36,9 @@ export function useRecordingIndicator() {
       try {
         const win = await WebviewWindow.getByLabel(WINDOWS.RECORDING_INDICATOR);
         if (!win || cancelled) return;
-        // Position middle-right on first show
+        // Seed middle-right of the primary display on first show. Showing
+        // carries it to the display under the pointer, keeping its spot
+        // relative to the edges, and it follows the pointer while shown.
         if (!positionedRef.current) {
           try {
             const monitor = await primaryMonitor();

@@ -667,6 +667,8 @@ pub fn run() {
         .manage(Arc::new(Mutex::new(AudioManager::new())) as commands::audio::AudioManagerState)
         .manage(Arc::new(Mutex::new(None::<TrayIcon>)) as TrayState)
         .manage(commands::tray_panel::TrayIconBounds::default())
+        .manage(commands::ambient::AmbientPlacement::default())
+        .manage(commands::pointer_display::Following::default())
         .manage(commands::audio_level::LevelStream::default())
         .manage(quit_guard::QuitGuard::default())
         .manage(Arc::new(commands::presence::PresenceHub::new()) as commands::presence::PresenceHubState)
