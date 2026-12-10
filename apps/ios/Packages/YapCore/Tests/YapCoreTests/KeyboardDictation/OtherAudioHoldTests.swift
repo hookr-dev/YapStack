@@ -9,9 +9,9 @@ struct OtherAudioHoldTests {
     @Test func holdsOnlyWhenSomethingCanBePaused() {
         var hold = OtherAudioHold()
         let activates = hold.begin(first, interruptibleAudioPlaying: false)
-        let releases = hold.end(first)
+        let release = hold.end(first)
         #expect(!activates)
-        #expect(!releases)
+        #expect(release == nil)
     }
 
     @Test func releasesExactlyOnceWhateverEndsIt() {
@@ -20,7 +20,7 @@ struct OtherAudioHoldTests {
         // Stop, then the keyboard hiding, then the watchdog.
         let releases = [hold.end(first), hold.endAny(), hold.endAny()]
         #expect(activates)
-        #expect(releases == [true, false, false])
+        #expect(releases == [.deactivate, nil, nil])
     }
 
     @Test func aSecondBeginDoesNotTakeItAgain() {
@@ -37,7 +37,7 @@ struct OtherAudioHoldTests {
         _ = hold.begin(second, interruptibleAudioPlaying: true)
         // The first dictation's late result or Stop fallback.
         let stale = hold.end(first)
-        #expect(!stale)
+        #expect(stale == nil)
         #expect(hold.owner == second)
     }
 
@@ -54,9 +54,46 @@ struct OtherAudioHoldTests {
         var hold = OtherAudioHold()
         _ = hold.begin(first, interruptibleAudioPlaying: true)
         hold.activationFailed(first)
-        let releases = hold.end(first)
+        let release = hold.end(first)
         let again = hold.begin(second, interruptibleAudioPlaying: true)
-        #expect(!releases)
+        #expect(release == nil)
         #expect(again)
+    }
+
+    @Test func anInterruptionReleasesAHoldForTheAppsRecorder() {
+        var hold = OtherAudioHold()
+        _ = hold.begin(first, interruptibleAudioPlaying: true)
+        let releaseNow = hold.interruptionBegan()
+        #expect(releaseNow)
+        #expect(hold.endAny() == .deactivate)
+    }
+
+    @Test func theKeyboardsOwnCaptureInterruptingTheHoldKeepsIt() {
+        var hold = OtherAudioHold()
+        _ = hold.begin(first, interruptibleAudioPlaying: true, keepsThroughInterruption: true)
+        let releaseNow = hold.interruptionBegan()
+        #expect(!releaseNow)
+        #expect(hold.owner == first)
+        #expect(hold.isInterrupted)
+        // Only the capture's real ending releases, and it must reactivate to be heard.
+        #expect(hold.end(first) == .reactivateThenDeactivate)
+        #expect(hold.end(first) == nil)
+    }
+
+    @Test func aNewHoldStartsUninterrupted() {
+        var hold = OtherAudioHold()
+        _ = hold.begin(first, interruptibleAudioPlaying: true, keepsThroughInterruption: true)
+        _ = hold.interruptionBegan()
+        _ = hold.end(first)
+        _ = hold.begin(second, interruptibleAudioPlaying: true)
+        #expect(!hold.isInterrupted)
+        #expect(hold.end(second) == .deactivate)
+    }
+
+    @Test func anInterruptionWithNothingHeldDoesNothing() {
+        var hold = OtherAudioHold()
+        let releaseNow = hold.interruptionBegan()
+        #expect(!releaseNow)
+        #expect(hold.endAny() == nil)
     }
 }

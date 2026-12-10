@@ -118,7 +118,7 @@ final class InKeyboardDictation {
             receive(buffer)
         case let .stopped(reason):
             microphone.tearDown()
-            Task { [holdID] in await OtherAudioPause.shared.release(holdID, "capture stopped") }
+            Task { [holdID] in await OtherAudioPause.shared.captureStopped(holdID, "capture stopped") }
             Task { await finish(stoppedBy: reason) }
         case .failed:
             microphone.tearDown()
@@ -207,7 +207,13 @@ final class InKeyboardDictation {
     }
 
     private func complete(_ outcome: InKeyboardOutcome) {
-        Task { [holdID] in await OtherAudioPause.shared.release(holdID, "dictation ended") }
+        Task { [holdID] in
+            if outcome == .discarded {
+                await OtherAudioPause.shared.release(holdID, "discarded")
+            } else {
+                await OtherAudioPause.shared.captureStopped(holdID, "dictation ended")
+            }
+        }
         guard let completion else { return }
         self.completion = nil
         completion.resume(returning: outcome)
