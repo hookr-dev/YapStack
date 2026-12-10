@@ -8,7 +8,8 @@
 #   RUNTIME       simulator runtime id (default: the newest installed iOS)
 #   APPEARANCES   "light dark" (default)
 #   TESTS         "keyboard safari app" (default); "alternates" probes what Apple's keys offer when held;
-#                 "returnkeys" shoots Apple's return key for every return key type
+#                 "returnkeys" shoots Apple's return key for every return key type;
+#                 "tryout" steps through Settings › Keyboard › Try the keyboard
 #   CAPTURE_HOSTS, CAPTURE_ORIENTATIONS, CAPTURE_STATES, CAPTURE_SCREENS  passed through to the tests
 #   CAPTURE_APPLE=0       skip the Apple keyboard reference shots
 #   SKIP_ENABLE=1         the keyboard is already added with Full Access
@@ -78,6 +79,7 @@ for type in "${devices[@]}"; do
         keyboard) run YapUICaptureTests/KeyboardCaptureTests/testCaptureKeyboard "$appearance" ;;
         safari) run YapUICaptureTests/KeyboardCaptureTests/testCaptureSafari "$appearance" ;;
         alternates) run YapUICaptureTests/KeyboardCaptureTests/testProbeAppleAlternates "$appearance" ;;
+        tryout) run YapUICaptureTests/KeyboardCaptureTests/testCaptureTryout "$appearance" ;;
         returnkeys) run YapUICaptureTests/KeyboardCaptureTests/testCaptureAppleReturnKeys "$appearance" ;;
         app) run YapUICaptureTests/AppCaptureTests/testCaptureAppScreens "$appearance" ;;
       esac

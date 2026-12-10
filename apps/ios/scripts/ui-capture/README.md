@@ -15,7 +15,7 @@ python3 scripts/ui-capture/contact_sheet.py <out-dir>/shots <out-dir>/sheets
 4. Runs the keyboard and app captures in light, then in dark.
 5. Shuts the simulator down.
 
-The device types default to iPhone SE (3rd generation), iPhone 17 Pro and iPhone 17 Pro Max. Set `APPEARANCES`, `TESTS` (`keyboard`, `safari`, `app`, all three by default, or `alternates`, which holds Apple's `.com`, `.`, `/` and `@` keys and records what each offers, or `returnkeys`, which shoots Apple's return key for every return key type), `CAPTURE_HOSTS`, `CAPTURE_ORIENTATIONS`, `CAPTURE_STATES` or `CAPTURE_SCREENS` to narrow a run. Set `SKIP_BUILD=1` to reuse the last build. A failed test run doesn't stop the rest of the matrix, but `capture.sh` exits non-zero at the end, and an interrupted run still shuts its simulator down.
+The device types default to iPhone SE (3rd generation), iPhone 17 Pro and iPhone 17 Pro Max. Set `APPEARANCES`, `TESTS` (`keyboard`, `safari`, `app`, all three by default, or `alternates`, which holds Apple's `.com`, `.`, `/` and `@` keys and records what each offers, `returnkeys`, which shoots Apple's return key for every return key type, or `tryout`, which opens Settings › Keyboard › Try the keyboard with `-tryoutVariant 1` and shoots each kind of field as its › button steps through them), `CAPTURE_HOSTS`, `CAPTURE_ORIENTATIONS`, `CAPTURE_STATES` or `CAPTURE_SCREENS` to narrow a run. Set `SKIP_BUILD=1` to reuse the last build. A failed test run doesn't stop the rest of the matrix, but `capture.sh` exits non-zero at the end, and an interrupted run still shuts its simulator down.
 
 ## How the keyboard gets into a state
 

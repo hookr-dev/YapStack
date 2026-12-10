@@ -13,6 +13,12 @@ struct KeyboardSettings: View {
     var body: some View {
         List {
             Section {
+                NavigationLink("Try the keyboard") { KeyboardTryout() }
+            } footer: {
+                Text("Steps one field through the kinds apps ask for, such as search, web address and email.")
+            }
+
+            Section {
                 Picker("Keep microphone ready", selection: $sessionLength) {
                     ForEach(DictationSessionLength.allCases, id: \.self) { length in
                         Text(length.title).tag(length)

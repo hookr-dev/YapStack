@@ -109,12 +109,13 @@ struct KeyboardStateTypingTests {
         let state = KeyboardState()
         state.systemGlassAbove = true
         let above = state.height
+        let gridTop = state.gridTop
         var changes = 0
         state.onLayoutChange = { changes += 1 }
         state.reportedTopInset = Self.systemBand
         #expect(changes == 1)
         #expect(state.height == above + Self.systemBand)
-        #expect(state.gridTop == Self.systemBand + state.stripHeight)
+        #expect(state.gridTop == gridTop + Self.systemBand)
         state.reportedTopInset = 0
         #expect(changes == 2)
         #expect(state.height == above)
@@ -154,8 +155,6 @@ struct KeyboardStateTypingTests {
         #expect(state.height == 206)
     }
 
-    /// Measured on iOS 27.2: the system's band of glass above a keyboard, and Apple's own
-    /// keyboard, whose glass starts 52pt above its first key row on every phone.
     /// Under the glass crown the strip's side margin equals the crown, so the mic sits as far from
     /// the glass's right edge as from its top; without a crown it keeps the corner clearance.
     @Test func theStripSideMarginMatchesTheCrown() {
@@ -168,7 +167,11 @@ struct KeyboardStateTypingTests {
     }
 
     private static let systemBand = KeyGrid.Metrics.systemBand
+    /// Measured on iOS 27.2: Apple's keyboard glass starts 52pt above its first key row on every
+    /// phone. Ours starts 66pt above it, the crown, the strip and a crown-deep margin below the
+    /// strip; the 14pt difference makes the keyboard that much taller.
     private static let appleGlassToFirstRow: CGFloat = 52
+    private static let glassToFirstRow: CGFloat = 66
     private nonisolated static let mini = KeyGrid.Phone(systemRowBelow: true, rowScale: 3 / 2.88)
 
     /// Per phone: the system's row under the keyboard (globe and dictation, below our view; none
@@ -187,17 +190,18 @@ struct KeyboardStateTypingTests {
         (430, .faceID, 75, 347, 7, 0),
         (440, .faceID, 75, 347, 7, 0),
     ])
-    func underTheSystemGlassTheRowsSitWhereApplesDo(width: CGFloat, phone: KeyGrid.Phone, systemBottomRow: CGFloat, appleGlass: CGFloat, lastRowGap: CGFloat, taller: CGFloat) {
+    func underTheSystemGlassTheRowsKeepApplesSizes(width: CGFloat, phone: KeyGrid.Phone, systemBottomRow: CGFloat, appleGlass: CGFloat, lastRowGap: CGFloat, taller: CGFloat) {
         let state = KeyboardState()
         state.phone = phone
         state.showsGlobeKey = !phone.systemRowBelow
         state.width = width
         state.systemGlassAbove = true
-        let firstRow = state.grid.slot(for: .character("q"))!.frame.minY + state.stripHeight
-        #expect(abs(Self.systemBand + firstRow - Self.appleGlassToFirstRow) <= 1)
+        let firstRow = state.grid.slot(for: .character("q"))!.frame.minY + state.gridTop
+        #expect(Self.systemBand + firstRow == Self.glassToFirstRow)
         let lastRow = state.grid.slots.map(\.frame.maxY).max()!
         #expect(state.grid.height - lastRow == lastRowGap)
-        #expect(abs(Self.systemBand + state.height + systemBottomRow - (appleGlass + taller)) <= 1)
+        let spaceBelowStrip = Self.glassToFirstRow - Self.appleGlassToFirstRow
+        #expect(abs(Self.systemBand + state.height + systemBottomRow - (appleGlass + taller + spaceBelowStrip)) <= 1)
     }
 
     @Test func theSystemGlassLeavesLandscapeAlone() {

@@ -184,6 +184,7 @@ targets:
     sources:
       - UICapture/Tests
       - YapKeyboard/Harness/KeyboardSeedNames.swift
+      - YapStack/Screens/TextInputVariant.swift
     dependencies:
       - target: YapCaptureHost
     settings:

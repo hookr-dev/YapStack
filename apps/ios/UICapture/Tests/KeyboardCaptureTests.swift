@@ -203,6 +203,59 @@ final class KeyboardCaptureTests: XCTestCase {
         safari.terminate()
     }
 
+    /// Settings › Keyboard › Try the keyboard, opened on the first variant through `-tryoutVariant`
+    /// and stepped with its › button, so each shot shows the live keyboard redrawn in place.
+    func testCaptureTryout() throws {
+        let namer = try ShotNamer()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: true), "The YapStack keyboard never showed")
+        let app = XCUIApplication(bundleIdentifier: "dev.yapstack.app")
+        app.launchArguments = ["-firstRunDone", "YES", "-tryoutVariant", "1"]
+        app.launch()
+        guard app.textFields["tryoutField"].waitForExistence(timeout: 8) else {
+            XCTFail("Try the keyboard didn't open\n\(app.debugDescription)")
+            return
+        }
+        Capture.settle(2)
+        for (offset, variant) in TextInputVariant.all.enumerated() {
+            if offset > 0 {
+                app.buttons["tryoutNext"].tap()
+                Capture.settle(1.2)
+            }
+            let position = TextInputVariant.positionLabel(at: offset)
+            XCTAssertEqual(app.descendants(matching: .any)["tryoutPosition"].label, position)
+            let field = variant.isSecure ? app.secureTextFields["tryoutField"] : app.textFields["tryoutField"]
+            XCTAssertTrue(field.exists, "No field for \(variant.label)")
+            XCTAssertEqual(field.label, variant.label)
+            let expected = variant.isSecure ? String(repeating: "•", count: variant.sample.count) : variant.sample
+            XCTAssertEqual(field.value as? String, expected, "The field's text for \(variant.label)")
+            XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true, "The field lost focus at \(variant.label)")
+            // XCUITest lists only Apple's keyboard under `keyboards`; ours shows as its own buttons.
+            if variant.usesSystemKeyboard {
+                XCTAssertTrue(app.keyboards.firstMatch.exists, "Apple's keyboard isn't up for \(variant.label)")
+            } else {
+                XCTAssertTrue(Self.yapStackIsUp(in: app, timeout: 2), "The YapStack keyboard isn't up for \(variant.label)")
+            }
+            if [.numberPad, .decimalPad].contains(variant.keyboardType) {
+                let letters = app.buttons["q"].exists || app.buttons["Q"].exists
+                XCTAssertTrue(app.buttons["5"].exists && !letters, "The YapStack digit pad isn't up for \(variant.label)")
+                let separator = app.buttons[Locale.current.decimalSeparator ?? "."].exists
+                XCTAssertEqual(separator, variant.keyboardType == .decimalPad, "The decimal separator key for \(variant.label)")
+            }
+            if variant.hasReturnKey, !variant.usesSystemKeyboard {
+                // A web search field shows Go whatever return key it asks for, on Apple's keyboard too.
+                let returnTitle = variant.keyboardType == .webSearch ? "Go" : variant.returnKeyType.title
+                let returnKey = app.buttons.matching(NSPredicate(format: "label ==[c] %@", returnTitle)).firstMatch
+                XCTAssertTrue(returnKey.exists, "The keyboard's return key isn't \(returnTitle) for \(variant.label)")
+            }
+            let slug = variant.label.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: "-")
+            let state = String(format: "%02d-", offset + 1) + slug
+            namer.shot(group: "tryout", state: state, host: "app")
+            namer.accessibilityTree(of: app, state: state, host: "app")
+        }
+        app.terminate()
+    }
+
     /// States whose accessibility tree is saved beside the shot, for the VoiceOver review.
     static let accessibilityStates: Set<String> = ["idle", "typing", "recording", "error-noSpeech", "inserted", "compact", "compactRecording", "slots"]
 

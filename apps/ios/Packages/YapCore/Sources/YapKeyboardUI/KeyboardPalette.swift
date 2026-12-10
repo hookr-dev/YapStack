@@ -27,6 +27,9 @@ enum KeyboardPalette {
     static let secondaryGlyph = Color(uiColor: .secondaryLabel)
     static let tertiaryGlyph = Color(uiColor: .tertiaryLabel)
     static let hairline = Color(uiColor: .separator)
+    /// Looks clear, but isn't: a keyboard extension gets no touches on fully clear pixels, so a
+    /// surface that must take a touch anywhere, such as a panel's empty space, sits on this.
+    static let touchableClear = Color.black.opacity(0.001)
     /// Ink, inverted per appearance like the app's primary action: an armed Cancel and a chosen
     /// alternate.
     static let ink = dynamic(light: 0x000000, dark: 0xFFFFFF)

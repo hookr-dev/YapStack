@@ -16,6 +16,7 @@ public struct YapKeyboardView: View {
         VStack(spacing: 0) {
             if state.showsStrip {
                 KeyboardStripView(state: state, showsMic: state.face == .typing || state.panel != nil)
+                    .padding(.bottom, state.stripExtraSpace)
             }
             Group {
                 switch state.panel {
@@ -31,6 +32,8 @@ public struct YapKeyboardView: View {
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
+            // A drag that starts on a panel's empty space reaches its scroll view.
+            .background(state.panel == nil ? Color.clear : KeyboardPalette.touchableClear)
         }
         .padding(.top, state.systemTopInset)
         .overlay(alignment: .topLeading) {
