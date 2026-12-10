@@ -87,6 +87,9 @@ final class KeyboardViewController: UIInputViewController {
             DarwinNotificationObserver(name: DictationSignal.resultPosted) { [weak self] in
                 Task { @MainActor in self?.collectResult(rescue: false) }
             },
+            DarwinNotificationObserver(name: DictationSignal.recentsChanged) { [weak self] in
+                Task { @MainActor in self?.loadRecent() }
+            },
         ]
     }
 
@@ -409,6 +412,7 @@ final class KeyboardViewController: UIInputViewController {
             rewrite.task.cancel()
             self.rewrite = nil
             insert(rewrite.input.polished)
+            remember(rewrite.input, ai: .skipped)
         }
         state.onLearnedMicHold = {
             KeyboardPreference.shared?.set(true, forKey: KeyboardPreference.knowsMicHold)
@@ -700,9 +704,11 @@ final class KeyboardViewController: UIInputViewController {
                 if let slot = settings.current {
                     if let polished = pipeline.polish(text, slot: slot, words: settings.words) {
                         state.rescued = RescuedDictation(text: polished)
-                        rescuedRewrite = RewriteInput(
+                        let input = RewriteInput(
                             raw: text, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate
                         )
+                        rescuedRewrite = input
+                        remember(input, ai: .skipped)
                     }
                 } else {
                     state.rescued = RescuedDictation(text: text)
@@ -746,6 +752,7 @@ final class KeyboardViewController: UIInputViewController {
         let input = RewriteInput(raw: raw, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate)
         guard input.mayRewrite(fieldNowPrivate: suggestionPolicy.isPrivateField) else {
             insert(polished)
+            remember(input, ai: .off)
             return
         }
         startRewrite(input)
@@ -775,6 +782,7 @@ final class KeyboardViewController: UIInputViewController {
                 state.phase = .idle
                 state.rescued = RescuedDictation(text: result.text, notice: AINotice(result.ai))
             }
+            remember(input, ai: result.ai)
         }
         rewrite = PendingRewrite(token: token, task: task, input: input, snapshot: snapshot)
     }
@@ -788,6 +796,16 @@ final class KeyboardViewController: UIInputViewController {
         state.phase = .idle
         state.rescued = RescuedDictation(text: rewrite.input.polished)
         rescuedRewrite = rewrite.input
+        remember(rewrite.input, ai: .skipped)
+    }
+
+    /// Hands the dictation to the app for the library's history. A dictation keeps its id when it
+    /// waits in the strip and is rewritten later, so it is still one row. Private fields leave no
+    /// record (`DictationRecord` refuses them).
+    private func remember(_ input: RewriteInput, ai: AIStep) {
+        guard let record = DictationRecord(input, ai: ai, fieldNowPrivate: suggestionPolicy.isPrivateField) else { return }
+        try? DictationOutbox.shared()?.post(record)
+        DarwinNotificationObserver.post(DictationSignal.dictationRecorded)
     }
 
     /// Any document change while a rewrite runs counts as an edit, so a short context that
