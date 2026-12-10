@@ -1,4 +1,4 @@
-import { render, screen, cleanup } from "@testing-library/react";
+import { act, render, screen, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -10,9 +10,14 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
-import { useAppStore } from "@/stores/appStore";
+import { COREML_SWITCH_FAILED, useAppStore } from "@/stores/appStore";
 import { SpeechDetails } from "./SpeechDetails";
-import { MODEL_DELETE_FAILED_TITLE, SPEECH_MODEL_NAME } from "./transcription-copy";
+import {
+  DOWNLOAD_FAILED_TITLE,
+  MODEL_DELETE_FAILED_TITLE,
+  SETUP_FAILED_TITLE,
+  SPEECH_MODEL_NAME,
+} from "./speech-copy";
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
@@ -158,5 +163,109 @@ describe("SpeechDetails", () => {
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(deleteParakeetModel).toHaveBeenCalledTimes(2);
     expect(deleteParakeetModel).toHaveBeenLastCalledWith("TdtV3CoreMl");
+  });
+});
+
+describe("SpeechDetails — languages", () => {
+  it("counts the engine's languages and names them behind See the list", async () => {
+    setup({
+      engineCatalogue: [
+        { kind: "Parakeet", display_name: "Parakeet", languages: ["fr", "en", "de"], supports_diarization: false },
+      ],
+    });
+    render(<SpeechDetails />);
+    expect(screen.getByText(/3 European languages, detected automatically\./)).toBeInTheDocument();
+    expect(screen.queryByText("English, French, German")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /See the list/ }));
+    expect(screen.getByText("English, French, German")).toBeInTheDocument();
+  });
+
+  it("leaves the row out until the catalogue has loaded", () => {
+    setup({ engineCatalogue: [] });
+    render(<SpeechDetails />);
+    expect(screen.queryByText("Languages")).toBeNull();
+  });
+});
+
+describe("SpeechDetails — setup notices", () => {
+  it("shows a setup failure with Retry, and the raw message only behind Details", async () => {
+    const autoSetup = vi.fn().mockResolvedValue(undefined);
+    setup({ enginePhase: "error", engineError: "network unreachable", autoSetup });
+    render(<SpeechDetails />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(SETUP_FAILED_TITLE);
+    expect(screen.queryByText("network unreachable")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /Details/ }));
+    expect(screen.getByText("network unreachable")).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(autoSetup).toHaveBeenCalledExactlyOnceWith({ retry: true });
+  });
+
+  it("calls it a download failure when no speech model is on disk", () => {
+    setup({
+      enginePhase: "error",
+      engineError: "offline",
+      parakeetModels: [{ ...INT8, downloaded: false }],
+    });
+    render(<SpeechDetails />);
+    expect(screen.getByRole("alert")).toHaveTextContent(DOWNLOAD_FAILED_TITLE);
+  });
+
+  it("disables Retry while setup is running, so a double click retries once", async () => {
+    let finish: () => void = () => {};
+    const autoSetup = vi.fn(
+      () => new Promise<void>((resolve) => (finish = resolve)),
+    );
+    setup({ enginePhase: "error", engineError: "offline", autoSetup });
+    render(<SpeechDetails />);
+
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await userEvent.dblClick(retry);
+    expect(autoSetup).toHaveBeenCalledTimes(1);
+    expect(retry).toBeDisabled();
+    await act(async () => finish());
+    expect(retry).toBeEnabled();
+  });
+
+  it("offers to try the faster speech setup again after a failed switch", async () => {
+    const retryCoreMlSwitch = vi.fn().mockResolvedValue(undefined);
+    setup({
+      parakeetModels: [INT8, COREML],
+      retryCoreMlSwitch,
+      settings: settingsWith({
+        selectedParakeetVariant: "TdtV3Int8",
+        coreMlSwitchFailure: { variant: "TdtV3CoreMl", appVersion: "1.0.0" },
+      }),
+    });
+    render(<SpeechDetails />);
+
+    expect(screen.getByText(COREML_SWITCH_FAILED)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retryCoreMlSwitch).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts a refused retry's reason behind Details", async () => {
+    setup({
+      retryCoreMlSwitch: vi
+        .fn()
+        .mockRejectedValue(new Error("live transcription is running")),
+      settings: settingsWith({
+        coreMlSwitchFailure: { variant: "TdtV3CoreMl", appVersion: "1.0.0" },
+      }),
+    });
+    render(<SpeechDetails />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await userEvent.click(screen.getByRole("button", { name: /Details/ }));
+    expect(
+      screen.getByText("live transcription is running"),
+    ).toBeInTheDocument();
+  });
+
+  it("doesn't offer it without a recorded failure", () => {
+    setup();
+    render(<SpeechDetails />);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
 });

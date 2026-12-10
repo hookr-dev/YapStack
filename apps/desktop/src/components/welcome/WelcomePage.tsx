@@ -19,7 +19,7 @@ import { YapStackIcon } from "@/components/YapStackIcon";
 import { ConnectFlow, type ConnectRequest } from "@/components/ai/ConnectFlow";
 import { ProvidersList } from "@/components/ai/ProvidersList";
 import { formatModelSize } from "@/components/settings/speech-model";
-import { SPEECH_MODEL_HOST } from "@/components/settings/transcription-copy";
+import { SPEECH_MODEL_HOST } from "@/components/settings/speech-copy";
 import { ANALYTICS_LABEL, ANALYTICS_SUMMARY } from "@/components/settings/privacy-copy";
 import { useSetupChecklist } from "@/hooks/useSetupChecklist";
 import {
