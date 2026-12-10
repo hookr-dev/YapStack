@@ -58,7 +58,7 @@ export function TitleBar() {
               variant="ghost"
               size="icon-xs"
               onClick={() => navigateTo("note-list")}
-              aria-label="Back to notes"
+              aria-label="Back"
               className="shrink-0 text-muted-foreground"
             >
               <ArrowLeft className="size-3.75" />

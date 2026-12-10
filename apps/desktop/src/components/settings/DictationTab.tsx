@@ -127,11 +127,11 @@ function KeybindCaptureInline({
 }
 
 const STYLES: { value: DictationStyle; label: string; hint: string }[] = [
-  { value: "verbatim", label: "Verbatim", hint: "As recognized. Only your words’ spellings are applied." },
+  { value: "verbatim", label: "Verbatim", hint: "As recognized, with personal words applied." },
   {
     value: "standard",
     label: "Standard",
-    hint: "Removes ums and restarts, and applies spoken punctuation, numbers and your words.",
+    hint: "Removes ums and restarts, and applies spoken punctuation, numbers and personal words.",
   },
   {
     value: "formal",
@@ -248,7 +248,7 @@ function SlotItem({
       <ItemNameField
         value={slot.name}
         fallback="Untitled slot"
-        description="Shows in the notch while you dictate."
+        description="Shows while you dictate."
         autoFocus={autoFocusName}
         onFocused={onNameFocused}
         onChange={(next) => onUpdate(slot.id, { name: next })}
@@ -402,7 +402,7 @@ export function DictationTab() {
             ? `dictation slot "${conflict.label}"`
             : `"${conflict.label}"`;
         toast.error(
-          `${formatGlobalShortcutDisplay(binding)} is already bound to ${target}. Rebind it first.`,
+          `${formatGlobalShortcutDisplay(binding)} is already used by ${target}.`,
         );
         return;
       }
@@ -490,7 +490,7 @@ export function DictationTab() {
               id="lower-volume"
               label="Lower volume while dictating"
               htmlFor="settings-lower-volume"
-              description="Quiets other sound on this computer while you talk."
+              description="Quiets other sound while you talk."
               control={
                 <Switch
                   id="settings-lower-volume"
@@ -535,7 +535,7 @@ export function DictationTab() {
             <SettingsSection
               id="dictation-slots"
               title="Dictation slots"
-              description="Each slot is a dictation mode with its own shortcut. Its name shows in the notch while you dictate."
+              description="Each slot has its own shortcut, style and output."
               footer={
                 <Button data-item-add variant="secondary" size="compact" onClick={handleAddSlot}>
                   <Plus />
@@ -545,7 +545,7 @@ export function DictationTab() {
             >
               {dictation.slots.length === 0 ? (
                 <p className="py-3 text-muted-foreground">
-                  No slots yet. Add one to dictate with its own shortcut.
+                  No slots yet.
                 </p>
               ) : (
                 dictation.slots.map((slot) => (

@@ -92,15 +92,15 @@ const INVENTORY: {
   { control: "Recording indicator", page: "General", find: "Recording indicator" },
   { control: "Check for updates", page: "About", find: "Check for updates" },
   { control: "Replay onboarding", page: "About", find: "Show the welcome" },
-  { control: "Clear all sessions", page: "Advanced", find: "Clear all sessions" },
+  { control: "Delete all sessions", page: "Advanced", find: "Delete all sessions" },
   { control: "Capture source", page: "Recording", find: "Capture source" },
   { control: "Input device", page: "Recording", find: "Input device" },
   { control: "Buffer size", page: "Recording", find: "10 min" },
   { control: "Export format", page: "Recording", find: "WAV" },
   { control: "MP3 quality", page: "Recording", find: "64 kbps" },
   { control: "Save location", page: "Recording", find: "Location" },
-  { control: "Mic gain", page: "Recording", find: "Microphone boost", fold: true },
-  { control: "System gain", page: "Recording", find: "Computer sound boost", fold: true },
+  { control: "Mic gain", page: "Recording", find: "Mic boost", fold: true },
+  { control: "System gain", page: "Recording", find: "System audio boost", fold: true },
   { control: "AI providers", page: "AI", find: "Providers" },
   { control: "Dictation switch", page: "Dictation", find: "Voice dictation" },
   { control: "Activation mode", page: "Dictation", find: "Activation mode" },
@@ -248,11 +248,11 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel />);
     await openPage("Recording");
     await openFold();
-    expect(screen.getByText("Microphone boost")).toBeInTheDocument();
+    expect(screen.getByText("Mic boost")).toBeInTheDocument();
 
     await openPage("General");
     await openPage("Recording");
-    expect(screen.queryByText("Microphone boost")).not.toBeInTheDocument();
+    expect(screen.queryByText("Mic boost")).not.toBeInTheDocument();
     expect(
       within(activePanel()).getByRole("button", { name: "Advanced" }),
     ).toHaveAttribute("aria-expanded", "false");
@@ -317,14 +317,14 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("explains Rewind in Recording, at the length the person chose", async () => {
+  it("explains Rewind in Recording", async () => {
     render(<SettingsPanel />);
     await openPage("Recording");
-    expect(screen.getByText(REWIND_DEFINITION(5))).toBeInTheDocument();
+    expect(screen.getByText(REWIND_DEFINITION)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "10 min" }));
     expect(useAppStore.getState().settings.bufferMaxSeconds).toBe(600);
-    expect(screen.getByText(REWIND_DEFINITION(10))).toBeInTheDocument();
+    expect(screen.getByText(REWIND_DEFINITION)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "About Rewind" }));
     for (const line of [REWIND_SHEET_MIC_DOT, REWIND_SHEET_PAUSE, REWIND_SHEET_DICTATION]) {
@@ -369,7 +369,7 @@ describe("settings search", () => {
   it("opens the Recording fold and focuses the row for mic gain", async () => {
     render(<SettingsPanel />);
     await userEvent.type(search(), "mic gain");
-    await userEvent.click(screen.getByRole("option", { name: /Microphone boost/ }));
+    await userEvent.click(screen.getByRole("option", { name: /Mic boost/ }));
 
     expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
     expect(within(activePanel()).getByRole("button", { name: "Advanced" })).toHaveAttribute(
@@ -382,7 +382,7 @@ describe("settings search", () => {
 
   it("opens the fold only for that visit", async () => {
     render(<SettingsPanel />);
-    await userEvent.type(search(), "computer sound boost{Enter}");
+    await userEvent.type(search(), "system audio boost{Enter}");
     expect(row("system-boost")).toBeInTheDocument();
 
     await openPage("General");
@@ -419,7 +419,7 @@ describe("settings search", () => {
   it("moves through results with the arrow keys", async () => {
     render(<SettingsPanel />);
     await userEvent.type(search(), "gain");
-    expect(results()).toEqual(["Microphone boost", "Computer sound boost"]);
+    expect(results()).toEqual(["Mic boost", "System audio boost"]);
 
     await userEvent.keyboard("{ArrowDown}{Enter}");
     expect(row("system-boost")).toHaveAttribute("data-setting-revealed");

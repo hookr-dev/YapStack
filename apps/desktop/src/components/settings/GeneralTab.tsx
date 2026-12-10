@@ -58,7 +58,7 @@ export function GeneralTab() {
           id="launch-at-login"
           label="Launch at login"
           htmlFor="settings-launch-at-login"
-          description="Start YapStack when you log in to this computer."
+          description="Start YapStack when you log in."
           control={
             <Switch
               id="settings-launch-at-login"
