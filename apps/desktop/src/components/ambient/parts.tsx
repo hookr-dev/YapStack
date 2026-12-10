@@ -1,10 +1,11 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Square } from "lucide-react";
-import { cn, formatTime } from "@/lib/utils";
+import { cn, formatTime, press } from "@/lib/utils";
 import type { PresenceActionKind, ShellPresence } from "@/lib/tauri";
 import type { Activity } from "./model";
+import type { DrawerActions } from "./drawer";
 
-export interface AmbientActions {
+export interface AmbientActions extends DrawerActions {
   stop: () => void;
   fix: (kind: PresenceActionKind) => void;
   open: () => void;
@@ -80,10 +81,6 @@ export function CardBody({
   presence: ShellPresence | null;
   actions: AmbientActions;
 }) {
-  const press = (run: () => void) => (e: React.MouseEvent) => {
-    e.stopPropagation();
-    run();
-  };
   let title: string;
   let detail: string | null = null;
   let action: ReactNode = null;

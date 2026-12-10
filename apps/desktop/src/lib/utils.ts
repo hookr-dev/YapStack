@@ -211,3 +211,12 @@ export function formatGlobalShortcutDisplay(binding: string): string {
     .map((p) => (p === "CommandOrControl" || p === "Control" ? "Ctrl" : p))
     .join("+");
 }
+
+/** A click handler that runs `run` without letting the click reach the
+ *  surface around it. */
+export const press =
+  (run: () => void) =>
+  (e: React.MouseEvent): void => {
+    e.stopPropagation();
+    run();
+  };

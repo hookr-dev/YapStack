@@ -142,14 +142,12 @@ impl<T: Copy + PartialEq> Settle<T> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Follower {
     Ambient,
-    RecordingIndicator,
     Insight,
 }
 
 impl Follower {
     pub fn from_label(label: &str) -> Option<Self> {
         match label {
-            "recording-indicator" => Some(Self::RecordingIndicator),
             "insight" => Some(Self::Insight),
             _ => None,
         }
@@ -236,9 +234,6 @@ fn tick(app: &AppHandle) {
     for follower in shown {
         match follower {
             Follower::Ambient => super::ambient::follow(app, to.frame),
-            Follower::RecordingIndicator => {
-                carry_window(app, "recording-indicator", &screens, to, cursor)
-            }
             Follower::Insight => carry_window(app, "insight", &screens, to, cursor),
         }
     }

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useAppStore } from "@/stores/appStore";
 import { updatePillLabel } from "@/hooks/useUpdateCheck";
+import { insightView } from "@/hooks/useInsightController";
 import { activeSessionOf } from "@/hooks/useTrayPanelFeed";
 import {
   EVENTS,
@@ -32,15 +33,20 @@ export function flashBetween(prev: StoreState, s: StoreState, now: number): Ambi
   return null;
 }
 
-/** Feeds the ambient window from the store: the recording in progress, and
- *  a flash when a recording is saved or an update is ready. The window
+/** Feeds the ambient window from the store: the recording in progress,
+ *  docked live insights, and a flash when a recording is saved or an update
+ *  is ready. The window
  *  never loads the store; it asks for a snapshot when it loads. Mounted in
  *  MainApp. */
 export function useAmbientFeed() {
   useEffect(() => {
     let sent = "";
     const push = (force: boolean) => {
-      const snapshot: AmbientSnapshot = { session: session(useAppStore.getState()) };
+      const s = useAppStore.getState();
+      const snapshot: AmbientSnapshot = {
+        session: session(s),
+        insight: s.insightPlacement === "docked" ? insightView(s) : null,
+      };
       const key = JSON.stringify(snapshot);
       if (!force && key === sent) return;
       sent = key;
