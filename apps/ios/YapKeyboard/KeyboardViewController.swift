@@ -134,6 +134,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         connectDocument()
+        Task { await OtherAudioPause.shared.retryResume("keyboard appeared") }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
