@@ -41,7 +41,7 @@ export function AlwaysWriteAsDialog({
         <DialogHeader>
           <DialogTitle>Always write as…</DialogTitle>
           <DialogDescription className="text-xs">
-            Saved to Your words in Dictation settings.
+            Saved to Personal words.
           </DialogDescription>
         </DialogHeader>
         <form
