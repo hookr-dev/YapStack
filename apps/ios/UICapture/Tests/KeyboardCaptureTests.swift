@@ -93,6 +93,9 @@ final class KeyboardCaptureTests: XCTestCase {
                 }
                 seed("idle")
                 Capture.settle(0.5)
+                if orientation == "portrait", host == "message", onlyStates?.contains("typedPredictions") ?? true {
+                    captureTypedPredictions(in: app, host: host, namer: namer)
+                }
                 if orientation == "portrait", host == "message" {
                     captureRotation(host: host, namer: namer)
                 }
@@ -326,6 +329,30 @@ final class KeyboardCaptureTests: XCTestCase {
         let applied = Capture.post(KeyboardHarnessChannel.seed + name, awaiting: KeyboardHarnessChannel.applied + name, timeout: 3)
         XCTAssertTrue(applied, "The keyboard never applied seed \(name)")
         return applied
+    }
+
+    /// Types "see" and a space with the keyboard's own keys, so the bar shows its next words for
+    /// real, then taps the first one. Portrait only, where SpringBoard and the host share coordinates.
+    private func captureTypedPredictions(in app: XCUIApplication, host: String, namer: ShotNamer) {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let origin = springboard.coordinate(withNormalizedOffset: .zero)
+        func press(_ label: String) -> Bool {
+            let key = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+            guard key.waitForExistence(timeout: 2) else { return false }
+            origin.withOffset(CGVector(dx: key.frame.midX, dy: key.frame.midY)).tap()
+            Capture.settle(0.3)
+            return true
+        }
+        guard ["s", "e", "e", "Space"].allSatisfy(press) else {
+            XCTFail("Couldn't type with the keyboard's keys")
+            return
+        }
+        Capture.settle(0.8)
+        namer.shot(group: "keyboard", state: "typedPredictions", host: label(host))
+        if press("you") {
+            Capture.settle(0.8)
+            namer.shot(group: "keyboard", state: "predictionTapped", host: label(host))
+        }
     }
 
     /// Drags the menu up through SpringBoard, as a finger would, to show its lower sections. Portrait

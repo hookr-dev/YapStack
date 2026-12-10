@@ -131,7 +131,8 @@ public struct LiveText: Equatable, Sendable {
     public var isEmpty: Bool { settled.isEmpty && volatile.isEmpty }
 }
 
-/// A moment the user should feel. Haptics need Full Access, so without it they stay silent.
+/// A moment the user should feel, unless Settings › Haptics is off. Haptics need Full Access, so
+/// without it they stay silent.
 public enum KeyboardHaptic: Sendable {
     case started
     case stopped
@@ -219,6 +220,8 @@ public final class KeyboardState {
     /// and has none: the key greys and does nothing, as Apple's does.
     public var returnKeyEnabled = true
     public private(set) var hapticCue: KeyboardHapticCue?
+    /// Settings › Haptics: off silences the keys and every `KeyboardHaptic`.
+    public var playsHaptics = true
 
     public static let levelHistory = 64
     /// The compact face's area under the strip.

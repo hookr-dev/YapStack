@@ -6,9 +6,13 @@ struct KeyboardSettings: View {
     @AppStorage(KeyboardPreference.sessionLength, store: KeyboardPreference.shared) private var sessionLength = DictationSessionLength.default
     @AppStorage(KeyboardPreference.dictatesInKeyboard, store: KeyboardPreference.shared)
     private var dictatesInKeyboard = KeyboardPreference.dictatesInKeyboardDefault
-    @AppStorage(KeyboardPreference.forgetLearnedWords, store: KeyboardPreference.shared)
-    private var forgetLearnedWords = false
+    @AppStorage(KeyboardPreference.autocorrects, store: KeyboardPreference.shared)
+    private var autocorrects = true
+    @AppStorage(KeyboardPreference.haptics, store: KeyboardPreference.shared)
+    private var haptics = true
     @State private var confirmsReset = false
+    /// Set once Reset learned words is tapped here, for the footer.
+    @State private var didReset = false
 
     var body: some View {
         List {
@@ -35,15 +39,32 @@ struct KeyboardSettings: View {
             }
 
             Section {
-                Button("Reset keyboard dictionary", role: .destructive) { confirmsReset = true }
-                    .disabled(forgetLearnedWords)
+                Toggle("Autocorrect", isOn: $autocorrects)
+            } footer: {
+                Text("Fixes misspellings when you type a space or punctuation. When it's off, your text replacements still apply and suggestions still show.")
+            }
+
+            Section {
+                Toggle("Haptics", isOn: $haptics)
+            } footer: {
+                Text("Taps you feel on the keys and when a dictation starts, stops or goes in. The same switch as General › Haptics.")
+            }
+
+            Section {
+                Button("Reset learned words", role: .destructive) { confirmsReset = true }
+                    .disabled(KeyboardPreference.shared == nil)
                     .confirmationDialog("Forget the words the keyboard learned?", isPresented: $confirmsReset, titleVisibility: .visible) {
-                        Button("Reset dictionary", role: .destructive) { forgetLearnedWords = true }
+                        Button("Reset learned words", role: .destructive) {
+                            guard let shared = KeyboardPreference.shared else { return }
+                            KeyboardPreference.raiseLearnedWordsReset(in: shared)
+                            LearnedPhrasesFile.shared?.clear()
+                            didReset = true
+                        }
                     }
             } footer: {
-                Text(forgetLearnedWords
+                Text(didReset
                     ? "The keyboard forgets them the next time it opens."
-                    : "Words you kept by tapping them in quotes are never corrected. Resetting lets autocorrect fix them again.")
+                    : "The keyboard learns the words you keep and the words you type next, on this iPhone only. Resetting forgets them.")
             }
         }
     }

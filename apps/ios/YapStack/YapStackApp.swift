@@ -4,7 +4,6 @@ import YapCore
 import YapSpeech
 
 enum PreferenceKey {
-    static let haptics = "haptics"
     static let firstRunDone = "firstRunDone"
 }
 
@@ -14,7 +13,7 @@ struct YapStackApp: App {
     @State private var ai: AISettings
     @State private var personalWords = PersonalWordsSettings(file: PersonalWord.sharedFile())
     private let router: CaptureRouter
-    @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
+    @AppStorage(KeyboardPreference.haptics, store: KeyboardPreference.shared) private var hapticsEnabled = true
     @AppStorage(PreferenceKey.firstRunDone) private var firstRunDone = false
     @AppStorage(KeyboardPreference.sessionLength, store: KeyboardPreference.shared) private var sessionLength = DictationSessionLength.default
     @Environment(\.scenePhase) private var scenePhase
@@ -25,7 +24,12 @@ struct YapStackApp: App {
     /// the background, where no view appears.
     init() {
         if let shared = KeyboardPreference.shared {
-            KeyboardPreference.moveStoredValue(forKey: KeyboardPreference.sessionLength, from: .standard, to: shared)
+            for key in [KeyboardPreference.sessionLength, KeyboardPreference.haptics] {
+                KeyboardPreference.moveStoredValue(forKey: key, from: .standard, to: shared)
+            }
+            if shared.bool(forKey: KeyboardPreference.forgetLearnedWords) {
+                KeyboardPreference.raiseLearnedWordsReset(in: shared)
+            }
         }
         CaptureActivity.endLeftovers()
         let installer = ModelInstaller(

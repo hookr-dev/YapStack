@@ -3,14 +3,14 @@ import SwiftUI
 import YapCore
 
 struct GeneralSettings: View {
-    @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
+    @AppStorage(KeyboardPreference.haptics, store: KeyboardPreference.shared) private var hapticsEnabled = true
 
     var body: some View {
         List {
             Section {
                 Toggle("Haptics", isOn: $hapticsEnabled)
             } footer: {
-                Text("Taps you feel when recording starts, pauses, stops or needs attention.")
+                Text("Taps you feel when recording starts, pauses, stops or needs attention, and on the YapStack keyboard.")
             }
 
             Section {

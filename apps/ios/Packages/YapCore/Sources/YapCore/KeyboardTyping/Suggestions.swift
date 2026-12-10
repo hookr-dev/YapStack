@@ -12,6 +12,8 @@ public struct SuggestionSlots: Equatable, Sendable {
             /// What was typed before a correction replaced it: puts it back.
             case original
             case candidate
+            /// A likely next word, offered when no word is being typed.
+            case prediction
         }
 
         public let text: String
@@ -23,7 +25,7 @@ public struct SuggestionSlots: Equatable, Sendable {
         }
 
         /// Shown in quotes: the user's own spelling rather than a suggestion.
-        public var isTyped: Bool { kind != .candidate }
+        public var isTyped: Bool { kind == .typed || kind == .original }
     }
 
     public let typed: String
@@ -34,6 +36,11 @@ public struct SuggestionSlots: Equatable, Sendable {
     public static let empty = SuggestionSlots(typed: "", slots: [], autocorrection: nil)
 
     public var isEmpty: Bool { slots.isEmpty }
+
+    /// Next words in the three slots, best first, when no word is being typed.
+    public static func predicted(_ words: [String]) -> SuggestionSlots {
+        SuggestionSlots(typed: "", slots: words.prefix(3).map { Slot(text: $0, kind: .prediction) }, autocorrection: nil)
+    }
     public var middleIsCorrection: Bool { autocorrection != nil }
 
     /// - Parameters:
@@ -79,24 +86,42 @@ public struct SuggestionSlots: Equatable, Sendable {
 }
 
 /// Fields where suggestions would leak or mislead: passwords, one-time codes, URLs and email
-/// addresses, digit pads, and fields that turn autocorrection off.
+/// addresses, digit pads, and fields that turn autocorrection off. Fields that turn spell checking
+/// or predictions off are never learned from, and the latter show no next words.
 public struct SuggestionPolicy: Equatable, Sendable {
     public var isSecure: Bool
     public var isURLOrEmail: Bool
     public var isOneTimeCode: Bool
     public var autocorrectionDisabled: Bool
     public var isDigitPad: Bool
+    public var spellCheckingDisabled: Bool
+    public var predictionDisabled: Bool
 
-    public init(isSecure: Bool = false, isURLOrEmail: Bool = false, isOneTimeCode: Bool = false, autocorrectionDisabled: Bool = false, isDigitPad: Bool = false) {
+    public init(
+        isSecure: Bool = false, isURLOrEmail: Bool = false, isOneTimeCode: Bool = false, autocorrectionDisabled: Bool = false,
+        isDigitPad: Bool = false, spellCheckingDisabled: Bool = false, predictionDisabled: Bool = false
+    ) {
         self.isSecure = isSecure
         self.isURLOrEmail = isURLOrEmail
         self.isOneTimeCode = isOneTimeCode
         self.autocorrectionDisabled = autocorrectionDisabled
         self.isDigitPad = isDigitPad
+        self.spellCheckingDisabled = spellCheckingDisabled
+        self.predictionDisabled = predictionDisabled
     }
 
     public var allowsSuggestions: Bool {
         !(isSecure || isURLOrEmail || isOneTimeCode || autocorrectionDisabled || isDigitPad)
+    }
+
+    /// Next words after a space or a sentence's end.
+    public var allowsPredictions: Bool {
+        allowsSuggestions && !predictionDisabled
+    }
+
+    /// Whether what is typed here may teach the keyboard next words.
+    public var allowsLearning: Bool {
+        allowsPredictions && !spellCheckingDisabled && !isPrivateField
     }
 
     /// Passwords, codes, user names, email addresses and URLs: dictated text there never goes to
@@ -114,7 +139,9 @@ public struct SuggestionPolicy: Equatable, Sendable {
                 || content == .url || content == .email || content == .username,
             isOneTimeCode: content == .oneTimeCode,
             autocorrectionDisabled: field.autocorrectionDisabled,
-            isDigitPad: field.keyboard.isDigitPad
+            isDigitPad: field.keyboard.isDigitPad,
+            spellCheckingDisabled: field.spellCheckingDisabled,
+            predictionDisabled: field.predictionDisabled
         )
     }
 }
@@ -148,12 +175,20 @@ public struct FieldTraits: Equatable, Sendable {
     public var keyboard: Keyboard
     public var isSecureTextEntry: Bool
     public var autocorrectionDisabled: Bool
+    public var spellCheckingDisabled: Bool
+    /// The field set `inlinePredictionType` to `.no`.
+    public var predictionDisabled: Bool
 
-    public init(contentType: ContentType? = nil, keyboard: Keyboard = .other, isSecureTextEntry: Bool = false, autocorrectionDisabled: Bool = false) {
+    public init(
+        contentType: ContentType? = nil, keyboard: Keyboard = .other, isSecureTextEntry: Bool = false,
+        autocorrectionDisabled: Bool = false, spellCheckingDisabled: Bool = false, predictionDisabled: Bool = false
+    ) {
         self.contentType = contentType
         self.keyboard = keyboard
         self.isSecureTextEntry = isSecureTextEntry
         self.autocorrectionDisabled = autocorrectionDisabled
+        self.spellCheckingDisabled = spellCheckingDisabled
+        self.predictionDisabled = predictionDisabled
     }
 }
 

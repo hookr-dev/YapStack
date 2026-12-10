@@ -4,7 +4,7 @@ import YapKeyboardUI
 
 struct HomeView: View {
     @Environment(CaptureModel.self) private var model
-    @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
+    @AppStorage(KeyboardPreference.haptics, store: KeyboardPreference.shared) private var hapticsEnabled = true
     @State private var filter = LibraryFilter.all
     @State private var path: [LibraryEntry.ID] = []
     /// A meeting keeps recording when its recorder is minimized to the live capsule.

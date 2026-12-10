@@ -89,6 +89,10 @@ public enum KeyboardPreference {
     /// How long Keyboard dictation stays Ready (`DictationSessionLength`), set in Settings or the
     /// keyboard's menu.
     public static let sessionLength = "dictationSessionLength"
+    /// Settings › Keyboard › Autocorrect (`TypingPreferences.autocorrects`); on by default.
+    public static let autocorrects = "keyboardAutocorrects"
+    /// Settings › Haptics, for the app and the keyboard alike; on by default.
+    public static let haptics = "haptics"
     /// The app's microphone permission as the app last saw it, for the keyboard's gate.
     public static let microphoneGranted = "microphoneGranted"
     /// Set when the microphone was refused, so the keyboard's menu offers Settings instead of Start.
@@ -101,9 +105,15 @@ public enum KeyboardPreference {
     public static let knowsMicHold = "keyboardKnowsMicHold"
     /// Words the keyboard taught its spell checker when the user kept them as typed.
     public static let learnedWords = "keyboardLearnedWords"
-    /// Set by the app to have the keyboard forget `learnedWords` the next time it opens: the
-    /// keyboard's spell checker keeps its words in the keyboard's own container.
+    /// The one-shot flag Reset learned words used to set; the app turns a pending one into a raise
+    /// of `learnedWordsReset`.
     public static let forgetLearnedWords = "keyboardForgetLearnedWords"
+    /// Raised by the app's Reset learned words. Each keyboard process applies a raise once
+    /// (`LearnedPhrasesReset`) and drops its learned next words; the keyboard's container unlearns
+    /// `wordsToUnlearn` once per raise.
+    public static let learnedWordsReset = "keyboardLearnedWordsReset"
+    /// The `learnedWords` a reset took away, for the spell checker to unlearn.
+    public static let wordsToUnlearn = "keyboardWordsToUnlearn"
 
     /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.
     public static var shared: UserDefaults? { UserDefaults(suiteName: AppGroup.identifier) }
@@ -115,6 +125,18 @@ public enum KeyboardPreference {
             destination.set(stored, forKey: key)
         }
         source.removeObject(forKey: key)
+    }
+
+    /// Reset learned words: the words kept so far are handed to the keyboard to unlearn, and the
+    /// reset token rises, so every keyboard process drops its learned next words when it appears.
+    /// A one-shot request left by an older build is turned into a raise the same way.
+    public static func raiseLearnedWordsReset(in defaults: UserDefaults) {
+        let kept = defaults.stringArray(forKey: learnedWords) ?? []
+        let pending = defaults.stringArray(forKey: wordsToUnlearn) ?? []
+        defaults.set(Array(Set(pending + kept)).sorted(), forKey: wordsToUnlearn)
+        defaults.removeObject(forKey: learnedWords)
+        defaults.removeObject(forKey: forgetLearnedWords)
+        defaults.set(defaults.integer(forKey: learnedWordsReset) + 1, forKey: learnedWordsReset)
     }
 
     public static func dictatesInKeyboard(in defaults: UserDefaults?) -> Bool {
