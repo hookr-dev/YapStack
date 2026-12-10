@@ -179,7 +179,7 @@ function UpdatesRow() {
               onClick={handleInstallUpdate}
             >
               <Download className="h-3.5 w-3.5" />
-              Install Update
+              Install update
             </Button>
           )}
         </div>
@@ -190,8 +190,7 @@ function UpdatesRow() {
           <AlertDialogHeader>
             <AlertDialogTitle>Recording in progress</AlertDialogTitle>
             <AlertDialogDescription>
-              A recording session is currently active. Installing the update will
-              restart the app and stop the recording. Do you want to continue?
+              Installing restarts YapStack and stops the recording.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -202,7 +201,7 @@ function UpdatesRow() {
                 doInstall();
               }}
             >
-              Install Anyway
+              Install anyway
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

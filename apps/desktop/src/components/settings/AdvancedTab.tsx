@@ -46,7 +46,7 @@ function YourData() {
       </h3>
       <div className="flex items-center justify-between">
         <div className="space-y-0.5">
-          <Label className="text-xs">Clear all sessions</Label>
+          <Label className="text-xs">Delete all sessions</Label>
           <p className="text-2xs text-muted-foreground">
             Permanently delete all sessions and transcripts
           </p>
@@ -59,15 +59,14 @@ function YourData() {
               className="gap-1.5 border-destructive/40 text-xs text-destructive hover:bg-destructive hover:text-white"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Clear
+              Delete all…
             </Button>
           </AlertDialogTrigger>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Clear all sessions?</AlertDialogTitle>
+              <AlertDialogTitle>Delete all sessions?</AlertDialogTitle>
               <AlertDialogDescription>
-                This will permanently delete all recorded sessions and their
-                transcriptions. This action cannot be undone.
+                This can't be undone.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -79,7 +78,7 @@ function YourData() {
                   toast.success("All sessions cleared");
                 }}
               >
-                Delete All
+                Delete all
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

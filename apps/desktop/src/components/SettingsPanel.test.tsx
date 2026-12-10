@@ -70,7 +70,7 @@ const INVENTORY: { control: string; page: Page; find: string | RegExp; fold?: bo
   { control: "Recording indicator", page: "General", find: "Recording indicator", fold: true },
   { control: "Check for updates", page: "About", find: "Check for updates" },
   { control: "Replay onboarding", page: "About", find: "Show the welcome" },
-  { control: "Clear all sessions", page: "Advanced", find: "Clear all sessions" },
+  { control: "Delete all sessions", page: "Advanced", find: "Delete all sessions" },
   { control: "Capture source", page: "Recording", find: "Capture source" },
   { control: "Input device", page: "Recording", find: "Input device" },
   { control: "Buffer size", page: "Recording", find: "10 min" },
