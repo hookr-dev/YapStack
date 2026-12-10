@@ -89,7 +89,7 @@ export function InsightCard() {
       void emitEvent(EVENTS.INSIGHT_CHANGE_ACTIVE, { insightId });
     },
     off: () => void emitEvent(EVENTS.INSIGHT_HIDE_REQUEST),
-    openSettings: () => void emitEvent(EVENTS.SHELL_OPEN_MAIN, "settings"),
+    openAISettings: () => void emitEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS),
   };
   return (
     <div

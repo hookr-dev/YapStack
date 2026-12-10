@@ -93,8 +93,7 @@ describe("DictationPill", () => {
 
   it.each([
     ["transcribing", "Transcribing"],
-    ["pasted", "Pasted"],
-    ["note-created", "Saved as a note"],
+    ["processing", "Processing"],
   ] as const)("shows %s as %s", async (state, text) => {
     await renderPill();
     act(() => emitDictation({ state, shortcut: SHORTCUT }));
@@ -118,6 +117,20 @@ describe("DictationPill", () => {
     expect(screen.getByText("· press ⌃⇧D to try again")).toBeInTheDocument();
     act(() => emitDictation({ state: "error" }));
     expect(screen.getByRole("status")).toHaveTextContent(/^Dictation failed$/);
+  });
+
+  it("leads with an AI failure's reason over a failed paste", async () => {
+    await renderPill();
+    act(() =>
+      emitDictation({
+        state: "error",
+        reason: "The API key was rejected.",
+        shortcut: { keys: "⌃⇧D", hold: true },
+      }),
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /^The API key was rejected\. · hold ⌃⇧D to try again$/,
+    );
   });
 
   it("never grows wider than its window allows", async () => {

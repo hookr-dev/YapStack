@@ -6,20 +6,17 @@ import { LevelBars } from "@/components/LevelBars";
 import { CaptureDot, Elapsed } from "@/components/ambient/parts";
 import { HUD_DROP_SHADOW, HUD_OUTER_EDGE } from "@/lib/hud";
 import { TAB_FILLET, tabSegments } from "@/lib/tab-path";
-import { isMac } from "@/lib/utils";
 
-type Glyph = "live" | "spinner" | "check" | "xmark" | "none";
+type Glyph = "live" | "spinner" | "xmark" | "none";
 
 /** Everything the pill shows for one dictation state. `retry` adds the
- *  slot's shortcut as the way to try again. */
+ *  slot's shortcut as the way to try again. A delivered dictation closes the
+ *  pill; the ambient surface says where the words went. */
 const STATES: Record<BubbleState, { glyph: Glyph; text?: string; note?: string; retry?: boolean }> = {
   recording: { glyph: "live" },
   "no-input": { glyph: "live", note: "No sound from the mic" },
   transcribing: { glyph: "spinner", text: "Transcribing" },
   processing: { glyph: "spinner", text: "Processing" },
-  pasted: { glyph: "check", text: "Pasted" },
-  copied: { glyph: "check", text: "Copied", note: `paste with ${isMac ? "⌘V" : "Ctrl+V"}` },
-  "note-created": { glyph: "check", text: "Saved as a note" },
   "no-speech": { glyph: "xmark", text: "Didn't catch that", retry: true },
   error: { glyph: "xmark", text: "Dictation failed", retry: true },
   cancelled: { glyph: "none", note: "Cancelled" },
@@ -44,18 +41,6 @@ function Spinner() {
   );
 }
 
-function Check() {
-  return (
-    <svg
-      viewBox="0 0 16 16"
-      className="size-3.5 shrink-0 fill-none stroke-current [stroke-linecap:round] [stroke-linejoin:round] [stroke-width:1.8]"
-      aria-hidden
-    >
-      <path d="M3.5 8.5l3 3 6-7" className="animate-stroke-draw [stroke-dasharray:16]" />
-    </svg>
-  );
-}
-
 function Glyph({ glyph }: { glyph: Glyph }) {
   switch (glyph) {
     case "live":
@@ -67,8 +52,6 @@ function Glyph({ glyph }: { glyph: Glyph }) {
       );
     case "spinner":
       return <Spinner />;
-    case "check":
-      return <Check />;
     case "xmark":
       return <X className="size-3.5 shrink-0 text-hud-destructive" strokeWidth={2} aria-hidden />;
     case "none":
@@ -122,7 +105,10 @@ export function DictationPill() {
     };
   }, []);
 
-  const { glyph, text, note, retry } = STATES[event.state];
+  const { glyph, text: stateText, note, retry } = STATES[event.state];
+  // A known reason says more than the state's own words; the red X already
+  // says it failed.
+  const text = event.reason ?? stateText;
   const detail = retry ? retryNote(event.shortcut) : note;
   // One key per glyph, so a new glyph fades in while a timer or label
   // update within the same glyph doesn't restart the fade.
@@ -130,9 +116,10 @@ export function DictationPill() {
     <span key={glyph} className="flex min-w-0 items-center gap-2 animate-in fade-in duration-(--duration-state)">
       <Glyph glyph={glyph} />
       {text ? (
-        <span className="min-w-0 truncate">
-          {text}
-          {detail && <span className="text-hud-muted"> · {detail}</span>}
+        // Past the width cap the detail gives way first, then the headline.
+        <span className="flex min-w-0">
+          <span className="max-w-full shrink-0 truncate">{text}</span>
+          {detail && <span className="min-w-0 truncate text-hud-muted">&nbsp;· {detail}</span>}
         </span>
       ) : (
         detail && <span className="min-w-0 truncate text-hud-muted">{detail}</span>

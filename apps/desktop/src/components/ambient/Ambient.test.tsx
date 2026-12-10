@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tauriCommandsMock, tauriEventMock } from "@/test/tauri-mocks";
 import { emit, listen } from "@tauri-apps/api/event";
 import { commands, type AmbientDisplay, type ShellPresence } from "@/lib/tauri";
-import { EVENTS, type InsightStateEvent } from "@/lib/events";
-import { Ambient, BLOCKED_CARD_MS, DWELL_MS, FLASH_MS, GRACE_MS } from "./Ambient";
+import { EVENTS, type DeliveryFlash, type InsightStateEvent } from "@/lib/events";
+import { Ambient, BLOCKED_CARD_MS, DWELL_MS, GRACE_MS } from "./Ambient";
+import { ATTENTION_MS, FLASH_MS, RESUME_MIN_MS } from "./toast";
 import { DRAWER_BODY_MAX, GLANCE_HOLD_MS } from "./model";
 import { TEAR_DISTANCE } from "./drawer";
 
@@ -92,6 +93,12 @@ const STAGE = [524, 184] as const;
 const atTop = (width: number, height = 32) => ({ x: (524 - width) / 2, y: 0, width, height });
 const TASKBAR: AmbientDisplay = { kind: "pill", anchor: "bottom" };
 const MENU_BAR: AmbientDisplay = { kind: "pill", anchor: "top" };
+const delivered = (d: Partial<DeliveryFlash> = {}): DeliveryFlash => ({
+  kind: "delivered",
+  delivery: "pasted",
+  reason: null,
+  ...d,
+});
 
 describe("Ambient", () => {
   it("asks main for a snapshot once it listens, and rests on the bare notch", async () => {
@@ -131,13 +138,118 @@ describe("Ambient", () => {
     expect(screen.getByText("Standup")).toBeInTheDocument();
     expect(screen.getByText("12:34")).toBeInTheDocument();
 
-    await fire(EVENTS.DICTATION_STATE, { state: "pasted" });
+    await fire(EVENTS.AMBIENT_FLASH, delivered());
     expect(screen.getByText("Pasted")).toBeInTheDocument();
     await tick(FLASH_MS - 1);
     expect(screen.getByText("Pasted")).toBeInTheDocument();
     await tick(1);
     await endFades();
     expect(screen.queryByText("Pasted")).not.toBeInTheDocument();
+  });
+
+  it("learns of a delivery from main, not from the dictation pill's states", async () => {
+    await mount(NOTCH);
+    expect(handlers[EVENTS.DICTATION_STATE]).toBeUndefined();
+  });
+
+  it("toasts a failed AI rewrite for longer, with its reason and Open provider", async () => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await fire(EVENTS.AMBIENT_FLASH, delivered({ reason: "The AI rewrite failed." }));
+    expect(screen.getByText("Pasted as spoken")).toBeInTheDocument();
+    expect(screen.getByText("The AI rewrite failed.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open provider" })).toBeInTheDocument();
+    await tick(FLASH_MS);
+    expect(screen.getByText("Pasted as spoken")).toBeInTheDocument();
+    await tick(ATTENTION_MS - FLASH_MS);
+    await endFades();
+    expect(screen.queryByText("Pasted as spoken")).not.toBeInTheDocument();
+  });
+
+  it("hands Open provider to main and closes the toast", async () => {
+    await mount(NOTCH);
+    await fire(EVENTS.AMBIENT_FLASH, delivered({ delivery: "copied", reason: "The AI rewrite failed." }));
+    expect(screen.getByText("Copied as spoken")).toBeInTheDocument();
+    act(() => screen.getByRole("button", { name: "Open provider" }).click());
+    await flush();
+    await endFades();
+    expect(emitted(EVENTS.DICTATION_OPEN_AI_SETTINGS)).toHaveLength(1);
+    // The button press doesn't open the card underneath.
+    expect(screen.queryByText("Open YapStack")).not.toBeInTheDocument();
+    expect(screen.queryByText("Copied as spoken")).not.toBeInTheDocument();
+  });
+
+  it("holds a toast while the pointer rests on it", async () => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await fire(EVENTS.AMBIENT_FLASH, delivered());
+    await tick(FLASH_MS - 500);
+    await fire(EVENTS.AMBIENT_HOVER, true);
+    await tick(10_000);
+    expect(screen.getByText("Pasted")).toBeInTheDocument();
+    // Back on its countdown, with at least the floor left.
+    await fire(EVENTS.AMBIENT_HOVER, false);
+    await tick(RESUME_MIN_MS - 1);
+    expect(screen.getByText("Pasted")).toBeInTheDocument();
+    await tick(1);
+    await endFades();
+    expect(screen.queryByText("Pasted")).not.toBeInTheDocument();
+  });
+
+  it("starts a toast held when the pointer is already on the surface", async () => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await fire(EVENTS.AMBIENT_HOVER, true);
+    await fire(EVENTS.AMBIENT_FLASH, delivered());
+    await tick(ATTENTION_MS * 2);
+    expect(screen.getByText("Pasted")).toBeInTheDocument();
+  });
+
+  it("carries a toast to the display the pointer settled on", async () => {
+    await mount(NOTCH);
+    await fire(EVENTS.AMBIENT_FLASH, delivered());
+    vi.mocked(commands.fitAmbient).mockClear();
+    vi.mocked(commands.fitAmbient).mockResolvedValue({ status: "ok", data: MENU_BAR });
+    await fire(EVENTS.AMBIENT_DISPLAY_CHANGED);
+    expect(vi.mocked(commands.fitAmbient).mock.calls[0]).toEqual([0, 0, false, null]);
+    expect(lastFit()?.[0]).toBeGreaterThan(0);
+    expect(screen.getByText("Pasted")).toBeInTheDocument();
+  });
+
+  it("lets a held toast run on once the pointer moves to another display", async () => {
+    await mount(NOTCH);
+    vi.useFakeTimers();
+    await fire(EVENTS.AMBIENT_FLASH, delivered());
+    await fire(EVENTS.AMBIENT_HOVER, true);
+    vi.mocked(commands.fitAmbient).mockResolvedValue({ status: "ok", data: MENU_BAR });
+    await fire(EVENTS.AMBIENT_DISPLAY_CHANGED);
+    expect(screen.getByText("Pasted")).toBeInTheDocument();
+    await tick(FLASH_MS);
+    await endFades();
+    expect(screen.queryByText("Pasted")).not.toBeInTheDocument();
+  });
+
+  it("toasts on the taskbar pill once the dictation pill closes", async () => {
+    platform.isMac = false;
+    await mount(TASKBAR);
+    await fire(EVENTS.OVERLAY_PANEL_VISIBILITY, { label: "dictation", visible: true });
+    await fire(EVENTS.AMBIENT_FLASH, delivered({ delivery: "copied" }));
+    expect(lastFit()).toEqual([0, 0, false, null]);
+    await fire(EVENTS.OVERLAY_PANEL_VISIBILITY, { label: "dictation", visible: false });
+    expect(screen.getByText("Copied")).toBeInTheDocument();
+    expect(screen.getByText("Ctrl+V to paste")).toBeInTheDocument();
+    expect(lastFit()?.[0]).toBeGreaterThan(0);
+  });
+
+  it("drops a delivery toast once the next dictation's pill shows", async () => {
+    platform.isMac = false;
+    await mount(TASKBAR);
+    await fire(EVENTS.AMBIENT_FLASH, delivered({ reason: "The API key was rejected." }));
+    expect(screen.getByRole("button", { name: "Open provider" })).toBeInTheDocument();
+    await fire(EVENTS.OVERLAY_PANEL_VISIBILITY, { label: "dictation", visible: true });
+    await fire(EVENTS.OVERLAY_PANEL_VISIBILITY, { label: "dictation", visible: false });
+    await endFades();
+    expect(screen.queryByRole("button", { name: "Open provider" })).not.toBeInTheDocument();
   });
 
   it("restarts into an update from the event's own button", async () => {
@@ -470,7 +582,7 @@ describe("Ambient live insights drawer", () => {
     expect(screen.getByText("Couldn't update the insight.")).toHaveClass("text-hud-destructive");
     act(() => screen.getByRole("button", { name: "Open provider" }).click());
     await flush();
-    expect(emitted(EVENTS.SHELL_OPEN_MAIN)).toEqual(["settings"]);
+    expect(emitted(EVENTS.DICTATION_OPEN_AI_SETTINGS)).toHaveLength(1);
   });
 
   it("dims the last result while the next is written, and hides text on request", async () => {

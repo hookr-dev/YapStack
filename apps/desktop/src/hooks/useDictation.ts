@@ -1,11 +1,20 @@
 import { useEffect, useRef } from "react";
+import OpenAI from "openai";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor } from "@tauri-apps/api/window";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { register as registerGlobalShortcut, unregister as unregisterGlobalShortcut } from "@tauri-apps/plugin-global-shortcut";
 import { useAppStore, type DictationSlot } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
-import { EVENTS, WINDOWS, listenEvent, emitEvent, type BubbleState } from "@/lib/events";
+import {
+  EVENTS,
+  WINDOWS,
+  listenEvent,
+  emitEvent,
+  emitEventTo,
+  type BubbleState,
+  type Delivery,
+} from "@/lib/events";
 import { formatGlobalShortcutDisplay } from "@/lib/utils";
 import { dictationBinding } from "@/lib/shortcuts";
 import { resolveAndCreateClient, markdownToBasicHtml } from "@/lib/ai";
@@ -15,10 +24,9 @@ import { trackDictationStarted, trackDictationCompleted, trackDictationFailed, t
 
 type DictationState = "idle" | "recording" | "transcribing" | "processing" | "cancelling" | "done";
 
-// How long the pill shows each kind of outcome before hiding. A new
-// dictation replaces a failure at once.
+// How long the pill shows a cancel or a failure before hiding. A new
+// dictation replaces a failure at once. A delivery closes the pill at once.
 const CANCEL_DISPLAY_MS = 450;
-const SUCCESS_DISPLAY_MS = 1600;
 const FAILURE_DISPLAY_MS = 4000;
 // How long to wait after stopLiveTranscription for the part to be finalized
 // (session-part-ready) so we can delete it on cancel. Past this we give up.
@@ -77,13 +85,29 @@ async function hideBubble() {
   }
 }
 
-async function emitBubbleState(state: BubbleState, slot: DictationSlot) {
+async function emitBubbleState(state: BubbleState, slot: DictationSlot, reason?: string) {
   const { settings } = useAppStore.getState();
   const binding = dictationBinding(slot, settings.shortcutBindings);
   const shortcut = binding
     ? { keys: formatGlobalShortcutDisplay(binding), hold: settings.dictation.activationMode === "hold" }
     : undefined;
-  await emitEvent(EVENTS.DICTATION_STATE, { state, slotName: slot.name, shortcut }).catch(() => {});
+  await emitEvent(EVENTS.DICTATION_STATE, { state, slotName: slot.name, shortcut, reason }).catch(
+    () => {},
+  );
+}
+
+/** Closes the pill and tells the delivery on the ambient surface, the one
+ *  place a failed AI rewrite shows its reason and Open provider. Otherwise
+ *  only a copy gets a toast, since it lands out of sight: pasted words appear
+ *  where the user is typing, and a note opens in the main window. */
+async function announceDelivery(delivery: Delivery, reason: string | null) {
+  await hideBubble();
+  if (delivery !== "copied" && reason === null) return;
+  await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
+    kind: "delivered",
+    delivery,
+    reason,
+  }).catch(() => {});
 }
 
 async function registerCancelHotkey() {
@@ -118,6 +142,30 @@ async function focusMainWindow() {
   } catch {
     // Graceful degradation
   }
+}
+
+function openAISettings() {
+  const store = useAppStore.getState();
+  store.setSettingsRequest("ai");
+  store.navigateTo("settings");
+  void focusMainWindow();
+}
+
+const REASON_MAX = 60;
+
+/** A failed AI rewrite's reason in a few plain words, short enough for a
+ *  wing: the common failures by kind, anything else as its own message cut
+ *  to {@link REASON_MAX} characters. */
+export function rewriteFailureReason(err: unknown): string {
+  if (err instanceof OpenAI.APIConnectionError) return "Couldn't reach the provider.";
+  if (err instanceof OpenAI.APIError) {
+    if (err.status === 401 || err.status === 403) return "The API key was rejected.";
+    if (err.status === 404) return "The model wasn't found.";
+    if (err.status === 429) return "The provider is rate limiting.";
+  }
+  const message = (err instanceof Error ? err.message : String(err)).trim();
+  if (!message) return "The AI rewrite failed.";
+  return message.length > REASON_MAX ? `${message.slice(0, REASON_MAX - 1)}…` : message;
 }
 
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
@@ -452,6 +500,9 @@ export function useDictation() {
         if (phase() === "cancelling") return;
 
         let text = accumulatedTextRef.current.trim();
+        // Why the rewrite failed, when it did; the words then go out as
+        // spoken and the delivery toast shows the reason.
+        let aiFailure: string | null = null;
         const inputText = text; // Capture raw transcription before AI
 
         if (isNonActionable(text)) {
@@ -487,13 +538,13 @@ export function useDictation() {
               },
               { signal: abort.signal },
             );
-            const processed = response.choices[0]?.message?.content;
-            if (processed) {
-              text = processed.trim();
-            }
+            const processed = response.choices[0]?.message?.content?.trim();
+            if (processed) text = processed;
+            else aiFailure = "The model returned no text.";
           } catch (aiErr) {
             if (abort.signal.aborted) return;
             console.error("AI processing failed, using raw text:", aiErr);
+            aiFailure = rewriteFailureReason(aiErr);
           }
         }
 
@@ -502,7 +553,7 @@ export function useDictation() {
         // Output based on slot action
         const action = slot.outputAction ?? "paste";
 
-        let resultState: BubbleState;
+        let resultState: Delivery | "error";
         let noteSessionId: string | null = null;
 
         if (action === "new-note") {
@@ -540,10 +591,15 @@ export function useDictation() {
 
         if (phase() === "cancelling") return;
 
-        // Show the outcome now and save the history behind it. The paste
-        // path hid the pill to hand focus back; it comes back here.
-        emitBubbleState(resultState, slot);
-        await showBubble();
+        // Tell the outcome now and save the history behind it. A delivery
+        // closes the pill and borrows the ambient surface; a failed paste
+        // keeps the pill up with the way to try again.
+        if (resultState === "error") {
+          emitBubbleState("error", slot, aiFailure ?? undefined);
+          await showBubble();
+        } else {
+          await announceDelivery(resultState, aiFailure);
+        }
 
         trackDictationCompleted({
           slot_id: slotIdRef.current,
@@ -580,7 +636,8 @@ export function useDictation() {
         }
 
         stateRef.current = "done";
-        holdOutcome(resultState === "error" ? FAILURE_DISPLAY_MS : SUCCESS_DISPLAY_MS);
+        if (resultState === "error") holdOutcome(FAILURE_DISPLAY_MS);
+        else setIdle();
       } catch (err) {
         if (abort.signal.aborted) return;
         console.error("Dictation failed:", err);
@@ -696,6 +753,7 @@ export function useDictation() {
       setIdle();
     }
 
+    const unlistenOpenAISettings = listenEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS, openAISettings);
     window.addEventListener("yapstack:dictation-start", handleStart);
     window.addEventListener("yapstack:dictation-stop", handleStop);
     window.addEventListener("yapstack:dictation-cancel", handleCancel);
@@ -704,6 +762,7 @@ export function useDictation() {
       window.removeEventListener("yapstack:dictation-start", handleStart);
       window.removeEventListener("yapstack:dictation-stop", handleStop);
       window.removeEventListener("yapstack:dictation-cancel", handleCancel);
+      void unlistenOpenAISettings.then((fn) => fn());
       abortRef.current?.abort();
       endOutcome();
       if (stateRef.current !== "idle" && stateRef.current !== "done") {

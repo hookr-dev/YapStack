@@ -113,9 +113,10 @@ export type LiveTranscriptionPressureEvent = {
   variant: string | null;
 };
 
+/** What the dictation pill shows. A delivered dictation closes the pill and
+ *  tells its outcome on the ambient surface instead ({@link DeliveryFlash}). */
 export type BubbleState =
   | "recording" | "transcribing" | "processing"
-  | "pasted" | "copied" | "note-created"
   | "no-speech" | "no-input" | "error" | "cancelled";
 
 /** Payload for {@link EVENTS.AUDIO_LEVEL}: one source's smoothed level
@@ -132,6 +133,9 @@ export type DictationStateEvent = {
   slotName?: string;
   /** The slot's shortcut, display-formatted, for "try again" hints. */
   shortcut?: { keys: string; hold: boolean };
+  /** Why the AI rewrite failed, when it did and the pill stays up anyway
+   *  (a failed paste), so the reason isn't lost. */
+  reason?: string;
 };
 
 // --- Centralized window label constants ---
@@ -207,6 +211,9 @@ export const EVENTS = {
 
   // Dictation
   DICTATION_STATE: "dictation:state",
+  /** Any window → main: open the settings for the AI provider a dictation
+   *  rewrite failed on. */
+  DICTATION_OPEN_AI_SETTINGS: "dictation:open-ai-settings",
 
   // Live insights. Main owns the state and pushes it to the torn-off card
   // (and, docked, to the ambient surface inside its snapshot); the surfaces
@@ -299,8 +306,19 @@ export interface AmbientSnapshot {
  *  shown on the ambient surface for a moment. */
 export type AmbientFlash =
   | { kind: "saved"; title: string; seconds: number }
-  | { kind: "pasted" }
+  | DeliveryFlash
   | { kind: "update" };
+
+/** Where a dictation's text went. */
+export type Delivery = "pasted" | "copied" | "note-created";
+
+/** A dictation was delivered. `reason`: why its AI rewrite failed, so the
+ *  words went out as spoken; null when the rewrite ran or wasn't asked for. */
+export interface DeliveryFlash {
+  kind: "delivered";
+  delivery: Delivery;
+  reason: string | null;
+}
 
 export interface OverlayPanelVisibility {
   label: string;
@@ -348,6 +366,7 @@ type EventPayloadMap = {
   [EVENTS.AMBIENT_SNAPSHOT]: AmbientSnapshot;
   [EVENTS.AMBIENT_REQUEST_SNAPSHOT]: void;
   [EVENTS.AMBIENT_FLASH]: AmbientFlash;
+  [EVENTS.DICTATION_OPEN_AI_SETTINGS]: void;
   [EVENTS.OVERLAY_PANEL_VISIBILITY]: OverlayPanelVisibility;
   [EVENTS.APP_CONFIRM_QUIT]: void;
   [EVENTS.APP_QUIT_CONFIRMED]: void;
