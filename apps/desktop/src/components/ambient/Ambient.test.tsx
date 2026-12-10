@@ -285,7 +285,7 @@ describe("Ambient", () => {
     act(() => screen.getByRole("button", { name: "Retry" }).click());
     await flush();
     expect(emitted(EVENTS.SHELL_RUN)).toEqual(["retry_speech"]);
-    expect(screen.getByText("Speech failed")).toBeInTheDocument();
+    expect(screen.getByText("Speech didn't load")).toBeInTheDocument();
   });
 
   it("glances after a dwell and closes after the grace", async () => {
@@ -749,9 +749,9 @@ describe("Ambient live insights drawer", () => {
   it("says what failed in red, with one way to fix it", async () => {
     await docked(NOTCH, view({ status: "error", error: "The provider turned down the key." }));
     expect(screen.getByText("Couldn't update the insight.")).toHaveClass("text-hud-destructive");
-    act(() => screen.getByRole("button", { name: "Open Settings" }).click());
+    act(() => screen.getByRole("button", { name: "Open provider" }).click());
     await flush();
-    expect(emitted(EVENTS.SHELL_OPEN_MAIN)).toEqual(["settings"]);
+    expect(emitted(EVENTS.DICTATION_OPEN_AI_SETTINGS)).toHaveLength(1);
   });
 
   it("dims the last result while the next is written, and hides text on request", async () => {

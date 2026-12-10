@@ -9,7 +9,7 @@ export interface InsightActions {
   pick: (id: string) => void;
   /** Turn insights off for this recording. */
   off: () => void;
-  openSettings: () => void;
+  openAISettings: () => void;
 }
 
 function useNow(active: boolean): number {
@@ -151,10 +151,10 @@ export function InsightContent({
         <button
           type="button"
           data-act
-          onClick={press(actions.openSettings)}
+          onClick={press(actions.openAISettings)}
           className="inline-flex h-[26px] items-center rounded-[6px] bg-hud-foreground px-[11px] text-[13px] font-medium text-notch outline-none transition-opacity duration-[120ms] hover:opacity-90 focus-visible:ring-2 focus-visible:ring-hud-foreground/50 active:opacity-80"
         >
-          Open Settings
+          Open provider
         </button>
       </div>
     );
@@ -162,7 +162,7 @@ export function InsightContent({
   if (!insight.content || !insight.html) {
     return (
       <p className="text-[13px] leading-[19px] text-hud-muted">
-        {insight.status === "running" ? "Writing the first result…" : "The first result comes once there's enough to go on."}
+        {insight.status === "running" ? "Writing the first result…" : "Waiting for enough to go on…"}
       </p>
     );
   }
