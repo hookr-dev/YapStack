@@ -202,11 +202,11 @@ export const GALLERY: GalleryGroup[] = [
         render: showToast(() =>
           toast.warning("Some shortcuts couldn't be registered", {
             ...persistent,
-            description: "Dictate — likely claimed by another app. Rebind in Settings > Shortcuts.",
+            description: "Dictate may be in use by another app. Change them in Settings › Shortcuts.",
           }),
         ),
       },
-      { id: "toast-error", label: "Error", render: showToast(() => toast.error("Transcription engine is not ready.", persistent)) },
+      { id: "toast-error", label: "Error", render: showToast(() => toast.error("Speech recognition isn't ready yet.", persistent)) },
     ] satisfies Omit<GalleryState, "width" | "height">[]).map((s) => ({ ...s, width: 420, height: 120 })),
   },
 ];

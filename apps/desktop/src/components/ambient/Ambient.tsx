@@ -304,7 +304,6 @@ export function Ambient() {
       tearOff: () => void emitEvent(EVENTS.INSIGHT_PLACE, "torn"),
       pick: (insightId) => void emitEvent(EVENTS.INSIGHT_CHANGE_ACTIVE, { insightId }),
       off: () => void emitEvent(EVENTS.INSIGHT_HIDE_REQUEST),
-      openSettings: () => void emitEvent(EVENTS.SHELL_OPEN_MAIN, "settings"),
     }),
     [endFlash],
   );

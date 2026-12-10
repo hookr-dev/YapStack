@@ -63,7 +63,7 @@ export const PRESENCE_FIXTURES: Record<string, ShellPresence> = {
   "Microphone unavailable": {
     seq: 1,
     state: "needs_you",
-    title: "Microphone unavailable",
+    title: "Mic unavailable",
     detail: null,
     kept: "Nothing is being saved",
     action: { kind: "open_audio_settings", label: "Open settings" },
@@ -71,7 +71,7 @@ export const PRESENCE_FIXTURES: Record<string, ShellPresence> = {
   "Speech recognition didn't load": {
     seq: 1,
     state: "needs_you",
-    title: "Speech recognition didn't load",
+    title: "Speech didn't load",
     detail: null,
     kept: "Keeping recent sound in memory · nothing saved",
     action: { kind: "retry_speech", label: "Retry" },
