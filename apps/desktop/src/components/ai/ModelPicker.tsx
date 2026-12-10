@@ -365,7 +365,7 @@ function ModelPickerPanel({
                 <span className="block truncate text-xs text-muted-foreground">
                   {storedProvider
                     ? `${storedProvider.label} is off. Turn it on, or pick a model below.`
-                    : "Needs a model on this device. Pick one below."}
+                    : "Pick a model below."}
                 </span>
               </span>
             </div>
