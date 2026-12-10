@@ -50,27 +50,29 @@ final class WebMicrophone: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
     func tearDown() {
         heartbeat?.cancel()
         heartbeat = nil
-        guard let webView else { return }
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: MicrophonePage.handlerName)
-        webView.stopLoading()
-        webView.removeFromSuperview()
-        self.webView = nil
-        releaseAudioSession()
+        webView?.configuration.userContentController.removeScriptMessageHandler(forName: MicrophonePage.handlerName)
+        webView?.stopLoading()
+        webView?.removeFromSuperview()
+        webView = nil
     }
 
-    /// WebKit stops other apps' audio when capture starts and never deactivates with
-    /// `notifyOthersOnDeactivation`, so music paused for the dictation would stay paused. The
-    /// keyboard can't reach WebKit's own call; once the page has let go of the microphone it
-    /// deactivates its session with the notice, which is how other apps learn they may resume.
+    /// WebKit's capture stops other apps' audio and, from its source, never deactivates with
+    /// `notifyOthersOnDeactivation`, so paused music may stay paused. That capture runs outside
+    /// this process, so the keyboard's own session is probably not the one holding it. The
+    /// deactivation below is harmless either way; the log says whether other audio came back.
     private func releaseAudioSession() {
         let log = log
         Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            log.notice("before release: other audio playing \(session.isOtherAudioPlaying, privacy: .public)")
             do {
-                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                try session.setActive(false, options: .notifyOthersOnDeactivation)
                 log.notice("audio session released")
             } catch {
-                log.error("audio session release failed: \(error.localizedDescription, privacy: .public)")
+                log.error("audio session release failed: \((error as NSError).code, privacy: .public)")
             }
+            try? await Task.sleep(for: .milliseconds(500))
+            log.notice("after release: other audio playing \(session.isOtherAudioPlaying, privacy: .public)")
         }
     }
 
@@ -106,6 +108,7 @@ final class WebMicrophone: NSObject, WKScriptMessageHandler, WKUIDelegate, WKNav
             sampleRate = (body["sampleRate"] as? NSNumber)?.doubleValue ?? 0
             onEvent(sampleRate > 0 ? .started : .failed("no sample rate"))
         case "stopped":
+            releaseAudioSession()
             finish(.stopped(reason: body["reason"] as? String ?? "?"))
         case "wakeLock":
             let state = body["state"] as? String ?? "?"
