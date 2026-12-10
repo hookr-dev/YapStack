@@ -48,6 +48,9 @@ final class OtherAudioPause {
     private var hold = OtherAudioHold()
     private var recorder: Recorder = .app
     private var watchdog: Task<Void, Never>?
+    /// The release in flight, which can take over a second when it reactivates. A new hold waits
+    /// for it, so the old release never deactivates under the new one.
+    private var pendingRelease: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
 
     private init() {
@@ -71,7 +74,8 @@ final class OtherAudioPause {
                     pause.log.notice("interruption type \(type ?? 99, privacy: .public) reason \(reason, privacy: .public) was suspended \(suspended, privacy: .public)")
                     switch type {
                     case AVAudioSession.InterruptionType.began.rawValue:
-                        await pause.interruptionBegan("interruption")
+                        // The reason tells a call apart from WebKit's capture.
+                        await pause.interruptionBegan("interruption, reason \(reason)")
                     case AVAudioSession.InterruptionType.ended.rawValue:
                         await pause.interruptionEnded()
                     default:
@@ -89,6 +93,7 @@ final class OtherAudioPause {
     /// session is active, or at once when there's nothing to pause or iOS refused; dictation goes
     /// ahead either way.
     func begin(_ dictation: UUID, for recorder: Recorder) async {
+        await pendingRelease?.value
         let session = AVAudioSession.sharedInstance()
         // The hint counts only audio that a session that doesn't mix would pause, which leaves out
         // YapStack's own mixing recorder. `isOtherAudioPlaying` is logged beside it.
@@ -146,31 +151,54 @@ final class OtherAudioPause {
         if hold.interruptionBegan() {
             await releaseAny(reason)
         } else if hold.isInterrupted {
-            log.notice("hold kept: interrupted by capture (\(reason, privacy: .public))")
+            log.notice("hold kept through \(reason, privacy: .public)")
         }
     }
 
     private func interruptionEnded() async {
-        guard hold.isInterrupted else { return }
+        guard hold.isInterrupted else {
+            await retryResume("interruption ended")
+            return
+        }
         await releaseAny("interruption ended")
     }
 
-    private func finish(_ reason: String, _ release: OtherAudioHold.Release) async {
-        watchdog?.cancel()
-        watchdog = nil
-        await deactivate(reason, release)
+    /// Tries once more to let other audio resume after a release whose reactivation failed, as
+    /// when the screen locked. Called when an interruption ends and when the keyboard appears.
+    func retryResume(_ reason: String) async {
+        await pendingRelease?.value
+        guard hold.retryResume() else { return }
+        await finish("\(reason), retry", .reactivateThenDeactivate, isRetry: true)
     }
 
-    private func deactivate(_ reason: String, _ release: OtherAudioHold.Release) async {
+    private func finish(_ reason: String, _ release: OtherAudioHold.Release, isRetry: Bool = false) async {
+        watchdog?.cancel()
+        watchdog = nil
+        let previous = pendingRelease
+        let task = Task { @MainActor in
+            await previous?.value
+            await deactivate(reason, release, isRetry: isRetry)
+        }
+        pendingRelease = task
+        await task.value
+    }
+
+    private func deactivate(_ reason: String, _ release: OtherAudioHold.Release, isRetry: Bool = false) async {
         let session = AVAudioSession.sharedInstance()
         log.notice("release (\(reason, privacy: .public)): \(String(describing: release), privacy: .public), category \(session.category.rawValue, privacy: .public), other audio playing \(session.isOtherAudioPlaying, privacy: .public), non-mixing audio playing \(session.secondaryAudioShouldBeSilencedHint, privacy: .public)")
         if release == .reactivateThenDeactivate {
             // This session paused the music, so it is the one whose notice the music app waits for.
             if let code = await Self.activate(for: recorder) {
-                log.error("release (\(reason, privacy: .public)): reactivation failed \(code, privacy: .public)")
+                // Retried once only, so a phone that keeps refusing doesn't retry forever.
+                if !isRetry { hold.reactivationFailed() }
+                log.error("release (\(reason, privacy: .public)): reactivation failed \(code, privacy: .public)\(isRetry ? "" : ", retry owed", privacy: .public)")
             } else {
                 log.notice("release (\(reason, privacy: .public)): reactivated")
             }
+        }
+        guard hold.owner == nil else {
+            log.notice("release (\(reason, privacy: .public)): skipped, a new hold owns the session")
+            return
         }
         let code = await Task.detached(priority: .userInitiated) { () -> Int? in
             do {
@@ -185,9 +213,12 @@ final class OtherAudioPause {
         } else {
             log.notice("release (\(reason, privacy: .public)): released")
         }
-        for (wait, label) in [(500, "0.5 s"), (1_500, "2 s")] {
-            try? await Task.sleep(for: .milliseconds(wait))
-            log.notice("release (\(reason, privacy: .public)): after \(label, privacy: .public), other audio playing \(session.isOtherAudioPlaying, privacy: .public), non-mixing audio playing \(session.secondaryAudioShouldBeSilencedHint, privacy: .public)")
+        // Not awaited, so a new hold doesn't wait on the readings.
+        Task { @MainActor [log] in
+            for (wait, label) in [(500, "0.5 s"), (1_500, "2 s")] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                log.notice("release (\(reason, privacy: .public)): after \(label, privacy: .public), other audio playing \(session.isOtherAudioPlaying, privacy: .public), non-mixing audio playing \(session.secondaryAudioShouldBeSilencedHint, privacy: .public)")
+            }
         }
     }
 
