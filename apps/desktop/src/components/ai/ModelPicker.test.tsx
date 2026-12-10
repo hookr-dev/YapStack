@@ -116,7 +116,7 @@ describe("ModelPicker", () => {
     const trigger = screen.getByRole("button", { name: /^Slot model:/ });
     expect(trigger).toHaveTextContent("gpt-work· Unavailable");
     await open();
-    expect(screen.getByRole("note")).toHaveTextContent("Needs a model on this device");
+    expect(screen.getByRole("note")).toHaveTextContent("Pick a model below.");
     expect(trigger).toHaveAccessibleName(/^Slot model: gpt-work, unavailable/);
     expect(onChange).not.toHaveBeenCalled();
   });
