@@ -57,6 +57,38 @@ async function open() {
 }
 
 describe("ModelPicker", () => {
+  it("names the full model and where it runs on hover, so a truncated name can still be read", () => {
+    const local: ModelRef = { kind: "custom", label: "Ollama", model: "llama3.1:8b" };
+    render(
+      <ModelPicker ariaLabel="Insight model" variant="field" modes="inherit" value={local} onChange={() => {}} />,
+    );
+    const trigger = screen.getByRole("button", { name: /^Insight model:/ });
+    expect(trigger.getAttribute("title")).toMatch(/^llama3\.1:8b · /);
+  });
+
+  it("mutes a followed default that has no model yet, like Off", () => {
+    render(
+      <ModelPicker ariaLabel="Insight model" variant="field" modes="inherit" value="inherit" inheritTarget={null} onChange={() => {}} />,
+    );
+    const field = screen.getByRole("button", { name: /^Insight model:/ });
+    expect(field).toHaveTextContent("Default · not set");
+    expect(field).toHaveClass("text-muted-foreground");
+  });
+
+  it("shows a followed default as “Default · <model>”", () => {
+    render(
+      <ModelPicker
+        ariaLabel="Insight model"
+        variant="field"
+        modes="inherit"
+        value="inherit"
+        inheritTarget={CONFIG.defaultModel}
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /^Insight model:/ })).toHaveTextContent("Default · gpt-5.4-mini");
+  });
+
   it("groups models by provider and says where each provider's requests go", async () => {
     render(
       <ModelPicker ariaLabel="Slot model" modes="none" value={null} onChange={vi.fn()} />,

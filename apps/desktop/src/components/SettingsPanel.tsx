@@ -31,6 +31,7 @@ import { AgentsTab } from "@/components/settings/AgentsTab";
 import { AdvancedTab } from "@/components/settings/AdvancedTab";
 import { AboutTab } from "@/components/settings/AboutTab";
 import { OpenAdvancedFolds } from "@/components/settings/open-advanced-folds";
+import { RevealItemList } from "@/components/settings/reveal-item-list";
 import { SettingsSearch } from "@/components/settings/SettingsSearch";
 import type { SettingEntry } from "@/components/settings/settings-index";
 
@@ -127,7 +128,9 @@ export function SettingsPanel() {
   useEffect(() => {
     const root = rootRef.current;
     if (!reveal || !root) return;
-    const selector = `[data-setting-id="${reveal.id}"]`;
+    const selector = reveal.item
+      ? `[data-setting-id="${reveal.item.list}"] [data-item-field="${reveal.item.field}"]`
+      : `[data-setting-id="${reveal.id}"]`;
     const land = (row: HTMLElement) => {
       row.scrollIntoView({ block: "center" });
       row.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
@@ -135,14 +138,21 @@ export function SettingsPanel() {
       setTimeout(() => row.removeAttribute("data-setting-revealed"), REVEAL_HOLD_MS);
       setReveal(null);
     };
-    const row = root.querySelector<HTMLElement>(selector);
+    // A list with no items has no field to land on; land on the list.
+    const find = () => {
+      const field = root.querySelector<HTMLElement>(selector);
+      if (field || !reveal.item) return field;
+      const list = root.querySelector<HTMLElement>(`[data-setting-id="${reveal.item.list}"]`);
+      return list && !list.querySelector("[data-item-id]") ? list : null;
+    };
+    const row = find();
     if (row) {
       land(row);
       return;
     }
     // Some pages render their rows only once their data has loaded.
     const observer = new MutationObserver(() => {
-      const late = root.querySelector<HTMLElement>(selector);
+      const late = find();
       if (!late) return;
       observer.disconnect();
       land(late);
@@ -194,23 +204,25 @@ export function SettingsPanel() {
         </div>
 
         <OpenAdvancedFolds.Provider value={reveal?.inAdvanced ?? false}>
-          {ALL_PAGES.map(({ id, label, icon: Icon, Body }) => (
-            <TabsContent key={id} value={id} className="flex min-h-0 min-w-0 flex-col">
-              <ScrollArea className="min-h-0 flex-1">
-                <div className="mx-auto w-full max-w-170 px-6 pt-6 pb-12">
-                  <h2 className="mb-8 flex items-center gap-2 px-1 text-base font-semibold">
-                    <Icon className="size-4 text-muted-foreground" aria-hidden />
-                    {label}
-                  </h2>
-                  {/* The page owns the gap between its groups, so a wrapper
-                      around a section can't change it. */}
-                  <div className="flex flex-col gap-8">
-                    <Body openPage={openPage} />
+          <RevealItemList.Provider value={reveal?.item?.list ?? null}>
+            {ALL_PAGES.map(({ id, label, icon: Icon, Body }) => (
+              <TabsContent key={id} value={id} className="flex min-h-0 min-w-0 flex-col">
+                <ScrollArea className="min-h-0 flex-1">
+                  <div className="mx-auto w-full max-w-170 px-6 pt-6 pb-12">
+                    <h2 className="mb-8 flex items-center gap-2 px-1 text-base font-semibold">
+                      <Icon className="size-4 text-muted-foreground" aria-hidden />
+                      {label}
+                    </h2>
+                    {/* The page owns the gap between its groups, so a wrapper
+                        around a section can't change it. */}
+                    <div className="flex flex-col gap-8">
+                      <Body openPage={openPage} />
+                    </div>
                   </div>
-                </div>
-              </ScrollArea>
-            </TabsContent>
-          ))}
+                </ScrollArea>
+              </TabsContent>
+            ))}
+          </RevealItemList.Provider>
         </OpenAdvancedFolds.Provider>
       </Tabs>
     </div>

@@ -81,6 +81,8 @@ const INVENTORY: {
   page: Page;
   find: string | RegExp;
   fold?: boolean;
+  /** The list item to open first, for a control inside an item editor. */
+  item?: string;
 }[] = [
   { control: "Theme: light", page: "General", find: "Light" },
   { control: "Theme: dark", page: "General", find: "Dark" },
@@ -107,12 +109,12 @@ const INVENTORY: {
   { control: "Add dictation slot", page: "Dictation", find: "Add slot" },
   { control: "Insights switch", page: "Live insights", find: /AI commentary on the live transcript/ },
   { control: "Default insight", page: "Live insights", find: "Default insight" },
-  { control: "Insight type", page: "Live insights", find: "Type" },
-  { control: "Insight cadence preset", page: "Live insights", find: "How often" },
-  { control: "Insight threshold", page: "Live insights", find: "Threshold", fold: true },
-  { control: "Insight settle", page: "Live insights", find: "Settle", fold: true },
-  { control: "Insight min gap", page: "Live insights", find: "Min gap", fold: true },
-  { control: "Insight max wait", page: "Live insights", find: "Max wait", fold: true },
+  { control: "Insight type", page: "Live insights", find: "Type", item: "Acronyms" },
+  { control: "Insight cadence preset", page: "Live insights", find: "How often", item: "Acronyms" },
+  { control: "Insight threshold", page: "Live insights", find: "Threshold", item: "Acronyms" },
+  { control: "Insight settle", page: "Live insights", find: "Settle", item: "Acronyms" },
+  { control: "Insight min gap", page: "Live insights", find: "Min gap", item: "Acronyms" },
+  { control: "Insight max wait", page: "Live insights", find: "Max wait", item: "Acronyms" },
   { control: "Add insight", page: "Live insights", find: "Add insight" },
   { control: "Sync", page: "Sync", find: "Your notes on every device" },
   { control: "Speech details", page: "Advanced", find: "Speech details" },
@@ -155,6 +157,10 @@ function activePanel() {
   return screen.getByRole("tabpanel");
 }
 
+async function openItem(name: string) {
+  await userEvent.click(within(activePanel()).getByRole("button", { name: `Edit ${name}` }));
+}
+
 async function openFold() {
   await userEvent.click(within(activePanel()).getByRole("button", { name: "Advanced" }));
 }
@@ -175,9 +181,10 @@ function rowOf(el: Element): string | null {
 }
 
 describe("SettingsPanel", () => {
-  it.each(INVENTORY)("$control is still reachable on $page", async ({ page, find, fold }) => {
+  it.each(INVENTORY)("$control is still reachable on $page", async ({ page, find, fold, item }) => {
     render(<SettingsPanel />);
     await openPage(page);
+    if (item) await openItem(item);
     if (fold) {
       expect(within(activePanel()).queryByText(find)).not.toBeInTheDocument();
       await openFold();
@@ -196,7 +203,7 @@ describe("SettingsPanel", () => {
       // Some pages render their rows after an async load.
       await waitFor(() => {
         const mounted = rows.filter((e) =>
-          activePanel().querySelector(`[data-setting-id="${e.id}"]`),
+          activePanel().querySelector(`[data-setting-id="${e.item?.list ?? e.id}"]`),
         );
         expect(mounted.length).toBeGreaterThan(0);
       });
@@ -204,8 +211,9 @@ describe("SettingsPanel", () => {
         if (fold.getAttribute("aria-expanded") === "false") await userEvent.click(fold);
       }
 
+      // A field inside an item editor mounts once its item opens; its list must be there.
       const missing = rows
-        .filter((e) => !activePanel().querySelector(`[data-setting-id="${e.id}"]`))
+        .filter((e) => !activePanel().querySelector(`[data-setting-id="${e.item?.list ?? e.id}"]`))
         .map((e) => e.id);
       expect(missing, "index rows with nothing mounted").toEqual([]);
 
@@ -380,6 +388,32 @@ describe("settings search", () => {
     await openPage("General");
     await openPage("Recording");
     expect(row("system-boost")).not.toBeInTheDocument();
+  });
+
+  it("opens the default insight and lands on How often for a cadence word", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "threshold");
+    await userEvent.click(screen.getByRole("option", { name: /How often an insight updates/ }));
+
+    expect(screen.getByRole("tab", { name: "Live insights" })).toHaveAttribute("aria-selected", "true");
+    expect(within(activePanel()).getByRole("button", { name: "Edit Acronyms" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    const field = activePanel().querySelector('[data-item-field="cadence"]');
+    expect(field).toHaveAttribute("data-setting-revealed");
+    expect(document.activeElement).toBe(within(field as HTMLElement).getByRole("combobox"));
+  });
+
+  it("opens the first slot and lands on its output for “clipboard”", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "clipboard");
+    await userEvent.click(screen.getByRole("option", { name: /Dictation slot output/ }));
+
+    expect(screen.getByRole("tab", { name: "Dictation" })).toHaveAttribute("aria-selected", "true");
+    const field = activePanel().querySelector('[data-item-field="output"]');
+    expect(field).toHaveAttribute("data-setting-revealed");
+    expect(document.activeElement).toBe(within(field as HTMLElement).getByRole("combobox"));
   });
 
   it("moves through results with the arrow keys", async () => {

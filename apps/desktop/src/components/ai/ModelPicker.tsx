@@ -69,13 +69,19 @@ export function ModelPicker(props: ModelPickerProps) {
           aria-label={`${ariaLabel}: ${label}${unavailable ? ", unavailable" : ""}${
             shownProvider ? `, ${providerLocality(shownProvider)}` : ""
           }`}
-          title={shownProvider ? providerLocality(shownProvider) : undefined}
+          data-slot="model-picker-trigger"
+          title={
+            shown
+              ? `${shown.model} · ${shownProvider ? providerLocality(shownProvider) : "Unavailable"}`
+              : label
+          }
           className={cn(
             "inline-flex min-w-0 items-center gap-1.5 border transition-[color,border-color,box-shadow] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
             variant === "pill"
               ? "h-6 max-w-[180px] rounded-md border-border px-2 text-xs hover:bg-accent hover:text-accent-foreground"
               : "h-6 max-w-65 justify-between rounded-sm border-input bg-card pr-1.5 pl-2.25 text-sm hover:border-foreground/25",
-            (value === "off" || value === null) && "text-muted-foreground",
+            (value === "off" || value === null || (value === "inherit" && !inheritTarget)) &&
+              "text-muted-foreground",
             unavailable && "border-destructive/50 text-destructive",
           )}
         >
@@ -85,7 +91,16 @@ export function ModelPicker(props: ModelPickerProps) {
             ) : (
               Icon && <Icon className="size-3 shrink-0 text-muted-foreground" />
             )}
-            <span className="truncate">{label}</span>
+            {value === "inherit" ? (
+              <>
+                <span className={cn("shrink-0", !unavailable && inheritTarget && "text-muted-foreground")}>
+                  {"Default · "}
+                </span>
+                <span className="truncate">{inheritTarget?.model || "not set"}</span>
+              </>
+            ) : (
+              <span className="truncate">{label}</span>
+            )}
             {unavailable && <span className="shrink-0">· Unavailable</span>}
             {shownProvider && isLoopbackAddress(shownProvider.baseUrl) && (
               <Laptop className="size-3 shrink-0 text-muted-foreground" aria-hidden />
