@@ -269,7 +269,7 @@ export function ShortcutsTab() {
   const hasAnyOverride = Object.keys(overrides).length > 0;
 
   return (
-    <div className="space-y-6 p-4">
+    <div className="space-y-6">
       {/* Header with reset all */}
       <div className="flex items-center justify-between">
         <div>

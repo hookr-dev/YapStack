@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AdvancedFold } from "@/components/settings/AdvancedFold";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -357,40 +358,6 @@ export function SyncTab() {
 
       <Separator />
 
-      {/* Server + account: quiet identity rows. */}
-      <div className="flex items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <Label className="text-xs">Server</Label>
-          <p className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-            <Lock className="h-3 w-3" />
-            {hostOnly(status.serverUrl)}
-          </p>
-        </div>
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button size="sm" variant="ghost" className="text-xs">
-              Change
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Change sync server?</AlertDialogTitle>
-              <AlertDialogDescription>
-                Changing servers signs this device out and stops syncing. Your
-                notes on this device are untouched. You can set up sync again
-                with the new server afterwards.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={() => void handleSignOut()}>
-                Sign out & change
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      </div>
-
       <div className="flex items-center justify-between gap-3">
         <div className="space-y-0.5">
           <Label className="text-xs">Sync on this device</Label>
@@ -454,6 +421,41 @@ export function SyncTab() {
         </AlertDialog>
         </div>
       </div>
+
+      <AdvancedFold>
+        <div className="flex items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <Label className="text-xs">Server</Label>
+            <p className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+              <Lock className="h-3 w-3" />
+              {hostOnly(status.serverUrl)}
+            </p>
+          </div>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button size="sm" variant="ghost" className="text-xs">
+                Change
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Change sync server?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Changing servers signs this device out and stops syncing. Your
+                  notes on this device are untouched. You can set up sync again
+                  with the new server afterwards.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction onClick={() => void handleSignOut()}>
+                  Sign out & change
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
+      </AdvancedFold>
 
       {wizardEl}
     </>

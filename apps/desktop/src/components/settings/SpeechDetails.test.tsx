@@ -50,6 +50,7 @@ function setup(overrides: Partial<State> = {}) {
     loadedEngineInfo: null,
     initializingParakeet: null,
     parakeetModels: [INT8],
+    recommendedParakeetVariant: "TdtV3Int8",
     settings: settingsWith({
       selectedParakeetVariant: "TdtV3Int8",
       coreMlSwitchFailure: null,
