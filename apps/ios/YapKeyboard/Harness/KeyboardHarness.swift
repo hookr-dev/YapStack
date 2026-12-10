@@ -1,0 +1,277 @@
+#if DEBUG
+import Foundation
+import ObjectiveC
+import UIKit
+import notify
+import os
+import YapCore
+import YapKeyboardUI
+
+/// Debug-only UI capture hook. A UI test posts the Darwin notification
+/// `dev.yapstack.harness.seed.<name>`, and the keyboard on screen shows that seed's fixed state,
+/// with no microphone, recognizer or network. Once the seed is in the state, the keyboard posts
+/// `dev.yapstack.harness.applied.<name>`, so the test fails instead of shooting the wrong state.
+/// After each seed the keyboard logs its geometry under the `dev.yapstack.harness` subsystem, so a
+/// script can measure the space around it.
+enum KeyboardHarness {
+    static let prefix = "dev.yapstack.harness.seed."
+    static let appliedPrefix = "dev.yapstack.harness.applied."
+    static let log = Logger(subsystem: "dev.yapstack.harness", category: "geometry")
+
+    @MainActor static weak var controller: KeyboardViewController?
+    @MainActor static var lastSeed: String?
+    /// Survives the keyboard reappearing, so a whole pass can run with the device's inset.
+    @MainActor static var simulatedTopInset: CGFloat = 0
+
+    @MainActor static func install() {
+        swizzle(#selector(UIViewController.viewDidAppear(_:)), with: #selector(KeyboardViewController.harness_viewDidAppear(_:)))
+        swizzle(#selector(UIViewController.viewDidLayoutSubviews), with: #selector(KeyboardViewController.harness_viewDidLayoutSubviews))
+        for seed in KeyboardSeed.all {
+            var token: Int32 = 0
+            notify_register_dispatch(prefix + seed.name, &token, .main) { _ in
+                MainActor.assumeIsolated { apply(seed.name) }
+            }
+        }
+        var token: Int32 = 0
+        notify_register_dispatch("dev.yapstack.harness.geometry", &token, .main) { _ in
+            MainActor.assumeIsolated { logGeometry(reason: "request") }
+        }
+        // iOS 27 on a device gives the keyboard's input view a top safe-area inset of about 17pt;
+        // the simulator gives none. These add or remove that inset, to see what each state does with it.
+        for inset in [0, 17] {
+            var token: Int32 = 0
+            notify_register_dispatch("dev.yapstack.harness.topInset.\(inset)", &token, .main) { _ in
+                MainActor.assumeIsolated {
+                    simulatedTopInset = CGFloat(inset)
+                    controller?.additionalSafeAreaInsets.top = simulatedTopInset
+                    if let seed = lastSeed { apply(seed) }
+                }
+            }
+        }
+    }
+
+    private static func swizzle(_ original: Selector, with replacement: Selector) {
+        let type: AnyClass = KeyboardViewController.self
+        guard let a = class_getInstanceMethod(type, original), let b = class_getInstanceMethod(type, replacement) else {
+            assertionFailure("KeyboardHarness can't swizzle \(original) with \(replacement)")
+            return
+        }
+        if class_addMethod(type, original, method_getImplementation(b), method_getTypeEncoding(b)) {
+            class_replaceMethod(type, replacement, method_getImplementation(a), method_getTypeEncoding(a))
+        } else {
+            method_exchangeImplementations(a, b)
+        }
+    }
+
+    @MainActor static func apply(_ name: String) {
+        guard let controller, let seed = KeyboardSeed.all.first(where: { $0.name == name }) else {
+            log.error("seed \(name, privacy: .public) has no keyboard on screen")
+            return
+        }
+        lastSeed = name
+        KeyboardSeed.reset(controller.state)
+        seed.apply(controller.state)
+        notify_post(appliedPrefix + name)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { logGeometry(reason: "seed \(name)") }
+    }
+
+    @MainActor static func logGeometry(reason: String) {
+        guard let controller, let view = controller.view, let window = view.window else { return }
+        let state = controller.state
+        var chain: [String] = []
+        var node: UIView? = view
+        while let current = node {
+            let frame = current.convert(current.bounds, to: window)
+            chain.append("\(type(of: current)) \(rect(frame)) safe=\(insets(current.safeAreaInsets))")
+            node = current.superview
+        }
+        let host = controller.children.first?.view
+        let line = [
+            "reason=\(reason)",
+            "seed=\(lastSeed ?? "none")",
+            "simulatedInset=\(simulatedTopInset)",
+            "stateHeight=\(state.height)",
+            "face=\(state.face)",
+            "panel=\(state.panel.map { "\($0)" } ?? "nil")",
+            "view=\(rect(view.convert(view.bounds, to: window)))",
+            "viewSafe=\(insets(view.safeAreaInsets))",
+            "host=\(host.map { rect($0.convert($0.bounds, to: window)) } ?? "-")",
+            "hostSafe=\(host.map { insets($0.safeAreaInsets) } ?? "-")",
+            "window=\(rect(window.bounds)) windowSafe=\(insets(window.safeAreaInsets))",
+            "chain=\(chain.joined(separator: " | "))",
+        ].joined(separator: " ")
+        log.notice("\(line, privacy: .public)")
+    }
+
+    private static func rect(_ r: CGRect) -> String {
+        String(format: "{%.1f,%.1f,%.1f,%.1f}", r.minX, r.minY, r.width, r.height)
+    }
+
+    private static func insets(_ i: UIEdgeInsets) -> String {
+        String(format: "{t%.1f,l%.1f,b%.1f,r%.1f}", i.top, i.left, i.bottom, i.right)
+    }
+}
+
+extension KeyboardViewController {
+    @objc dynamic func harness_viewDidAppear(_ animated: Bool) {
+        harness_viewDidAppear(animated)
+        KeyboardHarness.controller = self
+        KeyboardHarness.lastSeed = nil
+        additionalSafeAreaInsets.top = KeyboardHarness.simulatedTopInset
+        KeyboardHarness.logGeometry(reason: "appear")
+    }
+
+    @objc dynamic func harness_viewDidLayoutSubviews() {
+        harness_viewDidLayoutSubviews()
+        guard KeyboardHarness.controller === self else { return }
+        KeyboardHarness.logGeometry(reason: "layout")
+    }
+}
+
+@_cdecl("yap_keyboard_harness_install")
+func yapKeyboardHarnessInstall() {
+    MainActor.assumeIsolated { KeyboardHarness.install() }
+}
+
+/// One fixed keyboard state for capture. `reset` clears everything a seed may set, so seeds
+/// never leak into each other.
+@MainActor
+struct KeyboardSeed: Sendable {
+    let name: String
+    let apply: @MainActor @Sendable (KeyboardState) -> Void
+
+    static let sentence = "I'll bring them. Running about ten minutes late, so start without me."
+
+    @MainActor static func reset(_ state: KeyboardState) {
+        state.phase = .idle
+        state.panel = nil
+        state.face = .typing
+        state.layer = .letters
+        // The hosts' text ends in "Sure, ", where Apple's keyboard shows lower case.
+        state.shift = ShiftLatch(.off)
+        state.warning = nil
+        state.rescued = nil
+        state.aiNotice = nil
+        state.suggestions = .empty
+        state.liveText = LiveText()
+        state.source = .app
+        state.dictatesHere = false
+        state.availability = .cold
+        state.press = KeyPress()
+        state.clearLevels()
+        for index in 0..<KeyboardState.levelHistory {
+            let position = Double(index) / Double(KeyboardState.levelHistory - 1)
+            state.appendLevel(0.2 + 0.55 * abs(sin(position * 9)) * (0.5 + 0.5 * sin(position * 2.3)))
+        }
+        state.recent = [
+            RecentDictation(text: sentence, createdAt: Date().addingTimeInterval(-120)),
+            RecentDictation(text: "Can we push the review to Thursday afternoon?", createdAt: Date().addingTimeInterval(-3_600)),
+            RecentDictation(text: "Thanks, that works for me.", createdAt: Date().addingTimeInterval(-3 * 3_600)),
+        ]
+        state.slots = [
+            SlotOption(id: "1", name: "Dictate", detail: "Standard · No AI"),
+            SlotOption(id: "2", name: "Clean & Focus", detail: "Standard · AI on this iPhone"),
+            SlotOption(id: "3", name: "Engineer", detail: "Formal · AI with Gemini"),
+        ]
+        state.slotID = "1"
+    }
+
+    private static func listening(_ state: KeyboardState) {
+        state.availability = .ready(until: nil)
+        state.phase = .listening(startedAt: Date().addingTimeInterval(-7))
+    }
+
+    private static func listeningHere(_ state: KeyboardState) {
+        state.dictatesHere = true
+        state.source = .keyboard
+        state.liveText = LiveText(settled: "Can you bring the printouts", volatile: " from yesterday's review")
+        state.phase = .listening(startedAt: Date().addingTimeInterval(-7))
+    }
+
+    private static func aiFailed(_ state: KeyboardState) {
+        state.slotID = "3"
+        state.phase = .inserted(text: sentence)
+        state.aiNotice = AINotice(headline: "AI failed", detail: "Gemini: The API key was rejected. The text went in without the rewrite.")
+    }
+
+    private static let failures: [(String, KeyboardFailure)] = [
+        ("appNotRunning", .appNotRunning),
+        ("captureInProgress", .dictation(.captureInProgress)),
+        ("microphoneUnavailable", .dictation(.microphoneUnavailable)),
+        ("noSpeech", .dictation(.transcription(.noSpeech))),
+        ("recognitionFailed", .dictation(.transcription(.recognitionFailed))),
+        ("speechModelMissing", .dictation(.transcription(.speechModelMissing))),
+        ("appClosed", .dictation(.transcription(.appClosed))),
+        ("kbMicrophone", .inKeyboard(.microphone)),
+        ("kbRecognition", .inKeyboard(.recognition)),
+        ("kbStoppedEarly", .inKeyboard(.stoppedEarly)),
+        ("needsMicrophone", .cannotDictateHere(.microphoneNotGranted)),
+        ("lowMemory", .cannotDictateHere(.lowMemory)),
+        ("speechNotInstalled", .cannotDictateHere(.speechAssetNotInstalled)),
+        ("speechUnavailable", .cannotDictateHere(.recognizerUnavailable)),
+        ("failedTwice", .cannotDictateHere(.heldOffAfterFailures)),
+    ]
+
+    private static func compact(_ name: String, _ body: @escaping @MainActor @Sendable (KeyboardState) -> Void) -> KeyboardSeed {
+        KeyboardSeed(name: name) { state in
+            state.face = .compact
+            body(state)
+        }
+    }
+
+    static let all: [KeyboardSeed] = {
+        var seeds: [KeyboardSeed] = [
+            KeyboardSeed(name: "idle") { _ in },
+            KeyboardSeed(name: "idleNoSlot") { $0.slots = []; $0.slotID = nil },
+            KeyboardSeed(name: "ready") { $0.availability = .ready(until: Date().addingTimeInterval(9 * 60 - 5)) },
+            KeyboardSeed(name: "typing") {
+                $0.suggestions = SuggestionSlots.arrange(typed: "meet", corrections: [], completions: ["meeting", "meetings"])
+            },
+            KeyboardSeed(name: "autocorrect") {
+                $0.suggestions = SuggestionSlots.arrange(typed: "printuots", corrections: ["printouts", "printout"], completions: [], autocorrection: "printouts")
+            },
+            KeyboardSeed(name: "numbers") { $0.layer = .numbers },
+            KeyboardSeed(name: "symbols") { $0.layer = .symbols },
+            KeyboardSeed(name: "opening") { $0.phase = .opening },
+            KeyboardSeed(name: "starting") { $0.dictatesHere = true; $0.source = .keyboard; $0.phase = .starting },
+            KeyboardSeed(name: "recording") { listening($0) },
+            KeyboardSeed(name: "recordingHere") { listeningHere($0) },
+            KeyboardSeed(name: "paused") { $0.availability = .ready(until: nil); $0.phase = .paused(elapsed: 7) },
+            KeyboardSeed(name: "transcribing") { $0.phase = .finishing(elapsed: 9) },
+            KeyboardSeed(name: "rewriting") { $0.slotID = "3"; $0.phase = .rewriting(provider: "Gemini") },
+            KeyboardSeed(name: "inserted") { $0.phase = .inserted(text: sentence) },
+            KeyboardSeed(name: "undone") { $0.phase = .undone(text: sentence) },
+            KeyboardSeed(name: "kept") { $0.phase = .kept },
+            KeyboardSeed(name: "aiFailed") { aiFailed($0) },
+            KeyboardSeed(name: "fullAccess") { $0.warning = .fullAccess; $0.slots = []; $0.slotID = nil },
+            KeyboardSeed(name: "rescued") { $0.rescued = RescuedDictation(text: "Pick up milk and the printouts on the way in.") },
+            KeyboardSeed(name: "recents") { $0.panel = .recents },
+            KeyboardSeed(name: "menu") { $0.panel = .menu },
+            KeyboardSeed(name: "slots") { $0.panel = .slots },
+            KeyboardSeed(name: "slotsAIFailed") { aiFailed($0); $0.panel = .slots },
+        ]
+        seeds += failures.map { name, failure in KeyboardSeed(name: "error-\(name)") { $0.phase = .failed(failure) } }
+        seeds += [
+            compact("compact") { _ in },
+            compact("compactReady") { $0.availability = .ready(until: Date().addingTimeInterval(9 * 60 - 5)) },
+            compact("compactRecording") { listening($0) },
+            compact("compactRecordingHere") { listeningHere($0) },
+            compact("compactTranscribing") { $0.phase = .finishing(elapsed: 9) },
+            compact("compactRewriting") { $0.slotID = "3"; $0.phase = .rewriting(provider: "Gemini") },
+            compact("compactInserted") { $0.phase = .inserted(text: sentence) },
+            compact("compactAIFailed") { aiFailed($0) },
+            compact("compactError") { $0.phase = .failed(.dictation(.transcription(.noSpeech))) },
+            compact("compactErrorHere") { $0.phase = .failed(.inKeyboard(.recognition)) },
+            compact("compactFullAccess") { $0.warning = .fullAccess; $0.slots = []; $0.slotID = nil },
+            compact("compactRecents") { $0.panel = .recents },
+            compact("compactSlots") { $0.panel = .slots },
+        ]
+        seeds += [
+            KeyboardSeed(name: "switchToCompact") { $0.show(.compact) },
+            KeyboardSeed(name: "switchToTyping") { $0.face = .compact; $0.show(.typing) },
+        ]
+        assert(seeds.map(\.name).sorted() == KeyboardSeedNames.all.sorted(), "KeyboardSeedNames and the seed table disagree")
+        return seeds
+    }()
+}
+#endif
