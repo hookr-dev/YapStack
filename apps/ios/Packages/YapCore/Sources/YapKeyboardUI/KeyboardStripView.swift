@@ -722,6 +722,7 @@ private struct SuggestionRow: View {
         case .typed: "Keep \(slot.text)"
         case .original: "Undo correction, \(slot.text)"
         case .candidate, .prediction: slot.text
+        case let .emoji(name): name
         }
     }
 }

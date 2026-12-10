@@ -179,6 +179,52 @@ struct KeyboardSeed: Sendable {
         state.sessionStart = .start
         state.sessionLength = .fifteenMinutes
         state.dictatesInKeyboardSetting = true
+        state.emojiSearch = nil
+        state.emojiTonePicker = nil
+        state.emojiTones = EmojiSkinTones()
+    }
+
+    static let emojiRecents = ["😂", "❤️", "👍", "🙏", "😭", "🥹", "🍕", "🎉", "😊", "🔥", "✨", "👀", "😅", "🙌", "💯"]
+
+    /// The panel as the emoji key opens it, with a fixed Frequently used.
+    private static func emoji(_ state: KeyboardState, _ section: EmojiSection = .recents) {
+        state.openEmoji()
+        state.emojiRecents = emojiRecents
+        state.emojiSection = section
+    }
+
+    /// The footprint before the catalog, once it is read, with the panel drawn, after jumping through
+    /// every category to Flags, while searching, and once the panel has closed.
+    private static func measureEmoji(_ state: KeyboardState) {
+        func log(_ moment: String) {
+            KeyboardHarness.log.notice("footprint emoji \(moment, privacy: .public): \(MemoryFootprint.current() ?? -1, format: .fixed(precision: 2), privacy: .public) MB")
+        }
+        let loaded = state.emojiCatalog != nil
+        log(loaded ? "catalog already loaded" : "before catalog")
+        emoji(state, .category(.smileysAndPeople))
+        log("catalog read (\(state.emojiCatalog?.emoji.count ?? 0) emoji)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            log("panel drawn")
+            for (step, category) in EmojiCategory.allCases.enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5 * Double(step)) { state.emojiSection = .category(category) }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5 * Double(EmojiCategory.allCases.count) + 1) {
+                log("every category, ending on flags")
+                state.emojiSearch = "heart"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    log("searching heart (\(state.emojiCatalog?.search("heart").count ?? 0) results)")
+                    state.panel = nil
+                    state.emojiCatalog = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        log("panel closed, catalog released; renderer holds \(EmojiRendering.summary)")
+                        // Freed memory the allocator hasn't handed back still counts; this hands it back,
+                        // so what remains is memory something still holds.
+                        malloc_zone_pressure_relief(nil, 0)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { log("after the allocator returns freed pages") }
+                    }
+                }
+            }
+        }
     }
 
     private static func listening(_ state: KeyboardState) {
@@ -279,7 +325,23 @@ struct KeyboardSeed: Sendable {
                 }
             },
             KeyboardSeed(name: "slotsAIFailed") { aiFailed($0); $0.panel = .slots },
+            KeyboardSeed(name: "emoji") { emoji($0) },
+            KeyboardSeed(name: "emojiTones") {
+                emoji($0)
+                $0.emojiTonePicker = EmojiTonePicker(section: .recents, glyph: "👍")
+            },
+            KeyboardSeed(name: "emojiSearch") { emoji($0); $0.emojiSearch = "heart" },
+            KeyboardSeed(name: "emojiSuggestion") {
+                $0.onOpenEmoji()
+                let pizza = $0.emojiCatalog?.suggestion(for: "pizza")
+                $0.suggestions = SuggestionSlots.arrange(typed: "pizza", corrections: [], completions: ["pizzas", "pizzeria"])
+                    .offering(emoji: pizza)
+            },
+            KeyboardSeed(name: "emojiMemory") { measureEmoji($0) },
         ]
+        seeds += zip(KeyboardSeedNames.emojiCategories, EmojiCategory.allCases).map { name, category in
+            KeyboardSeed(name: "emoji-\(name)") { emoji($0, .category(category)) }
+        }
         seeds += failures.map { name, failure in KeyboardSeed(name: "error-\(name)") { $0.phase = .failed(failure) } }
         seeds += [
             compact("compact") { _ in },

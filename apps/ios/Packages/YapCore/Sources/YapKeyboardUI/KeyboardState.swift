@@ -13,9 +13,33 @@ public enum KeyboardPanel: Equatable, Sendable {
     case menu
     /// The turned-on dictation slots, to pick the one the mic dictates with.
     case slots
+    /// The emoji, by category, with search.
+    case emoji
 
     public var isRecents: Bool {
         if case .recents = self { true } else { false }
+    }
+}
+
+/// A stretch of the emoji panel's grid, and a place on its category bar.
+public enum EmojiSection: Hashable, Sendable {
+    case recents
+    case category(EmojiCategory)
+    /// Search's results, which have no place on the bar.
+    case results
+
+    public static let all: [EmojiSection] = [.recents] + EmojiCategory.allCases.map { .category($0) }
+}
+
+/// The emoji whose skin tones are showing, held in one section: the same emoji can show in Frequently
+/// used and in its category.
+public struct EmojiTonePicker: Equatable, Sendable {
+    public let section: EmojiSection
+    public let glyph: String
+
+    public init(section: EmojiSection, glyph: String) {
+        self.section = section
+        self.glyph = glyph
     }
 }
 
@@ -162,7 +186,32 @@ public final class KeyboardState {
         didSet { if face != oldValue { onLayoutChange() } }
     }
     public var panel: KeyboardPanel? {
-        didSet { if panel != oldValue { onLayoutChange() } }
+        didSet {
+            guard panel != oldValue else { return }
+            if oldValue == .emoji {
+                emojiSearch = nil
+                emojiTonePicker = nil
+                releaseEmojiDrawing()
+            }
+            onLayoutChange()
+        }
+    }
+    /// Loaded when the emoji panel opens or a typed word is first looked up; nil once released.
+    public var emojiCatalog: EmojiCatalog?
+    /// Frequently used, as it stood when the panel opened, so nothing moves under the finger.
+    public var emojiRecents: [String] = []
+    public var emojiTones = EmojiSkinTones()
+    /// The section the grid shows first; the category bar marks it and moves the grid to it.
+    public var emojiSection: EmojiSection = .category(.smileysAndPeople)
+    public var emojiTonePicker: EmojiTonePicker?
+    /// The query while the emoji panel searches, typed on the keys under it; nil while browsing.
+    public var emojiSearch: String? {
+        didSet {
+            guard (emojiSearch == nil) != (oldValue == nil) else { return }
+            // A query isn't a sentence: it starts in lower case.
+            if emojiSearch != nil { shift = ShiftLatch(.off) }
+            onLayoutChange()
+        }
     }
     /// The width the keyboard lays out for; the controller sets it from its view.
     public var width: CGFloat = 402
@@ -291,10 +340,20 @@ public final class KeyboardState {
     var stripShare: CGFloat { showsStrip ? stripHeight + stripExtraSpace : 0 }
 
     /// The inset, then the strip plus the key area, or the compact area. A panel needs the key
-    /// area's height.
+    /// area's height; emoji search adds its field and results above the keys.
     public var height: CGFloat {
-        systemTopInset + stripShare + (showsKeys || panel != nil ? gridMetrics.height : Self.compactHeight)
+        systemTopInset + stripShare + emojiSearchShare + (showsKeys || panel != nil ? gridMetrics.height : Self.compactHeight)
     }
+
+    /// The emoji search field and its row of results.
+    public static let emojiSearchHeight: CGFloat = 84
+
+    var emojiSearchShare: CGFloat { isSearchingEmoji ? Self.emojiSearchHeight : 0 }
+
+    public var isSearchingEmoji: Bool { panel == .emoji && emojiSearch != nil }
+
+    /// The keys show: on the typing face with no panel, or under emoji search.
+    var showsKeyGrid: Bool { (panel == nil && showsKeys) || isSearchingEmoji }
 
     private var gridMetrics: KeyGrid.Metrics {
         KeyGrid.Metrics.for(
@@ -307,8 +366,8 @@ public final class KeyboardState {
     /// only way to type the digits the field asks for.
     public var showsKeys: Bool { face == .typing || fieldKeyboard.isDigitPad }
 
-    /// The key area's top in the view, below the inset and the strip.
-    public var gridTop: CGFloat { systemTopInset + stripShare }
+    /// The key area's top in the view, below the inset, the strip and any emoji search.
+    public var gridTop: CGFloat { systemTopInset + stripShare + emojiSearchShare }
 
     /// What holding a character key offers. Only the letters carry the field's keys, so on the
     /// other layers `.` keeps its plain alternates. A digit pad's keys offer nothing, as Apple's don't.
@@ -320,8 +379,58 @@ public final class KeyboardState {
     public var grid: KeyGrid {
         KeyGrid(
             width: width, layer: layer, showsGlobe: showsGlobeKey, orientation: orientation, keyboard: fieldKeyboard,
-            systemGlassAbove: underSystemGlass, phone: phone, decimalSeparator: decimalSeparator, stripAbove: showsStrip
+            systemGlassAbove: underSystemGlass, phone: phone, decimalSeparator: decimalSeparator, stripAbove: showsStrip,
+            showsEmoji: showsEmojiKey
         )
+    }
+
+    /// Apple's emoji key, in fields where an emoji can go. Emoji search types on the same keys, so
+    /// there it would only reopen what is open.
+    var showsEmojiKey: Bool {
+        (fieldKeyboard == .other || fieldKeyboard == .webSearch) && !isSearchingEmoji
+    }
+
+    /// The emoji key's and the panel's way in: loads what the panel shows, then opens it.
+    public func openEmoji() {
+        onOpenEmoji()
+        emojiSection = emojiRecents.isEmpty ? .category(.smileysAndPeople) : .recents
+        panel = .emoji
+        play(.faceChanged)
+    }
+
+    /// While emoji search is open the keys type the query, not into the document. Returns false
+    /// for keys that act as usual: shift, the layer keys and the globe. Return ends the search.
+    public func typeIntoEmojiSearch(_ key: KeyGrid.Key, alternate: String?) -> Bool {
+        guard let query = emojiSearch, panel == .emoji else { return false }
+        switch key {
+        case let .character(character):
+            emojiSearch = query + (alternate ?? displayed(character))
+            shift.typedCharacter()
+        case .space: emojiSearch = query + " "
+        case .delete: emojiSearch = String(query.dropLast())
+        case .return: emojiSearch = nil
+        case .shift, .layer, .globe, .emoji: return false
+        }
+        return true
+    }
+
+    /// Everything the emoji panel holds: the catalog, and the drawn emoji with the font copies that
+    /// drew them. For when the keyboard leaves the screen.
+    public func releaseEmoji() {
+        emojiCatalog = nil
+        releaseEmojiDrawing()
+    }
+
+    /// The panel's drawn emoji; the catalog stays for the suggestion bar.
+    private func releaseEmojiDrawing() {
+        #if canImport(UIKit)
+        EmojiRenderer.shared.purge()
+        #endif
+    }
+
+    /// The emoji as it goes in: in the tone chosen for it.
+    public func glyph(for emoji: Emoji) -> String {
+        emojiTones.glyph(for: emoji)
     }
 
     /// The strip's slots, from the resolver in YapCore.
@@ -399,6 +508,12 @@ public final class KeyboardState {
     @ObservationIgnored public var onTrackpadEnd: () -> Void = {}
     @ObservationIgnored public var onSuggestion: (SuggestionSlots.Slot) -> Void = { _ in }
     @ObservationIgnored public var onRedo: () -> Void = {}
+    /// Loads the catalog, frequently used and the chosen tones into the state.
+    @ObservationIgnored public var onOpenEmoji: () -> Void = {}
+    /// Types an emoji as a key would, and counts it as used.
+    @ObservationIgnored public var onInsertEmoji: (String) -> Void = { _ in }
+    /// Remembers the tone picked for an emoji.
+    @ObservationIgnored public var onChooseTone: (String, Emoji) -> Void = { _, _ in }
     @ObservationIgnored public var onInsertRescued: () -> Void = {}
     @ObservationIgnored public var onOpenApp: () -> Void = {}
     /// Opens YapStack once to make Keyboard dictation Ready, without dictating.

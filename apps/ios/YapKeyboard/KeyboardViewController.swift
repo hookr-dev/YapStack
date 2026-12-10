@@ -49,6 +49,10 @@ final class KeyboardViewController: UIInputViewController {
     /// When the last space was typed, for the double-space period.
     private var lastSpace: Date?
     private let memory = MemoryFootprint()
+    /// Frequently used emoji and chosen tones: the App Group with Full Access, else this keyboard's own.
+    private let emojiUsage = EmojiUsageStore(defaults: [KeyboardPreference.shared, .standard].compactMap { $0 })
+    /// The emoji catalog is being read off the main thread for a keyword lookup.
+    private var loadingEmoji = false
     /// Set while `viewWillAppear` restores the face, so that height change never animates.
     private var appliesLayoutInstantly = false
     private static let holdOffKey = "inKeyboardFailureHoldOff"
@@ -146,6 +150,8 @@ final class KeyboardViewController: UIInputViewController {
         // captured is still transcribed, then handed to the next appearance (`finishHere`).
         ownDictation?.stopNow()
         holdRewrite()
+        // The next appearance reads it again on demand; until then it is memory the host may need.
+        state.releaseEmoji()
     }
 
     /// The phone this keyboard is on, from its window's screen. The view has a window from its first
@@ -190,6 +196,7 @@ final class KeyboardViewController: UIInputViewController {
         super.didReceiveMemoryWarning()
         state.suggestions = .empty
         suggestions.release()
+        if state.panel != .emoji { state.emojiCatalog = nil }
         memory.sample("memory warning")
     }
 
@@ -272,12 +279,70 @@ final class KeyboardViewController: UIInputViewController {
         let policy = suggestionPolicy
         guard policy.allowsSuggestions, ownDictation == nil else { return .empty }
         let slots = suggestions.slots(in: context, autoApplies: documentIsEnglish, correctsSpelling: typing.autocorrects)
-        guard slots.isEmpty, policy.allowsPredictions, context.selectedText.isEmpty else { return slots }
+        guard slots.isEmpty, policy.allowsPredictions, context.selectedText.isEmpty else { return withEmoji(slots) }
         // A slot the user picked keeps its chip at a sentence start; predictions follow a word.
         let namesSlot = state.slot.map { !$0.isUntouchedDefault } ?? false
         return .predicted(suggestions.predictions(
             before: context.before, capitalization: autocapitalization, atSentenceStart: !namesSlot
         ))
+    }
+
+    /// The typed word's emoji in the last slot. The first word typed reads the catalog in the
+    /// background; the slots refresh once it is in.
+    private func withEmoji(_ slots: SuggestionSlots) -> SuggestionSlots {
+        guard !slots.isEmpty, documentIsEnglish else { return slots }
+        guard let catalog = state.emojiCatalog else {
+            loadEmojiInBackground()
+            return slots
+        }
+        let emoji = catalog.suggestion(for: slots.typed)
+        return slots.offering(emoji: emoji, as: emoji.map(state.glyph(for:)))
+    }
+
+    private static var emojiFile: URL? { Bundle.main.url(forResource: "emoji-en", withExtension: "tsv") }
+
+    private static var supportedEmoji: EmojiVersion {
+        EmojiVersion.supported(byIOS: ProcessInfo.processInfo.operatingSystemVersion)
+    }
+
+    private func loadEmojiInBackground() {
+        guard !loadingEmoji, let file = Self.emojiFile else { return }
+        loadingEmoji = true
+        let supported = Self.supportedEmoji
+        Task.detached(priority: .utility) {
+            let catalog = EmojiCatalog(contentsOf: file, supported: supported)
+            await MainActor.run {
+                self.loadingEmoji = false
+                guard self.state.emojiCatalog == nil, let catalog else { return }
+                self.state.emojiCatalog = catalog
+                self.memory.sample("emoji loaded")
+                self.refreshTyping()
+            }
+        }
+    }
+
+    /// What the emoji panel shows: the catalog, read now if a keyword lookup hasn't already, and
+    /// the user's frequently used and tones.
+    private func openEmoji() {
+        if state.emojiCatalog == nil, let file = Self.emojiFile {
+            state.emojiCatalog = EmojiCatalog(contentsOf: file, supported: Self.supportedEmoji)
+            memory.sample("emoji loaded")
+        }
+        state.emojiRecents = emojiUsage.recents.glyphs
+        state.emojiTones = emojiUsage.tones
+    }
+
+    /// An emoji goes in as a key's character would, and counts as used.
+    private func typeEmoji(_ glyph: String) {
+        edits += 1
+        type(.character(glyph), alternate: glyph)
+        countEmojiUse(glyph)
+    }
+
+    private func countEmojiUse(_ glyph: String) {
+        var recents = emojiUsage.recents
+        recents.use(glyph)
+        emojiUsage.recents = recents
     }
 
     private func learn(_ example: PhraseExample?) {
@@ -404,6 +469,9 @@ final class KeyboardViewController: UIInputViewController {
         case .globe:
             advanceToNextInputMode()
             return
+        case .emoji:
+            state.openEmoji()
+            return
         }
         if let correction { TypingSuggestions.session.corrected(correction, now: documentContext) }
         noteOwnEdit()
@@ -452,7 +520,7 @@ final class KeyboardViewController: UIInputViewController {
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         let edit: WordEdit? = switch slot.kind {
         case .original: TypingSuggestions.session.revert(at: documentContext)
-        case .typed, .candidate: WordReplacement.plan(replacing: typed, with: slot.text + " ", in: documentContext)
+        case .typed, .candidate, .emoji: WordReplacement.plan(replacing: typed, with: slot.text + " ", in: documentContext)
         case .prediction: WordEdit(deleteCount: 0, insert: NextWordPredictor.insertion(of: slot.text, before: before))
         }
         TypingSuggestions.session.settle()
@@ -463,6 +531,9 @@ final class KeyboardViewController: UIInputViewController {
         switch slot.kind {
         case .original:
             run.breakRun()
+        case .emoji:
+            run.breakRun()
+            countEmojiUse(slot.text)
         case .candidate where slot.text.contains(where: \.isWhitespace):
             run.breakRun()
         case .typed, .candidate:
@@ -501,12 +572,23 @@ final class KeyboardViewController: UIInputViewController {
         state.onInsertRecent = { [weak self] item in self?.insert(item.text) }
         state.onFailureAction = { [weak self] action in self?.perform(action) }
         state.onKey = { [weak self] key, alternate in
-            self?.edits += 1
-            self?.type(key, alternate: alternate)
+            guard let self, !state.typeIntoEmojiSearch(key, alternate: alternate) else { return }
+            edits += 1
+            type(key, alternate: alternate)
         }
         state.onDelete = { [weak self] unit in
-            self?.edits += 1
-            self?.delete(unit)
+            guard let self, !state.typeIntoEmojiSearch(.delete, alternate: nil) else { return }
+            edits += 1
+            delete(unit)
+        }
+        state.onOpenEmoji = { [weak self] in self?.openEmoji() }
+        state.onInsertEmoji = { [weak self] glyph in self?.typeEmoji(glyph) }
+        state.onChooseTone = { [weak self] glyph, emoji in
+            guard let self else { return }
+            var tones = emojiUsage.tones
+            tones.choose(glyph, of: emoji)
+            emojiUsage.tones = tones
+            state.emojiTones = tones
         }
         state.onMoveCursor = { [weak self] offset in
             self?.edits += 1

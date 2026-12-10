@@ -7,8 +7,10 @@ import Foundation
 ///
 /// The bottom row follows the field: URL fields swap the space bar for `.`, `/` and `.com`, email
 /// fields shrink it for `@` and `.`, and web search fields put a `.` before a narrower return key.
-/// Apple's emoji key has no counterpart here, so its room goes to the space bar, or to the URL
-/// row's three keys. Number and decimal fields get Apple's digit pad instead of the rows.
+/// Apple's emoji key sits after the layer key in text and web search fields, and opens the emoji
+/// panel; beside the globe it takes the place and width of Apple's dictation key. Elsewhere its
+/// room goes to the space bar, or to the URL row's three keys.
+/// Number and decimal fields get Apple's digit pad instead of the rows.
 ///
 /// Every key has a hit frame as well as its drawn frame. Hit frames tile the whole grid, so a
 /// touch in the gap between two keys goes to the nearer one and no touch is dead.
@@ -20,6 +22,8 @@ public struct KeyGrid: Equatable, Sendable {
         /// Switches to a layer: "123", "#+=", "ABC".
         case layer(TypingRules.Layer)
         case globe
+        /// Opens the emoji panel.
+        case emoji
         case space
         case `return`
     }
@@ -176,12 +180,16 @@ public struct KeyGrid: Equatable, Sendable {
     /// field's keys: the other layers' punctuation already holds them.
     struct BottomRow {
         let sideKey: CGFloat
+        /// Beside the globe, on a Home button phone, Apple's row has its dictation key there instead,
+        /// and the emoji key takes that key's narrower width.
+        let besideGlobe: CGFloat
         let middle: [(key: Key, pitches: CGFloat?)]
         let returnKey: CGFloat
 
         init(keyboard: FieldTraits.Keyboard, orientation: Orientation) {
             let portrait = orientation == .portrait
             sideKey = portrait ? 1.25 : 1
+            besideGlobe = portrait ? 1 : 0.8
             returnKey = keyboard == .webSearch ? (portrait ? 1.75 : 1.4) : (portrait ? 2.5 : 2)
             middle = switch keyboard {
             case .other, .numberPad, .decimalPad: [(.space, nil)]
@@ -201,7 +209,8 @@ public struct KeyGrid: Equatable, Sendable {
         systemGlassAbove: Bool = false,
         phone: Phone = .faceID,
         decimalSeparator: String = ".",
-        stripAbove: Bool = true
+        stripAbove: Bool = true,
+        showsEmoji: Bool = false
     ) {
         self.width = width
         let metrics = Metrics.for(
@@ -269,6 +278,7 @@ public struct KeyGrid: Equatable, Sendable {
         let bottom = BottomRow(keyboard: layer == .letters ? keyboard : .other, orientation: orientation)
         var keys: [(key: Key, pitches: CGFloat?)] = [(.layer(layer == .letters ? .numbers : .letters), bottom.sideKey)]
         if showsGlobe { keys.append((.globe, bottom.sideKey)) }
+        if showsEmoji { keys.append((.emoji, showsGlobe ? bottom.besideGlobe : bottom.sideKey)) }
         keys += bottom.middle
         keys.append((.return, bottom.returnKey))
         let shared = (10 - keys.compactMap(\.pitches).reduce(0, +)) / CGFloat(keys.filter { $0.pitches == nil }.count)

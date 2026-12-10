@@ -365,19 +365,26 @@ struct KeyGridTests {
         (698, .landscape, false, .email, "123 4.3 63 | emoji 74 63 | space 143.7 271.7 | @ 422 63 | . 491.7 62.7 | return 561 132.7"),
     ]
 
-    /// Our bottom row is Apple's, key for key, within a point. Apple's emoji and dictation keys
-    /// have no counterpart: their room goes to the space bar, or to the URL row's three keys,
-    /// which stay equal.
+    /// Our bottom row is Apple's, key for key, within a point, emoji key included in text and web
+    /// search fields, where beside the globe it takes the dictation key's place. Apple's dictation
+    /// key elsewhere, and its emoji key in URL and email fields, have no
+    /// counterpart: their room goes to the space bar, or to the URL row's three keys, which stay equal.
     @Test(arguments: appleBottomRows)
     func bottomRowsMatchApples(width: CGFloat, orientation: KeyGrid.Orientation, globe: Bool, keyboard: FieldTraits.Keyboard, apple: String) {
-        let grid = KeyGrid(width: width, layer: .letters, showsGlobe: globe, orientation: orientation, keyboard: keyboard, systemGlassAbove: orientation == .portrait, phone: globe ? .homeButton : .faceID)
+        let showsEmoji = keyboard == .other || keyboard == .webSearch
+        let grid = KeyGrid(
+            width: width, layer: .letters, showsGlobe: globe, orientation: orientation, keyboard: keyboard,
+            systemGlassAbove: orientation == .portrait, phone: globe ? .homeButton : .faceID, showsEmoji: showsEmoji
+        )
         let ours = bottomRow(grid).map { (label: Self.label($0.key), frame: $0.frame) }
+        // Beside the globe our emoji key stands where Apple's dictation key does.
         let apple: [(label: String, x: CGFloat, width: CGFloat)] = apple.split(separator: "|").map { entry in
             let parts = entry.split(separator: " ").map(String.init)
-            return (parts[0], CGFloat(Double(parts[1])!), CGFloat(Double(parts[2])!))
+            let label = showsEmoji && globe && parts[0] == "mic" ? "emoji" : parts[0]
+            return (label, CGFloat(Double(parts[1])!), CGFloat(Double(parts[2])!))
         }
         let theirs = Dictionary(uniqueKeysWithValues: apple.map { ($0.label, $0) })
-        let unmatched: Set<String> = ["emoji", "mic"]
+        let unmatched: Set<String> = showsEmoji ? ["mic"] : ["emoji", "mic"]
         #expect(ours.map(\.label) == apple.map(\.label).filter { !unmatched.contains($0) }, "\(width) \(keyboard)")
         let flexible: Set<String> = keyboard == .url ? [".", "/", ".com"] : ["space"]
         for key in ours where !flexible.contains(key.label) {
@@ -399,6 +406,7 @@ struct KeyGridTests {
         case let .character(character): character
         case .layer: "123"
         case .globe: "globe"
+        case .emoji: "emoji"
         case .space: "space"
         case .return: "return"
         case .shift: "shift"

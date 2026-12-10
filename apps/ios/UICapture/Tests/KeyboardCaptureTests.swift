@@ -140,6 +140,129 @@ final class KeyboardCaptureTests: XCTestCase {
         }
     }
 
+    /// The emoji panel in each state, its footprint (logged by `emojiMemory`), a drag from the
+    /// section headers' empty band, and "pizza" typed with the keys until the bar offers 🍕, then taken.
+    /// Portrait only, where SpringBoard and the host share coordinates.
+    func testCaptureEmoji() throws {
+        let namer = try ShotNamer()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: true), "The YapStack keyboard never showed")
+        let app = launchHost("message")
+        defer { app.terminate() }
+        XCTAssertTrue(Self.yapStackIsUp(in: app, timeout: 5), "The YapStack keyboard isn't up")
+        if let inset = Self.topInset { Capture.post("dev.yapstack.harness.topInset.\(inset)") }
+        let origin = XCUIApplication(bundleIdentifier: "com.apple.springboard").coordinate(withNormalizedOffset: .zero)
+        func element(_ label: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+        }
+        func tap(_ label: String) -> Bool {
+            let target = element(label)
+            guard target.waitForExistence(timeout: 2) else { return false }
+            origin.withOffset(CGVector(dx: target.frame.midX, dy: target.frame.midY)).tap()
+            Capture.settle(0.3)
+            return true
+        }
+
+        // The memory seed steps through the panel on its own clock and closes it at the end, about 11s on.
+        if seed("emojiMemory") { Capture.settle(14) }
+        for state in KeyboardSeedNames.emoji {
+            guard seed(state) else { continue }
+            Capture.settle(1.2)
+            namer.shot(group: "keyboard", state: state, host: label("message"))
+            if ["emoji", "emojiSearch", "emojiTones", "emojiSuggestion"].contains(state) {
+                namer.accessibilityTree(of: app, state: state, host: label("message"))
+            }
+        }
+
+        // The band of section titles holds no emoji: a drag there must still move the grid.
+        if seed("emoji-people") {
+            Capture.settle(1.2)
+            let cell = element("grinning face")
+            if cell.waitForExistence(timeout: 2) {
+                let before = cell.frame
+                // Above the first row, beside the section title, where no emoji is.
+                let start = CGPoint(x: app.frame.midX + 60, y: before.minY - 12)
+                origin.withOffset(CGVector(dx: start.x, dy: start.y))
+                    .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: start.x - 150, dy: start.y)))
+                Capture.settle(1.0)
+                // The grid reuses its cells, so 😀 scrolled off screen is no longer an element at all.
+                let moved = !cell.exists || cell.frame.minX < before.minX - 20
+                XCTAssertTrue(moved, "The emoji grid didn't scroll from the title band at \(start)")
+                namer.shot(group: "keyboard", state: "emojiDragged", host: label("message"))
+                namer.accessibilityTree(of: app, state: "emojiDragged", host: label("message"))
+            } else {
+                namer.accessibilityTree(of: app, state: "emojiDragMissing", host: label("message"))
+                XCTFail("No grinning face to follow")
+            }
+        }
+
+        seed("idle")
+        Capture.settle(0.5)
+        guard ["p", "i", "z", "z", "a"].allSatisfy(tap) else { return XCTFail("Couldn't type with the keyboard's keys") }
+        Capture.settle(1.5)
+        namer.shot(group: "keyboard", state: "typedPizza", host: label("message"))
+        namer.accessibilityTree(of: app, state: "typedPizza", host: label("message"))
+        XCTAssertTrue(element("pizza").exists, "The bar offers no 🍕 for pizza")
+        if tap("pizza") {
+            Capture.settle(0.8)
+            namer.shot(group: "keyboard", state: "pizzaTapped", host: label("message"))
+            let field = app.textViews["hostField"]
+            XCTAssertTrue((field.value as? String)?.hasSuffix("🍕 ") == true, "The emoji didn't replace the word: \(field.value ?? "")")
+        }
+        // The emoji key opens the panel from the keys.
+        if tap("Emoji") {
+            Capture.settle(1.2)
+            namer.shot(group: "keyboard", state: "emojiFromKey", host: label("message"))
+            XCTAssertTrue(element("Letters").exists, "The emoji key didn't open the panel")
+        }
+        seed("idle")
+    }
+
+    /// Apple's emoji keyboard, for its metrics: browsing, a category jumped to, a skin tone popup and
+    /// search. Shots and trees are `keyboard__apple__emoji-<step>__...`.
+    func testCaptureAppleEmoji() throws {
+        let namer = try ShotNamer()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: false), "Apple's keyboard never showed")
+        defer { _ = switchKeyboard(yapStack: true) }
+        let app = launchHost("message")
+        defer { app.terminate() }
+        let origin = XCUIApplication(bundleIdentifier: "com.apple.springboard").coordinate(withNormalizedOffset: .zero)
+        func at(_ element: XCUIElement) -> XCUICoordinate {
+            origin.withOffset(CGVector(dx: element.frame.midX, dy: element.frame.midY))
+        }
+        func step(_ name: String) {
+            Capture.settle(1.0)
+            namer.shot(group: "keyboard", state: "apple", host: "emoji-\(name)")
+            namer.accessibilityTree(of: app, state: "apple", host: "emoji-\(name)")
+        }
+        let emojiKey = app.buttons["Emoji"]
+        guard emojiKey.waitForExistence(timeout: 3) else { return XCTFail("Apple's keyboard has no Emoji key") }
+        at(emojiKey).tap()
+        step("browse")
+        let food = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Food'")).firstMatch
+        if food.waitForExistence(timeout: 2) {
+            at(food).tap()
+            step("food")
+        }
+        let people = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Smileys'")).firstMatch
+        if people.exists {
+            at(people).tap()
+            Capture.settle(0.8)
+        }
+        let thumbs = app.descendants(matching: .any).matching(NSPredicate(format: "label ==[c] 'thumbs up'")).firstMatch
+        if thumbs.exists {
+            at(thumbs).press(forDuration: 1.0)
+            step("tones")
+            at(thumbs).tap()
+        }
+        let search = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Search'")).firstMatch
+        if search.exists {
+            at(search).tap()
+            step("search")
+        }
+    }
+
     /// What holding a key offers on Apple's keyboard, which no screenshot can catch: each hold
     /// drags to a point above the key and lets go there, and the field records what that typed.
     /// Writes `alternates__apple__<host>__<device>.txt`, one line per key.
