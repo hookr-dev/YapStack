@@ -261,18 +261,18 @@ private extension EnvironmentValues {
     @Entry var micPressed = false
 }
 
-/// The level while recording: a ring around the face, apart from it by at least half a point so it
-/// doesn't merge into the amber, its weight following the level. It is amber like the face, about
-/// 2:1 on the light keyboard: the Stop square, not the ring, is what tells recording from idle.
+/// The level while recording: a ring just inside the face's edge, its weight following the level.
+/// It stays inside the face because the strip's faces sit at the top of the keyboard's view, where
+/// anything drawn above them is cut off. Ink on amber, like the Stop square, so it reads on both
+/// keyboards.
 private struct LevelRing: View {
     let level: Double
     let cornerRadius: CGFloat
 
     var body: some View {
-        // 2.5pt outside the face, so the ring stays inside the strip and off the band and the keys.
-        RoundedRectangle(cornerRadius: cornerRadius + 2.5, style: .continuous)
-            .strokeBorder(KeyboardPalette.capture, lineWidth: 1 + level)
-            .padding(-2.5)
+        RoundedRectangle(cornerRadius: max(cornerRadius - 2.5, 2), style: .continuous)
+            .strokeBorder(KeyboardPalette.onActionKey.opacity(0.35), lineWidth: 1 + level)
+            .padding(2.5)
             .animation(.linear(duration: 0.08), value: level)
             .accessibilityHidden(true)
     }
