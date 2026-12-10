@@ -16,7 +16,7 @@ struct YapStackApp: App {
     private let router: CaptureRouter
     @AppStorage(PreferenceKey.haptics) private var hapticsEnabled = true
     @AppStorage(PreferenceKey.firstRunDone) private var firstRunDone = false
-    @AppStorage(DictationSessionLength.storageKey) private var sessionLength = DictationSessionLength.default
+    @AppStorage(KeyboardPreference.sessionLength, store: KeyboardPreference.shared) private var sessionLength = DictationSessionLength.default
     @Environment(\.scenePhase) private var scenePhase
     /// The swipe-back coach, shown when the keyboard opened the app and a session is ready.
     @State private var coach: ShowingCounter.Detail?
@@ -24,6 +24,9 @@ struct YapStackApp: App {
     /// Builds the recorders here rather than in a view, because an intent can launch the app in
     /// the background, where no view appears.
     init() {
+        if let shared = KeyboardPreference.shared {
+            KeyboardPreference.moveStoredValue(forKey: KeyboardPreference.sessionLength, from: .standard, to: shared)
+        }
         CaptureActivity.endLeftovers()
         let installer = ModelInstaller(
             manifest: .parakeetTdtV3CoreML,
@@ -62,9 +65,12 @@ struct YapStackApp: App {
         .tint(.ink)
         .toggleStyle(SystemSwitchStyle())
         .onOpenURL { url in
-            guard let request = DictationRequest(url: url) else { return }
+            guard let link = KeyboardLink(url: url) else { return }
             Task {
-                await router.dictate(request)
+                switch link {
+                case let .dictate(request): await router.dictate(request)
+                case let .ready(request): await router.makeReady(for: request)
+                }
                 guard router.dictation.state != nil else { return }
                 coach = DictationReadyCoach.counter.recordShowing()
             }
@@ -119,9 +125,9 @@ struct YapStackApp: App {
     /// Tells the keyboard whether YapStack may use the microphone (its own reading can lag), and
     /// takes any recording the keyboard left behind.
     private func syncWithKeyboard() {
-        KeyboardPreference.shared?.set(
-            AVAudioApplication.shared.recordPermission == .granted, forKey: KeyboardPreference.microphoneGranted
-        )
+        let permission = AVAudioApplication.shared.recordPermission
+        KeyboardPreference.shared?.set(permission == .granted, forKey: KeyboardPreference.microphoneGranted)
+        KeyboardPreference.shared?.set(permission == .denied, forKey: KeyboardPreference.microphoneDenied)
         model.pickUpKeyboardCaptures()
     }
 

@@ -3,7 +3,7 @@ import YapCore
 
 /// Settings › Keyboard. Each keyboard setting is its own section with a one-line footer.
 struct KeyboardSettings: View {
-    @AppStorage(DictationSessionLength.storageKey) private var sessionLength = DictationSessionLength.default
+    @AppStorage(KeyboardPreference.sessionLength, store: KeyboardPreference.shared) private var sessionLength = DictationSessionLength.default
     @AppStorage(KeyboardPreference.dictatesInKeyboard, store: KeyboardPreference.shared)
     private var dictatesInKeyboard = KeyboardPreference.dictatesInKeyboardDefault
     @AppStorage(KeyboardPreference.forgetLearnedWords, store: KeyboardPreference.shared)

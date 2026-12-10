@@ -65,7 +65,7 @@ final class KeyboardCaptureTests: XCTestCase {
         let everyState = KeyboardSeedNames.typingFace + KeyboardSeedNames.errors + KeyboardSeedNames.compactFace
         let hostStates = ["idle", "typing", "autocorrect", "recording", "error-noSpeech", "inserted", "recents", "slots", "compact", "compactRecording"]
         let onlyStates = Capture.env["CAPTURE_STATES"].flatMap { $0.isEmpty ? nil : Set($0.split(separator: ",").map(String.init)) }
-        let landscapeStates = ["idle", "typing", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "menu", "slots", "numbers", "compact", "compactRecording", "compactError"]
+        let landscapeStates = ["idle", "typing", "autocorrect", "recording", "inserted", "aiFailed", "error-appNotRunning", "recents", "menu", "menuReady", "slots", "numbers", "compact", "compactRecording", "compactError"]
 
         // The keyboard choice persists across apps, so it is switched once, in portrait, for each pass.
         XCUIDevice.shared.orientation = .portrait
@@ -82,8 +82,11 @@ final class KeyboardCaptureTests: XCTestCase {
                 let states = orientation == "landscape" ? landscapeStates : (host == "message" ? everyState : hostStates)
                 for state in states where onlyStates?.contains(state) ?? true {
                     guard seed(state) else { continue }
-                    Capture.settle(state.hasPrefix("compact") || ["recents", "slots", "menu", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
+                    Capture.settle(state.hasPrefix("compact") || state.hasPrefix("menu") || ["recents", "slots", "slotsAIFailed"].contains(state) ? 1.2 : 0.8)
                     namer.shot(group: "keyboard", state: state, host: label(host))
+                    if state.hasPrefix("menu"), orientation == "portrait", scrollMenu(in: app) {
+                        namer.shot(group: "keyboard", state: state + "Scrolled", host: label(host))
+                    }
                     if state == "idle" || (orientation == "portrait" && host == "message" && Self.accessibilityStates.contains(state)) {
                         namer.accessibilityTree(of: app, state: state, host: label(host))
                     }
@@ -256,6 +259,44 @@ final class KeyboardCaptureTests: XCTestCase {
         app.terminate()
     }
 
+    /// A drag that starts on a panel's empty space, between a row's text and its control or
+    /// beside a short row's text, scrolls the panel. The Recent seed overflows its panel by only
+    /// a few points, so any movement counts. Portrait only, where SpringBoard and the host share
+    /// coordinates.
+    func testPanelsScrollFromEmptySpace() throws {
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(switchKeyboard(yapStack: true), "The YapStack keyboard never showed")
+        let app = launchHost("message")
+        defer { app.terminate() }
+        XCTAssertTrue(Self.yapStackIsUp(in: app, timeout: 5), "The YapStack keyboard isn't up")
+        let origin = XCUIApplication(bundleIdentifier: "com.apple.springboard").coordinate(withNormalizedOffset: .zero)
+        func row(_ prefix: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+        }
+        let panels: [(seed: String, row: XCUIElement, empty: (CGRect) -> CGPoint)] = [
+            ("menu", row("Keyboard dictation"), { row in
+                CGPoint(x: (row.maxX + app.buttons["Start keyboard dictation"].frame.minX) / 2, y: row.midY)
+            }),
+            ("recents", row("Thanks, that works"), { row in CGPoint(x: app.frame.maxX - 40, y: row.midY) }),
+            ("slotsAIFailed", row("Clean & Focus"), { row in CGPoint(x: app.frame.maxX - 80, y: row.midY) }),
+        ]
+        for panel in panels {
+            guard seed(panel.seed) else { continue }
+            Capture.settle(1.2)
+            guard panel.row.waitForExistence(timeout: 2) else {
+                XCTFail("No row to follow in \(panel.seed)")
+                continue
+            }
+            let before = panel.row.frame
+            let start = panel.empty(before)
+            origin.withOffset(CGVector(dx: start.x, dy: start.y))
+                .press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: start.x, dy: start.y - 60)))
+            Capture.settle(1.0)
+            XCTAssertLessThan(panel.row.frame.minY, before.minY - 4, "\(panel.seed) didn't scroll from empty space at \(start)")
+        }
+        seed("idle")
+    }
+
     /// States whose accessibility tree is saved beside the shot, for the VoiceOver review.
     static let accessibilityStates: Set<String> = ["idle", "typing", "recording", "error-noSpeech", "inserted", "compact", "compactRecording", "slots"]
 
@@ -285,6 +326,19 @@ final class KeyboardCaptureTests: XCTestCase {
         let applied = Capture.post(KeyboardHarnessChannel.seed + name, awaiting: KeyboardHarnessChannel.applied + name, timeout: 3)
         XCTAssertTrue(applied, "The keyboard never applied seed \(name)")
         return applied
+    }
+
+    /// Drags the menu up through SpringBoard, as a finger would, to show its lower sections. Portrait
+    /// only, where SpringBoard and the host share coordinates.
+    private func scrollMenu(in app: XCUIApplication) -> Bool {
+        let title = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Keyboard dictation'")).firstMatch
+        guard title.waitForExistence(timeout: 2) else { return false }
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let origin = springboard.coordinate(withNormalizedOffset: .zero)
+        let start = origin.withOffset(CGVector(dx: title.frame.midX, dy: title.frame.maxY + 120))
+        start.press(forDuration: 0.05, thenDragTo: origin.withOffset(CGVector(dx: title.frame.midX, dy: title.frame.minY - 120)))
+        Capture.settle(1.0)
+        return true
     }
 
     /// Turns the phone with the keyboard up, then back, so the keyboard lays out again for each.

@@ -89,10 +89,10 @@ struct KeyboardStripView: View {
     @ViewBuilder private func companion(_ companion: KeyboardStrip.Companion) -> some View {
         switch companion {
         case .recents:
-            StripKey(systemImage: "clock.arrow.circlepath", label: "Recent dictations", isActive: state.panel == .recents) {
-                state.panel = state.panel == .recents ? nil : .recents
+            StripKey(systemImage: "clock.arrow.circlepath", label: "Recent dictations", isActive: state.panel?.isRecents == true) {
+                state.panel = state.panel?.isRecents == true ? nil : .recents(fromMenu: false)
             }
-            .disabled(state.recent.isEmpty && state.panel != .recents)
+            .disabled(state.recent.isEmpty && state.panel?.isRecents != true)
         case .pause:
             StripKey(systemImage: "pause.fill", label: "Pause", action: state.onPause)
         case .resume:

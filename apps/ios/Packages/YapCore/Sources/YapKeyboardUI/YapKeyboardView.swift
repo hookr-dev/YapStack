@@ -20,7 +20,7 @@ public struct YapKeyboardView: View {
             }
             Group {
                 switch state.panel {
-                case .recents: RecentPanel(state: state)
+                case let .recents(fromMenu): RecentPanel(state: state, fromMenu: fromMenu)
                 case .menu: MenuPanel(state: state)
                 case .slots: SlotPanel(state: state)
                 case nil:

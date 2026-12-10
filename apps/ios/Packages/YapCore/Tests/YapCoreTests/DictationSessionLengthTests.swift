@@ -24,6 +24,34 @@ struct DictationSessionLengthTests {
         #expect(DictationSessionLength.openEndedCeiling == 8 * 3_600)
     }
 
+    @Test func theAppsStoredLengthMovesToTheSharedDefaultsOnce() {
+        let app = UserDefaults(suiteName: "length-app-\(UUID().uuidString)")!
+        let shared = UserDefaults(suiteName: "length-shared-\(UUID().uuidString)")!
+        app.set("oneHour", forKey: KeyboardPreference.sessionLength)
+        KeyboardPreference.moveStoredValue(forKey: KeyboardPreference.sessionLength, from: app, to: shared)
+        #expect(DictationSessionLength(in: shared) == .oneHour)
+        #expect(app.string(forKey: KeyboardPreference.sessionLength) == nil)
+
+        app.set("fiveMinutes", forKey: KeyboardPreference.sessionLength)
+        KeyboardPreference.moveStoredValue(forKey: KeyboardPreference.sessionLength, from: app, to: shared)
+        #expect(DictationSessionLength(in: shared) == .oneHour)
+        #expect(app.string(forKey: KeyboardPreference.sessionLength) == nil)
+    }
+
+    @Test func aLengthTheKeyboardAlreadySharedWinsOverTheAppsOldOne() {
+        let app = UserDefaults(suiteName: "length-app-\(UUID().uuidString)")!
+        let shared = UserDefaults(suiteName: "length-shared-\(UUID().uuidString)")!
+        app.set("oneHour", forKey: KeyboardPreference.sessionLength)
+        shared.set("untilEnded", forKey: KeyboardPreference.sessionLength)
+        KeyboardPreference.moveStoredValue(forKey: KeyboardPreference.sessionLength, from: app, to: shared)
+        #expect(DictationSessionLength(in: shared) == .untilEnded)
+        #expect(app.string(forKey: KeyboardPreference.sessionLength) == nil)
+    }
+
+    @Test func noSharedDefaultsReadsAsTheDefault() {
+        #expect(DictationSessionLength(in: nil) == .fifteenMinutes)
+    }
+
     @Test func openEndedReadyStateRoundTrips() throws {
         let exchange = DictationExchange(
             directory: FileManager.default.temporaryDirectory.appending(path: "exchange-\(UUID().uuidString)")

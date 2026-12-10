@@ -218,6 +218,7 @@ final class KeyboardViewController: UIInputViewController {
         TypingSuggestions.forgetLearnedWordsIfAsked()
         loadRecent()
         loadSlots()
+        loadMenuPreferences()
         syncSession()
         // A result waiting now finished while the keyboard was away.
         collectResult()
@@ -456,6 +457,24 @@ final class KeyboardViewController: UIInputViewController {
             guard let self, let url = URL(string: "\(DictationRequest.scheme)://") else { return }
             state.panel = nil
             HostAppOpener.open(url, from: self)
+        }
+        state.onStartSession = { [weak self] in
+            guard let self else { return }
+            state.panel = nil
+            // A refusal comes back as this request's failure, shown in the strip like a dictation's.
+            let request = DictationRequest()
+            writePending(request, startedPrivate: suggestionPolicy.isPrivateField)
+            HostAppOpener.open(KeyboardLink.ready(request).url, from: self)
+        }
+        state.onSetSessionLength = { [weak self] length in
+            KeyboardPreference.shared?.set(length.rawValue, forKey: KeyboardPreference.sessionLength)
+            self?.loadMenuPreferences()
+        }
+        state.onSetDictatesInKeyboard = { [weak self] isOn in
+            KeyboardPreference.shared?.set(isOn, forKey: KeyboardPreference.dictatesInKeyboard)
+            guard let self else { return }
+            loadMenuPreferences()
+            Task { self.state.dictatesHere = await self.inKeyboardReadiness().blocker == nil }
         }
         state.onOpenSettings = { [weak self] in
             guard let self, let url = URL(string: UIApplication.openSettingsURLString) else { return }
@@ -963,6 +982,19 @@ final class KeyboardViewController: UIInputViewController {
             case .inserted, .undone, .kept: state.phase = .idle
             default: break
             }
+        }
+    }
+
+    /// The menu's preferences live in the App Group, which only Full Access reaches; without it the
+    /// menu leaves them out.
+    private func loadMenuPreferences() {
+        let defaults = exchange == nil ? nil : KeyboardPreference.shared
+        state.sessionLength = defaults.map { DictationSessionLength(in: $0) }
+        state.dictatesInKeyboardSetting = defaults.map { KeyboardPreference.dictatesInKeyboard(in: $0) }
+        state.sessionStart = if let defaults {
+            defaults.bool(forKey: KeyboardPreference.microphoneDenied) ? .allowMicrophone : .start
+        } else {
+            .allowFullAccess
         }
     }
 
