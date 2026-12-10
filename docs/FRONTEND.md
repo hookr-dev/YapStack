@@ -137,7 +137,7 @@ React 19.0 + TypeScript 5.7 on Vite 6. Single Zustand store for UI state; SQLite
 | Icons | `lucide-react@0.563` | Every icon across the app — do not mix icon sets. |
 | Class utils | `class-variance-authority`, `clsx`, `tailwind-merge` | CVA for button/badge variants, `cn()` utility for merging. |
 | HTML safety | `dompurify@3` | Sanitizes AI-authored HTML before it hits Tiptap. |
-| OpenAI client | `openai@6` | Used against OpenAI, OpenRouter, and any compatible endpoint (see `LOCAL_LLM.md`). |
+| OpenAI client | `openai@6` | Used against OpenAI, Anthropic and Gemini (their OpenAI-compatible endpoints), OpenRouter, and any compatible endpoint (see `LOCAL_LLM.md`). |
 | Audio visualizer | `react-audio-visualize` | Waveform on the audio player. |
 
 ### Tauri plugins

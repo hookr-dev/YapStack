@@ -1040,7 +1040,7 @@ Settings are stored via Zustand's `persist` middleware with `localStorage`. Sche
 **Types**
 | Type | Fields |
 |------|--------|
-| `AIProviderKind` | `"openai" \| "openrouter" \| "ollama" \| "lmstudio" \| "llamacpp" \| "custom"`. `PROVIDER_KINDS` holds each kind's name, default address, whether it needs a key, its key link and its recommended model |
+| `AIProviderKind` | `"openai" \| "anthropic" \| "gemini" \| "openrouter" \| "ollama" \| "lmstudio" \| "llamacpp" \| "custom"`. `PROVIDER_KINDS` holds each kind's name, Connect group (cloud, local or custom), default address, whether it needs a key, its key link and key prefix. Anthropic and Gemini are reached through their OpenAI-compatible chat endpoints |
 | `Provider` | `{ id, kind: AIProviderKind, label, baseUrl, apiKey, enabled, availableModels?, fetchedAt?, fetchError? }`. `enabled: false` keeps the key and catalogue; `fetchError` is the last check's failure in plain words |
 | `ModelRef` | `{ kind: AIProviderKind, label, model }` |
 | `ModelChoice` / `SlotModelChoice` | `ModelRef \| "inherit"` / `ModelChoice \| "off"` |

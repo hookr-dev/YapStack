@@ -45,30 +45,16 @@ import { LocalityBadge } from "./ModelPicker";
 import { ProviderModelsDialog } from "./ProviderModels";
 import { catalogueFor } from "@/lib/model-catalogue";
 import { ProviderMark } from "./ProviderMark";
+import { ConnectGallery } from "./ConnectGallery";
 import { USAGE_ROWS } from "./useModelTest";
 
-/** Rows for kinds with nothing configured: local servers, then cloud, then custom. */
-const KIND_ORDER: AIProviderKind[] = ["ollama", "lmstudio", "llamacpp", "openai", "openrouter", "custom"];
-
-type Row = { type: "provider"; provider: Provider } | { type: "kind"; kind: AIProviderKind };
-
-/**
- * Every supported kind, configured or not: providers that are on first, then
- * each kind in `KIND_ORDER` as its providers that are off, or one Connect row
- * when it has none.
- */
-function listRows(providers: Provider[]): Row[] {
-  const rows: Row[] = providers
-    .filter((p) => p.enabled)
-    .map((provider) => ({ type: "provider", provider }));
-  for (const kind of KIND_ORDER) {
-    const ofKind = providers.filter((p) => p.kind === kind);
-    if (ofKind.length === 0) rows.push({ type: "kind", kind });
-    for (const provider of ofKind) {
-      if (!provider.enabled) rows.push({ type: "provider", provider });
-    }
-  }
-  return rows;
+/** Providers that are on first, then the ones turned off in Connect's kind order. */
+function sortedProviders(providers: Provider[]): Provider[] {
+  const order = Object.keys(PROVIDER_KINDS) as AIProviderKind[];
+  const off = providers
+    .filter((p) => !p.enabled)
+    .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  return [...providers.filter((p) => p.enabled), ...off];
 }
 
 /** Choices on this device that name `provider`, for the Remove confirmation. */
@@ -137,9 +123,10 @@ function renameProvider(provider: Provider, label: string) {
 }
 
 /**
- * The Providers list: one row per configured provider and one Connect row per
- * kind with none. Connecting is the host's job (`onConnect`), so Settings can
- * open a dialog and onboarding can show the flow inline.
+ * The Providers list: one row per configured provider, then the Connect
+ * gallery for every kind with none. Connecting is the host's job
+ * (`onConnect`), so Settings can open a dialog and onboarding can show the
+ * flow inline.
  */
 export function ProvidersList({ onConnect }: { onConnect: (request: ConnectRequest) => void }) {
   const providers = useAppStore((s) => s.settings.aiConfig.providers);
@@ -149,29 +136,30 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
   const [removing, setRemoving] = useState<{ provider: Provider; affected: string[] } | null>(null);
 
   return (
-    <>
-      <ul className="divide-y divide-border rounded-md border border-border bg-card">
-        {listRows(providers).map((row) =>
-          row.type === "kind" ? (
-            <KindRow key={row.kind} kind={row.kind} onConnect={() => onConnect({ kind: row.kind })} />
-          ) : (
+    <div className="space-y-4">
+      {providers.length > 0 && (
+        <ul className="divide-y divide-border rounded-md border border-border bg-card">
+          {sortedProviders(providers).map((provider) => (
             <ProviderRow
-              key={row.provider.id}
-              provider={row.provider}
-              checking={checkingId === row.provider.id}
-              onToggle={(enabled) => updateProvider(row.provider.id, { enabled })}
-              onTest={() => void check(row.provider.id)}
-              onModels={() => setManaging(row.provider.id)}
-              onRename={() => setRenaming(row.provider)}
-              onUpdate={() => onConnect({ kind: row.provider.kind, provider: row.provider })}
-              onAddAnother={() => onConnect({ kind: row.provider.kind })}
-              onRemove={() =>
-                setRemoving({ provider: row.provider, affected: choicesUsing(row.provider) })
-              }
+              key={provider.id}
+              provider={provider}
+              checking={checkingId === provider.id}
+              onToggle={(enabled) => updateProvider(provider.id, { enabled })}
+              onTest={() => void check(provider.id)}
+              onModels={() => setManaging(provider.id)}
+              onRename={() => setRenaming(provider)}
+              onUpdate={() => onConnect({ kind: provider.kind, provider })}
+              onAddAnother={() => onConnect({ kind: provider.kind })}
+              onRemove={() => setRemoving({ provider, affected: choicesUsing(provider) })}
             />
-          ),
-        )}
-      </ul>
+          ))}
+        </ul>
+      )}
+
+      <ConnectGallery
+        connectedKinds={new Set(providers.map((p) => p.kind))}
+        onConnect={(kind) => onConnect({ kind })}
+      />
 
       {managing && <ProviderModelsDialog providerId={managing} onClose={() => setManaging(null)} />}
 
@@ -236,35 +224,7 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
           </AlertDialogContent>
         </AlertDialog>
       )}
-    </>
-  );
-}
-
-function KindRow({ kind, onConnect }: { kind: AIProviderKind; onConnect: () => void }) {
-  const info = PROVIDER_KINDS[kind];
-  return (
-    <li className="flex items-center gap-3 px-3 py-2.5">
-      <ProviderMark kind={kind} className="size-4 text-muted-foreground" />
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium">{info.name}</div>
-        <div className="text-xs text-muted-foreground">
-          {kind === "custom" ? (
-            "Any server that speaks the OpenAI API"
-          ) : (
-            <LocalityBadge provider={{ baseUrl: info.defaultBaseUrl, label: info.name }} />
-          )}
-        </div>
-      </div>
-      <Button
-        size="sm"
-        variant="outline"
-        className="shrink-0"
-        onClick={onConnect}
-        aria-label={`Connect ${info.name}`}
-      >
-        Connect
-      </Button>
-    </li>
+    </div>
   );
 }
 

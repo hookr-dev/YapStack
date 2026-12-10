@@ -15,6 +15,7 @@ import {
 } from "@/lib/model-catalogue";
 import {
   PROVIDER_KINDS,
+  kindForKey,
   describeModelListError,
   displayAddress,
   fetchModelList,
@@ -30,12 +31,11 @@ import { USAGE_ROWS } from "./useModelTest";
 import { ProviderMark } from "./ProviderMark";
 
 /**
- * What a Connect starts from: a kind to add a provider of, or a saved
+ * What a Connect starts from: a kind to add a provider of (with a key the
+ * user already pasted, when Connect switched kinds for it), or a saved
  * provider whose key or address to update.
  */
-export type ConnectRequest = { kind: AIProviderKind; provider?: Provider };
-
-const LOCAL_KINDS: ReadonlySet<AIProviderKind> = new Set(["ollama", "lmstudio", "llamacpp"]);
+export type ConnectRequest = { kind: AIProviderKind; provider?: Provider; apiKey?: string };
 
 /** The shipped dictation slots that come with AI instructions. */
 const SHIPPED_AI_SLOT_IDS: ReadonlySet<string> = new Set(
@@ -46,6 +46,11 @@ type ConnectStatus =
   | { phase: "idle" }
   | { phase: "connecting" }
   | { phase: "failed"; summary: string; detail?: string };
+
+/** "an" before a vowel sound in a provider's name, else "a". */
+function article(name: string): string {
+  return /^[aeiou]/i.test(name) ? "an" : "a";
+}
 
 /** The model the "Use it" step offers first: the catalogue's default for the kind when listed. */
 function recommendedRef(provider: Provider): ModelRef | null {
@@ -93,12 +98,15 @@ export function ConnectFlow({
   Description = "p",
 }: ConnectFlowProps) {
   const [connected, setConnected] = useState<Provider | null>(null);
+  const [current, setCurrent] = useState(request);
   return connected ? (
     <UseItStep provider={connected} onDone={onDone} Title={Title} Description={Description} />
   ) : (
     <ConnectStep
-      request={request}
-      onConnected={(provider) => (request.provider ? onDone() : setConnected(provider))}
+      key={current.kind}
+      request={current}
+      onSwitchKind={(kind, apiKey) => setCurrent({ kind, apiKey })}
+      onConnected={(provider) => (current.provider ? onDone() : setConnected(provider))}
       onCancel={onCancel}
       Title={Title}
       Description={Description}
@@ -108,12 +116,14 @@ export function ConnectFlow({
 
 function ConnectStep({
   request,
+  onSwitchKind,
   onConnected,
   onCancel,
   Title,
   Description,
 }: {
   request: ConnectRequest;
+  onSwitchKind: (kind: AIProviderKind, apiKey: string) => void;
   onConnected: (provider: Provider) => void;
   onCancel: () => void;
   Title: ElementType;
@@ -121,14 +131,14 @@ function ConnectStep({
 }) {
   const { kind, provider: existing } = request;
   const info = PROVIDER_KINDS[kind];
-  const local = LOCAL_KINDS.has(kind);
+  const local = info.group === "local";
   const providers = useAppStore((s) => s.settings.aiConfig.providers);
   const another = !existing && providers.some((p) => p.kind === kind);
 
   const [label, setLabel] = useState(() =>
     existing ? existing.label : uniqueProviderLabel(providers, kind, info.name),
   );
-  const [apiKey, setApiKey] = useState(existing?.apiKey ?? "");
+  const [apiKey, setApiKey] = useState(existing?.apiKey ?? request.apiKey ?? "");
   const [baseUrl, setBaseUrl] = useState(existing?.baseUrl ?? info.defaultBaseUrl);
   const [showKey, setShowKey] = useState(false);
   const [status, setStatus] = useState<ConnectStatus>({ phase: "idle" });
@@ -158,7 +168,7 @@ function ConnectStep({
     setStatus({ phase: "connecting" });
     let models: string[];
     try {
-      models = await fetchModelList(baseUrl, apiKey);
+      models = await fetchModelList(kind, baseUrl, apiKey);
     } catch (e) {
       if (mounted.current) {
         setStatus({ phase: "failed", ...describeModelListError(e, kind, baseUrl) });
@@ -207,24 +217,48 @@ function ConnectStep({
     : another
       ? `Add another ${info.name} ${noun}`
       : `Connect ${info.name}`;
+  // A key that plainly belongs to another cloud provider: its prefix is longer
+  // than this kind's, so a bare "sk-" key (OpenAI, DeepSeek and others) never
+  // counts. Connect says so and offers to switch; it never sends the key
+  // somewhere the user didn't pick.
+  const keyKind = kindForKey(apiKey);
+  const otherKind =
+    !existing &&
+    info.group === "cloud" &&
+    keyKind &&
+    keyKind !== kind &&
+    (PROVIDER_KINDS[keyKind].keyPrefix?.length ?? 0) > (info.keyPrefix?.length ?? 0)
+      ? keyKind
+      : undefined;
+
   const description = info.needsKey
-    ? "Paste an API key. YapStack checks it by listing your models."
+    ? `Paste an API key from ${info.name}.`
     : local
       ? `YapStack looks for ${info.name} at ${displayAddress(baseUrl)}.`
       : "Enter the address of a server that speaks the OpenAI API.";
 
   const keyField = (
     <div className="space-y-1.5">
-      <Label htmlFor="connect-key" className="text-sm text-muted-foreground">
-        API key{!info.needsKey && <span className="text-muted-foreground/70"> (optional)</span>}
-      </Label>
+      <div className="flex items-baseline justify-between gap-2">
+        <Label htmlFor="connect-key" className="text-sm text-muted-foreground">
+          API key{!info.needsKey && <span className="text-muted-foreground/70"> (optional)</span>}
+        </Label>
+        {info.keyUrl && (
+          <Button variant="link" size="inline" className="text-xs" asChild>
+            <a href={info.keyUrl} target="_blank" rel="noopener noreferrer">
+              Get a key from {info.name}
+              <ExternalLink />
+            </a>
+          </Button>
+        )}
+      </div>
       <div className="relative">
         <Input
           id="connect-key"
           type={showKey ? "text" : "password"}
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          placeholder={info.needsKey ? "sk-…" : "Leave blank if the server needs none"}
+          placeholder={info.keyPrefix ? `${info.keyPrefix}…` : "Leave blank if the server needs none"}
           className="pr-8"
           autoFocus={info.needsKey}
           autoComplete="off"
@@ -239,13 +273,19 @@ function ConnectStep({
           {showKey ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
         </button>
       </div>
-      {info.keyUrl && (
-        <Button variant="link" size="inline" asChild>
-          <a href={info.keyUrl} target="_blank" rel="noopener noreferrer">
-            Get a key
-            <ExternalLink />
-          </a>
-        </Button>
+      {otherKind && (
+        <p role="status" className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
+          This looks like {article(PROVIDER_KINDS[otherKind].name)} {PROVIDER_KINDS[otherKind].name} key.
+          <Button
+            type="button"
+            variant="link"
+            size="inline"
+            className="text-xs"
+            onClick={() => onSwitchKind(otherKind, apiKey)}
+          >
+            Connect {PROVIDER_KINDS[otherKind].name} instead
+          </Button>
+        </p>
       )}
     </div>
   );
