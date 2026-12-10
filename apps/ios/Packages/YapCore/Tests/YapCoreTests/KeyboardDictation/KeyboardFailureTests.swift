@@ -2,7 +2,7 @@ import Testing
 @testable import YapCore
 
 struct KeyboardFailureTests {
-    static let every: [KeyboardFailure] = [.appNotRunning, .dictation(.captureInProgress), .dictation(.microphoneUnavailable)]
+    static let every: [KeyboardFailure] = [.appNotRunning, .dictation(.captureInProgress), .dictation(.microphoneUnavailable), .dictation(.interrupted)]
         + TranscriptionFailure.allCases.map { .dictation(.transcription($0)) }
         + [.inKeyboard(.microphone), .inKeyboard(.recognition), .inKeyboard(.stoppedEarly)]
         + [.microphoneNotGranted, .recognizerUnavailable, .speechAssetNotInstalled, .lowMemory, .heldOffAfterFailures].map { .cannotDictateHere($0) }

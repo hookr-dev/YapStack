@@ -16,6 +16,8 @@ final class InKeyboardDictation {
 
     private let inbox: SealedAudioInbox
     private let microphone = WebMicrophone()
+    /// Names this dictation's hold on other audio.
+    private let holdID = UUID()
     private let transcriber = KeyboardTranscriber()
     private var writer: SealedAudioWriter?
     private var converter: StreamingAudioConverter?
@@ -45,14 +47,14 @@ final class InKeyboardDictation {
         microphone.onEvent = { [weak self] in self?.handle($0) }
         // Before capture, so other audio pauses for this keyboard rather than for WebKit, which
         // never tells it to resume.
-        await OtherAudioPause.shared.begin(for: .keyboard)
+        await OtherAudioPause.shared.begin(holdID, for: .keyboard)
         if stopRequested {
             // Stopped or discarded while other audio was pausing: nothing was recorded.
             if !discarded {
                 try? writer?.seal()
                 discardCapture()
             }
-            await OtherAudioPause.shared.release("stopped before capture")
+            await OtherAudioPause.shared.release(holdID, "stopped before capture")
             return discarded ? .discarded : .noSpeech
         }
         microphone.start(in: host)
@@ -82,8 +84,10 @@ final class InKeyboardDictation {
     /// The keyboard is going away, as when the screen locks: close the microphone at once, without
     /// waiting for the page, and finish with the audio captured so far.
     func stopNow() {
-        guard completion != nil, !discarded else { return }
+        // Set first: during the hold's activation there is no completion yet, and this keeps
+        // `run` from opening the microphone once the keyboard has gone.
         stopRequested = true
+        guard completion != nil, !discarded else { return }
         microphone.tearDown()
         Task { await finish(stoppedBy: "user") }
     }
@@ -114,7 +118,7 @@ final class InKeyboardDictation {
             receive(buffer)
         case let .stopped(reason):
             microphone.tearDown()
-            Task { await OtherAudioPause.shared.release("capture stopped") }
+            Task { [holdID] in await OtherAudioPause.shared.release(holdID, "capture stopped") }
             Task { await finish(stoppedBy: reason) }
         case .failed:
             microphone.tearDown()
@@ -203,7 +207,7 @@ final class InKeyboardDictation {
     }
 
     private func complete(_ outcome: InKeyboardOutcome) {
-        Task { await OtherAudioPause.shared.release("dictation ended") }
+        Task { [holdID] in await OtherAudioPause.shared.release(holdID, "dictation ended") }
         guard let completion else { return }
         self.completion = nil
         completion.resume(returning: outcome)
