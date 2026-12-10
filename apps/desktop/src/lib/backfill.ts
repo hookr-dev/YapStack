@@ -18,12 +18,10 @@ export const START_FROM_EARLIEST = "Earliest";
 export const stepLabel = (seconds: number) =>
   seconds < 60 ? `${seconds} sec ago` : `${seconds / 60} min ago`;
 
-export const REWIND_DEFINITION = (minutes: number) =>
-  `Rewind keeps the last ${minutes} minute${minutes === 1 ? "" : "s"} of sound in memory, so a recording can start from before you pressed record. Nothing is saved or transcribed until you start a recording. Quit or pause Rewind and it's gone.`;
+export const REWIND_DEFINITION =
+  "Rewind keeps recent sound in memory, so a recording can start from before you pressed record. Nothing is saved or transcribed until you record. Pausing or quitting clears it.";
 export const REWIND_SHORTCUT_DEFINITION =
-  "Start a recording from as far back as Rewind goes. Rewind keeps recent sound in memory and saves nothing until you record.";
-export const REWIND_SHEET_LEAD =
-  "Rewind holds sound in memory on this computer, and nowhere else.";
+  "Start a recording from as far back as Rewind goes.";
 export const REWIND_SHEET_MIC_DOT =
   "While Rewind is on, your mic is open, so your computer shows its mic-in-use sign (the orange dot on a Mac).";
 export const REWIND_SHEET_PAUSE =

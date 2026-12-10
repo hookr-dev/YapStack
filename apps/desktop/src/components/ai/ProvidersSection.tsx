@@ -14,7 +14,6 @@ export function ProvidersSection() {
       <SettingsSection
         id="providers"
         title="Providers"
-        description="The AI services and local servers YapStack can use."
       >
         <ProvidersList onConnect={setConnecting} />
       </SettingsSection>

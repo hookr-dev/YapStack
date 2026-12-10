@@ -102,7 +102,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("the mic on a Mac", () => {
-  it("not yet asked: Allow Microphone opens the mic, which is what makes macOS ask", async () => {
+  it("not yet asked: Allow mic opens the mic, which is what makes macOS ask", async () => {
     seed("MicOnly");
     osReports({ microphone: "NotDetermined" });
     await launch();
