@@ -1,12 +1,13 @@
 import AVFoundation
 import Observation
-import UIKit
+import os
 import YapCore
 
 /// The warm dictation session the keyboard dictates through. While it lasts the app holds the
 /// microphone, with a Live Activity saying so, and keeps audio only between a request and its
-/// Stop. Other apps' audio stops only while audio is kept, as `DictationSessionState.audioSharing`
-/// says. The text is transcribed on this iPhone and posted to the keyboard through the App Group.
+/// Stop. Other apps' audio keeps playing throughout: dictations start and stop while the app is in
+/// the background, where iOS lets an app mix with other audio but not pause it. The text is
+/// transcribed on this iPhone and posted to the keyboard through the App Group.
 @Observable @MainActor
 final class DictationSession {
     /// Nil while there is no session.
@@ -126,10 +127,7 @@ final class DictationSession {
                 Task { @MainActor in self?.stop() }
             },
             DarwinNotificationObserver(name: DictationSignal.discardRequested) { [weak self] in
-                Task { @MainActor in
-                    self?.discard()
-                    self?.giveBackOtherAudio()
-                }
+                Task { @MainActor in self?.discard() }
             },
             DarwinNotificationObserver(name: DictationSignal.pauseToggleRequested) { [weak self] in
                 Task { @MainActor in self?.togglePause() }
@@ -178,18 +176,15 @@ final class DictationSession {
 
     private func start(_ id: UUID) {
         guard case .ready = state else { return }
-        let now = Date()
-        let dictating = DictationSessionState.dictating(requestID: id, startedAt: now)
         do {
-            try share(dictating.audioSharing)
             try input.startWriting(to: audioURL(for: id))
         } catch {
             post(DictationResult(requestID: id, outcome: .failed(.microphoneUnavailable)))
-            giveBackOtherAudio()
             return
         }
         timeout?.cancel()
-        publish(dictating)
+        let now = Date()
+        publish(.dictating(requestID: id, startedAt: now))
         activity.update(.live(since: now))
         startLevel()
     }
@@ -197,10 +192,7 @@ final class DictationSession {
     private func stop() {
         guard let id = state?.requestID, let duration = input.stopWriting() else { return }
         stopLevel()
-        let finishing = DictationSessionState.finishing(requestID: id)
-        // Before recognition, so the music resumes on Stop rather than once the text is ready.
-        let isListening = (try? share(finishing.audioSharing)) != nil
-        publish(finishing)
+        publish(.finishing(requestID: id))
         activity.update(.saved(duration: duration, transcript: .transcribing))
         Task {
             let url = audioURL(for: id)
@@ -212,8 +204,8 @@ final class DictationSession {
             }
             try? FileManager.default.removeItem(at: url)
             post(DictationResult(requestID: id, outcome: outcome))
-            guard state == finishing else { return }
-            if isListening { becomeReady() } else { end() }
+            guard state == .finishing(requestID: id) else { return }
+            becomeReady()
         }
     }
 
@@ -223,25 +215,6 @@ final class DictationSession {
         stopLevel()
         try? FileManager.default.removeItem(at: audioURL(for: id))
         becomeReady()
-    }
-
-    /// Back to sharing the audio with other apps while the session waits, or the session ends
-    /// when the microphone can't be reopened.
-    private func giveBackOtherAudio() {
-        guard let state else { return }
-        do {
-            try share(state.audioSharing)
-        } catch {
-            end()
-        }
-    }
-
-    /// The input stops for a moment while the session switches, which would let iOS suspend an
-    /// app in the background, so it asks for background time to cover the switch.
-    private func share(_ sharing: AudioSharing) throws {
-        let task = UIApplication.shared.beginBackgroundTask(withName: "Audio session switch")
-        defer { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
-        try input.share(sharing)
     }
 
     private func post(_ result: DictationResult) {
@@ -282,10 +255,9 @@ final class DictationSession {
 /// file is being written. Its state is shared between the main actor and AVAudioEngine's tap
 /// queue (not the real-time render thread), so a lock is fine here.
 private final class DictationInput: @unchecked Sendable {
+    private let log = Logger(subsystem: "dev.yapstack.app", category: "dictation-session")
     private let engine = AVAudioEngine()
     private let lock = NSLock()
-    /// Nil while closed. Touched only from the main actor.
-    private var sharing: AudioSharing?
     private var file: AVAudioFile?
     private var paused = false
     private var envelope = LevelEnvelope()
@@ -301,22 +273,11 @@ private final class DictationInput: @unchecked Sendable {
     }
 
     func open() throws {
-        try share(.mixWithOthers)
-    }
-
-    /// Reopens the microphone with the session set to `sharing`. Other apps learn of a change only
-    /// when the session activates (they stop) or deactivates with `notifyOthersOnDeactivation`
-    /// (they may resume), so a change deactivates and reactivates it, stopping the input around
-    /// that.
-    func share(_ sharing: AudioSharing) throws {
-        guard sharing != self.sharing else { return }
         let session = AVAudioSession.sharedInstance()
-        if self.sharing != nil { close() }
-        // The same category and route either way, so only the mixing changes. Speaker and A2DP
-        // keep other apps' audio where it was while this session listens.
-        var options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothA2DP]
-        if sharing == .mixWithOthers { options.insert(.mixWithOthers) }
-        try session.setCategory(.playAndRecord, mode: .default, options: options)
+        // Mixing, so arming doesn't stop music that nothing would restart until the session ends.
+        // Speaker and A2DP keep that music where it was playing; the input stays the built-in
+        // or wired microphone, since Bluetooth HFP isn't allowed.
+        try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true)
         engine.inputNode.installTap(onBus: 0, bufferSize: 2_048, format: nil) { [weak self] buffer, _ in
             self?.process(buffer)
@@ -326,18 +287,18 @@ private final class DictationInput: @unchecked Sendable {
             try engine.start()
         } catch {
             engine.inputNode.removeTap(onBus: 0)
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
             throw error
         }
-        self.sharing = sharing
     }
 
     func close() {
-        guard sharing != nil else { return }
-        sharing = nil
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        do {
+            try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+            log.error("audio session deactivation failed: \((error as NSError).code, privacy: .public)")
+        }
     }
 
     func startWriting(to url: URL) throws {
