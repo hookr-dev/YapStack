@@ -24,4 +24,6 @@ public enum DictationFailure: Codable, Equatable, Sendable {
     /// A meeting or voice note holds the microphone.
     case captureInProgress
     case microphoneUnavailable
+    /// iOS took the microphone mid-dictation, as for a call, so what was kept is incomplete.
+    case interrupted
 }
