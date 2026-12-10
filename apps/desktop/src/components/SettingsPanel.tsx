@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useAppStore } from "@/stores/appStore";
+import { useAppStore, type SettingsRequest } from "@/stores/appStore";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ArrowLeft } from "lucide-react";
@@ -11,30 +11,37 @@ import { AITab } from "@/components/settings/AITab";
 import { DictationTab } from "@/components/settings/DictationTab";
 import { InsightsTab } from "@/components/settings/InsightsTab";
 import { SyncTab } from "@/components/sync/SyncTab";
+import { AdvancedTab } from "@/components/settings/AdvancedTab";
+
+/// The tab each deep link lands on.
+const REQUEST_TAB: Record<NonNullable<SettingsRequest>, string> = {
+  "ai-add-connection": "ai",
+  sync: "sync",
+  "sync-setup": "sync",
+  audio: "audio",
+  diagnostics: "advanced",
+};
+
+/// Requests the target tab consumes once it has mounted (AITab opens its
+/// editor, SyncTab its wizard). The panel consumes the rest.
+const TAB_CONSUMES: ReadonlySet<SettingsRequest> = new Set([
+  "ai-add-connection",
+  "sync-setup",
+]);
 
 export function SettingsPanel() {
   const navigateTo = useAppStore((s) => s.navigateTo);
   const settingsRequest = useAppStore((s) => s.settingsRequest);
   const setSettingsRequest = useAppStore((s) => s.setSettingsRequest);
-  // Seed the initial tab from a one-shot settingsRequest. The AI request is
-  // consumed+cleared by AITab (it needs the tab mounted first); the `"sync"`
-  // request (ambient sidebar glyph) is cleared here.
-  const initialTab =
-    settingsRequest === "ai-add-connection"
-      ? "ai"
-      : settingsRequest === "sync" || settingsRequest === "sync-setup"
-        ? "sync"
-        : "general";
-  const [tab, setTab] = useState(initialTab);
+  const [tab, setTab] = useState(
+    settingsRequest ? REQUEST_TAB[settingsRequest] : "general",
+  );
 
-  // Handle a sync request that arrives while the panel is already open: switch to
-  // the Sync tab. `"sync"` is consumed here; `"sync-setup"` is left for SyncTab,
-  // which needs to be mounted to open the wizard from it.
+  // Also follows a request that arrives while the panel is already open.
   useEffect(() => {
-    if (settingsRequest === "sync" || settingsRequest === "sync-setup") {
-      setTab("sync");
-      if (settingsRequest === "sync") setSettingsRequest(null);
-    }
+    if (!settingsRequest) return;
+    setTab(REQUEST_TAB[settingsRequest]);
+    if (!TAB_CONSUMES.has(settingsRequest)) setSettingsRequest(null);
   }, [settingsRequest, setSettingsRequest]);
 
   return (
@@ -66,6 +73,7 @@ export function SettingsPanel() {
           <TabsTrigger value="insights">Insights</TabsTrigger>
           <TabsTrigger value="sync">Sync</TabsTrigger>
           <TabsTrigger value="shortcuts">Shortcuts</TabsTrigger>
+          <TabsTrigger value="advanced">Advanced</TabsTrigger>
         </TabsList>
 
         <TabsContent value="general" className="flex-1 min-h-0">
@@ -127,6 +135,14 @@ export function SettingsPanel() {
         <TabsContent value="shortcuts" className="flex-1 min-h-0">
           <ScrollArea className="h-full">
             <ShortcutsTab />
+          </ScrollArea>
+        </TabsContent>
+
+        <TabsContent value="advanced" className="flex-1 min-h-0">
+          <ScrollArea className="h-full">
+            <div className="p-4">
+              <AdvancedTab />
+            </div>
           </ScrollArea>
         </TabsContent>
       </Tabs>
