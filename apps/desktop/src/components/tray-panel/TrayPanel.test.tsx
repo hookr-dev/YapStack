@@ -360,7 +360,7 @@ describe("TrayPanel", () => {
     await openPanel();
     await user.click(screen.getByRole("button", { name: /Paste/ }));
     expect(
-      await screen.findByText(/Copied\. To paste straight into apps, allow YapStack in Accessibility\./),
+      await screen.findByText(/Copied\. To paste into apps, allow YapStack in Accessibility\./),
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Open Accessibility Settings" }));
     expect(openUrl).toHaveBeenCalledWith(

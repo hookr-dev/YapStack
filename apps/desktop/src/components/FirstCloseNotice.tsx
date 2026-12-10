@@ -32,8 +32,7 @@ export function FirstCloseNotice({
         <AlertDialogHeader>
           <AlertDialogTitle>YapStack is still running</AlertDialogTitle>
           <AlertDialogDescription>
-            Rewind keeps recent sound in memory while this window is closed.
-            Nothing is saved unless you record. To quit, {isMac ? WHERE.mac : WHERE.windows},
+            Rewind stays on while this window is closed. To quit, {isMac ? WHERE.mac : WHERE.windows},
             then choose Quit.
           </AlertDialogDescription>
         </AlertDialogHeader>
