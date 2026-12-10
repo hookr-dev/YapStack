@@ -20,7 +20,6 @@ import { InfoSheet } from "./InfoSheet";
 import {
   REWIND_DEFINITION,
   REWIND_SHEET_DICTATION,
-  REWIND_SHEET_LEAD,
   REWIND_SHEET_MIC_DOT,
   REWIND_SHEET_PAUSE,
 } from "@/lib/backfill";
@@ -122,7 +121,6 @@ export function RecordingTab() {
             Rewind
           </h3>
           <InfoSheet label="About Rewind">
-            <p className="leading-relaxed text-foreground">{REWIND_SHEET_LEAD}</p>
             <ul className="list-disc space-y-1.5 pl-4 leading-relaxed text-muted-foreground">
               <li>{REWIND_SHEET_MIC_DOT}</li>
               <li>{REWIND_SHEET_PAUSE}</li>
@@ -131,7 +129,7 @@ export function RecordingTab() {
           </InfoSheet>
         </div>
         <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">
-          {REWIND_DEFINITION(bufferMaxSeconds / 60)}
+          {REWIND_DEFINITION}
         </p>
         <div className="space-y-2">
           <Label id="rewind-length-label" className="text-xs text-muted-foreground">
