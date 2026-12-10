@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from "react";
+import { dictationBinding } from "@/lib/shortcuts";
 import { Check, Keyboard } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
@@ -47,7 +48,7 @@ export function PracticeStep() {
   const hasDictated = stepStatus(rows, "practice") === "done";
 
   const slot = dictation.slots[0];
-  const binding = slot ? (bindings[`global.dictation-${slot.id}`] ?? slot.defaultBinding ?? "") : "";
+  const binding = slot ? dictationBinding(slot, bindings) : "";
   const keys = useMemo(() => shortcutKeycaps(binding), [binding]);
 
   const [text, setText] = useState("");

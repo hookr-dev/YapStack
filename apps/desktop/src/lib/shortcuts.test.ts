@@ -5,6 +5,8 @@ import {
   getBinding,
   eventToBinding,
   eventToGlobalBinding,
+  findShortcutConflict,
+  normalizeGlobalShortcut,
 } from "./shortcuts";
 
 describe("SHORTCUTS / SHORTCUT_MAP", () => {
@@ -194,5 +196,62 @@ describe("eventToGlobalBinding", () => {
     const evt = { ...makeEvent({}), code: undefined } as unknown as KeyboardEvent;
     expect(() => eventToGlobalBinding(evt)).not.toThrow();
     expect(eventToGlobalBinding(evt)).toBe("");
+  });
+});
+
+describe("eventToGlobalBinding by platform", () => {
+  const key = (code: string, mods: Partial<KeyboardEvent> = {}) =>
+    ({ key: "", code, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...mods }) as KeyboardEvent;
+
+  it("keeps ⌃ as Control and ⌘ as CommandOrControl on macOS", () => {
+    expect(eventToGlobalBinding(key("KeyD", { ctrlKey: true, shiftKey: true }), true)).toBe("Control+Shift+D");
+    expect(eventToGlobalBinding(key("KeyD", { metaKey: true, shiftKey: true }), true)).toBe("CommandOrControl+Shift+D");
+  });
+
+  it("records Ctrl as CommandOrControl elsewhere", () => {
+    expect(eventToGlobalBinding(key("KeyD", { ctrlKey: true, shiftKey: true }), false)).toBe("CommandOrControl+Shift+D");
+  });
+
+  it("refuses a key without Ctrl, ⌘ or Alt, except F1 to F24", () => {
+    for (const mac of [true, false]) {
+      expect(eventToGlobalBinding(key("Tab"), mac)).toBe("");
+      expect(eventToGlobalBinding(key("KeyA"), mac)).toBe("");
+      expect(eventToGlobalBinding(key("KeyA", { shiftKey: true }), mac)).toBe("");
+      expect(eventToGlobalBinding(key("Space"), mac)).toBe("");
+      expect(eventToGlobalBinding(key("F1"), mac)).toBe("F1");
+      expect(eventToGlobalBinding(key("F24", { shiftKey: true }), mac)).toBe("Shift+F24");
+      expect(eventToGlobalBinding(key("KeyA", { altKey: true }), mac)).toBe("Alt+A");
+    }
+  });
+});
+
+describe("normalizeGlobalShortcut", () => {
+  it("gives a stored binding and the crate's event string one spelling", () => {
+    expect(normalizeGlobalShortcut("CommandOrControl+Shift+N", true)).toBe("CommandOrControl+Shift+N");
+    expect(normalizeGlobalShortcut("shift+super+KeyN", true)).toBe("CommandOrControl+Shift+N");
+    expect(normalizeGlobalShortcut("control+shift+KeyD", true)).toBe("Control+Shift+D");
+    expect(normalizeGlobalShortcut("Control+Shift+D", true)).toBe("Control+Shift+D");
+    expect(normalizeGlobalShortcut("control+shift+KeyD", false)).toBe("CommandOrControl+Shift+D");
+    expect(normalizeGlobalShortcut("Control+Shift+D", false)).toBe("CommandOrControl+Shift+D");
+    expect(normalizeGlobalShortcut("alt+Digit1", false)).toBe("Alt+1");
+  });
+});
+
+describe("findShortcutConflict across spellings", () => {
+  const slots = [{ id: "1", name: "Dictate", defaultBinding: "Control+Shift+D" }];
+
+  it("matches a default Control binding to a captured CommandOrControl one off macOS", () => {
+    expect(findShortcutConflict("CommandOrControl+Shift+D", "global.dictation-2", true, {}, slots, false)).toEqual({
+      kind: "dictation",
+      label: "Dictate",
+    });
+  });
+
+  it("treats ⌃ and ⌘ as different keys on macOS", () => {
+    expect(findShortcutConflict("CommandOrControl+Shift+D", "global.dictation-2", true, {}, slots, true)).toBeNull();
+    expect(findShortcutConflict("Control+Shift+D", "global.dictation-2", true, {}, slots, true)).toEqual({
+      kind: "dictation",
+      label: "Dictate",
+    });
   });
 });

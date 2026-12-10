@@ -154,6 +154,20 @@ export const SHORTCUT_MAP = new Map<string, ShortcutDefinition>(
   SHORTCUTS.map((s) => [s.id, s]),
 );
 
+/** The shortcut id a dictation slot's binding is stored under. */
+export function dictationShortcutId(slotId: string): string {
+  return `global.dictation-${slotId}`;
+}
+
+/** A dictation slot's effective binding: the user's override, else the
+ *  slot's default. Empty when it has neither. */
+export function dictationBinding(
+  slot: { id: string; defaultBinding?: string },
+  overrides: Record<string, string>,
+): string {
+  return overrides[dictationShortcutId(slot.id)] ?? slot.defaultBinding ?? "";
+}
+
 /**
  * Get the effective binding for a shortcut, using custom overrides or the default.
  */
@@ -187,22 +201,27 @@ export function findShortcutConflict(
   isGlobal: boolean,
   overrides: Record<string, string>,
   dictationSlots: { id: string; name: string; defaultBinding?: string }[],
+  mac: boolean = isMac,
 ): ShortcutConflict | null {
+  // Global bindings have several spellings of one key combination
+  // ("Control+Shift+D" and "CommandOrControl+Shift+D" off macOS), so compare
+  // them the way the OS registers them.
+  const same = (a: string, b: string) =>
+    isGlobal ? normalizeGlobalShortcut(a, mac) === normalizeGlobalShortcut(b, mac) : a === b;
   for (const shortcut of SHORTCUTS) {
     if (shortcut.id === recordingId) continue;
     if (shortcut.isGlobal !== isGlobal) continue;
     const otherBinding = getBinding(shortcut.id, overrides);
-    if (otherBinding && otherBinding === binding) {
+    if (otherBinding && same(otherBinding, binding)) {
       return { kind: "static", label: shortcut.label };
     }
   }
 
   if (isGlobal) {
     for (const slot of dictationSlots) {
-      const slotShortcutId = `global.dictation-${slot.id}`;
-      if (slotShortcutId === recordingId) continue;
-      const otherBinding = overrides[slotShortcutId] ?? slot.defaultBinding ?? "";
-      if (otherBinding && otherBinding === binding) {
+      if (dictationShortcutId(slot.id) === recordingId) continue;
+      const otherBinding = dictationBinding(slot, overrides);
+      if (otherBinding && same(otherBinding, binding)) {
         return { kind: "dictation", label: slot.name };
       }
     }
@@ -276,21 +295,33 @@ const MODIFIER_CODES = new Set([
   "AltLeft", "AltRight",
 ]);
 
+const FUNCTION_KEY = /^F([1-9]|1\d|2[0-4])$/;
+
 /**
  * Normalise a KeyboardEvent into the Tauri global shortcut format.
  * e.g. "CommandOrControl+Shift+N"
  *
  * Uses e.code (physical key) instead of e.key so that Shift+. produces "."
- * not ">".
+ * not ">". On macOS ⌘ is "CommandOrControl" and ⌃ stays "Control"; elsewhere
+ * Ctrl is "CommandOrControl".
+ *
+ * A global shortcut takes the key away from every other app, so a key needs
+ * Ctrl, ⌘ or Alt with it (Shift alone would swallow capitals). F1 to F24 may
+ * stand alone. Anything else maps to no binding.
  */
-export function eventToGlobalBinding(e: KeyboardEvent): string {
+export function eventToGlobalBinding(e: KeyboardEvent, mac: boolean = isMac): string {
   // Same Windows/WebView2 hazard as eventToBinding: `code` can be undefined for
   // host-synthesized/media keys. An event with no physical code maps to no binding.
   const code = e.code;
   if (!code || MODIFIER_CODES.has(code)) return "";
 
+  const commandOrControl = mac ? e.metaKey : e.metaKey || e.ctrlKey;
+  const control = mac && e.ctrlKey;
+  if (!commandOrControl && !control && !e.altKey && !FUNCTION_KEY.test(code)) return "";
+
   const parts: string[] = [];
-  if (e.metaKey || e.ctrlKey) parts.push("CommandOrControl");
+  if (commandOrControl) parts.push("CommandOrControl");
+  if (control) parts.push("Control");
   if (e.shiftKey) parts.push("Shift");
   if (e.altKey) parts.push("Alt");
 
@@ -298,7 +329,7 @@ export function eventToGlobalBinding(e: KeyboardEvent): string {
     parts.push(code.charAt(3).toUpperCase());
   } else if (code.startsWith("Digit") && code.length === 6) {
     parts.push(code.charAt(5));
-  } else if (code.startsWith("F") && /^F\d{1,2}$/.test(code)) {
+  } else if (FUNCTION_KEY.test(code)) {
     parts.push(code);
   } else if (CODE_TO_KEY[code]) {
     parts.push(CODE_TO_KEY[code]);
@@ -307,4 +338,51 @@ export function eventToGlobalBinding(e: KeyboardEvent): string {
   }
 
   return parts.join("+");
+}
+
+const MODIFIER_ORDER: Record<string, number> = {
+  CommandOrControl: 0,
+  Control: 1,
+  Shift: 2,
+  Alt: 3,
+  Super: 4,
+};
+
+/**
+ * One spelling per key combination, for a stored binding
+ * ("CommandOrControl+Shift+N", "Control+Shift+D") and for the string the
+ * global-hotkey crate reports when one fires ("shift+super+KeyN"). On macOS
+ * ⌘ and ⌃ are different keys; elsewhere Control and CommandOrControl are the
+ * same key and the Windows key is "Super". The result is a valid accelerator
+ * to register.
+ */
+export function normalizeGlobalShortcut(binding: string, mac: boolean = isMac): string {
+  const modifiers = new Set<string>();
+  let key = "";
+
+  for (const part of binding.split("+")) {
+    const lower = part.toLowerCase();
+    if (lower === "commandorcontrol" || lower === "cmdorctrl") {
+      modifiers.add("CommandOrControl");
+    } else if (lower === "control" || lower === "ctrl") {
+      modifiers.add(mac ? "Control" : "CommandOrControl");
+    } else if (lower === "super" || lower === "command" || lower === "cmd" || lower === "meta") {
+      modifiers.add(mac ? "CommandOrControl" : "Super");
+    } else if (lower === "shift") {
+      modifiers.add("Shift");
+    } else if (lower === "alt" || lower === "option") {
+      modifiers.add("Alt");
+    } else if (part.startsWith("Key") && part.length === 4) {
+      key = part.charAt(3).toUpperCase();
+    } else if (part.startsWith("Digit") && part.length === 6) {
+      key = part.charAt(5);
+    } else if (CODE_TO_KEY[part]) {
+      key = CODE_TO_KEY[part];
+    } else {
+      key = part;
+    }
+  }
+
+  const ordered = [...modifiers].sort((a, b) => (MODIFIER_ORDER[a] ?? 99) - (MODIFIER_ORDER[b] ?? 99));
+  return [...ordered, key].join("+");
 }

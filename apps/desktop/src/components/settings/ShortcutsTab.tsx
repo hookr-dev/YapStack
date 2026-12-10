@@ -1,15 +1,13 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useCallback, useRef } from "react";
 import { useAppStore } from "@/stores/appStore";
 import {
   SHORTCUTS,
   SHORTCUT_CATEGORIES,
+  dictationShortcutId,
   findShortcutConflict,
   getBinding,
-  eventToBinding,
-  eventToGlobalBinding,
-  shortcutCaptureActive,
 } from "@/lib/shortcuts";
-import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
+import { useShortcutCapture } from "@/hooks/useShortcutCapture";
 import type { ShortcutDefinition } from "@/lib/shortcuts";
 import {
   formatGlobalShortcutDisplay,
@@ -111,84 +109,12 @@ function RecordingRow({
   onCapture: (binding: string) => void;
 }) {
   const rowRef = useRef<HTMLDivElement>(null);
-  const onCancelRef = useRef(onCancel);
-  const onCaptureRef = useRef(onCapture);
-  onCancelRef.current = onCancel;
-  onCaptureRef.current = onCapture;
-
-  const pendingRef = useRef<string | null>(null);
-  const [pendingDisplay, setPendingDisplay] = useState<string | null>(null);
-
-  useEffect(() => {
-    shortcutCaptureActive.current = true;
-    suspendGlobalShortcuts();
-
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.repeat) return;
-      e.preventDefault();
-      e.stopPropagation();
-
-      if (e.key === "Escape") {
-        onCancelRef.current();
-        return;
-      }
-
-      const binding = shortcut.isGlobal
-        ? eventToGlobalBinding(e)
-        : eventToBinding(e);
-      if (binding) {
-        pendingRef.current = binding;
-        setPendingDisplay(
-          shortcut.isGlobal
-            ? formatGlobalShortcutDisplay(binding)
-            : formatShortcutDisplay(binding),
-        );
-      }
-    }
-
-    function onKeyUp(e: KeyboardEvent) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.shiftKey &&
-        !e.altKey &&
-        pendingRef.current
-      ) {
-        onCaptureRef.current(pendingRef.current);
-      }
-    }
-
-    function onMouseDown(e: MouseEvent) {
-      if (rowRef.current && !rowRef.current.contains(e.target as Node)) {
-        onCancelRef.current();
-      }
-    }
-
-    function onWindowBlur() {
-      // If the user already pressed a combo, save it — blur may be
-      // involuntary (e.g. a global shortcut opened another window).
-      if (pendingRef.current) {
-        onCaptureRef.current(pendingRef.current);
-      } else {
-        onCancelRef.current();
-      }
-    }
-
-    window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("keyup", onKeyUp, true);
-    window.addEventListener("mousedown", onMouseDown, true);
-    window.addEventListener("blur", onWindowBlur);
-    return () => {
-      shortcutCaptureActive.current = false;
-      resumeGlobalShortcuts();
-      window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp, true);
-      window.removeEventListener("mousedown", onMouseDown, true);
-      window.removeEventListener("blur", onWindowBlur);
-    };
-  }, [shortcut.isGlobal]);
+  const pendingDisplay = useShortcutCapture({
+    global: shortcut.isGlobal ?? false,
+    containerRef: rowRef,
+    onCapture,
+    onCancel,
+  });
 
   return (
     <div ref={rowRef}>
@@ -278,7 +204,7 @@ export function ShortcutsTab() {
   const dictationShortcuts: ShortcutDefinition[] = dictationSlots
     .filter((slot) => slot.enabled)
     .map((slot) => ({
-      id: `global.dictation-${slot.id}`,
+      id: dictationShortcutId(slot.id),
       label: slot.name,
       description: "Hold to dictate",
       category: "Dictation" as const,
