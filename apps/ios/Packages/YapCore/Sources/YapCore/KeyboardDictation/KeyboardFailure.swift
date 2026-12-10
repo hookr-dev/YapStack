@@ -24,6 +24,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .appNotRunning: "YapStack isn't running."
         case .dictation(.captureInProgress): "YapStack is recording."
         case .dictation(.microphoneUnavailable): "YapStack couldn't use the microphone."
+        case .dictation(.interrupted): "Something else took the microphone."
         case let .dictation(.transcription(failure)): "\(failure.reason)."
         case .inKeyboard(.microphone): "The keyboard couldn't use the microphone."
         case .inKeyboard(.recognition): "The keyboard couldn't transcribe that."
@@ -37,7 +38,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .appNotRunning: "Open it, then come back."
         case .dictation(.captureInProgress): "Stop that recording to dictate."
         case .dictation(.microphoneUnavailable): "Open it to check."
-        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)): "Try again."
+        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)), .dictation(.interrupted): "Try again."
         case .dictation(.transcription): "Open YapStack to fix it."
         case .inKeyboard(.microphone): "Dictate in YapStack instead."
         case .inKeyboard(.recognition), .inKeyboard(.stoppedEarly): "The audio is saved in YapStack."
@@ -53,6 +54,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         switch self {
         case .appNotRunning: "YapStack not running"
         case .dictation(.captureInProgress): "Already recording"
+        case .dictation(.interrupted): "Mic interrupted"
         case .dictation(.microphoneUnavailable), .inKeyboard(.microphone): "Mic unavailable"
         case .dictation(.transcription(.noSpeech)): "No speech"
         case .dictation(.transcription(.recognitionFailed)), .inKeyboard(.recognition): "Couldn't transcribe"
@@ -67,7 +69,7 @@ public enum KeyboardFailure: Equatable, Sendable {
     public var action: Action {
         switch self {
         case .appNotRunning: .dictateInApp
-        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)): .retry
+        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)), .dictation(.interrupted): .retry
         case .dictation: .openApp
         case .inKeyboard(.microphone): .dictateInApp
         case .inKeyboard: .openApp

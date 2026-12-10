@@ -106,6 +106,7 @@ final class DictationSession {
 
     private func arm() async -> Bool {
         guard await AVAudioApplication.requestRecordPermission() else { return false }
+        input.onInterruptionBegan = { [weak self] in self?.failInterruptedDictation() }
         do {
             try input.open()
         } catch {
@@ -201,6 +202,14 @@ final class DictationSession {
         }
     }
 
+    /// iOS took the microphone mid-dictation. What was kept is incomplete, so the keyboard is told
+    /// why instead of getting text that reads as the whole dictation, or no speech.
+    private func failInterruptedDictation() {
+        guard let id = state?.requestID, state != .finishing(requestID: id) else { return }
+        discard()
+        post(DictationResult(requestID: id, outcome: .failed(.interrupted)))
+    }
+
     private func discard() {
         guard let id = state?.requestID else { return }
         _ = input.stopWriting()
@@ -253,6 +262,8 @@ private final class DictationInput: @unchecked Sendable {
     private var file: AVAudioFile?
     private var buffers = 0
     private var sessionObservers: [NSObjectProtocol] = []
+    /// Runs on the main actor when an interruption begins, as for a call.
+    var onInterruptionBegan: @MainActor () -> Void = {}
     private var paused = false
     private var envelope = LevelEnvelope()
 
@@ -277,13 +288,13 @@ private final class DictationInput: @unchecked Sendable {
             self?.process(buffer)
         }
         engine.prepare()
-        observeSession()
         do {
             try engine.start()
         } catch {
             engine.inputNode.removeTap(onBus: 0)
             throw error
         }
+        observeSession()
     }
 
     func close() {
@@ -309,6 +320,8 @@ private final class DictationInput: @unchecked Sendable {
                 let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt ?? 99
                 guard let self else { return }
                 log.notice("interruption type \(type, privacy: .public) options \(options, privacy: .public) reason \(reason, privacy: .public), engine running \(self.engine.isRunning, privacy: .public)")
+                guard type == AVAudioSession.InterruptionType.began.rawValue else { return }
+                MainActor.assumeIsolated { self.onInterruptionBegan() }
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.log.error("media services were reset")
