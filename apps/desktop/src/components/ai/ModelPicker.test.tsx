@@ -177,7 +177,7 @@ describe("ModelPicker", () => {
     expect(trigger()).toHaveTextContent("gpt-work· Unavailable");
     expect(trigger()).toHaveAccessibleName(/^Slot model: gpt-work, unavailable/);
     await open();
-    expect(screen.getByRole("note")).toHaveTextContent("Needs a model on this device");
+    expect(screen.getByRole("note")).toHaveTextContent("Pick a model below.");
     expect(onChange).not.toHaveBeenCalled();
   });
 
