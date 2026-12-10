@@ -43,6 +43,27 @@ struct DictationSlotTests {
         }
     }
 
+    @Test func theShippedDictateSlotIsTheUntouchedDefault() throws {
+        let shipped = try #require(DictationSlot.defaults.first { $0.id == DictationSlot.defaultID })
+        #expect(shipped.isUntouchedDefault)
+        #expect(!DictationSlot.defaults[1].isUntouchedDefault)
+    }
+
+    @Test func aRenamedDefaultSlotIsNoLongerUntouched() throws {
+        var slot = try #require(DictationSlot.defaults.first { $0.id == DictationSlot.defaultID })
+        slot.name = "Notes"
+        #expect(!slot.isUntouchedDefault)
+    }
+
+    @Test func aDefaultSlotWithAnAIRewriteIsNoLongerUntouched() throws {
+        var slot = try #require(DictationSlot.defaults.first { $0.id == DictationSlot.defaultID })
+        slot.model = .inherit
+        #expect(!slot.isUntouchedDefault)
+        slot.model = .off
+        slot.style = .formal
+        #expect(!slot.isUntouchedDefault)
+    }
+
     private func sha256(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }

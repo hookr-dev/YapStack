@@ -1,0 +1,117 @@
+/// Why a dictation the keyboard started produced no text.
+///
+/// The strip has room for a few words and one action, so each failure has a short `stripLabel`.
+/// The whole sentence (`headline` then `detail`) goes to VoiceOver, and under the strip on the
+/// compact face.
+public enum KeyboardFailure: Equatable, Sendable {
+    /// The session file said ready, but the app didn't acknowledge the request in time.
+    case appNotRunning
+    case dictation(DictationFailure)
+    case inKeyboard(InKeyboardFailure)
+    /// The keyboard's own speech is chosen but can't run. The app uses a different speech
+    /// engine, so the keyboard opens it only when asked.
+    case cannotDictateHere(InKeyboardReadiness.Blocker)
+
+    public enum Action: Sendable {
+        /// Open the app with a fresh dictation request, so it arms a warm session.
+        case dictateInApp
+        case openApp
+        case retry
+    }
+
+    public var headline: String {
+        switch self {
+        case .appNotRunning: "YapStack isn't running."
+        case .dictation(.captureInProgress): "YapStack is recording."
+        case .dictation(.microphoneUnavailable): "YapStack couldn't use the microphone."
+        case let .dictation(.transcription(failure)): "\(failure.reason)."
+        case .inKeyboard(.microphone): "The keyboard couldn't use the microphone."
+        case .inKeyboard(.recognition): "The keyboard couldn't transcribe that."
+        case .inKeyboard(.stoppedEarly): "Recording stopped early."
+        case let .cannotDictateHere(blocker): blocker.handoffReason?.headline ?? "The keyboard can't dictate here."
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .appNotRunning: "Open it, then come back."
+        case .dictation(.captureInProgress): "Stop that recording to dictate."
+        case .dictation(.microphoneUnavailable): "Open it to check."
+        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)): "Try again."
+        case .dictation(.transcription): "Open YapStack to fix it."
+        case .inKeyboard(.microphone): "Dictate in YapStack instead."
+        case .inKeyboard(.recognition), .inKeyboard(.stoppedEarly): "The audio is saved in YapStack."
+        case .cannotDictateHere: "Open YapStack to dictate there."
+        }
+    }
+
+    public var sentence: String { "\(headline) \(detail)" }
+
+    /// Two to four words. Each word fits the narrowest strip (an iPhone SE's typing face), and the
+    /// label wraps to at most two lines there.
+    public var stripLabel: String {
+        switch self {
+        case .appNotRunning: "YapStack not running"
+        case .dictation(.captureInProgress): "Already recording"
+        case .dictation(.microphoneUnavailable), .inKeyboard(.microphone): "Mic unavailable"
+        case .dictation(.transcription(.noSpeech)): "No speech"
+        case .dictation(.transcription(.recognitionFailed)), .inKeyboard(.recognition): "Couldn't transcribe"
+        case .dictation(.transcription(.speechModelMissing)): "Model missing"
+        case .dictation(.transcription(.speechModelUnusable)): "Model failed"
+        case .dictation(.transcription(.appClosed)): "YapStack closed"
+        case .inKeyboard(.stoppedEarly): "Stopped early"
+        case let .cannotDictateHere(blocker): blocker.handoffReason?.label ?? "Can't dictate here"
+        }
+    }
+
+    public var action: Action {
+        switch self {
+        case .appNotRunning: .dictateInApp
+        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)): .retry
+        case .dictation: .openApp
+        case .inKeyboard(.microphone): .dictateInApp
+        case .inKeyboard: .openApp
+        case .cannotDictateHere: .dictateInApp
+        }
+    }
+}
+
+extension KeyboardFailure.Action {
+    /// The button's visible title; `accessibilityLabel` names what it acts on.
+    public var title: String {
+        switch self {
+        case .dictateInApp, .openApp: "Open"
+        case .retry: "Retry"
+        }
+    }
+
+    public var accessibilityLabel: String {
+        switch self {
+        case .dictateInApp, .openApp: "Open YapStack"
+        case .retry: "Retry dictation"
+        }
+    }
+}
+
+extension InKeyboardReadiness.Blocker {
+    /// Why the keyboard's own speech can't run: a label that fits the strip on an iPhone SE, and
+    /// the sentence VoiceOver and the compact face read.
+    public struct HandoffReason: Equatable, Sendable {
+        public let label: String
+        public let headline: String
+    }
+
+    /// Nil when opening the app is how the person set things up: the keyboard's speech is off,
+    /// or Full Access still has to be allowed.
+    public var handoffReason: HandoffReason? {
+        switch self {
+        case .turnedOff, .noFullAccess: nil
+        case .microphoneNotGranted: HandoffReason(label: "Needs microphone", headline: "The keyboard needs microphone access.")
+        case .recognizerUnavailable: HandoffReason(label: "Speech unavailable", headline: "Speech recognition isn't available here.")
+        case .speechAssetNotInstalled: HandoffReason(label: "Speech not installed", headline: "Speech for this language isn't installed.")
+        case .lowMemory: HandoffReason(label: "Low memory", headline: "The keyboard is low on memory.")
+        case .heldOffAfterFailures:
+            HandoffReason(label: "Dictation paused", headline: "Dictation failed twice, so it's paused for an hour.")
+        }
+    }
+}

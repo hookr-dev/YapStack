@@ -120,7 +120,15 @@ struct SlotPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PanelHeader(title: "Dictate with", detail: state.knowsMicHold ? nil : "or hold the mic") { state.panel = nil }
+            // Editing lives in the header, so the list's height never hides it.
+            PanelHeader(title: "Dictate with", detail: state.knowsMicHold ? nil : "or hold the mic") {
+                state.panel = nil
+            } accessory: {
+                Button("Edit", action: state.onOpenApp)
+                    .buttonStyle(TextAction())
+                    .accessibilityLabel("Edit slots in YapStack")
+                    .accessibilityHint("Opens YapStack")
+            }
             ScrollView {
                 VStack(spacing: 0) {
                     if let notice = state.aiNotice {
@@ -163,12 +171,6 @@ struct SlotPanel: View {
                         .accessibilityHint(option.detail)
                         hairline
                     }
-                    HStack(spacing: 8) {
-                        Text("Edit slots in YapStack").font(.body).foregroundStyle(KeyboardPalette.glyph)
-                        Spacer(minLength: 8)
-                        Button("Open", action: state.onOpenApp).buttonStyle(CapsuleAction())
-                    }
-                    .frame(minHeight: 52)
                 }
                 .padding(.horizontal, 16)
             }
@@ -181,10 +183,12 @@ struct SlotPanel: View {
     }
 }
 
-private struct PanelHeader: View {
+/// The panel's title, any action of its own, and Done.
+private struct PanelHeader<Accessory: View>: View {
     let title: String
     let detail: String?
     let done: () -> Void
+    @ViewBuilder var accessory: Accessory
 
     var body: some View {
         HStack(spacing: 8) {
@@ -193,6 +197,7 @@ private struct PanelHeader: View {
                 .foregroundStyle(KeyboardPalette.glyph)
                 .lineLimit(1)
             Spacer(minLength: 0)
+            accessory
             Button("Done", action: done)
                 .buttonStyle(TextAction())
         }
@@ -202,19 +207,26 @@ private struct PanelHeader: View {
     }
 }
 
-/// The next-keyboard key. Touches go to the controller's `handleInputModeList(from:with:)`, so a
-/// tap switches keyboards and a long press shows the system list.
+extension PanelHeader where Accessory == EmptyView {
+    init(title: String, detail: String?, done: @escaping () -> Void) {
+        self.init(title: title, detail: detail, done: done) { EmptyView() }
+    }
+}
+
+/// The compact strip's next-keyboard key. Touches go to the controller's
+/// `handleInputModeList(from:with:)`, so a tap switches keyboards and a long press shows the
+/// system list.
 struct GlobeKey: View {
     let state: KeyboardState
     let width: CGFloat
     let height: CGFloat
 
     var body: some View {
+        // A plain glyph, like the strip keys beside it.
         Image(systemName: "globe")
-            .font(.system(size: 18))
+            .font(KeyboardStripView.glyphFont)
             .foregroundStyle(KeyboardPalette.glyph)
             .frame(width: width, height: height)
-            .background(KeyboardPalette.letterKey, in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
             .overlay(InputModeListTarget(controller: state.inputModeController))
             .accessibilityElement()
             .accessibilityLabel("Next keyboard")

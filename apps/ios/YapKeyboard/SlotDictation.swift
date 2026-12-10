@@ -60,7 +60,10 @@ struct SlotSettings {
 
     var options: [SlotOption] {
         SlotSelection.offered(slots).map { slot in
-            SlotOption(id: slot.id, name: slot.name, detail: "\(slot.style.title) · \(aiSummary(slot))")
+            SlotOption(
+                id: slot.id, name: slot.name, detail: "\(slot.style.title) · \(aiSummary(slot))",
+                isUntouchedDefault: slot.isUntouchedDefault
+            )
         }
     }
 

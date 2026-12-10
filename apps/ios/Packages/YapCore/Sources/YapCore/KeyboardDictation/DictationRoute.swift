@@ -80,29 +80,6 @@ public struct InKeyboardReadiness: Equatable, Sendable {
     )
 }
 
-extension InKeyboardReadiness.Blocker {
-    /// Why the keyboard's own speech can't run: a label short enough for an iPhone SE's strip,
-    /// and the sentence VoiceOver and the compact face read.
-    public struct HandoffReason: Equatable, Sendable {
-        public let label: String
-        public let headline: String
-    }
-
-    /// Nil when opening the app is how the person set things up: the keyboard's speech is off,
-    /// or Full Access still has to be allowed.
-    public var handoffReason: HandoffReason? {
-        switch self {
-        case .turnedOff, .noFullAccess: nil
-        case .microphoneNotGranted: HandoffReason(label: "Needs microphone", headline: "The keyboard needs microphone access.")
-        case .recognizerUnavailable: HandoffReason(label: "Speech unavailable", headline: "Speech recognition isn't available here.")
-        case .speechAssetNotInstalled: HandoffReason(label: "Speech not installed", headline: "Speech for this language isn't installed.")
-        case .lowMemory: HandoffReason(label: "Low memory", headline: "The keyboard is low on memory.")
-        case .heldOffAfterFailures:
-            HandoffReason(label: "Dictation paused", headline: "Dictation failed twice, so it's paused for an hour.")
-        }
-    }
-}
-
 /// Preferences the app sets and the keyboard reads, in the App Group's shared defaults.
 public enum KeyboardPreference {
     /// Whether a tap with no warm session records in the keyboard rather than opening the app.

@@ -43,6 +43,9 @@ public struct DictationSlot: Codable, Identifiable, Equatable, Sendable {
     /// The desktop keybind. The iPhone has no keybinds and keeps it only for parity.
     public var defaultBinding: String?
 
+    /// The shipped "Dictate" slot.
+    public static let defaultID = "1"
+
     /// Whether dictating with this slot sends the text to a model: AI is on and has instructions.
     public var rewritesText: Bool {
         model != .off && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -50,7 +53,7 @@ public struct DictationSlot: Codable, Identifiable, Equatable, Sendable {
 
     public static let defaults: [DictationSlot] = [
         DictationSlot(
-            id: "1", name: "Dictate", enabled: true, style: .standard, model: .off,
+            id: defaultID, name: "Dictate", enabled: true, style: .standard, model: .off,
             prompt: "", outputAction: .paste, defaultBinding: "Control+Shift+D"
         ),
         DictationSlot(
@@ -62,6 +65,12 @@ public struct DictationSlot: Codable, Identifiable, Equatable, Sendable {
             prompt: engineerPrompt, outputAction: .paste, defaultBinding: "Control+Shift+X"
         ),
     ]
+
+    /// The shipped "Dictate" slot as it ships: not renamed, no AI rewrite, the shipped style.
+    public var isUntouchedDefault: Bool {
+        guard id == Self.defaultID, let shipped = Self.defaults.first(where: { $0.id == Self.defaultID }) else { return false }
+        return name == shipped.name && model == shipped.model && style == shipped.style
+    }
 
     /// The shipped slots that come with instructions: the ones the "Use it" step offers to turn on.
     public static let shippedAISlotIDs: Set<String> = Set(defaults.filter { !$0.prompt.isEmpty }.map(\.id))

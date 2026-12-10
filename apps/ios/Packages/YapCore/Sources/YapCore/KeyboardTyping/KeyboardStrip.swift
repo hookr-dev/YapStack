@@ -1,5 +1,12 @@
 import Foundation
 
+/// Under the strip: the full typing keyboard (the default), or the compact dictation face the
+/// user can fold it into. The choice persists in the App Group.
+public enum KeyboardFace: String, Sendable {
+    case typing
+    case compact
+}
+
 /// The 40pt strip above the keys. Its slots never move or resize; this decides what each one
 /// shows, so the strip can't collapse and the keys under it never jump.
 ///
@@ -18,7 +25,9 @@ public struct KeyboardStrip: Equatable, Sendable {
         case warning
         /// Three typing suggestions.
         case suggestions
-        /// Nothing else to show: the slot the mic dictates with, which opens the slot list.
+        /// Nothing else to show and a slot other than the untouched default is chosen: its name,
+        /// which opens the slot list. The untouched default needs no chip; holding the mic still
+        /// opens the list.
         case slot
         case empty
     }
@@ -41,6 +50,10 @@ public struct KeyboardStrip: Equatable, Sendable {
     }
 
     public var lane: Lane
+    /// Whether the dictation lane draws its status words and the level. The compact face draws
+    /// both under the strip, so there the lane keeps only what the face can't show: ×, the time,
+    /// Skip, Undo and the receipt.
+    public var showsProgress: Bool
     public var mic: MicKey
     public var companion: Companion
 
@@ -54,19 +67,23 @@ public struct KeyboardStrip: Equatable, Sendable {
         public var hasSuggestions: Bool
         /// The cursor sits at the end of a partly typed word.
         public var isComposingWord: Bool
-        /// The keyboard knows the slot it dictates with (it needs Full Access to read the slots).
-        public var hasSlot: Bool
+        /// The mic dictates with a slot the person set up, so an empty strip names it. False for
+        /// the shipped "Dictate" slot as it ships, and when the keyboard can't read the slots.
+        public var namesSlot: Bool
+        public var face: KeyboardFace
 
         public init(
             dictation: DictationStatus = .idle, hasRescued: Bool = false, warning: Warning? = nil,
-            hasSuggestions: Bool = false, isComposingWord: Bool = false, hasSlot: Bool = false
+            hasSuggestions: Bool = false, isComposingWord: Bool = false, namesSlot: Bool = false,
+            face: KeyboardFace = .typing
         ) {
             self.dictation = dictation
             self.hasRescued = hasRescued
             self.warning = warning
             self.hasSuggestions = hasSuggestions
             self.isComposingWord = isComposingWord
-            self.hasSlot = hasSlot
+            self.namesSlot = namesSlot
+            self.face = face
         }
     }
 
@@ -103,17 +120,22 @@ public struct KeyboardStrip: Equatable, Sendable {
     }
 
     public static func resolve(_ input: Input) -> KeyboardStrip {
-        KeyboardStrip(lane: lane(input), mic: mic(input.dictation), companion: companion(input))
+        KeyboardStrip(
+            lane: lane(input), showsProgress: input.face == .typing,
+            mic: mic(input.dictation), companion: companion(input)
+        )
     }
 
     private static func lane(_ input: Input) -> Lane {
+        // The compact face's sweep line says all there is to say while it transcribes.
+        if input.face == .compact, input.dictation == .transcribing { return .empty }
         if input.dictation != .idle { return .dictation }
         if input.hasRescued { return .rescued }
         // Typing works without what a warning names, so a warning steps aside while a word is being
         // typed and comes back at the next word boundary.
         if input.warning != nil, !input.isComposingWord { return .warning }
         if input.hasSuggestions { return .suggestions }
-        return input.hasSlot ? .slot : .empty
+        return input.namesSlot ? .slot : .empty
     }
 
     private static func mic(_ dictation: DictationStatus) -> MicKey {
