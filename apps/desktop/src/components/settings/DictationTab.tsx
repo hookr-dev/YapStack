@@ -1,7 +1,12 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useDebouncedCallback } from "use-debounce";
 import { useAppStore } from "@/stores/appStore";
-import type { DictationSlot, DictationOutputAction, DictationActivationMode } from "@/stores/appStore";
+import type {
+  DictationSlot,
+  DictationOutputAction,
+  DictationActivationMode,
+  DictationStyle,
+} from "@/stores/appStore";
 import { trackDictationSlotCreated, trackDictationSlotDeleted, trackDictationSlotConfigured } from "@/lib/analytics";
 import { Switch } from "@/components/ui/switch";
 import { ModelPicker } from "@/components/ai/ModelPicker";
@@ -25,8 +30,9 @@ import {
 } from "@/lib/shortcuts";
 import { toast } from "sonner";
 import { suspendGlobalShortcuts, resumeGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
-import { formatGlobalShortcutDisplay } from "@/lib/utils";
+import { cn, formatGlobalShortcutDisplay } from "@/lib/utils";
 import { Plus, Trash2 } from "lucide-react";
+import { PersonalWordsSection } from "./PersonalWordsSection";
 
 const OUTPUT_ACTION_LABELS: Record<DictationOutputAction, string> = {
   paste: "Paste",
@@ -159,6 +165,74 @@ function KeybindCaptureInline({
   );
 }
 
+const STYLES: { value: DictationStyle; label: string; hint: string }[] = [
+  { value: "verbatim", label: "Verbatim", hint: "As recognized, with personal words applied." },
+  {
+    value: "standard",
+    label: "Standard",
+    hint: "Removes ums and restarts, and applies spoken punctuation, numbers and personal words.",
+  },
+  {
+    value: "formal",
+    label: "Formal",
+    hint: "Standard, plus sentence capitals, full words for gonna or wanna, and a closing period.",
+  },
+  { value: "casual", label: "Casual", hint: "Standard, without the closing period." },
+];
+
+function StylePicker({
+  slotName,
+  value,
+  onChange,
+}: {
+  slotName: string;
+  value: DictationStyle;
+  onChange: (style: DictationStyle) => void;
+}) {
+  const index = STYLES.findIndex((s) => s.value === value);
+  return (
+    <div
+      role="radiogroup"
+      aria-label={`Style for ${slotName}`}
+      className="inline-flex h-6 items-center rounded-md border border-border bg-muted/60 p-0.5"
+      onKeyDown={(e) => {
+        const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+        if (!step) return;
+        e.preventDefault();
+        const next = STYLES[(index + step + STYLES.length) % STYLES.length]!;
+        onChange(next.value);
+        e.currentTarget
+          .querySelector<HTMLButtonElement>(`[data-style="${next.value}"]`)
+          ?.focus();
+      }}
+    >
+      {STYLES.map((style) => {
+        const checked = style.value === value;
+        return (
+          <button
+            key={style.value}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            tabIndex={checked ? 0 : -1}
+            data-style={style.value}
+            title={style.hint}
+            onClick={() => onChange(style.value)}
+            className={cn(
+              "h-full rounded-[4px] px-2 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              checked
+                ? "bg-background font-medium text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {style.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 function SlotCard({
   slot,
   binding,
@@ -192,7 +266,7 @@ function SlotCard({
         </button>
       </div>
 
-      {/* Row 2: keybind + output + AI toggle on one line */}
+      {/* Row 2: keybind + output */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-[11px] text-muted-foreground shrink-0">
@@ -230,8 +304,20 @@ function SlotCard({
             </SelectContent>
           </Select>
         </div>
+      </div>
+
+      {/* Row 3: style + AI rewrite, always visible */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="text-[11px] text-muted-foreground">Style</span>
+          <StylePicker
+            slotName={slot.name}
+            value={slot.style}
+            onChange={(style) => onUpdate(slot.id, { style })}
+          />
+        </div>
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className="text-[11px] text-muted-foreground">AI</span>
+          <span className="text-[11px] text-muted-foreground shrink-0">AI rewrite</span>
           <ModelPicker
             ariaLabel={`AI rewrite model for ${slot.name}`}
             modes="off-or-inherit"
@@ -242,7 +328,7 @@ function SlotCard({
         </div>
       </div>
 
-      {/* Row 3 (conditional): AI rewrite instructions, shown unless AI is off */}
+      {/* Body (conditional): AI rewrite instructions, shown unless AI is off */}
       {slot.model !== "off" && (
         <textarea
           value={slot.prompt}
@@ -335,6 +421,7 @@ export function DictationTab() {
       id: crypto.randomUUID(),
       name: `Slot ${dictation.slots.length + 1}`,
       enabled: true,
+      style: "standard",
       model: "off",
       prompt: "",
       outputAction: "paste",
@@ -367,7 +454,7 @@ export function DictationTab() {
   return (
     <>
       {/* Main toggle */}
-      <div className="flex items-center justify-between">
+      <div data-setting-id="dictation" className="flex items-center justify-between">
         <div>
           <h3 className="text-xs font-medium">Voice Dictation</h3>
           <p className="text-xs text-muted-foreground mt-0.5">
@@ -386,7 +473,7 @@ export function DictationTab() {
           <Separator />
 
           {/* Activation mode */}
-          <div className="flex items-center justify-between">
+          <div data-setting-id="activation-mode" className="flex items-center justify-between">
             <div>
               <Label className="text-xs">Activation Mode</Label>
               <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -415,7 +502,7 @@ export function DictationTab() {
 
           <Separator />
 
-          <div className="flex items-center justify-between">
+          <div data-setting-id="lower-volume" className="flex items-center justify-between">
             <div>
               <Label className="text-xs">Lower volume while dictating</Label>
               <p className="text-[11px] text-muted-foreground mt-0.5">
@@ -433,7 +520,7 @@ export function DictationTab() {
           <Separator />
 
           {/* Slots */}
-          <div className="space-y-2">
+          <div data-setting-id="dictation-slots" className="space-y-2">
             <Label className="text-xs text-muted-foreground">
               Dictation Slots
             </Label>
@@ -460,8 +547,12 @@ export function DictationTab() {
             </Button>
           </div>
 
+          <Separator />
+
+          <PersonalWordsSection />
+
           <AdvancedFold>
-            <div className="space-y-1.5">
+            <div data-setting-id="duck-amount" className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <Label className="text-xs text-muted-foreground">Reduce volume by</Label>
                 <span className="text-[11px] text-muted-foreground tabular-nums">

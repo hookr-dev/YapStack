@@ -9,7 +9,7 @@ export function ProvidersSection() {
   const close = () => setConnecting(null);
 
   return (
-    <div className="space-y-2">
+    <div data-setting-id="providers" className="space-y-2">
       <div>
         <h4 className="text-xs font-medium uppercase text-muted-foreground">Providers</h4>
         <p className="text-sm text-muted-foreground">

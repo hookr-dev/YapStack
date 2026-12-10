@@ -43,7 +43,7 @@ export function GeneralTab() {
 
   return (
     <>
-      <div className="space-y-2">
+      <div data-setting-id="theme" className="space-y-2">
         <Label className="text-xs text-muted-foreground">Theme</Label>
         <div className="flex gap-1.5">
           {THEME_OPTIONS.map(({ value, label }) => (
@@ -63,7 +63,7 @@ export function GeneralTab() {
 
       <Separator />
 
-      <div className="flex items-center justify-between">
+      <div data-setting-id="launch-at-login" className="flex items-center justify-between">
         <div className="space-y-0.5">
           <Label htmlFor="settings-launch-at-login" className="text-xs">
             Launch at login
@@ -86,7 +86,7 @@ export function GeneralTab() {
         <h3 id="privacy-heading" className="text-xs font-medium text-muted-foreground">
           Privacy
         </h3>
-        <div className="flex items-center justify-between gap-4">
+        <div data-setting-id="analytics" className="flex items-center justify-between gap-4">
           <div className="space-y-0.5">
             <div className="flex items-center gap-1">
               <Label htmlFor="settings-analytics" className="text-xs">
@@ -109,7 +109,7 @@ export function GeneralTab() {
       </section>
 
       <AdvancedFold>
-        <div className="flex items-center justify-between">
+        <div data-setting-id="recording-indicator" className="flex items-center justify-between">
           <div className="space-y-0.5">
             <Label htmlFor="settings-recording-indicator" className="text-xs">
               Recording indicator

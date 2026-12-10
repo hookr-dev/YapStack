@@ -1,6 +1,6 @@
-import { render, screen, cleanup, within } from "@testing-library/react";
+import { render, screen, cleanup, within, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
 import {
   tauriCoreMock,
   tauriEventMock,
@@ -15,13 +15,14 @@ import {
 } from "@/test/tauri-mocks";
 import { useAppStore } from "@/stores/appStore";
 import { buildInsight } from "@/lib/insights";
+import { SettingsPanel, type SettingsPageId } from "./SettingsPanel";
+import { SETTINGS_INDEX } from "./settings/settings-index";
 import {
   REWIND_DEFINITION,
   REWIND_SHEET_DICTATION,
   REWIND_SHEET_MIC_DOT,
   REWIND_SHEET_PAUSE,
 } from "@/lib/backfill";
-import { SettingsPanel } from "./SettingsPanel";
 import {
   ANALYTICS_DEFAULT,
   ANALYTICS_SUMMARY,
@@ -55,13 +56,33 @@ type Page =
   | "Dictation"
   | "Live insights"
   | "Sync"
+  | "Agents"
   | "Shortcuts"
   | "Advanced"
   | "About";
 
+const PAGE_ID: Record<Page, SettingsPageId> = {
+  General: "general",
+  Recording: "recording",
+  Transcription: "transcription",
+  AI: "ai",
+  Dictation: "dictation",
+  "Live insights": "insights",
+  Sync: "sync",
+  Agents: "agents",
+  Shortcuts: "shortcuts",
+  Advanced: "advanced",
+  About: "about",
+};
+
 /// Every control in the settings inventory before the regroup, and where it
-/// lives now. `fold` marks rows behind the page's Advanced fold.
-const INVENTORY: { control: string; page: Page; find: string | RegExp; fold?: boolean }[] = [
+/// lives now. `fold` marks rows behind a fold.
+const INVENTORY: {
+  control: string;
+  page: Page;
+  find: string | RegExp;
+  fold?: boolean;
+}[] = [
   { control: "Theme: light", page: "General", find: "Light" },
   { control: "Theme: dark", page: "General", find: "Dark" },
   { control: "Theme: system", page: "General", find: "Match system" },
@@ -102,6 +123,10 @@ const INVENTORY: { control: string; page: Page; find: string | RegExp; fold?: bo
   { control: "Speech details", page: "Advanced", find: "Speech details" },
 ];
 
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   const settings = useAppStore.getState().settings;
@@ -133,6 +158,21 @@ async function openFold() {
   await userEvent.click(within(activePanel()).getByRole("button", { name: "Advanced" }));
 }
 
+const CONTROL_ROLES = [
+  "button",
+  "switch",
+  "combobox",
+  "slider",
+  "textbox",
+  "checkbox",
+  "radio",
+  "spinbutton",
+] as const;
+
+function rowOf(el: Element): string | null {
+  return el.closest("[data-setting-id]")?.getAttribute("data-setting-id") ?? null;
+}
+
 describe("SettingsPanel", () => {
   it.each(INVENTORY)("$control is still reachable on $page", async ({ page, find, fold }) => {
     render(<SettingsPanel />);
@@ -143,6 +183,41 @@ describe("SettingsPanel", () => {
     }
     expect((await within(activePanel()).findAllByText(find)).length).toBeGreaterThan(0);
   });
+
+  // Adding a control without an index row fails here, so the index can't rot.
+  it.each(Object.keys(PAGE_ID) as Page[])(
+    "every control on %s sits in a row the search index knows",
+    async (page) => {
+      render(<SettingsPanel />);
+      await openPage(page);
+      const pageId = PAGE_ID[page];
+      const rows = SETTINGS_INDEX.filter((e) => e.page === pageId);
+      // Some pages render their rows after an async load.
+      await waitFor(() => {
+        const mounted = rows.filter((e) =>
+          activePanel().querySelector(`[data-setting-id="${e.id}"]`),
+        );
+        expect(mounted.length).toBeGreaterThan(0);
+      });
+      for (const fold of within(activePanel()).queryAllByRole("button", { name: "Advanced" })) {
+        if (fold.getAttribute("aria-expanded") === "false") await userEvent.click(fold);
+      }
+
+      const missing = rows
+        .filter((e) => !activePanel().querySelector(`[data-setting-id="${e.id}"]`))
+        .map((e) => e.id);
+      expect(missing, "index rows with nothing mounted").toEqual([]);
+
+      const known = new Set(rows.map((e) => e.id));
+      const unindexed = CONTROL_ROLES.flatMap((role) =>
+        within(activePanel()).queryAllByRole(role),
+      )
+        .filter((el) => el.textContent !== "Advanced")
+        .filter((el) => !known.has(rowOf(el) ?? ""))
+        .map((el) => el.getAttribute("aria-label") ?? el.textContent ?? el.outerHTML);
+      expect(unindexed, "controls outside any indexed row").toEqual([]);
+    },
+  );
 
   it("opens each page's Advanced fold closed on every visit", async () => {
     render(<SettingsPanel />);
@@ -196,5 +271,75 @@ describe("SettingsPanel", () => {
     for (const line of [REWIND_SHEET_MIC_DOT, REWIND_SHEET_PAUSE, REWIND_SHEET_DICTATION]) {
       expect(await screen.findByText(line)).toBeInTheDocument();
     }
+  });
+});
+
+describe("settings search", () => {
+  const search = () => screen.getByRole("combobox", { name: "Search settings" });
+  const results = () =>
+    within(screen.getByRole("listbox", { name: "Matching settings" }))
+      .getAllByRole("option")
+      .map((o) => o.firstChild?.textContent);
+  const row = (id: string) => activePanel().querySelector(`[data-setting-id="${id}"]`);
+
+  it("finds the speech engine by its old name on Transcription and Advanced", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "parakeet");
+    expect(results()).toEqual(["How your words get here", "Speech details"]);
+
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: "Transcription" })).toHaveAttribute("aria-selected", "true");
+    expect(row("speech-flow")).toHaveAttribute("data-setting-revealed");
+    expect(search()).toHaveValue("");
+  });
+
+  it("opens the Recording fold and focuses the row for kbps", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "kbps");
+    await userEvent.click(screen.getByRole("option", { name: /Saved audio quality/ }));
+
+    expect(screen.getByRole("tab", { name: "Recording" })).toHaveAttribute("aria-selected", "true");
+    expect(within(activePanel()).getByRole("button", { name: "Advanced" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(row("audio-quality")).toHaveAttribute("data-setting-revealed");
+    expect(row("audio-quality")).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it("opens the fold only for that visit", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "reduce volume{Enter}");
+    expect(row("duck-amount")).toBeInTheDocument();
+
+    await openPage("General");
+    await openPage("Dictation");
+    expect(row("duck-amount")).not.toBeInTheDocument();
+  });
+
+  it("moves through results with the arrow keys", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "gain");
+    expect(results()).toEqual(["Mic volume boost", "Computer sound volume boost"]);
+
+    await userEvent.keyboard("{ArrowDown}{Enter}");
+    expect(row("system-boost")).toHaveAttribute("data-setting-revealed");
+  });
+
+  it("focuses the search field with the find shortcut", () => {
+    render(<SettingsPanel />);
+    fireEvent.keyDown(window, { key: "f", metaKey: true, ctrlKey: true });
+    expect(search()).toHaveFocus();
+  });
+
+  it("Escape clears the query and brings back the pages", async () => {
+    render(<SettingsPanel />);
+    await userEvent.type(search(), "zzz");
+    expect(screen.getByText("No matching settings")).toBeInTheDocument();
+    expect(screen.queryByRole("tablist", { name: "Settings pages" })).not.toBeInTheDocument();
+
+    await userEvent.keyboard("{Escape}");
+    expect(search()).toHaveValue("");
+    expect(screen.getByRole("tablist", { name: "Settings pages" })).toBeInTheDocument();
   });
 });

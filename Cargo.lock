@@ -4285,6 +4285,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "polish-eval"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "yapstack-polish",
+]
+
+[[package]]
 name = "polling"
 version = "3.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8512,6 +8523,7 @@ dependencies = [
  "yapstack-common",
  "yapstack-crypto",
  "yapstack-library",
+ "yapstack-polish",
  "yapstack-schema",
  "yapstack-sync",
  "yapstack-transcription",
@@ -8554,6 +8566,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "yapstack-library",
+]
+
+[[package]]
+name = "yapstack-polish"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -28,7 +28,7 @@ export function ModelsSection() {
     setConfig({ usageDefaults: { ...aiConfig.usageDefaults, [usage]: choice } });
 
   return (
-    <div className="space-y-3">
+    <div data-setting-id="models" className="space-y-3">
       <div>
         <h4 className="text-xs font-medium uppercase text-muted-foreground">Models</h4>
         <p className="text-sm text-muted-foreground">

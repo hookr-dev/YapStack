@@ -635,6 +635,13 @@
         ":root": "#ffd6d4",
         ".dark": "#6b2a26"
       }
+    },
+    "--reveal-tint": {
+      "values": {
+        "@layer components > [data-setting-revealed]": "color-mix(in oklab, var(--ring) 14%, transparent)"
+      },
+      "why": "Local to [data-setting-revealed]: the tint a settings row gets when search lands on it, reached past the row with box-shadow so layout never shifts. Derived from --ring, so it follows the focus colour.",
+      "decision": "#225"
     }
   },
   "singleTheme": {

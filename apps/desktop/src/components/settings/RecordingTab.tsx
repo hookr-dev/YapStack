@@ -54,7 +54,7 @@ export function RecordingTab() {
       {/* Capture Source + Input Device — source decides whether the mic
           device matters, so it reads left-to-right. */}
       <div className="flex gap-3">
-        <div className="flex-1 min-w-0 space-y-2">
+        <div data-setting-id="capture-source" className="flex-1 min-w-0 space-y-2">
           <Label className="text-xs text-muted-foreground">Capture source</Label>
           <Select
             value={captureSource}
@@ -79,7 +79,7 @@ export function RecordingTab() {
           </Select>
         </div>
 
-        <div className="flex-1 min-w-0 space-y-2">
+        <div data-setting-id="input-device" className="flex-1 min-w-0 space-y-2">
           <Label className="text-xs text-muted-foreground">Input device</Label>
           <Select
             value={selectedMicDeviceId ?? "__default"}
@@ -115,7 +115,7 @@ export function RecordingTab() {
 
       <Separator />
 
-      <section aria-labelledby="rewind-heading" className="space-y-3">
+      <section data-setting-id="buffer-size" aria-labelledby="rewind-heading" className="space-y-3">
         <div className="flex items-center gap-1">
           <h3 id="rewind-heading" className="text-xs font-medium">
             Rewind
@@ -153,7 +153,7 @@ export function RecordingTab() {
       </section>
 
       <AdvancedFold>
-        <div className="space-y-2">
+        <div data-setting-id="audio-format" className="space-y-2">
           <Label className="text-xs text-muted-foreground">Saved audio format</Label>
           <div className="flex gap-1.5">
             <Button
@@ -181,7 +181,7 @@ export function RecordingTab() {
         </div>
 
         {audioExportFormat === "mp3" && (
-          <div className="space-y-2">
+          <div data-setting-id="audio-quality" className="space-y-2">
             <Label className="text-xs text-muted-foreground">Saved audio quality</Label>
             <div className="flex gap-1.5">
               {([
@@ -218,7 +218,7 @@ export function RecordingTab() {
 
         <Separator />
 
-        <div className="space-y-2">
+        <div data-setting-id="save-location" className="space-y-2">
           <Label className="text-xs text-muted-foreground">
             Save location
           </Label>
@@ -251,7 +251,7 @@ export function RecordingTab() {
 
         <Separator />
 
-        <div className="space-y-2">
+        <div data-setting-id="mic-boost" className="space-y-2">
           <div className="flex items-center justify-between">
             <Label className="text-xs text-muted-foreground">Mic volume boost</Label>
             <span className="font-mono text-xs text-muted-foreground">
@@ -270,7 +270,7 @@ export function RecordingTab() {
             }
           />
         </div>
-        <div className="space-y-2">
+        <div data-setting-id="system-boost" className="space-y-2">
           <div className="flex items-center justify-between">
             <Label className="text-xs text-muted-foreground">Computer sound volume boost</Label>
             <span className="font-mono text-xs text-muted-foreground">

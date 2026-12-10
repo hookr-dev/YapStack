@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useAppStore, type SettingsRequest } from "@/stores/appStore";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -28,6 +28,9 @@ import { SyncTab } from "@/components/sync/SyncTab";
 import { AgentsTab } from "@/components/settings/AgentsTab";
 import { AdvancedTab } from "@/components/settings/AdvancedTab";
 import { AboutTab } from "@/components/settings/AboutTab";
+import { OpenAdvancedFolds } from "@/components/settings/open-advanced-folds";
+import { SettingsSearch } from "@/components/settings/SettingsSearch";
+import type { SettingEntry } from "@/components/settings/settings-index";
 
 export type SettingsPageId =
   | "general"
@@ -74,6 +77,15 @@ const MAINTENANCE_PAGES: SettingsPage[] = [
 ];
 
 const ALL_PAGES = [...EVERYDAY_PAGES, ...MAINTENANCE_PAGES];
+const PAGE_LABEL = Object.fromEntries(ALL_PAGES.map((p) => [p.id, p.label])) as Record<
+  SettingsPageId,
+  string
+>;
+const pageLabel = (entry: SettingEntry) => PAGE_LABEL[entry.page];
+
+/// How long a revealed row keeps its highlight before it fades.
+const REVEAL_HOLD_MS = 1600;
+const FOCUSABLE = 'button, input, textarea, [role="switch"], [role="combobox"], [role="slider"]';
 
 /// The page each deep link lands on.
 const REQUEST_PAGE: Record<NonNullable<SettingsRequest>, SettingsPageId> = {
@@ -97,6 +109,49 @@ export function SettingsPanel() {
     settingsRequest ? REQUEST_PAGE[settingsRequest] : "general",
   );
 
+  const [query, setQuery] = useState("");
+  // The row a search result points at, until it has been scrolled to.
+  const [reveal, setReveal] = useState<SettingEntry | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const pick = (entry: SettingEntry) => {
+    setQuery("");
+    setPage(entry.page);
+    setReveal(entry);
+  };
+
+  const openPage = (next: SettingsPageId) => {
+    setReveal(null);
+    setPage(next);
+  };
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!reveal || !root) return;
+    const selector = `[data-setting-id="${reveal.id}"]`;
+    const land = (row: HTMLElement) => {
+      row.scrollIntoView({ block: "center" });
+      row.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
+      row.setAttribute("data-setting-revealed", "");
+      setTimeout(() => row.removeAttribute("data-setting-revealed"), REVEAL_HOLD_MS);
+      setReveal(null);
+    };
+    const row = root.querySelector<HTMLElement>(selector);
+    if (row) {
+      land(row);
+      return;
+    }
+    // Some pages render their rows only once their data has loaded.
+    const observer = new MutationObserver(() => {
+      const late = root.querySelector<HTMLElement>(selector);
+      if (!late) return;
+      observer.disconnect();
+      land(late);
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [reveal]);
+
   // Also follows a request that arrives while the panel is already open.
   useEffect(() => {
     if (!settingsRequest) return;
@@ -105,7 +160,7 @@ export function SettingsPanel() {
   }, [settingsRequest, setSettingsRequest]);
 
   return (
-    <div className="flex flex-1 flex-col min-h-0">
+    <div ref={rootRef} className="flex flex-1 flex-col min-h-0">
       <div className="flex items-center gap-2 border-b px-4 py-2">
         <button
           className="rounded p-1 text-muted-foreground hover:bg-muted"
@@ -119,32 +174,43 @@ export function SettingsPanel() {
 
       <Tabs
         value={page}
-        onValueChange={(v) => setPage(v as SettingsPageId)}
+        onValueChange={(v) => openPage(v as SettingsPageId)}
         orientation="vertical"
         className="flex flex-1 min-h-0 gap-0"
       >
-        <TabsList
-          aria-label="Settings pages"
-          className="h-full! w-44 shrink-0 items-stretch justify-start gap-0.5 rounded-none border-r bg-transparent p-2"
-        >
-          {EVERYDAY_PAGES.map((p) => (
-            <NavItem key={p.id} page={p} />
-          ))}
-          <div className="mt-auto pt-4" aria-hidden />
-          {MAINTENANCE_PAGES.map((p) => (
-            <NavItem key={p.id} page={p} />
-          ))}
-        </TabsList>
+        <div className="flex w-44 shrink-0 flex-col border-r p-2">
+          <SettingsSearch
+            query={query}
+            onQueryChange={setQuery}
+            onPick={pick}
+            pageLabel={pageLabel}
+          />
+          <TabsList
+            aria-label="Settings pages"
+            hidden={query !== ""}
+            className="mt-2 h-auto! w-full flex-1 items-stretch justify-start gap-0.5 rounded-none bg-transparent p-0"
+          >
+            {EVERYDAY_PAGES.map((p) => (
+              <NavItem key={p.id} page={p} />
+            ))}
+            <div className="mt-auto pt-4" aria-hidden />
+            {MAINTENANCE_PAGES.map((p) => (
+              <NavItem key={p.id} page={p} />
+            ))}
+          </TabsList>
+        </div>
 
-        {ALL_PAGES.map(({ id, Body }) => (
-          <TabsContent key={id} value={id} className="min-w-0 min-h-0">
-            <ScrollArea className="h-full">
-              <div className="max-w-3xl space-y-5 p-4">
-                <Body openPage={setPage} />
-              </div>
-            </ScrollArea>
-          </TabsContent>
-        ))}
+        <OpenAdvancedFolds.Provider value={reveal?.inAdvanced ?? false}>
+          {ALL_PAGES.map(({ id, Body }) => (
+            <TabsContent key={id} value={id} className="min-w-0 min-h-0">
+              <ScrollArea className="h-full">
+                <div className="max-w-3xl space-y-5 p-4">
+                  <Body openPage={openPage} />
+                </div>
+              </ScrollArea>
+            </TabsContent>
+          ))}
+        </OpenAdvancedFolds.Provider>
       </Tabs>
     </div>
   );

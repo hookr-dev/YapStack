@@ -140,7 +140,7 @@ function LanguagesSection() {
     );
 
   return (
-    <section className="space-y-2" aria-labelledby="languages-heading">
+    <section data-setting-id="languages" className="space-y-2" aria-labelledby="languages-heading">
       <h3 id="languages-heading" className="text-xs font-medium text-muted-foreground">
         Languages
       </h3>
@@ -190,7 +190,7 @@ function FlowSection() {
         : RECOGNITION_STATUS[enginePhase];
 
   return (
-    <section className="space-y-3" aria-labelledby="flow-heading">
+    <section data-setting-id="speech-flow" className="space-y-3" aria-labelledby="flow-heading">
       <div className="flex items-center gap-1.5">
         <h3 id="flow-heading" className="text-xs font-medium text-muted-foreground">
           {FLOW_TITLE}

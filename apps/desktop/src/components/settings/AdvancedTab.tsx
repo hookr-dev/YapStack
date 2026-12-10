@@ -25,7 +25,7 @@ export function AdvancedTab() {
     <div className="max-w-3xl space-y-5">
       <Diagnostics />
       <Separator />
-      <section aria-labelledby="speech-details-heading" className="space-y-3">
+      <section data-setting-id="speech-details" aria-labelledby="speech-details-heading" className="space-y-3">
         <h3 id="speech-details-heading" className="text-sm font-medium">
           Speech details
         </h3>
@@ -44,7 +44,7 @@ function YourData() {
       <h3 id="your-data-heading" className="text-sm font-medium">
         Your data
       </h3>
-      <div className="flex items-center justify-between">
+      <div data-setting-id="clear-all-sessions" className="flex items-center justify-between">
         <div className="space-y-0.5">
           <Label className="text-xs">Delete all sessions</Label>
           <p className="text-2xs text-muted-foreground">

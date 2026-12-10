@@ -67,6 +67,7 @@ const CONFIG: AIConfig = {
 const MODEL_A: ModelRef = { kind: "openai", label: "Provider A", model: "model-a" };
 
 const SPOKEN = "um so send the report by friday";
+const POLISHED = "so send the report by friday";
 
 function jsonResponse(status: number, body: unknown) {
   return new Response(JSON.stringify(body), {
@@ -100,7 +101,7 @@ function bubbleStates() {
     .map(([, payload]) => (payload as { state: string }).state);
 }
 
-async function dictate(slotId: string) {
+async function speakAndStop(slotId: string) {
   window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId } }));
   await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalled());
   const sessionId = vi.mocked(commands.startLiveTranscription).mock.calls[0][0].session_id;
@@ -117,6 +118,10 @@ async function dictate(slotId: string) {
     session_id: sessionId,
     phase: "Stopped",
   });
+}
+
+async function dictate(slotId: string) {
+  await speakAndStop(slotId);
   await waitFor(() => expect(insertDictationHistoryMock).toHaveBeenCalled(), { timeout: 3000 });
 }
 
@@ -138,6 +143,7 @@ function setSlot(outputAction: "paste" | "clipboard", model: SlotModelChoice = M
             id: "slot-clean",
             name: "Clean & Focus",
             enabled: true,
+            style: "standard",
             model,
             prompt: "Clean this up.",
             outputAction,
@@ -157,6 +163,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(emit).mockResolvedValue(undefined);
   insertDictationHistoryMock.mockResolvedValue(undefined);
+  vi.mocked(commands.polishText).mockResolvedValue({ kind: "text", text: POLISHED });
   setSlot("paste");
 });
 
@@ -165,7 +172,7 @@ describe("useDictation AI rewrite failure", () => {
     ["paste", 401, "Incorrect API key provided", true, "pasted-raw", "The API key was rejected."],
     ["clipboard", 404, "model 'model-a' not found", false, "copied-raw", "The model wasn't found."],
   ] as const)(
-    "%s slot delivers the raw words, shows the reason on the bubble only, and never calls another provider",
+    "%s slot delivers the polished words, shows the reason on the bubble only, and never calls another provider",
     async (outputAction, status, message, paste, state, reason) => {
       setSlot(outputAction);
       providerFetchMock.mockImplementation(async () => jsonResponse(status, { error: { message } }));
@@ -173,7 +180,7 @@ describe("useDictation AI rewrite failure", () => {
 
       await dictate("slot-clean");
 
-      expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, paste);
+      expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, paste);
       await waitFor(() =>
         expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, { state, reason }),
       );
@@ -182,7 +189,7 @@ describe("useDictation AI rewrite failure", () => {
       expect(urls.length).toBeGreaterThan(0);
       expect(urls.every((u) => u.startsWith(PROVIDER_A))).toBe(true);
       expect(insertDictationHistoryMock).toHaveBeenCalledWith(
-        expect.objectContaining({ input_text: SPOKEN, output_text: SPOKEN, ai_enabled: 0 }),
+        expect.objectContaining({ input_text: SPOKEN, output_text: POLISHED, ai_enabled: 0 }),
       );
     },
   );
@@ -226,12 +233,35 @@ describe("useDictation AI rewrite failure", () => {
 
     await dictate("slot-clean");
 
+    expect(commands.polishText).toHaveBeenCalledWith(SPOKEN, "standard");
+    const [, init] = providerFetchMock.mock.calls[0];
+    const body = JSON.parse(String((init as RequestInit).body));
+    expect(body.messages).toContainEqual({ role: "user", content: POLISHED });
     expect(commands.clipboardPaste).toHaveBeenCalledWith("Send the report by Friday.", true);
     expect(toast.error).not.toHaveBeenCalled();
     expect(bubbleStates()).not.toContain("pasted-raw");
     expect(insertDictationHistoryMock).toHaveBeenCalledWith(
       expect.objectContaining({ ai_enabled: 1 }),
     );
+  });
+
+  it("restores personal-word spellings in the rewrite and never sends the word list", async () => {
+    useAppStore.setState((s) => ({
+      settings: {
+        ...s.settings,
+        personalWords: [{ id: "w1", spelling: "Kubernetes", soundsLike: ["cooper netties"] }],
+      },
+    }));
+    providerFetchMock.mockImplementation(async () => completion("Deploy to kubernetes."));
+    vi.mocked(commands.restorePolishSpellings).mockResolvedValueOnce("Deploy to Kubernetes.");
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.restorePolishSpellings).toHaveBeenCalledWith("Deploy to kubernetes.");
+    expect(commands.clipboardPaste).toHaveBeenCalledWith("Deploy to Kubernetes.", true);
+    const [, init] = providerFetchMock.mock.calls[0];
+    expect(String((init as RequestInit).body)).not.toMatch(/cooper netties|Kubernetes/);
   });
 
   it("surfaces an unavailable model and never falls back to the chat default", async () => {
@@ -241,7 +271,7 @@ describe("useDictation AI rewrite failure", () => {
     await dictate("slot-clean");
 
     expect(providerFetchMock).not.toHaveBeenCalled();
-    expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, true);
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
     await waitFor(() =>
       expect(emit).toHaveBeenCalledWith(EVENTS.DICTATION_STATE, {
         state: "pasted-raw",
@@ -258,9 +288,24 @@ describe("useDictation AI rewrite failure", () => {
     await dictate("slot-clean");
 
     expect(providerFetchMock).not.toHaveBeenCalled();
-    expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, true);
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
     expect(bubbleStates()).not.toContain("processing");
     expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("useDictation non-actionable text", () => {
+  it("delivers nothing and shows no speech when the polished text is non-actionable", async () => {
+    vi.mocked(commands.polishText).mockResolvedValue({ kind: "nonActionable" });
+    renderHook(() => useDictation());
+
+    await speakAndStop("slot-clean");
+
+    await waitFor(() => expect(bubbleStates()).toContain("no-speech"));
+    expect(commands.polishText).toHaveBeenCalledWith(SPOKEN, "standard");
+    expect(commands.clipboardPaste).not.toHaveBeenCalled();
+    expect(providerFetchMock).not.toHaveBeenCalled();
+    expect(insertDictationHistoryMock).not.toHaveBeenCalled();
   });
 });
 
@@ -278,7 +323,7 @@ describe("useDictation paste permission", () => {
     await dictate("slot-clean");
 
     expect(commands.clipboardPaste).toHaveBeenCalledTimes(1);
-    expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, false);
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, false);
     await waitFor(() => expect(bubbleStates()).toContain("paste-blocked"));
     expect(useAppStore.getState().pasteBlocked).toBe(true);
     expect(toast.error).toHaveBeenCalledWith(
@@ -321,7 +366,7 @@ describe("useDictation paste permission", () => {
 
     await dictate("slot-clean");
 
-    expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, true);
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
     expect(bubbleStates()).not.toContain("paste-blocked");
   });
 });
@@ -338,11 +383,11 @@ describe("useDictation into a field in our own window", () => {
 
     await dictate("slot-clean");
 
-    expect(field).toHaveBeenCalledWith(SPOKEN);
+    expect(field).toHaveBeenCalledWith(POLISHED);
     expect(commands.clipboardPaste).not.toHaveBeenCalled();
     expect(commands.checkAccessibilityPermission).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
-    expect(insertDictationHistoryMock).toHaveBeenCalledWith(expect.objectContaining({ output_text: SPOKEN }));
+    expect(insertDictationHistoryMock).toHaveBeenCalledWith(expect.objectContaining({ output_text: POLISHED }));
   });
 
   it("pastes through the OS as usual once our window loses focus", async () => {
@@ -356,6 +401,6 @@ describe("useDictation into a field in our own window", () => {
     await dictate("slot-clean");
 
     expect(field).not.toHaveBeenCalled();
-    expect(commands.clipboardPaste).toHaveBeenCalledWith(SPOKEN, true);
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
   });
 });
