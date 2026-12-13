@@ -49,7 +49,8 @@ tells you if it is unreachable, not a YapStack relay, or newer than this app.
   **client ↔ MinIO** directly via presigned URLs; they never pass through the relay,
   which only computes the signatures (pure local HMAC).
 - Email + auth verifier + KDF salts + wrapped vault keys → yes, but the wrapped keys are
-  inert without the user's password/recovery code. **Lost password + lost recovery code
+  inert without the user's password/recovery code. Anyone who gets a copy of the relay's
+  database can try passwords against it, so each account needs a strong, unique one. **Lost password + lost recovery code
   = unrecoverable data** — there is no server-side reset (true E2E).
 
 ## The `yapstack_app` (non-owner) role — RLS note
@@ -187,7 +188,29 @@ matching MinIO objects (or vice-versa) is inconsistent.
    client can log in, pull, and decrypt. A backup you have never restored is a guess.
 
 All backups are **already encrypted** at the content layer, but still store them
-securely: they contain the wrapped vault keys and auth verifiers.
+securely: they contain the wrapped vault keys and auth verifiers, which is enough to try
+to guess a weak password.
+
+### What restoring a backup does to connected devices
+
+Restoring takes the relay back to the moment of the backup. The devices don't notice:
+
+- Anything synced after the backup is gone from the relay, and **no device sends it again**.
+  It stays in the library of each device that already had it. A device added later never
+  gets it.
+- Each device carries on from where it was before. The relay gives new changes the numbers
+  of the lost ones, so a device can **skip other devices' new changes** until the relay
+  catches up with where it was.
+- Sync shows **no error** and can say everything is up to date.
+- Some devices may be asked to sign in again. That doesn't repair any of this.
+- Password changes and device removals made after the backup are undone as well.
+
+There is no supported way to repair this yet, so:
+
+- Restore over a relay in use only if its data is really lost. Run drills on a separate
+  stack, as above.
+- Use the newest backup you have. With PITR, recover to the last moment before the failure.
+- Keep every device's library afterwards. One of them may hold the only copy of a change.
 
 ## Two-device onboarding
 
