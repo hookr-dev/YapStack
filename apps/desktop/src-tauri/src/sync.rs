@@ -2510,8 +2510,8 @@ fn row_hashes(conn: &Connection, db: &str) -> rusqlite::Result<RowHashes> {
     Ok(tables)
 }
 
-/// Bring the cutover copy up to date with the live DB, whose rows hashed to `copied` at some
-/// point before they were copied. Ordinary SQL on purpose: the copy's triggers record the
+/// Bring the cutover copy up to date with the live DB. `copied` is what the copy's rows hashed
+/// to when it last matched the live DB. Ordinary SQL on purpose: the copy's triggers record the
 /// changes for sync and update the search index. Reads the live DB only, in one snapshot,
 /// and returns that snapshot's hashes.
 fn catch_up_copy(
@@ -2606,6 +2606,8 @@ fn discard_legacy_sync_copy(live_db: &Path) {
 /// The points of the cutover where a test can write to the library or inject a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CutoverStep {
+    /// The next thing is the VACUUM INTO.
+    BeforeVacuum,
     /// Right after the VACUUM INTO, with the app still writing. A failure here leaves the
     /// live DB byte-identical and produces no backup.
     AfterVacuum,
@@ -2727,18 +2729,21 @@ fn cutover_with_steps(
     let backup = backup_db_path(live_db);
     remove_db_files(&staging); // clear any partial staging from a prior aborted run
 
+    at_step(CutoverStep::BeforeVacuum)?;
+
     // Step 2 (spike): VACUUM INTO reads the live DB and writes a fresh compacted copy;
-    // the live DB is never opened for write. The rows are hashed first, so one written
-    // between the two counts as changed in step 3b and is carried over again.
+    // the live DB is never opened for write. The rows are hashed from the copy itself, so
+    // step 3b compares the live DB with what was really copied.
     let copied = {
         let live = Connection::open(live_db).map_err(|e| e.to_string())?;
-        let copied = row_hashes(&live, "main").map_err(|e| format!("reading the rows: {e}"))?;
         let target = staging
             .to_str()
             .ok_or_else(|| "non-UTF8 staging path".to_string())?;
         live.execute("VACUUM INTO ?1", [target])
             .map_err(|e| format!("VACUUM INTO staging: {e}"))?;
-        copied
+        Connection::open(&staging)
+            .and_then(|copy| row_hashes(&copy, "main"))
+            .map_err(|e| format!("reading the copied rows: {e}"))?
     };
 
     if let Err(e) = at_step(CutoverStep::AfterVacuum) {
@@ -9580,6 +9585,32 @@ mod tests {
             assert_eq!(value("SELECT count(*) FROM audio_save_locations"), 2);
             assert_eq!(value("SELECT count(*) FROM session_audio_parts"), 1);
         }
+    }
+
+    /// An edit undone while the cutover runs: a line hidden just before the copy is made and
+    /// shown again just after. The copy holds the line hidden, so it has to be carried over
+    /// even though the library ends up as it was when the cutover started.
+    #[test]
+    fn an_edit_undone_while_the_cutover_copies_is_kept() {
+        let (_dir, path, svc) = cutover_fixture();
+        let hide = |hidden: i64| {
+            svc.execute(
+                "UPDATE segments SET hidden = ? WHERE id = 'g1'",
+                &[hidden.into()],
+            )
+            .expect("accepted");
+        };
+        cutover_with_steps(&path, &svc, &|step| {
+            match step {
+                CutoverStep::BeforeVacuum => hide(1),
+                CutoverStep::AfterVacuum => hide(0),
+                _ => {}
+            }
+            Ok(())
+        })
+        .expect("cutover");
+        let hidden = library_value(&svc, "SELECT hidden FROM segments WHERE id = 'g1'");
+        assert_eq!(hidden, 0);
     }
 
     /// Start the app's writer and the recording's own on threads of their own, and give them
