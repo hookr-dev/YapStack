@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   PROVIDER_KINDS,
-  isFixedCloudAddress,
+  isDefaultAddress,
   uniqueProviderLabel,
   type AIProviderKind,
   type Provider,
@@ -223,7 +223,7 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
                         ...(config.removedAtOtherAddress ?? []).filter(
                           (r) => r.kind !== kind || r.label !== label,
                         ),
-                        ...(isFixedCloudAddress(kind, baseUrl) ? [] : [{ kind, label }]),
+                        ...(isDefaultAddress(kind, baseUrl) ? [] : [{ kind, label }]),
                       ],
                     },
                   });

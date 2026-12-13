@@ -7,7 +7,7 @@
  */
 import {
   PROVIDER_KINDS,
-  isFixedCloudAddress,
+  isDefaultAddress,
   isKnownKind,
   findProvider,
   sameModelRef,
@@ -256,8 +256,8 @@ export function choiceUsesProvider(
 /**
  * Labels a provider of `kind` at `baseUrl` can't take because `choices` still
  * name them: taking one would resume those choices at an address they weren't
- * made for. A cloud account at its kind's fixed address can take the label
- * back, unless the provider that had it was removed at another address.
+ * made for. A cloud account or local server at its kind's default address can
+ * take the label back, unless the provider that had it was removed at another address.
  */
 export function reservedLabels(
   config: AIConfig,
@@ -268,7 +268,7 @@ export function reservedLabels(
   const named = choices.flatMap((c) =>
     typeof c === "object" && c !== null && c.kind === kind ? [c.label] : [],
   );
-  if (!isFixedCloudAddress(kind, baseUrl)) return named;
+  if (!isDefaultAddress(kind, baseUrl)) return named;
   return named.filter((label) =>
     config.removedAtOtherAddress?.some((r) => r.kind === kind && r.label === label),
   );
