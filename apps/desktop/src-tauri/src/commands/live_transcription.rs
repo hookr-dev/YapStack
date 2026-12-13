@@ -4546,8 +4546,12 @@ fn write_session_wav_samples(
     let to_write: std::borrow::Cow<[f32]> = if sr == ws.wav_sample_rate {
         std::borrow::Cow::Borrowed(samples)
     } else {
-        match yapstack_common::audio::resample(samples, sr, ws.wav_sample_rate) {
-            Ok(cow) => std::borrow::Cow::Owned(cow.into_owned()),
+        // Not `resample`: it drops the filter tail, about 5 ms of every tick,
+        // so the file would fall behind the session.
+        match yapstack_common::audio::MonoResampler::new(sr, ws.wav_sample_rate)
+            .and_then(|mut r| r.process(samples))
+        {
+            Ok(resampled) => std::borrow::Cow::Owned(resampled),
             Err(e) => {
                 error!(
                     "WAV resample {}Hz → {}Hz failed, dropping {} samples: {}",
