@@ -32,7 +32,8 @@ services:
   # MinIO no longer publishes images and has archived its source with known holes unfixed.
   # This is a maintained fork of it: same settings, API and data format, so an existing
   # `minio-data` volume keeps working. See "Object storage image" in docs/self-hosting.md
-  # before changing it. Pinned by digest; both lines below must match.
+  # before changing it. Pinned by digest, here and in `minio-init`. The commands below are
+  # MinIO's own, so overriding only `image:` with another MinIO build works.
   minio:
     image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
     restart: unless-stopped
@@ -46,7 +47,7 @@ services:
       - "${MINIO_API_PORT:-9000}:9000"
       - "${MINIO_CONSOLE_PORT:-9001}:9001"
     healthcheck:
-      test: ["CMD", "silo", "healthcheck", "ready"]
+      test: ["CMD-SHELL", "mc ready local || exit 1"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -59,8 +60,8 @@ services:
         condition: service_healthy
     entrypoint: >
       /bin/sh -c "
-      mcli alias set yap http://minio:9000 \"$${MINIO_ROOT_USER}\" \"$${MINIO_ROOT_PASSWORD}\" &&
-      mcli mb --ignore-existing yap/\"$${MINIO_BUCKET}\" &&
+      mc alias set yap http://minio:9000 \"$${MINIO_ROOT_USER}\" \"$${MINIO_ROOT_PASSWORD}\" &&
+      mc mb --ignore-existing yap/\"$${MINIO_BUCKET}\" &&
       echo 'yapstack: bucket ready'
       "
     environment:
