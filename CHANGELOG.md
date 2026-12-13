@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Security
+- **If you host a relay: it won't start on the example secrets any more.** A relay still using a `CHANGE-ME-…` value from `.env.example`, or a `JWT_SECRET` under 16 characters, now stops and names the setting; see "Replacing an example secret" in `docs/self-hosting.md`. Building the image no longer copies `.env`, database dumps, storage backups or `.git` into the builder. MinIO's web console now opens only from the host itself (`MINIO_CONSOLE_BIND` changes that); its storage port is unchanged.
+
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.
