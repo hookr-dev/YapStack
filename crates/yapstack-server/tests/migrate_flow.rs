@@ -86,7 +86,8 @@ impl Db {
             &config,
             format!(
                 "bind_addr = \"none\"\ndatabase_url = \"{url}\"\n\
-                 jwt_secret = \"s\"\nserver_pepper = \"p\"\n"
+                 jwt_secret = \"a-test-secret-of-a-realistic-length\"\n\
+                 server_pepper = \"a-test-pepper-of-a-realistic-length\"\n"
             ),
         )
         .unwrap();
