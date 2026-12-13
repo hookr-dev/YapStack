@@ -96,6 +96,8 @@ impl CrsqlDb {
     pub fn open<P: AsRef<std::path::Path>>(path: P) -> Result<Self, SyncError> {
         let conn = Connection::open(path)?;
         apply_sync_pragmas(&conn)?;
+        // Read the file first: on a corrupt one, the extension's init fails without saying why.
+        conn.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
         init_crsqlite_on(&conn)?;
         Self::confirm_crr(&conn)?;
         Ok(Self { conn })

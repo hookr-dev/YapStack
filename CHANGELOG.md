@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 - **Nothing you save while sync is being turned on goes missing.** Turning sync on rebuilds the library, which takes a few seconds, or minutes for a very large one. Anything saved in that time (a line of a recording's transcript, a dictation, an edit to a note) seemed to save but was then missing from the library. Now it's carried over, and you can keep recording while sync turns on. Right at the end, saving pauses for a moment (a few seconds on a very large library) and then carries on by itself.
 - **An interrupted sync setup never leaves you with an empty library.** If YapStack can't put your library back after turning on sync was cut short (a full disk, say), it no longer opens an empty one in its place. It tries again the next time you open the app.
+- **YapStack tells you when it can't open your library.** If the library is damaged, unreadable or held by another program, the app used to crash at launch. Now a message says what to try, where the library is and why it wouldn't open.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 

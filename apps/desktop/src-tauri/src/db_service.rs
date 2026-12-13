@@ -109,7 +109,7 @@ impl ManagedConn {
             let db = yapstack_sync::CrsqlDb::open(path).map_err(|e| {
                 rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
-                    Some(format!("cr-sqlite init on {}: {e}", path.display())),
+                    Some(format!("cr-sqlite init: {e}")),
                 )
             })?;
             apply_pragmas(db.conn())?;
@@ -1500,6 +1500,19 @@ mod tests {
         let (dir, path) = temp_db();
         let svc = DbService::open(&path).expect("open service");
         (dir, svc)
+    }
+
+    /// A file that isn't a library is refused and left exactly as it was.
+    #[test]
+    fn a_corrupt_library_is_not_opened_or_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yapstack.db");
+        let corrupt = vec![0x5a; 8192];
+        std::fs::write(&path, &corrupt).unwrap();
+        let reason = DbService::open(&path).err().unwrap().to_string();
+        assert!(reason.contains("not a database"), "{reason}");
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     /// R7 fresh-install crash regression: opening the DB at a path whose parent

@@ -2285,8 +2285,8 @@ pub fn recover_interrupted_cutover(live_db: &Path) -> Result<(), String> {
     if !definitely_present(live_db) && (definitely_present(&backup) || definitely_present(&staging))
     {
         return Err(format!(
-            "YapStack couldn't put your library back after turning on sync was interrupted. \
-             Nothing is lost: it's in {}. Check that the disk isn't full and no other program \
+            "Turning on sync was interrupted, and YapStack couldn't put your library back. \
+             Nothing is lost: it's in {}.\n\nCheck that the disk isn't full and no other program \
              is using that folder, then open YapStack again.",
             live_db.parent().unwrap_or(live_db).display()
         ));
