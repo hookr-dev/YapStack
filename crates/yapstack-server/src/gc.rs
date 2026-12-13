@@ -14,6 +14,10 @@
 //! object still succeeds). The REVERSE order (row first) would drop the only pointer to the
 //! object and orphan its bytes in storage forever. So: object, then row.
 //!
+//! ## Pending replacements
+//! The sweep first settles replacements nobody has looked at since they were uploaded (see
+//! [`crate::audio`]), and drops those that never arrived within [`PENDING_TTL_DAYS`].
+//!
 //! ## RLS-preserving cross-tenant scan
 //! `audio_blobs` is FORCE-RLS (tenant-scoped on `app.tenant_id`), and the relay connects as
 //! the non-owner `yapstack_app` role that can never bypass RLS. The sweep therefore does NOT
@@ -32,6 +36,7 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::audio;
 use crate::config::StorageConfig;
 use crate::db;
 use crate::state::AppState;
@@ -41,6 +46,10 @@ use crate::storage;
 /// Long enough that short-lived processes (integration tests that mount the router) exit
 /// before it ever fires; short enough that a real relay reclaims space the same day it starts.
 const INITIAL_DELAY: Duration = Duration::from_secs(60);
+
+/// How long a replacement recording may take to arrive before the relay stops waiting. Its
+/// upload URL lasts 15 minutes, so this only has to outlast a very slow upload.
+const PENDING_TTL_DAYS: i64 = 7;
 
 /// Outcome of one sweep (a whole pass over every tenant), for the summary log + tests.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +95,8 @@ pub async fn run_sweep(
         .await?;
 
     for (workspace_id,) in workspaces {
+        settle_replacements(pool, storage_cfg, workspace_id, now).await?;
+
         // Snapshot the eligible set for this tenant under its RLS guard, then release the tx
         // so we never hold a transaction open across the network DELETE.
         let eligible: Vec<Eligible> = {
@@ -159,6 +170,45 @@ pub async fn run_sweep(
     }
 
     Ok(stats)
+}
+
+/// Switch every part whose pending replacement has arrived, and give up on the ones that
+/// never did. If storage can't be asked, the part is left for the next sweep.
+async fn settle_replacements(
+    pool: &PgPool,
+    storage_cfg: &StorageConfig,
+    workspace_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db::begin_tenant_tx(pool, workspace_id).await?;
+    let waiting: Vec<(Uuid, Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT part_id, pending_sha256, pending_at FROM audio_objects \
+         WHERE workspace_id = $1 AND pending_sha256 IS NOT NULL",
+    )
+    .bind(workspace_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let expired = now - chrono::Duration::days(PENDING_TTL_DAYS);
+    for (part_id, pending, pending_at) in waiting {
+        let arrived =
+            audio::settle_pending(pool, storage_cfg, workspace_id, part_id, &pending).await;
+        let settled = match arrived {
+            Ok(false) if pending_at < expired => {
+                audio::abandon_pending(pool, workspace_id, part_id, &pending).await
+            }
+            other => other.map(|_| ()),
+        };
+        if let Err(e) = settled {
+            tracing::warn!(
+                workspace = %workspace_id,
+                error = %e,
+                "gc: could not settle a replacement recording; leaving it for next sweep"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Spawn the periodic GC background task (wired from [`crate::build_router`]). No-op unless

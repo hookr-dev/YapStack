@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! An in-memory object store for tests that need to choose what storage answers. It checks
 //! no signatures; the MinIO-backed tests do that.
+#![allow(dead_code)] // each test binary uses only part of it
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};

@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 - **If you host a relay: it can now check and clean up its own audio storage.** With the standard Docker setup the relay looked for MinIO at the address meant for your devices, which it couldn't reach, so audio that had been replaced was never deleted. It now uses the internal address. The first cleanup runs a minute after the upgrade and may free space that built up.
+- **If you host a relay: re-uploading a recording no longer takes the existing copy away first.** If the new upload was interrupted, your other devices couldn't play the recording and the relay could later delete the only copy it had. The existing copy now stays until the new one has arrived. Apps need no update. (Relay migration 0015.)
 
 ## [1.0.0-alpha.13] - 2026-11-22
 

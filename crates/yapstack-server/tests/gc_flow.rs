@@ -12,6 +12,8 @@
 //! deleted) additionally needs a reachable object store via `S3_ENDPOINT`, exactly like the
 //! sibling audio test in `sync_flow.rs`; it is skipped (returns early) when unset.
 
+mod support;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as B64;
@@ -20,6 +22,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use support::StubStorage;
 use tower::ServiceExt;
 use uuid::Uuid;
 use yapstack_server::config::StorageConfig;
@@ -190,20 +193,21 @@ async fn eligibility_and_storage_first_safety() {
     }
 }
 
-/// released_at maintenance driven through the REAL `/audio/presign` decrement/increment sites:
-/// a blob that dips to refcount 0 gets stamped; repointing a part back onto it clears the
-/// stamp; and it is then never GC-eligible. Uses a dead storage endpoint (the existence-check
-/// HEAD on the dedup path is allowed to fail — it does not touch the committed DB state).
+/// released_at maintenance driven through the REAL `/audio/presign`: a replaced blob is
+/// stamped once its replacement has been uploaded; replacing back onto it clears the stamp;
+/// and it is then never GC-eligible.
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
 async fn released_at_transitions_and_repoint_clears() {
     let _guard = gc_lock().lock().await;
     let base = pool().await;
     let url = std::env::var("DATABASE_URL").unwrap();
+    let stub = StubStorage::start().await;
     let cfg = Config::from_toml_str(&format!(
         "database_url = \"{url}\"\njwt_secret = \"s\"\nserver_pepper = \"p\"\n\
-         [storage]\nendpoint = \"http://127.0.0.1:1\"\nregion = \"us-east-1\"\n\
-         bucket = \"yapstack\"\naccess_key_id = \"k\"\nsecret_access_key = \"s\"\n"
+         [storage]\nendpoint = \"{}\"\nregion = \"us-east-1\"\n\
+         bucket = \"yapstack\"\naccess_key_id = \"k\"\nsecret_access_key = \"s\"\n",
+        stub.endpoint
     ))
     .unwrap();
     let app = build_router(AppState::new(base.clone(), cfg));
@@ -215,14 +219,19 @@ async fn released_at_transitions_and_repoint_clears() {
     let b = hash_of("blob-B");
     let a_hex = hex::encode(&a);
     let b_hex = hex::encode(&b);
+    let uploaded = |hex: &str| stub.put(&yapstack_server::storage::object_key(tenant, hex));
 
-    // 1) point P → A : A refcount 1, released_at NULL.
+    // 1) P → A : A refcount 1, released_at NULL.
     presign(&app, &tok, &a_hex, part, sess).await;
+    uploaded(&a_hex);
     let (rc, rel) = blob_state(&base, tenant, &a).await.unwrap();
     assert_eq!(rc, 1);
     assert!(rel.is_none(), "referenced blob keeps released_at NULL");
 
-    // 2) repoint P → B : A drops to 0 and is STAMPED; B is 1.
+    // 2) P → B : A is kept until B is uploaded, then drops to 0 and is STAMPED.
+    presign(&app, &tok, &b_hex, part, sess).await;
+    assert_eq!(blob_state(&base, tenant, &a).await, Some((1, None)));
+    uploaded(&b_hex);
     presign(&app, &tok, &b_hex, part, sess).await;
     let (rc_a, rel_a) = blob_state(&base, tenant, &a).await.unwrap();
     assert_eq!(rc_a, 0);
@@ -230,16 +239,13 @@ async fn released_at_transitions_and_repoint_clears() {
         rel_a.is_some(),
         "transition to refcount 0 stamps released_at"
     );
-    let (rc_b, rel_b) = blob_state(&base, tenant, &b).await.unwrap();
-    assert_eq!(rc_b, 1);
-    assert!(rel_b.is_none());
+    assert_eq!(blob_state(&base, tenant, &b).await, Some((1, None)));
 
-    // 3) repoint P → A again : A goes back UP to 1 and released_at is CLEARED; B drops to 0.
+    // 3) P → A again (its object is still there) : A back UP to 1 and CLEARED; B drops to 0.
     presign(&app, &tok, &a_hex, part, sess).await;
-    let (rc_a2, rel_a2) = blob_state(&base, tenant, &a).await.unwrap();
-    assert_eq!(rc_a2, 1);
-    assert!(
-        rel_a2.is_none(),
+    assert_eq!(
+        blob_state(&base, tenant, &a).await,
+        Some((1, None)),
         "refcount going back up clears released_at"
     );
 
