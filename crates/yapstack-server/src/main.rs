@@ -42,13 +42,13 @@ async fn main() -> ExitCode {
     };
 
     if let Err(e) = db::migrate(&pool).await {
-        tracing::error!(error = %e, "migrations failed");
+        tracing::error!(error = %e, "not starting: the database isn't ready for this relay");
         return ExitCode::FAILURE;
     }
 
     // Migrate-as-owner one-shot: the compose `migrate` service connects as the DB owner,
     // applies migrations, and exits, so the long-running server can serve as the
-    // non-owner `yapstack_app` role (which never runs DDL — `db::migrate` then skips).
+    // non-owner `yapstack_app` role (which never runs DDL; `db::migrate` only checks there).
     if std::env::var("YAPSTACK_MIGRATE_ONLY").is_ok_and(|v| matches!(v.as_str(), "1" | "true")) {
         // Owner connection: heal the non-owner serving role for in-place upgrades whose
         // volume created `yapstack_app` as NOLOGIN with no password (pre-serve-as-app).
@@ -57,7 +57,7 @@ async fn main() -> ExitCode {
             tracing::error!(error = %e, "failed to set yapstack_app password");
             return ExitCode::FAILURE;
         }
-        tracing::info!("migrations applied; exiting (YAPSTACK_MIGRATE_ONLY)");
+        tracing::info!("database is up to date; exiting (YAPSTACK_MIGRATE_ONLY)");
         return ExitCode::SUCCESS;
     }
 
