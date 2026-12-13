@@ -535,6 +535,7 @@ describe("describeAIRequestError", () => {
     [new APIConnectionTimeoutError(), "The request timed out."],
     [new APIConnectionError({ message: "refused" }), "Couldn't reach the AI server."],
     [new InternalServerError(500, undefined, "boom", new Headers()), "The AI server returned an error (500)."],
+    [new SyntaxError('Unexpected token, "the merger" is not valid JSON'), "The AI server's reply couldn't be read."],
     [new Error("No AI Profile assigned. Open Settings → AI to set one up."), "No AI Profile assigned. Open Settings → AI to set one up."],
   ])("describes %s", (err, reason) => {
     expect(describeAIRequestError(err)).toBe(reason);
