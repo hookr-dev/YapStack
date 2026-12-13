@@ -86,6 +86,7 @@ export function SyncSetupWizard({
     setDirection("forward");
     setLocked(false);
     setResumeError(null);
+    resumed.current = false;
     if (start === "sign-in") {
       setStep("account");
       return;
@@ -126,6 +127,23 @@ export function SyncSetupWizard({
     onOpenChange(false);
   };
 
+  const resumed = useRef(false);
+  // Signing in doesn't start sync. Throws if it can't start.
+  const resumeSync = async () => {
+    if (resumed.current) return;
+    setSyncStatus(await syncCommands.enable());
+    resumed.current = true;
+  };
+  // The new-password step after a recovery can be closed, so sync starts before it.
+  const afterRecovery = async (status: SyncStatus) => {
+    if (start !== "sign-in" || isSelfPending(status)) return;
+    try {
+      await resumeSync();
+    } catch (e) {
+      // Tried again, and shown, after the password step.
+      console.warn("[sync] couldn't start after recovery", e);
+    }
+  };
   const afterSignIn = async (status: SyncStatus) => {
     if (isSelfPending(status)) {
       go("approval");
@@ -135,9 +153,8 @@ export function SyncSetupWizard({
       go("turn-on");
       return;
     }
-    // Signing in doesn't start sync, and the last step says it has resumed.
     try {
-      setSyncStatus(await syncCommands.enable());
+      await resumeSync();
       go("done");
     } catch (e) {
       setResumeError(errText(e));
@@ -161,6 +178,7 @@ export function SyncSetupWizard({
           reLogin={start === "sign-in"}
           onBack={start === "sign-in" ? undefined : () => go("server")}
           onSignedIn={afterSignIn}
+          onRecovered={afterRecovery}
           onLockChange={setLocked}
         />
       );
@@ -491,11 +509,13 @@ function AccountStep({
   reLogin,
   onBack,
   onSignedIn,
+  onRecovered,
   onLockChange,
 }: {
   reLogin: boolean;
   onBack?: () => void;
   onSignedIn: (status: SyncStatus) => Promise<void>;
+  onRecovered: (status: SyncStatus) => Promise<void>;
   onLockChange: (locked: boolean) => void;
 }) {
   const serverUrl = useAppStore((s) => s.syncConfig.serverUrl);
@@ -572,6 +592,7 @@ function AccountStep({
       // The forgotten password still works until it is changed; offer that now, while
       // the relay's 15-minute recovery window waives the current-password check.
       setRecoveredStatus(status);
+      await onRecovered(status);
       setSignInPhase("set-password");
     });
   const newPwValid = newPw.length >= 8 && newPw === newPw2;

@@ -331,7 +331,8 @@ Ed25519 public key, label and platform **plus a proof of possession** — the
 `login/begin` nonce signed with the device key (CRYPTO_SPEC A10) — receives tokens +
 the password wrap + the signed roster, unwraps the vault key, **verifies the roster
 signature and the counter against the cached floor**, and stores the session with
-`sync_enabled = false`. The relay verifies the proof against the stored key for a known
+`sync_enabled = false`, unless this is a returning approved device with sync on (§5.8).
+The relay verifies the proof against the stored key for a known
 `client_id`, enrols an unknown device as `pending`, and leaves a known device untouched;
 without a valid proof the token binds no device and every write is refused. The client
 fails closed if the relay issues no nonce, refreshes a nonce older than 4 minutes
