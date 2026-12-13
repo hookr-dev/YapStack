@@ -611,7 +611,8 @@ Two one-way cells feed `sync_status`:
   (`SyncError::Network`), never string-matched.
 - `DrainProgress`: pending entries/bytes, acked this session, `syncing`,
   `catching_up` + `pull_behind` (from the last-known relay tip, seeded by one
-  completeness call at spawn and replaced by the cursor after a clean pull), `last_success`, `crypto_quarantined` (durable count).
+  completeness call at spawn and replaced by the cursor after a clean pull; updated after each page, and when a recovery
+  moves the cursor back, §6.4.1), `last_success`, `crypto_quarantined` (durable count).
 
 After a cycle that applied peer rows the drain emits `sync://applied`; the store
 debounces and refreshes lists and the open session (§8), skipping while a segment or
