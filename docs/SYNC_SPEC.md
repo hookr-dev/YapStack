@@ -69,7 +69,7 @@
 | Sync settings or AI connection keys across devices | **Not built**; not planned (§4.5, §15.H) | — |
 | Share a note by private link | **Not built**; tables only | — |
 | Bootstrap a large library from a snapshot instead of replaying history | **Not available in the app**; server routes + engine seam exist (§14 D10), design proposed (§15.F) | — |
-| Keep syncing from an app build older than the relay's protocol version 2 | **Refused**: the sign-in succeeds but binds no device, every write is rejected and the app must be updated (§11, A10) | — |
+| Keep syncing from an app build older than the relay's protocol version 2 | **Refused**: the sign-in succeeds but binds no device, the relay refuses to take or send content and the app must be updated (§11, A10) | — |
 | Use a hosted relay | **None exists**; default server URL is empty | `DEFAULT_SYNC_SERVER_URL` |
 
 ### 1.3 What the relay can and cannot see
@@ -333,7 +333,7 @@ the password wrap + the signed roster, unwraps the vault key, **verifies the ros
 signature and the counter against the cached floor**, and stores the session with
 `sync_enabled = false`. The relay verifies the proof against the stored key for a known
 `client_id`, enrols an unknown device as `pending`, and leaves a known device untouched;
-without a valid proof the token binds no device and every write is refused. The client
+without a valid proof the token binds no device, and every write and content read is refused. The client
 fails closed if the relay issues no nonce, refreshes a nonce older than 4 minutes
 transparently (re-checking the salt), and retries a 401 once before reporting
 "Incorrect password".
@@ -398,9 +398,9 @@ authoritative signed roster, drop the target from the **verified** membership, s
 the remaining members, `revoked_devices = [target]`, and the caller's current
 `auth_key` (re-authentication — a stolen access token alone cannot evict devices). The
 relay marks the row `revoked`, clears any grants on it, and revokes its refresh
-families; `require_active_caller` refuses its writes immediately (push, audio presign,
-snapshot presign, roster) and its reads end with its access token (≤ 15 min). Only an
-active caller may revoke (never on the recovery re-bootstrap path, never itself, at most
+families. The relay refuses its writes and its content reads immediately and ends its open
+wakeup stream; an audio or snapshot link it was already given works until it expires
+(15 min by default). Only an active caller may revoke (never on the recovery re-bootstrap path, never itself, at most
 32 per upload, and an id cannot be both revoked and active). A revoked device that signs
 in again with the password, or recovers with the code, is re-enrolled **pending with no
 recovery grant** and must be approved anew. Removed peers disappear from the device
@@ -410,8 +410,10 @@ off, banner when on) and `sync_enable` refuses it.
 **What removal guarantees, honestly.** It is relay-side eviction of that device's
 *tokens*. The removed device keeps what it already synced (retiring its key is vault-key
 rotation, CRYPTO_SPEC §4.4, deferred). If whoever holds it knows the **password**, they
-can sign in again and — because pending devices may pull — keep *reading* new changes
-until the password is changed (§5.6), which the Remove dialog says. A **compromised
+can sign in again and ask for approval, but the relay sends them no content until another
+device approves it. That is a rule the relay follows, not encryption: the sign-in still
+unlocks the vault key, so changing the password (§5.6) stays the advice in the Remove
+dialog. A **compromised
 relay** can undo removal by flipping the row back (peers do not filter pulled changes by
 roster membership). Since A10, a password holder can no longer mint a token for another device's
 `client_id` (§15.K).
@@ -656,23 +658,28 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `GET /devices/roster` | access JWT (pending allowed) | stored signed roster + watermarks |
 | `PUT /devices/roster` | access JWT with `client_id` whose row is **active** (plus the current `auth_key` when `revoked_devices` is non-empty), or pending with a fresh `recovery_grant_at` (then exactly counter+1, same epoch, names itself, promotes nobody else) | counter strictly increases, epoch never decreases, 64-byte signature present; promotes `active_devices`; revokes `revoked_devices` (active callers only, never self); consumes the grant |
 | `POST /sync/push` | access JWT of an active device; per-(tenant, IP) 120/min | ≤1000 changes, ≤5 MiB raw; dense commit-ordered seqs from `tenant_seq` under `FOR UPDATE`; idempotent; 409 on content-differing reuse; choke-metered; 409 `sync_capability_floor` when `X-YapStack-Batch-Capability` is above the floor (taken `FOR SHARE` before `tenant_seq`) |
-| `GET /sync/pull?since&limit` | access JWT | dense pages, never gated by entitlements; records `X-YapStack-Sync-Capability` (absent = 0) on the caller's device row; 426 `update_required` below the floor; every page carries `required_sync_capability` and `requested_sync_capability` |
+| `GET /sync/pull?since&limit` | access JWT of an active device | dense pages, never gated by entitlements; records `X-YapStack-Sync-Capability` (absent = 0) on the caller's device row; 426 `update_required` below the floor; every page carries `required_sync_capability` and `requested_sync_capability` |
 | `PUT /sync/capability` | access JWT of an active device | raise the floor to `required_sync_capability` under the floor row `FOR UPDATE`: 200 with the levels when every non-revoked device seen in 30 days reports at least that level, else 409 `sync_capability_blocked` listing them (and `requested` rises) |
-| `GET /sync/completeness` | access JWT | `max`, `count`, `contiguous`, per-client tails |
-| `GET /sync/stream` | access JWT | SSE `wakeup` events carrying only the seq |
+| `GET /sync/completeness` | access JWT of an active device | `max`, `count`, `contiguous`, per-client tails |
+| `GET /sync/stream` | access JWT of an active device | SSE `wakeup` events carrying only the seq; ends when the device is removed, or when the client falls so far behind that it may have missed that |
 | `POST /audio/presign?sha256&size&part_id&session_id` | access JWT | dedup + refcount + existence-checked presigned PUT |
-| `GET /audio/part/{part_id}` | access JWT | 302 to a presigned GET, never gated |
-| `POST /snapshot/presign`, `GET /snapshot` | access JWT (presign: **active** device) | snapshot bootstrap seam (no client caller); same capability read gate as pull; presign refuses content (`X-YapStack-Snapshot-Capability`) above the floor |
+| `GET /audio/part/{part_id}` | access JWT of an active device | 302 to a presigned GET |
+| `POST /snapshot/presign`, `GET /snapshot` | access JWT of an active device | snapshot bootstrap seam (no client caller); same capability read gate as pull; presign refuses content (`X-YapStack-Snapshot-Capability`) above the floor |
 | `PUT /admin/v1/tenants/{id}/limits`, `GET …/usage` | Ed25519-signed control-plane requests | mounted only when `[limits].admin_public_key` is set |
 
 Every device-authored write is gated on the caller's device row: push, audio presign,
 snapshot presign and `PUT /auth/password` through `devices::require_active_caller`
 (active only), and `PUT /devices/roster` through its own gate in `put_roster` (active,
 or pending with a fresh recovery grant — A7; removal additionally re-authenticates).
-Pull, audio GET, the roster GET, completeness and the SSE stream are never gated by
-device status. Pull and the snapshot routes are gated by sync capability instead (§9.3). An
-access token outlives a revocation by at most its 15-minute TTL (reads only; writes are
-refused immediately).
+Every read of content, or of how much there is, needs an active device too (CRYPTO_SPEC
+§7.5 step 3): pull, completeness, the SSE stream, `GET /snapshot` and audio GET answer 403 to a
+pending, revoked or device-less sign-in. They check the device row `FOR SHARE` inside the
+reading transaction, after the capability floor row, so a removal either waits for a read
+already running or is seen by it. `GET /devices` and `GET /devices/roster` stay open to
+any sign-in, because a waiting device needs them to see that it was approved. Pull and the
+snapshot routes are also gated by sync capability (§9.3); a caller that isn't active gets
+the 403 without learning the levels. `read_access_flow.rs` lists every route with its
+class, so a new one has to be classified.
 
 ### 9.2 Schema (migrations 0001–0014)
 
@@ -885,7 +892,7 @@ onboarding completes.
 - Relay `protocol_version` is **2** since A10 (the login challenge). The client checks
   only that the field is present (the not-a-relay sentinel); the version itself is
   informational. Compatibility is enforced by behaviour: a client older than A10 signs in
-  without a proof, binds no device and has every write refused (its drain shows the
+  without a proof, binds no device and has every write and content read refused (its drain shows the
   verbatim HTTP 403), and a client newer than the relay refuses to sign in when no
   challenge is issued ("update the relay"). The compose stack renders `protocol_version =
   2` into `yapstack-relay.toml`.
@@ -921,11 +928,11 @@ onboarding completes.
 | I20 | One status derivation with the stated precedence; "Up to date" only when nothing is pending, behind, quarantined, failing or unreachable | `syncDisplay.test.ts`, `SyncStatusGlyph.test.tsx` |
 | I21 | Failing drain cycles surface after two in a row and clear on success; a rejected refresh expires the session without a hot loop | `sync.rs` unit tests (`fail_surface_step`, `classify_refresh_status`) |
 | I22 | The boot sweep never finalises or deletes a foreign recording | `db.rs` sweep matrix tests, `NoteDetailView.test.tsx` |
-| I23 | A pending device cannot push or reserve an audio upload; pull stays open (§15.B) | `auth_flow::pending_caller_cannot_push_or_presign_active_can` |
+| I23 | A device that is pending, revoked or not named by its sign-in cannot write, read content or learn how much there is; a removal ends its open stream (§9.1, CRYPTO_SPEC §7.5 step 3) | `auth_flow::pending_caller_cannot_push_or_presign_active_can`, `read_access_flow.rs` |
 | I24 | A recovery sign-in enrols the device and lets it re-bootstrap the roster exactly once; the grant never lands on another account's device (§15.A) | `auth_flow::recovery_enrols_device_and_lets_it_rebootstrap_roster_once`, `recovery_cannot_arm_a_grant_on_another_accounts_device` |
 | I25 | A password change needs an active device plus the current `auth_key` or a fresh recovery waiver, keeps `salt_enc`, and revokes every other device's refresh families (§15.C) | `auth_flow::change_password_requires_reauth_or_fresh_recovery_and_keeps_salt` |
 | I26 | Removing a device revokes its access, requires re-authentication, and re-enrols it pending with no grant; the removed device is told so and refuses to enable (§15.D) | `auth_flow::device_removal_revokes_access_and_requires_reapproval`, `device_removal_reauth_and_revoked_row_edges`, `SyncTab.test.tsx` ("a removed device is told so…") |
-| I27 | A password holder cannot mint a token for another device's identity; a sign-in without a valid proof binds no device and cannot write (§15.K) | `auth_flow::password_holder_cannot_impersonate_another_device`, `yapstack-crypto sign::login_pop_message_field_order_and_domain` |
+| I27 | A password holder cannot mint a token for another device's identity; a sign-in without a valid proof binds no device and cannot write or read content (§15.K) | `auth_flow::password_holder_cannot_impersonate_another_device`, `yapstack-crypto sign::login_pop_message_field_order_and_domain` |
 | I28 | The relay's plaintext roster counter must match the signature-bound one before the client signs anything (§5.4) | `sync.rs` unit test `relay_plaintext_counter_must_match_the_signed_one` |
 | I-NT2 | The full secondary-index set of a freshly migrated non-CRR DB equals the set after cutover plus migrations; a `SyncIndex` migration never stales CRR triggers and refuses every UNIQUE index (§4.3) | `r3_migration::crr_migration_preserves_secondary_indexes`, `db_service` tests `cutover_keeps_the_fresh_index_set`, `v18_restores_the_fresh_index_set_on_a_db_cut_over_without_indexes`, `sync_index_*` |
 | I29 | A row of a post-cutover table never reaches a relay whose floor is below its level: an unlisted table is level 1, capture and push never mix levels, nothing above 0 is sent before this connection has proof the relay enforces the gate, and a cached refusal only withholds (§9.3) | `schema::a_table_outside_the_cutover_set_needs_at_least_table_readiness`, `outbox::never_synced_device_holds_rows_of_a_post_cutover_table_until_the_floor_rises`, `an_accepted_raise_that_leaves_the_floor_below_proves_nothing`, `an_unreachable_relay_forgets_the_gate_proof`, `captured_levels_cut_batches_and_the_ungated_prefix_acks`, `a_relay_without_the_capability_gate_never_receives_a_gated_batch`, `the_gate_proof_is_per_connection_so_a_respawn_proves_it_again`, `a_blocked_raise_backs_off_until_the_relay_or_the_roster_changes`, `the_backoff_runs_from_when_the_refusal_arrived`, `a_pull_showing_the_floor_raised_ends_the_backoff`, `a_persisted_floor_never_authorizes_a_gated_push`, `restored_outbox_keeps_entry_levels_and_stays_held`, `restored_relay_below_the_old_floor_refuses_again`, `sync.rs` `account_switch_recaptures_gated_rows_at_their_level_and_starts_the_floor_from_nothing` |

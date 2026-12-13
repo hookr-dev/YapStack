@@ -61,8 +61,7 @@ pub async fn presign(
     let content_level =
         capability::header_level(&headers, yapstack_common::sync::SNAPSHOT_CAPABILITY_HEADER)?;
     {
-        let (mut gate, levels) = capability::begin_gated_read(&st.pool, &auth, &headers).await?;
-        crate::devices::require_active_caller(&mut gate, auth.tenant_id, auth.client_id).await?;
+        let (gate, levels) = capability::begin_gated_read(&st.pool, &auth, &headers).await?;
         capability::admit_publication(levels, content_level)?;
         gate.commit().await?;
     }
@@ -219,8 +218,8 @@ pub struct SnapshotHeadResponse {
 
 /// `GET /snapshot` — return the latest snapshot's metadata + a presigned GET. A READ:
 /// never gated by entitlements (a bootstrapping device must never be locked out of its own
-/// data), but gated by sync capability like pull (ADR 0006 §5.5): the snapshot holds the
-/// same content, so a client below the floor is refused with 426 before anything else.
+/// data), but gated like pull: only an active device, and by sync capability (ADR 0006
+/// §5.5), as the snapshot holds the same content.
 pub async fn head(
     State(st): State<AppState>,
     auth: AuthTenant,

@@ -120,17 +120,18 @@ pub async fn get_roster(
     }))
 }
 
-/// The relay's write-authorization gate (§7.5 defense-in-depth): the caller — identified
+/// The relay's active-device gate (§7.5 defense-in-depth): the caller — identified
 /// ONLY by the `client_id` bound into its access token — must have an `active` row in the
 /// tenant's device index. A PENDING (awaiting approval) device, an unknown device, or a
 /// token without a device identity (a login that carried no valid proof, A10) is refused.
 /// Applied to every route that writes on behalf of a device: `POST /sync/push`,
 /// `POST /audio/presign`, `POST /snapshot/presign` and `PUT /auth/password` (SYNC_SPEC
 /// §15.B, §5.6). `PUT /devices/roster` carries its own gate in `put_roster` (an active
-/// caller, or a pending caller holding a fresh recovery grant — CRYPTO_SPEC A7). Reads
-/// (`pull`, audio `GET`, the roster `GET`) are deliberately NOT gated — a pending device
-/// may still read (§7.5 step 3). The lookup runs inside the caller's tenant transaction so
-/// it is RLS-scoped.
+/// caller, or a pending caller holding a fresh recovery grant — CRYPTO_SPEC A7). Routes that
+/// reveal notes, recordings or how many there are use [`require_active_caller_locked`].
+/// `GET /devices` and `GET /devices/roster` stay open: a waiting device needs them to see
+/// that it was approved. The lookup runs inside the caller's tenant transaction so it is
+/// RLS-scoped.
 ///
 /// # Errors
 /// [`AppError::Forbidden`] when the caller is not an active device; a DB error otherwise.
@@ -156,7 +157,8 @@ pub async fn require_active_caller(
 /// [`require_active_caller`], but the caller's row stays locked `FOR SHARE` until commit, so
 /// a concurrent revocation either commits first (and is seen, refusing the caller) or waits
 /// for this transaction. Used by the floor raise, which must not succeed for a caller that
-/// is revoked while it waits on the floor row.
+/// is revoked while it waits on the floor row, and by every content read: once a removal has
+/// been confirmed, no read for that device is still running in the database.
 ///
 /// # Errors
 /// [`AppError::Forbidden`] when the caller is not an active device; a DB error otherwise.
@@ -386,8 +388,8 @@ pub async fn put_roster(
         .await?;
     }
     // Device removal (§15.D): mark the dropped members revoked (clearing any grants) and
-    // kill their refresh families. Their access tokens die at expiry; the write gate
-    // refuses them immediately.
+    // kill their refresh families. Their access tokens die at expiry; the active-device
+    // gate refuses them immediately.
     if !req.revoked_devices.is_empty() {
         sqlx::query(
             "UPDATE devices SET status = 'revoked', recovery_grant_at = NULL, recovered_at = NULL \
@@ -417,6 +419,13 @@ pub async fn put_roster(
     .execute(&mut *tx)
     .await?;
 
+    // Before the commit, not after: the rows above are locked, so a removed device that
+    // reconnects now waits and is refused, no later change can reach its open stream, and a
+    // caller that hangs up during the commit can't leave that stream open. If the commit
+    // fails, the device just reconnects.
+    if !req.revoked_devices.is_empty() {
+        st.sse.end_streams(auth.tenant_id, &req.revoked_devices);
+    }
     tx.commit().await?;
     Ok(Json(RosterUploadResponse {
         counter: req.counter,
