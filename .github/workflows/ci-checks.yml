@@ -133,7 +133,8 @@ jobs:
           mkdir -p apps/desktop/src-tauri/binaries
           touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-aarch64-apple-darwin
           touch apps/desktop/src-tauri/binaries/libwebgpu_dawn.dylib
-          touch apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
 
       - name: Clippy (desktop, sync)
         run: cargo clippy -p yapstack-desktop --features sync --all-targets -- -D warnings
@@ -258,9 +259,12 @@ jobs:
         # /FORCE:MULTIPLE: the vendored cr-sqlite no_std bundle (crsql_bundle)
         # defines its own `rust_eh_personality`, which collides with libstd's on
         # the MSVC linker in yapstack-sync's test binaries (same as release.yml).
-        run: cargo test --all
+        # --no-fail-fast: few people build on Windows, so one run lists every failure.
+        run: cargo test --all --no-fail-fast
         env:
           RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
+          # Gives test binaries the manifest they need to load. See the script.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -File ${{ github.workspace }}\scripts\windows-test-runner.ps1
 
   frontend:
     name: Frontend

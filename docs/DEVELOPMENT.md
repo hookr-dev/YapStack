@@ -47,6 +47,8 @@ cargo test -p yapstack-audio -- ring_buffer  # Specific module
 cargo test -p yapstack-audio -- --ignored    # Hardware-dependent tests
 ```
 
+On Windows, set the test runner described at the top of `scripts/windows-test-runner.ps1` first. Without it, the desktop tests fail to start with `STATUS_ENTRYPOINT_NOT_FOUND`.
+
 ### Lint & Format
 ```bash
 pnpm lint                         # Rust fmt + clippy + ESLint (all at once)
