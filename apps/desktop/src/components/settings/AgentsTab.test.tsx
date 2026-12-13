@@ -85,6 +85,13 @@ describe("AgentsTab", () => {
     ).toBeInTheDocument();
   });
 
+  it("says that hiding a folder also hides deleted dictated notes", async () => {
+    render(<AgentsTab />);
+    expect(
+      (await screen.findAllByText(/Also hides dictated notes you've deleted\./)).length,
+    ).toBeGreaterThan(0);
+  });
+
   it("offers no setup text while running from a disk image", async () => {
     vi.mocked(commands.getAgentSnippet).mockResolvedValue({
       status: "ok",

@@ -483,7 +483,7 @@ function ViewEditor({
       />
       <SettingRow
         label="Hide these folders"
-        description="Also hides subfolders, and sessions that are filed here and elsewhere."
+        description="Also hides subfolders, and sessions that are filed here and elsewhere. Also hides dictated notes you've deleted."
         control={
           addable.length > 0 && (
             <Select
