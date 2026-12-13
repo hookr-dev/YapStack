@@ -92,12 +92,12 @@ function updateProvider(id: string, patch: Partial<Provider>) {
 function renameProvider(provider: Provider, label: string) {
   const { settings, updateSettings } = useAppStore.getState();
   const config = settings.aiConfig;
-  const next = { ...provider, label };
+  const next = { kind: provider.kind, label };
   const move = <T extends Parameters<typeof moveChoice>[0]>(c: T) => moveChoice(c, provider, next);
   updateSettings({
     aiConfig: {
       ...config,
-      providers: config.providers.map((p) => (p.id === provider.id ? next : p)),
+      providers: config.providers.map((p) => (p.id === provider.id ? { ...p, label } : p)),
       defaultModel: move(config.defaultModel),
       usageDefaults: {
         actions: move(config.usageDefaults.actions),

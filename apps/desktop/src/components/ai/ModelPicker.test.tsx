@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import {
   tauriCoreMock,
   tauriEventMock,
@@ -287,6 +287,100 @@ describe("ModelPicker", () => {
     expect(await within(list).findByRole("option", { name: /^GPT-6 Luna/ })).toBeInTheDocument();
   });
 
+  describe("pressing Enter on a control runs it and picks nothing", () => {
+    const onChange = vi.fn();
+    beforeEach(() => onChange.mockReset());
+
+    async function pressEnter(name: string | RegExp) {
+      const button = await screen.findByRole("button", { name });
+      button.focus();
+      expect(button).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+    }
+    const show = async () => {
+      render(<ModelPicker ariaLabel="Slot model" modes="none" value={null} onChange={onChange} />);
+      return open();
+    };
+    afterEach(() => expect(onChange).not.toHaveBeenCalled());
+
+    it("Show updates", async () => {
+      seedOpenAI({ availableModels: ["gpt-5.6-luna"], fetchedAt: CHECKED_LONG_AGO });
+      listMock.mockResolvedValue(["gpt-6-luna"]);
+      const list = await show();
+      await pressEnter("Show updates");
+      expect(optionNames(list)).toEqual(["GPT-6 Luna (gpt-6-luna), Fast"]);
+    });
+
+    it("Check failed", async () => {
+      seedOpenAI({ availableModels: ["gpt-5.6-luna"], fetchedAt: CHECKED_LONG_AGO });
+      listMock.mockRejectedValue(new ModelListError("key-rejected", "HTTP 401"));
+      const list = await show();
+      await pressEnter("Check failed");
+      expect(list).toHaveTextContent("Last check failed");
+    });
+
+    it("the refresh button, which keeps focus while it checks", async () => {
+      let answer!: (models: string[]) => void;
+      listMock.mockReturnValue(new Promise<string[]>((resolve) => (answer = resolve)));
+      await show();
+      await pressEnter("Refresh OpenAI models");
+      expect(screen.getByRole("button", { name: "Checking OpenAI" })).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+      expect(listMock).toHaveBeenCalledTimes(1);
+      await act(async () => answer(["gpt-6-luna"]));
+      expect(screen.getByRole("button", { name: "Refresh OpenAI models" })).toHaveFocus();
+    });
+
+    it("Models…", async () => {
+      await show();
+      await pressEnter("Models…");
+      expect(await screen.findByRole("dialog", { name: /OpenAI/ })).toBeInTheDocument();
+    });
+
+    it("the empty pane's Refresh", async () => {
+      seedOpenAI({ availableModels: ["whisper-1"] });
+      listMock.mockResolvedValue(["gpt-6-luna"]);
+      const list = await show();
+      await pressEnter("Refresh");
+      expect(await within(list).findByRole("option", { name: /^GPT-6 Luna/ })).toBeInTheDocument();
+    });
+
+    it("the empty pane's Add a model id", async () => {
+      seedOpenAI({ availableModels: ["whisper-1"] });
+      await show();
+      await pressEnter("Add a model id");
+      expect(await screen.findByRole("dialog", { name: /OpenAI/ })).toBeInTheDocument();
+    });
+
+    it("Connect one, with no providers", async () => {
+      seed({ providers: [], defaultModel: null });
+      await show();
+      await pressEnter("Connect one to choose a model");
+      expect(useAppStore.getState().currentView).toBe("settings");
+    });
+
+    it("a favorite star", async () => {
+      await show();
+      await pressEnter("Add GPT-6.2 Sol to favorites");
+      expect(useAppStore.getState().settings.aiConfig.favorites).toEqual([{ ...MINI, model: "gpt-6.2-sol" }]);
+    });
+
+    it("a rail button", async () => {
+      await show();
+      await pressEnter("Ollama · Connected");
+      expect(optionNames(screen.getByRole("listbox"))).toEqual(["llama3.1:8b"]);
+    });
+
+    it("a highlighted fold header", async () => {
+      const list = await show();
+      await userEvent.keyboard("{ArrowUp}");
+      const older = within(list).getByRole("option", { name: /^Older models/ });
+      expect(older).toHaveAttribute("data-selected", "true");
+      await userEvent.keyboard("{Enter}");
+      expect(older).toHaveAttribute("aria-expanded", "true");
+    });
+  });
+
   describe("when it opens on a list over a day old", () => {
     const STALE = { availableModels: ["gpt-5.6-luna", "gpt-5.6-sol"], fetchedAt: CHECKED_LONG_AGO };
 
@@ -300,10 +394,12 @@ describe("ModelPicker", () => {
       expect(listMock.mock.calls).toEqual([["openai", "https://api.openai.com/v1", "sk-x"]]);
       const before = ["GPT-5.6 Luna (gpt-5.6-luna), Fast", "GPT-5.6 Sol (gpt-5.6-sol), More capable"];
       expect(optionNames(list)).toEqual(before);
-      expect(screen.getByRole("button", { name: "Checking OpenAI" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Checking OpenAI" })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByRole("status")).toBeEmptyDOMElement();
 
       await act(async () => answer(["gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-sol"]));
       expect(optionNames(list)).toEqual(before);
+      expect(screen.getByRole("status")).toHaveTextContent("OpenAI models checked.");
       await userEvent.click(screen.getByRole("button", { name: "Show updates" }));
       expect(optionNames(list)).toEqual(["GPT-6 Luna (gpt-6-luna), Fast", before[1], "GPT-5.6 Luna (gpt-5.6-luna)"]);
       expect(onChange).not.toHaveBeenCalled();
@@ -327,6 +423,7 @@ describe("ModelPicker", () => {
       render(<ModelPicker ariaLabel="Slot model" modes="none" value={null} onChange={vi.fn()} />);
       const list = await open();
       const failed = await screen.findByRole("button", { name: "Check failed" });
+      expect(screen.getByRole("status")).toHaveTextContent("OpenAI check failed.");
       expect(optionNames(list)).toHaveLength(2);
       expect(screen.getByRole("button", { name: /^OpenAI · .*needs attention$/ })).toBeInTheDocument();
       await userEvent.click(failed);

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
@@ -39,6 +39,7 @@ vi.mock("@/lib/db", async () => {
 });
 
 import { DEFAULT_DICTATION_SLOTS, useAppStore } from "@/stores/appStore";
+import { checkProvider } from "@/hooks/useProviderCheck";
 import { resolveModel } from "@/lib/ai-config";
 import { ProvidersSection } from "./ProvidersSection";
 import { OPENAI_LIKE_MODELS } from "@/test/fixtures/openai-like-models";
@@ -390,6 +391,24 @@ describe("Providers list", () => {
       ),
     );
     expect(useAppStore.getState().settings.aiConfig.providers[1]!.availableModels).toEqual(["gpt-5"]);
+  });
+
+  it("renaming keeps what a check brought while the dialog was open", async () => {
+    render(<ProvidersSection />);
+    await openMenu("Work");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+    const name = screen.getByLabelText("Name");
+    await userEvent.clear(name);
+    await userEvent.type(name, "Office");
+    const id = useAppStore.getState().settings.aiConfig.providers.find((p) => p.label === "Work")!.id;
+    fetchMock.mockResolvedValue(listed(["gpt-6-luna"]));
+    await act(() => checkProvider(id));
+    await userEvent.click(screen.getByRole("button", { name: "Rename" }));
+
+    expect(useAppStore.getState().settings.aiConfig.providers.find((p) => p.id === id)).toMatchObject({
+      label: "Office",
+      availableModels: ["gpt-6-luna"],
+    });
   });
 
   it("renaming a provider moves this device's choices and favorites with it", async () => {

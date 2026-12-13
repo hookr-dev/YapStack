@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import {
   AlertTriangle,
@@ -385,6 +385,7 @@ function ModelPickerPanel({
 
   return (
     <div className="flex h-full text-popover-foreground">
+      <CheckStatus providers={providers} checking={checking} />
       <TooltipProvider delayDuration={300}>
         <nav
           aria-label="Favorites and providers"
@@ -426,7 +427,7 @@ function ModelPickerPanel({
             className="h-9 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           />
         </div>
-        <CommandPrimitive.List className="min-h-0 flex-1 overflow-y-auto p-1">
+        <CommandPrimitive.List onKeyDown={keepEnterOnButtons} className="min-h-0 flex-1 overflow-y-auto p-1">
           {storedMissing && stored && (
             <div role="note" className="flex items-center gap-2 px-2 py-1.5 text-sm text-destructive">
               <AlertTriangle className="size-3.5 shrink-0" />
@@ -473,6 +474,29 @@ function ModelPickerPanel({
         </CommandPrimitive.List>
       </CommandPrimitive>
     </div>
+  );
+}
+
+/**
+ * cmdk picks the highlighted row on any Enter that reaches its root. An Enter
+ * on a button inside the list belongs to that button.
+ */
+function keepEnterOnButtons(e: KeyboardEvent<HTMLElement>) {
+  if (e.key === "Enter" && (e.target as HTMLElement).closest("button")) e.stopPropagation();
+}
+
+/** Tells a screen reader when a check finishes. */
+function CheckStatus({ providers, checking }: { providers: Provider[]; checking: ReadonlySet<string> }) {
+  const [seen, setSeen] = useState({ checking, message: "" });
+  if (seen.checking !== checking) {
+    const finished = providers.filter((p) => seen.checking.has(p.id) && !checking.has(p.id));
+    const message = finished.map((p) => (p.fetchError ? `${p.label} check failed.` : `${p.label} models checked.`));
+    setSeen({ checking, message: message.join(" ") });
+  }
+  return (
+    <span role="status" className="sr-only">
+      {seen.message}
+    </span>
   );
 }
 
@@ -657,8 +681,9 @@ function RefreshControl({
       type="button"
       aria-label={name}
       title={name}
-      disabled={running}
-      onClick={onRefresh}
+      // Not `disabled`, which would drop keyboard focus when Refresh is pressed.
+      aria-disabled={running}
+      onClick={running ? undefined : onRefresh}
       className="flex size-5 shrink-0 items-center justify-center rounded transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Icon className={cn("size-3", running && "animate-spin")} />
@@ -814,9 +839,9 @@ function ProviderPane({
               <p className="flex gap-3">
                 <button
                   type="button"
-                  disabled={check === "running"}
-                  onClick={onRefresh}
-                  className="underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                  aria-disabled={check === "running"}
+                  onClick={check === "running" ? undefined : onRefresh}
+                  className="underline underline-offset-2 hover:text-foreground aria-disabled:opacity-50"
                 >
                   Refresh
                 </button>

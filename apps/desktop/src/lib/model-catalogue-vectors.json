@@ -1102,6 +1102,130 @@
       }
     },
     {
+      "name": "Ids sort the same way everywhere: ignoring case, numbers by value, then _ - : . / before digits and letters",
+      "kind": "ollama",
+      "availableModels": [
+        "llama3.10:1b",
+        "llama3a:1b",
+        "llama3/x:8b",
+        "llama3.2:1b",
+        "llama32:1b",
+        "LLaMA3:70b",
+        "llama3:8b",
+        "llama3-chat:8b",
+        "llama3_x:8b",
+        "llama3",
+        "zephyr:7b",
+        "Alpha:7b"
+      ],
+      "expect": {
+        "models": [
+          [
+            "Alpha:7b",
+            "listed"
+          ],
+          [
+            "llama3",
+            "listed"
+          ],
+          [
+            "llama3_x:8b",
+            "listed"
+          ],
+          [
+            "llama3-chat:8b",
+            "listed"
+          ],
+          [
+            "llama3:8b",
+            "listed"
+          ],
+          [
+            "LLaMA3:70b",
+            "listed"
+          ],
+          [
+            "llama3.2:1b",
+            "listed"
+          ],
+          [
+            "llama3.10:1b",
+            "listed"
+          ],
+          [
+            "llama3/x:8b",
+            "listed"
+          ],
+          [
+            "llama3a:1b",
+            "listed"
+          ],
+          [
+            "llama32:1b",
+            "listed"
+          ],
+          [
+            "zephyr:7b",
+            "listed"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "Alpha:7b"
+      }
+    },
+    {
+      "name": "Nothing plain: Newest available takes models the provider still runs before retired ones",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-4-32k",
+        "gpt-3.5-turbo",
+        "gpt-5.4-2026-03-05"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-5.4-2026-03-05",
+            "newest"
+          ],
+          [
+            "gpt-4-32k",
+            "older"
+          ],
+          [
+            "gpt-3.5-turbo",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "gpt-5.4-2026-03-05"
+      }
+    },
+    {
+      "name": "Only retired models listed: they still show",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-4-32k",
+        "gpt-3.5-turbo"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-4-32k",
+            "newest"
+          ],
+          [
+            "gpt-3.5-turbo",
+            "newest"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "gpt-4-32k"
+      }
+    },
+    {
       "name": "An empty list is a checked list: the current ids don't stand in",
       "kind": "openai",
       "availableModels": [],

@@ -216,15 +216,45 @@ function sortOlder(kind: AIProviderKind, models: CatalogueModel[], upFront: Read
     .map((r) => r.m);
 }
 
-const byId = (a: CatalogueModel, b: CatalogueModel) =>
-  a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: "base" });
+/** The marks that separate the parts of an id, in the order they sort: before digits and letters. */
+const ID_MARKS = "_-:./";
+
+function idCharRank(char: string): number {
+  const mark = ID_MARKS.indexOf(char);
+  return mark < 0 ? ID_MARKS.length + char.codePointAt(0)! : mark;
+}
+
+function compareDigits(a: string, b: string): number {
+  const x = a.replace(/^0+/, "");
+  const y = b.replace(/^0+/, "");
+  return x.length - y.length || (x < y ? -1 : x > y ? 1 : 0);
+}
+
+/**
+ * Order ids the same way on every platform: ignoring case, numbers by value,
+ * `ID_MARKS` before digits and letters, and a shorter id before one it starts.
+ * Ids that differ only in case or leading zeros sort by code unit.
+ */
+function compareIds(a: string, b: string): number {
+  const x = a.toLowerCase().match(/[0-9]+|[^0-9]/gu) ?? [];
+  const y = b.toLowerCase().match(/[0-9]+|[^0-9]/gu) ?? [];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const bothNumbers = /^[0-9]/.test(x[i]!) && /^[0-9]/.test(y[i]!);
+    const difference = bothNumbers ? compareDigits(x[i]!, y[i]!) : idCharRank(x[i]!) - idCharRank(y[i]!);
+    if (difference !== 0) return difference;
+  }
+  return x.length - y.length || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+const byId = (a: CatalogueModel, b: CatalogueModel) => compareIds(a.id, b.id);
 
 const NEWEST_COUNT = 3;
 
 /**
  * What to show first when no family can be: one plain id from each of the
  * newest `olderPatterns` with one, the shortest id and then the highest. When
- * no pattern matches, the first models there are.
+ * no pattern matches, the first plain ids, else the first models the provider
+ * hasn't retired, else the first there are.
  */
 function newestAvailable(kind: AIProviderKind, models: CatalogueModel[]): CatalogueModel[] {
   const { older, specialist } = RULES[kind];
@@ -240,7 +270,8 @@ function newestAvailable(kind: AIProviderKind, models: CatalogueModel[]): Catalo
     if (best) picked.push(best);
   }
   if (picked.length > 0) return picked;
-  return (plain.length > 0 ? plain : models).slice(0, NEWEST_COUNT);
+  const running = models.filter(({ id }) => !isRetired(kind, id));
+  return [plain, running, models].find((list) => list.length > 0)?.slice(0, NEWEST_COUNT) ?? [];
 }
 
 /** The catalogue's name for a model, or its id. */
