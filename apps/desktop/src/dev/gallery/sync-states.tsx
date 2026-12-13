@@ -45,22 +45,33 @@ function status(overrides: Partial<SyncStatus> = {}): SyncStatus {
   };
 }
 
-const UNREACHABLE = "error sending request for url (https://relay.example.com/devices): operation timed out";
+// What Rust and the Relay really send, so the page is judged on real text.
+const UNREACHABLE = "relay unreachable: error sending request";
+const NO_ANSWER = "error sending request for url (https://relay.example.com/devices)";
+const UNAUTHORIZED = 'relay error 401: {"code":"unauthorized","message":"invalid credentials"}';
+const CANT_RENEW = "Your sign-in expired. Sign in again.";
+const EXPIRED = "Your session expired. Sign in again to resume sync.";
 
 const FIXTURES: { id: string; label: string; sync: SyncStatus | null; email?: string | null }[] = [
   { id: "off", label: "Off", sync: null, email: null },
   { id: "checking", label: "Checking on launch", sync: null },
   { id: "waiting", label: "Waiting for approval", sync: status({ syncEnabled: false, phase: "connecting", roster: [{ ...self, pending: true }, office] }) },
-  { id: "waiting-unchecked", label: "Signed in, Relay can't be read", sync: status({ syncEnabled: false, phase: "connecting", roster: [], lastError: "relay error 401: token expired" }) },
+  { id: "waiting-unchecked", label: "Waiting, approval can't be checked", sync: status({ syncEnabled: false, phase: "connecting", roster: [{ ...self, pending: true }, office], lastError: NO_ANSWER }) },
   { id: "paused", label: "Signed in, sync off", sync: status({ syncEnabled: false, phase: "connecting" }) },
+  { id: "paused-refused", label: "Sync off, sign-in turned down", sync: status({ syncEnabled: false, phase: "connecting", roster: [], lastError: UNAUTHORIZED }) },
+  { id: "paused-expired", label: "Sync off, sign-in can't be renewed", sync: status({ syncEnabled: false, phase: "auth_expired", roster: [], lastError: CANT_RENEW }) },
+  { id: "paused-unreachable", label: "Sync off, no answer", sync: status({ syncEnabled: false, phase: "connecting", roster: [], lastError: NO_ANSWER }) },
+  { id: "paused-unreadable", label: "Sync off, unreadable changes", sync: status({ syncEnabled: false, phase: "connecting", cryptoQuarantined: 3 }) },
   { id: "starting", label: "Setting up: first check", sync: status({ lastSuccess: null, audioUploadedTotal: 0, roster: [self] }) },
   { id: "first-upload", label: "Setting up: first upload", sync: status({ phase: "syncing", lastSuccess: null, pendingEntries: 137, pendingBytes: 71_303_168, ackedThisSession: 263, audioUploadOutstanding: 42, audioBackfillOutstanding: 42, audioUploadedTotal: 6, roster: [self] }) },
   { id: "asking", label: "Another device asks to join", sync: status({ roster: [self, asking, office] }) },
   { id: "catching-up", label: "Getting changes", sync: status({ phase: "catching_up", pullBehind: 42 }) },
   { id: "up-to-date", label: "Up to date", sync: status() },
-  { id: "expired", label: "Sign-in expired", sync: status({ phase: "auth_expired", roster: [], lastError: "Your session expired. Sign in again to resume sync." }) },
+  { id: "expired", label: "Sign-in expired", sync: status({ phase: "auth_expired", roster: [], lastError: EXPIRED }) },
   { id: "unreachable", label: "Relay unreachable", sync: status({ phase: "unreachable", roster: [], lastError: UNREACHABLE }) },
   { id: "update", label: "Update needed", sync: status({ capabilityNotice: { kind: "update-required" } }) },
+  { id: "update-expired", label: "Update needed, sign-in expired", sync: status({ phase: "auth_expired", roster: [], lastError: EXPIRED, capabilityNotice: { kind: "update-required" } }) },
+  { id: "update-unreachable", label: "Update needed, Relay unreachable", sync: status({ phase: "unreachable", roster: [], lastError: UNREACHABLE, capabilityNotice: { kind: "update-required" } }) },
   {
     id: "blocked",
     label: "Waiting for other devices to update",

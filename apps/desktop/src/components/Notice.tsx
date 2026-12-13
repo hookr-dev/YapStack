@@ -34,6 +34,51 @@ export interface NoticeProps {
   onDismiss?: () => void;
 }
 
+/// The toggle that shows raw details. Goes in a `Collapsible` with [`DetailsContent`].
+function DetailsTrigger() {
+  return (
+    <CollapsibleTrigger className="group flex items-center gap-0.5 text-2xs text-muted-foreground hover:text-foreground">
+      <ChevronRight
+        className="size-3 transition-transform duration-(--duration-state) ease-(--ease-state) group-data-[state=open]:rotate-90"
+        aria-hidden
+      />
+      Details
+    </CollapsibleTrigger>
+  );
+}
+
+/// The raw message, selectable and with a button that copies it.
+function DetailsContent({ details }: { details: string }) {
+  const copyDetails = () => {
+    navigator.clipboard
+      .writeText(details)
+      .then(() => toast.success(DETAILS_COPIED))
+      .catch(() => toast.error(DETAILS_COPY_FAILED));
+  };
+  return (
+    <CollapsibleContent className="mt-2 space-y-1.5">
+      <pre className="max-h-32 overflow-auto rounded-sm bg-muted/60 px-2 py-1.5 font-mono text-2xs whitespace-pre-wrap break-words text-muted-foreground select-text">
+        {details}
+      </pre>
+      <Button size="inline" variant="ghost" onClick={copyDetails}>
+        <Copy aria-hidden />
+        Copy details
+      </Button>
+    </CollapsibleContent>
+  );
+}
+
+/// The raw message for support on its own, for places that say what happened in
+/// their own layout.
+export function RawDetails({ details }: { details: string }) {
+  return (
+    <Collapsible className="w-full min-w-0">
+      <DetailsTrigger />
+      <DetailsContent details={details} />
+    </Collapsible>
+  );
+}
+
 /// The four-part notice: what happened, what was kept, one action, and the
 /// raw details behind a toggle. Neutral reads as information; error uses the
 /// destructive token and is announced.
@@ -52,14 +97,6 @@ export function Notice({
     if (!action) return;
     setPending(true);
     action.run().finally(() => setPending(false));
-  };
-
-  const copyDetails = () => {
-    if (!details) return;
-    navigator.clipboard
-      .writeText(details)
-      .then(() => toast.success(DETAILS_COPIED))
-      .catch(() => toast.error(DETAILS_COPY_FAILED));
   };
 
   return (
@@ -100,25 +137,11 @@ export function Notice({
                   </Button>
                 )}
                 {details && (
-                  <CollapsibleTrigger className="group flex items-center gap-0.5 text-2xs text-muted-foreground hover:text-foreground">
-                    <ChevronRight
-                      className="size-3 transition-transform duration-(--duration-state) ease-(--ease-state) group-data-[state=open]:rotate-90"
-                      aria-hidden
-                    />
-                    Details
-                  </CollapsibleTrigger>
+                  <DetailsTrigger />
                 )}
               </div>
               {details && (
-                <CollapsibleContent className="mt-2 space-y-1.5">
-                  <pre className="max-h-32 overflow-auto rounded-sm bg-muted/60 px-2 py-1.5 font-mono text-2xs whitespace-pre-wrap break-words text-muted-foreground select-text">
-                    {details}
-                  </pre>
-                  <Button size="inline" variant="ghost" onClick={copyDetails}>
-                    <Copy aria-hidden />
-                    Copy details
-                  </Button>
-                </CollapsibleContent>
+                <DetailsContent details={details} />
               )}
             </Collapsible>
           )}

@@ -854,13 +854,14 @@ answer opens the wizard on its path (§10.2). Signed in, sections keep one order
 state:
 
 1. **Status** (`SyncStatusCard.tsx`): one line for where sync stands, with its reason and
-   action. Before sync is on, it reads checking, removed (§5.7, Sign out), waiting for
-   approval (names the devices that can approve), can't check, or off. "Can't check" is
-   sync off with an error and this device missing from the list: it may still be pending
-   or have been removed, so Turn on isn't offered. While sync is on, the line comes from
+   action. Before sync is on, it reads checking, removed (§5.7, Sign out), sign-in
+   expired (phase `auth_expired`), waiting for approval (names the devices that can
+   approve), or off. A device list that can't be read changes none of that: it is a
+   separate row with its reason and action. While sync is on, the line comes from
    `deriveSyncHealth` (§10.3). Other problems that hold at the same time (an error,
    unreadable changes, capability notices and the version advisory of §9.3, §4.3 setup
-   failures) get their own rows in the card.
+   failures) get their own rows in the card. Only a running drain counts unreadable
+   changes, so the store keeps the last count while sync is off, until the app restarts.
 2. **Devices** (`SyncDevices.tsx`): this one, then requests to join (Review), then the rest
    with system and last seen, and **Details** (code, and Remove, which asks for the
    password and says what removal does not guarantee, §5.7). **Add device** opens a guide
@@ -871,7 +872,9 @@ state:
 4. **Account**: email with Change password, Relay host with Change (signs out).
 5. **This device**: Turn off sync (§5.9) and Sign out.
 
-A failed action keeps its dialog open with the reason. Deep links: `settingsRequest`
+Reasons are plain sentences from `describeSyncError` (`lib/syncErrors.ts`), with the text
+Rust or the Relay sent behind **Details**. A failed action keeps its dialog open with the
+reason; one that succeeds moves focus to the status line. Deep links: `settingsRequest`
 `"sync"` (glyph, toast) opens the page and `"sync-setup"` (onboarding) also opens the
 wizard.
 
@@ -879,15 +882,17 @@ wizard.
 
 `question → server → account → approval → turn-on → done`. The page answers the question
 itself, so from there the wizard starts at the server step; from onboarding it asks, or
-resumes at approval or turn-on when already signed in. "Yes" leads to signing in and
-"No" to creating an account, and the account step links to the other for a wrong answer.
+resumes at turn-on when the Relay has listed this device as approved, else at approval.
+"Yes" leads to signing in and "No" to creating an account, and the account step links to
+the other for a wrong answer.
 
 The server step probes on blur/paste/Enter, shows the typed failure with "Use this
 address anyway", and treats a version gap as advisory. The recovery-code ceremony locks
 the dialog until acknowledged. Codes appear in the approval step, the approver's dialog
 and a device's Details. The approval step advances only when the Relay lists this device
-as approved (`isSelfApproved`), never because the list is empty. Signing in again resumes
-sync only where it was on.
+as approved (`isSelfApproved`). An empty or failed list is never an approval, after signing
+in too: the step then says it is checking, and keeps the approvers it last knew. Signing
+in again resumes sync only where it was on.
 
 ### 10.3 One status derivation
 

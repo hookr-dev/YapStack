@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import {
   formatDeviceLastSeen,
@@ -194,13 +194,14 @@ export function RemoveDevice({
 
 /// How another device joins: it signs in there and is approved here.
 function AddDevice({ email, serverUrl }: { email: string; serverUrl: string }) {
-  const [open, setOpen] = useState(false);
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
-      <Button size="compact" variant="secondary" onClick={() => setOpen(true)}>
-        <Plus aria-hidden />
-        Add device
-      </Button>
+    <Sheet>
+      <SheetTrigger asChild>
+        <Button size="compact" variant="secondary">
+          <Plus aria-hidden />
+          Add device
+        </Button>
+      </SheetTrigger>
       <SheetContent className="overflow-y-auto motion-reduce:data-[state=closed]:animate-none motion-reduce:data-[state=open]:animate-none sm:max-w-md">
         <SheetHeader className="p-0">
           <SheetTitle>Add device</SheetTitle>

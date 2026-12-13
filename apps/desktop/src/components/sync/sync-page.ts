@@ -1,4 +1,4 @@
-import type { SyncStatus } from "@/lib/sync";
+import type { KnownDevices } from "./useKnownDevices";
 
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -31,8 +31,8 @@ export function platformName(platform: string | null): string | null {
 }
 
 /// Where to go to approve this device.
-export function approvalInstruction(status: SyncStatus | null): string {
-  const approvers = (status?.roster ?? []).filter((d) => !d.isSelf && !d.pending);
+export function approvalInstruction(devices: KnownDevices): string {
+  const approvers = devices.roster.filter((d) => !d.isSelf && !d.pending);
   if (approvers.length === 0) {
     return "No approved device is on this account, so nothing can approve this one. Sign in on a device you've used with this account before.";
   }

@@ -33,11 +33,14 @@ import {
   type SignupResult,
   type SyncStatus,
 } from "@/lib/sync";
+import { RawDetails } from "@/components/Notice";
+import { describeSyncError } from "@/lib/syncErrors";
 import { ActionError } from "./ConfirmAction";
 import { DevicesIllustration } from "./DevicesIllustration";
 import { SETUP_QUESTION, SetupChoices, type SetupPath } from "./SetupChoices";
 import { SelfHostingLink } from "./SelfHostingLink";
 import { approvalInstruction, errorText } from "./sync-page";
+import { useKnownDevices, type KnownDevices } from "./useKnownDevices";
 
 type Step = "question" | "server" | "account" | "approval" | "turn-on" | "done";
 
@@ -68,15 +71,19 @@ export type WizardStart = "auto" | "sign-in" | SetupPath;
 export function SyncSetupWizard({
   open,
   onOpenChange,
+  onClosed,
   start = "auto",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Once it's off the page: the place to move focus. */
+  onClosed?: () => void;
   start?: WizardStart;
 }) {
   const syncStatus = useAppStore((s) => s.syncStatus);
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
   const resetProbe = useAppStore((s) => s.resetProbe);
+  const devices = useKnownDevices(syncStatus);
 
   const [step, setStep] = useState<Step>("question");
   const [path, setPath] = useState<SetupPath | "sign-in">("join");
@@ -102,8 +109,7 @@ export function SyncSetupWizard({
     }
     setPath(start === "auto" ? "join" : start);
     const signedIn = !!syncStatus?.email;
-    if (signedIn && isSelfPending(syncStatus)) setStep("approval");
-    else if (signedIn) setStep("turn-on");
+    if (signedIn) setStep(isSelfApproved(devices) ? "turn-on" : "approval");
     else if (start === "auto") setStep("question");
     else setStep("server");
     // Only on open: later status changes are handled by the steps themselves.
@@ -119,10 +125,10 @@ export function SyncSetupWizard({
           : ["account", "done"];
     }
     const base: Step[] = start === "auto" ? ["question", "server", "account"] : ["server", "account"];
-    if (step === "approval" || isSelfPending(syncStatus)) base.push("approval");
+    if (step === "approval" || isSelfPending(devices)) base.push("approval");
     base.push("turn-on", "done");
     return base;
-  }, [start, path, step, syncStatus]);
+  }, [start, path, step, devices]);
 
   const go = (next: Step) => {
     setDirection(steps.indexOf(next) < steps.indexOf(step) ? "backward" : "forward");
@@ -135,6 +141,11 @@ export function SyncSetupWizard({
       return;
     }
     onOpenChange(false);
+  };
+
+  const signInAgain = () => {
+    setPath("sign-in");
+    go("account");
   };
 
   const resumed = useRef(false);
@@ -166,7 +177,9 @@ export function SyncSetupWizard({
       return;
     }
     if (!resumes()) {
-      go("turn-on");
+      // The Relay's list may have failed to load, which says nothing about approval: that
+      // step waits for it.
+      go(isSelfApproved(status) ? "turn-on" : "approval");
       return;
     }
     try {
@@ -216,17 +229,22 @@ export function SyncSetupWizard({
     case "approval":
       content = (
         <ApprovalStep
+          devices={devices}
           onApproved={() => go("turn-on")}
-          onSignInAgain={() => {
-            setPath("sign-in");
-            go("account");
-          }}
+          onSignInAgain={signInAgain}
           onCancel={close}
         />
       );
       break;
     case "turn-on":
-      content = <TurnOnStep initialError={resumeError} onDone={() => go("done")} />;
+      content = (
+        <TurnOnStep
+          devices={devices}
+          initialError={resumeError}
+          onSignInAgain={signInAgain}
+          onDone={() => go("done")}
+        />
+      );
       break;
     case "done":
       content = <DoneStep reLogin={resumes()} onDone={close} />;
@@ -244,6 +262,10 @@ export function SyncSetupWizard({
           }}
           onEscapeKeyDown={(e) => {
             if (locked) e.preventDefault();
+          }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            onClosed?.();
           }}
         >
           <DialogPrimitive.Title className="sr-only">Set up sync</DialogPrimitive.Title>
@@ -376,8 +398,8 @@ function QuestionStep({ onChoose }: { onChoose: (path: SetupPath) => void }) {
 // --- Server ------------------------------------------------------------------------
 
 /** One field. A probe runs when the field settles (blur, paste, Enter) and when you
- *  press Continue; a successful probe saves the address. Failures show the server's
- *  verbatim reason with a "Use anyway" escape hatch. */
+ *  press Continue; a successful probe saves the address. Failures show the reason with a
+ *  "Use anyway" escape hatch. */
 function ServerStep({
   joining,
   onBack,
@@ -501,8 +523,9 @@ function ServerStep({
                     : "Can't reach that Relay"}
               </p>
               <p role="alert" className="break-words text-muted-foreground">
-                {relayConn.raw}
+                {describeSyncError(relayConn.raw).reason}
               </p>
+              <RawDetails details={relayConn.raw} />
               {!usedAnyway && (
                 <button
                   type="button"
@@ -1001,18 +1024,27 @@ function AccountStep({
   );
 }
 
+/** Signing in again helps where the Relay turned this device's sign-in down. */
+function needsSignIn(raw: string): boolean {
+  const { kind } = describeSyncError(raw);
+  return kind === "expired" || kind === "auth";
+}
+
 // --- Approval ----------------------------------------------------------------------
 
 /**
- * The joining device's side of the approval ceremony (§7.5). Shows this device's code
+ * The joining device's side of the approval ceremony (§7.5). Until the Relay has listed this
+ * device it only says that it's checking. Shows this device's code
  * and the security code the approver's dialog shows (§7.5.4), names the device that can
  * approve, and polls until the approval lands.
  */
 function ApprovalStep({
+  devices,
   onApproved,
   onSignInAgain,
   onCancel,
 }: {
+  devices: KnownDevices;
   onApproved: () => void;
   onSignInAgain: () => void;
   onCancel: () => void;
@@ -1023,6 +1055,7 @@ function ApprovalStep({
   // Only the Relay's list says so. While it can't be read the list is empty, which is not an
   // approval.
   const approved = isSelfApproved(syncStatus);
+  const waiting = isSelfPending(devices);
   const checkFailed = !approved && !isSelfPending(syncStatus) ? syncStatus?.lastError : null;
   useEffect(() => {
     if (approved) {
@@ -1039,31 +1072,37 @@ function ApprovalStep({
       <StepIcon>
         <Hourglass />
       </StepIcon>
-      <StepHeading title="Approve this device">
-        {approvalInstruction(syncStatus)}
+      <StepHeading title={waiting ? "Approve this device" : "Checking this device"}>
+        {waiting
+          ? approvalInstruction(devices)
+          : "Sync can be turned on once your Relay confirms this device is approved."}
       </StepHeading>
       <div className="space-y-3">
-        <CodeBlock
-          label="This device"
-          code={
-            syncStatus?.deviceFingerprint
-              ? formatFingerprint(syncStatus.deviceFingerprint)
-              : "—"
-          }
-          footnote={formatSecurityCode(
-            syncStatus?.rosterFingerprint ?? null,
-            syncStatus?.vaultKeyEpoch ?? null,
-          )}
-        />
-        <p className="text-xs/4 text-muted-foreground">
-          The other device shows the same codes. If either differs, don't approve.
-        </p>
+        {waiting && (
+          <>
+            <CodeBlock
+              label="This device"
+              code={
+                syncStatus?.deviceFingerprint
+                  ? formatFingerprint(syncStatus.deviceFingerprint)
+                  : "—"
+              }
+              footnote={formatSecurityCode(
+                syncStatus?.rosterFingerprint ?? null,
+                syncStatus?.vaultKeyEpoch ?? null,
+              )}
+            />
+            <p className="text-xs/4 text-muted-foreground">
+              The other device shows the same codes. If either differs, don't approve.
+            </p>
+          </>
+        )}
         {checkFailed ? (
-          <ActionError title="Can't check for the approval" reason={checkFailed} />
+          <ActionError title="Couldn't check for the approval" reason={checkFailed} />
         ) : (
           <p className="flex items-center gap-1.5 text-xs/4 text-muted-foreground">
             <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
-            This continues by itself once it's approved.
+            {waiting ? "This continues by itself once it's approved." : "Asking your Relay."}
           </p>
         )}
       </div>
@@ -1071,7 +1110,7 @@ function ApprovalStep({
         <Button variant="outline" className="flex-1" onClick={onCancel}>
           Finish later
         </Button>
-        {checkFailed && (
+        {checkFailed && needsSignIn(checkFailed) && (
           <Button className="flex-1" onClick={onSignInAgain}>
             Sign in again
           </Button>
@@ -1084,18 +1123,21 @@ function ApprovalStep({
 // --- Turn on -----------------------------------------------------------------------
 
 function TurnOnStep({
+  devices,
   initialError,
+  onSignInAgain,
   onDone,
 }: {
+  devices: KnownDevices;
   initialError: string | null;
+  onSignInAgain: () => void;
   onDone: () => void;
 }) {
-  const syncStatus = useAppStore((s) => s.syncStatus);
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
 
-  const hasPeers = (syncStatus?.roster ?? []).some((d) => !d.isSelf && !d.pending);
+  const hasPeers = devices.roster.some((d) => !d.isSelf && !d.pending);
 
   const enable = async () => {
     setBusy(true);
@@ -1105,7 +1147,6 @@ function TurnOnStep({
       setSyncStatus(status);
       onDone();
     } catch (e) {
-      // Surface verbatim — do not fall back.
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -1124,7 +1165,12 @@ function TurnOnStep({
         A full backup of your library is kept first.
       </StepHeading>
       <ActionError title="Couldn't turn on sync" reason={error} />
-      <div className="mt-auto pt-4">
+      <div className="mt-auto space-y-2 pt-4">
+        {error && !busy && needsSignIn(error) && (
+          <Button variant="outline" className="w-full" onClick={onSignInAgain}>
+            Sign in again
+          </Button>
+        )}
         <Button className="w-full" onClick={enable} disabled={busy}>
           {busy ? (
             <>

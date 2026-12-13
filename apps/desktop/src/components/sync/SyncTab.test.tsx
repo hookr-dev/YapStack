@@ -93,6 +93,8 @@ function setup({
   });
 }
 
+const realActions = useAppStore.getState();
+
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => cleanup());
 
@@ -120,6 +122,25 @@ const RELAY_OK: RelayConnState = {
   normalizedUrl: "https://relay.example.com",
   versionAdvisory: null,
 };
+
+// Exactly what Rust and the relay send.
+const UNAUTHORIZED = 'relay error 401: {"code":"unauthorized","message":"invalid credentials"}';
+const SERVER_ERROR = 'relay error 500: {"code":"internal","message":"internal error"}';
+const CANT_RENEW = "Your sign-in expired. Sign in again.";
+const EXPIRED = "Your session expired. Sign in again to resume sync.";
+const DRAIN_UNREACHABLE = "relay unreachable: error sending request";
+const SEND_FAILED = "error sending request for url (https://relay.example.com/devices)";
+const REFUSED =
+  "error sending request for url (https://relay.example.com/sync/info): client error (Connect): tcp connect error: Connection refused (os error 61)";
+const TIMED_OUT =
+  "error sending request for url (https://relay.example.com/sync/info): operation timed out";
+
+/** The raw text stays out of sight until "Details" is opened. */
+async function expectRawBehindDetails(scope: HTMLElement, raw: string) {
+  expect(within(scope).queryByText(raw)).not.toBeInTheDocument();
+  await userEvent.click(within(scope).getByRole("button", { name: "Details" }));
+  expect(within(scope).getByText(raw)).toBeInTheDocument();
+}
 
 describe("SyncTab — build without the sync feature", () => {
   /** What `refreshSyncStatus` parks in the store when `sync_status` is not a
@@ -149,14 +170,14 @@ describe("SyncTab — build without the sync feature", () => {
         email: null,
         syncEnabled: false,
         roster: [],
-        lastError: "keychain locked",
+        lastError: "corrupt session wrapping-key entry",
       }),
     });
     render(<SyncTab />);
     expect(screen.queryByText("Not in this build")).not.toBeInTheDocument();
     const alert = screen.getByRole("alert");
     expect(within(alert).getByText("Can't check sync")).toBeInTheDocument();
-    expect(within(alert).getByText("keychain locked")).toBeInTheDocument();
+    await expectRawBehindDetails(alert, "corrupt session wrapping-key entry");
     expect(screen.getByText(SETUP_QUESTION)).toBeInTheDocument();
     vi.mocked(useAppStore.getState().refreshSyncStatus).mockClear();
     await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
@@ -206,18 +227,81 @@ describe("SyncTab — not set up", () => {
     expect(screen.queryByText(SETUP_QUESTION)).not.toBeInTheDocument();
   });
 
-  it("sync off with an unreadable device list says why instead of offering Turn on sync", async () => {
+  it.each([
+    ["turned the sign-in down", UNAUTHORIZED, "Your Relay didn't accept this device's sign-in.", "Sign in"],
+    ["didn't answer", SEND_FAILED, "Your Relay couldn't be reached.", "Try again"],
+    ["failed", SERVER_ERROR, "Your Relay isn't working right now.", "Try again"],
+  ])("sync off when the Relay %s: still off, and the failed check is its own line", async (_, raw, reason, action) => {
     setup({
       email: "user@example.com",
-      status: makeStatus({ syncEnabled: false, roster: [], lastError: "relay error 401: token expired" }),
+      status: makeStatus({ syncEnabled: false, phase: "connecting", roster: [], lastError: raw }),
+    });
+    const { container } = render(<SyncTab />);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Sync is off$/);
+    expect(screen.getByRole("button", { name: "Turn on sync" })).toBeInTheDocument();
+    expect(screen.getByText("Couldn't check your devices")).toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: action })).toBeInTheDocument();
+    await expectRawBehindDetails(container, raw);
+  });
+
+  it("sync off with a sign-in that can't be renewed says so and offers Sign in", async () => {
+    setup({
+      email: "user@example.com",
+      status: makeStatus({ syncEnabled: false, phase: "auth_expired", roster: [], lastError: CANT_RENEW }),
     });
     render(<SyncTab />);
-    expect(screen.getByText("Can't check sync")).toBeInTheDocument();
-    expect(screen.getByText("relay error 401: token expired")).toBeInTheDocument();
+    expect(screen.getAllByText(/sign-in expired/i)).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Your sign-in expired$/);
     expect(screen.queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't check your devices")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(within(screen.getByRole("dialog")).getByText("Sign in again")).toBeInTheDocument();
+  });
+
+  it("a dropped connection while waiting for approval keeps saying who can approve", async () => {
+    const waiting = makeStatus({ syncEnabled: false, roster: [{ ...SELF, pending: true }, PEER] });
+    setup({ email: "user@example.com", status: waiting });
+    render(<SyncTab />);
+    act(() => useAppStore.setState({ syncStatus: { ...waiting, roster: [], lastError: SEND_FAILED } }));
+    expect(screen.getByText("Waiting for approval")).toBeInTheDocument();
+    expect(screen.getByText("On Work Laptop, open Settings > Sync and choose Review.")).toBeInTheDocument();
+    expect(screen.getByText("Couldn't check for the approval")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Show codes" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Approve this device")).toBeInTheDocument();
+    expect(within(dialog).getByText(/On Work Laptop/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/nothing can approve/)).not.toBeInTheDocument();
+  });
+
+  it("turning sync off keeps the unreadable changes it still holds, until the account changes", () => {
+    setup({ email: "user@example.com", status: makeStatus({ cryptoQuarantined: 2 }) });
+    useAppStore.setState({ setSyncStatus: realActions.setSyncStatus });
+    render(<SyncTab />);
+    const { setSyncStatus } = useAppStore.getState();
+    // Rust counts 0 as soon as the drain stops.
+    act(() => setSyncStatus(makeStatus({ syncEnabled: false, cryptoQuarantined: 0 })));
+    act(() => setSyncStatus(makeStatus({ syncEnabled: false, cryptoQuarantined: 0 })));
+    expect(screen.getByText("2 changes can't be read here")).toBeInTheDocument();
+    act(() => setSyncStatus(makeStatus({ syncEnabled: false, email: "other@example.com" })));
+    expect(screen.queryByText(/can't be read here/)).not.toBeInTheDocument();
+    // On again, the drain's count is the truth.
+    act(() => setSyncStatus(makeStatus({ cryptoQuarantined: 2 })));
+    act(() => setSyncStatus(makeStatus({ cryptoQuarantined: 0 })));
+    expect(screen.queryByText(/can't be read here/)).not.toBeInTheDocument();
+  });
+
+  it("unreadable changes stay on the page while sync is off", () => {
+    setup({
+      email: "user@example.com",
+      status: makeStatus({ syncEnabled: false, roster: [SELF], cryptoQuarantined: 2 }),
+    });
+    render(<SyncTab />);
+    expect(screen.getByText("Sync is off")).toBeInTheDocument();
+    expect(screen.getByText("2 changes can't be read here")).toBeInTheDocument();
+    expect(screen.getByText(/Turn on sync to try again/)).toBeInTheDocument();
+    // Rust doesn't try while sync is off, so a button would only say it failed.
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
   });
 
   it("a signed-in device with sync off is offered 'Turn on sync'", async () => {
@@ -342,17 +426,17 @@ describe("SyncTab — on", () => {
   });
 
   it("a request to join doesn't hide a problem with sync", () => {
-    setup({ email: "user@example.com", status: asking({ lastError: "pull refused" }) });
+    setup({ email: "user@example.com", status: asking({ lastError: SERVER_ERROR }) });
     render(<SyncTab />);
     expect(screen.getByRole("status")).toHaveTextContent("Sync has a problem");
-    expect(screen.getByText("pull refused")).toBeInTheDocument();
+    expect(screen.getByText("Your Relay isn't working right now.")).toBeInTheDocument();
   });
 
   it("a failed approval says why and stays open", async () => {
     setup({ email: "user@example.com", status: asking() });
     const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      if (cmd === "sync_approve_device") throw "relay error 409: roster changed";
+      if (cmd === "sync_approve_device") throw "roster upload kept losing to a concurrent approval — please try again";
       return null;
     });
     render(<SyncTab />);
@@ -361,7 +445,9 @@ describe("SyncTab — on", () => {
     await userEvent.click(within(dialog).getByRole("checkbox"));
     await userEvent.click(within(dialog).getByRole("button", { name: "Approve device" }));
     expect(await within(dialog).findByText("Couldn't approve it")).toBeInTheDocument();
-    expect(within(dialog).getByText("relay error 409: roster changed")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("Another device made a change at the same time. Try again."),
+    ).toBeInTheDocument();
   });
 
   it("a device asking to join can be reviewed while sync is off here", () => {
@@ -415,26 +501,28 @@ describe("SyncTab — on", () => {
 
   describe("Relay unreachable", () => {
     const down = () =>
-      makeStatus({ phase: "unreachable", roster: [], lastError: "connection refused" });
+      makeStatus({ phase: "unreachable", roster: [], lastError: DRAIN_UNREACHABLE });
 
-    it("shows the reason, and why the device list is empty", () => {
+    it("says so, and why the device list is empty", async () => {
       setup({ email: "user@example.com", status: down() });
-      render(<SyncTab />);
+      const { container } = render(<SyncTab />);
       expect(screen.getByText("Can't reach your Relay")).toBeInTheDocument();
-      expect(screen.getByText("connection refused")).toBeInTheDocument();
-      expect(screen.getByText("Your devices show here once your Relay answers.")).toBeInTheDocument();
+      // Not a second time, in other words.
+      expect(screen.queryByText("Your Relay couldn't be reached.")).not.toBeInTheDocument();
+      expect(screen.getByText("Your devices show here once they can be checked.")).toBeInTheDocument();
+      await expectRawBehindDetails(container, DRAIN_UNREACHABLE);
     });
 
     it("Try again asks the Relay, then shows the reason it gives now", async () => {
       setup({ email: "user@example.com", status: down() });
       const { invoke } = await import("@tauri-apps/api/core");
       vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-        if (cmd === "sync_probe") throw { kind: "timeout", raw: "timed out after 5 s" };
+        if (cmd === "sync_probe") throw { kind: "unreachable", raw: TIMED_OUT };
         return null;
       });
       render(<SyncTab />);
       await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-      expect(await screen.findByText("timed out after 5 s")).toBeInTheDocument();
+      expect(await screen.findByText("Your Relay didn't answer in time.")).toBeInTheDocument();
       expect(useAppStore.getState().resetProbe).not.toHaveBeenCalled();
     });
 
@@ -442,7 +530,7 @@ describe("SyncTab — on", () => {
       setup({
         email: "user@example.com",
         status: makeStatus(),
-        relayConn: { kind: "unreachable", raw: "connection refused" },
+        relayConn: { kind: "unreachable", raw: REFUSED },
       });
       const { invoke } = await import("@tauri-apps/api/core");
       vi.mocked(invoke).mockResolvedValue({});
@@ -467,15 +555,32 @@ describe("SyncTab — on", () => {
   it("update needed: the way to update leads, and an error beside it still shows", async () => {
     setup({
       email: "user@example.com",
-      status: makeStatus({ capabilityNotice: { kind: "update-required" }, lastError: "pull refused" }),
+      status: makeStatus({ capabilityNotice: { kind: "update-required" }, lastError: SERVER_ERROR }),
     });
     const setSettingsRequest = vi.fn();
     useAppStore.setState({ setSettingsRequest });
     render(<SyncTab />);
     expect(screen.getByRole("status")).toHaveTextContent("Update YapStack to keep syncing");
     expect(screen.getAllByText("Update YapStack to keep syncing")).toHaveLength(1);
-    expect(screen.getByText("pull refused")).toBeInTheDocument();
+    expect(screen.getByText("Your Relay isn't working right now.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(setSettingsRequest).toHaveBeenCalledWith("about");
+  });
+
+  it.each<[string, Partial<SyncStatus>, string]>([
+    ["an expired sign-in", { phase: "auth_expired", roster: [], lastError: EXPIRED }, "Your sign-in expired"],
+    ["an unreachable Relay", { phase: "unreachable", roster: [], lastError: DRAIN_UNREACHABLE }, "Can't reach your Relay"],
+  ])("update needed beside %s: both show, each with its action", async (_, status, title) => {
+    setup({
+      email: "user@example.com",
+      status: makeStatus({ ...status, capabilityNotice: { kind: "update-required" } }),
+    });
+    const setSettingsRequest = vi.fn();
+    useAppStore.setState({ setSettingsRequest });
+    render(<SyncTab />);
+    expect(screen.getByRole("status")).toHaveTextContent(title);
+    const row = screen.getByText("Update YapStack to keep syncing").closest("[role=alert]") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Check for updates" }));
     expect(setSettingsRequest).toHaveBeenCalledWith("about");
   });
 
@@ -492,10 +597,10 @@ describe("SyncTab — on", () => {
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("They still can't be read.")).toBeInTheDocument();
     result = () => {
-      throw "vault locked";
+      throw "database is locked";
     };
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("vault locked")).toBeInTheDocument();
+    expect(await screen.findByText("Your library is busy. Try again in a moment.")).toBeInTheDocument();
   });
 
   it("an expired sign-in offers Sign in, which opens the wizard with the email locked", async () => {
@@ -584,7 +689,7 @@ describe("SyncTab — on", () => {
       email: "user@example.com",
       status: makeStatus({
         roster: [SELF, PEER],
-        lastError: "HTTP 403 Forbidden from the relay on pull",
+        lastError: "http error: HTTP status client error (403 Forbidden)",
         capabilityNotice: {
           kind: "waiting-for-devices",
           blockers: [
@@ -602,7 +707,7 @@ describe("SyncTab — on", () => {
     expect(within(alert).getByText("old install")).toBeInTheDocument();
     // An unrelated error from the other direction is still shown next to the notice.
     expect(screen.getByText("Sync has a problem")).toBeInTheDocument();
-    expect(screen.getByText("HTTP 403 Forbidden from the relay on pull")).toBeInTheDocument();
+    expect(screen.getByText("Your Relay doesn't allow this device to do that.")).toBeInTheDocument();
     // Only the roster member gets Remove, and it is the same password-confirmed removal.
     const removes = within(alert).getAllByRole("button", { name: /^Remove / });
     expect(removes).toHaveLength(1);
@@ -629,7 +734,7 @@ describe("SyncTab — on", () => {
       }),
     });
     render(<SyncTab />);
-    expect(screen.getByText(/the relay requires at least 1\.0\.0-alpha\.13/)).toBeInTheDocument();
+    expect(screen.getByText("It needs version 1.0.0-alpha.13 or newer.")).toBeInTheDocument();
   });
 
   it("update required and the another-device nudge each get their own notice", () => {
@@ -749,11 +854,12 @@ describe("SyncTab — on", () => {
   it("shows an error with its reason and a way to try again", async () => {
     setup({
       email: "user@example.com",
-      status: makeStatus({ roster: [SELF], lastError: "relay unreachable: connection refused" }),
+      status: makeStatus({ roster: [SELF], lastError: SERVER_ERROR }),
     });
-    render(<SyncTab />);
+    const { container } = render(<SyncTab />);
     expect(screen.getByText("Sync has a problem")).toBeInTheDocument();
-    expect(screen.getByText("relay unreachable: connection refused")).toBeInTheDocument();
+    expect(screen.getByText("Your Relay isn't working right now.")).toBeInTheDocument();
+    await expectRawBehindDetails(container, SERVER_ERROR);
     vi.mocked(useAppStore.getState().refreshSyncStatus).mockClear();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(useAppStore.getState().refreshSyncStatus).toHaveBeenCalledOnce();
@@ -782,7 +888,7 @@ describe("SyncTab — on", () => {
     setup({ email: "user@example.com", status: makeStatus({ roster: [SELF, PEER] }) });
     const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      if (cmd === command) throw "relay error 500";
+      if (cmd === command) throw SERVER_ERROR;
       return null;
     });
     render(<SyncTab />);
@@ -792,7 +898,7 @@ describe("SyncTab — on", () => {
     if (password) await userEvent.type(password, "hunter22");
     await userEvent.click(within(dialog).getByRole("button", { name: confirm }));
     expect(await within(dialog).findByText(title)).toBeInTheDocument();
-    expect(within(dialog).getByText("relay error 500")).toBeInTheDocument();
+    expect(within(dialog).getByText("Your Relay isn't working right now.")).toBeInTheDocument();
     expect(useAppStore.getState().setSyncStatus).not.toHaveBeenCalled();
   });
 
@@ -800,7 +906,7 @@ describe("SyncTab — on", () => {
     setup({ email: "user@example.com", status: makeStatus() });
     const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      if (cmd === "sync_change_password") throw "wrong password";
+      if (cmd === "sync_change_password") throw "The current password is incorrect.";
       return null;
     });
     render(<SyncTab />);
@@ -811,7 +917,63 @@ describe("SyncTab — on", () => {
     await userEvent.type(within(dialog).getByLabelText("Confirm new password"), "new-secret-1");
     await userEvent.click(within(dialog).getByRole("button", { name: "Change password" }));
     expect(await within(dialog).findByText("Couldn't change your password")).toBeInTheDocument();
-    expect(within(dialog).getByText("wrong password")).toBeInTheDocument();
+    expect(within(dialog).getByText("The current password is incorrect.")).toBeInTheDocument();
+  });
+});
+
+describe("SyncTab — where focus goes", () => {
+  const on = makeStatus({ roster: [SELF, PEER] });
+  const joining = makeStatus({ roster: [SELF, { ...PEER, pending: true }] });
+  const heading = () => document.querySelector("[data-sync-heading]");
+  const click = (name: string) => userEvent.click(screen.getByRole("button", { name }));
+
+  // The real store: the result takes away the button each of these started from.
+  it.each<[string, SyncStatus, string, unknown, () => Promise<void>, string]>([
+    ["Turn off", on, "sync_disable", { ...on, syncEnabled: false }, async () => {
+      await click("Turn off");
+      await click("Turn off sync");
+    }, "Sync is off"],
+    ["Sign out", on, "sync_sign_out", null, async () => {
+      await click("Sign out");
+      await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Sign out" }));
+    }, SETUP_QUESTION],
+    ["Remove", on, "sync_remove_device", makeStatus({ roster: [SELF] }), async () => {
+      await click("Details for Work Laptop");
+      await click("Remove Work Laptop");
+      await userEvent.type(screen.getByLabelText("Your password"), "hunter22");
+      await click("Remove device");
+    }, "Up to date"],
+    ["Approve", joining, "sync_approve_device", on, async () => {
+      await click("Review Work Laptop");
+      await userEvent.click(screen.getByRole("checkbox"));
+      await click("Approve device");
+    }, "Up to date"],
+  ])("%s moves it to the status line", async (_, before, command, after, act_, title) => {
+    const { setSyncStatus, setSyncConfig } = realActions;
+    setup({ email: "user@example.com", status: before });
+    useAppStore.setState({ setSyncStatus, setSyncConfig });
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === command ? after : null));
+    render(<SyncTab />);
+    await act_();
+    await waitFor(() => expect(heading()).toHaveTextContent(title));
+    await waitFor(() => expect(heading()).toHaveFocus());
+  });
+
+  it("cancelling returns it to the button", async () => {
+    setup({ email: "user@example.com", status: on });
+    render(<SyncTab />);
+    await click("Turn off");
+    await click("Cancel");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Turn off" })).toHaveFocus());
+  });
+
+  it("closing setup returns it to the button that opened it", async () => {
+    setup({ email: "user@example.com", status: { ...on, syncEnabled: false } });
+    render(<SyncTab />);
+    await click("Turn on sync");
+    await click("Close");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Turn on sync" })).toHaveFocus());
   });
 });
 
@@ -864,7 +1026,7 @@ describe("SyncTab — audio backup row (S2)", () => {
     setup({ status: makeStatus({ audioUploadFailed: 2 }) });
     render(<SyncTab />);
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByText("database is locked")).toBeInTheDocument();
+    expect(await screen.findByText("Your library is busy. Try again in a moment.")).toBeInTheDocument();
   });
 
   it("is not shown before sync is enabled", () => {

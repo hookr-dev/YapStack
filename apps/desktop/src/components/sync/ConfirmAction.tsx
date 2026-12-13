@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Loader2, ShieldAlert } from "lucide-react";
 import {
   AlertDialog,
@@ -12,17 +12,34 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { RawDetails } from "@/components/Notice";
+import { describeSyncError } from "@/lib/syncErrors";
 import { errorText, focusSyncHeading } from "./sync-page";
 
-/// What failed, and the reason as it was reported.
+/// What failed and why, from the error as it was reported.
 export function ActionError({ title, reason }: { title: string; reason: string | null }) {
   if (!reason) return null;
+  const error = describeSyncError(reason);
   return (
     <Alert variant="destructive">
       <ShieldAlert aria-hidden />
       <AlertTitle className="line-clamp-none">{title}</AlertTitle>
-      <AlertDescription className="text-xs/4 break-words select-text">{reason}</AlertDescription>
+      <AlertDescription className="min-w-0 text-xs/4 break-words">
+        {error.reason}
+        {error.details && <RawDetails details={error.details} />}
+      </AlertDescription>
     </Alert>
+  );
+}
+
+/// Why a row's own action failed, under what the row says.
+export function InlineError({ reason }: { reason: string }) {
+  const error = describeSyncError(reason);
+  return (
+    <div role="alert" className="mt-1 space-y-1 text-xs/4 break-words text-destructive">
+      <p>{error.reason}</p>
+      {error.details && <RawDetails details={error.details} />}
+    </div>
   );
 }
 
@@ -54,7 +71,9 @@ export function ConfirmAction({
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
-  const [done, setDone] = useState(false);
+  // Set before the action starts: its result can take this dialog off the page with the row it
+  // was opened from, before anything after the action runs.
+  const acting = useRef(false);
   const [busy, setBusy] = useState(false);
   const [reason, setReason] = useState<string | null>(null);
 
@@ -62,7 +81,6 @@ export function ConfirmAction({
     if (busy) return;
     setOpen(next);
     setReason(null);
-    setDone(false);
     if (!next) onClosed?.();
   };
 
@@ -71,14 +89,15 @@ export function ConfirmAction({
     // A dialog opened from another dialog is its React child: keep the submit here.
     e.stopPropagation();
     if (busy || disabled) return;
+    acting.current = true;
     setBusy(true);
     setReason(null);
     try {
       await onConfirm();
-      setDone(true);
       setOpen(false);
       onClosed?.();
     } catch (err) {
+      acting.current = false;
       setReason(errorText(err));
     } finally {
       setBusy(false);
@@ -91,7 +110,8 @@ export function ConfirmAction({
       <AlertDialogContent
         onCloseAutoFocus={(e) => {
           // The control that opened this usually goes with what it changed.
-          if (!done) return;
+          if (!acting.current) return;
+          acting.current = false;
           e.preventDefault();
           focusSyncHeading();
         }}

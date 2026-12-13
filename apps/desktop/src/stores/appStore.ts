@@ -2257,6 +2257,18 @@ function createAppStore() {
         // clears the email deliberately through its OWN path (handleSignOut →
         // setSyncConfig({ email: null })), not through a status poll.
         const prev = get().syncConfig;
+        // Unreadable changes stay held while sync is off, but only a running drain counts
+        // them, so the status says 0. Keep the last count for the same account.
+        const held = get().syncStatus;
+        if (
+          status?.email &&
+          !status.syncEnabled &&
+          held?.email === status.email &&
+          held.serverUrl === status.serverUrl &&
+          (held.cryptoQuarantined ?? 0) > (status.cryptoQuarantined ?? 0)
+        ) {
+          status = { ...status, cryptoQuarantined: held.cryptoQuarantined };
+        }
         set({
           syncStatus: status,
           ...(status

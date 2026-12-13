@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Dialog,
   DialogClose,
@@ -47,17 +47,19 @@ export function DeviceApprovalDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verified, setVerified] = useState(false);
-  const [approved, setApproved] = useState(false);
+  // Set before approving: the result takes this dialog off the page with the request.
+  const approving = useRef(false);
 
   const handleApprove = async () => {
+    approving.current = true;
     setBusy(true);
     setError(null);
     try {
       const status = await syncCommands.approveDevice(device.fingerprint);
       setSyncStatus(status);
-      setApproved(true);
       setOpen(false);
     } catch (e) {
+      approving.current = false;
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -84,8 +86,8 @@ export function DeviceApprovalDialog({
       <DialogContent
         className="sm:max-w-md"
         onCloseAutoFocus={(e) => {
-          // Approving takes the Review button away with the request.
-          if (!approved) return;
+          if (!approving.current) return;
+          approving.current = false;
           e.preventDefault();
           focusSyncHeading();
         }}

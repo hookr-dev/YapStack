@@ -118,13 +118,13 @@ export function pendingPeerDevices(status: SyncStatus | null): DeviceRosterEntry
 
 /** True once the relay's device index lists THIS device as approved. Not the opposite of
  *  {@link isSelfPending}: when the index can't be read, neither is known. */
-export function isSelfApproved(status: SyncStatus | null): boolean {
+export function isSelfApproved(status: Pick<SyncStatus, "roster"> | null): boolean {
   return (status?.roster ?? []).some((d) => d.isSelf && !d.pending);
 }
 
 /** True while THIS device is enrolled but not yet approved by an existing device — it
  *  must wait (and cannot turn on sync) until then. */
-export function isSelfPending(status: SyncStatus | null): boolean {
+export function isSelfPending(status: Pick<SyncStatus, "roster"> | null): boolean {
   return (status?.roster ?? []).some((d) => d.isSelf && d.pending);
 }
 

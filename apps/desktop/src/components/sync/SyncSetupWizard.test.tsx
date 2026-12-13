@@ -76,6 +76,12 @@ function makeStatus(overrides: Partial<SyncStatus> = {}): SyncStatus {
   };
 }
 
+// Exactly what Rust and the relay send.
+const UNAUTHORIZED = 'relay error 401: {"code":"unauthorized","message":"invalid credentials"}';
+const REFUSED =
+  "error sending request for url (https://bad.example/sync/info): client error (Connect): tcp connect error: Connection refused (os error 61)";
+const SEND_FAILED = "error sending request for url (https://relay.example.com/devices)";
+
 const OK_CONN = (url: string): RelayConnState => ({
   kind: "ok",
   engineVersion: "0.16.3",
@@ -194,17 +200,19 @@ describe("SyncSetupWizard — server step", () => {
     expect(within(dialog()).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
   });
 
-  it("shows the verbatim failure with a use-anyway escape hatch", async () => {
+  it("says why it failed, with a use-anyway escape hatch", async () => {
     setup({ serverUrl: "" });
     const { dialog } = renderWizard("join");
     await userEvent.type(within(dialog()).getByLabelText("Relay address"), "https://bad.example");
     act(() => {
       useAppStore.setState({
-        relayConn: { kind: "unreachable", raw: "connection refused (os error 61)" },
+        relayConn: { kind: "unreachable", raw: REFUSED },
       });
     });
     expect(within(dialog()).getByText("Can't reach that Relay")).toBeInTheDocument();
-    expect(within(dialog()).getByRole("alert").textContent).toBe("connection refused (os error 61)");
+    expect(within(dialog()).getByRole("alert")).toHaveTextContent("Nothing answered at your Relay's address.");
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Details" }));
+    expect(within(dialog()).getByText(REFUSED)).toBeInTheDocument();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Use this address anyway/ }));
     expect(useAppStore.getState().syncConfig.serverUrl).toBe("https://bad.example");
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
@@ -253,7 +261,7 @@ describe("SyncSetupWizard — sign in", () => {
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "sync_login_begin") return { saltMismatch: false };
-      if (cmd === "sync_login_finish") throw "relay error 401: invalid credentials";
+      if (cmd === "sync_login_finish") throw "Incorrect password.";
       return null;
     });
     await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
@@ -261,7 +269,7 @@ describe("SyncSetupWizard — sign in", () => {
     await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "wrong");
     await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
     expect(await within(dialog()).findByText("Couldn't sign in")).toBeInTheDocument();
-    expect(within(dialog()).getByText("relay error 401: invalid credentials")).toBeInTheDocument();
+    expect(within(dialog()).getByText("Incorrect password.")).toBeInTheDocument();
   });
 
   it("after a recovery sign-in, offers a new password before moving on", async () => {
@@ -336,16 +344,32 @@ describe("SyncSetupWizard — sign in", () => {
     expect(within(dialog()).getByText(/keeps in step with your other device/)).toBeInTheDocument();
   });
 
-  it("surfaces a turn-on failure verbatim and stays on the step", async () => {
+  it("surfaces a turn-on failure and stays on the step", async () => {
     setup({ email: "user@example.com", status: makeStatus() });
     const { dialog } = renderWizard();
     invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === "sync_enable") throw new Error("cutover failed: disk full");
+      if (cmd === "sync_enable") throw new Error("cutover staging prep failed (live DB untouched): VACUUM INTO staging: database or disk is full");
       return null;
     });
     await userEvent.click(within(dialog()).getByRole("button", { name: "Turn on sync" }));
-    expect(await within(dialog()).findByText("cutover failed: disk full")).toBeInTheDocument();
+    expect(await within(dialog()).findByText("This computer's disk is full.")).toBeInTheDocument();
     expect(within(dialog()).getByRole("button", { name: "Turn on sync" })).toBeInTheDocument();
+    expect(within(dialog()).queryByRole("button", { name: "Sign in again" })).not.toBeInTheDocument();
+  });
+
+  it("turning on sync with a sign-in the Relay turns down offers signing in again", async () => {
+    setup({ email: "user@example.com", status: makeStatus() });
+    const { dialog } = renderWizard();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_enable") throw UNAUTHORIZED;
+      return null;
+    });
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Turn on sync" }));
+    expect(
+      await within(dialog()).findByText("Your Relay didn't accept this device's sign-in."),
+    ).toBeInTheDocument();
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Sign in again" }));
+    expect(within(dialog()).getByRole("heading", { name: "Sign in again" })).toBeInTheDocument();
   });
 });
 
@@ -412,6 +436,67 @@ describe("SyncSetupWizard — approval step", () => {
 });
 
 describe("SyncSetupWizard — approval can't be checked", () => {
+  it.each([
+    ["failed", SEND_FAILED],
+    ["came back empty", null],
+  ])("signing in when the first check %s waits for the Relay instead of moving on", async (_, lastError) => {
+    setup({ serverUrl: "https://relay.example.com", relayConn: OK_CONN("https://relay.example.com") });
+    const { dialog } = renderWizard("join");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_login_finish") return makeStatus({ roster: [], lastError });
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
+    expect(await within(dialog()).findByText("Checking this device")).toBeInTheDocument();
+    expect(within(dialog()).queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
+    // Nothing is claimed about who could approve it.
+    expect(within(dialog()).queryByText(/approve this one/)).not.toBeInTheDocument();
+    act(() => useAppStore.setState({ syncStatus: makeStatus() }));
+    expect(await within(dialog()).findByRole("button", { name: "Turn on sync" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["failed", SEND_FAILED],
+    ["came back empty", null],
+  ])("opening setup when the first check %s doesn't count as approved", (_, lastError) => {
+    setup({ email: "user@example.com", status: makeStatus({ syncEnabled: false, roster: [], lastError }) });
+    const { dialog } = renderWizard();
+    expect(within(dialog()).getByText("Checking this device")).toBeInTheDocument();
+    expect(within(dialog()).queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
+  });
+
+  it("a sign-in the Relay won't renew is said once, with the way out", () => {
+    const waiting = makeStatus({ roster: [{ ...SELF, pending: true }, PEER] });
+    setup({ email: "user@example.com", status: waiting });
+    const { dialog } = renderWizard();
+    act(() => {
+      useAppStore.setState({
+        syncStatus: { ...waiting, phase: "auth_expired", roster: [], lastError: "Your sign-in expired. Sign in again." },
+      });
+    });
+    expect(within(dialog()).getAllByText(/sign-in expired/)).toHaveLength(1);
+    expect(within(dialog()).getByRole("button", { name: "Sign in again" })).toBeInTheDocument();
+  });
+
+  it("a dropped connection keeps naming who can approve, and asks for nothing", () => {
+    const waiting = makeStatus({ roster: [{ ...SELF, pending: true }, PEER] });
+    setup({ email: "user@example.com", status: waiting });
+    const { dialog } = renderWizard();
+    act(() => {
+      useAppStore.setState({ syncStatus: { ...waiting, roster: [], lastError: SEND_FAILED } });
+    });
+    expect(within(dialog()).getByText(/On Work Laptop, open Settings/)).toBeInTheDocument();
+    expect(within(dialog()).queryByText(/nothing can approve/)).not.toBeInTheDocument();
+    expect(within(dialog()).getByText("Your Relay couldn't be reached.")).toBeInTheDocument();
+    // It keeps checking by itself, and signing in again wouldn't help.
+    expect(within(dialog()).queryByRole("button", { name: "Sign in again" })).not.toBeInTheDocument();
+  });
+
   it("doesn't take an empty device list for an approval, and offers signing in again", async () => {
     setup({
       serverUrl: "https://relay.example.com",
@@ -421,11 +506,11 @@ describe("SyncSetupWizard — approval can't be checked", () => {
     const { dialog } = renderWizard();
     act(() => {
       useAppStore.setState({
-        syncStatus: makeStatus({ roster: [], lastError: "relay error 401: token expired" }),
+        syncStatus: makeStatus({ roster: [], lastError: UNAUTHORIZED }),
       });
     });
     expect(within(dialog()).queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
-    expect(within(dialog()).getByText("relay error 401: token expired")).toBeInTheDocument();
+    expect(within(dialog()).getByText("Your Relay didn't accept this device's sign-in.")).toBeInTheDocument();
     await userEvent.click(within(dialog()).getByRole("button", { name: "Sign in again" }));
     expect(within(dialog()).getByLabelText("Email")).toHaveValue("user@example.com");
   });
@@ -433,7 +518,7 @@ describe("SyncSetupWizard — approval can't be checked", () => {
 
 describe("SyncSetupWizard — expired session re-login", () => {
   it("doesn't turn sync on by itself where it was off", async () => {
-    setup({ serverUrl: "https://relay.example.com", email: "user@example.com", status: makeStatus({ roster: [], lastError: "relay error 401" }) });
+    setup({ serverUrl: "https://relay.example.com", email: "user@example.com", status: makeStatus({ roster: [], lastError: UNAUTHORIZED }) });
     const { dialog } = renderWizard("sign-in");
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "sync_login_begin") return { saltMismatch: false };
@@ -480,7 +565,7 @@ describe("SyncSetupWizard — expired session re-login", () => {
     });
     await signInAgain(dialog);
     expect(await within(dialog()).findByRole("button", { name: "Turn on sync" })).toBeEnabled();
-    expect(within(dialog()).getByText(/database is locked/)).toBeInTheDocument();
+    expect(within(dialog()).getByText("Your library is busy. Try again in a moment.")).toBeInTheDocument();
     expect(within(dialog()).queryByText("You're signed in")).not.toBeInTheDocument();
   });
 

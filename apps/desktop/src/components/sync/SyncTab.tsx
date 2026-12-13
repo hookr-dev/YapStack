@@ -20,22 +20,24 @@ import {
   deriveAudioBackup,
   formatBytes,
   isCommandNotFound,
-  isSelfApproved,
   isSelfPending,
   syncCommands,
   type AudioCacheStats,
   type DeviceRosterEntry,
   type SyncStatus,
 } from "@/lib/sync";
+import { RawDetails } from "@/components/Notice";
 import { deriveSyncHealth } from "@/lib/syncDisplay";
-import { ActionError, ConfirmAction } from "./ConfirmAction";
+import { describeSyncError } from "@/lib/syncErrors";
+import { ActionError, ConfirmAction, InlineError } from "./ConfirmAction";
 import { SelfHostingLink } from "./SelfHostingLink";
 import { SETUP_QUESTION, SetupChoices } from "./SetupChoices";
 import { SyncDevices } from "./SyncDevices";
 import { SyncSetupWizard, type WizardStart } from "./SyncSetupWizard";
 import { SyncStatusCard, type SyncStage } from "./SyncStatusCard";
-import { errorText, hostOf } from "./sync-page";
+import { errorText, focusSyncHeading, hostOf } from "./sync-page";
 import { useAttempt } from "./useAttempt";
+import { useKnownDevices, type KnownDevices } from "./useKnownDevices";
 
 /** Idle refresh cadence for the page — the status poll and the downloaded-audio row
  *  share it so the whole page moves on one clock. */
@@ -63,7 +65,21 @@ export function SyncTab() {
     open: false,
     start: "auto",
   });
-  const openWizard = (start: WizardStart) => setWizard({ open: true, start });
+  const wizardOpener = useRef<Element | null>(null);
+  const openWizard = (start: WizardStart) => {
+    wizardOpener.current = document.activeElement;
+    setWizard({ open: true, start });
+  };
+  const focusAfterWizard = () => {
+    const opener = wizardOpener.current;
+    // What opened it is often gone, replaced by the state setup led to. On a Mac, clicking a
+    // button doesn't focus it, so what had focus may be something else.
+    if (opener instanceof HTMLButtonElement && opener.isConnected) {
+      opener.focus();
+    } else {
+      focusSyncHeading();
+    }
+  };
 
   useEffect(() => {
     void refreshSyncStatus();
@@ -94,7 +110,7 @@ export function SyncTab() {
     return () => window.clearInterval(id);
   }, [signedIn, phase, refreshSyncStatus]);
 
-  const roster = useLastKnownRoster(syncStatus);
+  const devices = useKnownDevices(syncStatus);
 
   const removeDevice = async (device: DeviceRosterEntry, password: string) => {
     setSyncStatus(await syncCommands.removeDevice(device.fingerprint, password));
@@ -148,6 +164,7 @@ export function SyncTab() {
       open={wizard.open}
       start={wizard.start}
       onOpenChange={(open) => setWizard((w) => ({ ...w, open }))}
+      onClosed={focusAfterWizard}
     />
   );
 
@@ -177,11 +194,11 @@ export function SyncTab() {
     );
   }
 
-  const stage = stageOf(syncStatus);
+  const stage = stageOf(syncStatus, devices);
   const health = deriveSyncHealth({ conn: relayConn, status: syncStatus, signedIn, syncEnabled });
   // Only an approved device may approve or remove others.
   const onRemoveDevice =
-    stage === "removed" || stage === "waiting" || stage === "unknown" ? undefined : removeDevice;
+    devices.removed || isSelfPending(devices) ? undefined : removeDevice;
   const signOutButton = (
     <SignOut
       label="Sign out"
@@ -201,6 +218,7 @@ export function SyncTab() {
         stage={stage}
         status={syncStatus}
         health={health}
+        devices={devices}
         signOut={signOutButton}
         onOpenWizard={openWizard}
         onRemoveDevice={onRemoveDevice}
@@ -208,14 +226,12 @@ export function SyncTab() {
 
       {syncStatus && (
         <SyncDevices
-          roster={roster}
+          roster={devices.roster}
           status={syncStatus}
           emptyText={
             phase === "auth_expired"
               ? "Sign in again to see your devices."
-              : stage === "unknown"
-                ? "Your devices show here once sync can be checked."
-                : "Your devices show here once your Relay answers."
+              : "Your devices show here once they can be checked."
           }
           onRemove={onRemoveDevice}
         />
@@ -278,33 +294,14 @@ export function SyncTab() {
   );
 }
 
-function stageOf(status: SyncStatus | null): SyncStage {
+function stageOf(status: SyncStatus | null, devices: KnownDevices): SyncStage {
   if (!status) return "checking";
-  if (status.removed) return "removed";
-  if (isSelfPending(status)) return "waiting";
+  if (devices.removed) return "removed";
   if (status.syncEnabled) return "on";
-  // Off, and the Relay's device list couldn't be read: this device may still be waiting for
-  // approval or have been removed, so don't offer Turn on sync as if it were ready.
-  if (status.lastError && !isSelfApproved(status)) return "unknown";
+  if (status.phase === "auth_expired") return "expired";
+  if (isSelfPending(devices)) return "waiting";
+  // Off is this device's own setting, so it's known even while the Relay can't be read.
   return "paused";
-}
-
-/**
- * The device list as last read for this account. A status taken while the Relay can't be
- * read carries an empty list; showing that would drop every device, and close a dialog open
- * on one of them, each time the connection blips.
- */
-function useLastKnownRoster(status: SyncStatus | null): DeviceRosterEntry[] {
-  const account = status ? `${status.serverUrl} ${status.email}` : null;
-  const [known, setKnown] = useState<{ account: string | null; roster: DeviceRosterEntry[] }>({
-    account: null,
-    roster: [],
-  });
-  const fresh = status && status.roster.length > 0 ? status.roster : null;
-  if (fresh && (known.roster !== fresh || known.account !== account)) {
-    setKnown({ account, roster: fresh });
-  }
-  return fresh ?? (known.account === account ? known.roster : []);
 }
 
 /** The saved sign-in couldn't be read, so "signed out" below may be wrong. */
@@ -315,9 +312,11 @@ function StatusCheckFailed({ reason, onRetry }: { reason: string; onRetry: () =>
       <div role="alert">
         <SettingRow
           label="Can't check sync"
-          description={<span className="break-words select-text">{reason}</span>}
+          description={describeSyncError(reason).reason}
           control={<RetryButton busy={retry.busy} onClick={retry.run} />}
-        />
+        >
+          <RawDetails details={reason} />
+        </SettingRow>
       </div>
     </SettingsSection>
   );
@@ -403,11 +402,7 @@ function RecordingsSection({ status }: { status: SyncStatus }) {
             audio.state === "failed" && <RetryButton busy={retry.busy} onClick={retry.run} />
           }
         >
-          {retry.reason && (
-            <p role="alert" className="mt-1 text-xs/4 break-words text-destructive select-text">
-              {retry.reason}
-            </p>
-          )}
+          {retry.reason && <InlineError reason={retry.reason} />}
         </SettingRow>
       )}
       {showDownloads && (

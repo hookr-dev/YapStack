@@ -8,26 +8,31 @@ import {
   formatBytes,
   formatDeviceLastSeen,
   formatLastSynced,
+  isSelfPending,
   syncCommands,
   type DeviceRosterEntry,
   type RelayProbeError,
   type SyncStatus,
 } from "@/lib/sync";
+import { RawDetails } from "@/components/Notice";
 import type { SyncDisplay } from "@/lib/syncDisplay";
+import { describeSyncError } from "@/lib/syncErrors";
 import { useAppStore } from "@/stores/appStore";
 import { cn } from "@/lib/utils";
+import { InlineError } from "./ConfirmAction";
 import { RemoveDevice } from "./SyncDevices";
 import type { WizardStart } from "./SyncSetupWizard";
 import { approvalInstruction, errorText, hostOf, platformName } from "./sync-page";
 import { useAttempt } from "./useAttempt";
+import type { KnownDevices } from "./useKnownDevices";
 
 /// Where this signed-in device stands, before how well sync is doing.
-export type SyncStage = "checking" | "removed" | "waiting" | "unknown" | "paused" | "on";
+export type SyncStage = "checking" | "removed" | "expired" | "waiting" | "paused" | "on";
 
 interface Line {
   title: string;
   detail?: ReactNode;
-  /** The error as it was reported. */
+  /** The error as it was reported, to be put in plain words. */
   reason?: string | null;
   actions?: ReactNode;
 }
@@ -38,6 +43,7 @@ export function SyncStatusCard({
   stage,
   status,
   health,
+  devices,
   signOut,
   onOpenWizard,
   onRemoveDevice,
@@ -45,6 +51,7 @@ export function SyncStatusCard({
   stage: SyncStage;
   status: SyncStatus | null;
   health: SyncDisplay;
+  devices: KnownDevices;
   signOut: ReactNode;
   onOpenWizard: (start: WizardStart) => void;
   onRemoveDevice?: (device: DeviceRosterEntry, password: string) => Promise<void>;
@@ -98,24 +105,20 @@ export function SyncStatusCard({
       case "waiting":
         return {
           title: "Waiting for approval",
-          detail: approvalInstruction(status),
+          detail: approvalInstruction(devices),
           actions: (
             <Button size="compact" onClick={() => onOpenWizard("auto")}>
               Show codes
             </Button>
           ),
         };
-      case "unknown":
+      case "expired":
         return {
-          title: "Can't check sync",
-          detail: "If trying again doesn't help, sign in again.",
-          reason: status?.lastError,
-          actions: (
-            <>
-              {tryAgain}
-              {signInAgain("secondary")}
-            </>
-          ),
+          title: "Your sign-in expired",
+          detail: isSelfPending(devices)
+            ? "Sign in again to finish adding this device."
+            : "Sync is off. Sign in again before turning it on.",
+          actions: signInAgain("default"),
         };
       case "paused":
         return {
@@ -132,6 +135,11 @@ export function SyncStatusCard({
     }
   };
 
+  // Title and detail already say that it can't be reached; the reason is for anything beyond
+  // that.
+  const unreachable =
+    probeReason ?? status?.lastError ?? ("raw" in relayConn ? relayConn.raw : null);
+
   const healthLine = (): Line => {
     const pending = status?.pendingEntries ?? 0;
     switch (health.state) {
@@ -139,7 +147,7 @@ export function SyncStatusCard({
         return {
           title: "Can't reach your Relay",
           detail: `Changes made here wait until ${hostOf(serverUrl)} answers.`,
-          reason: probeReason ?? status?.lastError ?? ("raw" in relayConn ? relayConn.raw : null),
+          reason: unreachable,
           actions: tryAgain,
         };
       case "auth-expired":
@@ -179,13 +187,17 @@ export function SyncStatusCard({
 
   const stopped = stage !== "on";
   const line = stageLine() ?? healthLine();
-  const unreadable = status && stage === "on" ? (status.cryptoQuarantined ?? 0) : 0;
+  const unreadable = status?.cryptoQuarantined ?? 0;
+  // Sync off, and the Relay's device list couldn't be read. That doesn't change what the line
+  // above says, so it gets its own.
+  const checkError =
+    (stage === "paused" || stage === "waiting") && status?.lastError ? status.lastError : null;
   const unreadableLeads = !stopped && health.state === "quarantined";
 
   return (
     <SettingsSection id="sync">
       {unreadableLeads ? (
-        <UnreadableChanges count={unreadable} heading />
+        <UnreadableChanges count={unreadable} syncing heading />
       ) : (
         <StatusRow
           heading
@@ -206,7 +218,21 @@ export function SyncStatusCard({
       {stage === "on" && health.state === "update-needed" && status?.lastError && (
         <StatusRow alert icon={<ProblemIcon destructive />} title="Sync has a problem" reason={status.lastError} actions={tryAgain} />
       )}
-      {!unreadableLeads && unreadable > 0 && <UnreadableChanges count={unreadable} />}
+      {checkError && (
+        <StatusRow
+          icon={<ProblemIcon />}
+          title={
+            stage === "waiting" ? "Couldn't check for the approval" : "Couldn't check your devices"
+          }
+          reason={checkError}
+          actions={
+            describeSyncError(checkError).kind === "auth" ? signInAgain("secondary") : tryAgain
+          }
+        />
+      )}
+      {!unreadableLeads && unreadable > 0 && (
+        <UnreadableChanges count={unreadable} syncing={stage === "on"} />
+      )}
       {status && stage !== "removed" && (
         <UpdateNotices
           status={status}
@@ -222,7 +248,7 @@ const STAGE_ICON = {
   checking: "refresh",
   removed: "device-alert",
   waiting: "device-alert",
-  unknown: "cloud-alert",
+  expired: "cloud-alert",
   paused: "cloud-off",
 } as const;
 
@@ -257,6 +283,7 @@ function StatusRow({
   alert,
   children,
 }: Line & { icon: ReactNode; heading?: boolean; alert?: boolean; children?: ReactNode }) {
+  const error = reason ? describeSyncError(reason) : null;
   return (
     <div
       role={alert ? "alert" : undefined}
@@ -278,10 +305,13 @@ function StatusRow({
               {detail}
             </p>
           )}
-          {reason && (
-            <p className="mt-1 max-w-[60ch] text-xs/4 break-words text-muted-foreground select-text">
-              {reason}
-            </p>
+          {error && (
+            <div className="mt-0.5 max-w-[60ch] space-y-1 text-xs/4 text-muted-foreground">
+              {error.kind !== "unreachable" || !detail ? (
+                <p className="text-pretty break-words">{error.reason}</p>
+              ) : null}
+              {error.details && <RawDetails details={error.details} />}
+            </div>
           )}
           {children}
         </div>
@@ -308,7 +338,16 @@ function SendProgress({ status }: { status: SyncStatus | null }) {
 
 /// Changes from other devices that couldn't be decrypted here. It can't be
 /// dismissed: the count can mean tampering.
-function UnreadableChanges({ count, heading }: { count: number; heading?: boolean }) {
+function UnreadableChanges({
+  count,
+  syncing,
+  heading,
+}: {
+  count: number;
+  /** Off, they can't be tried again: that needs sync's keys in use. */
+  syncing: boolean;
+  heading?: boolean;
+}) {
   const refreshSyncStatus = useAppStore((s) => s.refreshSyncStatus);
   const [stillUnreadable, setStillUnreadable] = useState(false);
   const retry = useAttempt(async () => {
@@ -328,19 +367,25 @@ function UnreadableChanges({ count, heading }: { count: number; heading?: boolea
         <>
           {one ? "It came from another device and is" : "They came from your other devices and are"}{" "}
           kept. A device's key may not have arrived yet or, rarely, something was tampered with on
-          the way. Try again once every device is approved.
+          the way.{" "}
+          {syncing
+            ? "Try again once every device is approved."
+            : "Turn on sync to try again."}
         </>
       }
       actions={
-        <Button size="compact" variant="secondary" disabled={retry.busy} onClick={retry.run}>
-          {retry.busy ? <Spinner /> : <RefreshCw aria-hidden />}
-          Try again
-        </Button>
+        syncing && (
+          <Button size="compact" variant="secondary" disabled={retry.busy} onClick={retry.run}>
+            {retry.busy ? <Spinner /> : <RefreshCw aria-hidden />}
+            Try again
+          </Button>
+        )
       }
     >
-      {(retry.reason || stillUnreadable) && (
-        <p role="alert" className="mt-1 text-xs/4 break-words text-destructive select-text">
-          {retry.reason ?? (one ? "It still can't be read." : "They still can't be read.")}
+      {retry.reason && <InlineError reason={retry.reason} />}
+      {stillUnreadable && (
+        <p role="alert" className="mt-1 text-xs/4 text-destructive">
+          {one ? "It still can't be read." : "They still can't be read."}
         </p>
       )}
     </StatusRow>
@@ -387,7 +432,7 @@ function UpdateNotices({
             alert
             icon={icon}
             title="Your Relay asks for a newer YapStack"
-            detail={status.versionAdvisory.raw}
+            detail={`It needs version ${status.versionAdvisory.minClientVersion} or newer.`}
             actions={<CheckForUpdates />}
           />
         )}
