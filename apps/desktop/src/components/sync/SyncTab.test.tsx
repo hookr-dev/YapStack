@@ -668,6 +668,9 @@ describe("SyncTab — on", () => {
     const dialog = screen.getByRole("alertdialog");
     const confirm = within(dialog).getByRole("button", { name: "Remove device" });
     expect(confirm).toBeDisabled();
+    // Whether a new sign-in can read before it's approved depends on the relay, so this doesn't say.
+    expect(within(dialog).getByText(/change your password too\.$/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/read new changes/)).toBeNull();
     await userEvent.type(within(dialog).getByLabelText("Your password"), "hunter22");
     await userEvent.click(confirm);
     await waitFor(() =>

@@ -168,7 +168,7 @@ export function RemoveDevice({
         </Button>
       }
       title={`Remove ${name}?`}
-      description="It's signed out and can't send changes, but keeps what it already has. If someone else has it and knows your password, change your password too, or they can sign in and read new changes."
+      description="It's signed out and can't send changes, but keeps what it already has. If someone else has it and knows your password, change your password too."
       confirmLabel="Remove device"
       failure="Couldn't remove it"
       destructive
