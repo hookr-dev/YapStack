@@ -133,7 +133,8 @@ jobs:
           mkdir -p apps/desktop/src-tauri/binaries
           touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-aarch64-apple-darwin
           touch apps/desktop/src-tauri/binaries/libwebgpu_dawn.dylib
-          touch apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp apps/desktop/src-tauri/binaries/yapstack-mcp-aarch64-apple-darwin
 
       - name: Clippy (desktop, sync)
         run: cargo clippy -p yapstack-desktop --features sync --all-targets -- -D warnings
