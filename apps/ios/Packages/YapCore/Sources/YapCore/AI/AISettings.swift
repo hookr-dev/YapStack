@@ -246,6 +246,14 @@ public final class AISettings {
         slots.filter { DictationSlot.shippedAISlotIDs.contains($0.id) && $0.model == .off }
     }
 
+    /// The default model the Use it step starts on: the stored one, or for a first provider the
+    /// newest of its default family, else the first model offered up front.
+    public func startingDefault(for provider: AIProvider) -> ModelRef? {
+        config.defaultModel ?? ModelCatalogue.catalogue(for: provider).defaultModel.map {
+            ModelRef(kind: provider.kind, label: provider.label, model: $0)
+        }
+    }
+
     /// The "Use it" step. Ticking the dictation box is the consent to send dictated text: only
     /// then do the offered slots follow the dictation default.
     public func useIt(defaultModel: ModelRef?, forDictation: Bool) {

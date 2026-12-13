@@ -156,6 +156,25 @@ struct AISettingsTests {
         #expect(ai.config.recents?.map(\.label) == ["Work", "Work", "Work"])
     }
 
+    @Test func connectingAnotherProviderKeepsTheDefaultModel() {
+        let ai = settings()
+        let first = AIProvider(
+            id: "p", kind: .openai, label: "OpenAI", baseURL: "https://api.openai.com/v1", availableModels: ["gpt-6-luna"]
+        )
+        let second = AIProvider(
+            id: "q", kind: .ollama, label: "Ollama", baseURL: "http://localhost:11434/v1", availableModels: ["llama3.2"]
+        )
+        let luna = ModelRef(kind: .openai, label: "OpenAI", model: "gpt-6-luna")
+
+        ai.seed(AIConfig(providers: [first]))
+        #expect(ai.startingDefault(for: first) == luna)
+        ai.useIt(defaultModel: ai.startingDefault(for: first), forDictation: false)
+
+        ai.seed(AIConfig(providers: [first, second], defaultModel: ai.config.defaultModel))
+        ai.useIt(defaultModel: ai.startingDefault(for: second), forDictation: false)
+        #expect(ai.config.defaultModel == luna)
+    }
+
     @Test func useItIsTheConsentForDictation() {
         let ai = settings()
         let ref = ModelRef(kind: .openai, label: "OpenAI", model: "gpt-5.4-mini")

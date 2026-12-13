@@ -149,6 +149,8 @@ struct ModelPickerList: View {
                 NavigationLink("Manage providers") { AIProvidersView() }
             }
         }
+        // Section headings are shorter than the default minimum; every other row is taller.
+        .environment(\.defaultMinListRowHeight, 1)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, prompt: "Search all models or type a model id")
@@ -358,6 +360,8 @@ struct ModelPickerList: View {
                 Text(heading)
                     .font(.footnote)
                     .foregroundStyle(.inkSecondary)
+                    .padding(.top, 12)
+                    .listRowInsets(.vertical, 0)
                     .listRowSeparator(.hidden, edges: .bottom)
                     .accessibilityAddTraits(.isHeader)
             }

@@ -3,8 +3,8 @@ import SwiftUI
 import YapCore
 
 /// `-seedAI YES` fills the AI settings with providers in each state, for screenshots. Nothing
-/// is written to disk or the Keychain. `-seedModels stale|fresh|one|none` gives the picker one
-/// OpenAI account with an old list, a current one or no text models, or an Ollama server with
+/// is written to disk or the Keychain. `-seedModels stale|fresh|newest|one|none` gives the picker
+/// one OpenAI account with an old list, a current one, no recommended models or no text models, or an Ollama server with
 /// one model. `-seedAddress <url>` is where that provider's checks go.
 @MainActor
 enum AISeed {
@@ -68,6 +68,11 @@ private extension AISeed {
                 ], Date())],
                 defaultModel: ref("gpt-6-luna"),
                 recents: [ref("gpt-6-luna"), ref("gpt-5.4-mini")]
+            )
+        case "newest":
+            return AIConfig(
+                providers: [openAI(["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.2", "gpt-4o", "chat-latest"], Date())],
+                defaultModel: ref("gpt-5.5")
             )
         case "one":
             return AIConfig(

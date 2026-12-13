@@ -249,15 +249,60 @@ public enum ModelCatalogue {
         .map(\.model)
     }
 
-    private static func idOrder(_ a: CatalogueModel, _ b: CatalogueModel) -> ComparisonResult {
-        a.id.compare(b.id, options: [.numeric, .caseInsensitive])
+    /// The marks that separate the parts of an id, in the order they sort: before digits and
+    /// letters.
+    private static let idMarks = Array("_-:./".unicodeScalars)
+
+    /// A run of digits without its leading zeros, or the rank of one other character.
+    private enum IDPart: Equatable {
+        case number([Unicode.Scalar])
+        case character(Int)
+
+        /// Where the part sorts against one of the other case.
+        var rank: Int {
+            switch self {
+            case .number: ModelCatalogue.idMarks.count + Int(("0" as Unicode.Scalar).value)
+            case let .character(rank): rank
+            }
+        }
+    }
+
+    private static func idParts(_ id: String) -> [IDPart] {
+        var parts: [IDPart] = []
+        var scalars = id.lowercased().unicodeScalars[...]
+        while let scalar = scalars.first {
+            let digits = scalars.prefix { ("0"..."9").contains($0) }
+            if digits.isEmpty {
+                parts.append(.character(idMarks.firstIndex(of: scalar) ?? idMarks.count + Int(scalar.value)))
+                scalars.removeFirst()
+            } else {
+                parts.append(.number(Array(digits.drop { $0 == "0" })))
+                scalars = scalars[digits.endIndex...]
+            }
+        }
+        return parts
+    }
+
+    /// True when `a` sorts before `b`, the same way on every platform: ignoring case, numbers by
+    /// value, `idMarks` before digits and letters, and a shorter id before one it starts. Ids
+    /// that differ only in case or leading zeros sort by code unit. The desktop's `compareIds`.
+    private static func idPrecedes(_ a: String, _ b: String) -> Bool {
+        let x = idParts(a), y = idParts(b)
+        for (p, q) in zip(x, y) where p != q {
+            if case let .number(m) = p, case let .number(n) = q {
+                return m.count != n.count ? m.count < n.count : m.lexicographicallyPrecedes(n)
+            }
+            return p.rank < q.rank
+        }
+        return x.count != y.count ? x.count < y.count : a.utf16.lexicographicallyPrecedes(b.utf16)
     }
 
     private static let newestCount = 3
 
     /// What to show first when no family can be: one plain id from each of the newest
     /// `olderPatterns` with one, the shortest id and then the highest. When no pattern matches,
-    /// the first models there are.
+    /// the first plain ids, else the first models the provider hasn't retired, else the first
+    /// there are.
     private static func newestAvailable(_ rules: Rules, _ models: [CatalogueModel]) -> [CatalogueModel] {
         let plain = models.filter { model in
             !matches(snapshot, model.id) && !isRetired(rules, model.id)
@@ -266,11 +311,13 @@ public enum ModelCatalogue {
         var picked: [CatalogueModel] = []
         for pattern in rules.older where picked.count < newestCount {
             let best = plain.filter { matches(pattern, $0.id) && !picked.contains($0) }.min { a, b in
-                a.id.count != b.id.count ? a.id.count < b.id.count : idOrder(a, b) == .orderedDescending
+                a.id.count != b.id.count ? a.id.count < b.id.count : idPrecedes(b.id, a.id)
             }
             if let best { picked.append(best) }
         }
-        return picked.isEmpty ? Array((plain.isEmpty ? models : plain).prefix(newestCount)) : picked
+        if !picked.isEmpty { return picked }
+        let running = models.filter { !isRetired(rules, $0.id) }
+        return Array(([plain, running, models].first { !$0.isEmpty } ?? []).prefix(newestCount))
     }
 
     /// The catalogue's name for a model, or its id.
@@ -314,7 +361,7 @@ public enum ModelCatalogue {
             }
         }
 
-        let byID = { (a: CatalogueModel, b: CatalogueModel) in idOrder(a, b) == .orderedAscending }
+        let byID = { (a: CatalogueModel, b: CatalogueModel) in idPrecedes(a.id, b.id) }
         let ordered = upFront + listed.sorted(by: byID) + more.sorted(by: byID)
             + sortOlder(rules, older, upFront: Set((upFront + listed).map(\.id)))
         var models = ordered.filter { !hiddenIDs.contains($0.id) }

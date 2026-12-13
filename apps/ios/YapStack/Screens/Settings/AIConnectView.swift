@@ -31,7 +31,7 @@ struct AIConnectView: View {
         NavigationStack {
             Group {
                 if let connected {
-                    UseItStep(provider: connected) { dismiss() }
+                    UseItStep(provider: connected, start: ai.startingDefault(for: connected)) { dismiss() }
                 } else {
                     connectForm
                 }
@@ -243,18 +243,16 @@ struct UseItStep: View {
     @State private var choice: SlotModelChoice
     @State private var forDictation = false
 
-    init(provider: AIProvider, done: @escaping () -> Void) {
+    /// `start` is the default model already chosen, or the one to suggest.
+    init(provider: AIProvider, start: ModelRef?, done: @escaping () -> Void) {
         self.provider = provider
         self.done = done
-        // The catalogue's default for the kind when listed, else the first model offered up front.
-        let pick = ModelCatalogue.catalogue(for: provider).defaultModel
-        _choice = State(initialValue: pick.map {
-            .model(ModelRef(kind: provider.kind, label: provider.label, model: $0))
-        } ?? .off)
+        _choice = State(initialValue: start.map(SlotModelChoice.model) ?? .off)
     }
 
     var body: some View {
         let offered = ai.slotsOfferedForDictation
+        let chosen = choice.ref ?? ModelRef(kind: provider.kind, label: provider.label, model: "")
         Form {
             Section {
                 Label {
@@ -282,7 +280,7 @@ struct UseItStep: View {
                     Toggle(isOn: $forDictation) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Use this model for dictation AI rewrite (\(offered.map(\.name).joined(separator: ", ")))")
-                            Text("Those slots send what you dictate to \(provider.kind.isOnDevice ? "this iPhone’s model" : provider.label).")
+                            Text("Those slots send what you dictate to \(chosen.kind.isOnDevice ? "this iPhone’s model" : chosen.label).")
                                 .font(.footnote)
                                 .foregroundStyle(.inkSecondary)
                         }
