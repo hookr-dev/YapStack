@@ -9318,6 +9318,7 @@ mod tests {
             let db = CrsqlDb::open(&path).unwrap();
             state::set_pull_watermark(db.conn(), 5000).unwrap();
             state::set_push_watermark(db.conn(), 4200).unwrap();
+            state::set_meta(db.conn(), "pull_anchor", &format!("{tenant_a},1")).unwrap();
         }
 
         // Re-enable / re-boot on the SAME account A: the binding matches → NO reset.
@@ -9349,6 +9350,10 @@ mod tests {
                 state::push_watermark(db.conn()).unwrap(),
                 0,
                 "account switch must RESET the push watermark"
+            );
+            assert!(
+                state::get_meta(db.conn(), "pull_anchor").unwrap().is_none(),
+                "the old account's relay history says nothing about the new one's"
             );
         }
     }
