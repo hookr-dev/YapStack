@@ -167,6 +167,7 @@ Here is the complete list:
 |---|---|
 | **Normal use** | Your audio, transcripts, and notes never leave your machine. Official builds send anonymous usage analytics via [Aptabase](https://aptabase.com): which features are used, counts and durations, short error messages, app version, OS, and locale. Analytics never include audio, transcripts, notes, or text you write. You can turn them off in Settings → General, and builds compiled without the analytics key send none. The app also checks for updates and downloads speech models from Hugging Face on first use. |
 | **AI features (optional)** | If you connect a cloud AI provider, the text you send it goes to that provider. Use a [local model](docs/LOCAL_LLM.md) and nothing leaves. |
+| **AI apps that read your library (optional, off by default)** | An app you connect may send what it reads to its own AI provider. |
 | **Sync (optional, off by default)** | Encrypted changes and encrypted audio go to the relay **you** run. See below for exactly what it can and cannot see. |
 
 ## Sync across devices (optional, self-hosted)

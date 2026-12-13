@@ -15,5 +15,7 @@ export const LEAVES_SPEECH =
 export const LEAVES_MODEL = `Downloaded once from ${SPEECH_MODEL_HOST}, like any download.`;
 export const LEAVES_AI =
   "Sent to the provider you chose, only for the features you turn on.";
+export const LEAVES_AGENTS =
+  "Only if you let them read your library. A connected app may send what it reads to its AI provider.";
 export const LEAVES_SYNC =
   "End-to-end encrypted, only if you set up sync. Your Relay can't read it.";
