@@ -285,6 +285,8 @@ export const AIChatMessage = memo(function AIChatMessage({
           </a>
         );
       },
+      // An image address can carry library text to its server just by loading.
+      img: ({ alt, src }) => <>{alt || String(src ?? "")}</>,
     }),
     [index, onCitationClick],
   );
