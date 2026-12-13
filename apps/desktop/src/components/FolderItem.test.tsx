@@ -85,14 +85,17 @@ describe("deleting a folder", () => {
   afterEach(cleanup);
 
   it.each([
-    ["hidden itself", ["reviews"]],
-    ["inside a hidden folder", ["hr"]],
-  ])("asks first when the folder is %s", async (_, hidden) => {
-    setAccess(true, hidden);
+    ["hidden itself", true, ["reviews"]],
+    ["inside a hidden folder", true, ["hr"]],
+    ["hidden while no app can read the library", false, ["reviews"]],
+  ])("asks first when the folder is %s", async (_, enabled, hidden) => {
+    setAccess(enabled, hidden);
     await chooseDelete("reviews");
 
     const dialog = await screen.findByRole("alertdialog", { name: "Delete “Reviews”?" });
-    expect(dialog).toHaveTextContent("its sessions will become readable by connected apps");
+    expect(dialog).toHaveTextContent(
+      "any AI app you let read your library can read its sessions",
+    );
     expect(deleteFolder).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -121,11 +124,11 @@ describe("deleting a folder", () => {
     expect(commands.setAgentView).not.toHaveBeenCalled();
   });
 
-  it("hides its subfolders directly before deleting, without asking while access is off", async () => {
+  it("hides its subfolders directly before deleting, even while access is off", async () => {
     setAccess(false, ["hr", "pay"], ["reviews"]);
     await chooseDelete("reviews");
+    await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(deleteFolder).toHaveBeenCalledWith("reviews"));
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 
     expect(vi.mocked(commands.setAgentView).mock.calls).toEqual([
       [null, { ...DEFAULT_VIEW, hiddenFolders: ["hr", "pay", "drafts"] }],
@@ -142,6 +145,7 @@ describe("deleting a folder", () => {
       error: { type: "Internal", message: "disk full" },
     } as never);
     await chooseDelete("reviews");
+    await userEvent.click(await screen.findByRole("button", { name: "Delete" }));
     await waitFor(() => expect(commands.setAgentView).toHaveBeenCalled());
     expect(deleteFolder).not.toHaveBeenCalled();
   });

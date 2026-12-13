@@ -1,3 +1,3 @@
 ### Added
 
-- Deleting a folder you've hidden from AI apps asks first while AI app access is on, because connected apps could then read its sessions. Its subfolders stay hidden.
+- Deleting a folder you've hidden from AI apps asks first, because any AI app you let read your library could then read its sessions. Its subfolders stay hidden. This doesn't cover a folder deleted on another synced device yet.

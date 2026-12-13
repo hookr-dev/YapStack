@@ -94,8 +94,7 @@ export const FolderItem = memo(function FolderItem({ folder, childNodes, depth }
   };
 
   const handleDelete = async () => {
-    const access = await getAgentAccess();
-    if (access.enabled && isFolderHidden(access, folders, folder.id)) {
+    if (isFolderHidden(await getAgentAccess(), folders, folder.id)) {
       setConfirmDeleteOpen(true);
     } else {
       await deleteFolder(folder.id);
@@ -245,8 +244,8 @@ export const FolderItem = memo(function FolderItem({ folder, childNodes, depth }
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{folder.name}”?</AlertDialogTitle>
             <AlertDialogDescription>
-              This folder is hidden from AI apps. Once it's deleted, its sessions will become
-              readable by connected apps.
+              This folder is hidden from AI apps. Once it's deleted, any AI app you let read your
+              library can read its sessions.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
