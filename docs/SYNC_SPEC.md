@@ -676,7 +676,7 @@ Every read of content, or of how much there is, needs an active device too (CRYP
 pending, revoked or device-less sign-in. They check the device row `FOR NO KEY UPDATE` inside
 the reading transaction, after the capability floor row, so a removal either waits for a read
 already running or is seen by it, and later reads queue behind a waiting removal. (New share
-locks would overtake it.) `GET /snapshot` checks again after storage has answered. `GET /devices` and `GET /devices/roster` stay open to
+locks would overtake it.) Both snapshot routes check again after storage has answered. `GET /devices` and `GET /devices/roster` stay open to
 any sign-in, because a waiting device needs them to see that it was approved. Pull and the
 snapshot routes are also gated by sync capability (§9.3); a caller that isn't active gets
 the 403 without learning the levels. `read_access_flow.rs` lists every route with its
