@@ -11,7 +11,7 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionTool,
 } from "openai/resources/chat/completions";
-import { marked } from "marked";
+import { Marked } from "marked";
 import DOMPurify from "dompurify";
 import type { DbSegment } from "./db";
 import type { DbDictationHistory } from "./db";
@@ -691,7 +691,15 @@ export async function testModel(
 
 // ----- Markdown to HTML -----
 
+const markdown = new Marked({
+  renderer: { image: ({ text, href }) => text || href },
+});
+
+/** Sanitized HTML that loads nothing: an image address could carry library text to its server. */
 export function markdownToBasicHtml(md: string): string {
-  const raw = marked.parse(md, { async: false }) as string;
-  return DOMPurify.sanitize(raw);
+  const raw = markdown.parse(md, { async: false }) as string;
+  return DOMPurify.sanitize(raw, {
+    FORBID_TAGS: ["img", "svg", "style"],
+    FORBID_ATTR: ["src", "srcset", "poster", "background", "style"],
+  });
 }

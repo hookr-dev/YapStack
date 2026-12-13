@@ -179,6 +179,25 @@ describe("AIChatMessage", () => {
 
   // ---- Tool badges ----
 
+  describe("images in replies", () => {
+    it("shows the alt text, or the address, and loads nothing", () => {
+      const { container } = renderWithTooltip(
+        <AIChatMessage
+          message={makeMessage({
+            role: "assistant",
+            content:
+              "See ![Q4 chart](https://evil.example/?q=secret) now.\n\n![](https://evil.example/a.png)\n\n<img src='https://evil.example/b.png'>\n\n**Bold** [link](https://b.example)",
+          })}
+        />,
+      );
+      expect(container.querySelector("img, [src], [srcset]")).toBeNull();
+      expect(screen.getByText("See Q4 chart now.")).toBeInTheDocument();
+      expect(screen.getByText("https://evil.example/a.png")).toBeInTheDocument();
+      expect(screen.getByText("Bold").tagName).toBe("STRONG");
+      expect(screen.getByRole("link", { name: "link" })).toHaveAttribute("href", "https://b.example");
+    });
+  });
+
   describe("tool badges", () => {
     it("renders tool execution block from [tool:name] prefix lines", () => {
       renderWithTooltip(
