@@ -2523,3 +2523,154 @@ async fn an_old_password_sign_in_racing_a_change_is_refused() {
         "a sign-in with the old password must not outlive the change"
     );
 }
+
+// --------------------------------------- password change and recovery, one after another
+
+impl Pair {
+    /// Hold the rows `lock` selects for `$1`, as a request part-way through would.
+    async fn hold(
+        &self,
+        lock: &str,
+        client: uuid::Uuid,
+    ) -> (sqlx::Transaction<'_, sqlx::Postgres>, i32) {
+        let mut held = yapstack_server::db::begin_tenant_tx(&self.pool, self.ws)
+            .await
+            .unwrap();
+        sqlx::query(lock)
+            .bind(client)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        (held, pid)
+    }
+
+    /// Change the password with `access`. The new one is the same, which the relay can't see.
+    async fn change_password(&self, access: &str) -> StatusCode {
+        let body = json!({
+            "current_auth_key": self.auth_key, "auth_key": self.auth_key,
+            "wrapped_vault_key_password": B64.encode([0x02u8; 105])
+        });
+        put_auth(&self.app, "/auth/password", access, body)
+            .await
+            .status()
+    }
+
+    async fn recover(&self, client: uuid::Uuid) -> StatusCode {
+        recover_as(&self.app, &self.email, client).await
+    }
+}
+
+async fn recover_as(app: &axum::Router, email: &str, client: uuid::Uuid) -> StatusCode {
+    let (nonce, proof) = pop(app, email, client).await;
+    let body = json!({
+        "email": email, "recovery_auth_key": client_recovery_auth_key(&RECOVERY_BYTES),
+        "client_id": client, "ed25519_pub": dev_pub_b64(client), "nonce": nonce, "proof": proof
+    });
+    post(app, "/auth/recover", body).await.status()
+}
+
+const USER_OF: &str = "SELECT 1 FROM users WHERE id = \
+                       (SELECT user_id FROM devices WHERE client_id = $1) FOR UPDATE";
+const DEVICE: &str = "SELECT 1 FROM devices WHERE client_id = $1 FOR UPDATE";
+
+/// The removal commits after the password change has begun, but before it changes anything.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_device_being_removed_cannot_still_change_the_password() {
+    let p = two_active_devices().await;
+    let second_access = login_finish_as(&p.app, &p.email, &p.auth_key, p.second)
+        .await
+        .0;
+    let (held, pid) = p.hold(USER_OF, p.first).await;
+    let removal = async {
+        wait_until_queued_behind(&p.pool, pid, 1).await;
+        let (roster, sig) = signed_roster(&[0x33u8; 32], 2, 0);
+        let body = json!({
+            "device_list": roster, "signature": sig, "counter": 2, "vault_key_epoch": 0,
+            "active_devices": [p.first], "revoked_devices": [p.second],
+            "current_auth_key": p.auth_key
+        });
+        let resp = put_auth(&p.app, "/devices/roster", &p.first_access, body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        held.commit().await.unwrap();
+    };
+    let (changed, ()) = tokio::join!(p.change_password(&second_access), removal);
+    assert_eq!(changed, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refresh(&p.app, &p.first_refresh).await.status(),
+        StatusCode::OK,
+        "the removed device signed nobody out"
+    );
+}
+
+/// User, device, tokens: the order the other sign-in routes use.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_password_change_locks_its_device_before_any_tokens() {
+    let p = two_active_devices().await;
+    let (mut held, pid) = p.hold(DEVICE, p.first).await;
+    let check = async {
+        wait_until_queued_behind(&p.pool, pid, 1).await;
+        sqlx::query("SELECT 1 FROM refresh_tokens WHERE client_id = $1 FOR UPDATE NOWAIT")
+            .bind(p.second)
+            .execute(&mut *held)
+            .await
+            .expect("no tokens are locked yet");
+        held.commit().await.unwrap();
+    };
+    let (changed, ()) = tokio::join!(p.change_password(&p.first_access), check);
+    assert_eq!(changed, StatusCode::OK);
+}
+
+/// A device that recovered sets a new password, while its recovery request is sent again.
+/// Each used to hold what the other needed, and one of them failed.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn recovering_again_during_a_password_change_fails_neither() {
+    let p = two_active_devices().await;
+    assert_eq!(p.recover(p.first).await, StatusCode::OK);
+    let (held, pid) = p.hold(DEVICE, p.first).await;
+    let change = async {
+        wait_until_queued_behind(&p.pool, pid, 1).await;
+        p.change_password(&p.first_access).await
+    };
+    let release = async {
+        wait_until_queued_behind(&p.pool, pid, 2).await;
+        held.commit().await.unwrap();
+    };
+    let (recovered, changed, ()) = tokio::join!(p.recover(p.first), change, release);
+    assert_eq!((recovered, changed), (StatusCode::OK, StatusCode::OK));
+}
+
+/// A device id belongs to one account. Signing in to another one with it is a 409 that the
+/// app can act on, also where row-level security hides the other account's row.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn another_accounts_device_id_is_a_conflict_as_the_restricted_role() {
+    let p = two_active_devices().await;
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let restricted =
+        yapstack_server::db::connect(&format!("{url}?options=-c%20role%3Dyapstack_app"))
+            .await
+            .unwrap();
+    let app = build_router(AppState::new(restricted, (*setup().await.config).clone()));
+    let other = two_active_devices().await;
+    assert_eq!(
+        recover_as(&app, &p.email, other.first).await,
+        StatusCode::CONFLICT
+    );
+    let (nonce, proof) = pop(&app, &p.email, other.first).await;
+    let body = json!({
+        "email": p.email, "auth_key": p.auth_key, "client_id": other.first,
+        "ed25519_pub": dev_pub_b64(other.first), "nonce": nonce, "proof": proof
+    });
+    let resp = post(&app, "/auth/login/finish", body).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    // Its own device still signs in and recovers there.
+    assert_eq!(recover_as(&app, &p.email, p.second).await, StatusCode::OK);
+    login_finish_as(&app, &p.email, &p.auth_key, p.second).await;
+}

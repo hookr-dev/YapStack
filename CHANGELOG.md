@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Security
 - **If you host a relay: a removed device can't slip back in by timing.** Renewing a session at the same moment as its device was removed could leave that device able to keep reading, and a sign-in with the old password could complete just after the password changed. Both are now refused. A renewal that met a password change could also fail one of the two with a server error.
 
+### Fixed
+- **If you host a relay: signing in and changing the password at the same moment.** A device that was being removed could still change the password, and recovering twice while setting a new password could fail one of the two. Signing in to a second account on the same relay from one device ended in a server error instead of saying that the device belongs to another account.
+
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.

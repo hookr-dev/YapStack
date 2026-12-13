@@ -436,21 +436,22 @@ pub async fn login_finish(
         // A REVOKED device (removed by another device, §15.D) that signs in again with the
         // password re-enrols PENDING under the same identity and must be approved anew;
         // every other existing row (pending/active) is left exactly as it is.
+        add_waiting_device(
+            &mut tx,
+            (cid, row.workspace_id, row.id),
+            &ed_pub,
+            req.label.as_deref(),
+            req.platform.as_deref(),
+        )
+        .await?;
         let touched = sqlx::query(
-            "INSERT INTO devices (client_id, workspace_id, user_id, ed25519_pub, label, platform, status) \
-             VALUES ($1, $2, $3, $4, $5, $6, 'pending') \
-             ON CONFLICT (client_id) DO UPDATE \
-             SET status = CASE WHEN devices.status = 'revoked' THEN 'pending' \
-                               ELSE devices.status END \
-             WHERE devices.workspace_id = EXCLUDED.workspace_id \
-               AND devices.user_id = EXCLUDED.user_id",
+            "UPDATE devices \
+             SET status = CASE WHEN status = 'revoked' THEN 'pending' ELSE status END \
+             WHERE client_id = $1 AND workspace_id = $2 AND user_id = $3",
         )
         .bind(cid)
         .bind(row.workspace_id)
         .bind(row.id)
-        .bind(&ed_pub)
-        .bind(req.label.clone().unwrap_or_default())
-        .bind(req.platform.clone().unwrap_or_default())
         .execute(&mut *tx)
         .await?;
         // `client_id` is a global PK: a row under ANOTHER account is refused, never bound.
@@ -477,6 +478,32 @@ pub async fn login_finish(
         device_list,
         signature,
     }))
+}
+
+/// Give a device that the relay doesn't know a `pending` row. A row that exists stays as it
+/// is, in whichever account. Not `ON CONFLICT DO UPDATE`: where row-level security hides
+/// another account's row, that is an error instead of a row that wasn't touched.
+async fn add_waiting_device(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    (client_id, workspace_id, user_id): (Uuid, Uuid, Uuid),
+    public_key: &[u8],
+    label: Option<&str>,
+    platform: Option<&str>,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO devices \
+         (client_id, workspace_id, user_id, ed25519_pub, label, platform, status) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending') ON CONFLICT (client_id) DO NOTHING",
+    )
+    .bind(client_id)
+    .bind(workspace_id)
+    .bind(user_id)
+    .bind(public_key)
+    .bind(label.unwrap_or_default())
+    .bind(platform.unwrap_or_default())
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// The one definition of the roster read. Borrows the CALLER's tenant transaction — login
@@ -556,6 +583,12 @@ pub async fn recover(
     }
 
     let mut tx = db::begin_tenant_tx(&st.pool, row.workspace_id).await?;
+    // First, as at sign-in. Adding the sign-in below needs this row as well, and by then the
+    // device row is locked, which a password change on this device may be waiting for.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
+        .bind(row.id)
+        .execute(&mut *tx)
+        .await?;
 
     // Authenticated. Serve the recovery-wrapped vault key + roster for the client to
     // unwrap locally and re-establish. The relay never unwraps it (no vault key).
@@ -596,26 +629,24 @@ pub async fn recover(
         )
         .await?;
         bound_client = Some(cid);
+        add_waiting_device(
+            &mut tx,
+            (cid, row.workspace_id, row.id),
+            &ed_pub,
+            req.label.as_deref(),
+            req.platform.as_deref(),
+        )
+        .await?;
         let armed = sqlx::query(
-            "INSERT INTO devices \
-             (client_id, workspace_id, user_id, ed25519_pub, label, platform, status, \
-              recovery_grant_at, recovered_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, 'pending', now(), now()) \
-             ON CONFLICT (client_id) DO UPDATE \
-             SET status = CASE WHEN devices.status = 'revoked' THEN 'pending' \
-                               ELSE devices.status END, \
-                 recovery_grant_at = CASE WHEN devices.status = 'revoked' THEN NULL \
-                                          ELSE now() END, \
+            "UPDATE devices \
+             SET status = CASE WHEN status = 'revoked' THEN 'pending' ELSE status END, \
+                 recovery_grant_at = CASE WHEN status = 'revoked' THEN NULL ELSE now() END, \
                  recovered_at = now() \
-             WHERE devices.workspace_id = EXCLUDED.workspace_id \
-               AND devices.user_id = EXCLUDED.user_id",
+             WHERE client_id = $1 AND workspace_id = $2 AND user_id = $3",
         )
         .bind(cid)
         .bind(row.workspace_id)
         .bind(row.id)
-        .bind(&ed_pub)
-        .bind(req.label.clone().unwrap_or_default())
-        .bind(req.platform.clone().unwrap_or_default())
         .execute(&mut *tx)
         .await?;
         if armed.rows_affected() != 1 {
@@ -685,8 +716,6 @@ pub async fn change_password(
         .transpose()?;
 
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
-    crate::devices::require_active_caller(&mut tx, auth.tenant_id, auth.client_id).await?;
-
     // The user row is looked up by the token's `sub` (server-validated), never by email,
     // and LOCKED so two concurrent changes serialise on the verifier they check against.
     let row: Option<(Vec<u8>, Vec<u8>)> =
@@ -697,6 +726,9 @@ pub async fn change_password(
     let Some((verifier, server_salt)) = row else {
         return Err(AppError::Unauthorized);
     };
+    // Checked only now, and locked until commit, so a removal either waits for this change or
+    // is seen by it. User, device, then the tokens below: the order every sign-in uses.
+    crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
 
     match current {
         // Re-authentication: the presented current key must verify (constant time).
