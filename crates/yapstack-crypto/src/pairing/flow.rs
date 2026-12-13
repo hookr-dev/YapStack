@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use super::address::RelayAddress;
 use super::code::PairingCode;
+use super::dh;
 use super::proofs::{self, EnrolClaim, SigninClaim};
 use super::wire::{
     decode_done, decode_reveal, encode_done, encode_reveal, is_platform, lp_secret, shown_name,
@@ -36,7 +37,8 @@ fn random<const N: usize>() -> Result<Zeroizing<[u8; N]>, PairError> {
 }
 
 fn noise<'a>() -> Builder<'a> {
-    Builder::new(NOISE_PATTERN.parse().expect("the pattern is a constant"))
+    let pattern = NOISE_PATTERN.parse().expect("the pattern is a constant");
+    Builder::with_resolver(pattern, Box::new(dh::Resolver))
 }
 
 /// Drop whatever `snow` says went wrong: it is never retried, and never shown.
@@ -68,10 +70,11 @@ fn read_handshake<const N: usize>(
 struct Channel {
     transport: TransportState,
     handshake_hash: [u8; 32],
+    session_id: [u8; 16],
 }
 
 impl Channel {
-    fn new(state: HandshakeState) -> Result<Self, PairError> {
+    fn new(state: HandshakeState, session_id: [u8; 16]) -> Result<Self, PairError> {
         let handshake_hash = state
             .get_handshake_hash()
             .try_into()
@@ -79,6 +82,7 @@ impl Channel {
         Ok(Self {
             transport: state.into_transport_mode().map_err(failed)?,
             handshake_hash,
+            session_id,
         })
     }
 
@@ -192,7 +196,7 @@ impl TrustedWaiting {
         &self.code
     }
 
-    /// Read M1. Success proves the sender had the code. Returns M2.
+    /// Read M1. Whoever made it had the code. Returns M2.
     ///
     /// # Errors
     /// [`PairError::BadMessage`].
@@ -212,7 +216,7 @@ impl TrustedWaiting {
         read_handshake::<0>(&mut state, m1)?;
         let m2 = write_handshake(&mut state, &commitment(&self.nonce))?;
         let next = TrustedGreeted {
-            channel: Channel::new(state)?,
+            channel: Channel::new(state, *self.code.session_id())?,
             nonce: self.nonce,
         };
         Ok((m2, next))
@@ -327,24 +331,22 @@ impl TrustedComparing {
 pub struct TrustedMatched {
     channel: Channel,
     device: PairedDevice,
-    /// Tenant, counter and fingerprint of the roster last signed.
-    signed: Option<([u8; 16], u64, String)>,
+    /// Tenant, and signature of the roster last signed.
+    signed: Option<([u8; 16], [u8; 64])>,
 }
 
 /// The roster the relay accepted, with the new device in it.
 ///
 /// Only the code that uploads the roster should build one, and only after the relay accepted
-/// the upload, or after T read the list again and found exactly what it signed (§15.4 step
+/// the upload, or after T read the list again and found exactly the signature it made (§15.4 step
 /// 10). This prevents a mistake in the calling code. It can't stop a caller that lies.
 pub struct AcceptedRoster {
-    pub tenant_id: [u8; 16],
     /// The paired device's entry, read from the accepted list itself. Never copy it from
     /// [`TrustedMatched::device`]: the check in [`TrustedMatched::grant`] would then compare
     /// the device with itself.
     pub client_id: [u8; 16],
     pub public_key: [u8; 32],
-    pub roster_counter: u64,
-    pub roster_fingerprint: String,
+    pub roster_signature: [u8; 64],
 }
 
 /// The rest of what T hands over.
@@ -362,12 +364,11 @@ impl TrustedMatched {
         &self.device
     }
 
-    /// The proof that goes with the roster upload. It always names the device from the
-    /// channel. Sign again with the new counter if the upload is retried.
+    /// The proof that goes with the roster upload. It always names the session and the device
+    /// from the channel. Sign again if the upload is retried with another roster.
     ///
-    /// `roster_fingerprint` is that of the roster being uploaded (§7.5.5). It is not part of
-    /// the proof. [`Self::grant`] compares it, because another device's roster can win the
-    /// same counter.
+    /// Call it only after the identity check, and check right before that the roster this one
+    /// is built on lists T's own id with T's own key (§15.4 step 10).
     #[must_use]
     pub fn enrol_proof(
         &mut self,
@@ -375,15 +376,17 @@ impl TrustedMatched {
         approver_client_id: &[u8; 16],
         tenant_id: &[u8; 16],
         roster_counter: u64,
-        roster_fingerprint: &str,
+        roster_signature: &[u8; 64],
     ) -> [u8; 64] {
-        self.signed = Some((*tenant_id, roster_counter, roster_fingerprint.to_owned()));
+        self.signed = Some((*tenant_id, *roster_signature));
         EnrolClaim {
+            session_id: &self.channel.session_id,
             tenant_id,
             approver_client_id,
             client_id: &self.device.client_id,
             public_key: &self.device.public_key,
             roster_counter,
+            roster_signature,
         }
         .sign(&SigningKey::from_bytes(approver_seed))
     }
@@ -393,34 +396,28 @@ impl TrustedMatched {
     /// # Errors
     /// [`PairError::InvalidInput`] if `accepted` is not the roster that the last
     /// [`Self::enrol_proof`] was made for, or lists another id or key than this channel's
-    /// device, or if the email or the fingerprint is malformed.
+    /// device, or if the email is malformed.
     pub fn grant(
         mut self,
         accepted: &AcceptedRoster,
         account: &AccountToShare<'_>,
     ) -> Result<(Vec<u8>, TrustedGranted), PairError> {
-        let is_signed = self
-            .signed
-            .as_ref()
-            .is_some_and(|(tenant_id, counter, print)| {
-                *tenant_id == accepted.tenant_id
-                    && *counter == accepted.roster_counter
-                    && *print == accepted.roster_fingerprint
-            });
-        if !is_signed
+        let Some((tenant_id, roster_signature)) = self.signed else {
+            return Err(PairError::InvalidInput);
+        };
+        if roster_signature != accepted.roster_signature
             || accepted.client_id != self.device.client_id
             || accepted.public_key != self.device.public_key
         {
             return Err(PairError::InvalidInput);
         }
         let grant = Grant {
-            tenant_id: accepted.tenant_id,
+            tenant_id,
             email: account.email.to_lowercase(),
             vault_key: Zeroizing::new(*account.vault_key),
             vault_key_epoch: account.vault_key_epoch,
             salt_enc: account.salt_enc,
-            roster_counter: accepted.roster_counter,
-            roster_fingerprint: accepted.roster_fingerprint.clone(),
+            roster_signature,
         };
         let m5 = self.channel.seal(&grant.encode()?)?;
         let next = TrustedGranted {
@@ -444,7 +441,7 @@ pub struct TrustedGranted {
 }
 
 impl TrustedGranted {
-    /// Read M6: N has signed in and saved the account.
+    /// Read M6: N has signed in and staged the account.
     ///
     /// # Errors
     /// [`PairError::BadMessage`].
@@ -469,10 +466,11 @@ pub struct DeviceIdentity<'a> {
 /// N has sent M1 and waits for M2.
 pub struct NewWaiting {
     state: HandshakeState,
+    session_id: [u8; 16],
 }
 
 impl NewWaiting {
-    /// Use a code, after the user accepted its host. A code starts one session. Returns M1.
+    /// Use a code, after the user accepted [`RelayAddress::shown`]. A code starts one session. Returns M1.
     ///
     /// # Errors
     /// [`PairError::BadMessage`] if the handshake can't start.
@@ -492,10 +490,12 @@ impl NewWaiting {
             .map_err(failed)?;
         let mut state = adjust(builder).build_initiator().map_err(failed)?;
         let m1 = write_handshake(&mut state, &[])?;
-        Ok((m1, Self { state }))
+        let session_id = *code.session_id();
+        Ok((m1, Self { state, session_id }))
     }
 
-    /// Read M2. Success proves the sender holds the key in the code. Returns M3.
+    /// Read M2. Whoever made it has the private key that belongs to the code, which does not say
+    /// whose device or account that is. Returns M3.
     ///
     /// # Errors
     /// [`PairError::BadMessage`], or [`PairError::InvalidInput`] for a bad `platform`.
@@ -517,7 +517,7 @@ impl NewWaiting {
             return Err(PairError::InvalidInput);
         }
         let trusted_commitment = read_handshake::<32>(&mut self.state, m2)?;
-        let mut channel = Channel::new(self.state)?;
+        let mut channel = Channel::new(self.state, self.session_id)?;
         let key = SigningKey::from_bytes(identity.signing_seed);
         let public_key = key.verifying_key().to_bytes();
         let label = wire_label(identity.label);
@@ -596,7 +596,7 @@ pub enum GrantReply {
 }
 
 impl NewShowing {
-    /// The four digits to show, and nowhere else: never log them or send them.
+    /// The four digits to show. Never log them or send them.
     #[must_use]
     pub fn digits(&self) -> &str {
         &self.digits
@@ -618,6 +618,7 @@ impl NewShowing {
             GrantMessage::Refusal(refusal) => GrantReply::Refused(refusal),
             GrantMessage::Grant(grant) => GrantReply::Granted(Box::new(NewGranted {
                 grant,
+                digits: self.digits,
                 channel: self.channel,
                 name: self.name,
                 client_id: self.client_id,
@@ -631,6 +632,7 @@ impl NewShowing {
 /// against it (§15.7).
 pub struct NewGranted {
     grant: Grant,
+    digits: Zeroizing<String>,
     channel: Channel,
     name: String,
     client_id: [u8; 16],
@@ -650,19 +652,24 @@ impl NewGranted {
         &self.name
     }
 
-    /// The proof for N's one sign-in with its device key, over a nonce from the relay.
+    /// The digits both devices showed, for the same question. Save them with the session.
     #[must_use]
-    pub fn signin_proof(&self, nonce: &[u8; 32]) -> [u8; 64] {
+    pub fn digits(&self) -> &str {
+        &self.digits
+    }
+
+    /// The proof for N's one sign-in with its device key.
+    #[must_use]
+    pub fn signin_proof(&self) -> [u8; 64] {
         SigninClaim {
-            nonce,
+            session_id: &self.channel.session_id,
+            tenant_id: &self.grant.tenant_id,
             client_id: &self.client_id,
-            public_key: &self.key.verifying_key().to_bytes(),
-            email: &self.grant.email,
         }
         .sign(&self.key)
     }
 
-    /// Returns M6 and the grant. Call this once the session is saved (§15.4 step 13).
+    /// Returns M6 and the grant. Call this once the session is staged (§15.4 step 13).
     ///
     /// # Errors
     /// [`PairError::BadMessage`] if the channel fails, which a valid session can't cause.

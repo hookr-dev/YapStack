@@ -11,7 +11,6 @@ pub(super) const MAX_LABEL_BYTES: usize = 64;
 const UNNAMED_DEVICE: &str = "Unnamed device";
 const MAX_PLATFORM_BYTES: usize = 32;
 const MAX_EMAIL_BYTES: usize = 254;
-const FINGERPRINT_CHARS: usize = 16;
 
 const TAG_DEVICE: u8 = 0x03;
 const TAG_REVEAL: u8 = 0x04;
@@ -186,9 +185,9 @@ pub struct Grant {
     pub vault_key: Zeroizing<[u8; 32]>,
     pub vault_key_epoch: u32,
     pub salt_enc: [u8; 16],
-    /// Counter and fingerprint of the roster T signed and the relay accepted, with N in it.
-    pub roster_counter: u64,
-    pub roster_fingerprint: String,
+    /// Signature on the roster T signed and the relay accepted, with N in it. N takes the
+    /// roster that carries exactly this signature and no other, older or newer.
+    pub roster_signature: [u8; 64],
 }
 
 /// Why T stopped after the digits matched.
@@ -205,7 +204,7 @@ pub(super) enum GrantMessage {
 
 impl Grant {
     pub(super) fn encode(&self) -> Result<Zeroizing<Vec<u8>>, PairError> {
-        if !is_email(&self.email) || !is_fingerprint(&self.roster_fingerprint) {
+        if !is_email(&self.email) {
             return Err(PairError::InvalidInput);
         }
         Ok(lp_secret(&[
@@ -216,8 +215,7 @@ impl Grant {
             self.vault_key.as_slice(),
             &self.vault_key_epoch.to_be_bytes(),
             &self.salt_enc,
-            &self.roster_counter.to_be_bytes(),
-            self.roster_fingerprint.as_bytes(),
+            &self.roster_signature,
         ]))
     }
 }
@@ -254,11 +252,7 @@ impl GrantMessage {
             vault_key: r.secret()?,
             vault_key_epoch: u32::from_be_bytes(r.array()?),
             salt_enc: r.array()?,
-            roster_counter: u64::from_be_bytes(r.array()?),
-            roster_fingerprint: r
-                .text(FINGERPRINT_CHARS)
-                .filter(|f| is_fingerprint(f))?
-                .to_owned(),
+            roster_signature: r.array()?,
         };
         r.at_end().then_some(Self::Grant(grant))
     }
@@ -268,12 +262,4 @@ fn is_email(email: &str) -> bool {
     (1..=MAX_EMAIL_BYTES).contains(&email.len())
         && !email.chars().any(is_control_or_direction)
         && email.to_lowercase() == email
-}
-
-/// §7.5.5: 80 bits in unpadded base32.
-fn is_fingerprint(fingerprint: &str) -> bool {
-    fingerprint.len() == FINGERPRINT_CHARS
-        && fingerprint
-            .bytes()
-            .all(|b| matches!(b, b'A'..=b'Z' | b'2'..=b'7'))
 }

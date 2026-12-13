@@ -11,15 +11,19 @@ const DEVICE_DOMAIN: &[u8] = b"yapstack.pair.device.v1";
 const ENROL_DOMAIN: &[u8] = b"yapstack.pair.enrol.v1";
 const SIGNIN_DOMAIN: &[u8] = b"yapstack.pair.signin.v1";
 
-/// What T signs when it uploads a roster that adds a paired device.
-#[derive(Debug, Clone, Copy)]
+/// What T signs when it uploads a roster that adds a paired device. Has no `Debug`: it holds
+/// the session id.
+#[derive(Clone, Copy)]
 pub struct EnrolClaim<'a> {
+    pub session_id: &'a [u8; 16],
     pub tenant_id: &'a [u8; 16],
     pub approver_client_id: &'a [u8; 16],
     pub client_id: &'a [u8; 16],
     pub public_key: &'a [u8; 32],
     /// Counter of the roster in the same upload.
     pub roster_counter: u64,
+    /// Signature on that roster (§7.2). It names exactly one roster, where the counter does not.
+    pub roster_signature: &'a [u8; 64],
 }
 
 impl EnrolClaim<'_> {
@@ -30,24 +34,24 @@ impl EnrolClaim<'_> {
     fn message(&self) -> Vec<u8> {
         lp(&[
             ENROL_DOMAIN,
+            self.session_id,
             self.tenant_id,
             self.approver_client_id,
             self.client_id,
             self.public_key,
             &self.roster_counter.to_be_bytes(),
+            self.roster_signature,
         ])
     }
 }
 
-/// What N signs to sign in once with its device key. Has no `Debug`: it holds an email and
-/// a nonce.
+/// What N signs to sign in once with its device key. Has no `Debug`: it holds the
+/// session id.
 #[derive(Clone, Copy)]
 pub struct SigninClaim<'a> {
-    pub nonce: &'a [u8; 32],
+    pub session_id: &'a [u8; 16],
+    pub tenant_id: &'a [u8; 16],
     pub client_id: &'a [u8; 16],
-    pub public_key: &'a [u8; 32],
-    /// Any case. It is signed and checked in lower case.
-    pub email: &'a str,
 }
 
 impl SigninClaim<'_> {
@@ -58,10 +62,9 @@ impl SigninClaim<'_> {
     fn message(&self) -> Vec<u8> {
         lp(&[
             SIGNIN_DOMAIN,
-            self.nonce,
+            self.session_id,
+            self.tenant_id,
             self.client_id,
-            self.public_key,
-            self.email.to_lowercase().as_bytes(),
         ])
     }
 }
@@ -78,12 +81,16 @@ pub fn verify_enrol_proof(
     verify(approver_public_key, &claim.message(), proof)
 }
 
-/// Check a device-key sign-in. `claim.public_key` must be the **stored** key of the device.
+/// Check a device-key sign-in against the **stored** key of the device.
 ///
 /// # Errors
 /// [`CryptoError::Signature`] if the key or the signature is not valid.
-pub fn verify_signin_proof(claim: &SigninClaim<'_>, proof: &[u8; 64]) -> Result<(), CryptoError> {
-    verify(claim.public_key, &claim.message(), proof)
+pub fn verify_signin_proof(
+    device_public_key: &[u8; 32],
+    claim: &SigninClaim<'_>,
+    proof: &[u8; 64],
+) -> Result<(), CryptoError> {
+    verify(device_public_key, &claim.message(), proof)
 }
 
 /// M3's signature, tied to this session by the handshake hash.

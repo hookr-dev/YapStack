@@ -13,7 +13,6 @@ const MAX_ADDRESS_BYTES: usize = 255;
 #[derive(Clone, PartialEq, Eq)]
 pub struct RelayAddress {
     text: String,
-    host: String,
     this_computer: bool,
 }
 
@@ -57,7 +56,7 @@ impl RelayAddress {
         if url.query().is_some() || url.fragment().is_some() {
             return Err(AddressProblem::HasQueryOrFragment);
         }
-        let mut host = url
+        let host = url
             .host_str()
             .ok_or(AddressProblem::NotAnAddress)?
             .to_owned();
@@ -68,16 +67,11 @@ impl RelayAddress {
             let without_dot = without_dot.to_owned();
             url.set_host(Some(&without_dot))
                 .map_err(|_| AddressProblem::NotAnAddress)?;
-            host = without_dot;
         }
         // Percent-encoding and empty segments would give one path several spellings.
         let usual = |b: u8| b.is_ascii_alphanumeric() || b"/-._~".contains(&b);
         if url.path().contains("//") || !url.path().bytes().all(usual) {
             return Err(AddressProblem::UnusualPath);
-        }
-        // `None` for the scheme's default port.
-        if let Some(port) = url.port() {
-            host = format!("{host}:{port}");
         }
         let text = url.as_str().trim_end_matches('/');
         if text.len() > MAX_ADDRESS_BYTES {
@@ -91,7 +85,6 @@ impl RelayAddress {
         };
         Ok(Self {
             text: text.to_owned(),
-            host,
             this_computer,
         })
     }
@@ -113,12 +106,21 @@ impl RelayAddress {
         self.this_computer
     }
 
-    /// The host to show, with the port unless it is the scheme's default. Another port can be
-    /// another person's relay. An international name is in its ASCII form (`xn--…`), so a
-    /// look-alike letter can't pass for another host.
+    /// What to show the user: the host, the port unless it is the scheme's default, and the
+    /// path if there is one. Another port or path can be another person's relay. An
+    /// international name is in its ASCII form (`xn--…`), so a look-alike letter can't pass
+    /// for another host.
     #[must_use]
-    pub fn host(&self) -> &str {
-        &self.host
+    pub fn shown(&self) -> &str {
+        self.text
+            .split_once("://")
+            .map_or(self.text.as_str(), |(_, rest)| rest)
+    }
+
+    /// Whether the connection is not encrypted, so that both devices show the warning.
+    #[must_use]
+    pub fn is_plain_http(&self) -> bool {
+        self.text.starts_with("http://")
     }
 }
 

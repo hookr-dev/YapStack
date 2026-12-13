@@ -16,19 +16,25 @@
 //! What the caller still has to do, because it needs the relay, the roster or a disk
 //! (§15.4, §15.7):
 //!
-//! - T: the identity check before a code is made, no code if
-//!   [`RelayAddress::is_this_computer`], and the five-minute limit.
+//! - T: no code if [`RelayAddress::is_this_computer`], and the five-minute limit.
+//! - T and N: warn if [`RelayAddress::is_plain_http`], and follow no redirect.
+//! - T: the identity check, once, after the digits match and before
+//!   [`TrustedMatched::enrol_proof`], tied to this session and this device's key.
+//! - T: right before signing, and again on a retry, check that the verified roster lists T's
+//!   own id with T's own key.
 //! - T: check N's id against the roster before [`TrustedReceived::reveal`].
 //! - T: if N is already listed, put [`PairedDevice::name`] in its entry before signing.
 //! - T: upload the roster, and build [`AcceptedRoster`] only when the relay has it. Read the
 //!   id and key from the accepted list, not from [`TrustedMatched::device`].
-//! - N: refuse a session id it has used before, and confirm the relay's host with the user.
-//! - N: save its own id and key before M3 is sent.
+//! - N: refuse a session id it has used before, show [`RelayAddress::shown`] for the user to
+//!   accept, and keep its own five-minute limit.
+//! - N: save or stage its own id and key before M3 is sent.
 //! - N: before [`NewGranted::signin_proof`], compare the [`Grant`] with a kept session, which
-//!   must be the same account at the same epoch, and with an older anchor, which the grant
-//!   must not contradict.
-//! - N: compare the relay's sign-in answer with the [`Grant`] before anything is saved.
-//! - N: keep sync off until the user has answered the question in step 14 with yes.
+//!   must be the same account at the same epoch.
+//! - N: take only the roster that carries [`Grant::roster_signature`], check the rest of the
+//!   relay's answer against the [`Grant`], and compare with an older anchor.
+//! - N: keep everything in one staged record, which nothing else uses, until the user has
+//!   answered the question in step 14 with yes.
 //!
 //! # Memory
 //!
@@ -108,9 +114,14 @@
 //! # use yapstack_crypto::pairing::*;
 //! fn print(claim: SigninClaim) -> String { format!("{claim:?}") }
 //! ```
+//! ```compile_fail
+//! # use yapstack_crypto::pairing::*;
+//! fn print(claim: EnrolClaim) -> String { format!("{claim:?}") }
+//! ```
 
 mod address;
 mod code;
+mod dh;
 mod flow;
 mod proofs;
 mod wire;

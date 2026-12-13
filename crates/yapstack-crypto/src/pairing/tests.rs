@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Tests for CRYPTO_SPEC §15.13 (claims PC1, PC2, PC4 and the simulation half of PC8), the
+//! Tests for CRYPTO_SPEC §15.13 (claims PC1, PC2, PC4, the proofs in PC10 and the simulation half of PC8), the
 //! §15.14 vectors, and hostile input. Every random value comes from a seed.
 //!
 //! The seeded fuzz and simulation loops are short by default. For a long run:
@@ -79,17 +79,18 @@ fn grant() -> Grant {
         vault_key: Zeroizing::new(seq(0x10)),
         vault_key_epoch: 0,
         salt_enc: seq(0x90),
-        roster_counter: 7,
-        roster_fingerprint: "ABCDEFGHIJKLMNOP".into(),
+        roster_signature: roster_signature(),
     }
 }
 
-const FINGERPRINT: &str = "ABCDEFGHIJKLMNOP";
+/// Stands for the signature on the roster T uploads. §7.2 covers the real one.
+fn roster_signature() -> [u8; 64] {
+    seq(0xd0)
+}
 
 /// A device list on the relay.
 struct List {
-    counter: u64,
-    fingerprint: &'static str,
+    signature: [u8; 64],
     members: Vec<([u8; 16], [u8; 32])>,
 }
 
@@ -97,8 +98,7 @@ impl List {
     /// The list T signs: its own entry and the new device.
     fn with(device: &PairedDevice) -> Self {
         Self {
-            counter: 7,
-            fingerprint: FINGERPRINT,
+            signature: roster_signature(),
             members: vec![
                 ([0x33; 16], [0x44; 32]),
                 (device.client_id, device.public_key),
@@ -110,11 +110,9 @@ impl List {
     fn accepted(&self, client_id: &[u8; 16]) -> Option<AcceptedRoster> {
         let (client_id, public_key) = *self.members.iter().find(|(id, _)| id == client_id)?;
         Some(AcceptedRoster {
-            tenant_id: [0x11; 16],
             client_id,
             public_key,
-            roster_counter: self.counter,
-            roster_fingerprint: self.fingerprint.into(),
+            roster_signature: self.signature,
         })
     }
 }
@@ -129,7 +127,7 @@ fn send_grant(
     email: &str,
     edit: impl FnOnce(&mut AcceptedRoster),
 ) -> Result<(Vec<u8>, TrustedGranted), PairError> {
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, FINGERPRINT);
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, &roster_signature());
     let mut roster = accepted(t.device());
     edit(&mut roster);
     t.grant(&roster, &account(email, &seq(0x10)))
@@ -271,9 +269,8 @@ impl Session {
 
 // --------------------------------------------------------------------------- vectors
 
-/// §15.14, byte for byte.
-#[test]
-fn spec_vectors() {
+/// T with the fixed values of §15.14.
+fn vector_code() -> TrustedWaiting {
     let private: [u8; 32] = seq(0x00);
     let public = hx("8f40c5adb68f25624ae5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f");
     assert_eq!(x25519_public(&private).to_vec(), public);
@@ -286,7 +283,13 @@ fn spec_vectors() {
         Zeroizing::new(seq(0xc0)),
     );
     t.ephemeral = Some(seq(0x80));
+    t
+}
 
+/// §15.14, byte for byte.
+#[test]
+fn spec_vectors() {
+    let t = vector_code();
     let text = t.code().to_text();
     let code_bytes = hx(
         "00000001010000001968747470733a2f2f72656c61792e6578616d706c652e636f6d0000
@@ -358,10 +361,10 @@ fn spec_vectors() {
     assert_eq!(t.device().name, "Test phone");
 
     let enrol = hx(
-        "401644283c7c6ec0da6a7999fe8504d4065db7407558451e281a77591c1a9cc4766a5fe7
-         a8e55efa282a3c7e205f462d88dcb779190bbce9994612f5e4ad5500",
+        "46d3ab496c33af1d7e1535f5298e8f2729eff3b7f87a89195e40dfb99aabb83e82e75695
+         64a5fc1731f9ad0af63832f3d013e2c49c666d69ed3fc618b9820308",
     );
-    let proof = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, FINGERPRINT);
+    let proof = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, &roster_signature());
     assert_eq!(proof.to_vec(), enrol);
 
     let roster = accepted(t.device());
@@ -372,21 +375,48 @@ fn spec_vectors() {
             "ed230806801f31747a136b5e7e799a77aad65ac0f008ff739dc64773af4a367dbb80df00
              18c2223f64fd1734f29b9ab7676c51d22525164c3eb157a0c68e763b93a94f6b187e1033
              393c69e582fe67790631839c14710371a7b015c1ec37cf81109490bafcb1b1738056925a
-             37cb9bcd47c43f7af6ace5cd08262e5b7e3e03c9da06bf3d609e54aa56420479b8343572
-             0cfa5fac288a07d28d02a0b66c5667c704b2"
+             37cb9bcd47c43f7af6e4351cdaf5fa8ea8eedb1000cd22a2fd05f10df3e9a9d6159f90d5
+             a94191a3b16f6cc4418b188e1405febb51882a6f81ccb9eb6be4449d0c400ac8584455c7
+             e91af992862bacca7c3f0c6a8815fe9a7c71"
         )
     );
     let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
         panic!("a grant was sent");
     };
     let signin = hx(
-        "1bc32e5a691bf1d1bb08539666e845c89f9166d15d95d60fbc0ec7a372160e3df3c43808
-         bf8ad5e1e1d3c7f4cbd1cd2548eece803baae3fce98dc14cff399d0f",
+        "99ef24b880261a635cdab03353ab04b845e6ee3e3de9438c56b8b0ce84c614a62114db5a
+         7c4781375c4c1b2026569177f379025e3792ef95b0a925a7dc89bd09",
     );
-    assert_eq!(n.signin_proof(&seq(0x30)).to_vec(), signin);
+    assert_eq!(n.signin_proof().to_vec(), signin);
     let (m6, _) = n.finish().ok().unwrap();
     assert_eq!(m6, hx("b9458be1e38eaaa1748afeb6ec97f7945353176173"));
     assert_eq!(t.read_done(&m6), Ok(()));
+}
+
+/// The refusal in §15.14: the same session, with M5 replaced.
+#[test]
+fn spec_refusal_vector() {
+    let t = vector_code();
+    let (m1, n) = start_with_ephemeral(t.code(), &seq(0x60));
+    let (m2, t) = t.read_hello(&m1).ok().unwrap();
+    let (m3, n) = n
+        .read_commitment_with(&m2, &identity("Test phone"), Zeroizing::new(seq(0xe0)))
+        .ok()
+        .unwrap();
+    let (m4, t) = t.read_device(&m3).ok().unwrap().reveal().ok().unwrap();
+    let n = n.read_reveal(&m4).ok().unwrap();
+    let t = t
+        .compare(&TypedDigits::parse("1735").unwrap())
+        .ok()
+        .unwrap();
+    let refusal = t.refuse(Refusal::OtherAccount).unwrap();
+    assert_eq!(
+        refusal,
+        hx("ed230806821f31747a13c22d245d39a8232d2911788a111c9a9f")
+    );
+    let Ok(GrantReply::Refused(Refusal::OtherAccount)) = n.read_grant(&refusal) else {
+        panic!("a refusal was sent");
+    };
 }
 
 // ------------------------------------------------------------------------------ code
@@ -536,14 +566,14 @@ fn a_code_has_one_text() {
 /// The addresses a desktop may have saved.
 #[test]
 fn a_saved_address_is_converted_or_explained() {
-    for (saved, text, host) in [
+    for (saved, text, shown) in [
         (URL, URL, "relay.example.com"),
         (" HTTPS://Relay.Example.COM/ ", URL, "relay.example.com"),
         ("https://relay.example.com:443", URL, "relay.example.com"),
         (
             "https://r\u{e9}lay.example/Sync//",
             "https://xn--rlay-bpa.example/Sync",
-            "xn--rlay-bpa.example",
+            "xn--rlay-bpa.example/Sync",
         ),
         (
             "http://192.168.1.9:8080",
@@ -556,12 +586,13 @@ fn a_saved_address_is_converted_or_explained() {
         (
             "https://relay.example.com.:8443/Sync/",
             "https://relay.example.com:8443/Sync",
-            "relay.example.com:8443",
+            "relay.example.com:8443/Sync",
         ),
-        ("https://relay/a/../b/.", "https://relay/b", "relay"),
+        ("https://relay/a/../b/.", "https://relay/b", "relay/b"),
     ] {
         let address = RelayAddress::from_saved(saved).unwrap();
-        assert_eq!((address.as_str(), address.host()), (text, host));
+        assert_eq!((address.as_str(), address.shown()), (text, shown));
+        assert_eq!(address.is_plain_http(), text.starts_with("http:"));
         let code = code_text(&lp(&[&[1], text.as_bytes(), &[2; 16], &[3; 32], &[4; 32]]));
         let code = PairingCode::parse(&code).ok().unwrap();
         assert!(*code.relay() == address, "{saved}");
@@ -1190,19 +1221,14 @@ fn both_devices_show_the_same_name() {
     assert_eq!(t.read_device(&m3).err(), Some(PairError::BadMessage));
 }
 
-/// The grant takes the account, counter and fingerprint from the roster the relay accepted,
-/// and only if that roster is the one T signed for this device.
+/// The grant names the roster T signed for this device, and only if the relay accepted that one.
 #[test]
 fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
     type Edit = fn(&mut AcceptedRoster);
-    let edits: [(&str, Edit); 5] = [
-        ("tenant", |r| r.tenant_id[15] ^= 1),
+    let edits: [(&str, Edit); 3] = [
         ("client id", |r| r.client_id[15] ^= 1),
         ("key", |r| r.public_key[31] ^= 1),
-        ("counter", |r| r.roster_counter += 1),
-        ("fingerprint", |r| {
-            r.roster_fingerprint = "QRSTUVWXYZ234567".into();
-        }),
+        ("signature", |r| r.roster_signature[63] ^= 1),
     ];
     let mut rng = StdRng::seed_from_u64(19);
     for (what, edit) in edits {
@@ -1219,10 +1245,9 @@ fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
     // The reply was lost, and another device's list won the same counter without N in it. The
     // list has no entry to build from, and an entry taken from the channel is refused too.
     let (mut t, _) = matched(&mut rng);
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, FINGERPRINT);
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, &roster_signature());
     let other = List {
-        counter: 7,
-        fingerprint: "QRSTUVWXYZ234567",
+        signature: [0xee; 64],
         members: vec![([0x33; 16], [0x44; 32]), ([0x55; 16], [0x66; 32])],
     };
     assert!(other.accepted(&t.device().client_id).is_none());
@@ -1234,15 +1259,14 @@ fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
 
     // A retry is signed again, and the grant follows the last one.
     let (mut t, n) = matched(&mut rng);
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 6, "QRSTUVWXYZ234567");
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 6, &[0xee; 64]);
     let (m5, _) = send_grant(t, "User@Example.COM", |_| ()).ok().unwrap();
     let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
         panic!("a grant was sent");
     };
     let got = n.grant();
     assert_eq!(got.tenant_id, [0x11; 16]);
-    assert_eq!(got.roster_counter, 7);
-    assert_eq!(got.roster_fingerprint, FINGERPRINT);
+    assert_eq!(got.roster_signature, roster_signature());
     assert_eq!(got.email, EMAIL);
 }
 
@@ -1260,14 +1284,13 @@ fn authentic_but_malformed_messages_are_refused() {
             seq::<32>(0x10).to_vec(),
             0u32.to_be_bytes().to_vec(),
             seq::<16>(0x90).to_vec(),
-            7u64.to_be_bytes().to_vec(),
-            b"ABCDEFGHIJKLMNOP".to_vec(),
+            roster_signature().to_vec(),
         ];
         edit(&mut f);
         GrantMessage::decode(&lp(&f.iter().map(Vec::as_slice).collect::<Vec<_>>())).err()
     };
     assert_eq!(fields(&|_| ()), None);
-    for i in 0..9 {
+    for i in 0..8 {
         assert_eq!(fields(&|f| f[i].push(b'A')), bad, "field {i} too long");
         assert_eq!(fields(&|f| f[i].clear()), bad, "field {i} empty");
     }
@@ -1276,11 +1299,6 @@ fn authentic_but_malformed_messages_are_refused() {
         fields(&|f| f[3] = b"User@example.com".to_vec()),
         bad,
         "upper case"
-    );
-    assert_eq!(
-        fields(&|f| f[8] = b"abcdefghijklmnop".to_vec()),
-        bad,
-        "not base32"
     );
     assert_eq!(
         fields(&|f| f[1] = vec![2]),
@@ -1311,7 +1329,7 @@ fn authentic_but_malformed_messages_are_refused() {
 }
 
 #[test]
-fn the_grant_checks_the_email_and_the_fingerprint() {
+fn the_grant_checks_the_email() {
     let long = "a".repeat(255);
     let emails = [
         "",
@@ -1335,15 +1353,11 @@ fn the_grant_checks_the_email_and_the_fingerprint() {
             &seq::<32>(0x10),
             &[0; 4],
             &seq::<16>(0x90),
-            &[0; 8],
-            b"ABCDEFGHIJKLMNOP",
+            &roster_signature(),
         ]);
         let read = GrantMessage::decode(&sent).err();
         assert_eq!(read, Some(PairError::BadMessage), "{email:?}");
     }
-    let mut g = grant();
-    g.roster_fingerprint = "ABCD EFGH IJKL MNOP".into();
-    assert_eq!(g.encode().err(), Some(PairError::InvalidInput));
 }
 
 // ---------------------------------------------------------------------------- digits
@@ -1393,11 +1407,13 @@ fn proofs_are_bound_to_every_field() {
     let public = |seed: &[u8; 32]| SigningKey::from_bytes(seed).verifying_key().to_bytes();
     let approver = seq::<32>(0x50);
     let enrol = EnrolClaim {
+        session_id: &[6; 16],
         tenant_id: &[1; 16],
         approver_client_id: &[2; 16],
         client_id: &[3; 16],
         public_key: &[4; 32],
         roster_counter: 7,
+        roster_signature: &[5; 64],
     };
     let proof = enrol.sign(&SigningKey::from_bytes(&approver));
     let ok = |claim: &EnrolClaim<'_>| verify_enrol_proof(&public(&approver), claim, &proof).is_ok();
@@ -1422,39 +1438,231 @@ fn proofs_are_bound_to_every_field() {
         roster_counter: 8,
         ..enrol
     }));
+    assert!(!ok(&EnrolClaim {
+        session_id: &[9; 16],
+        ..enrol
+    }));
+    assert!(!ok(&EnrolClaim {
+        roster_signature: &[9; 64],
+        ..enrol
+    }));
     assert!(verify_enrol_proof(&public(&seq(0x51)), &enrol, &proof).is_err());
 
     let device = seq::<32>(0x20);
-    let (key, other_key) = (public(&device), public(&seq(0x21)));
     let signin = SigninClaim {
-        nonce: &[5; 32],
+        session_id: &[5; 16],
+        tenant_id: &[1; 16],
         client_id: &[3; 16],
-        public_key: &key,
-        email: "user@example.com",
     };
     let proof = signin.sign(&SigningKey::from_bytes(&device));
-    let ok = |claim: &SigninClaim<'_>| verify_signin_proof(claim, &proof).is_ok();
+    let ok = |claim: &SigninClaim<'_>| verify_signin_proof(&public(&device), claim, &proof).is_ok();
     assert!(ok(&signin));
-    assert!(ok(&SigninClaim {
-        email: "User@Example.com",
+    assert!(!ok(&SigninClaim {
+        session_id: &[9; 16],
         ..signin
     }));
     assert!(!ok(&SigninClaim {
-        nonce: &[9; 32],
+        tenant_id: &[9; 16],
         ..signin
     }));
     assert!(!ok(&SigninClaim {
         client_id: &[9; 16],
         ..signin
     }));
-    assert!(!ok(&SigninClaim {
-        public_key: &other_key,
-        ..signin
-    }));
-    assert!(!ok(&SigninClaim {
-        email: "other@example.com",
-        ..signin
-    }));
+    assert!(verify_signin_proof(&public(&seq(0x21)), &signin, &proof).is_err());
+}
+
+/// PC10 for the same devices, keys, account and list: two sessions give proofs that can't
+/// stand in for each other.
+#[test]
+fn pc10_proofs_name_their_own_session() {
+    use ed25519_dalek::SigningKey;
+    let public = |seed: &[u8; 32]| SigningKey::from_bytes(seed).verifying_key().to_bytes();
+    let mut rng = StdRng::seed_from_u64(23);
+    let mut session = || {
+        let t = trusted(&mut rng);
+        let id = *t.code().session_id();
+        let (m1, n) = new_device(t.code(), &mut rng);
+        let (m2, t) = t.read_hello(&m1).ok().unwrap();
+        let (m3, n) = n.read_commitment(&m2, &identity("A")).ok().unwrap();
+        let (m4, t) = t.read_device(&m3).ok().unwrap().reveal().ok().unwrap();
+        let n = n.read_reveal(&m4).ok().unwrap();
+        let shown = n.digits().to_owned();
+        let mut t = t
+            .compare(&TypedDigits::parse(&shown).unwrap())
+            .ok()
+            .unwrap();
+        let enrol = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, &roster_signature());
+        let (m5, _) = send_grant(t, EMAIL, |_| ()).ok().unwrap();
+        let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
+            panic!("a grant was sent");
+        };
+        assert_eq!(n.digits(), shown);
+        (id, enrol, n.signin_proof())
+    };
+    let (first, second) = (session(), session());
+    let device = identity("A");
+    let (approver_key, device_key) = (public(&seq(0x50)), public(device.signing_seed));
+    let enrols = |id: &[u8; 16], proof: &[u8; 64]| {
+        let claim = EnrolClaim {
+            session_id: id,
+            tenant_id: &[0x11; 16],
+            approver_client_id: &[0x33; 16],
+            client_id: &device.client_id,
+            public_key: &device_key,
+            roster_counter: 7,
+            roster_signature: &roster_signature(),
+        };
+        verify_enrol_proof(&approver_key, &claim, proof).is_ok()
+    };
+    let signs_in = |id: &[u8; 16], proof: &[u8; 64]| {
+        let claim = SigninClaim {
+            session_id: id,
+            tenant_id: &[0x11; 16],
+            client_id: &device.client_id,
+        };
+        verify_signin_proof(&device_key, &claim, proof).is_ok()
+    };
+    assert!(enrols(&first.0, &first.1) && signs_in(&first.0, &first.2));
+    assert!(enrols(&second.0, &second.1) && signs_in(&second.0, &second.2));
+    assert!(!enrols(&second.0, &first.1) && !signs_in(&second.0, &first.2));
+}
+
+// ------------------------------------------------------------ all-zero key agreement
+
+/// Acts like X25519, except that the private key `[0xee; 32]` has the public key zero, with
+/// which every exchange gives zero.
+struct ZeroKeyDh(Box<dyn snow::types::Dh>);
+
+impl ZeroKeyDh {
+    fn is_zero(&self) -> bool {
+        self.0.privkey().iter().all(|b| *b == 0xee)
+    }
+}
+
+impl snow::types::Dh for ZeroKeyDh {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn pub_len(&self) -> usize {
+        32
+    }
+    fn priv_len(&self) -> usize {
+        32
+    }
+    fn set(&mut self, privkey: &[u8]) {
+        self.0.set(privkey);
+    }
+    fn generate(&mut self, rng: &mut dyn snow::types::Random) -> Result<(), snow::Error> {
+        self.0.generate(rng)
+    }
+    fn pubkey(&self) -> &[u8] {
+        if self.is_zero() {
+            &[0; 32]
+        } else {
+            self.0.pubkey()
+        }
+    }
+    fn privkey(&self) -> &[u8] {
+        self.0.privkey()
+    }
+    fn dh(&self, pubkey: &[u8], out: &mut [u8]) -> Result<(), snow::Error> {
+        self.0.dh(pubkey, out)?;
+        if self.is_zero() {
+            out[..32].fill(0);
+        }
+        Ok(())
+    }
+}
+
+struct ZeroKeyResolver;
+
+impl snow::resolvers::CryptoResolver for ZeroKeyResolver {
+    fn resolve_rng(&self) -> Option<Box<dyn snow::types::Random>> {
+        snow::resolvers::DefaultResolver.resolve_rng()
+    }
+    fn resolve_dh(&self, c: &snow::params::DHChoice) -> Option<Box<dyn snow::types::Dh>> {
+        let dh = snow::resolvers::DefaultResolver.resolve_dh(c)?;
+        Some(Box::new(ZeroKeyDh(dh)))
+    }
+    fn resolve_hash(&self, c: &snow::params::HashChoice) -> Option<Box<dyn snow::types::Hash>> {
+        snow::resolvers::DefaultResolver.resolve_hash(c)
+    }
+    fn resolve_cipher(
+        &self,
+        c: &snow::params::CipherChoice,
+    ) -> Option<Box<dyn snow::types::Cipher>> {
+        snow::resolvers::DefaultResolver.resolve_cipher(c)
+    }
+}
+
+/// Someone who has the code sends the public key zero, so that everyone can compute the key
+/// agreement. `snow` alone accepts that, which shows the messages are otherwise right.
+#[test]
+fn an_all_zero_key_agreement_is_refused() {
+    let mut rng = StdRng::seed_from_u64(24);
+    let evil = || Builder::with_resolver(NOISE.parse().unwrap(), Box::new(ZeroKeyResolver));
+
+    let private = rnd::<32>(&mut rng);
+    let secret = rnd::<32>(&mut rng);
+    let t = TrustedWaiting::with(
+        relay(),
+        rnd(&mut rng),
+        x25519_public(&private),
+        Zeroizing::new(private),
+        Zeroizing::new(secret),
+        Zeroizing::new(rnd(&mut rng)),
+    );
+    let code = PairingCode::parse(&t.code().to_text()).ok().unwrap();
+    let mut m1 = [0u8; 48];
+    evil()
+        .remote_public_key(&code.trusted_public)
+        .unwrap()
+        .psk(0, &secret)
+        .unwrap()
+        .prologue(&code.prologue())
+        .unwrap()
+        .fixed_ephemeral_key_for_testing_only(&[0xee; 32])
+        .build_initiator()
+        .unwrap()
+        .write_message(&[], &mut m1)
+        .unwrap();
+    assert_eq!(m1[..32], [0; 32]);
+    let mut plain = raw_responder(&code, &private, &mut rng);
+    assert!(plain.read_message(&m1, &mut []).is_ok());
+    assert_eq!(t.read_hello(&m1).err(), Some(PairError::BadMessage));
+
+    // The same from a sender of M2 that also has the private key of the code.
+    let answer = |m1: &[u8]| {
+        let mut state = evil()
+            .local_private_key(&private)
+            .unwrap()
+            .psk(0, &secret)
+            .unwrap()
+            .prologue(&code.prologue())
+            .unwrap()
+            .fixed_ephemeral_key_for_testing_only(&[0xee; 32])
+            .build_responder()
+            .unwrap();
+        state.read_message(m1, &mut []).unwrap();
+        let mut m2 = [0u8; 80];
+        state.write_message(&[7; 32], &mut m2).unwrap();
+        m2
+    };
+    let mut plain = Builder::new(NOISE.parse().unwrap())
+        .remote_public_key(&code.trusted_public)
+        .unwrap()
+        .psk(0, &secret)
+        .unwrap()
+        .prologue(&code.prologue())
+        .unwrap()
+        .build_initiator()
+        .unwrap();
+    plain.write_message(&[], &mut m1).unwrap();
+    assert!(plain.read_message(&answer(&m1), &mut [0; 32]).is_ok());
+    let (m1, n) = new_device(&code, &mut rng);
+    let refused = n.read_commitment(&answer(&m1), &identity("A")).err();
+    assert_eq!(refused, Some(PairError::BadMessage));
 }
 
 // ------------------------------------------------------------------- simulation, PC8
