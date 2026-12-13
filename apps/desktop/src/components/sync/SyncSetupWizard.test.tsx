@@ -424,4 +424,27 @@ describe("SyncSetupWizard — expired session re-login", () => {
     expect(await within(dialog()).findByText("Approve this device")).toBeInTheDocument();
     expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
   });
+
+  it("starts sync after the recovery code, before offering a new password", async () => {
+    setup({ serverUrl: "https://relay.example.com", email: "user@example.com", status: makeStatus({ phase: "auth_expired", syncEnabled: true }) });
+    const { dialog } = renderWizard("sign-in");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_recover") return makeStatus({ phase: "auth_expired", syncEnabled: true });
+      if (cmd === "sync_enable") return makeStatus({ syncEnabled: true });
+      return null;
+    });
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.click(await within(dialog()).findByRole("button", { name: /Forgot your password/ }));
+    await userEvent.type(
+      within(dialog()).getByLabelText("Recovery code"),
+      "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567",
+    );
+    await userEvent.click(within(dialog()).getByRole("button", { name: /^Recover/ }));
+    expect(await within(dialog()).findByText("Set a new password")).toBeInTheDocument();
+    expect(useAppStore.getState().syncStatus?.phase).toBe("connected");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Keep/ }));
+    expect(await within(dialog()).findByText("You're signed in")).toBeInTheDocument();
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "sync_enable")).toHaveLength(1);
+  });
 });
