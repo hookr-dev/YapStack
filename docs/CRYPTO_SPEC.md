@@ -1393,22 +1393,29 @@ code_text  = "YAPSTACK-PAIR-1." || base64url_nopad(code_bytes)
 - **The relay address has one accepted form.** It is what a standard URL parser (WHATWG, the
   same one the app's HTTP client uses) writes for it, without the final slash: `https` or
   `http`, the scheme and host in lower case, a host with other letters in its ASCII form
-  (`xn--`), and no default port. A path is allowed. A user name or password, a query, a
-  fragment and a backslash are refused, because they can make an address look like another
-  one.
+  (`xn--`), no final dot on the host and no default port. A path may hold only letters,
+  digits, `-`, `.`, `_`, `~` and single slashes, so percent-encoding and empty segments are
+  refused. This gives one relay one text, so a kept session is not taken for another account.
+  A user name or password, a query, a fragment and a backslash are refused, because they can
+  make an address look like another one.
 - **T converts its saved address to that form** when it makes a code, so an address saved with
-  capital letters, a non-ASCII host or a default port works. The result names the same server.
+  capital letters, a non-ASCII host, a final dot or a default port works. The result names the
+  same server.
   If the address can't be converted, T makes no code and says what is wrong with it, for
   example "The relay address contains a user name or password. Save it without them."
 - N does not convert anything. It rejects an address that is not in that form already. It
   shows the host that the parser found, not its own reading of the text, and an international
-  host in its ASCII form, so that a look-alike letter is visible.
+  host in its ASCII form, so that a look-alike letter is visible. The port is shown with it
+  when it is not the default one, because another port can be another person's relay. T shows
+  the same text.
 - N rejects unknown versions ("update this app"), extra bytes and wrong lengths. Each code has
   exactly one accepted text. The paste box may
   trim spaces around it, and nothing else is corrected. N sends nothing until the user
   accepts the host name.
-- T refuses to make a code when its own relay address is a loopback address, because no
-  other device can reach it.
+- T refuses to make a code when its own relay address means "this computer", because no other
+  device can reach it. The check uses the converted host: `localhost` and names under it, also
+  with a final dot, every loopback address, `0.0.0.0` and `::`, and the same addresses written
+  as IPv4-mapped IPv6.
 - When T copies a link it SHOULD ask the system to leave it out of clipboard history, and
   clear the clipboard at the end of the session if it still holds that link. On Windows that
   takes two formats: `CanIncludeInClipboardHistory` for the history and
@@ -1431,7 +1438,7 @@ writes M2, M4 and M5. Each slot can be written once.
 | 7 | T → N | **M4**: `LP(0x04, r_T)` | N: `SHA-256(LP("yapstack.pair.commit.v1", r_T))` equals `c_T` |
 | 8 | N | Shows the digits (§15.6) | Nothing is shown before step 7 passes |
 | 9 | T | Asks for "the number on the new device". If that device shows an error or no number, the user should cancel | The typed number equals T's own. One try |
-| 10 | T | Fetches and verifies the current roster as in §7.5, adds N with the key from **M3**, signs `counter + 1`, uploads it with the enrolment (§15.8). If N is already listed with the same key, its entry is kept and not repeated | The existing approval checks, and the relay accepted the upload. If the list changed meanwhile, T verifies the new one and retries once, as today. If N belongs to another account, T sends the refusal below in place of M5 and ends the session. If the reply is lost, T reads the list again: if it is exactly the roster T signed, the upload worked; if not, T may retry once. The tenant, counter and fingerprint in the grant come from that accepted roster, and T sends no grant if it names another id or key for N than M3 did, or is not the roster `enrol_proof` was made for |
+| 10 | T | Fetches and verifies the current roster as in §7.5, adds N with the key from **M3**, signs `counter + 1`, uploads it with the enrolment (§15.8). If N is already listed with the same key, its entry is kept and not repeated, but its name is set to the one from **M3**, so that the list and N's question show the same name | The existing approval checks, and the relay accepted the upload. If the list changed meanwhile, T verifies the new one and retries once, as today. If N belongs to another account, T sends the refusal below in place of M5 and ends the session. If the reply is lost, T reads the list again: if it is exactly the roster T signed, the upload worked; if not, T may retry once. The tenant, counter and fingerprint in the grant come from that accepted roster. T sends no grant if any of the three differs from the roster T signed, because another device's list can win the same counter, or if N's entry, read from the accepted list, has another id or key than M3 |
 | 11 | T → N | **M5**: the grant (§15.7) | N: shape and version. If N has an older anchor for this account, the grant must not contradict it or be older. If N has a kept session, the grant must be for that same account (below) |
 | 12 | N | Signs in with its device key (§15.8) and checks the relay against the grant. Then saves the new session with **sync off** and marked **not confirmed**. A kept session stays beside it until the user says yes | The §15.7 checks |
 | 13 | N → T | **M6**: `LP(0x06)`, sent before any question to the user | T shows "**[name]** was added". Without M6 it says setup did not finish, and offers to pair again or remove the device |
@@ -1452,6 +1459,10 @@ sides: the same characters are removed again, because T can't rely on N to have 
 if nothing visible is left the name is "Unnamed device". White space and the characters
 Unicode marks as ignorable count as not visible. N shows this name and not its own setting,
 and T puts it in the roster.
+
+A name can still imitate another device or be padded with spaces. The app MUST therefore show
+it visually apart from the sentence around it, for example on its own line, and isolate its
+text direction, so that a name can't look like part of our text or change how it reads.
 
 **What a message may contain.** Every field has the exact length given here, and a message
 with a missing, extra or longer field is refused. The lengths that vary:
@@ -1904,7 +1915,7 @@ answer. It runs against the real client code.
 | Claim | Test that would fail if it were false |
 |---|---|
 | **PC1** Without the code nobody gets past M1 | A hostile relay sends M1 made with a wrong secret, a wrong `t_pub`, random bytes and an M1 from another session. T must end each session without asking for digits |
-| **PC2** An edited code fails, and the host shown is the host used | Change each field of the code in turn. The handshake must fail every time. N refuses a code whose address has a user name, query, fragment or backslash, or is not in the §15.3 form. T converts capital letters, a non-ASCII host and a default port, and gives a reason for every address it can't convert |
+| **PC2** An edited code fails, and the host shown is the host used | Change each field of the code in turn. The handshake must fail every time. N refuses a code whose address has a user name, query, fragment or backslash, or is not in the §15.3 form. T converts capital letters, a non-ASCII host, a final dot and a default port, and gives a reason for every address it can't convert. Whatever T converts to, N accepts, with the same host and port shown. T makes no code for any of the "this computer" addresses in §15.3 |
 | **PC3** A changed, dropped, repeated or reordered message reveals nothing and ends the session | For each of M1 to M6, every hostile action and a flip of every byte. Neither side continues, N saves nothing, and T's roster is unchanged before step 10 |
 | **PC4** The channel depends on `code_secret` | Known-answer test: the same keys with another secret give different M3 to M5. A test that has both private X25519 keys but not the secret must fail to decrypt |
 | **PC5** One handshake per code | Two new devices use one code at the same moment, in both orders. Exactly one gets M2. Repeat with a hostile relay that delivers both M1 messages to T |
@@ -1917,9 +1928,9 @@ answer. It runs against the real client code.
 | **PC12** Races leave one valid roster | Two pairings at once, and a pairing against the removal of T and of N, stopped at each step with hooks. The roster verifies, the counter moves by one each time, and a removed device is never active |
 | **PC13** Unfinished sessions are counted | A hostile relay drops three sessions after M3. The warning must appear before the fourth code, also after a restart. Three sessions that reached M6 and were left at the question must not cause it |
 | **PC14** No code without the identity check | Call the command directly, without the window, with the check failed, cancelled, unavailable and stale. No session is created. With a hostile relay that accepts every password, a wrong one must still fail. Check by hand on a Mac and on Windows that the login password or PIN is not accepted |
-| **PC15** Sync never starts on N without a yes to the step 14 question | With notes and without, on an attacker's relay that shows the user's own email. Call the command that starts sync directly while not confirmed, after "Not now", and after a restart: nothing is pushed or pulled, checked at the relay. After "No" no session, vault key or anchor is left. The question names this device, the relay, the email and the number of notes. The device name is the same text on N and T for a long name, an empty one, one with only invisible characters and one with direction characters, also when a modified N sends them unchanged. After "No" on an attacker's account, pairing with the real account **on the same relay** works. "Yes" more than 15 minutes later, and after a restart, starts sync. A device whose id belongs to another account is offered "Start again as a new device", and pairing then works. A session saved by an earlier app syncs without the question |
+| **PC15** Sync never starts on N without a yes to the step 14 question | With notes and without, on an attacker's relay that shows the user's own email. Call the command that starts sync directly while not confirmed, after "Not now", and after a restart: nothing is pushed or pulled, checked at the relay. After "No" no session, vault key or anchor is left. The question names this device, the relay, the email and the number of notes. The device name is the same text on N and T for a long name, an empty one, one with only invisible characters and one with direction characters, also when a modified N sends them unchanged, and when N was already listed under an older name. A name of spaces, or one that reads like the rest of the question, stays visibly separate. After "No" on an attacker's account, pairing with the real account **on the same relay** works. "Yes" more than 15 minutes later, and after a restart, starts sync. A device whose id belongs to another account is offered "Start again as a new device", and pairing then works. A session saved by an earlier app syncs without the question |
 | **PC16** N rejects a relay that disagrees with the grant | A hostile relay serves a validly signed older roster, a lower epoch, the same counter with another roster, another salt, tenant or email, and a roster without N. N stops and saves no session. The same email in other capitals must be accepted. With a kept session for another account, including one whose `tenant_id`, salt and email the relay copied but whose vault key differs, N refuses the grant before signing in and the kept session is unchanged byte for byte. With one for the same account, "No" leaves it and its anchor unchanged. A grant whose epoch is higher or lower than the kept session's is refused in the same way, also when everything else matches |
-| **PC17** N gets the vault key only after digits and enrolment | Record the order of events over all flows. M5 never comes before both. A refused roster upload means no M5. An accepted roster with another tenant, counter, device id or key than T signed for this device means no M5 |
+| **PC17** N gets the vault key only after digits and enrolment | Record the order of events over all flows. M5 never comes before both. A refused roster upload means no M5. An accepted roster with another tenant, counter, fingerprint, device id or key than T signed for this device means no M5. The upload reply is lost and another device's list without N wins the same counter: no M5 |
 | **PC18** Only active devices can read (PD2) | Real relay: pull, completeness, stream, snapshot and audio with pending, revoked and device-less tokens give 403. A stream open during removal is closed. The test lists every route, so a new one must be classified |
 | **PC19** Secrets stay out of logs and storage | Pair with marked values for each secret, then search app logs, relay logs, the database, the settings and the crash report. Nothing is found |
 | **PC20** Old apps and relays fail clearly | The client against a relay without `pairing`, and the existing client test suite against the new relay. No automatic switch to password sign-in |
