@@ -3906,8 +3906,8 @@ async fn check_if_removed() -> Result<bool, String> {
     Ok(note_if_removed(&list.devices, session.client_id))
 }
 
-/// Keep another lane still while this device is removed, or until it must stop. Waits on the
-/// lane's runtime, which also closes the connection it just dropped.
+/// Keep the SSE lane still while this device is removed, or until it must stop. Waits on the
+/// lane's runtime, which also closes the stream it just dropped.
 async fn hold_while_removed(stop: &AtomicBool) {
     while REMOVED.get() && !stop.load(Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -5265,11 +5265,7 @@ fn spawn_audio_uploader(
             let mut current_bearer = bearer;
             publish_audio_lane(conn);
 
-            loop {
-                rt.block_on(hold_while_removed(&stop));
-                if stop.load(Ordering::SeqCst) {
-                    break;
-                }
+            while !stop.load(Ordering::SeqCst) {
                 // Drain to Idle, ONE blob at a time (so a 599 MB upload never starves the UI
                 // poll or the changeset lane). Between blobs, reload the shared bearer only
                 // when it is near expiry — never refresh (rotate) it here.
