@@ -67,6 +67,7 @@
 | Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, tile "Remove" |
 | Regenerate the recovery code; rotate the vault key | **Not built** | — |
 | Add a device by scanning a code or pasting a one-time link | **Not built**; design draft under review | CRYPTO_SPEC §15 (A11) |
+| Decline a join request (today it can only be ignored) | **Not built**; design draft under review | CRYPTO_SPEC §15.10 (A11) |
 | Sync settings or AI connection keys across devices | **Not built**; not planned (§4.5, §15.H) | — |
 | Share a note by private link | **Not built**; tables only | — |
 | Bootstrap a large library from a snapshot instead of replaying history | **Not available in the app**; server routes + engine seam exist (§14 D10), design proposed (§15.F) | — |
@@ -1061,8 +1062,12 @@ The relay rejects `POST /sync/push` and `POST /audio/presign` when the token's
 `client_id` row is `pending`; `GET /sync/pull` and `GET /audio/part/{id}` stay open per
 §7.5 step 3. The later slices put `POST /snapshot/presign` and `PUT /auth/password`
 behind the same gate. A stolen password alone can no longer write to the relay.
-*Draft, not decided:* CRYPTO_SPEC §15 (A11, PD2) proposes refusing reads from devices that
-are not active, which would reverse the part of this decision that leaves pull open.
+*Changed by the owner on 2026-12-13, not built yet:* a device can't download notes until it
+is approved. The relay will also refuse reads from devices that are not active, which
+reverses the part of this decision that leaves pull open (CRYPTO_SPEC §15, PD2). Decided the
+same day: a paired computer needs no password of its own when the existing one confirms with
+a fingerprint, a face or the account password (PD1), and pairing for computers may ship
+before key rotation and a replaceable recovery code, while phones wait for both (PD8).
 
 **C. Password change — DONE (slice 2, CRYPTO_SPEC §4.3 + A9).** `PUT /auth/password`
 with the new `auth_key` and password wrap; `salt_enc` retained (A9) so every device's C3
