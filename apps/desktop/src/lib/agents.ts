@@ -9,6 +9,8 @@ import {
   type HandshakeVerdict,
 } from "./tauri";
 import { unwrapCommand } from "./command-error";
+import type { DbFolder } from "./db";
+import { getAncestorIds } from "./folder-tree";
 
 export type {
   AgentAccess,
@@ -145,4 +147,49 @@ export function viewFor(access: AgentAccess, client: AgentClient): AgentView {
   return (
     access.clients.find((c) => c.client === client)?.view ?? access.defaultView
   );
+}
+
+/** The folder and every folder above it: hiding any of these hides it. */
+const hiddenBy = (folders: DbFolder[], folderId: string) => [
+  folderId,
+  ...getAncestorIds(folders, folderId),
+];
+
+/** Whether the default view or any app's own view hides the folder. */
+export function isFolderHidden(
+  access: AgentAccess,
+  folders: DbFolder[],
+  folderId: string,
+): boolean {
+  const ids = hiddenBy(folders, folderId);
+  return [access.defaultView, ...access.clients.map((c) => c.view)].some((v) =>
+    ids.some((id) => v.hiddenFolders.includes(id)),
+  );
+}
+
+/**
+ * Call before deleting a folder, which moves its subfolders to the top level.
+ * In each view that hides them only through that folder, hides them directly.
+ */
+export async function keepSubfoldersHidden(
+  folders: DbFolder[],
+  folderId: string,
+): Promise<void> {
+  const access = await getAgentAccess();
+  const ids = hiddenBy(folders, folderId);
+  const subfolders = folders
+    .filter((f) => f.parent_id === folderId)
+    .map((f) => f.id);
+  for (const { client, view } of [
+    { client: null, view: access.defaultView },
+    ...access.clients,
+  ]) {
+    if (!ids.some((id) => view.hiddenFolders.includes(id))) continue;
+    const added = subfolders.filter((id) => !view.hiddenFolders.includes(id));
+    if (added.length === 0) continue;
+    await setAgentView(client, {
+      ...view,
+      hiddenFolders: [...view.hiddenFolders, ...added],
+    });
+  }
 }
