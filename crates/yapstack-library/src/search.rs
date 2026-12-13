@@ -331,12 +331,12 @@ impl Ctx<'_> {
     /// Each session's best passage, in the merged order.
     fn transcripts(&self, of_session: &mut [u32]) -> Result<Vec<Found>> {
         let terms = &self.query.terms;
-        let unmoved = needs_renumber(self.conn)?;
+        let unmoved = self.unmoved()?;
         let mut matches: Vec<(usize, i64, usize)> = Vec::new();
         let mut segments_with = vec![0usize; terms.len()];
         for (t, term) in terms.iter().enumerate() {
             let before = matches.len();
-            self.passages(&term.expr, unmoved, |session, row| {
+            self.passages(&term.expr, &unmoved, |session, row| {
                 matches.push((session, row, t))
             })?;
             segments_with[t] = matches.len() - before;
@@ -345,7 +345,7 @@ impl Ctx<'_> {
             return Ok(Vec::new());
         }
         let mut everything = HashSet::new();
-        self.passages(&self.query.everything, unmoved, |_, row| {
+        self.passages(&self.query.everything, &unmoved, |_, row| {
             everything.insert(row);
         })?;
         matches.sort_unstable();
@@ -425,39 +425,56 @@ impl Ctx<'_> {
 
     /// Calls `each` with the session and FTS row of every visible segment that
     /// matches `expr`.
-    fn passages(&self, expr: &str, unmoved: bool, mut each: impl FnMut(usize, i64)) -> Result<()> {
+    fn passages(
+        &self,
+        expr: &str,
+        unmoved: &HashMap<i64, usize>,
+        mut each: impl FnMut(usize, i64),
+    ) -> Result<()> {
+        let from = if unmoved.is_empty() { BLOCK_SIZE } else { 0 };
         let mut stmt = self.conn.prepare_cached(
             "SELECT rowid FROM segments_fts WHERE segments_fts MATCH ?1 AND rowid >= ?2",
         )?;
-        let mut rows = stmt.query((expr, BLOCK_SIZE))?;
+        let mut rows = stmt.query((expr, from))?;
         let mut last = (0, None);
         while let Some(r) = rows.next()? {
             let row: i64 = r.get(0)?;
             let block = row / BLOCK_SIZE;
-            if block != last.0 {
-                last = (block, self.sessions.by_block.get(&block).copied());
-            }
-            if let Some(session) = last.1 {
+            let session = if block == 0 {
+                unmoved.get(&row).copied()
+            } else {
+                if block != last.0 {
+                    last = (block, self.sessions.by_block.get(&block).copied());
+                }
+                last.1
+            };
+            if let Some(session) = session {
                 each(session, row);
             }
         }
-        if unmoved {
-            // Rows from before v33 don't name their session, and include hidden
-            // segments.
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT segments_fts.rowid, seg.session_id FROM segments_fts \
-                 JOIN segments seg ON seg.id = segments_fts.segment_id \
-                 WHERE segments_fts MATCH ?1 AND segments_fts.rowid < ?2 \
-                 AND seg.deleted_at IS NULL AND seg.hidden = 0",
-            )?;
-            let mut rows = stmt.query((expr, BLOCK_SIZE))?;
-            while let Some(r) = rows.next()? {
-                if let Some(session) = self.sessions.by_id.get(&r.get::<_, String>(1)?) {
-                    each(*session, r.get(0)?);
-                }
-            }
-        }
         Ok(())
+    }
+
+    /// The session of every visible match among the rows from before v33, which
+    /// don't name their session and include hidden segments. Empty once
+    /// `renumber_step` has moved them all.
+    fn unmoved(&self) -> Result<HashMap<i64, usize>> {
+        if !needs_renumber(self.conn)? {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(i64, String)> = Sql::new(
+            "SELECT segments_fts.rowid, seg.session_id FROM segments_fts \
+             JOIN segments seg ON seg.id = segments_fts.segment_id \
+             WHERE segments_fts MATCH ?",
+        )
+        .with(self.query.any())
+        .bind(" AND segments_fts.rowid < ?", BLOCK_SIZE)
+        .push(" AND seg.deleted_at IS NULL AND seg.hidden = 0")
+        .rows(self.conn, |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(row, id)| Some((row, *self.sessions.by_id.get(&id)?)))
+            .collect())
     }
 
     /// Notes, titles or dictations, each matched as a whole.
