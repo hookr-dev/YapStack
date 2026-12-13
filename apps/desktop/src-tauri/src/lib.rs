@@ -796,8 +796,7 @@ pub fn run() {
                 // so `sync_status` never re-reads the keychain per call (T020) AND the sealed
                 // session path is deterministic before any read (R6 item 4c).
                 app.manage(sync::cred_cache_handle());
-                let sync_runtime: sync::SyncRuntimeState =
-                    Arc::new(StdMutex::new(None));
+                let sync_runtime = sync::SyncRuntimeState::default();
                 app.manage(sync_runtime.clone());
                 sync::start_drain_if_enabled(
                     &app.handle().clone(),
