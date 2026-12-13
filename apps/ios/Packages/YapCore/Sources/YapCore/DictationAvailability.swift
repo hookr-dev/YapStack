@@ -8,7 +8,7 @@ public enum DictationAvailability: Equatable, Sendable {
     case ready(until: Date?)
 
     /// A ready session whose deadline has passed is already over, even if the app hasn't
-    /// rewritten the file yet. A session in use (dictating, paused, finishing) is ready with no
+    /// rewritten the file yet. A session in use (starting, dictating, paused, finishing) is ready with no
     /// countdown: it restarts its countdown when the dictation ends.
     public init(_ session: DictationSessionState?, now: Date = Date()) {
         switch session {
@@ -18,7 +18,7 @@ public enum DictationAvailability: Equatable, Sendable {
             self = .cold
         case let .ready(until):
             self = .ready(until: until)
-        case .dictating, .paused, .finishing:
+        case .starting, .dictating, .paused, .finishing:
             self = .ready(until: nil)
         }
     }

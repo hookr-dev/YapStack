@@ -662,7 +662,7 @@ final class KeyboardViewController: UIInputViewController {
             state.panel = nil
             // A refusal comes back as this request's failure, shown in the strip like a dictation's.
             let request = DictationRequest()
-            writePending(request, startedPrivate: suggestionPolicy.isPrivateField)
+            writePending(request, startedPrivate: suggestionPolicy.isPrivateField, opensApp: true)
             HostAppOpener.open(KeyboardLink.ready(request).url, from: self)
         }
         state.onSetSessionLength = { [weak self] length in
@@ -735,7 +735,7 @@ final class KeyboardViewController: UIInputViewController {
             case let .cannotDictateHere(blocker): state.phase = .failed(.cannotDictateHere(blocker))
             case .openApp:
                 let request = DictationRequest()
-                writePending(request, startedPrivate: startedPrivate)
+                writePending(request, startedPrivate: startedPrivate, opensApp: true)
                 dictateInApp(request)
             }
         }
@@ -743,15 +743,15 @@ final class KeyboardViewController: UIInputViewController {
 
     /// The request and whether its field was private, which the result is held to wherever it
     /// goes in, even after the keyboard relaunches.
-    private func writePending(_ request: DictationRequest, startedPrivate: Bool) {
-        try? exchange?.origin.write(origin(of: request.id, startedPrivate: startedPrivate))
+    private func writePending(_ request: DictationRequest, startedPrivate: Bool, opensApp: Bool) {
+        try? exchange?.origin.write(origin(of: request.id, startedPrivate: startedPrivate, opensApp: opensApp))
         try? exchange?.pendingRequest.write(request.id)
     }
 
-    private func origin(of requestID: UUID, startedPrivate: Bool) -> DictationOrigin {
+    private func origin(of requestID: UUID, startedPrivate: Bool, opensApp: Bool? = nil) -> DictationOrigin {
         DictationOrigin(
             requestID: requestID, startedInPrivateField: startedPrivate,
-            document: fingerprint
+            document: fingerprint, opensApp: opensApp
         )
     }
 
@@ -763,7 +763,7 @@ final class KeyboardViewController: UIInputViewController {
         state.source = .app
         state.liveText = LiveText()
         let request = DictationRequest()
-        writePending(request, startedPrivate: startedPrivate)
+        writePending(request, startedPrivate: startedPrivate, opensApp: false)
         acknowledgement = Task { @MainActor [weak self] in
             // The keyboard pauses other audio, since YapStack in the background can't.
             await OtherAudioPause.shared.begin(request.id, for: .app)
@@ -917,7 +917,7 @@ final class KeyboardViewController: UIInputViewController {
         switch action {
         case .dictateInApp:
             let request = DictationRequest()
-            writePending(request, startedPrivate: suggestionPolicy.isPrivateField)
+            writePending(request, startedPrivate: suggestionPolicy.isPrivateField, opensApp: true)
             dictateInApp(request)
         case .openApp:
             if let url = URL(string: "\(DictationRequest.scheme)://") { HostAppOpener.open(url, from: self) }
@@ -959,6 +959,8 @@ final class KeyboardViewController: UIInputViewController {
         acknowledgement?.cancel()
         acknowledgement = nil
         switch session {
+        case .starting:
+            state.phase = .starting
         case let .dictating(_, startedAt):
             state.phase = .listening(startedAt: startedAt)
             startLevel()

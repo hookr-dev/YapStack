@@ -6,6 +6,8 @@ public enum DictationSessionState: Codable, Equatable, Sendable {
     /// The microphone is held and nothing is being kept, until the session times out at `until`.
     /// Nil means no countdown: the session lasts until the user ends it.
     case ready(until: Date?)
+    /// The microphone had stopped and is restarting for this request. A running one skips this.
+    case starting(requestID: UUID)
     /// `startedAt` is shifted forward by any pause, so elapsed time is `now - startedAt`.
     case dictating(requestID: UUID, startedAt: Date)
     case paused(requestID: UUID, elapsed: TimeInterval)
@@ -14,7 +16,7 @@ public enum DictationSessionState: Codable, Equatable, Sendable {
     public var requestID: UUID? {
         switch self {
         case .ready: nil
-        case let .dictating(id, _), let .paused(id, _), let .finishing(id): id
+        case let .starting(id), let .dictating(id, _), let .paused(id, _), let .finishing(id): id
         }
     }
 }

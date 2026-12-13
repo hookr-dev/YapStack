@@ -11,6 +11,7 @@ private final class FakeMicrophone: DictationMicrophone, @unchecked Sendable {
     private(set) var isRunning = false
     /// Runs as the microphone opens; throwing refuses it.
     var onOpen: () throws -> Void = {}
+    var onStartWriting: () -> Void = {}
     var isPaused = false
     let level = 0.0
     let amplitude: Float
@@ -37,6 +38,7 @@ private final class FakeMicrophone: DictationMicrophone, @unchecked Sendable {
     }
 
     func startWriting(to url: URL) throws {
+        onStartWriting()
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
         let frames = isRunning ? Int(duration * 48_000) : 0
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!
@@ -217,15 +219,67 @@ struct DictationSessionTests {
 
         let next = DictationRequest()
         try exchange.origin.write(DictationOrigin(requestID: next.id, startedInPrivateField: false))
-        var answered: UUID?
-        microphone.onOpen = { [exchange] in answered = exchange.session.read()?.requestID }
+        var whileRestarting: DictationSessionState?
+        microphone.onOpen = { [exchange] in whileRestarting = exchange.session.read() }
         await session.begin(next)
-        #expect(answered == next.id)
+        #expect(whileRestarting == .starting(requestID: next.id))
+        guard case .dictating(next.id, _) = exchange.session.read() else {
+            Issue.record("not dictating")
+            return
+        }
         session.stop()
         speech.open.yield()
         #expect(try await result(of: next) == .failed(.transcription(.recognitionFailed, audio: .saved)))
         let kept = try #require(inbox.pending().first)
         #expect(abs(inbox.frameCount(kept.id) - 16_000) <= 1)
+        session.end()
+    }
+
+    @Test func aRunningMicrophoneGoesStraightFromReadyToDictating() async throws {
+        let microphone = FakeMicrophone(amplitude: 0.5)
+        var beforeRecording: DictationSessionState?
+        microphone.onStartWriting = { [exchange] in beforeRecording = exchange.session.read() }
+        let session = try await dictate(into: microphone)
+        guard case .ready = beforeRecording, case .dictating = exchange.session.read() else {
+            Issue.record("started as \(String(describing: beforeRecording))")
+            return
+        }
+        session.end()
+    }
+
+    /// The start signal of a tap made while YapStack was suspended arrives after Open wrote its own
+    /// request, and before that request's URL.
+    @Test func aWaitingStartSignalLeavesTheRequestThatOpensTheAppToItsURL() async throws {
+        let microphone = FakeMicrophone(amplitude: 0.5)
+        let speech = FakeSpeech(.success("Words after the call."))
+        let session = try await dictate(into: microphone, speech: speech)
+        microphone.interrupt()
+        _ = try await result()
+
+        let opened = DictationRequest()
+        try exchange.origin.write(DictationOrigin(requestID: opened.id, startedInPrivateField: false, opensApp: true))
+        try exchange.pendingRequest.write(opened.id)
+        microphone.onOpen = { throw CocoaError(.featureUnsupported) }
+        session.startPendingRequest()
+        #expect(exchange.mailbox.take(requestID: opened.id) == nil)
+
+        microphone.onOpen = {}
+        await session.begin(opened)
+        #expect(exchange.mailbox.take(requestID: opened.id) == nil)
+        session.stop()
+        speech.open.yield()
+        #expect(try await result(of: opened) == .transcribed("Words after the call."))
+        session.end()
+    }
+
+    @Test func aSignalledRequestStartsWithoutTheApp() async throws {
+        let session = try await dictate(into: FakeMicrophone(amplitude: 0.5))
+        session.discard()
+        let next = DictationRequest()
+        try exchange.origin.write(DictationOrigin(requestID: next.id, startedInPrivateField: false, opensApp: false))
+        try exchange.pendingRequest.write(next.id)
+        session.startPendingRequest()
+        #expect(session.state?.requestID == next.id)
         session.end()
     }
 

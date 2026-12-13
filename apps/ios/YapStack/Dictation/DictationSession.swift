@@ -186,26 +186,29 @@ final class DictationSession {
     // MARK: Dictation
 
     /// The keyboard wrote its request and signalled; a warm session answers within its window.
-    private func startPendingRequest() {
-        guard case .ready = state, let id = exchange?.pendingRequest.read() else { return }
+    func startPendingRequest() {
+        guard case .ready = state, let id = exchange?.pendingRequest.read(), exchange?.origin.read()?.opensApp != true else { return }
         start(id)
     }
 
     private func start(_ id: UUID) {
         guard case .ready = state else { return }
-        timeout?.cancel()
-        let now = Date()
-        // Before the microphone, which can take longer to restart than the keyboard waits.
-        publish(.dictating(requestID: id, startedAt: now))
         do {
             // A call or a new audio device stopped it while nothing was being dictated.
-            if !input.isRunning { try input.open() }
+            if !input.isRunning {
+                // The keyboard is answered first: a restart can take longer than it waits.
+                publish(.starting(requestID: id))
+                try input.open()
+            }
             try input.startWriting(to: audioURL(for: id))
         } catch {
             becomeReady()
             post(DictationResult(requestID: id, outcome: .failed(.microphoneUnavailable)))
             return
         }
+        timeout?.cancel()
+        let now = Date()
+        publish(.dictating(requestID: id, startedAt: now))
         activity.update(.live(since: now))
         startLevel()
     }

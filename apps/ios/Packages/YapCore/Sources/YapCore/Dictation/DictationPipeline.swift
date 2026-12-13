@@ -146,11 +146,15 @@ public struct DictationOrigin: Codable, Equatable, Sendable {
     public let startedInPrivateField: Bool
     /// Nil in a file written before fingerprints were kept.
     public let document: DocumentFingerprint?
+    /// The keyboard is opening the app with this request, so only its URL may start it. A start
+    /// signal sent earlier can reach the app first, while iOS still refuses the microphone.
+    public let opensApp: Bool?
 
-    public init(requestID: UUID, startedInPrivateField: Bool, document: DocumentFingerprint? = nil) {
+    public init(requestID: UUID, startedInPrivateField: Bool, document: DocumentFingerprint? = nil, opensApp: Bool? = nil) {
         self.requestID = requestID
         self.startedInPrivateField = startedInPrivateField
         self.document = document
+        self.opensApp = opensApp
     }
 
     /// Whether the result for `requestID` started in a private field. A result whose origin

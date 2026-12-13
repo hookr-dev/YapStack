@@ -82,6 +82,7 @@ struct DictationAvailabilityTests {
 
     @Test func aSessionInUseIsReadyWithoutACountdown() {
         let id = UUID()
+        #expect(DictationAvailability(.starting(requestID: id), now: now) == .ready(until: nil))
         #expect(DictationAvailability(.dictating(requestID: id, startedAt: now), now: now) == .ready(until: nil))
         #expect(DictationAvailability(.paused(requestID: id, elapsed: 3), now: now) == .ready(until: nil))
         #expect(DictationAvailability(.finishing(requestID: id), now: now) == .ready(until: nil))

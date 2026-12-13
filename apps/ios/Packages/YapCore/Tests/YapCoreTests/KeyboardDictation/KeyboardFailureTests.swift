@@ -32,6 +32,7 @@ struct KeyboardFailureTests {
     @Test func anUnavailableMicrophoneOpensTheAppToDictateThere() {
         let failure = KeyboardFailure.dictation(.microphoneUnavailable)
         #expect(failure.stripLabel == "Mic unavailable")
+        #expect(failure.sentence == "YapStack couldn't use the microphone. Dictate in YapStack instead.")
         #expect(failure.action == .dictateInApp)
     }
 
