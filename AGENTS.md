@@ -34,6 +34,7 @@ If you have one question, the answer is probably here. If not, follow the doc ro
 - [`docs/RELEASE.md`](docs/RELEASE.md) — release runbook (version-bump locations, CHANGELOG roll, tag/push, signing, hotfix path).
 - [`docs/adr/`](docs/adr/) — architecture decision records (append-only).
 - [`tools/asr-bench/README.md`](tools/asr-bench/README.md) — engine benchmarks and the app-style replay gate. Re-run the replay gate before changing VAD chunking, backfill, or the default engine.
+- [`apps/web/README.md`](apps/web/README.md) — marketing site (`@yapstack/web`, Astro static on Cloudflare Workers); content contract in [`apps/web/CONTENT_GUIDE.md`](apps/web/CONTENT_GUIDE.md).
 
 ## Build & test commands
 
@@ -92,11 +93,10 @@ xcodegen generate                          # project.yml -> YapStack.xcodeproj, 
 xcodebuild -project YapStack.xcodeproj -scheme YapStack \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
 (cd Packages/YapCore && swift test)        # shared logic, runs on the Mac host
-python3 scripts/generate_colors.py         # regenerate Colors.xcassets from apps/desktop/src/index.css; --check detects drift
 ```
 
-- `YapStack/`: the app. `Capture/` owns recording (audio-first, the words-free journal, the "recording interrupted" notice); `Screens/` holds the SwiftUI views; colours come only from `Colors.xcassets`.
-- `YapKeyboard/`: the keyboard extension. It builds with the scheme but isn't embedded in the app until spike G0.6 passes.
+- `YapStack/`: the app. `Capture/` owns recording (audio-first, the words-free journal, the "recording interrupted" notice); `Screens/` holds the SwiftUI views; colours come only from the tokens in `Theme.swift` (system monochrome plus capture amber).
+- `YapKeyboard/`: the keyboard extension. A tap goes to the app's warm session when one is ready; otherwise the keyboard records through an offscreen web view and transcribes with Apple's on-device `DictationTranscriber` itself (never `SFSpeechRecognizer`, which crashes an extension), sealing the audio to the App Group first; otherwise it opens the app.
 - `Packages/YapCore/`: Swift shared by every target and unit-tested with `swift test` (recording model, store, journal, dictation handoff).
 
 ## Permission boundaries
@@ -221,6 +221,7 @@ CI (`.github/workflows/ci-checks.yml`) runs more than `pnpm check` does on one m
 - **Repo-hygiene checks live in one list.** The `MECHANICAL` list in `scripts/check-changed.mjs` holds the node checks below and the path-scope test (`scripts/check-changed.test.mjs`). `pnpm check` runs it through `pnpm check:repo`, `pnpm check:changed` runs it first, and CI's Rust Format job runs it with `--mechanical`. Add a new repo check there, not as its own CI step.
 - **Numbered ledgers must stay unique.** `scripts/check-ledgers.mjs` (run in the Rust Format job) fails when two `docs/adr/` files share a number, two desktop migrations in `db.rs` or two server migrations share a version, or the persisted-settings `migrate()` repeats a `version < N` step or has one above the persist `version`. Parallel branches that claim the same number merge without a git conflict; renumber the later one.
 - **Server Integration has its own path filter.** `server-integration.yml` runs only when `crates/yapstack-server/`, `crates/yapstack-sync/`, `crates/yapstack-crypto/`, `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `deploy/` or the workflow itself change.
+- **The model catalogue check is not a PR check.** `model-catalogue.yml` compares `apps/desktop/src/lib/model-catalogue.json` with models.dev weekly and on demand, and fails with a summary when a family has a newer version or a current id is gone. Confirm each finding in the provider's own docs before editing the file. Run it locally with `node scripts/check-model-catalogue.mjs`.
 - **Tests must be deterministic.** Don't assert on thread timing or lock races; SQLite's busy handler isn't fair, so a race that passes locally can starve on a slower runner. Use hooks, channels, or explicit ordering instead.
 - **Never make CI green by retrying, sleeping, or `#[ignore]`-ing a failing test.** Find the cause. If a test is genuinely flaky and blocking, say so and ask before quarantining it.
 - **Dependabot PRs fail for real reasons too.** Check whether the failure reproduces on `main` before blaming the bump, and vice versa.

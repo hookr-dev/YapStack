@@ -39,32 +39,23 @@ import {
 import { choiceUsesProvider, moveChoice } from "@/lib/ai-config";
 import { moveChatContextModelRefs } from "@/lib/db";
 import { formatRelativeTime } from "@/lib/utils";
-import { useProviderCheck } from "@/hooks/useProviderCheck";
-import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
+import { checkProvider, useCheckingProviders } from "@/hooks/useProviderCheck";
+import { SettingRow } from "@/components/settings/SettingRow";
 import type { ConnectRequest } from "./ConnectFlow";
 import { LocalityBadge } from "./ModelPicker";
+import { ProviderModelsDialog } from "./ProviderModels";
+import { catalogueFor } from "@/lib/model-catalogue";
+import { ProviderMark } from "./ProviderMark";
+import { ConnectGallery } from "./ConnectGallery";
+import { USAGE_ROWS } from "./useModelTest";
 
-/** Order of the Connect rows: local servers, then cloud, then custom. */
-const KIND_ORDER: AIProviderKind[] = ["ollama", "lmstudio", "llamacpp", "openai", "openrouter", "custom"];
-
-const USAGE_LABELS = {
-  actions: "AI actions & summaries",
-  dictation: "Dictation AI rewrite",
-  insights: "Live insights",
-} as const;
-
-/**
- * Configured providers, those that are on first, then those that are off in
- * `KIND_ORDER`; and each kind in `KIND_ORDER` that has none, to connect.
- */
-function listRows(providers: Provider[]): { configured: Provider[]; unconnected: AIProviderKind[] } {
-  return {
-    configured: [
-      ...providers.filter((p) => p.enabled),
-      ...KIND_ORDER.flatMap((kind) => providers.filter((p) => p.kind === kind && !p.enabled)),
-    ],
-    unconnected: KIND_ORDER.filter((kind) => !providers.some((p) => p.kind === kind)),
-  };
+/** Providers that are on first, then the ones turned off in Connect's kind order. */
+function sortedProviders(providers: Provider[]): Provider[] {
+  const order = Object.keys(PROVIDER_KINDS) as AIProviderKind[];
+  const off = providers
+    .filter((p) => !p.enabled)
+    .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+  return [...providers.filter((p) => p.enabled), ...off];
 }
 
 /** Choices on this device that name `provider`, for the Remove confirmation. */
@@ -72,8 +63,8 @@ function choicesUsing(provider: Provider): string[] {
   const { aiConfig, dictation, insights } = useAppStore.getState().settings;
   const names: string[] = [];
   if (choiceUsesProvider(aiConfig.defaultModel, provider)) names.push("Default model");
-  for (const usage of ["actions", "dictation", "insights"] as const) {
-    if (choiceUsesProvider(aiConfig.usageDefaults[usage], provider)) names.push(USAGE_LABELS[usage]);
+  for (const { usage, label } of USAGE_ROWS) {
+    if (choiceUsesProvider(aiConfig.usageDefaults[usage], provider)) names.push(label);
   }
   for (const s of dictation.slots) {
     if (choiceUsesProvider(s.model, provider)) names.push(`Dictation slot “${s.name}”`);
@@ -102,17 +93,20 @@ function updateProvider(id: string, patch: Partial<Provider>) {
 function renameProvider(provider: Provider, label: string) {
   const { settings, updateSettings } = useAppStore.getState();
   const config = settings.aiConfig;
-  const next = { ...provider, label };
+  const next = { kind: provider.kind, label };
   const move = <T extends Parameters<typeof moveChoice>[0]>(c: T) => moveChoice(c, provider, next);
   updateSettings({
     aiConfig: {
-      providers: config.providers.map((p) => (p.id === provider.id ? next : p)),
+      ...config,
+      providers: config.providers.map((p) => (p.id === provider.id ? { ...p, label } : p)),
       defaultModel: move(config.defaultModel),
       usageDefaults: {
         actions: move(config.usageDefaults.actions),
         dictation: move(config.usageDefaults.dictation),
         insights: move(config.usageDefaults.insights),
       },
+      favorites: config.favorites?.map(move),
+      recents: config.recents?.map(move),
     },
     dictation: {
       ...settings.dictation,
@@ -131,17 +125,19 @@ function renameProvider(provider: Provider, label: string) {
 }
 
 /**
- * The Providers list: one row per configured provider, then a Connect row per
- * kind with none. Connecting is the host's job (`onConnect`), so Settings can
- * open a dialog and onboarding can show the flow inline.
+ * The Providers list: one row per configured provider, then the Connect
+ * gallery for every kind with none. Connecting is the host's job
+ * (`onConnect`), so Settings can open a dialog and onboarding can show the
+ * flow inline.
  */
 export function ProvidersList({ onConnect }: { onConnect: (request: ConnectRequest) => void }) {
   const providers = useAppStore((s) => s.settings.aiConfig.providers);
-  const { check, checkingId } = useProviderCheck();
+  const checking = useCheckingProviders();
   const [renaming, setRenaming] = useState<Provider | null>(null);
+  const [managing, setManaging] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ provider: Provider; affected: string[] } | null>(null);
 
-  const { configured, unconnected } = listRows(providers);
+  const configured = sortedProviders(providers);
 
   return (
     <>
@@ -151,9 +147,10 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
             <ProviderRow
               key={provider.id}
               provider={provider}
-              checking={checkingId === provider.id}
+              checking={checking.has(provider.id)}
               onToggle={(enabled) => updateProvider(provider.id, { enabled })}
-              onTest={() => void check(provider.id)}
+              onTest={() => void checkProvider(provider.id)}
+              onModels={() => setManaging(provider.id)}
               onRename={() => setRenaming(provider)}
               onUpdate={() => onConnect({ kind: provider.kind, provider })}
               onAddAnother={() => onConnect({ kind: provider.kind })}
@@ -162,15 +159,12 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
           ))}
         </ul>
       )}
-      {unconnected.length > 0 && (
-        <SettingsSection title="Connect a provider">
-          <ul>
-            {unconnected.map((kind) => (
-              <KindRow key={kind} kind={kind} onConnect={() => onConnect({ kind })} />
-            ))}
-          </ul>
-        </SettingsSection>
-      )}
+      <ConnectGallery
+        connectedKinds={new Set(providers.map((p) => p.kind))}
+        onConnect={(kind) => onConnect({ kind })}
+      />
+
+      {managing && <ProviderModelsDialog providerId={managing} onClose={() => setManaging(null)} />}
 
       {renaming && (
         <RenameDialog
@@ -237,34 +231,6 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
   );
 }
 
-function KindRow({ kind, onConnect }: { kind: AIProviderKind; onConnect: () => void }) {
-  const info = PROVIDER_KINDS[kind];
-  return (
-    <li>
-      <SettingRow
-        label={info.name}
-        description={
-          kind === "custom" ? (
-            "Any server that speaks the OpenAI API"
-          ) : (
-            <LocalityBadge provider={{ baseUrl: info.defaultBaseUrl, label: info.name }} />
-          )
-        }
-        control={
-          <Button
-            size="compact"
-            variant="secondary"
-            onClick={onConnect}
-            aria-label={`Connect ${info.name}`}
-          >
-            Connect
-          </Button>
-        }
-      />
-    </li>
-  );
-}
-
 function ProviderStatus({ provider, checking }: { provider: Provider; checking: boolean }) {
   if (checking) {
     return (
@@ -275,8 +241,9 @@ function ProviderStatus({ provider, checking }: { provider: Provider; checking: 
     );
   }
   if (!provider.enabled) return <span>Off</span>;
-  const count = provider.availableModels?.length;
-  if (count === undefined) return <span>Not checked yet</span>;
+  if (provider.availableModels === undefined) return <span>Not checked yet</span>;
+  // Models the pickers offer: text models, less any the user hid.
+  const count = catalogueFor(provider).models.length;
   const checked = provider.fetchedAt
     ? ` · checked ${formatRelativeTime(provider.fetchedAt).toLowerCase()}`
     : "";
@@ -293,6 +260,7 @@ function ProviderRow({
   checking,
   onToggle,
   onTest,
+  onModels,
   onRename,
   onUpdate,
   onAddAnother,
@@ -302,6 +270,7 @@ function ProviderRow({
   checking: boolean;
   onToggle: (enabled: boolean) => void;
   onTest: () => void;
+  onModels: () => void;
   onRename: () => void;
   onUpdate: () => void;
   onAddAnother: () => void;
@@ -314,7 +283,12 @@ function ProviderRow({
     <li>
       <SettingRow
         label={
-          <span className="flex min-w-0 items-baseline gap-1.5">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <ProviderMark
+              kind={provider.kind}
+              label={provider.label}
+              className={`mr-0.5 size-4 ${provider.enabled ? "text-foreground" : "text-muted-foreground/60"}`}
+            />
             <span className="truncate">{provider.label}</span>
             {provider.label !== info.name && (
               <span className="shrink-0 text-muted-foreground">{info.name}</span>
@@ -367,6 +341,7 @@ function ProviderRow({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onSelect={onModels}>Models…</DropdownMenuItem>
                 <DropdownMenuItem onSelect={onTest} disabled={checking}>
                   Test
                 </DropdownMenuItem>

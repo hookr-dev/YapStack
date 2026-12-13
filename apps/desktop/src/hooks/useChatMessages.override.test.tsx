@@ -260,3 +260,94 @@ describe("Summarize's title, tag and folder tool rounds", () => {
     }
   });
 });
+
+describe("chat wire API per provider kind", () => {
+  function toolCtx(): AIContextValue {
+    const ctx = makeCtx();
+    (ctx as unknown as { tools: unknown }).tools = {
+      availableToolIds: ["update_title"],
+      getToolContext: vi.fn().mockResolvedValue({}),
+    };
+    return ctx;
+  }
+
+  it("an OpenAI model runs every round over the Responses API and replays its output items", async () => {
+    getChatContextModelRefMock.mockResolvedValue(CHAT_DEFAULT);
+    executeToolMock.mockResolvedValue({ name: "update_title", detail: "done" });
+    const replay = [
+      { type: "reasoning", id: "rs_1", summary: [], encrypted_content: "x" },
+      {
+        type: "function_call",
+        id: "fc_1",
+        call_id: "t1",
+        name: "update_title",
+        arguments: '{"title":"Standup"}',
+      },
+    ];
+    let call = 0;
+    streamChatWithToolsMock.mockImplementation(async function* () {
+      if (call++ === 0) {
+        yield {
+          type: "tool_calls",
+          calls: [{ id: "t1", name: "update_title", arguments: { title: "Standup" } }],
+          responsesOutput: replay,
+        };
+      } else {
+        yield { type: "token", content: "Renamed." };
+      }
+      yield { type: "done" };
+    });
+
+    const { result } = renderHook(() =>
+      useChatMessages(toolCtx(), "rename it", vi.fn(), [], vi.fn()),
+    );
+    await waitFor(() => expect(getChatMessagesMock).toHaveBeenCalled());
+    await act(async () => {
+      await result.current.handleSend();
+    });
+
+    expect(streamChatWithToolsMock).toHaveBeenCalledTimes(2);
+    for (const args of streamChatWithToolsMock.mock.calls) {
+      expect(args[4]).toBe("responses");
+    }
+    const round2Messages = streamChatWithToolsMock.mock.calls[1][2] as Array<{
+      role: string;
+      responsesOutput?: unknown;
+      tool_call_id?: string;
+    }>;
+    const assistant = round2Messages.find((m) => m.role === "assistant");
+    expect(assistant?.responsesOutput).toEqual(replay);
+    expect(round2Messages[round2Messages.length - 1]).toMatchObject({ role: "tool", tool_call_id: "t1" });
+  });
+
+  it("a custom server stays on Chat Completions", async () => {
+    await send();
+    expect(streamChatWithToolsMock.mock.calls[0][4]).toBe("chat_completions");
+  });
+
+  it("a failed OpenAI request shows the error and tries no other provider or model", async () => {
+    getChatContextModelRefMock.mockResolvedValue(CHAT_DEFAULT);
+    streamChatWithToolsMock.mockImplementation(async function* () {
+      yield* [];
+      throw new Error("Unsupported parameter: 'tools'.");
+    });
+    const { result } = renderHook(() =>
+      useChatMessages(toolCtx(), "hello", vi.fn(), [], vi.fn()),
+    );
+    await waitFor(() => expect(getChatMessagesMock).toHaveBeenCalled());
+    await act(async () => {
+      await result.current.handleSend();
+    });
+
+    expect(createAIClientMock).toHaveBeenCalledTimes(1);
+    expect((createAIClientMock.mock.calls[0][0] as Provider).id).toBe("c-cloud");
+    expect(streamChatWithToolsMock).toHaveBeenCalledTimes(1);
+    const [, model, , , api] = streamChatWithToolsMock.mock.calls[0];
+    expect(model).toBe(CHAT_DEFAULT.model);
+    expect(api).toBe("responses");
+    const { messages } = result.current;
+    expect(messages[messages.length - 1]?.content).toBe(
+      "Error: Unsupported parameter: 'tools'.",
+    );
+  });
+});

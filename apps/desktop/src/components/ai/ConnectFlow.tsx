@@ -6,25 +6,36 @@ import { Label } from "@/components/ui/label";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Switch } from "@/components/ui/switch";
 import { DEFAULT_DICTATION_SLOTS, useAppStore } from "@/stores/appStore";
+import { resolveModel } from "@/lib/ai-config";
+import {
+  UP_FRONT_GROUPS,
+  catalogueFor,
+  defaultModelFor,
+  modelDisplayName,
+} from "@/lib/model-catalogue";
 import {
   PROVIDER_KINDS,
+  kindForKey,
   describeModelListError,
   displayAddress,
   fetchModelList,
   uniqueProviderLabel,
+  type AIConfig,
   type AIProviderKind,
   type ModelRef,
   type Provider,
 } from "@/lib/ai";
 import { LocalityBadge, ModelPicker } from "./ModelPicker";
+import { TestedChoice } from "./TestedChoice";
+import { USAGE_ROWS } from "./useModelTest";
+import { ProviderMark } from "./ProviderMark";
 
 /**
- * What a Connect starts from: a kind to add a provider of, or a saved
+ * What a Connect starts from: a kind to add a provider of (with a key the
+ * user already pasted, when Connect switched kinds for it), or a saved
  * provider whose key or address to update.
  */
-export type ConnectRequest = { kind: AIProviderKind; provider?: Provider };
-
-const LOCAL_KINDS: ReadonlySet<AIProviderKind> = new Set(["ollama", "lmstudio", "llamacpp"]);
+export type ConnectRequest = { kind: AIProviderKind; provider?: Provider; apiKey?: string };
 
 /** The shipped dictation slots that come with AI instructions. */
 const SHIPPED_AI_SLOT_IDS: ReadonlySet<string> = new Set(
@@ -36,12 +47,31 @@ type ConnectStatus =
   | { phase: "connecting" }
   | { phase: "failed"; summary: string; detail?: string };
 
-/** The model the "Use it" step offers first: the kind's pick when listed, else the first listed. */
+/** "an" before a vowel sound in a provider's name, else "a". */
+function article(name: string): string {
+  return /^[aeiou]/i.test(name) ? "an" : "a";
+}
+
+/** The model the "Use it" step offers first: the catalogue's default for the kind when listed. */
 function recommendedRef(provider: Provider): ModelRef | null {
-  const models = provider.availableModels ?? [];
-  const pick = PROVIDER_KINDS[provider.kind].recommendedModel;
-  const model = pick && models.includes(pick) ? pick : models[0];
+  const model = defaultModelFor(catalogueFor(provider));
   return model ? { kind: provider.kind, label: provider.label, model } : null;
+}
+
+/** What Connect found, in the words the "Use it" step leads with. */
+function describeCatalogue(provider: Provider): string {
+  const { models } = catalogueFor(provider);
+  if (models.length === 0) {
+    return `${provider.label} is connected but lists no models it can use for text. Type a model id in the picker.`;
+  }
+  const recommended = models.filter((m) => m.group === "recommended").length;
+  const rest = models.filter((m) => !UP_FRONT_GROUPS.has(m.group)).length;
+  if (recommended === 0) {
+    return `${provider.label} is connected and lists ${models.length} model${models.length === 1 ? "" : "s"}.`;
+  }
+  return `${provider.label} is connected. ${recommended} recommended model${recommended === 1 ? "" : "s"}${
+    rest > 0 ? `, and ${rest} more you can search` : ""
+  }.`;
 }
 
 export interface ConnectFlowProps {
@@ -68,12 +98,15 @@ export function ConnectFlow({
   Description = "p",
 }: ConnectFlowProps) {
   const [connected, setConnected] = useState<Provider | null>(null);
+  const [current, setCurrent] = useState(request);
   return connected ? (
     <UseItStep provider={connected} onDone={onDone} Title={Title} Description={Description} />
   ) : (
     <ConnectStep
-      request={request}
-      onConnected={(provider) => (request.provider ? onDone() : setConnected(provider))}
+      key={current.kind}
+      request={current}
+      onSwitchKind={(kind, apiKey) => setCurrent({ kind, apiKey })}
+      onConnected={(provider) => (current.provider ? onDone() : setConnected(provider))}
       onCancel={onCancel}
       Title={Title}
       Description={Description}
@@ -83,12 +116,14 @@ export function ConnectFlow({
 
 function ConnectStep({
   request,
+  onSwitchKind,
   onConnected,
   onCancel,
   Title,
   Description,
 }: {
   request: ConnectRequest;
+  onSwitchKind: (kind: AIProviderKind, apiKey: string) => void;
   onConnected: (provider: Provider) => void;
   onCancel: () => void;
   Title: ElementType;
@@ -96,14 +131,14 @@ function ConnectStep({
 }) {
   const { kind, provider: existing } = request;
   const info = PROVIDER_KINDS[kind];
-  const local = LOCAL_KINDS.has(kind);
+  const local = info.group === "local";
   const providers = useAppStore((s) => s.settings.aiConfig.providers);
   const another = !existing && providers.some((p) => p.kind === kind);
 
   const [label, setLabel] = useState(() =>
     existing ? existing.label : uniqueProviderLabel(providers, kind, info.name),
   );
-  const [apiKey, setApiKey] = useState(existing?.apiKey ?? "");
+  const [apiKey, setApiKey] = useState(existing?.apiKey ?? request.apiKey ?? "");
   const [baseUrl, setBaseUrl] = useState(existing?.baseUrl ?? info.defaultBaseUrl);
   const [showKey, setShowKey] = useState(false);
   const [status, setStatus] = useState<ConnectStatus>({ phase: "idle" });
@@ -133,7 +168,7 @@ function ConnectStep({
     setStatus({ phase: "connecting" });
     let models: string[];
     try {
-      models = await fetchModelList(baseUrl, apiKey);
+      models = await fetchModelList(kind, baseUrl, apiKey);
     } catch (e) {
       if (mounted.current) {
         setStatus({ phase: "failed", ...describeModelListError(e, kind, baseUrl) });
@@ -143,7 +178,9 @@ function ConnectStep({
     if (!mounted.current) return;
     const { settings, updateSettings } = useAppStore.getState();
     const config = settings.aiConfig;
+    // An update keeps the provider's hidden and hand-added models.
     const saved: Provider = {
+      ...existing,
       id: existing?.id ?? crypto.randomUUID(),
       kind,
       label: existing?.label ?? trimmedLabel,
@@ -152,6 +189,7 @@ function ConnectStep({
       enabled: existing?.enabled ?? true,
       availableModels: models,
       fetchedAt: new Date().toISOString(),
+      fetchError: undefined,
     };
     updateSettings({
       aiConfig: {
@@ -179,24 +217,48 @@ function ConnectStep({
     : another
       ? `Add another ${info.name} ${noun}`
       : `Connect ${info.name}`;
+  // A key that plainly belongs to another cloud provider: its prefix is longer
+  // than this kind's, so a bare "sk-" key (OpenAI, DeepSeek and others) never
+  // counts. Connect says so and offers to switch; it never sends the key
+  // somewhere the user didn't pick.
+  const keyKind = kindForKey(apiKey);
+  const otherKind =
+    !existing &&
+    info.group === "cloud" &&
+    keyKind &&
+    keyKind !== kind &&
+    (PROVIDER_KINDS[keyKind].keyPrefix?.length ?? 0) > (info.keyPrefix?.length ?? 0)
+      ? keyKind
+      : undefined;
+
   const description = info.needsKey
-    ? "Paste an API key. YapStack checks it by listing your models."
+    ? `Paste an API key from ${info.name}.`
     : local
       ? `YapStack looks for ${info.name} at ${displayAddress(baseUrl)}.`
       : "Enter the address of a server that speaks the OpenAI API.";
 
   const keyField = (
     <div className="space-y-1.5">
-      <Label htmlFor="connect-key" className="text-sm text-muted-foreground">
-        API key{!info.needsKey && <span className="text-muted-foreground/70"> (optional)</span>}
-      </Label>
+      <div className="flex items-baseline justify-between gap-2">
+        <Label htmlFor="connect-key" className="text-sm text-muted-foreground">
+          API key{!info.needsKey && <span className="text-muted-foreground/70"> (optional)</span>}
+        </Label>
+        {info.keyUrl && (
+          <Button variant="link" size="inline" className="text-xs" asChild>
+            <a href={info.keyUrl} target="_blank" rel="noopener noreferrer">
+              Get a key from {info.name}
+              <ExternalLink />
+            </a>
+          </Button>
+        )}
+      </div>
       <div className="relative">
         <Input
           id="connect-key"
           type={showKey ? "text" : "password"}
           value={apiKey}
           onChange={(e) => setApiKey(e.target.value)}
-          placeholder={info.needsKey ? "sk-…" : "Leave blank if the server needs none"}
+          placeholder={info.keyPrefix ? `${info.keyPrefix}…` : "Leave blank if the server needs none"}
           className="pr-8"
           autoFocus={info.needsKey}
           autoComplete="off"
@@ -211,13 +273,19 @@ function ConnectStep({
           {showKey ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
         </button>
       </div>
-      {info.keyUrl && (
-        <Button variant="link" size="inline" asChild>
-          <a href={info.keyUrl} target="_blank" rel="noopener noreferrer">
-            Get a key
-            <ExternalLink />
-          </a>
-        </Button>
+      {otherKind && (
+        <p role="status" className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
+          This looks like {article(PROVIDER_KINDS[otherKind].name)} {PROVIDER_KINDS[otherKind].name} key.
+          <Button
+            type="button"
+            variant="link"
+            size="inline"
+            className="text-xs"
+            onClick={() => onSwitchKind(otherKind, apiKey)}
+          >
+            Connect {PROVIDER_KINDS[otherKind].name} instead
+          </Button>
+        </p>
       )}
     </div>
   );
@@ -247,7 +315,10 @@ function ConnectStep({
       }}
     >
       <div className="space-y-1">
-        <Title className="text-sm font-semibold">{title}</Title>
+        <Title className="flex items-center gap-2 text-sm font-semibold">
+          <ProviderMark kind={kind} label={existing?.label} className="size-4" />
+          {title}
+        </Title>
         <Description className="text-sm text-muted-foreground">{description}</Description>
         {baseUrl.trim() !== "" && (
           <LocalityBadge provider={{ baseUrl, label: trimmedLabel || info.name }} />
@@ -340,27 +411,32 @@ function UseItStep({
   Title: ElementType;
   Description: ElementType;
 }) {
-  const currentDefault = useAppStore((s) => s.settings.aiConfig.defaultModel);
-  const dictationFollowsDefault = useAppStore(
-    (s) => s.settings.aiConfig.usageDefaults.dictation === "inherit",
-  );
+  const aiConfig = useAppStore((s) => s.settings.aiConfig);
   const slots = useAppStore((s) => s.settings.dictation.slots);
   const [defaultModel, setDefaultModel] = useState<ModelRef | null>(
-    () => currentDefault ?? recommendedRef(provider),
+    () => aiConfig.defaultModel ?? recommendedRef(provider),
   );
+  const [usageDefaults, setUsageDefaults] = useState(aiConfig.usageDefaults);
   const [useForDictation, setUseForDictation] = useState(false);
-  const count = provider.availableModels?.length ?? 0;
+
+  // Test what each feature would run with the choices on screen, saved or not.
+  const draft: AIConfig = { ...aiConfig, defaultModel, usageDefaults };
 
   // Shipped slots that come with instructions and still have AI off. Ticking
   // the switch is the consent to send their dictated text to a model.
   const offerSlots = slots.filter((s) => SHIPPED_AI_SLOT_IDS.has(s.id) && s.model === "off");
-  const offerDictation = dictationFollowsDefault && defaultModel !== null && offerSlots.length > 0;
+  const dictationModel = resolveModel(draft, { usage: "dictation", choice: "inherit" });
+  const offerDictation = offerSlots.length > 0 && dictationModel.status === "ready";
 
   function done() {
     const { settings, updateSettings } = useAppStore.getState();
     const followIds = new Set(offerDictation && useForDictation ? offerSlots.map((s) => s.id) : []);
     updateSettings({
-      ...(defaultModel && { aiConfig: { ...settings.aiConfig, defaultModel } }),
+      aiConfig: {
+        ...settings.aiConfig,
+        ...(defaultModel && { defaultModel }),
+        usageDefaults,
+      },
       ...(followIds.size > 0 && {
         dictation: {
           ...settings.dictation,
@@ -376,34 +452,56 @@ function UseItStep({
   return (
     <div className="flex flex-col gap-4">
       <div className="space-y-1">
-        <Title className="text-sm font-semibold">Use {provider.label}</Title>
-        <Description className="text-sm text-muted-foreground">
-          {count > 0
-            ? `${provider.label} is connected and lists ${count} model${count === 1 ? "" : "s"}.`
-            : `${provider.label} is connected but lists no models. Type a model id in the picker.`}
-        </Description>
+        <Title className="flex items-center gap-2 text-sm font-semibold">
+          <ProviderMark kind={provider.kind} label={provider.label} className="size-4" />
+          Use {provider.label}
+        </Title>
+        <Description className="text-sm text-muted-foreground">{describeCatalogue(provider)}</Description>
       </div>
       <div className="space-y-1.5">
         <Label className="text-sm text-muted-foreground">Default model</Label>
-        <ModelPicker
-          ariaLabel="Default model"
-          variant="field"
-          modes="none"
-          value={defaultModel}
-          onChange={setDefaultModel}
-        />
+        <TestedChoice label="Default model" config={draft} request={{ usage: "chat", override: null }}>
+          <ModelPicker
+            ariaLabel="Default model"
+            variant="field"
+            modes="none"
+            value={defaultModel}
+            onChange={setDefaultModel}
+          />
+        </TestedChoice>
         <p className="text-xs text-muted-foreground">
-          Chat and every AI feature use this model unless you pick another.
+          Chat and every AI feature use this model.
         </p>
+      </div>
+      <div className="space-y-1.5">
+        <Label className="text-sm text-muted-foreground">Each feature</Label>
+        <div className="divide-y divide-border rounded-md border border-border">
+          {USAGE_ROWS.map(({ usage, label, request }) => (
+            <div key={usage} className="px-3 py-2">
+              <TestedChoice label={label} config={draft} request={request} title={label}>
+                <ModelPicker
+                  ariaLabel={label}
+                  variant="field"
+                  modes="inherit"
+                  value={usageDefaults[usage]}
+                  inheritTarget={defaultModel}
+                  onChange={(next) => setUsageDefaults((u) => ({ ...u, [usage]: next }))}
+                />
+              </TestedChoice>
+            </div>
+          ))}
+        </div>
       </div>
       {offerDictation && (
         <label className="flex items-start gap-3 rounded-md border border-border px-3 py-2.5">
           <span className="min-w-0 flex-1 space-y-0.5">
             <span className="block text-sm font-medium">
-              Use this model for dictation AI rewrite ({offerSlots.map((s) => s.name).join(", ")})
+              Turn on AI rewrite for {offerSlots.map((s) => s.name).join(" and ")}
             </span>
             <span className="block text-xs text-muted-foreground">
-              Those slots send what you dictate to this model before pasting it.
+              {offerSlots.length === 1 ? "That slot sends" : "Those slots send"} what you dictate to{" "}
+              {dictationModel.status === "ready" ? modelDisplayName(dictationModel.provider.kind, dictationModel.model) : "this model"}{" "}
+              before pasting it.
             </span>
           </span>
           <Switch checked={useForDictation} onCheckedChange={setUseForDictation} />
