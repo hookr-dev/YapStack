@@ -423,7 +423,9 @@ detection (a spent token presented again revokes the family, serialised with `FO
 UPDATE`). The drain refreshes once on a 401 and proactively when `exp` is within 60 s,
 persisting the rotated pair **before** using it. A rejected refresh strips the
 credentials but keeps the session record, so the UI lands on "Sign in again" rather
-than "off". The audio lane never refreshes; it reloads the persisted bearer.
+than "off". Signing in again as the same account keeps sync on if the device is still in
+the signed roster, and the wizard starts the drain before it says sync resumed. The audio
+lane never refreshes; it reloads the persisted bearer.
 
 ### 5.9 Sign-out, change server, forget
 

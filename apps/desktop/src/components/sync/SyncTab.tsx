@@ -187,7 +187,9 @@ export function SyncTab() {
   }
 
   const wizardEl = (
+    // Keyed so it keeps its place when sync turning on or off swaps the page around it.
     <SyncSetupWizard
+      key="sync-setup"
       open={wizard.open}
       start={wizard.start}
       onOpenChange={(open) => setWizard((w) => ({ ...w, open }))}

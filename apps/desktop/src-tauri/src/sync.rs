@@ -4183,6 +4183,15 @@ fn invalidate_session_credentials(mut s: Session) -> Session {
     s
 }
 
+/// Whether a fresh sign-in keeps sync on: it was on for this account and device, and the
+/// device is still in the signed roster. `sync_enabled = false` here would turn sync off for
+/// everyone whose sign-in expired, which a password change on another device also causes.
+fn keeps_sync_on(prior: Option<&Session>, tenant_id: Uuid, client_id: Uuid, active: bool) -> bool {
+    active
+        && prior
+            .is_some_and(|s| s.sync_enabled && s.tenant_id == tenant_id && s.client_id == client_id)
+}
+
 /// React to a TERMINAL refresh failure (the relay rejected the refresh token, or none exists):
 /// wipe the spent credentials from the persisted session (keeping the session record + device
 /// identity, T019) and raise [`DrainHealth::AuthExpired`] so the UI lands on the "Session
@@ -7328,7 +7337,12 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
         device_fingerprint: Some(device_fingerprint),
         // A newly-enrolled device is PENDING (not yet a roster member) and must not run
         // the drain until approved; keep sync disabled until this device is active.
-        sync_enabled: false,
+        sync_enabled: keeps_sync_on(
+            load_session()?.as_ref(),
+            resp.tenant_id,
+            client_id,
+            this_active,
+        ),
         client_id,
         device_sk_b64: B64.encode(dev_seed),
         salt_enc_b64: Some(B64.encode(served_salt)),
@@ -7338,7 +7352,6 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
     store_session(&session)?;
     // Item 1: anchor this account so its §3.2-C3 salt + §7.4 counter baselines survive sign-out.
     persist_account_anchor(&session)?;
-    let _ = this_active; // active-vs-pending is surfaced via the roster in the status DTO.
     Ok(build_status_dto(&session).await)
 }
 
@@ -7456,7 +7469,12 @@ pub async fn sync_recover(
         bearer: resp.access_token,
         refresh_token: Some(resp.refresh_token),
         device_fingerprint: Some(sha256_fingerprint(&dev_pub)),
-        sync_enabled: false,
+        sync_enabled: keeps_sync_on(
+            load_session()?.as_ref(),
+            resp.tenant_id,
+            client_id,
+            already_member,
+        ),
         client_id,
         device_sk_b64: B64.encode(dev_seed),
         salt_enc_b64: Some(B64.encode(served_salt)),
@@ -8265,6 +8283,21 @@ mod tests {
         assert_eq!(stripped.device_sk_b64, B64.encode([7u8; 32]));
         assert!(stripped.sync_enabled);
         assert_eq!(stripped.vault_key_b64, B64.encode([1u8; 32]));
+
+        // Signing in again keeps sync on only for the same account and an approved device.
+        let (tenant, client) = (stripped.tenant_id, stripped.client_id);
+        assert!(keeps_sync_on(Some(&stripped), tenant, client, true));
+        assert!(!keeps_sync_on(Some(&stripped), tenant, client, false));
+        assert!(!keeps_sync_on(
+            Some(&stripped),
+            Uuid::from_u128(10),
+            client,
+            true
+        ));
+        assert!(!keeps_sync_on(None, tenant, client, true));
+        let mut off = stripped;
+        off.sync_enabled = false;
+        assert!(!keeps_sync_on(Some(&off), tenant, client, true));
     }
 
     #[test]

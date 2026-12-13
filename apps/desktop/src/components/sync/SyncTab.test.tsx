@@ -282,6 +282,25 @@ describe("SyncTab — on", () => {
     expect(within(dialog).getByLabelText("Email")).toBeDisabled();
   });
 
+  it("keeps the sign-in window where it was when the page changes behind it", async () => {
+    setup({
+      email: "user@example.com",
+      status: makeStatus({ phase: "auth_expired", roster: [SELF] }),
+    });
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "sync_login_begin" ? { saltMismatch: false } : null,
+    );
+    render(<SyncTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await userEvent.click(screen.getByRole("button", { name: /Continue/ }));
+    await userEvent.type(await screen.findByLabelText(/Password for/), "hunter22");
+    act(() => {
+      useAppStore.setState({ syncStatus: makeStatus({ syncEnabled: false, roster: [SELF] }) });
+    });
+    expect(screen.getByLabelText(/Password for/)).toHaveValue("hunter22");
+  });
+
   it("Turn off sync routes through a confirmation and keeps the user signed in", async () => {
     setup({ email: "user@example.com", status: makeStatus({ roster: [SELF] }) });
     const { invoke } = await import("@tauri-apps/api/core");
