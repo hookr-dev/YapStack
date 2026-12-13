@@ -2664,6 +2664,7 @@ fn reset_sync_state_for_new_binding(conn: &Connection) -> Result<(), String> {
     outbox::ensure_outbox_table(conn).map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM _yapstack_outbox", [])
         .map_err(|e| e.to_string())?;
+    yapstack_sync::relay_history::reset(conn).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -2806,6 +2807,7 @@ fn cutover_with_steps(
         state::ensure_meta_table(conn).map_err(|e| e.to_string())?;
         state::set_push_watermark(conn, 0).map_err(|e| e.to_string())?;
         state::set_pull_watermark(conn, 0).map_err(|e| e.to_string())?;
+        yapstack_sync::relay_history::reset(conn).map_err(|e| e.to_string())?;
         // Step 3b: the app has been writing to the live DB all along. Carry those writes over
         // while it goes on, then the last few with the write turn held. Every writer of the
         // file takes that turn, so from here until it is released, when this function is done
@@ -4858,13 +4860,7 @@ fn spawn_drain(
                     }
                 }
 
-                // R12: fold the tip THIS cycle disclosed (push tip / clean-pull watermark) into
-                // the running last-known tip. `changeset_seq` is dense/monotonic so the tip
-                // only ever advances; a cycle that learned nothing (nothing to push AND the
-                // pull failed) leaves the previous tip intact rather than regressing it.
-                if let Some(m) = report.server_max {
-                    last_server_max = Some(last_server_max.map_or(m, |prev| prev.max(m)));
-                }
+                last_server_max = relay_tip_after(last_server_max, &report);
                 // Behind after this cycle: the last-known tip minus the watermark we reached.
                 // A CLEAN full pull drives this to 0; a failed/partial pull leaves the honest
                 // shortfall so we never claim "up to date" over an un-merged peer backlog.
@@ -4983,6 +4979,16 @@ fn spawn_drain(
         kick_shutdown,
         kick_join,
     })
+}
+
+/// The relay tip to measure "behind" against after a cycle (R12). A clean pull drained to the
+/// tip, so it is exact, and lower than before when the relay was restored from a backup. Any
+/// other cycle can only raise it: one that learned nothing keeps the previous tip.
+fn relay_tip_after(previous: Option<i64>, report: &outbox::DrainReport) -> Option<i64> {
+    if report.pull_error.is_none() {
+        return report.server_max;
+    }
+    previous.max(report.server_max)
 }
 
 // ----- Audio upload lane (S2 — independent background uploader) -----
@@ -5139,7 +5145,11 @@ fn spawn_audio_uploader(
                     }
                     match rt.block_on(audio::drain_one(conn, &transport, &ctx, &temp_dir)) {
                         Ok(DrainStep::Idle) => break,
-                        Ok(DrainStep::Uploaded { .. }) | Ok(DrainStep::DroppedDeleted { .. }) => {
+                        Ok(
+                            DrainStep::Uploaded { .. }
+                            | DrainStep::DroppedDeleted { .. }
+                            | DrainStep::Rechecked { .. },
+                        ) => {
                             publish_audio_lane(conn);
                         }
                         Ok(DrainStep::Failed { part_id, error }) => {
@@ -8257,6 +8267,30 @@ mod tests {
         // A single blip after recovery is quiet again (no flap).
         assert_eq!(fail_surface_step(&mut n, true), FailSurface::Quiet);
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn the_known_relay_tip_drops_only_after_a_clean_pull() {
+        let report = |server_max, pull_failed: bool| outbox::DrainReport {
+            server_max,
+            pull_error: pull_failed.then(|| yapstack_sync::SyncError::Transport("test".into())),
+            ..Default::default()
+        };
+        // A relay restored from a backup has a lower tip; keeping the old one would show
+        // "catching up" for good.
+        assert_eq!(
+            relay_tip_after(Some(100), &report(Some(83), false)),
+            Some(83)
+        );
+        assert_eq!(
+            relay_tip_after(Some(100), &report(Some(83), true)),
+            Some(100)
+        );
+        assert_eq!(relay_tip_after(Some(100), &report(None, true)), Some(100));
+        assert_eq!(
+            relay_tip_after(Some(100), &report(Some(101), true)),
+            Some(101)
+        );
     }
 
     #[test]

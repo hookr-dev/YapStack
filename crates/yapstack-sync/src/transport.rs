@@ -722,6 +722,21 @@ impl MockRelay {
         (g.floor, g.requested, g.raise_calls)
     }
 
+    /// Model a relay restored from a backup taken when its tip was `tip`: later changes, and
+    /// every audio mapping, are gone. Blobs stay, since they live in separate storage.
+    pub fn restore_to(&self, tip: i64) {
+        let mut g = self.inner.lock().unwrap();
+        g.log.truncate(tip as usize);
+        g.seen.retain(|_, seq| *seq <= tip);
+        g.audio_mappings.clear();
+        g.audio_refcount.clear();
+    }
+
+    /// Lose a stored audio object.
+    pub fn lose_audio_object(&self, sha256: &str) {
+        self.inner.lock().unwrap().audio_present.remove(sha256);
+    }
+
     /// Every stored changeset's `(client_id, client_seq)`, in commit order.
     pub fn stored_pairs(&self) -> Vec<(Uuid, i64)> {
         let g = self.inner.lock().unwrap();
@@ -885,13 +900,15 @@ impl SyncTransport for MockRelay {
         let mut g = self.inner.lock().unwrap();
         // Mapping-count refcount (D8): a NEW mapping to a hash increments; a same-part
         // repeat does not.
+        let known = g.audio_refcount.contains_key(sha256);
         let same_part_same_hash = g.audio_mappings.get(part_id) == Some(&sha256.to_string());
         if !same_part_same_hash {
             g.audio_mappings
                 .insert(part_id.to_string(), sha256.to_string());
             *g.audio_refcount.entry(sha256.to_string()).or_insert(0) += 1;
         }
-        let present = g.audio_present.contains_key(sha256);
+        // Like the relay, storage is consulted only for a blob it already had a record of.
+        let present = known && g.audio_present.contains_key(sha256);
         Ok(PresignResponse {
             already_exists: present,
             // The mock encodes the target hash in the URL so `put_audio` can store the bytes.

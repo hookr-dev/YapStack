@@ -23,6 +23,7 @@ pub mod crsqlite;
 pub mod crypto;
 pub mod outbox;
 pub mod quarantine;
+pub mod relay_history;
 pub mod schema;
 pub mod snapshot;
 pub mod state;

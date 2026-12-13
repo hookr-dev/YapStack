@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! A relay restored from a backup: no device may lose a change, miss one stored at a reused
+//! number, or call itself up to date while either is true.
+
+use async_trait::async_trait;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use uuid::Uuid;
+use yapstack_common::sync::{
+    CompletenessResponse, PullResponse, PushRequest, PushResponse, SyncCapabilityLevels,
+};
+use yapstack_sync::crypto::ChangesetCipher;
+use yapstack_sync::outbox::{self, DrainReport};
+use yapstack_sync::transport::{MockRelay, SyncTransport};
+use yapstack_sync::{CrsqlDb, SyncError, CRSQLITE_ENGINE_VERSION, SYNC_SCHEMA_VERSION};
+
+/// A [`MockRelay`] whose pulls can fail, and that records how far back they went.
+struct Relay {
+    inner: MockRelay,
+    /// Pulls left before they fail; `usize::MAX` never fails.
+    pulls_left: AtomicUsize,
+    lowest_since: AtomicI64,
+    down: AtomicBool,
+}
+
+impl Relay {
+    fn new() -> Self {
+        Self {
+            inner: MockRelay::new(),
+            pulls_left: AtomicUsize::new(usize::MAX),
+            lowest_since: AtomicI64::new(i64::MAX),
+            down: AtomicBool::new(false),
+        }
+    }
+    /// Restore the relay, which is out of reach for `seen_by` meanwhile.
+    async fn restore_to(&self, tip: i64, seen_by: &[&Device]) {
+        self.down.store(true, Ordering::SeqCst);
+        for d in seen_by {
+            assert!(d.sync(self).await.pull_error.unwrap().is_network());
+        }
+        self.inner.restore_to(tip);
+        self.down.store(false, Ordering::SeqCst);
+    }
+    fn tip(&self) -> usize {
+        self.inner.stored_pairs().len()
+    }
+}
+
+#[async_trait]
+impl SyncTransport for Relay {
+    async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
+        self.inner.push(req).await
+    }
+    async fn push_batch(&self, req: PushRequest, level: i32) -> Result<PushResponse, SyncError> {
+        self.inner.push_batch(req, level).await
+    }
+    async fn pull(&self, since: i64, limit: i64) -> Result<PullResponse, SyncError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(SyncError::Network("test: relay down".into()));
+        }
+        match self.pulls_left.load(Ordering::SeqCst) {
+            0 => return Err(SyncError::Transport("test: pull failed".into())),
+            usize::MAX => {}
+            n => self.pulls_left.store(n - 1, Ordering::SeqCst),
+        }
+        self.lowest_since.fetch_min(since, Ordering::SeqCst);
+        self.inner.pull(since, limit).await
+    }
+    async fn completeness(&self) -> Result<CompletenessResponse, SyncError> {
+        self.inner.completeness().await
+    }
+    async fn raise_sync_capability(&self, level: i32) -> Result<SyncCapabilityLevels, SyncError> {
+        self.inner.raise_sync_capability(level).await
+    }
+}
+
+struct Device {
+    dir: tempfile::TempDir,
+    db: CrsqlDb,
+    id: Uuid,
+}
+
+impl Device {
+    /// `notes` is a table every build syncs, so its rows need no raised capability.
+    fn new(n: u128) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = CrsqlDb::open(dir.path().join("library.db")).unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TABLE notes(id TEXT NOT NULL PRIMARY KEY, body TEXT NOT NULL DEFAULT '');",
+            )
+            .unwrap();
+        db.conn()
+            .query_row("SELECT crsql_as_crr('notes')", [], |_| Ok(()))
+            .unwrap();
+        Self {
+            dir,
+            db,
+            id: Uuid::from_u128(n),
+        }
+    }
+
+    fn write(&self, id: &str, body: &str) {
+        self.db
+            .conn()
+            .execute(
+                "INSERT INTO notes(id, body) VALUES (?1, ?2) \
+                 ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+                [id, body],
+            )
+            .unwrap();
+    }
+
+    fn delete(&self, id: &str) {
+        self.db
+            .conn()
+            .execute("DELETE FROM notes WHERE id=?1", [id])
+            .unwrap();
+    }
+
+    fn notes(&self) -> Vec<(String, String)> {
+        self.db
+            .conn()
+            .prepare("SELECT id, body FROM notes ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn restart(&mut self) {
+        self.db = CrsqlDb::open(self.dir.path().join("library.db")).unwrap();
+    }
+
+    async fn sync(&self, relay: &Relay) -> DrainReport {
+        outbox::drain_once(
+            self.db.conn(),
+            &cipher(),
+            relay,
+            self.id,
+            SYNC_SCHEMA_VERSION as i32,
+            CRSQLITE_ENGINE_VERSION as i32,
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Push `id` as its own change, so it takes one number on the relay.
+    async fn publish(&self, relay: &Relay, id: &str) {
+        self.write(id, id);
+        let report = self.sync(relay).await;
+        assert!(report.first_transport_error().is_none(), "{report:?}");
+    }
+}
+
+fn cipher() -> ChangesetCipher {
+    ChangesetCipher::new(
+        [7; 32],
+        0,
+        Uuid::from_u128(99),
+        SYNC_SCHEMA_VERSION,
+        CRSQLITE_ENGINE_VERSION,
+    )
+}
+
+/// Sync every device until nothing moves, then check that they and a new device agree.
+async fn settle(relay: &Relay, devices: &[&Device]) -> Vec<(String, String)> {
+    for _ in 0..4 {
+        for d in devices {
+            let report = d.sync(relay).await;
+            assert!(report.first_transport_error().is_none(), "{report:?}");
+        }
+    }
+    let tip = relay.tip();
+    for d in devices {
+        let report = d.sync(relay).await;
+        assert_eq!(outbox::pending(d.db.conn()).unwrap().entries, 0);
+        assert_eq!(report.pull_watermark, tip as i64);
+    }
+    assert_eq!(relay.tip(), tip, "a settled workspace sends nothing more");
+    let fresh = Device::new(1_000);
+    fresh.sync(relay).await;
+    let notes = fresh.notes();
+    for d in devices {
+        assert_eq!(d.notes(), notes, "device {} differs from a new one", d.id);
+    }
+    notes
+}
+
+fn ids(notes: &[(String, String)]) -> Vec<&str> {
+    notes.iter().map(|(id, _)| id.as_str()).collect()
+}
+
+#[tokio::test]
+async fn changes_lost_by_the_relay_are_sent_again_and_reused_numbers_are_not_skipped() {
+    let relay = Relay::new();
+    let (a, b, c) = (Device::new(1), Device::new(2), Device::new(3));
+    for n in 0..10 {
+        a.publish(&relay, &format!("a{n}")).await;
+    }
+    b.sync(&relay).await;
+    c.sync(&relay).await;
+
+    relay.restore_to(6, &[&a, &b, &c]).await;
+    b.publish(&relay, "b-new").await;
+
+    let notes = settle(&relay, &[&a, &b, &c]).await;
+    assert_eq!(notes.len(), 11, "{:?}", ids(&notes));
+}
+
+#[tokio::test]
+async fn a_restored_relay_that_has_grown_past_the_cursor_is_noticed() {
+    let relay = Relay::new();
+    let (a, b, away) = (Device::new(1), Device::new(2), Device::new(3));
+    for n in 0..6 {
+        a.publish(&relay, &format!("a{n}")).await;
+    }
+    away.sync(&relay).await;
+    for n in 6..10 {
+        a.publish(&relay, &format!("a{n}")).await;
+    }
+    b.sync(&relay).await;
+
+    relay.inner.restore_to(6);
+    // `away` never saw the lost changes, so it writes straight past the others' cursor.
+    for n in 0..8 {
+        away.publish(&relay, &format!("w{n}")).await;
+    }
+    assert!(relay.tip() > 10);
+
+    let notes = settle(&relay, &[&a, &b, &away]).await;
+    assert_eq!(notes.len(), 18, "{:?}", ids(&notes));
+}
+
+#[tokio::test]
+async fn a_lost_device_s_changes_come_back_from_the_devices_that_pulled_them() {
+    let relay = Relay::new();
+    let (gone, b, c) = (Device::new(1), Device::new(2), Device::new(3));
+    for id in ["kept", "edited", "deleted"] {
+        gone.publish(&relay, id).await;
+    }
+    b.sync(&relay).await;
+    gone.write("edited", "second version");
+    gone.sync(&relay).await;
+    gone.delete("deleted");
+    gone.sync(&relay).await;
+    gone.publish(&relay, "last").await;
+    b.sync(&relay).await;
+
+    relay.restore_to(3, &[&b, &c]).await;
+    drop(gone);
+    c.publish(&relay, "c-new").await;
+
+    let notes = settle(&relay, &[&b, &c]).await;
+    assert_eq!(ids(&notes), ["c-new", "edited", "kept", "last"]);
+    assert_eq!(notes[1].1, "second version");
+}
+
+/// The relay takes one new change, then gets the lost last change back. Were that re-sent
+/// under its old identity, it would land on its old number and hide the difference from `c`.
+#[tokio::test]
+async fn a_change_that_is_sent_back_never_hides_a_new_one() {
+    let relay = Relay::new();
+    let (a, b, c) = (Device::new(1), Device::new(2), Device::new(3));
+    a.publish(&relay, "first").await;
+    b.publish(&relay, "lost").await;
+    a.publish(&relay, "last").await;
+    c.sync(&relay).await;
+
+    relay.restore_to(1, &[&a, &b, &c]).await;
+    let newcomer = Device::new(4);
+    newcomer.write("new", "new");
+    newcomer.sync(&relay).await;
+    a.sync(&relay).await;
+    a.sync(&relay).await;
+
+    let notes = settle(&relay, &[&c, &a, &newcomer]).await;
+    assert_eq!(ids(&notes), ["first", "last", "lost", "new"]);
+}
+
+#[tokio::test]
+async fn a_lost_change_this_device_never_pulled_back_is_noticed() {
+    for grown_by in [0, 4] {
+        let relay = Relay::new();
+        let (a, b, away) = (Device::new(1), Device::new(2), Device::new(3));
+        for n in 0..3 {
+            b.publish(&relay, &format!("b{n}")).await;
+        }
+        a.sync(&relay).await;
+        away.sync(&relay).await;
+        b.publish(&relay, "b3").await;
+        // Stored by the relay, but the pull that would have returned it fails.
+        relay.pulls_left.store(0, Ordering::SeqCst);
+        a.write("mine", "mine");
+        let report = a.sync(&relay).await;
+        assert_eq!(report.pushed, 1);
+        assert_eq!(report.pull_watermark, 3);
+        relay.pulls_left.store(usize::MAX, Ordering::SeqCst);
+
+        relay.restore_to(3, &[&a, &b, &away]).await;
+        for n in 0..grown_by {
+            away.publish(&relay, &format!("w{n}")).await;
+        }
+
+        let notes = settle(&relay, &[&a, &b, &away]).await;
+        assert_eq!(notes.len(), 5 + grown_by, "{:?}", ids(&notes));
+    }
+}
+
+#[tokio::test]
+async fn recovery_goes_back_only_as_far_as_the_last_shared_checkpoint() {
+    let relay = Relay::new();
+    let (a, b, c) = (Device::new(1), Device::new(2), Device::new(3));
+    for n in 0..20 {
+        a.publish(&relay, &format!("old{n:02}")).await;
+    }
+    for d in [&a, &b, &c] {
+        d.sync(&relay).await;
+        let moved =
+            d.db.conn()
+                .execute("UPDATE _yapstack_relay_checkpoints SET hour = hour - 1", [])
+                .unwrap();
+        assert_eq!(moved, 1);
+    }
+    for n in 0..5 {
+        a.publish(&relay, &format!("new{n}")).await;
+    }
+    b.sync(&relay).await;
+
+    relay.restore_to(22, &[&a, &b, &c]).await;
+    relay.lowest_since.store(i64::MAX, Ordering::SeqCst);
+    // Once to stage what the relay lost, once to send it.
+    for d in [&a, &a, &b, &b, &c] {
+        d.sync(&relay).await;
+    }
+    assert!(
+        relay.lowest_since.load(Ordering::SeqCst) >= 19,
+        "the shared history isn't pulled again"
+    );
+    // The three lost changes come back as one; `b` finds them already there.
+    assert_eq!(relay.tip(), 23);
+    assert_eq!(settle(&relay, &[&a, &b, &c]).await.len(), 25);
+}
+
+#[tokio::test]
+async fn a_recovery_cut_short_carries_on_after_a_restart() {
+    let relay = Relay::new();
+    let (mut a, b) = (Device::new(1), Device::new(2));
+    for n in 0..8 {
+        a.publish(&relay, &format!("a{n}")).await;
+    }
+    relay.restore_to(4, &[&a, &b]).await;
+    b.publish(&relay, "b-new").await;
+
+    // Enough pulls to notice and go back, not enough to finish.
+    for allowed in 1..4 {
+        relay.pulls_left.store(allowed, Ordering::SeqCst);
+        let report = a.sync(&relay).await;
+        assert!(report.pull_error.is_some(), "pulls allowed: {allowed}");
+        a.restart();
+    }
+    relay.pulls_left.store(usize::MAX, Ordering::SeqCst);
+
+    let notes = settle(&relay, &[&a, &b]).await;
+    assert_eq!(notes.len(), 9, "{:?}", ids(&notes));
+}
+
+/// `b` runs an older build without the `mood` column, so it holds `gone`'s moods aside.
+#[tokio::test]
+async fn changes_waiting_for_an_app_update_are_sent_back_too() {
+    let relay = Relay::new();
+    let (gone, b, c) = (Device::new(1), Device::new(2), Device::new(3));
+    for d in [&gone, &c] {
+        d.db.conn()
+            .execute_batch(
+                "SELECT crsql_begin_alter('notes'); \
+                 ALTER TABLE notes ADD COLUMN mood TEXT; \
+                 SELECT crsql_commit_alter('notes');",
+            )
+            .unwrap();
+    }
+    b.publish(&relay, "first").await;
+    gone.db
+        .conn()
+        .execute("INSERT INTO notes(id, mood) VALUES ('n', 'glad')", [])
+        .unwrap();
+    gone.sync(&relay).await;
+    assert_eq!(b.sync(&relay).await.replay_waiting, 1);
+
+    relay.restore_to(1, &[&b]).await;
+    drop(gone);
+    b.sync(&relay).await;
+    b.sync(&relay).await;
+    c.sync(&relay).await;
+    let mood: String =
+        c.db.conn()
+            .query_row("SELECT mood FROM notes WHERE id='n'", [], |r| r.get(0))
+            .unwrap();
+    assert_eq!(mood, "glad");
+}
+
+/// A library last synced by a build that kept no record of the relay's history.
+#[tokio::test]
+async fn a_relay_restored_before_the_update_is_noticed() {
+    for tip_after in [4, 12] {
+        let relay = Relay::new();
+        let (mut a, away) = (Device::new(1), Device::new(2));
+        for n in 0..4 {
+            a.publish(&relay, &format!("a{n}")).await;
+        }
+        away.sync(&relay).await;
+        for n in 4..8 {
+            a.publish(&relay, &format!("a{n}")).await;
+        }
+        a.db.conn()
+            .execute_batch(
+                "DROP TABLE _yapstack_relay_checkpoints; DROP TABLE _yapstack_unreturned_acks; \
+                 DROP TABLE _yapstack_relay_seen; \
+                 DELETE FROM _yapstack_sync_meta WHERE key='pull_anchor';",
+            )
+            .unwrap();
+        a.restart();
+
+        relay.inner.restore_to(4);
+        while relay.tip() < tip_after {
+            away.publish(&relay, &format!("w{:02}", relay.tip())).await;
+        }
+        assert_eq!(settle(&relay, &[&a, &away]).await.len(), 4 + tip_after);
+    }
+}
+
+/// Four devices write, delete and sync at random while the relay is restored again and again.
+#[tokio::test]
+async fn nothing_is_lost_however_often_the_relay_is_restored() {
+    let mut restores = 0;
+    for seed in 1..=25u64 {
+        let mut state = seed;
+        let mut random = |n: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % n
+        };
+        let relay = Relay::new();
+        let devices: Vec<_> = (1..=4).map(Device::new).collect();
+        let mut written = Vec::new();
+        for step in 0..120 {
+            let d = &devices[random(4) as usize];
+            match random(12) {
+                0..=4 => {
+                    let id = format!("n{step:03}");
+                    d.write(&id, &id);
+                    written.push(id);
+                }
+                5 => {
+                    let tip = relay.tip() as u64;
+                    if tip > 0 {
+                        let seen_by: Vec<_> = devices.iter().collect();
+                        let to = (tip - random(tip.min(8)) - 1) as i64;
+                        relay.restore_to(to, &seen_by).await;
+                        restores += 1;
+                    }
+                }
+                _ => {
+                    let report = d.sync(&relay).await;
+                    assert!(
+                        report.first_transport_error().is_none(),
+                        "seed {seed}: {report:?}"
+                    );
+                }
+            }
+        }
+        let all: Vec<_> = devices.iter().collect();
+        let notes = settle(&relay, &all).await;
+        assert_eq!(ids(&notes), written, "seed {seed}");
+    }
+    assert!(restores > 100, "only {restores} restores");
+}

@@ -31,7 +31,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::transport::SyncTransport;
 use crate::SyncError;
@@ -131,6 +131,8 @@ pub enum UploadState {
     Uploading,
     Done,
     Failed,
+    /// Uploaded once, but the relay was restored from a backup since and may not have it.
+    Recheck,
 }
 
 impl UploadState {
@@ -142,6 +144,7 @@ impl UploadState {
             UploadState::Uploading => "uploading",
             UploadState::Done => "done",
             UploadState::Failed => "failed",
+            UploadState::Recheck => "recheck",
         }
     }
 }
@@ -198,6 +201,8 @@ pub enum DrainStep {
     },
     /// The entry's part row was deleted before upload — dropped silently (D9).
     DroppedDeleted { part_id: String },
+    /// The relay was asked whether it still has an uploaded blob. If not, it's queued again.
+    Rechecked { part_id: String, present: bool },
     /// The upload failed; the entry is marked `failed` and surfaced via [`lane_status`].
     Failed { part_id: String, error: String },
 }
@@ -487,7 +492,7 @@ pub fn lane_status(conn: &Connection) -> Result<AudioLaneStatus, SyncError> {
         let (state, n) = row?;
         let n = n.max(0) as u64;
         match state.as_str() {
-            "pending" => s.pending = n,
+            "pending" | "recheck" => s.pending += n,
             "sealing" => s.sealing = n,
             "uploading" => s.uploading = n,
             "done" => s.done = n,
@@ -513,6 +518,61 @@ pub fn reset_in_flight(conn: &Connection) -> Result<usize, SyncError> {
             [],
         )?)
     })
+}
+
+/// Check every uploaded blob with the relay again, after it was restored from a backup.
+///
+/// # Errors
+/// Propagates any sqlite error.
+pub fn recheck_uploaded(conn: &Connection) -> Result<(), SyncError> {
+    ensure_queue_table(conn)?;
+    conn.execute(
+        "UPDATE _yapstack_audio_upload_queue SET state='recheck' WHERE state='done'",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Ask the relay about the next `recheck` entry. A presign for the hash it was uploaded under
+/// also restores the relay's record of the part, so a blob still in storage needs no upload;
+/// the second ask is for a relay that had to recreate that record and doesn't look in storage
+/// until it exists.
+async fn recheck_one<T: SyncTransport + ?Sized>(
+    conn: &Connection,
+    transport: &T,
+) -> Result<DrainStep, SyncError> {
+    let next: Option<(String, String, String, i64)> = conn
+        .query_row(
+            "SELECT part_id, session_id, sha256, size_bytes FROM _yapstack_audio_upload_queue \
+             WHERE state='recheck' ORDER BY part_id LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((part_id, session_id, sha256, size)) = next else {
+        return Ok(DrainStep::Idle);
+    };
+    if !part_source_exists(conn, &part_id)? {
+        delete_entry(conn, &part_id)?;
+        return Ok(DrainStep::DroppedDeleted { part_id });
+    }
+    let mut present = false;
+    for _ in 0..2 {
+        present |= transport
+            .presign_audio(&sha256, size.max(0) as u64, &part_id, &session_id)
+            .await?
+            .already_exists;
+        if present {
+            break;
+        }
+    }
+    let state = if present {
+        UploadState::Done
+    } else {
+        UploadState::Pending
+    };
+    set_state(conn, &part_id, state)?;
+    Ok(DrainStep::Rechecked { part_id, present })
 }
 
 /// Reset `failed` entries to `pending` (app-start retry + the manual-retry seam).
@@ -677,7 +737,7 @@ pub async fn drain_one<T: SyncTransport + ?Sized>(
     temp_dir: &Path,
 ) -> Result<DrainStep, SyncError> {
     let Some(entry) = next_ready(conn)? else {
-        return Ok(DrainStep::Idle);
+        return recheck_one(conn, transport).await;
     };
 
     // Deleted-part entries are dropped SILENTLY (D9). "Part row" here is the source row in
