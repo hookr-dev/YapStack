@@ -164,7 +164,8 @@ impl<'v> Scope<'v> {
     }
 
     /// Appends ` AND <dictation {alias} is visible>`. A dictation saved as a
-    /// note is hidden with its session's folder.
+    /// note is hidden with its session's folder. Once that session is gone,
+    /// its folder is unknown, so any hidden folder hides the dictation.
     pub fn dictation_visible(&self, sql: &mut Sql, alias: &str) {
         if !self.view.dictations {
             sql.push(" AND 0");
@@ -176,9 +177,11 @@ impl<'v> Scope<'v> {
         if let Some(hidden) = &self.hidden_json {
             sql.bind(
                 &format!(
-                    " AND ({alias}.session_id IS NULL OR NOT EXISTS (SELECT 1 FROM session_folders hf \
+                    " AND ({alias}.output_action <> 'new-note' \
+                     OR EXISTS (SELECT 1 FROM sessions ns WHERE ns.id = {alias}.session_id)) \
+                     AND NOT EXISTS (SELECT 1 FROM session_folders hf \
                      WHERE hf.session_id = {alias}.session_id \
-                     AND hf.folder_id IN (SELECT value FROM json_each(?))))"
+                     AND hf.folder_id IN (SELECT value FROM json_each(?)))"
                 ),
                 hidden.clone(),
             );
