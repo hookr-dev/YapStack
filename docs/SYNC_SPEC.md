@@ -565,10 +565,14 @@ itself (`relay_history.rs`); the relay takes no part.
 
 - **Detection.** With the cursor it stores the **anchor**: the `(client_id, client_seq)` of the
   change it found there. It asks the relay for that change again before applying each page, on
-  the first cycle of a connection, after the relay was out of reach, and every 5 minutes while
-  idle. Its own acknowledged changes must also be back once the pull has drained. A library
-  without an anchor (synced by an older build) adopts the one at its cursor, unless the relay's
-  tail for this device is below what it acknowledged.
+  the first cycle of a connection and after the relay was out of reach. Every 5 minutes while
+  idle it compares the tip and the author's tail from `GET /sync/completeness` first, and
+  downloads the change only if those don't settle it. Its own acknowledged changes must also be
+  back once the pull has drained.
+- **Libraries from an older build** have no anchor, and may have synced across a restore.
+  Nothing local can rule that out: the acknowledged numbers in the outbox say nothing about
+  changes the device only pulled. So the first sync after the update runs one recovery from the
+  start. If the relay lost nothing, nothing is sent.
 - **Recovery.** Binary-search the checkpoints for the newest one the relay still has (else the
   start), move the cursor there and pull. Rows that arrive are merged as usual and their hashes
   noted. At the tip, every row changed here since that checkpoint that did not arrive, **from any
