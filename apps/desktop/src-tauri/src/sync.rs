@@ -9234,6 +9234,159 @@ mod tests {
         assert_eq!(after.items.len(), 2);
     }
 
+    /// CHECKS ONLY. The real `yapstack-mcp` program, asked for the library the whole time,
+    /// through twenty cutovers. Counts how often it gets in the way of one.
+    #[test]
+    fn checks_only_cutovers_while_the_real_agent_server_reads() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("yapstack-mcp{}", std::env::consts::EXE_SUFFIX));
+        assert!(
+            std::fs::metadata(&exe)
+                .expect("yapstack-mcp is built")
+                .len()
+                > 1_000_000,
+            "not a placeholder"
+        );
+        let mut outcomes = BTreeMap::<String, u32>::new();
+        let mut answers = BTreeMap::<String, u32>::new();
+        for _ in 0..20 {
+            let (dir, path, svc) = cutover_fixture();
+            std::fs::write(
+                dir.path().join("agents.json"),
+                r#"{"version": 1, "enabled": true}"#,
+            )
+            .unwrap();
+            let mut server = Command::new(&exe)
+                .args(["--client", "claude-code", "--app-dir"])
+                .arg(dir.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("spawn yapstack-mcp");
+            let mut to = server.stdin.take().unwrap();
+            let mut from = BufReader::new(server.stdout.take().unwrap()).lines();
+            let mut ask = move |id: u64, method: &str, params: serde_json::Value| {
+                let msg = serde_json::json!(
+                    {"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+                writeln!(to, "{msg}").unwrap();
+                loop {
+                    let line = from.next().expect("an answer").unwrap();
+                    let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    if answer["id"] == id {
+                        return answer;
+                    }
+                }
+            };
+            let hello = ask(
+                1,
+                "initialize",
+                serde_json::json!({"protocolVersion": "2025-11-25", "capabilities": {},
+                    "clientInfo": {"name": "check", "version": "0"}}),
+            );
+            assert_eq!(hello["result"]["serverInfo"]["name"], "yapstack");
+            let stop = Arc::new(AtomicBool::new(false));
+            let (first, first_answer) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn({
+                let stop = stop.clone();
+                move || {
+                    let mut seen = BTreeMap::<String, u32>::new();
+                    let mut id = 1;
+                    while !stop.load(Ordering::Acquire) {
+                        id += 1;
+                        let answer = ask(
+                            id,
+                            "tools/call",
+                            serde_json::json!({"name": "list_sessions", "arguments": {}}),
+                        );
+                        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+                        let kind = if text.contains("First") && text.contains("Second") {
+                            "whole library".to_string()
+                        } else {
+                            text.chars().take(120).collect()
+                        };
+                        *seen.entry(kind).or_default() += 1;
+                        let _ = first.send(());
+                    }
+                    seen
+                }
+            });
+            first_answer.recv().unwrap();
+
+            for attempt in 1..=20 {
+                let done = perform_cutover(&path, &svc);
+                let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+                assert_eq!(sessions, 2, "the library is whole after {done:?}");
+                let outcome = match &done {
+                    Ok(()) => "turned on".to_string(),
+                    Err(e) => e.chars().take(200).collect(),
+                };
+                *outcomes.entry(outcome).or_default() += 1;
+                if done.is_ok() {
+                    break;
+                }
+                assert!(!cutover_journal_path(&path).exists());
+                assert!(attempt < 20, "never got past the reader");
+            }
+            stop.store(true, Ordering::Release);
+            for (kind, n) in reader.join().unwrap() {
+                *answers.entry(kind).or_default() += n;
+            }
+            let _ = server.kill();
+            let _ = server.wait();
+            assert!(crr_prepared(&path));
+        }
+        eprintln!("CHECK real server, attempts: {outcomes:#?}");
+        eprintln!("CHECK real server, its answers: {answers:#?}");
+    }
+
+    /// CHECKS ONLY. An AI app's reader holds the library open across the swap, in the two
+    /// ways it can: between statements, and partway through one.
+    #[test]
+    fn checks_only_an_agent_holds_the_library_open_at_the_swap() {
+        for reading in [false, true] {
+            let (_dir, path, svc) = cutover_fixture();
+            let agent = std::cell::RefCell::new(None);
+            let first = cutover_with_steps(&path, &svc, &|step| {
+                if step == CutoverStep::CaughtUp {
+                    let conn = yapstack_schema::open_read_only(&path).unwrap();
+                    if reading {
+                        conn.execute_batch("BEGIN").unwrap();
+                        conn.query_row("SELECT count(*) FROM sessions", [], |_| Ok(()))
+                            .unwrap();
+                    }
+                    *agent.borrow_mut() = Some(conn);
+                }
+                Ok(())
+            });
+            eprintln!("CHECK held open (mid-read: {reading}): {first:?}");
+            let files: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .map(|f| f.unwrap().file_name())
+                .collect();
+            eprintln!("CHECK   files: {files:?}");
+            svc.execute("UPDATE sessions SET title = 'after' WHERE id = 's1'", &[])
+                .expect("the app can still save");
+            let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+            assert_eq!(sessions, 2);
+            assert!(!cutover_journal_path(&path).exists());
+            assert!(!cutover_staging_path(&path).exists());
+            drop(agent.take());
+
+            perform_cutover(&path, &svc).expect("turns on once the reader is gone");
+            assert!(crr_prepared(&path));
+            let title = library_value(&svc, "SELECT title FROM sessions WHERE id = 's1'");
+            assert_eq!(title, "after");
+        }
+    }
+
     #[test]
     fn cutover_discards_legacy_copy_and_zeroes_watermarks() {
         let (_dir, path, svc) = cutover_fixture();
