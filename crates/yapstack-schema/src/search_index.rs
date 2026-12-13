@@ -207,6 +207,20 @@ mod tests {
         assert!(ids(&conn).is_empty() && blocks(&conn).is_empty());
     }
 
+    /// As sync can deliver one, or a backup restore.
+    #[test]
+    fn a_segment_that_arrives_hidden_or_deleted_is_not_indexed() {
+        let conn = library(i64::MAX);
+        conn.execute_batch(
+            "INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, \
+             chunk_duration_seconds, hidden, deleted_at) VALUES \
+             ('1', 'a', 'Mic', 'hidden', 0, 5, 1, NULL), \
+             ('2', 'a', 'Mic', 'deleted', 5, 5, 0, datetime('now'));",
+        )
+        .unwrap();
+        assert!(ids(&conn).is_empty());
+    }
+
     #[test]
     fn other_edits_leave_the_index_alone() {
         let conn = library(i64::MAX);
