@@ -44,7 +44,7 @@ const APPROVAL_POLL_MS = 3000;
  * Where to start. `"auto"` picks up wherever setup was left (a signed-in device lands on
  * approval or turn-on; a saved server lands on the server step; otherwise the intro).
  * `"sign-in"` is the expired-session re-login: straight to the account step with the
- * email locked, and the wizard closes once signed in.
+ * email locked, then sync starts again by itself.
  */
 export type WizardStart = "auto" | "sign-in";
 
@@ -71,8 +71,10 @@ export function SyncSetupWizard({
 }) {
   const syncConfig = useAppStore((s) => s.syncConfig);
   const syncStatus = useAppStore((s) => s.syncStatus);
+  const setSyncStatus = useAppStore((s) => s.setSyncStatus);
 
   const [step, setStep] = useState<Step>("intro");
+  const [resumeError, setResumeError] = useState<string | null>(null);
   const [direction, setDirection] = useState<"forward" | "backward">("forward");
   // The recovery-code capture owns dismissal: while a fresh code is on screen the
   // wizard cannot be closed.
@@ -83,6 +85,7 @@ export function SyncSetupWizard({
     if (!open) return;
     setDirection("forward");
     setLocked(false);
+    setResumeError(null);
     if (start === "sign-in") {
       setStep("account");
       return;
@@ -97,7 +100,13 @@ export function SyncSetupWizard({
   }, [open]);
 
   const steps = useMemo<Step[]>(() => {
-    if (start === "sign-in") return ["account", "done"];
+    if (start === "sign-in") {
+      return step === "approval"
+        ? ["account", "approval", "turn-on", "done"]
+        : step === "turn-on"
+          ? ["account", "turn-on", "done"]
+          : ["account", "done"];
+    }
     const base: Step[] = ["intro", "server", "account"];
     if (step === "approval" || isSelfPending(syncStatus)) base.push("approval");
     base.push("turn-on", "done");
@@ -117,12 +126,23 @@ export function SyncSetupWizard({
     onOpenChange(false);
   };
 
-  const afterSignIn = (status: SyncStatus) => {
-    if (start === "sign-in") {
-      go("done");
+  const afterSignIn = async (status: SyncStatus) => {
+    if (isSelfPending(status)) {
+      go("approval");
       return;
     }
-    go(isSelfPending(status) ? "approval" : "turn-on");
+    if (start !== "sign-in") {
+      go("turn-on");
+      return;
+    }
+    // Signing in doesn't start sync, and the last step says it has resumed.
+    try {
+      setSyncStatus(await syncCommands.enable());
+      go("done");
+    } catch (e) {
+      setResumeError(errText(e));
+      go("turn-on");
+    }
   };
 
   let content;
@@ -154,7 +174,7 @@ export function SyncSetupWizard({
       );
       break;
     case "turn-on":
-      content = <TurnOnStep onDone={() => go("done")} />;
+      content = <TurnOnStep initialError={resumeError} onDone={() => go("done")} />;
       break;
     case "done":
       content = <DoneStep reLogin={start === "sign-in"} onDone={close} />;
@@ -475,7 +495,7 @@ function AccountStep({
 }: {
   reLogin: boolean;
   onBack?: () => void;
-  onSignedIn: (status: SyncStatus) => void;
+  onSignedIn: (status: SyncStatus) => Promise<void>;
   onLockChange: (locked: boolean) => void;
 }) {
   const serverUrl = useAppStore((s) => s.syncConfig.serverUrl);
@@ -542,7 +562,7 @@ function AccountStep({
     run(async () => {
       const status = await syncCommands.loginFinish(password);
       setSyncStatus(status);
-      onSignedIn(status);
+      await onSignedIn(status);
     });
   const recover = () =>
     run(async () => {
@@ -559,11 +579,12 @@ function AccountStep({
     run(async () => {
       await syncCommands.changePassword(null, newPw);
       toast.success("Password changed.");
-      if (recoveredStatus) onSignedIn(recoveredStatus);
+      if (recoveredStatus) await onSignedIn(recoveredStatus);
     });
-  const keepOldPassword = () => {
-    if (recoveredStatus) onSignedIn(recoveredStatus);
-  };
+  const keepOldPassword = () =>
+    run(async () => {
+      if (recoveredStatus) await onSignedIn(recoveredStatus);
+    });
 
   // --- create ---
   const passwordLongEnough = password.length >= 8;
@@ -593,7 +614,7 @@ function AccountStep({
       await refreshSyncStatus();
       onLockChange(false);
       const status = useAppStore.getState().syncStatus;
-      if (status) onSignedIn(status);
+      if (status) await onSignedIn(status);
     });
 
   // --- render ---
@@ -1019,11 +1040,17 @@ function ApprovalStep({
 
 // --- Turn on -----------------------------------------------------------------------
 
-function TurnOnStep({ onDone }: { onDone: () => void }) {
+function TurnOnStep({
+  initialError,
+  onDone,
+}: {
+  initialError: string | null;
+  onDone: () => void;
+}) {
   const syncStatus = useAppStore((s) => s.syncStatus);
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(initialError);
 
   const hasPeers = (syncStatus?.roster ?? []).some((d) => !d.isSelf && !d.pending);
 

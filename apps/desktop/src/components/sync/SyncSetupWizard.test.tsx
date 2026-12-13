@@ -373,6 +373,12 @@ describe("SyncSetupWizard — approval step", () => {
 });
 
 describe("SyncSetupWizard — expired session re-login", () => {
+  async function signInAgain(dialog: () => HTMLElement) {
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
+  }
+
   it("starts on the account step with the email locked and finishes after sign-in", async () => {
     setup({ serverUrl: "https://relay.example.com", email: "user@example.com", status: makeStatus({ phase: "auth_expired", syncEnabled: true }) });
     const { dialog } = renderWizard("sign-in");
@@ -382,12 +388,40 @@ describe("SyncSetupWizard — expired session re-login", () => {
     expect(email).toBeDisabled();
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "sync_login_begin") return { saltMismatch: false };
-      if (cmd === "sync_login_finish") return makeStatus({ syncEnabled: true });
+      if (cmd === "sync_login_finish") return makeStatus({ phase: "auth_expired", syncEnabled: true });
+      if (cmd === "sync_enable") return makeStatus({ syncEnabled: true });
       return null;
     });
-    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
-    await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");
-    await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
+    await signInAgain(dialog);
     expect(await within(dialog()).findByText("You're signed in")).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("sync_enable");
+  });
+
+  it("offers Turn on sync, with the reason, when sync doesn't start again", async () => {
+    setup({ serverUrl: "https://relay.example.com", email: "user@example.com", status: makeStatus({ phase: "auth_expired", syncEnabled: true }) });
+    const { dialog } = renderWizard("sign-in");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_login_finish") return makeStatus({ phase: "auth_expired", syncEnabled: true });
+      if (cmd === "sync_enable") throw "database is locked";
+      return null;
+    });
+    await signInAgain(dialog);
+    expect(await within(dialog()).findByRole("button", { name: "Turn on sync" })).toBeEnabled();
+    expect(within(dialog()).getByText(/database is locked/)).toBeInTheDocument();
+    expect(within(dialog()).queryByText("You're signed in")).not.toBeInTheDocument();
+  });
+
+  it("waits for approval when the device was removed meanwhile", async () => {
+    setup({ serverUrl: "https://relay.example.com", email: "user@example.com", status: makeStatus({ phase: "auth_expired", syncEnabled: true }) });
+    const { dialog } = renderWizard("sign-in");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_login_finish") return makeStatus({ roster: [{ ...SELF, pending: true }, PEER] });
+      return null;
+    });
+    await signInAgain(dialog);
+    expect(await within(dialog()).findByText("Approve this device")).toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
   });
 });
