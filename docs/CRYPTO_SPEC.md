@@ -1415,8 +1415,9 @@ code_text  = "YAPSTACK-PAIR-1." || base64url_nopad(code_bytes)
   when it is not the default one, and the path when there is one, because another port or path
   can be another person's relay. T shows the same text.
 - **`http` is allowed,** as in the password sign-in, because people run relays at home. Both
-  devices then show a warning. The app has no such warning today, so the password sign-in gets
-  the same one. Someone who can watch that connection learns T's access token and N's whole
+  devices then show the warning that #316 adds to the password sign-in, with the same words:
+  "Others on the network can read your sign-in details over http://, so use https:// if you
+  can." Someone who can watch that connection learns T's access token and N's whole
   sign-in, and so can do what the account's devices can do at the relay: fetch encrypted data,
   and send data that other devices reject. If T checks the account password they also get
   `auth_key`, which signs in as that password does and lets them test guesses for it. A weak
@@ -2137,7 +2138,7 @@ database is already at the highest number it knows, so if #323's migration 0016 
 6. Relay: pairing (§15.8).
 7. Desktop: Decline and the "a device was added" notice (§15.9, §15.10). The same release must
    contain #321.
-8. Desktop: pairing, on Mac and Windows together, with the `http` warning. #298 merges before
+8. Desktop: pairing, on Mac and Windows together, with the `http` warning from #316. #298 merges before
    this, so that the sync setup tests run on Windows.
 
 Phones follow only after key rotation and a replaceable recovery code (PD8).
