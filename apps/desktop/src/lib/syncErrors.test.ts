@@ -22,10 +22,16 @@ describe("describeSyncError", () => {
     [`${url}: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known`, "other", "Your Relay's address couldn't be found."],
     [`${url}: client error (Connect): dns error: No such host is known. (os error 11001)`, "other", "Your Relay's address couldn't be found."],
     ["HTTP 404 Not Found from https://example.com/sync/info: <html>", "other", "Something else answered at that address."],
-    ["A queued change (#1182, ~31 MiB on the wire) is too large to sync and was held back.", "other", "One change (31 MB) is too large to sync and was held back."],
-    ["roster signature verification FAILED — refusing hostile/forged roster", "other", "The device list your Relay sent doesn't match what this device last saw. It may have been tampered with."],
+    ["2xx from https://example.com/sync/info but the body is not a YapStack relay info document (expected value at line 1 column 1): Hello.", "other", "Something else answered at that address."],
+    ["error decoding response body: expected value at line 1 column 1", "other", "Your Relay's answer couldn't be read."],
+    ["relay salt_enc: invalid base64", "other", "Your Relay's answer couldn't be read."],
+    ["recovery code: not valid base32", "other", "That isn't a valid recovery code."],
+    ["sqlite error: database is locked", "other", "Your library is busy. Try again in a moment."],
+    ["Permission denied (os error 13)", "other", "This computer couldn't read or save a file."],
+    ["CredWriteW failed (win32 error 1312)", "other", "This computer couldn't read or save its sign-in."],
+    ["crypto error: AEAD open failed (bad tag or tampered ciphertext)", "other", "Encrypted data couldn't be opened."],
     ["VACUUM INTO staging: database or disk is full", "other", "This computer's disk is full."],
-    ["sqlite error: malformed database schema", "other", "Something went wrong."],
+    ["sqlite error: no such table: notes", "other", "Your library couldn't be read or changed."],
   ])("%s", (raw, kind, reason) => {
     expect(describeSyncError(raw)).toEqual({ kind, reason, details: raw });
   });
@@ -34,11 +40,14 @@ describe("describeSyncError", () => {
     "Your sign-in expired. Sign in again.",
     "Your session expired. Sign in again to resume sync.",
   ])("a sign-in that can't be renewed: %s", (raw) => {
-    expect(describeSyncError(raw)).toEqual({ kind: "expired", reason: "Your sign-in expired.", details: null });
+    expect(describeSyncError(raw)).toEqual({ kind: "expired", reason: raw, details: null });
   });
 
-  it("passes on what was written for people, with no details to open", () => {
-    const raw = "This device is still waiting for approval from one of your other devices.";
+  it.each([
+    "roster upload kept losing to a concurrent approval — please try again",
+    "roster signature verification FAILED — refusing hostile/forged roster",
+    "corrupt vault key in keychain",
+  ])("anything else is shown as it came: %s", (raw) => {
     expect(describeSyncError(raw)).toEqual({ kind: "other", reason: raw, details: null });
   });
 });

@@ -177,7 +177,7 @@ describe("SyncTab — build without the sync feature", () => {
     expect(screen.queryByText("Not in this build")).not.toBeInTheDocument();
     const alert = screen.getByRole("alert");
     expect(within(alert).getByText("Can't check sync")).toBeInTheDocument();
-    await expectRawBehindDetails(alert, "corrupt session wrapping-key entry");
+    expect(within(alert).getByText("corrupt session wrapping-key entry")).toBeInTheDocument();
     expect(screen.getByText(SETUP_QUESTION)).toBeInTheDocument();
     vi.mocked(useAppStore.getState().refreshSyncStatus).mockClear();
     await userEvent.click(within(alert).getByRole("button", { name: "Try again" }));
@@ -446,7 +446,7 @@ describe("SyncTab — on", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Approve device" }));
     expect(await within(dialog).findByText("Couldn't approve it")).toBeInTheDocument();
     expect(
-      within(dialog).getByText("Another device made a change at the same time. Try again."),
+      within(dialog).getByText("roster upload kept losing to a concurrent approval — please try again"),
     ).toBeInTheDocument();
   });
 
@@ -906,7 +906,7 @@ describe("SyncTab — on", () => {
     setup({ email: "user@example.com", status: makeStatus() });
     const { invoke } = await import("@tauri-apps/api/core");
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
-      if (cmd === "sync_change_password") throw "The current password is incorrect.";
+      if (cmd === "sync_change_password") throw "The current password is wrong.";
       return null;
     });
     render(<SyncTab />);
@@ -917,7 +917,7 @@ describe("SyncTab — on", () => {
     await userEvent.type(within(dialog).getByLabelText("Confirm new password"), "new-secret-1");
     await userEvent.click(within(dialog).getByRole("button", { name: "Change password" }));
     expect(await within(dialog).findByText("Couldn't change your password")).toBeInTheDocument();
-    expect(within(dialog).getByText("The current password is incorrect.")).toBeInTheDocument();
+    expect(within(dialog).getByText("The current password is wrong.")).toBeInTheDocument();
   });
 });
 

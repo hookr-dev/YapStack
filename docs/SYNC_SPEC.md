@@ -872,8 +872,9 @@ state:
 4. **Account**: email with Change password, Relay host with Change (signs out).
 5. **This device**: Turn off sync (§5.9) and Sign out.
 
-Reasons are plain sentences from `describeSyncError` (`lib/syncErrors.ts`), with the text
-Rust or the Relay sent behind **Details**. A failed action keeps its dialog open with the
+Rust's text is shown as it is: it often ends with what to do. `describeSyncError`
+(`lib/syncErrors.ts`) replaces only text with a technical shape (Relay status, request,
+OS, database, decoding and cryptography errors) and keeps the original behind **Details**. A failed action keeps its dialog open with the
 reason; one that succeeds moves focus to the status line. Deep links: `settingsRequest`
 `"sync"` (glyph, toast) opens the page and `"sync-setup"` (onboarding) also opens the
 wizard.
@@ -891,7 +892,8 @@ address anyway", and treats a version gap as advisory. The recovery-code ceremon
 the dialog until acknowledged. Codes appear in the approval step, the approver's dialog
 and a device's Details. The approval step advances only when the Relay lists this device
 as approved (`isSelfApproved`). An empty or failed list is never an approval, after signing
-in too: the step then says it is checking, and keeps the approvers it last knew. Signing
+in too: the step then says it is checking, and keeps the approvers it last knew. A list that
+loaded without this device, or with it removed, says to sign out and sign in again. Signing
 in again resumes sync only where it was on.
 
 ### 10.3 One status derivation

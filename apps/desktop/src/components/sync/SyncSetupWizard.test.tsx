@@ -261,7 +261,7 @@ describe("SyncSetupWizard — sign in", () => {
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "sync_login_begin") return { saltMismatch: false };
-      if (cmd === "sync_login_finish") throw "Incorrect password.";
+      if (cmd === "sync_login_finish") throw "That password is wrong.";
       return null;
     });
     await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
@@ -269,7 +269,32 @@ describe("SyncSetupWizard — sign in", () => {
     await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "wrong");
     await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
     expect(await within(dialog()).findByText("Couldn't sign in")).toBeInTheDocument();
-    expect(within(dialog()).getByText("Incorrect password.")).toBeInTheDocument();
+    expect(within(dialog()).getByText("That password is wrong.")).toBeInTheDocument();
+  });
+
+  it("a well-formed but wrong recovery code is called wrong, with the Relay's answer in Details", async () => {
+    const { dialog } = atAccount();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_recover") throw UNAUTHORIZED;
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.click(
+      await within(dialog()).findByRole("button", { name: /Forgot your password/ }),
+    );
+    await userEvent.type(
+      within(dialog()).getByLabelText("Recovery code"),
+      "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567",
+    );
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Recover/ }));
+    expect(
+      await within(dialog()).findByText("The email or recovery code is wrong."),
+    ).toBeInTheDocument();
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Details" }));
+    expect(within(dialog()).getByText(UNAUTHORIZED)).toBeInTheDocument();
   });
 
   it("after a recovery sign-in, offers a new password before moving on", async () => {
@@ -436,16 +461,13 @@ describe("SyncSetupWizard — approval step", () => {
 });
 
 describe("SyncSetupWizard — approval can't be checked", () => {
-  it.each([
-    ["failed", SEND_FAILED],
-    ["came back empty", null],
-  ])("signing in when the first check %s waits for the Relay instead of moving on", async (_, lastError) => {
+  it("signing in when the first check failed waits for the Relay instead of moving on", async () => {
     setup({ serverUrl: "https://relay.example.com", relayConn: OK_CONN("https://relay.example.com") });
     const { dialog } = renderWizard("join");
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "sync_login_begin") return { saltMismatch: false };
-      if (cmd === "sync_login_finish") return makeStatus({ roster: [], lastError });
+      if (cmd === "sync_login_finish") return makeStatus({ roster: [], lastError: SEND_FAILED });
       return null;
     });
     await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
@@ -460,13 +482,41 @@ describe("SyncSetupWizard — approval can't be checked", () => {
     expect(await within(dialog()).findByRole("button", { name: "Turn on sync" })).toBeInTheDocument();
   });
 
-  it.each([
-    ["failed", SEND_FAILED],
-    ["came back empty", null],
-  ])("opening setup when the first check %s doesn't count as approved", (_, lastError) => {
-    setup({ email: "user@example.com", status: makeStatus({ syncEnabled: false, roster: [], lastError }) });
+  const NOT_LISTED = "Your Relay doesn't list this device. Sign out, then sign in again.";
+
+  it("opening setup when the first check failed doesn't count as approved or as not listed", () => {
+    setup({ email: "user@example.com", status: makeStatus({ roster: [], lastError: SEND_FAILED }) });
     const { dialog } = renderWizard();
     expect(within(dialog()).getByText("Checking this device")).toBeInTheDocument();
+    expect(within(dialog()).queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
+    expect(within(dialog()).queryByText(NOT_LISTED)).not.toBeInTheDocument();
+  });
+
+  it("a remembered list isn't an approval: setup waits for one the Relay gives now", async () => {
+    setup({ email: "user@example.com", status: makeStatus({ roster: [SELF, PEER] }) });
+    const ui = (open: boolean) => <SyncSetupWizard open={open} onOpenChange={vi.fn()} />;
+    const { rerender } = render(ui(false));
+    act(() => {
+      useAppStore.setState({ syncStatus: makeStatus({ roster: [], lastError: SEND_FAILED }) });
+    });
+    rerender(ui(true));
+    // Long enough for a step that takes it for an approval to move on.
+    await act(async () => {});
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Checking this device")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["an empty list", { roster: [] }],
+    ["only other devices", { roster: [PEER] }],
+    ["this device as removed", { roster: [PEER], removed: true }],
+  ])("a check that gives %s says what to do instead of waiting for ever", (_, list) => {
+    setup({ email: "user@example.com", status: makeStatus({ roster: [{ ...SELF, pending: true }, PEER] }) });
+    const { dialog } = renderWizard();
+    act(() => useAppStore.setState({ syncStatus: makeStatus(list) }));
+    expect(within(dialog()).getByRole("alert")).toHaveTextContent(NOT_LISTED);
+    expect(within(dialog()).queryByText(/Asking your Relay|continues by itself/)).not.toBeInTheDocument();
     expect(within(dialog()).queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
   });
 

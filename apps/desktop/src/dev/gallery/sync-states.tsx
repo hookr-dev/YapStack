@@ -58,6 +58,7 @@ const FIXTURES: { id: string; label: string; sync: SyncStatus | null; email?: st
   { id: "waiting", label: "Waiting for approval", sync: status({ syncEnabled: false, phase: "connecting", roster: [{ ...self, pending: true }, office] }) },
   { id: "waiting-unchecked", label: "Waiting, approval can't be checked", sync: status({ syncEnabled: false, phase: "connecting", roster: [{ ...self, pending: true }, office], lastError: NO_ANSWER }) },
   { id: "paused", label: "Signed in, sync off", sync: status({ syncEnabled: false, phase: "connecting" }) },
+  { id: "not-listed", label: "Signed in, device not listed", sync: status({ syncEnabled: false, phase: "connecting", roster: [office] }) },
   { id: "paused-refused", label: "Sync off, sign-in turned down", sync: status({ syncEnabled: false, phase: "connecting", roster: [], lastError: UNAUTHORIZED }) },
   { id: "paused-expired", label: "Sync off, sign-in can't be renewed", sync: status({ syncEnabled: false, phase: "auth_expired", roster: [], lastError: CANT_RENEW }) },
   { id: "paused-unreachable", label: "Sync off, no answer", sync: status({ syncEnabled: false, phase: "connecting", roster: [], lastError: NO_ANSWER }) },

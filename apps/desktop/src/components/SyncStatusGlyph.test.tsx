@@ -179,7 +179,7 @@ describe("SyncStatusGlyph — icon + tone per state", () => {
   it("unreachable relay → CloudOff, attention ink", async () => {
     seed({
       status: baseStatus(),
-      conn: { kind: "unreachable", raw: "connection refused" },
+      conn: { kind: "unreachable", raw: "error sending request for url (https://relay.example.com/sync/info): client error (Connect): tcp connect error: Connection refused (os error 61)" },
     });
     const { container } = await renderSettled();
     const icon = container.querySelector(".lucide-cloud-off");
@@ -201,7 +201,7 @@ describe("SyncStatusGlyph — icon + tone per state", () => {
   });
 
   it("error → CloudAlert, destructive, never animates", async () => {
-    seed({ status: baseStatus({ phase: "error", lastError: "boom" }) });
+    seed({ status: baseStatus({ phase: "error", lastError: 'relay error 500: {"code":"internal","message":"internal error"}' }) });
     const { container } = await renderSettled();
     const icon = container.querySelector(".lucide-cloud-alert");
     expect(icon).toBeTruthy();

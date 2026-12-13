@@ -16,8 +16,17 @@ import { RawDetails } from "@/components/Notice";
 import { describeSyncError } from "@/lib/syncErrors";
 import { errorText, focusSyncHeading } from "./sync-page";
 
-/// What failed and why, from the error as it was reported.
-export function ActionError({ title, reason }: { title: string; reason: string | null }) {
+/// What failed and why, from the error as it was reported. `refused` says what
+/// the Relay turning the sign-in down means for this action.
+export function ActionError({
+  title,
+  reason,
+  refused,
+}: {
+  title: string;
+  reason: string | null;
+  refused?: string;
+}) {
   if (!reason) return null;
   const error = describeSyncError(reason);
   return (
@@ -25,7 +34,7 @@ export function ActionError({ title, reason }: { title: string; reason: string |
       <ShieldAlert aria-hidden />
       <AlertTitle className="line-clamp-none">{title}</AlertTitle>
       <AlertDescription className="min-w-0 text-xs/4 break-words">
-        {error.reason}
+        {(error.kind === "auth" && refused) || error.reason}
         {error.details && <RawDetails details={error.details} />}
       </AlertDescription>
     </Alert>

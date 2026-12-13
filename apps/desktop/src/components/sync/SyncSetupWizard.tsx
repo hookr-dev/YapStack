@@ -109,7 +109,7 @@ export function SyncSetupWizard({
     }
     setPath(start === "auto" ? "join" : start);
     const signedIn = !!syncStatus?.email;
-    if (signedIn) setStep(isSelfApproved(devices) ? "turn-on" : "approval");
+    if (signedIn) setStep(isSelfApproved(syncStatus) ? "turn-on" : "approval");
     else if (start === "auto") setStep("question");
     else setStep("server");
     // Only on open: later status changes are handled by the steps themselves.
@@ -591,7 +591,9 @@ function AccountStep({
   const [newPw, setNewPw] = useState("");
   const [newPw2, setNewPw2] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ title: string; reason: string } | null>(null);
+  const [error, setError] = useState<{ title: string; reason: string; refused?: string } | null>(
+    null,
+  );
 
   const [signInPhase, setSignInPhase] = useState<SignInPhase>("email");
   const [createPhase, setCreatePhase] = useState<CreatePhase>("credentials");
@@ -602,13 +604,13 @@ function AccountStep({
 
   const emailValid = /.+@.+\..+/.test(email);
 
-  const run = async (failure: string, fn: () => Promise<void>) => {
+  const run = async (failure: string, fn: () => Promise<void>, refused?: string) => {
     setBusy(true);
     setError(null);
     try {
       await fn();
     } catch (e) {
-      setError({ title: failure, reason: errorText(e) });
+      setError({ title: failure, reason: errorText(e), refused });
     } finally {
       setBusy(false);
     }
@@ -640,7 +642,7 @@ function AccountStep({
       setRecoveredStatus(status);
       await onRecovered(status);
       setSignInPhase("set-password");
-    });
+    }, "The email or recovery code is wrong.");
   const newPwValid = newPw.length >= 8 && newPw === newPw2;
   const setNewPassword = () =>
     run("Couldn't change your password", async () => {
@@ -918,7 +920,11 @@ function AccountStep({
               </p>
             </div>
           )}
-          <ActionError title={error?.title ?? ""} reason={error?.reason ?? null} />
+          <ActionError
+            title={error?.title ?? ""}
+            reason={error?.reason ?? null}
+            refused={error?.refused}
+          />
         </div>
       ) : (
         <div className="space-y-3">
@@ -973,7 +979,11 @@ function AccountStep({
               <p className="text-2xs text-destructive">Passwords don't match.</p>
             )}
           </div>
-          <ActionError title={error?.title ?? ""} reason={error?.reason ?? null} />
+          <ActionError
+            title={error?.title ?? ""}
+            reason={error?.reason ?? null}
+            refused={error?.refused}
+          />
         </div>
       )}
 
@@ -1056,6 +1066,10 @@ function ApprovalStep({
   // approval.
   const approved = isSelfApproved(syncStatus);
   const waiting = isSelfPending(devices);
+  // The check worked and this device isn't on the account, so waiting won't end.
+  const notListed =
+    !!syncStatus?.email &&
+    (!!syncStatus.removed || (!syncStatus.lastError && !syncStatus.roster.some((d) => d.isSelf)));
   const checkFailed = !approved && !isSelfPending(syncStatus) ? syncStatus?.lastError : null;
   useEffect(() => {
     if (approved) {
@@ -1066,6 +1080,25 @@ function ApprovalStep({
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [approved, refreshSyncStatus]);
+
+  if (notListed) {
+    return (
+      <div className="flex flex-col">
+        <StepIcon>
+          <Hourglass />
+        </StepIcon>
+        <StepHeading title="Can't finish setup" />
+        <p role="alert" className="text-sm text-pretty text-muted-foreground">
+          Your Relay doesn't list this device. Sign out, then sign in again.
+        </p>
+        <div className="mt-auto flex pt-4">
+          <Button variant="outline" className="flex-1" onClick={onCancel}>
+            Close
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col">
