@@ -13,10 +13,20 @@
 //! Every step takes the state by value and returns the next one, so a step can't run twice
 //! or out of order, and any error drops the session. Retrying needs a new code.
 //!
-//! What the caller still has to do, because it needs the relay, the roster or a disk:
-//! the five-minute limit, remembering used session ids, confirming the host name with the
-//! user, checking N's id against the roster, uploading the roster before [`TrustedMatched::grant`],
-//! and comparing the relay's sign-in answer with the [`Grant`] (§15.4, §15.7).
+//! What the caller still has to do, because it needs the relay, the roster or a disk
+//! (§15.4, §15.7):
+//!
+//! - T: the identity check before a code is made, no code for a loopback relay address, and
+//!   the five-minute limit.
+//! - T: check N's id against the roster before [`TrustedReceived::reveal`].
+//! - T: upload the roster, and build [`AcceptedRoster`] only when the relay has it.
+//! - N: refuse a session id it has used before, and confirm the relay's host with the user.
+//! - N: save its own id and key before M3 is sent.
+//! - N: before [`NewGranted::signin_proof`], compare the [`Grant`] with a kept session, which
+//!   must be the same account at the same epoch, and with an older anchor, which the grant
+//!   must not contradict.
+//! - N: compare the relay's sign-in answer with the [`Grant`] before anything is saved.
+//! - N: keep sync off until the user has answered the question in step 14 with yes.
 //!
 //! # Memory
 //!
@@ -45,14 +55,14 @@
 //!
 //! ```
 //! # use yapstack_crypto::pairing::*;
-//! fn send(t: TrustedComparing, typed: TypedDigits, g: &Grant) -> Result<Vec<u8>, PairError> {
-//!     Ok(t.compare(&typed)?.grant(g)?.0)
+//! fn send(t: TrustedComparing, typed: TypedDigits, r: &AcceptedRoster, a: &AccountToShare) -> Result<Vec<u8>, PairError> {
+//!     Ok(t.compare(&typed)?.grant(r, a)?.0)
 //! }
 //! ```
 //! ```compile_fail
 //! # use yapstack_crypto::pairing::*;
-//! fn send(t: TrustedComparing, typed: TypedDigits, g: &Grant) -> Result<Vec<u8>, PairError> {
-//!     Ok(t.grant(g)?.0)
+//! fn send(t: TrustedComparing, typed: TypedDigits, r: &AcceptedRoster, a: &AccountToShare) -> Result<Vec<u8>, PairError> {
+//!     Ok(t.grant(r, a)?.0)
 //! }
 //! ```
 //!
@@ -65,7 +75,16 @@
 //! }
 //! ```
 //!
-//! And secrets can't be printed by accident:
+//! A code starts one session on N:
+//!
+//! ```compile_fail
+//! # use yapstack_crypto::pairing::*;
+//! fn twice(code: PairingCode) -> bool {
+//!     NewWaiting::start(code).is_ok() || NewWaiting::start(code).is_ok()
+//! }
+//! ```
+//!
+//! And secrets, emails and device names can't be printed by accident:
 //!
 //! ```
 //! # use yapstack_crypto::pairing::*;
@@ -79,7 +98,16 @@
 //! # use yapstack_crypto::pairing::*;
 //! fn print(grant: Grant) -> String { format!("{grant:?}") }
 //! ```
+//! ```compile_fail
+//! # use yapstack_crypto::pairing::*;
+//! fn print(device: PairedDevice) -> String { format!("{device:?}") }
+//! ```
+//! ```compile_fail
+//! # use yapstack_crypto::pairing::*;
+//! fn print(claim: SigninClaim) -> String { format!("{claim:?}") }
+//! ```
 
+mod address;
 mod code;
 mod flow;
 mod proofs;
@@ -88,11 +116,12 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
+pub use address::{AddressProblem, RelayAddress};
 pub use code::PairingCode;
 pub use flow::{
-    DeviceIdentity, GrantReply, NewCommitted, NewGranted, NewShowing, NewWaiting, PairedDevice,
-    TrustedComparing, TrustedGranted, TrustedGreeted, TrustedMatched, TrustedReceived,
-    TrustedWaiting, TypedDigits,
+    AcceptedRoster, AccountToShare, DeviceIdentity, GrantReply, NewCommitted, NewGranted,
+    NewShowing, NewWaiting, PairedDevice, TrustedComparing, TrustedGranted, TrustedGreeted,
+    TrustedMatched, TrustedReceived, TrustedWaiting, TypedDigits,
 };
 pub use proofs::{verify_enrol_proof, verify_signin_proof, EnrolClaim, SigninClaim};
 pub use wire::{Grant, Refusal};

@@ -39,8 +39,9 @@ impl EnrolClaim<'_> {
     }
 }
 
-/// What N signs to sign in once with its device key.
-#[derive(Debug, Clone, Copy)]
+/// What N signs to sign in once with its device key. Has no `Debug`: it holds an email and
+/// a nonce.
+#[derive(Clone, Copy)]
 pub struct SigninClaim<'a> {
     pub nonce: &'a [u8; 32],
     pub client_id: &'a [u8; 16],

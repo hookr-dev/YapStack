@@ -10,11 +10,12 @@ use snow::{Builder, HandshakeState, TransportState};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+use super::address::RelayAddress;
 use super::code::PairingCode;
 use super::proofs::{self, EnrolClaim, SigninClaim};
 use super::wire::{
-    clean_label, decode_done, decode_reveal, encode_done, encode_reveal, is_platform, lp_secret,
-    shorten_label, DeviceMessage, Grant, GrantMessage, Refusal,
+    decode_done, decode_reveal, encode_done, encode_reveal, is_platform, lp_secret, shown_name,
+    wire_label, DeviceMessage, Grant, GrantMessage, Refusal,
 };
 use super::PairError;
 use crate::hkdf;
@@ -149,34 +150,41 @@ pub struct TrustedWaiting {
 }
 
 impl TrustedWaiting {
-    /// Make a new code for `relay_url`. Every secret in it is new.
+    /// Make a new code. Every secret in it is new.
     ///
     /// # Errors
-    /// [`PairError::InvalidInput`] if the address isn't in the client's normal form.
-    pub fn start(relay_url: &str) -> Result<Self, PairError> {
+    /// [`PairError::Random`].
+    pub fn start(relay: RelayAddress) -> Result<Self, PairError> {
         let pair = noise().generate_keypair().map_err(|_| PairError::Random)?;
         let pair_private = Zeroizing::new(pair.private);
         let mut private = Zeroizing::new([0u8; 32]);
         private.copy_from_slice(&pair_private);
         let public = pair.public.try_into().expect("X25519 public key");
-        Self::with(relay_url, *random()?, public, private, random()?, random()?)
+        Ok(Self::with(
+            relay,
+            *random()?,
+            public,
+            private,
+            random()?,
+            random()?,
+        ))
     }
 
     pub(super) fn with(
-        relay_url: &str,
+        relay: RelayAddress,
         session_id: [u8; 16],
         public: [u8; 32],
         private: Secret,
         code_secret: Secret,
         nonce: Secret,
-    ) -> Result<Self, PairError> {
-        Ok(Self {
-            code: PairingCode::new(relay_url, session_id, public, code_secret)?,
+    ) -> Self {
+        Self {
+            code: PairingCode::new(relay, session_id, public, code_secret),
             private,
             nonce,
             #[cfg(test)]
             ephemeral: None,
-        })
+        }
     }
 
     #[must_use]
@@ -241,21 +249,22 @@ impl TrustedGreeted {
             device: PairedDevice {
                 client_id: m.client_id,
                 public_key: m.public_key,
-                label: clean_label(&m.label),
+                name: shown_name(&m.label),
                 platform: m.platform,
             },
         })
     }
 }
 
-/// The device on the other end of the channel.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The device on the other end of the channel. Has no `Debug`: it holds a device name.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PairedDevice {
     pub client_id: [u8; 16],
     /// The key T puts in the roster. Never take one from the relay instead.
     pub public_key: [u8; 32],
-    /// Chosen by the new device. Control and direction characters are already removed.
-    pub label: String,
+    /// Chosen by the new device, and exactly what that device shows as its own name. Use it
+    /// as the label in the roster too.
+    pub name: String,
     pub platform: String,
 }
 
@@ -309,6 +318,7 @@ impl TrustedComparing {
         Ok(TrustedMatched {
             channel: self.channel,
             device: self.device,
+            signed: None,
         })
     }
 }
@@ -317,6 +327,31 @@ impl TrustedComparing {
 pub struct TrustedMatched {
     channel: Channel,
     device: PairedDevice,
+    /// Tenant and counter in the last enrolment proof.
+    signed: Option<([u8; 16], u64)>,
+}
+
+/// The roster the relay accepted, with the new device in it.
+///
+/// Only the code that uploads the roster should build one, and only after the relay accepted
+/// the upload, or after T read the list again and found exactly what it signed (§15.4 step
+/// 10). This prevents a mistake in the calling code. It can't stop a caller that lies.
+pub struct AcceptedRoster {
+    pub tenant_id: [u8; 16],
+    /// The paired device, as listed in that roster.
+    pub client_id: [u8; 16],
+    pub public_key: [u8; 32],
+    pub roster_counter: u64,
+    pub roster_fingerprint: String,
+}
+
+/// The rest of what T hands over.
+pub struct AccountToShare<'a> {
+    /// Any case. It is sent in lower case.
+    pub email: &'a str,
+    pub vault_key: &'a [u8; 32],
+    pub vault_key_epoch: u32,
+    pub salt_enc: [u8; 16],
 }
 
 impl TrustedMatched {
@@ -329,12 +364,13 @@ impl TrustedMatched {
     /// channel. Sign again with the new counter if the upload is retried.
     #[must_use]
     pub fn enrol_proof(
-        &self,
+        &mut self,
         approver_seed: &[u8; 32],
         approver_client_id: &[u8; 16],
         tenant_id: &[u8; 16],
         roster_counter: u64,
     ) -> [u8; 64] {
+        self.signed = Some((*tenant_id, roster_counter));
         EnrolClaim {
             tenant_id,
             approver_client_id,
@@ -345,12 +381,32 @@ impl TrustedMatched {
         .sign(&SigningKey::from_bytes(approver_seed))
     }
 
-    /// Hand over the account. Call this only after the relay accepted the roster (§15.4
-    /// step 10): nothing here can check that. Returns M5.
+    /// Hand over the account. Returns M5.
     ///
     /// # Errors
-    /// [`PairError::InvalidInput`] if the email or the fingerprint is malformed.
-    pub fn grant(mut self, grant: &Grant) -> Result<(Vec<u8>, TrustedGranted), PairError> {
+    /// [`PairError::InvalidInput`] if `accepted` is not the roster that the last
+    /// [`Self::enrol_proof`] was made for, or lists another id or key than this channel's
+    /// device, or if the email or the fingerprint is malformed.
+    pub fn grant(
+        mut self,
+        accepted: &AcceptedRoster,
+        account: &AccountToShare<'_>,
+    ) -> Result<(Vec<u8>, TrustedGranted), PairError> {
+        if self.signed != Some((accepted.tenant_id, accepted.roster_counter))
+            || accepted.client_id != self.device.client_id
+            || accepted.public_key != self.device.public_key
+        {
+            return Err(PairError::InvalidInput);
+        }
+        let grant = Grant {
+            tenant_id: accepted.tenant_id,
+            email: account.email.to_lowercase(),
+            vault_key: Zeroizing::new(*account.vault_key),
+            vault_key_epoch: account.vault_key_epoch,
+            salt_enc: account.salt_enc,
+            roster_counter: accepted.roster_counter,
+            roster_fingerprint: accepted.roster_fingerprint.clone(),
+        };
         let m5 = self.channel.seal(&grant.encode()?)?;
         let next = TrustedGranted {
             channel: self.channel,
@@ -389,7 +445,8 @@ pub struct DeviceIdentity<'a> {
     pub client_id: [u8; 16],
     /// Seed of the device's Ed25519 key.
     pub signing_seed: &'a [u8; 32],
-    /// Cut to 64 bytes at a character boundary before it is signed and sent.
+    /// The device's name. It is cleaned and cut to 64 bytes before it is signed and sent, so
+    /// show [`NewShowing::device_name`] and not this.
     pub label: &'a str,
     pub platform: &'a str,
 }
@@ -400,12 +457,12 @@ pub struct NewWaiting {
 }
 
 impl NewWaiting {
-    /// Use a code, after the user accepted its host name. Returns M1.
+    /// Use a code, after the user accepted its host. A code starts one session. Returns M1.
     ///
     /// # Errors
     /// [`PairError::BadMessage`] if the handshake can't start.
-    pub fn start(code: &PairingCode) -> Result<(Vec<u8>, Self), PairError> {
-        Self::start_with(code, |b| b)
+    pub fn start(code: PairingCode) -> Result<(Vec<u8>, Self), PairError> {
+        Self::start_with(&code, |b| b)
     }
 
     pub(super) fn start_with(
@@ -448,19 +505,19 @@ impl NewWaiting {
         let mut channel = Channel::new(self.state)?;
         let key = SigningKey::from_bytes(identity.signing_seed);
         let public_key = key.verifying_key().to_bytes();
-        let label = shorten_label(identity.label);
+        let label = wire_label(identity.label);
         let signed = proofs::device_message(
             &channel.handshake_hash,
             &identity.client_id,
             &public_key,
-            label,
+            &label,
             identity.platform,
         );
         let message = DeviceMessage {
             nonce,
             client_id: identity.client_id,
             public_key,
-            label: label.to_owned(),
+            label,
             platform: identity.platform.to_owned(),
             signature: ed25519_dalek::Signer::sign(&key, &signed).to_bytes(),
         };
@@ -468,6 +525,7 @@ impl NewWaiting {
         let next = NewCommitted {
             channel,
             trusted_commitment,
+            name: shown_name(&message.label),
             nonce: message.nonce,
             client_id: identity.client_id,
             key,
@@ -481,6 +539,7 @@ pub struct NewCommitted {
     channel: Channel,
     trusted_commitment: [u8; 32],
     nonce: Secret,
+    name: String,
     client_id: [u8; 16],
     key: SigningKey,
 }
@@ -499,6 +558,7 @@ impl NewCommitted {
         Ok(NewShowing {
             digits: digits(&self.channel.handshake_hash, &trusted_nonce, &self.nonce),
             channel: self.channel,
+            name: self.name,
             client_id: self.client_id,
             key: self.key,
         })
@@ -509,6 +569,7 @@ impl NewCommitted {
 pub struct NewShowing {
     digits: Zeroizing<String>,
     channel: Channel,
+    name: String,
     client_id: [u8; 16],
     key: SigningKey,
 }
@@ -526,6 +587,12 @@ impl NewShowing {
         &self.digits
     }
 
+    /// This device's name as T shows it.
+    #[must_use]
+    pub fn device_name(&self) -> &str {
+        &self.name
+    }
+
     /// Read M5.
     ///
     /// # Errors
@@ -537,6 +604,7 @@ impl NewShowing {
             GrantMessage::Grant(grant) => GrantReply::Granted(Box::new(NewGranted {
                 grant,
                 channel: self.channel,
+                name: self.name,
                 client_id: self.client_id,
                 key: self.key,
             })),
@@ -549,6 +617,7 @@ impl NewShowing {
 pub struct NewGranted {
     grant: Grant,
     channel: Channel,
+    name: String,
     client_id: [u8; 16],
     key: SigningKey,
 }
@@ -557,6 +626,13 @@ impl NewGranted {
     #[must_use]
     pub fn grant(&self) -> &Grant {
         &self.grant
+    }
+
+    /// This device's name as T shows it, for the question in step 14. Save it with the
+    /// session, because the question can be answered after a restart.
+    #[must_use]
+    pub fn device_name(&self) -> &str {
+        &self.name
     }
 
     /// The proof for N's one sign-in with its device key, over a nonce from the relay.

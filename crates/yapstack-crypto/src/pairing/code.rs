@@ -4,6 +4,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use zeroize::Zeroizing;
 
+use super::address::RelayAddress;
 use super::wire::{lp_secret, Reader};
 use super::PairError;
 use crate::aead::lp;
@@ -19,7 +20,7 @@ const PROLOGUE_DOMAIN: &[u8] = b"yapstack.pair.prologue.v1";
 /// The bytes behind the QR code and the pasted link. Holds a one-time secret, so it has no
 /// `Debug` and erases the secret on drop.
 pub struct PairingCode {
-    relay_url: String,
+    relay: RelayAddress,
     session_id: [u8; 16],
     pub(super) trusted_public: [u8; 32],
     pub(super) secret: Zeroizing<[u8; 32]>,
@@ -27,20 +28,17 @@ pub struct PairingCode {
 
 impl PairingCode {
     pub(super) fn new(
-        relay_url: &str,
+        relay: RelayAddress,
         session_id: [u8; 16],
         trusted_public: [u8; 32],
         secret: Zeroizing<[u8; 32]>,
-    ) -> Result<Self, PairError> {
-        if !is_relay_url(relay_url) {
-            return Err(PairError::InvalidInput);
-        }
-        Ok(Self {
-            relay_url: relay_url.to_owned(),
+    ) -> Self {
+        Self {
+            relay,
             session_id,
             trusted_public,
             secret,
-        })
+        }
     }
 
     /// Read a code exactly as [`Self::to_text`] wrote it. Surrounding spaces are refused;
@@ -75,9 +73,8 @@ impl PairingCode {
             None => return Err(PairError::MalformedCode),
         }
         let code = (|| {
-            let relay_url = r.text(MAX_URL_BYTES).filter(|u| is_relay_url(u))?;
             let code = Self {
-                relay_url: relay_url.to_owned(),
+                relay: RelayAddress::from_code(r.text(MAX_URL_BYTES)?)?,
                 session_id: r.array()?,
                 trusted_public: r.array()?,
                 secret: r.secret()?,
@@ -92,7 +89,7 @@ impl PairingCode {
     pub fn to_text(&self) -> Zeroizing<String> {
         let bytes = lp_secret(&[
             &[CODE_VERSION],
-            self.relay_url.as_bytes(),
+            self.relay.as_str().as_bytes(),
             &self.session_id,
             &self.trusted_public,
             self.secret.as_slice(),
@@ -106,10 +103,10 @@ impl PairingCode {
         text
     }
 
-    /// The relay address. N shows its host name and connects only after the user accepts it.
+    /// The relay. N shows its host and connects only after the user accepts it.
     #[must_use]
-    pub fn relay_url(&self) -> &str {
-        &self.relay_url
+    pub fn relay(&self) -> &RelayAddress {
+        &self.relay
     }
 
     /// The mailbox id. N must refuse one it has used before (§15.4).
@@ -122,20 +119,8 @@ impl PairingCode {
         lp(&[
             PROLOGUE_DOMAIN,
             &[CODE_VERSION],
-            self.relay_url.as_bytes(),
+            self.relay.as_str().as_bytes(),
             &self.session_id,
         ])
     }
-}
-
-/// The shape the client's own address normaliser produces. Whether the address may be used
-/// at all (a loopback host, for example) is the app's decision.
-fn is_relay_url(url: &str) -> bool {
-    let host = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"));
-    url.len() <= MAX_URL_BYTES
-        && url.bytes().all(|b| b.is_ascii_graphic())
-        && !url.ends_with('/')
-        && host.is_some_and(|h| !h.is_empty() && !h.starts_with('/'))
 }

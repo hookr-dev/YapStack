@@ -17,6 +17,10 @@ use crate::aead::lp;
 const URL: &str = "https://relay.example.com";
 const NOISE: &str = "Noise_NKpsk0_25519_ChaChaPoly_SHA256";
 
+fn relay() -> RelayAddress {
+    RelayAddress::from_saved(URL).unwrap()
+}
+
 fn hx(s: &str) -> Vec<u8> {
     hex::decode(s.split_whitespace().collect::<String>()).unwrap()
 }
@@ -80,19 +84,63 @@ fn grant() -> Grant {
     }
 }
 
+/// The roster entry the relay accepted for `device`.
+fn accepted(device: &PairedDevice) -> AcceptedRoster {
+    AcceptedRoster {
+        tenant_id: [0x11; 16],
+        client_id: device.client_id,
+        public_key: device.public_key,
+        roster_counter: 7,
+        roster_fingerprint: "ABCDEFGHIJKLMNOP".into(),
+    }
+}
+
+/// Sign for the roster, then send [`grant`] with `email` after `edit` changed the roster.
+fn send_grant(
+    mut t: TrustedMatched,
+    email: &str,
+    edit: impl FnOnce(&mut AcceptedRoster),
+) -> Result<(Vec<u8>, TrustedGranted), PairError> {
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7);
+    let mut roster = accepted(t.device());
+    edit(&mut roster);
+    t.grant(&roster, &account(email, &seq(0x10)))
+}
+
+fn account<'a>(email: &'a str, vault_key: &'a [u8; 32]) -> AccountToShare<'a> {
+    AccountToShare {
+        email,
+        vault_key,
+        vault_key_epoch: 0,
+        salt_enc: seq(0x90),
+    }
+}
+
+const EMAIL: &str = "user@example.com";
+
+/// An honest session up to the matched digits.
+fn matched(rng: &mut StdRng) -> (TrustedMatched, NewShowing) {
+    let t = trusted(rng);
+    let (m1, n) = new_device(t.code(), rng);
+    let (m2, t) = t.read_hello(&m1).ok().unwrap();
+    let (m3, n) = n.read_commitment(&m2, &identity("A")).ok().unwrap();
+    let (m4, t) = t.read_device(&m3).ok().unwrap().reveal().ok().unwrap();
+    let n = n.read_reveal(&m4).ok().unwrap();
+    let typed = TypedDigits::parse(n.digits()).unwrap();
+    (t.compare(&typed).ok().unwrap(), n)
+}
+
 /// T with every random value fixed.
 fn trusted(rng: &mut StdRng) -> TrustedWaiting {
     let private = rnd(rng);
     let mut t = TrustedWaiting::with(
-        URL,
+        relay(),
         rnd(rng),
         x25519_public(&private),
         Zeroizing::new(private),
         Zeroizing::new(rnd(rng)),
         Zeroizing::new(rnd(rng)),
-    )
-    .ok()
-    .unwrap();
+    );
     t.ephemeral = Some(rnd(rng));
     t
 }
@@ -168,7 +216,7 @@ fn run(target: Option<Msg>, swap: &dyn Fn(&Session) -> Vec<u8>) -> Result<Sessio
     s.m4 = m4;
     let n = n.read_reveal(&on_wire(Msg::M4, &s, &s.m4))?;
     let t = t.compare(&TypedDigits::parse(n.digits()).unwrap())?;
-    let (m5, t) = t.grant(&grant())?;
+    let (m5, t) = send_grant(t, EMAIL, |_| ())?;
     s.m5 = m5;
     let GrantReply::Granted(n) = n.read_grant(&on_wire(Msg::M5, &s, &s.m5))? else {
         panic!("a grant was sent");
@@ -202,15 +250,13 @@ fn spec_vectors() {
     let public = hx("8f40c5adb68f25624ae5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f");
     assert_eq!(x25519_public(&private).to_vec(), public);
     let mut t = TrustedWaiting::with(
-        URL,
+        relay(),
         seq(0xa0),
         public.try_into().unwrap(),
         Zeroizing::new(private),
         Zeroizing::new(seq(0x40)),
         Zeroizing::new(seq(0xc0)),
-    )
-    .ok()
-    .unwrap();
+    );
     t.ephemeral = Some(seq(0x80));
 
     let text = t.code().to_text();
@@ -277,11 +323,11 @@ fn spec_vectors() {
     );
     let n = n.read_reveal(&m4).ok().unwrap();
     assert_eq!(n.digits(), "1735");
-    let t = t
+    let mut t = t
         .compare(&TypedDigits::parse("1735").unwrap())
         .ok()
         .unwrap();
-    assert_eq!(t.device().label, "Test phone");
+    assert_eq!(t.device().name, "Test phone");
 
     let enrol = hx(
         "401644283c7c6ec0da6a7999fe8504d4065db7407558451e281a77591c1a9cc4766a5fe7
@@ -290,7 +336,8 @@ fn spec_vectors() {
     let proof = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7);
     assert_eq!(proof.to_vec(), enrol);
 
-    let (m5, t) = t.grant(&grant()).ok().unwrap();
+    let roster = accepted(t.device());
+    let (m5, t) = t.grant(&roster, &account(EMAIL, &seq(0x10))).ok().unwrap();
     assert_eq!(
         m5,
         hx(
@@ -388,13 +435,24 @@ fn code_parsing_is_strict() {
         "https://r\u{e9}lay",
         &long,
         "HTTPS://relay",
+        "https://Relay.example.com",
+        "https://relay:443",
+        "https://relay.example.com@evil.example",
+        "https://relay.example.com:x@evil.example/p",
+        "https://@relay",
+        "https://evil.example\\@relay.example.com",
+        "https://relay\\",
+        "https://relay/a/../b",
+        "https://relay?",
+        "https://evil.example?relay.example.com",
+        "https://evil.example#relay.example.com",
+        "https://relay/\u{202e}",
     ] {
         assert_eq!(
             code_error(&code_text(&good(url.as_bytes()))),
             malformed,
             "{url:?}"
         );
-        assert!(TrustedWaiting::start(url).is_err(), "{url:?}");
     }
     assert_eq!(code_error(&code_text(&good(&long.as_bytes()[..255]))), None);
     assert_eq!(
@@ -444,15 +502,110 @@ fn a_code_has_one_text() {
     assert_eq!(accepted, 1);
 }
 
+/// The addresses a desktop may have saved.
 #[test]
-fn every_code_is_new() {
-    let (a, b) = (
-        TrustedWaiting::start(URL).ok().unwrap(),
-        TrustedWaiting::start(URL).ok().unwrap(),
-    );
-    assert_ne!(a.code().session_id(), b.code().session_id());
-    assert_ne!(a.code().trusted_public, b.code().trusted_public);
-    assert_ne!(*a.code().secret, *b.code().secret);
+fn a_saved_address_is_converted_or_explained() {
+    for (saved, text, host) in [
+        (URL, URL, "relay.example.com"),
+        (" HTTPS://Relay.Example.COM/ ", URL, "relay.example.com"),
+        ("https://relay.example.com:443", URL, "relay.example.com"),
+        (
+            "https://r\u{e9}lay.example/Sync//",
+            "https://xn--rlay-bpa.example/Sync",
+            "xn--rlay-bpa.example",
+        ),
+        (
+            "http://192.168.1.9:8080",
+            "http://192.168.1.9:8080",
+            "192.168.1.9",
+        ),
+        ("http://[::1]:8080", "http://[::1]:8080", "[::1]"),
+    ] {
+        let address = RelayAddress::from_saved(saved).unwrap();
+        assert_eq!((address.as_str(), address.host()), (text, host));
+        let code = code_text(&lp(&[&[1], text.as_bytes(), &[2; 16], &[3; 32], &[4; 32]]));
+        let code = PairingCode::parse(&code).ok().unwrap();
+        assert!(*code.relay() == address, "{saved}");
+    }
+    let long = format!("https://relay/{}", "a".repeat(242));
+    for (saved, problem) in [
+        ("", AddressProblem::NotAnAddress),
+        ("https://", AddressProblem::NotAnAddress),
+        ("https://a b", AddressProblem::NotAnAddress),
+        ("https://re\nlay", AddressProblem::NotAnAddress),
+        ("https://relay\\x", AddressProblem::NotAnAddress),
+        ("ftp://relay", AddressProblem::NotHttp),
+        ("https://me@relay", AddressProblem::HasUserInfo),
+        ("https://:pw@relay", AddressProblem::HasUserInfo),
+        ("https://relay?", AddressProblem::HasQueryOrFragment),
+        ("https://relay/#x", AddressProblem::HasQueryOrFragment),
+        (&long, AddressProblem::TooLong),
+    ] {
+        let refused = RelayAddress::from_saved(saved).err();
+        assert_eq!(refused, Some(problem), "{saved:?}");
+    }
+    assert!(RelayAddress::from_saved(&long[..255]).is_ok());
+}
+
+/// Every random value of the entry points the app calls, read from three sessions. The other
+/// tests choose their own values, so only this one notices a draw that stopped working.
+#[test]
+fn every_random_value_is_drawn_again() {
+    let mut rng = StdRng::seed_from_u64(16);
+    let mut drawn: [Vec<[u8; 32]>; 7] = Default::default();
+    for _ in 0..3 {
+        // T: the code, then the commitment to r_T and T's ephemeral key from M2.
+        let t = TrustedWaiting::start(relay()).ok().unwrap();
+        let mut session_id = [0; 32];
+        session_id[..16].copy_from_slice(t.code().session_id());
+        drawn[0].push(session_id);
+        drawn[1].push(t.code().trusted_public);
+        drawn[2].push(*t.code().secret);
+        let (_, _, _, committed) = Raw::as_new(t, &mut rng);
+        drawn[3].push(committed);
+        // M1 is fixed here, so M2's first 32 bytes change only with T's own key.
+        let t = TrustedWaiting::with(
+            relay(),
+            seq(0xa0),
+            x25519_public(&seq(0x00)),
+            Zeroizing::new(seq(0x00)),
+            Zeroizing::new(seq(0x40)),
+            Zeroizing::new(seq(0xc0)),
+        );
+        let (m1, _) = start_with_ephemeral(t.code(), &seq(0x60));
+        let (m2, _) = t.read_hello(&m1).ok().unwrap();
+        drawn[4].push(m2[..32].try_into().unwrap());
+
+        // N: its ephemeral key from M1, then r_N from M3.
+        let private = seq(0x00);
+        let code = PairingCode::new(
+            relay(),
+            seq(0xa0),
+            x25519_public(&private),
+            Zeroizing::new(seq(0x40)),
+        );
+        let mut state = raw_responder(&code, &private, &mut rng);
+        let (m1, n) = NewWaiting::start(code).ok().unwrap();
+        drawn[5].push(m1[..32].try_into().unwrap());
+        state.read_message(&m1, &mut []).unwrap();
+        let mut m2 = [0; 80];
+        state.write_message(&[7; 32], &mut m2).unwrap();
+        let (m3, _) = n.read_commitment(&m2, &identity("A")).ok().unwrap();
+        let plain = Raw(state.into_transport_mode().unwrap()).open(&m3);
+        drawn[6].push(*DeviceMessage::decode(&plain).unwrap().nonce);
+    }
+    let names = [
+        "session id",
+        "T's key",
+        "code secret",
+        "r_T",
+        "T's ephemeral key",
+        "N's ephemeral key",
+        "r_N",
+    ];
+    for (what, v) in names.into_iter().zip(drawn) {
+        assert!(v[0] != v[1] && v[1] != v[2] && v[0] != v[2], "{what}");
+    }
 }
 
 // --------------------------------------------------------------------------- channel
@@ -461,9 +614,9 @@ fn every_code_is_new() {
 #[test]
 fn an_honest_session_with_system_randomness() {
     for refuse in [false, true] {
-        let t = TrustedWaiting::start(URL).ok().unwrap();
+        let t = TrustedWaiting::start(relay()).ok().unwrap();
         let code = PairingCode::parse(&t.code().to_text()).ok().unwrap();
-        let (m1, n) = NewWaiting::start(&code).ok().unwrap();
+        let (m1, n) = NewWaiting::start(code).ok().unwrap();
         let (m2, t) = t.read_hello(&m1).ok().unwrap();
         let (m3, n) = n.read_commitment(&m2, &identity("A")).ok().unwrap();
         let (m4, t) = t.read_device(&m3).ok().unwrap().reveal().ok().unwrap();
@@ -479,7 +632,7 @@ fn an_honest_session_with_system_randomness() {
                 Ok(GrantReply::Refused(Refusal::OtherAccount))
             ));
         } else {
-            let (m5, t) = t.grant(&grant()).ok().unwrap();
+            let (m5, t) = send_grant(t, EMAIL, |_| ()).ok().unwrap();
             let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
                 panic!("a grant was sent");
             };
@@ -503,7 +656,7 @@ fn pc1_pc2_a_wrong_or_edited_code_fails_at_the_first_message() {
         let t = trusted(&mut rng);
         let c = t.code();
         let mut f = [
-            c.relay_url().as_bytes().to_vec(),
+            c.relay().as_str().as_bytes().to_vec(),
             c.session_id().to_vec(),
             c.trusted_public.to_vec(),
             c.secret.to_vec(),
@@ -535,15 +688,13 @@ fn n_refuses_a_peer_without_the_private_key() {
     // It can't even read M1, so the best it can do is answer with its own handshake.
     let private = rnd::<32>(&mut rng);
     let mut own = TrustedWaiting::with(
-        URL,
+        relay(),
         *t.code().session_id(),
         x25519_public(&private),
         Zeroizing::new(private),
         Zeroizing::new(*t.code().secret),
         Zeroizing::new(rnd(&mut rng)),
-    )
-    .ok()
-    .unwrap();
+    );
     own.ephemeral = Some(rnd(&mut rng));
     let (own_m1, _) = new_device(own.code(), &mut rng);
     let (m2, _) = own.read_hello(&own_m1).ok().unwrap();
@@ -560,15 +711,13 @@ fn pc4_the_channel_needs_the_code_secret() {
     let (t_key, t_eph, n_eph) = (seq::<32>(0x00), seq::<32>(0x80), seq::<32>(0x60));
     let side = |secret: u8| {
         let mut t = TrustedWaiting::with(
-            URL,
+            relay(),
             seq(0xa0),
             x25519_public(&t_key),
             Zeroizing::new(t_key),
             Zeroizing::new(seq(secret)),
             Zeroizing::new(seq(0xc0)),
-        )
-        .ok()
-        .unwrap();
+        );
         t.ephemeral = Some(t_eph);
         let (m1, n) = start_with_ephemeral(t.code(), &n_eph);
         let (m2, t) = t.read_hello(&m1).ok().unwrap();
@@ -685,13 +834,11 @@ impl Raw {
     ) -> (Self, NewCommitted, [u8; 32], Vec<u8>) {
         let private = rnd(rng);
         let code = PairingCode::new(
-            URL,
+            relay(),
             rnd(rng),
             x25519_public(&private),
             Zeroizing::new(rnd(rng)),
-        )
-        .ok()
-        .unwrap();
+        );
         let (m1, n) = new_device(&code, rng);
         let mut state = raw_responder(&code, &private, rng);
         state.read_message(&m1, &mut []).unwrap();
@@ -756,6 +903,16 @@ fn a_changed_reveal_is_refused_and_shows_no_digits() {
     let m4 = raw.seal(&wire::encode_reveal(&changed));
     assert_eq!(n.read_reveal(&m4).err(), Some(PairError::Commitment));
 
+    // Every byte of the commitment counts.
+    for i in 0..32 {
+        let mut other = commitment(&honest);
+        other[i] ^= 1;
+        let (mut raw, n, ..) = Raw::as_trusted(&other, &mut rng);
+        let m4 = raw.seal(&wire::encode_reveal(&honest));
+        let read = n.read_reveal(&m4).err();
+        assert_eq!(read, Some(PairError::Commitment), "byte {i}");
+    }
+
     let (mut raw, n, ..) = Raw::as_trusted(&commitment(&honest), &mut rng);
     let m4 = raw.seal(&wire::encode_reveal(&honest));
     assert!(
@@ -765,16 +922,25 @@ fn a_changed_reveal_is_refused_and_shows_no_digits() {
 }
 
 fn signed_device(hash: &[u8; 32], label: &str, rng: &mut StdRng) -> DeviceMessage {
+    signed_device_on(hash, label, "macos", rng)
+}
+
+fn signed_device_on(
+    hash: &[u8; 32],
+    label: &str,
+    platform: &str,
+    rng: &mut StdRng,
+) -> DeviceMessage {
     use ed25519_dalek::{Signer, SigningKey};
     let key = SigningKey::from_bytes(&rnd(rng));
     let public_key = key.verifying_key().to_bytes();
-    let signed = proofs::device_message(hash, &[9; 16], &public_key, label, "macos");
+    let signed = proofs::device_message(hash, &[9; 16], &public_key, label, platform);
     DeviceMessage {
         nonce: Zeroizing::new(rnd(rng)),
         client_id: [9; 16],
         public_key,
         label: label.into(),
-        platform: "macos".into(),
+        platform: platform.into(),
         signature: key.sign(&signed).to_bytes(),
     }
 }
@@ -786,13 +952,11 @@ fn a_handshake_message_with_another_payload_length_is_refused() {
     for (len, accepted) in [(31, false), (32, true), (33, false)] {
         let private = rnd(&mut rng);
         let code = PairingCode::new(
-            URL,
+            relay(),
             rnd(&mut rng),
             x25519_public(&private),
             Zeroizing::new(rnd(&mut rng)),
-        )
-        .ok()
-        .unwrap();
+        );
         let (m1, n) = new_device(&code, &mut rng);
         let mut state = raw_responder(&code, &private, &mut rng);
         state.read_message(&m1, &mut []).unwrap();
@@ -831,8 +995,62 @@ fn t_refuses_a_device_it_cannot_verify() {
     assert_eq!(t.read_device(&m3).err(), Some(PairError::BadMessage));
 }
 
+/// Neither side may send or accept a platform outside the limits.
 #[test]
-fn device_names_are_cut_on_n_and_cleaned_on_t() {
+fn both_sides_check_the_platform() {
+    let long = "a".repeat(33);
+    let mut rng = StdRng::seed_from_u64(17);
+    for (platform, ok) in [
+        ("ios", true),
+        (&long[..32], true),
+        (&long, false),
+        ("", false),
+        ("i os", false),
+        ("ios\n", false),
+        ("\u{456}os", false),
+    ] {
+        let t = trusted(&mut rng);
+        let (m1, n) = new_device(t.code(), &mut rng);
+        let (m2, _) = t.read_hello(&m1).ok().unwrap();
+        let id = DeviceIdentity {
+            platform,
+            ..identity("A")
+        };
+        let sent = n.read_commitment(&m2, &id).err();
+        assert_eq!(sent, (!ok).then_some(PairError::InvalidInput), "{platform}");
+
+        let (mut raw, t, hash, _) = Raw::as_new(trusted(&mut rng), &mut rng);
+        let m = signed_device_on(&hash, "Desk", platform, &mut rng);
+        let read = t.read_device(&raw.seal(&m.encode())).err();
+        assert_eq!(read, (!ok).then_some(PairError::BadMessage), "{platform}");
+    }
+}
+
+/// With a low-order key, loose Ed25519 checking accepts one signature for any message.
+#[test]
+fn signatures_are_checked_strictly() {
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    let mut low_order = [0u8; 32];
+    low_order[0] = 1;
+    let mut signature = [0u8; 64];
+    signature[0] = 1;
+    let loose = VerifyingKey::from_bytes(&low_order).unwrap();
+    assert!(loose
+        .verify(b"any", &Signature::from_bytes(&signature))
+        .is_ok());
+    assert!(proofs::verify(&low_order, b"any", &signature).is_err());
+
+    let mut rng = StdRng::seed_from_u64(18);
+    let (mut raw, t, hash, _) = Raw::as_new(trusted(&mut rng), &mut rng);
+    let mut m = signed_device(&hash, "Desk", &mut rng);
+    (m.public_key, m.signature) = (low_order, signature);
+    let read = t.read_device(&raw.seal(&m.encode()));
+    assert_eq!(read.err(), Some(PairError::BadMessage));
+}
+
+/// The name on both screens is the same one, whatever the new device is called.
+#[test]
+fn both_devices_show_the_same_name() {
     let mut rng = StdRng::seed_from_u64(6);
     let name = |label: &str, rng: &mut StdRng| {
         let t = trusted(rng);
@@ -841,22 +1059,100 @@ fn device_names_are_cut_on_n_and_cleaned_on_t() {
         let (m3, n) = n.read_commitment(&m2, &identity(label)).ok().unwrap();
         let (m4, t) = t.read_device(&m3).ok().unwrap().reveal().ok().unwrap();
         let n = n.read_reveal(&m4).ok().unwrap();
+        let shown = n.device_name().to_owned();
         let typed = TypedDigits::parse(n.digits()).unwrap();
-        t.compare(&typed).ok().unwrap().device().label.clone()
+        let t = t.compare(&typed).ok().unwrap();
+        assert_eq!(t.device().name, shown, "{label:?}");
+        let (m5, _) = send_grant(t, EMAIL, |_| ()).ok().unwrap();
+        let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
+            panic!("a grant was sent");
+        };
+        assert_eq!(n.device_name(), shown);
+        shown
     };
-    assert_eq!(name(&"a".repeat(64), &mut rng), "a".repeat(64));
-    assert_eq!(name(&"a".repeat(65), &mut rng), "a".repeat(64));
+    let a = |n| "a".repeat(n);
+    assert_eq!(name(&a(64), &mut rng), a(64));
+    assert_eq!(name(&a(65), &mut rng), a(64));
     // 63 bytes, then a three-byte character that would straddle the limit.
-    assert_eq!(
-        name(&format!("{}\u{20ac}", "a".repeat(63)), &mut rng),
-        "a".repeat(63)
-    );
-    assert_eq!(name("", &mut rng), "");
+    assert_eq!(name(&format!("{}\u{20ac}", a(63)), &mut rng), a(63));
     assert_eq!(name("a\nb\u{202e}c\u{2066}d\u{200f}", &mut rng), "abcd");
+    // Characters that get dropped don't use up the limit.
+    assert_eq!(name(&format!("{}b", "\u{202e}".repeat(40)), &mut rng), "b");
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{fe0f}";
+    assert_eq!(name(family, &mut rng), family, "joined emoji stay whole");
+    for blank in [
+        "",
+        " ",
+        "\n\t",
+        "\u{202e}",
+        "\u{200b}\u{feff}",
+        "\u{3164}",
+        "\u{2800}",
+        "\u{e0041}",
+        "\u{a0}\u{ad}",
+    ] {
+        assert_eq!(name(blank, &mut rng), "Unnamed device", "{blank:?}");
+    }
 
+    // An N that cleans nothing: T does.
+    for (label, shown) in [("a\u{202e}b", "ab"), ("\u{202e}", "Unnamed device")] {
+        let (mut raw, t, hash, committed) = Raw::as_new(trusted(&mut rng), &mut rng);
+        let m = signed_device(&hash, label, &mut rng);
+        let t = t.read_device(&raw.seal(&m.encode())).ok().unwrap();
+        let (m4, t) = t.reveal().ok().unwrap();
+        let r_t = wire::decode_reveal(&raw.open(&m4)).unwrap();
+        assert_eq!(commitment(&r_t), committed);
+        let typed = format!("{:04}", digits(&hash, &r_t, &m.nonce));
+        let t = t
+            .compare(&TypedDigits::parse(&typed).unwrap())
+            .ok()
+            .unwrap();
+        assert_eq!(t.device().name, shown);
+    }
     let (mut raw, t, hash, _) = Raw::as_new(trusted(&mut rng), &mut rng);
-    let m3 = raw.seal(&signed_device(&hash, &"a".repeat(65), &mut rng).encode());
+    let m3 = raw.seal(&signed_device(&hash, &a(65), &mut rng).encode());
     assert_eq!(t.read_device(&m3).err(), Some(PairError::BadMessage));
+}
+
+/// The grant takes the account, counter and fingerprint from the roster the relay accepted,
+/// and only if that roster is the one T signed for this device.
+#[test]
+fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
+    type Edit = fn(&mut AcceptedRoster);
+    let edits: [(&str, Edit); 4] = [
+        ("tenant", |r| r.tenant_id[15] ^= 1),
+        ("client id", |r| r.client_id[15] ^= 1),
+        ("key", |r| r.public_key[31] ^= 1),
+        ("counter", |r| r.roster_counter += 1),
+    ];
+    let mut rng = StdRng::seed_from_u64(19);
+    for (what, edit) in edits {
+        let (t, _) = matched(&mut rng);
+        let refused = send_grant(t, EMAIL, edit).err();
+        assert_eq!(refused, Some(PairError::InvalidInput), "{what}");
+    }
+    // Nothing signed at all.
+    let (t, _) = matched(&mut rng);
+    let roster = accepted(t.device());
+    let refused = t.grant(&roster, &account(EMAIL, &seq(0x10))).err();
+    assert_eq!(refused, Some(PairError::InvalidInput));
+
+    // A retry is signed again, and the grant follows the last one.
+    let (mut t, n) = matched(&mut rng);
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 6);
+    let (m5, _) = send_grant(t, "User@Example.COM", |r| {
+        r.roster_fingerprint = "QRSTUVWXYZ234567".into();
+    })
+    .ok()
+    .unwrap();
+    let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
+        panic!("a grant was sent");
+    };
+    let got = n.grant();
+    assert_eq!(got.tenant_id, [0x11; 16]);
+    assert_eq!(got.roster_counter, 7);
+    assert_eq!(got.roster_fingerprint, "QRSTUVWXYZ234567");
+    assert_eq!(got.email, EMAIL);
 }
 
 /// A holder of the code can send any plaintext, and an authentic one must still be strict.
@@ -924,17 +1220,35 @@ fn authentic_but_malformed_messages_are_refused() {
 }
 
 #[test]
-fn the_grant_sends_the_email_in_lower_case_and_checks_its_input() {
-    let round_trip = |g: &Grant| match GrantMessage::decode(&g.encode().unwrap()) {
-        Ok(GrantMessage::Grant(g)) => g.email,
-        _ => panic!("a grant was encoded"),
-    };
+fn the_grant_checks_the_email_and_the_fingerprint() {
+    let long = "a".repeat(255);
+    let emails = [
+        "",
+        "a\nb@example.com",
+        "User@example.com",
+        "a\u{202e}b@example.com",
+        "a\u{200f}@example.com",
+        "a\u{2066}@example.com",
+        &long,
+    ];
     let mut g = grant();
-    g.email = "User@Example.COM".into();
-    assert_eq!(round_trip(&g), "user@example.com");
-    for email in ["", "a\nb@example.com", &"a".repeat(255)] {
+    for email in emails {
         g.email = email.into();
-        assert_eq!(g.encode().err(), Some(PairError::InvalidInput));
+        assert_eq!(g.encode().err(), Some(PairError::InvalidInput), "{email:?}");
+        // The same email from a T that doesn't check.
+        let sent = lp(&[
+            &[5],
+            &[1],
+            &[0x11; 16],
+            email.as_bytes(),
+            &seq::<32>(0x10),
+            &[0; 4],
+            &seq::<16>(0x90),
+            &[0; 8],
+            b"ABCDEFGHIJKLMNOP",
+        ]);
+        let read = GrantMessage::decode(&sent).err();
+        assert_eq!(read, Some(PairError::BadMessage), "{email:?}");
     }
     let mut g = grant();
     g.roster_fingerprint = "ABCD EFGH IJKL MNOP".into();

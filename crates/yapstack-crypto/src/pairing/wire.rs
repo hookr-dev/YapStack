@@ -8,6 +8,7 @@ use super::PairError;
 use crate::aead::lp;
 
 pub(super) const MAX_LABEL_BYTES: usize = 64;
+const UNNAMED_DEVICE: &str = "Unnamed device";
 const MAX_PLATFORM_BYTES: usize = 32;
 const MAX_EMAIL_BYTES: usize = 254;
 const FINGERPRINT_CHARS: usize = 16;
@@ -113,20 +114,46 @@ pub(super) fn is_platform(platform: &str) -> bool {
         && platform.bytes().all(|b| b.is_ascii_graphic())
 }
 
-/// Cut a device name to the wire limit without splitting a character.
-pub(super) fn shorten_label(label: &str) -> &str {
-    &label[..label.floor_char_boundary(MAX_LABEL_BYTES)]
+/// Characters that can hide or reorder the text around them on screen.
+fn is_control_or_direction(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
-/// Drop characters that could hide or reorder part of a device name on screen.
-pub(super) fn clean_label(label: &str) -> String {
+/// White space, Unicode's `Default_Ignorable_Code_Point` characters and the blank Braille
+/// cell. They may be part of a name (emoji use some) but can't be all of it.
+fn is_invisible(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+fn clean(label: &str) -> String {
     label
         .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-        })
+        .filter(|c| !is_control_or_direction(*c))
         .collect()
+}
+
+/// The name N sends: cleaned, then cut to the wire limit without splitting a character.
+pub(super) fn wire_label(label: &str) -> String {
+    let mut label = clean(label);
+    label.truncate(label.floor_char_boundary(MAX_LABEL_BYTES));
+    label
+}
+
+/// The name both devices show for a label from M3.
+pub(super) fn shown_name(wire_label: &str) -> String {
+    let name = clean(wire_label);
+    if name.chars().all(is_invisible) {
+        UNNAMED_DEVICE.to_owned()
+    } else {
+        name
+    }
 }
 
 pub(super) fn encode_reveal(nonce: &[u8; 32]) -> Zeroizing<Vec<u8>> {
@@ -150,11 +177,11 @@ pub(super) fn decode_done(bytes: &[u8]) -> Option<()> {
     r.at_end().then_some(())
 }
 
-/// What T hands to N, and what N then holds the relay to (§15.7). Has no `Debug`, and
-/// erases the vault key on drop.
+/// What N receives, and then holds the relay to (§15.7). Has no `Debug`, and erases the
+/// vault key on drop.
 pub struct Grant {
     pub tenant_id: [u8; 16],
-    /// Sent in lower case, whatever case the caller gives.
+    /// In lower case.
     pub email: String,
     pub vault_key: Zeroizing<[u8; 32]>,
     pub vault_key_epoch: u32,
@@ -178,15 +205,14 @@ pub(super) enum GrantMessage {
 
 impl Grant {
     pub(super) fn encode(&self) -> Result<Zeroizing<Vec<u8>>, PairError> {
-        let email = self.email.to_lowercase();
-        if !is_email(&email) || !is_fingerprint(&self.roster_fingerprint) {
+        if !is_email(&self.email) || !is_fingerprint(&self.roster_fingerprint) {
             return Err(PairError::InvalidInput);
         }
         Ok(lp_secret(&[
             &[TAG_GRANT],
             &[GRANT_VERSION],
             &self.tenant_id,
-            email.as_bytes(),
+            self.email.as_bytes(),
             self.vault_key.as_slice(),
             &self.vault_key_epoch.to_be_bytes(),
             &self.salt_enc,
@@ -224,10 +250,7 @@ impl GrantMessage {
     fn decode_grant(mut r: Reader<'_>) -> Option<Self> {
         let grant = Grant {
             tenant_id: r.array()?,
-            email: r
-                .text(MAX_EMAIL_BYTES)
-                .filter(|e| is_email(e) && e.to_lowercase() == *e)?
-                .to_owned(),
+            email: r.text(MAX_EMAIL_BYTES).filter(|e| is_email(e))?.to_owned(),
             vault_key: r.secret()?,
             vault_key_epoch: u32::from_be_bytes(r.array()?),
             salt_enc: r.array()?,
@@ -242,7 +265,9 @@ impl GrantMessage {
 }
 
 fn is_email(email: &str) -> bool {
-    (1..=MAX_EMAIL_BYTES).contains(&email.len()) && !email.chars().any(char::is_control)
+    (1..=MAX_EMAIL_BYTES).contains(&email.len())
+        && !email.chars().any(is_control_or_direction)
+        && email.to_lowercase() == email
 }
 
 /// §7.5.5: 80 bits in unpadded base32.
