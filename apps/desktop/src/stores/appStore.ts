@@ -5,6 +5,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { commands } from "@/lib/tauri";
 import { pasteBlockedBy } from "@/lib/os-permissions";
 import { commandErrorMessage } from "@/lib/command-error";
+import { keepSubfoldersHidden } from "@/lib/agents";
 import { log } from "@/lib/logger";
 import {
   deriveScreenCapturePermission,
@@ -2854,6 +2855,7 @@ function createAppStore() {
 
       deleteFolder: async (id: string) => {
         try {
+          await keepSubfoldersHidden(get().folders, id);
           await dbDeleteFolder(id);
           const folders = await listFolders();
           const { listFilter } = get();
