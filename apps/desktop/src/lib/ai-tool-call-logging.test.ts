@@ -37,10 +37,10 @@ it("a malformed tool call is logged by name, without its arguments", async () =>
   serverSends(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
   for await (const _ of streamChatWithTools(
     createAIClient(PROVIDER),
-    PROVIDER.kind,
     "m",
     [{ role: "user", content: WORDS }],
     [],
+    "chat_completions",
   ));
   expect(everythingLogged()).toContain("save_to_notes");
   expect(everythingLogged()).not.toContain("the merger");
