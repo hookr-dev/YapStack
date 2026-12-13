@@ -80,8 +80,10 @@ pub(crate) fn page_consumed(
     conn: &Connection,
     me: Uuid,
     changes: &[PulledChange],
-    next_seq: i64,
 ) -> Result<(), SyncError> {
+    let Some(last) = changes.last() else {
+        return Ok(());
+    };
     ensure_tables(conn)?;
     let _turn = WriteTurnstile::process().acquire();
     let tx = immediate(conn)?;
@@ -91,11 +93,8 @@ pub(crate) fn page_consumed(
             [c.client_seq, c.changeset_seq],
         )?;
     }
-    let at = changes
-        .last()
-        .filter(|c| c.changeset_seq == next_seq)
-        .map(|c| (c.client_id, c.client_seq));
-    set_cursor(&tx, next_seq, at)?;
+    let at = (last.client_id, last.client_seq);
+    set_cursor(&tx, last.changeset_seq, Some(at))?;
     tx.commit()?;
     Ok(())
 }
@@ -141,14 +140,27 @@ pub(crate) fn forget_check(conn: &Connection) -> Result<(), SyncError> {
     Ok(())
 }
 
-pub(crate) fn check_due(conn: &Connection, now_ms: i64) -> Result<bool, SyncError> {
+#[derive(Debug, PartialEq)]
+pub(crate) enum Check {
+    /// Never checked on this connection, or the relay was out of reach since.
+    Full,
+    /// Checked a while ago.
+    Idle,
+    NotDue,
+}
+
+pub(crate) fn check_due(conn: &Connection, now_ms: i64) -> Result<Check, SyncError> {
     ensure_tables(conn)?;
     let at: Option<i64> = conn.query_row(
         "SELECT max(at_ms) FROM temp._yapstack_relay_checked",
         [],
         |r| r.get(0),
     )?;
-    Ok(at.is_none_or(|at| now_ms.abs_diff(at) >= CHECK_INTERVAL_MS as u64))
+    Ok(match at {
+        None => Check::Full,
+        Some(at) if now_ms.abs_diff(at) >= CHECK_INTERVAL_MS as u64 => Check::Idle,
+        Some(_) => Check::NotDue,
+    })
 }
 
 /// The change the relay holds at `seq`, if any.
@@ -164,42 +176,58 @@ async fn change_at<T: SyncTransport + ?Sized>(
         .map(|c| (c.client_id, c.client_seq)))
 }
 
-/// Whether the relay still holds the history this device has pulled.
+/// Whether the relay still holds the history this device has pulled. Without an anchor there
+/// is no telling: a build that kept none may have synced across a restore, and its own
+/// acknowledged changes say nothing about the ones it only pulled.
 pub(crate) async fn relay_matches<T: SyncTransport + ?Sized>(
     conn: &Connection,
-    me: Uuid,
     transport: &T,
     now_ms: i64,
 ) -> Result<bool, SyncError> {
     ensure_tables(conn)?;
     let cursor = state::pull_watermark(conn)?;
     if cursor > 0 {
-        let held = change_at(transport, cursor).await?;
-        match (anchor(conn)?, held) {
-            (_, None) => return Ok(false),
-            (Some(expected), Some(held)) if expected != held => return Ok(false),
-            (Some(_), Some(_)) => {}
-            // A library last synced by a build without anchors: adopt this one, unless the
-            // relay lacks a change of ours it acknowledged.
-            (None, Some(held)) => {
-                let acked: i64 = conn.query_row(
-                    "SELECT coalesce(max(client_seq), 0) FROM _yapstack_outbox WHERE acked=1",
-                    [],
-                    |r| r.get(0),
-                )?;
-                if crate::outbox::relay_tail(transport, me).await? < acked {
-                    return Ok(false);
-                }
-                set_cursor(conn, cursor, Some(held))?;
-            }
+        let Some(expected) = anchor(conn)? else {
+            return Ok(false);
+        };
+        if change_at(transport, cursor).await? != Some(expected) {
+            return Ok(false);
         }
     }
+    note_checked(conn, now_ms)?;
+    Ok(true)
+}
+
+/// The check for a connection with nothing new to pull. The relay's newest change is the one
+/// at the cursor, and it can be big; its identity shows in the per-device totals, so it is
+/// downloaded only if those don't settle it.
+pub(crate) async fn idle_relay_matches<T: SyncTransport + ?Sized>(
+    conn: &Connection,
+    transport: &T,
+    now_ms: i64,
+) -> Result<bool, SyncError> {
+    if let Some((client_id, client_seq)) = anchor(conn)? {
+        let relay = transport.completeness().await?;
+        let newest_is_ours = relay.max_changeset_seq == state::pull_watermark(conn)?
+            && relay
+                .per_client
+                .iter()
+                .any(|t| t.client_id == client_id && t.max_client_seq == client_seq);
+        if newest_is_ours {
+            note_checked(conn, now_ms)?;
+            return Ok(true);
+        }
+    }
+    relay_matches(conn, transport, now_ms).await
+}
+
+fn note_checked(conn: &Connection, now_ms: i64) -> Result<(), SyncError> {
     forget_check(conn)?;
     conn.execute(
         "INSERT INTO temp._yapstack_relay_checked (at_ms) VALUES (?1)",
         [now_ms],
     )?;
-    Ok(true)
+    Ok(())
 }
 
 /// Record that the relay holds everything in this library as of the cursor. Call only after a
@@ -286,13 +314,22 @@ pub(crate) async fn begin_recovery<T: SyncTransport + ?Sized>(
         ),
         None => (0, None, 0),
     };
-    tracing::warn!(
-        target: "yapstack::sync",
-        pulled_through = state::pull_watermark(conn)?,
-        resuming_from = from,
-        "the relay no longer has changes this device already synced (restored from a backup?): \
-         pulling again from the last point they share, then sending back what it is missing"
-    );
+    if anchor(conn)?.is_some() {
+        tracing::warn!(
+            target: "yapstack::sync",
+            pulled_through = state::pull_watermark(conn)?,
+            resuming_from = from,
+            "the relay no longer has changes this device already synced (restored from a backup?): \
+             pulling again from the last point they share, then sending back what it is missing"
+        );
+    } else {
+        tracing::info!(
+            target: "yapstack::sync",
+            pulled_through = state::pull_watermark(conn)?,
+            "an earlier version kept no record of the relay's history: pulling it all once, \
+             then sending back anything the relay is missing"
+        );
+    }
     let _turn = WriteTurnstile::process().acquire();
     let tx = immediate(conn)?;
     tx.execute(
@@ -396,15 +433,12 @@ mod tests {
         let db = CrsqlDb::open_in_memory().unwrap();
         let conn = db.conn();
         crate::outbox::ensure_outbox_table(conn).unwrap();
-        assert!(check_due(conn, 0).unwrap(), "never checked");
-        assert!(relay_matches(conn, Uuid::nil(), &MockRelay::new(), 1_000)
-            .await
-            .unwrap());
-        assert!(!check_due(conn, 1_000 + CHECK_INTERVAL_MS - 1).unwrap());
-        assert!(check_due(conn, 1_000 + CHECK_INTERVAL_MS).unwrap());
-        assert!(
-            check_due(conn, 1_000 - CHECK_INTERVAL_MS).unwrap(),
-            "the clock was set back"
-        );
+        assert_eq!(check_due(conn, 0).unwrap(), Check::Full);
+        assert!(relay_matches(conn, &MockRelay::new(), 1_000).await.unwrap());
+        let due_after = |ms| check_due(conn, 1_000 + ms).unwrap();
+        assert_eq!(due_after(CHECK_INTERVAL_MS - 1), Check::NotDue);
+        assert_eq!(due_after(CHECK_INTERVAL_MS), Check::Idle);
+        // The clock was set back.
+        assert_eq!(due_after(-CHECK_INTERVAL_MS), Check::Idle);
     }
 }

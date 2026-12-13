@@ -1141,7 +1141,7 @@ async fn reconcile_seq_counter<T: SyncTransport + ?Sized>(
 /// it holds for us — via one `completeness` round-trip. `0` when the relay reports no tail for
 /// this client. Shared by the G1 regression check and the G3 conflict recovery; the error is
 /// propagated so an unreachable relay defers rather than reads as a tail of 0.
-pub(crate) async fn relay_tail<T: SyncTransport + ?Sized>(
+async fn relay_tail<T: SyncTransport + ?Sized>(
     transport: &T,
     client_id: uuid::Uuid,
 ) -> Result<i64, SyncError> {
@@ -1269,9 +1269,15 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
         });
         // Checked AFTER fetching the page, so a relay restored in between can't slip a page of
         // its new history past the check.
-        if (!resp.changes.is_empty() || relay_history::check_due(conn, unix_now_ms())?)
-            && !relay_history::relay_matches(conn, client_id, transport, unix_now_ms()).await?
-        {
+        let now = unix_now_ms();
+        let matches = match relay_history::check_due(conn, now)? {
+            relay_history::Check::NotDue if resp.changes.is_empty() => true,
+            relay_history::Check::Idle if resp.changes.is_empty() => {
+                relay_history::idle_relay_matches(conn, transport, now).await?
+            }
+            _ => relay_history::relay_matches(conn, transport, now).await?,
+        };
+        if !matches {
             relay_history::begin_recovery(conn, transport).await?;
             continue;
         }
@@ -1343,16 +1349,15 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
                 tokio::time::sleep(PULL_PACE_SLEEP).await;
             }
         }
-        // Whole page consumed — advance the DURABLE watermark ONCE, to the relay's reported
-        // next_seq (>= the last seq in the page, so it also covers a trailing run with no merge
-        // to move it, e.g. quarantined seqs). Batching this per PAGE rather than per CHANGESET
+        // Whole page consumed — advance the DURABLE watermark ONCE, to the page's last
+        // seq (which also covers a trailing run with no merge to move it, e.g. quarantined seqs). Batching this per PAGE rather than per CHANGESET
         // halves the write-lock acquisitions of a catch-up (the watermark write is its own
         // autocommit transaction). Safe because a crash mid-page only costs a RE-PULL of that
         // page: cr-sqlite merges are idempotent (re-applying a landed change is a no-op) and
         // re-quarantining is `INSERT OR IGNORE`, so replaying a partial page converges to the
         // same state.
         if !resp.changes.is_empty() {
-            relay_history::page_consumed(conn, client_id, &resp.changes, resp.next_seq)?;
+            relay_history::page_consumed(conn, client_id, &resp.changes)?;
             if resp.has_more {
                 continue;
             }

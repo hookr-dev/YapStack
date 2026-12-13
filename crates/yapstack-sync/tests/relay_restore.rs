@@ -4,6 +4,7 @@
 
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use uuid::Uuid;
 use yapstack_common::sync::{
     CompletenessResponse, PullResponse, PushRequest, PushResponse, SyncCapabilityLevels,
@@ -20,6 +21,10 @@ struct Relay {
     pulls_left: AtomicUsize,
     lowest_since: AtomicI64,
     down: AtomicBool,
+    /// Changes pulled.
+    downloaded: AtomicUsize,
+    /// Runs once, when the next pull arrives.
+    before_pull: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Relay {
@@ -29,6 +34,8 @@ impl Relay {
             pulls_left: AtomicUsize::new(usize::MAX),
             lowest_since: AtomicI64::new(i64::MAX),
             down: AtomicBool::new(false),
+            downloaded: AtomicUsize::new(0),
+            before_pull: Mutex::new(None),
         }
     }
     /// Restore the relay, which is out of reach for `seen_by` meanwhile.
@@ -63,7 +70,13 @@ impl SyncTransport for Relay {
             n => self.pulls_left.store(n - 1, Ordering::SeqCst),
         }
         self.lowest_since.fetch_min(since, Ordering::SeqCst);
-        self.inner.pull(since, limit).await
+        if let Some(run) = self.before_pull.lock().unwrap().take() {
+            run();
+        }
+        let page = self.inner.pull(since, limit).await?;
+        self.downloaded
+            .fetch_add(page.changes.len(), Ordering::SeqCst);
+        Ok(page)
     }
     async fn completeness(&self) -> Result<CompletenessResponse, SyncError> {
         self.inner.completeness().await
@@ -114,6 +127,18 @@ impl Device {
         self.db
             .conn()
             .execute("DELETE FROM notes WHERE id=?1", [id])
+            .unwrap();
+    }
+
+    /// Leave the library as a build without this record would.
+    fn forget_relay_history(&self) {
+        self.db
+            .conn()
+            .execute_batch(
+                "DROP TABLE _yapstack_relay_checkpoints; DROP TABLE _yapstack_unreturned_acks; \
+                 DROP TABLE _yapstack_relay_seen; \
+                 DELETE FROM _yapstack_sync_meta WHERE key='pull_anchor';",
+            )
             .unwrap();
     }
 
@@ -399,34 +424,126 @@ async fn changes_waiting_for_an_app_update_are_sent_back_too() {
     assert_eq!(mood, "glad");
 }
 
-/// A library last synced by a build that kept no record of the relay's history.
+/// Builds without this record synced on across a restore. `old` either saved something
+/// meanwhile, which hides the loss of its earlier changes, or only ever pulled.
 #[tokio::test]
-async fn a_relay_restored_before_the_update_is_noticed() {
-    for tip_after in [4, 12] {
+async fn a_library_from_an_older_build_is_repaired_once_after_the_update() {
+    for writes in [true, false] {
         let relay = Relay::new();
-        let (mut a, away) = (Device::new(1), Device::new(2));
-        for n in 0..4 {
-            a.publish(&relay, &format!("a{n}")).await;
+        let (mut old, gone, away) = (Device::new(1), Device::new(2), Device::new(3));
+        for n in 0..8 {
+            gone.publish(&relay, &format!("g{n}")).await;
+            if n == 3 {
+                away.sync(&relay).await;
+            }
+            if writes && n == 5 {
+                old.publish(&relay, "before").await;
+            }
         }
-        away.sync(&relay).await;
-        for n in 4..8 {
-            a.publish(&relay, &format!("a{n}")).await;
-        }
-        a.db.conn()
-            .execute_batch(
-                "DROP TABLE _yapstack_relay_checkpoints; DROP TABLE _yapstack_unreturned_acks; \
-                 DROP TABLE _yapstack_relay_seen; \
-                 DELETE FROM _yapstack_sync_meta WHERE key='pull_anchor';",
-            )
-            .unwrap();
-        a.restart();
-
+        old.sync(&relay).await;
+        let cursor = relay.tip();
         relay.inner.restore_to(4);
-        while relay.tip() < tip_after {
-            away.publish(&relay, &format!("w{:02}", relay.tip())).await;
+        if writes {
+            // Only the push matters: the old build's pull was past the tip and brought nothing.
+            relay.pulls_left.store(0, Ordering::SeqCst);
+            old.write("after", "after");
+            assert_eq!(old.sync(&relay).await.pushed, 1);
+            relay.pulls_left.store(usize::MAX, Ordering::SeqCst);
         }
-        assert_eq!(settle(&relay, &[&a, &away]).await.len(), 4 + tip_after);
+        while relay.tip() <= cursor {
+            away.publish(&relay, &format!("w{}", relay.tip())).await;
+        }
+        drop(gone);
+        old.forget_relay_history();
+        old.restart();
+        let written = 8 + if writes { 2 } else { 0 } + (relay.tip() - if writes { 5 } else { 4 });
+        assert_eq!(settle(&relay, &[&old, &away]).await.len(), written);
+
+        relay.lowest_since.store(i64::MAX, Ordering::SeqCst);
+        old.restart();
+        old.sync(&relay).await;
+        assert_eq!(
+            relay.lowest_since.load(Ordering::SeqCst),
+            relay.tip() as i64 - 1,
+            "the whole history is pulled once, not at every start"
+        );
     }
+}
+
+#[tokio::test]
+async fn an_update_sends_nothing_when_the_relay_lost_nothing() {
+    let relay = Relay::new();
+    let (mut a, b) = (Device::new(1), Device::new(2));
+    for n in 0..6 {
+        a.publish(&relay, &format!("a{n}")).await;
+        b.publish(&relay, &format!("b{n}")).await;
+    }
+    b.write("a1", "edited");
+    b.delete("a2");
+    b.sync(&relay).await;
+    a.sync(&relay).await;
+    let tip = relay.tip();
+    a.forget_relay_history();
+    a.restart();
+    settle(&relay, &[&a, &b]).await;
+    assert_eq!(relay.tip(), tip);
+}
+
+#[tokio::test]
+async fn an_idle_check_downloads_no_changes_and_still_notices_a_restore() {
+    let relay = Relay::new();
+    let (a, b, away) = (Device::new(1), Device::new(2), Device::new(3));
+    b.publish(&relay, "kept").await;
+    away.sync(&relay).await;
+    b.publish(&relay, "lost").await;
+    a.sync(&relay).await;
+    a.sync(&relay).await;
+
+    let five_minutes_pass = || {
+        let aged =
+            a.db.conn()
+                .execute("UPDATE temp._yapstack_relay_checked SET at_ms = 0", [])
+                .unwrap();
+        assert_eq!(aged, 1);
+    };
+    five_minutes_pass();
+    relay.downloaded.store(0, Ordering::SeqCst);
+    a.sync(&relay).await;
+    assert_eq!(relay.downloaded.load(Ordering::SeqCst), 0);
+
+    // Back at the same tip, with another change there.
+    relay.inner.restore_to(1);
+    away.publish(&relay, "new").await;
+    five_minutes_pass();
+    a.sync(&relay).await;
+    assert_eq!(ids(&a.notes()), ["kept", "lost", "new"]);
+}
+
+/// The app saves something after a cycle has read what to push and before it ends. The
+/// checkpoint of that cycle must not claim the relay has it.
+#[tokio::test]
+async fn a_write_made_during_a_sync_survives_a_restore_to_that_point() {
+    let relay = Relay::new();
+    let a = Device::new(1);
+    a.write("first", "first");
+    let app = CrsqlDb::open(a.dir.path().join("library.db")).unwrap();
+    *relay.before_pull.lock().unwrap() = Some(Box::new(move || {
+        app.conn()
+            .execute("INSERT INTO notes(id, body) VALUES ('meanwhile', 'x')", [])
+            .unwrap();
+    }));
+    a.sync(&relay).await;
+    // Only the hour's latest checkpoint is kept, so let one pass.
+    let moved =
+        a.db.conn()
+            .execute("UPDATE _yapstack_relay_checkpoints SET hour = hour - 1", [])
+            .unwrap();
+    assert_eq!(moved, 1);
+    a.sync(&relay).await;
+    assert_eq!(relay.tip(), 2);
+
+    relay.restore_to(1, &[&a]).await;
+    assert_eq!(ids(&settle(&relay, &[&a]).await), ["first", "meanwhile"]);
 }
 
 /// Four devices write, delete and sync at random while the relay is restored again and again.
