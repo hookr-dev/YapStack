@@ -3,7 +3,7 @@
 
 use uuid::Uuid;
 use yapstack_common::sync::MAX_PUSH_BYTES;
-use yapstack_sync::change::{read_local_changes_since, Changeset};
+use yapstack_sync::change::{max_local_db_version, read_local_changes_since, Changeset};
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::MockRelay;
 use yapstack_sync::{held, outbox, state};
@@ -178,6 +178,11 @@ async fn deleting_an_item_too_big_to_push_clears_it() {
     b.sync(&relay).await;
     a.write("big", 6 * MB);
     a.sync(&relay).await;
+    assert_eq!(
+        state::push_watermark(a.db.conn()).unwrap(),
+        max_local_db_version(a.db.conn()).unwrap(),
+        "it isn't read again every cycle"
+    );
     a.db.conn().execute("DELETE FROM notes", []).unwrap();
     a.sync(&relay).await;
     b.sync(&relay).await;
@@ -231,6 +236,10 @@ async fn a_relay_restored_while_something_is_held_loses_nothing() {
     a.sync(&relay).await;
     a.sync(&relay).await;
     let backup = relay.stored_pairs().len() as i64;
+    // Only the hour's latest checkpoint is kept, so let one pass.
+    a.db.conn()
+        .execute("UPDATE _yapstack_relay_checkpoints SET hour = hour - 1", [])
+        .unwrap();
     a.write("big", 100);
     a.sync(&relay).await;
     a.sync(&relay).await;
@@ -256,10 +265,14 @@ async fn a_relay_restored_while_something_is_held_loses_nothing() {
     };
     a.sync(&relay).await;
     a.sync(&relay).await;
+    let c = Device::new(3);
+    c.sync(&relay).await;
+    assert!(
+        !c.notes().iter().any(|(id, ..)| id == "big"),
+        "no half of it goes out"
+    );
     a.write("big", 200);
     a.sync(&relay).await;
-    b.sync(&relay).await;
-    let c = Device::new(3);
     c.sync(&relay).await;
     assert_eq!(c.notes(), a.notes());
 }
