@@ -14,7 +14,7 @@ yapstack/
 │   ├── yapstack-audio/            # Audio capture, ring buffers, mixing, WAV export
 │   ├── yapstack-transcription/    # Model management, sidecar client
 │   ├── yapstack-transcription-sidecar/  # Standalone Parakeet inference binary
-│   ├── yapstack-crypto/           # E2E primitives: AEAD envelopes, KDFs, roster signing, KATs
+│   ├── yapstack-crypto/           # E2E primitives: AEAD envelopes, KDFs, roster signing, device pairing (not wired yet), KATs
 │   ├── yapstack-sync/             # Sync engine: CRDT capture/merge, outbox, audio blobs, transport
 │   ├── yapstack-schema/           # Local SQLite schema: migration list, open policy, read-only open
 │   ├── yapstack-library/          # Read-only queries over the local library, for agent access
