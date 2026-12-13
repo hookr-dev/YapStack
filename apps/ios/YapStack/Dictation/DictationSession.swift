@@ -20,6 +20,7 @@ final class DictationSession {
     @ObservationIgnored private let input: any DictationMicrophone
     /// Where audio that didn't become text goes, for the library to list and transcribe.
     @ObservationIgnored private let inbox: SealedAudioInbox?
+    @ObservationIgnored private let temporary: URL
     @ObservationIgnored private var activity = CaptureActivity()
     @ObservationIgnored private var observers: [DarwinNotificationObserver] = []
     @ObservationIgnored private var timeout: Task<Void, Never>?
@@ -35,16 +36,23 @@ final class DictationSession {
         exchange: DictationExchange? = DictationExchange(),
         input: any DictationMicrophone = DictationInput(),
         inbox: SealedAudioInbox? = .keyboardCaptures(),
+        temporary: URL = .temporaryDirectory,
         length: @escaping () -> DictationSessionLength = { DictationSessionLength(in: KeyboardPreference.shared) }
     ) {
         self.transcription = transcription
         self.exchange = exchange
         self.input = input
         self.inbox = inbox
+        self.temporary = temporary
         self.length = length
         // A session file left by a previous process describes a microphone nobody holds.
         exchange?.session.clear()
         DarwinNotificationObserver.post(DictationSignal.sessionChanged)
+        // Audio it left when iOS ended it mid-dictation. This process hasn't recorded any yet.
+        let files = (try? FileManager.default.contentsOfDirectory(at: temporary, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent.hasPrefix(Self.audioPrefix) && file.pathExtension == "caf" {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     /// The keyboard opened the app with a request: arm a session if needed, then dictate.
@@ -261,8 +269,10 @@ final class DictationSession {
         DarwinNotificationObserver.post(DictationSignal.resultPosted)
     }
 
+    private static let audioPrefix = "dictation-"
+
     private func audioURL(for id: UUID) -> URL {
-        URL.temporaryDirectory.appending(path: "dictation-\(id.uuidString).caf")
+        temporary.appending(path: "\(Self.audioPrefix)\(id.uuidString).caf")
     }
 
     // MARK: Level
