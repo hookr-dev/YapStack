@@ -175,11 +175,15 @@ pub async fn require_active_caller(
     }
 }
 
-/// [`require_active_caller`], but the caller's row stays locked `FOR SHARE` until commit, so
+/// [`require_active_caller`], but the caller's row stays locked until commit, so
 /// a concurrent revocation either commits first (and is seen, refusing the caller) or waits
 /// for this transaction. Used by the floor raise, which must not succeed for a caller that
 /// is revoked while it waits on the floor row, and by every content read: once a removal has
 /// been confirmed, no read for that device is still running in the database.
+///
+/// `FOR NO KEY UPDATE`, not `FOR SHARE`: new share locks overtake a waiting removal, so a
+/// device that keeps reading could hold off its own removal. This way they queue behind it.
+/// The price is that one device's reads run one after another in the database.
 ///
 /// # Errors
 /// [`AppError::Forbidden`] when the caller is not an active device; a DB error otherwise.
@@ -190,7 +194,8 @@ pub async fn require_active_caller_locked(
 ) -> Result<(), AppError> {
     let caller = client_id.ok_or(AppError::Forbidden)?;
     let status: Option<(String,)> = sqlx::query_as(
-        "SELECT status FROM devices WHERE workspace_id = $1 AND client_id = $2 FOR SHARE",
+        "SELECT status FROM devices WHERE workspace_id = $1 AND client_id = $2 \
+         FOR NO KEY UPDATE",
     )
     .bind(tenant_id)
     .bind(caller)

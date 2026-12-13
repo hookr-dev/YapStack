@@ -251,7 +251,13 @@ pub async fn head(
     // direct PUT died would otherwise hand a joining device a download_url that 404s,
     // failing bootstrap hard; report present:false so the client degrades to changeset
     // replay. Uncertainty (a HEAD error) errs toward absent for the same reason.
-    if !storage::object_exists(cfg, &key).await.unwrap_or_default() {
+    let present = storage::object_exists(cfg, &key).await.unwrap_or_default();
+
+    // Storage can take a while to answer, and the device may have been removed in between.
+    let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+    crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
+    tx.commit().await?;
+    if !present {
         return Ok(Json(SnapshotHeadResponse {
             present: false,
             generation: 0,
