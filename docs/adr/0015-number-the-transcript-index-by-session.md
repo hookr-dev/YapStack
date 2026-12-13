@@ -34,6 +34,8 @@ Progress is the rows themselves: block 0 is what is left. An app stopped at any 
 - Both tables are local-only and never synced. A trigger fills them from local edits and merged changes alike.
 - A `segments_fts` rowid means something now. Nothing may insert into it without a rowid.
 - The 2^24 slots in a block are also used up by edits. That is 16 million per session.
+- The cutover compares every table's row count, the index's internal tables included, so it holds renumbering off until it is done.
+- Text that leaves the index stops being found at once, but SQLite may keep its words in free space in the file, as it does for any deleted row.
 - A trigger on a synced table must not name another synced table in its body, or cutover's table rebuild fails.
 - `BLOCK_SIZE` is written out in v33's SQL, so changing it needs a new migration.
 

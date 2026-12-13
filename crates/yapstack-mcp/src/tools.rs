@@ -70,8 +70,8 @@ impl ToolName {
             }
             ToolName::SearchLibrary => {
                 "Find words across transcripts, notes, session titles and dictations. Any word \
-                 can match. Sessions with every word come first (matched: \"all words\"), the \
-                 rest say matched: \"any word\". Put an exact phrase in double quotes to rank \
+                 can match; results come best first. matched says whether the session has \
+                 \"all words\" or only some (\"any word\"). Put an exact phrase in double quotes to rank \
                  it first. Transcript hits give the segment id and offset to cite as [seg:ID], \
                  one per session: its best passage, with a count of others as good."
             }

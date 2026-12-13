@@ -2611,6 +2611,9 @@ fn cutover_with_fault(
     let backup = backup_db_path(live_db);
     remove_db_files(&staging); // clear any partial staging from a prior aborted run
 
+    // Until the counts below are compared again in step 8, or the swap is abandoned.
+    let _renumbering_paused = db_service.pause_renumbering();
+
     // Step 2: pre-swap counts across ALL user tables (F5) — the data-preservation oracle
     // and the journal's content marker.
     let pre_counts =
@@ -9270,6 +9273,65 @@ mod tests {
             serde_json::to_value(dto).unwrap(),
             serde_json::json!({ "required": 1, "requested": 2 })
         );
+    }
+
+    /// An upgraded library's search index is renumbered on a background thread from
+    /// launch (ADR 0015), and the cutover counts that index's rows too. Both ways in: at
+    /// launch the cutover follows right behind, as in `start_drain_if_enabled`; from
+    /// Settings it can come at any point.
+    #[test]
+    fn cutover_succeeds_while_the_search_index_is_renumbered() {
+        for at_launch in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("yapstack.db");
+            {
+                let conn = Connection::open(&path).unwrap();
+                yapstack_schema::apply_pragmas(&conn).unwrap();
+                let old: Vec<_> = yapstack_schema::migrations()
+                    .into_iter()
+                    .filter(|m| m.version < 33)
+                    .collect();
+                crate::db_service::run_migrations_list(&conn, &old).unwrap();
+                conn.execute_batch(
+                    "CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS
+                         (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999) SELECT i FROM n;
+                     INSERT INTO sessions (id, title, source)
+                         SELECT 's' || i, 'One', 'Mic' FROM n WHERE i < 5000;
+                     INSERT INTO segments (id, session_id, source, text, audio_offset_seconds,
+                         chunk_duration_seconds)
+                     SELECT 'g' || i, 's' || (i / 4), 'Mic', 'item ' || i || ' of the budget', i, 5 FROM n;",
+                )
+                .unwrap();
+            }
+            let svc = Arc::new(crate::db_service::DbService::open(&path).unwrap());
+            let indexed = |range: &str| -> i64 {
+                let sql = format!(
+                    "SELECT count(*) AS n FROM segments_fts \
+                     WHERE segments_fts MATCH 'budget' AND rowid {range} 16777216"
+                );
+                svc.select(&sql, &[]).unwrap()[0]["n"].as_i64().unwrap()
+            };
+            svc.renumber_search_in_background();
+            while !at_launch && indexed(">=") == 0 {
+                std::thread::yield_now();
+            }
+
+            assert_eq!(live_is_crr_prepared(&path), Ok(false));
+            perform_cutover(&path, &svc).expect("cutover");
+            assert!(crr_prepared(&path));
+            let rows = svc
+                .select("SELECT count(*) AS n FROM segments", &[])
+                .unwrap();
+            assert_eq!(rows[0]["n"], serde_json::json!(20000));
+
+            // Renumbering carries on in the database that was swapped in.
+            let started = std::time::Instant::now();
+            while indexed("<") > 0 {
+                assert!(started.elapsed().as_secs() < 120, "renumbering stopped");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert_eq!(indexed(">="), 20000);
+        }
     }
 
     #[test]

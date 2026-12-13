@@ -29,11 +29,15 @@ is over 100,000 characters.
 
 ## Search
 
-Any word can match, so a full question works as well as keywords. Sessions
-with every word come first and say `matched: "all words"`; the words may be
-spread over the session. The rest say `matched: "any word"`; weigh them lower.
-Put an exact phrase in double quotes to rank it first. Only the last word
-matches longer words it starts.
+Any word can match, so a full question works as well as keywords. Results
+come best first, and one passage with every word always leads. For up to three
+words, sessions with every word somewhere come next. Hits say `matched: "all
+words"` when the session has every word, spread out or not, and `"any word"`
+otherwise. In longer queries, very common words such as "the" don't count.
+
+Put an exact phrase in double quotes to rank it first. The last word also
+matches longer words it starts, as does any word of four letters or more in a
+query of up to three words.
 
 `search_library` returns at most one transcript hit per session, its best
 passage. `more_in_session` counts further passages with as many of the words.

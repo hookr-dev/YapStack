@@ -281,6 +281,9 @@ pub struct DbService {
     swapping: AtomicBool,
     /// `None` only during the swap window (between `close_for_swap` and `reopen`).
     pool: RwLock<Option<Pool>>,
+    /// Held for each step that renumbers the search index, and by the cutover for as
+    /// long as it compares row counts (see [`DbService::pause_renumbering`]).
+    renumbering: Mutex<()>,
 }
 
 /// Managed Tauri state handle.
@@ -323,6 +326,7 @@ impl DbService {
             path: path.to_path_buf(),
             swapping: AtomicBool::new(false),
             pool: RwLock::new(Some(pool)),
+            renumbering: Mutex::new(()),
         })
     }
 
@@ -359,6 +363,7 @@ impl DbService {
     /// there is more to do. Each step takes the writer and a write turn of its own, so
     /// other writes go in between.
     fn renumber_search_step(&self) -> rusqlite::Result<bool> {
+        let _step = self.renumbering.lock().unwrap_or_else(|e| e.into_inner());
         if self.swapping.load(Ordering::Acquire) {
             return Err(swap_in_progress_err());
         }
@@ -367,6 +372,14 @@ impl DbService {
         let writer = pool.writer.lock().unwrap_or_else(|e| e.into_inner());
         let _turn = WriteTurnstile::process().acquire();
         yapstack_schema::search_index::renumber_step(writer.conn(), SEARCH_RENUMBER_ROWS)
+    }
+
+    /// Waits for the renumbering step in progress, then holds off the next one until the
+    /// guard drops. The cutover needs it: it counts the rows of every table, the search
+    /// index's own included, and renumbering changes those.
+    #[cfg(feature = "sync")]
+    pub fn pause_renumbering(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.renumbering.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Finish renumbering the search index on a background thread. Search is complete

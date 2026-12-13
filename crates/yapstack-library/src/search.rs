@@ -4,7 +4,8 @@
 //! passage and by the session as a whole, and the two rankings are merged by
 //! reciprocal rank, so a session that keeps coming back to a topic is found even
 //! when no one passage holds every word. Above that sits a fixed order
-//! ([`Found::tier`]): holding everything typed always beats a partial match.
+//! ([`Found::tier`]): a passage holding everything typed always comes first, and
+//! for a short query so does a session with every word somewhere in it.
 //!
 //! Word rarity is counted over visible matches only, so what a view hides can't
 //! move what it shows.
@@ -282,7 +283,7 @@ impl Found {
         let all = q.all_units();
         if self.units == all {
             u8::from(!self.everything)
-        } else if of_session == all {
+        } else if of_session == all && q.every_unit_first() {
             2
         } else if of_session & q.phrases == q.phrases {
             3
@@ -338,18 +339,16 @@ impl Ctx<'_> {
                 let tier = f.tier(&self.query, units);
                 let turn = &mut position[usize::from(tier)];
                 *turn += 1;
-                ranked.push((tier, *turn, f));
+                let matched = if units == self.query.all_units() {
+                    Matched::AllWords
+                } else {
+                    Matched::AnyWord
+                };
+                ranked.push((tier, *turn, f, matched));
             }
         }
-        ranked.sort_by_key(|(tier, turn, f)| (*tier, *turn, f.kind.precedence()));
-        let matched = |tier| match tier {
-            0..=2 => Matched::AllWords,
-            _ => Matched::AnyWord,
-        };
-        Ok(ranked
-            .into_iter()
-            .map(|(tier, _, f)| (f, matched(tier)))
-            .collect())
+        ranked.sort_by_key(|(tier, turn, f, _)| (*tier, *turn, f.kind.precedence()));
+        Ok(ranked.into_iter().map(|(_, _, f, m)| (f, m)).collect())
     }
 
     /// Each session's best passage, in the merged order.
@@ -968,6 +967,62 @@ mod tests {
         assert_eq!(hits[1].2, Matched::AnyWord);
     }
 
+    /// In a long meeting the words of a long question turn up by chance.
+    #[test]
+    fn for_a_longer_query_only_one_passage_with_every_word_comes_first() {
+        let fx = Fixture::new();
+        let mut chance = vec!["pricing"; 1];
+        chance.extend(["lunch was fine"; 60]);
+        chance.extend(["friday", "more lunch", "launch", "ok", "supplier"]);
+        meeting(&fx, "chance", &chance);
+        meeting(
+            &fx,
+            "about",
+            &["pricing for the friday launch", "launch pricing"],
+        );
+        meeting(
+            &fx,
+            "whole",
+            &["hm", "supplier pricing at the friday launch"],
+        );
+        meeting(&fx, "other", &["nothing of the kind"]);
+        let hits = search(&fx, &View::default(), "pricing friday launch supplier");
+        let order: Vec<_> = hits
+            .iter()
+            .map(|h| (h.1.split('-').next().unwrap(), h.2))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("whole", Matched::AllWords),
+                ("about", Matched::AnyWord),
+                ("chance", Matched::AllWords)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_short_query_counts_words_that_are_usually_common() {
+        let fx = Fixture::new();
+        fx.recorded("launch", "May launch", "2026-12-01 09:00:00", 600.0);
+        fx.segment("launch", "l1", "Mic", None, 0.0, "what the budget covers");
+        meeting(
+            &fx,
+            "money",
+            &["budget", "the budget again", "budget budget"],
+        );
+        let hits = search(&fx, &View::default(), "May budget");
+        assert_eq!(
+            hits.iter().map(|h| (h.1.as_str(), h.2)).collect::<Vec<_>>(),
+            [
+                ("launch", Matched::AllWords),
+                ("l1", Matched::AllWords),
+                (hits[2].1.as_str(), Matched::AnyWord)
+            ]
+        );
+        assert!(hits[2].1.starts_with("money-"));
+    }
+
     #[test]
     fn a_passage_with_every_word_beats_the_words_apart() {
         let fx = Fixture::new();
@@ -1037,19 +1092,36 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_word_matches_as_a_prefix() {
+    fn the_last_word_and_the_longer_words_of_a_short_query_match_as_prefixes() {
         let fx = Fixture::new();
-        meeting(&fx, "m", &["exporting the formats"]);
+        meeting(&fx, "m", &["the expense form is due"]);
         meeting(&fx, "n", &["expert formulas"]);
-        assert_eq!(ids(&fx, &View::default(), "expo"), ["m-0"]);
-        let hits = search(&fx, &View::default(), "expe form");
-        assert_eq!(hits.len(), 2);
-        assert!(hits.iter().all(|h| h.2 == Matched::AnyWord), "{hits:?}");
+        let all = |query: &str| {
+            let hits = search(&fx, &View::default(), query);
+            hits.into_iter()
+                .filter(|h| h.2 == Matched::AllWords)
+                .map(|h| h.1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(all("expens form"), ["m-0"]);
+        assert_eq!(all("exp"), ["m-0", "n-0"]);
+        assert!(all("exp form").is_empty(), "too short to guess from");
         // However short, what is being typed decides between whole matches.
         meeting(&fx, "o", &["john", "ask john franks", "john"]);
         meeting(&fx, "p", &["john", "ask john", "john"]);
         assert_eq!(ids(&fx, &View::default(), "john f")[0], "o-1");
-        assert!(ids(&fx, &View::default(), "expe zzz").is_empty());
+        assert!(ids(&fx, &View::default(), "expert zzz") == ["n-0"]);
+    }
+
+    #[test]
+    fn german_compounds_and_endings_still_match() {
+        let fx = Fixture::new();
+        meeting(&fx, "both", &["hallo", "die Budgetplanung für den Kunden"]);
+        meeting(&fx, "one", &["das Budget", "Budget", "mehr Budget"]);
+        let hits = search(&fx, &View::default(), "budget kunde");
+        assert_eq!(hits[0].1, "both-1");
+        assert_eq!(hits[0].2, Matched::AllWords);
+        assert_eq!(hits[1].2, Matched::AnyWord);
     }
 
     #[test]
