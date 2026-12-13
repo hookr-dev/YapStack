@@ -303,6 +303,23 @@ S3_ACCESS_KEY=minioadmin S3_SECRET_KEY=minioadmin \
 
 Without `S3_ENDPOINT`, the two object-store tests (`gc_deletes_object_and_row_live`, `audio_presign_reports_already_exists_only_when_object_present`) print `SKIP:` and pass without running; CI treats that as a failure. MinIO no longer publishes container images or binaries, so CI builds the last upstream release from source (`go install github.com/minio/minio@RELEASE.2025-10-15T17-29-55Z`).
 
+### Running the end-to-end sync test
+
+`apps/desktop/src-tauri/tests/sync_e2e` runs headless copies of the desktop app's sync code against a real relay: HTTP, Postgres and object storage. It calls the app's own command functions (`src/sync/e2e.rs`) and compares whole libraries afterwards. Nothing runs it automatically. It needs macOS, Docker, the pinned nightly for cr-sqlite, and a relay started from `deploy/docker-compose.yml` on this machine:
+
+```bash
+YAPSTACK_E2E_RELAY=http://localhost:8080 cargo test -p yapstack-desktop --features sync-e2e --test sync_e2e
+```
+
+Add `-- recording` to run only the scenarios with that word in their name; they are listed at the top of `scenarios.rs`. Without the variable the test does nothing.
+
+- **Your relay** gets a few throwaway `@example.com` accounts, and is never stopped or changed. Scenarios that stop, wipe, restore or change the clock of a relay start their own from the same images, on free ports of this machine, and remove it with its volumes. If the test itself is killed, remove what is left with `docker compose -p <project> down -v`; its projects are named `yapstack-e2e-*`.
+- **Your library is out of reach.** Each device is a process in its own temporary folder, with a file instead of the keychain. macOS kills it if it reads the real home folder or another device's folder, or writes anywhere but its own. The run starts by proving that, and stops if a forbidden path can be opened.
+- **After a failure** the devices' folders and logs are kept; the test prints where.
+- **A wait that runs out on a busy machine proves nothing.** Run that scenario again by itself.
+
+To add a scenario, write a function in `scenarios.rs` and list it in `ALL`. To use another command, add it to `call` in `src/sync/e2e.rs`.
+
 ## Models Directory
 
 Models are stored in the app's data directory under `models/`:
