@@ -11,7 +11,7 @@ export const ANALYTICS_DETAIL =
 
 export const LEAVES_TITLE = "What leaves this computer";
 export const LEAVES_SPEECH =
-  "On this computer. Your audio is never uploaded.";
+  "On this computer. Your audio isn't sent anywhere to be transcribed.";
 export const LEAVES_MODEL = `Downloaded once from ${SPEECH_MODEL_HOST}, like any download.`;
 export const LEAVES_AI =
   "Sent to the provider you chose, only for the features you turn on.";

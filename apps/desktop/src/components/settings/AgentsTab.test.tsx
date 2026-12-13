@@ -41,6 +41,9 @@ describe("AgentsTab", () => {
     expect(
       screen.getByText(/stored unencrypted on this computer/),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Letting apps read your library doesn't upload it/),
+    ).toBeInTheDocument();
 
     await userEvent.click(toggle);
     expect(commands.setAgentAccessEnabled).toHaveBeenCalledWith(true);
