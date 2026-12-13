@@ -1203,6 +1203,12 @@ pub fn run() {
             std::process::exit(1);
         })
         .run(|_app, event| match event {
+            // `quit_without_library` closed the windows; its box is still up.
+            RunEvent::ExitRequested {
+                code: None, api, ..
+            } if _app.try_state::<db_service::DbServiceState>().is_none() => {
+                api.prevent_exit();
+            }
             RunEvent::ExitRequested { api, .. } => {
                 if _app.state::<quit_guard::QuitGuard>().on_exit_requested(_app, &api) {
                     let _ = _app.state::<ShutdownSignal>().send(true);
@@ -1214,12 +1220,6 @@ pub fn run() {
                 ..
             } => {
                 show_main_window(_app);
-            }
-            // `quit_without_library` closed the windows; its box is still up.
-            RunEvent::ExitRequested {
-                code: None, api, ..
-            } if _app.try_state::<db_service::DbServiceState>().is_none() => {
-                api.prevent_exit();
             }
             RunEvent::Exit => {
                 // The aptabase plugin's own on_event handler calls flush_blocking()
