@@ -177,6 +177,10 @@ app-layer passes reinstate what was stripped after each converged merge:
 | `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable) |
 | `_yapstack_audio_upload_queue` | audio upload state machine per part |
 
+Every one of them is created when the app opens a synced library, before it can save
+(`schema::ensure_local_tables`). A save that loads a search table while the table list is
+changing fails, so sync never creates them while the app is in use.
+
 ### 4.3 Schema evolution on a CRR database
 
 Migrations (`db.rs`) carry a `kind` (ADR 0006 §1). On a CRR database the runner

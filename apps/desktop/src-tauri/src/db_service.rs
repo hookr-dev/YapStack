@@ -190,6 +190,8 @@ impl Pool {
         // Migrations run first, on the writer, so readers open on the migrated
         // schema and the first command observes a fully-migrated DB.
         run_migrations(writer.conn())?;
+        #[cfg(feature = "sync")]
+        prepare_for_sync(writer.conn());
         let mut readers = Vec::with_capacity(READER_COUNT);
         for _ in 0..READER_COUNT {
             readers.push(Mutex::new(ManagedConn::open(path)?));
@@ -230,6 +232,20 @@ impl Pool {
             out.push(map);
         }
         Ok(out)
+    }
+}
+
+/// Create sync's own tables in a library set up for sync, while nothing else can write to it.
+/// The library opens even if this fails; sync then creates them as it needs them.
+#[cfg(feature = "sync")]
+fn prepare_for_sync(conn: &Connection) {
+    use yapstack_sync::schema::{ensure_local_tables, is_crr};
+    let prepared = is_crr(conn, "sessions").and_then(|synced| match synced {
+        true => ensure_local_tables(conn),
+        false => Ok(()),
+    });
+    if let Err(e) = prepared {
+        tracing::warn!("creating sync's own tables failed: {e}");
     }
 }
 

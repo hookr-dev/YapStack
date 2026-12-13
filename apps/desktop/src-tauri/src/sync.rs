@@ -1875,6 +1875,8 @@ fn prepare_drain_connection(
     // idempotent (skips columns that already exist), and the very next replay_pending
     // cycle then recovers all previously quarantined changes automatically. No separate
     // replay trigger is needed.
+    // Both repairs change tables, so no save may run meanwhile.
+    let _turn = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
     if let Err(e) = schema::apply_out_of_band_alters(conn) {
         // Non-fatal: a failure here leaves the pre-existing (quarantining) behaviour
         // rather than aborting the drain. Log loudly so it is not silent.
@@ -8980,6 +8982,40 @@ mod tests {
             schema::is_crr(db.conn(), "segments").unwrap(),
             "segments must remain CRR after the wrapped out-of-band alter"
         );
+    }
+
+    /// Once the app can save again, nothing sync does as it starts may change the table list:
+    /// a save that meets such a change while it loads a search table fails.
+    #[test]
+    fn sync_creates_no_tables_once_the_app_can_save() {
+        let (_dir, path, svc) = migration_chain_fixture(false);
+        perform_cutover(&path, &svc).unwrap();
+        let changes =
+            || svc.select("PRAGMA schema_version", &[]).unwrap()[0]["schema_version"].clone();
+        let mut seen = changes();
+        let mut changed_by = Vec::new();
+        let mut check = |step: &'static str| {
+            let now = changes();
+            if now != seen {
+                changed_by.push(step);
+                seen = now;
+            }
+        };
+
+        reconcile_account_binding(&path, Uuid::from_u128(7)).unwrap();
+        check("binding the account");
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        check("opening the drain's connection");
+        prepare_drain_connection(conn, &crate::db_service::SyncTableSetupFailures::new()).unwrap();
+        check("readying the drain");
+        outbox::crypto_quarantine_pending(conn).unwrap();
+        check("reading the quarantine");
+        yapstack_sync::quarantine::pending_count(conn).unwrap();
+        check("reading the waiting changes");
+        yapstack_sync::audio::ensure_queue_table(conn).unwrap();
+        check("starting the audio uploader");
+        assert_eq!(changed_by, Vec::<&str>::new());
     }
 
     /// R8 Mac-shaped divergence: a dev DB whose schema DIFFERS from the fresh chain by
