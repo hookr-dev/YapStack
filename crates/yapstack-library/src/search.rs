@@ -942,7 +942,7 @@ mod tests {
     #[test]
     fn for_a_longer_query_only_one_passage_with_every_word_comes_first() {
         let fx = Fixture::new();
-        let mut chance = vec!["pricing"; 1];
+        let mut chance = vec!["pricing"];
         chance.extend(["lunch was fine"; 60]);
         chance.extend(["friday", "more lunch", "launch", "ok", "supplier"]);
         meeting(&fx, "chance", &chance);
@@ -1081,7 +1081,7 @@ mod tests {
         meeting(&fx, "o", &["john", "ask john franks", "john"]);
         meeting(&fx, "p", &["john", "ask john", "john"]);
         assert_eq!(ids(&fx, &View::default(), "john f")[0], "o-1");
-        assert!(ids(&fx, &View::default(), "expert zzz") == ["n-0"]);
+        assert_eq!(ids(&fx, &View::default(), "expert zzz"), ["n-0"]);
     }
 
     #[test]

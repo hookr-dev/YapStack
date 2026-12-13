@@ -363,7 +363,8 @@ impl DbService {
 
     /// Waits for the renumbering step in progress, then holds off the next one until the
     /// guard drops. The cutover needs it: it counts the rows of every table, the search
-    /// index's own included, and renumbering changes those.
+    /// index's own included, and renumbering changes those. A step taken after the cutover
+    /// copied the database would also be lost with the old file.
     #[cfg(feature = "sync")]
     pub fn pause_renumbering(&self) -> std::sync::MutexGuard<'_, ()> {
         self.renumbering.lock().unwrap_or_else(|e| e.into_inner())
