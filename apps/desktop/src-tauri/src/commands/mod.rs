@@ -9,6 +9,7 @@ pub mod logs;
 pub mod permissions;
 pub mod polish;
 pub mod presence;
+pub mod search;
 pub mod silero_vad;
 pub mod system_volume;
 pub mod transcription;

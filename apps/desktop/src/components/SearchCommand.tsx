@@ -12,14 +12,8 @@ import {
   CommandFooter,
   CommandLoading,
 } from "@/components/ui/command";
-import {
-  searchSegments,
-  searchNotes,
-  searchSessionsByTitle,
-  searchFolders,
-  searchDictations,
-} from "@/lib/db";
-import type { SearchResult, DictationSearchResult } from "@/lib/db";
+import { searchLibrary, searchFolders } from "@/lib/db";
+import type { LibraryHit, SearchKind, SnippetPart } from "@/lib/types";
 import { trackSearchUsed } from "@/lib/analytics";
 import { formatShortcutDisplay } from "@/lib/utils";
 import { getBinding } from "@/lib/shortcuts";
@@ -40,18 +34,18 @@ import {
 } from "lucide-react";
 import { ICON_MAP } from "@/lib/folder-constants";
 
-function TypeBadge({ type }: { type: "session" | "note" | "segment" | "folder" | "dictation" }) {
-  const styles: Record<string, string> = {
-    session: "bg-category-1/15 text-category-1",
+function TypeBadge({ type }: { type: SearchKind | "folder" }) {
+  const styles: Record<SearchKind | "folder", string> = {
+    title: "bg-category-1/15 text-category-1",
     note: "bg-category-2/15 text-category-2",
-    segment: "bg-category-3/15 text-category-3",
+    transcript: "bg-category-3/15 text-category-3",
     folder: "bg-muted text-muted-foreground",
     dictation: "bg-category-4/15 text-category-4",
   };
-  const labels: Record<string, string> = {
-    session: "Session",
+  const labels: Record<SearchKind | "folder", string> = {
+    title: "Session",
     note: "Note",
-    segment: "Transcript",
+    transcript: "Transcript",
     folder: "Folder",
     dictation: "Dictation",
   };
@@ -70,25 +64,41 @@ function FooterKey({ children }: { children: ReactNode }) {
   );
 }
 
-function highlightSnippet(text: string, query: string): ReactNode {
-  const lower = text.toLowerCase();
-  const q = query.toLowerCase();
-  const idx = lower.indexOf(q);
-  if (idx === -1) return text.substring(0, 100);
-
-  const start = Math.max(0, idx - 40);
-  const end = Math.min(text.length, idx + query.length + 40);
-
-  const before = (start > 0 ? "..." : "") + text.substring(start, idx);
-  const match = text.substring(idx, idx + query.length);
-  const after = text.substring(idx + query.length, end) + (end < text.length ? "..." : "");
-
+function Snippet({ parts }: { parts: SnippetPart[] }) {
   return (
-    <>
-      {before}
-      <mark className="command-highlight">{match}</mark>
-      {after}
-    </>
+    <span className="text-xs text-muted-foreground truncate">
+      {parts.map((part, i) =>
+        part.matched ? (
+          <mark key={i} className="command-highlight">
+            {part.text}
+          </mark>
+        ) : (
+          part.text
+        ),
+      )}
+    </span>
+  );
+}
+
+const HIT_ICONS = { title: FileText, note: PenLine, transcript: Mic, dictation: Mic };
+
+function hitKey(hit: LibraryHit): string {
+  return `${hit.kind}-${hit.dictationId ?? hit.sessionId}`;
+}
+
+function HitItem({ hit, onSelect }: { hit: LibraryHit; onSelect: () => void }) {
+  const Icon = HIT_ICONS[hit.kind];
+  return (
+    <CommandItem value={hitKey(hit)} onSelect={onSelect}>
+      <Icon className="shrink-0 text-muted-foreground" />
+      <div className="flex flex-col gap-0.5 min-w-0">
+        <span className="text-sm font-medium truncate">
+          {hit.kind === "dictation" ? hit.slotName : hit.title || "Untitled"}
+        </span>
+        {hit.kind !== "title" && <Snippet parts={hit.snippet} />}
+      </div>
+      <TypeBadge type={hit.kind} />
+    </CommandItem>
   );
 }
 
@@ -111,9 +121,8 @@ export function SearchCommand({
   const shortcutBindings = useAppStore((s) => s.settings.shortcutBindings);
 
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchResult[]>([]);
+  const [results, setResults] = useState<LibraryHit[]>([]);
   const [folderResults, setFolderResults] = useState<{ id: string; name: string }[]>([]);
-  const [dictationResults, setDictationResults] = useState<DictationSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [newFolderRequested, setNewFolderRequested] = useState(false);
 
@@ -131,32 +140,33 @@ export function SearchCommand({
     if (!query.trim()) {
       setResults([]);
       setFolderResults([]);
-      setDictationResults([]);
+      setSearching(false);
       return;
     }
 
+    let current = true;
     setSearching(true);
     const timeout = setTimeout(async () => {
       try {
-        const [segResults, noteResults, titleResults, fResults, dResults] = await Promise.all([
-          searchSegments(query.trim()),
-          searchNotes(query.trim()),
-          searchSessionsByTitle(query.trim()),
+        const [hits, fResults] = await Promise.all([
+          searchLibrary(query.trim()),
           searchFolders(query.trim()),
-          searchDictations(query.trim()),
         ]);
-        setResults([...titleResults, ...noteResults, ...segResults]);
+        if (!current) return;
+        setResults(hits);
         setFolderResults(fResults);
-        setDictationResults(dResults);
         trackSearchUsed();
       } catch (e) {
         console.error("Search failed:", e);
       } finally {
-        setSearching(false);
+        if (current) setSearching(false);
       }
     }, 300);
 
-    return () => clearTimeout(timeout);
+    return () => {
+      current = false;
+      clearTimeout(timeout);
+    };
   }, [query]);
 
   const handleSelect = useCallback(
@@ -202,7 +212,6 @@ export function SearchCommand({
       setQuery("");
       setResults([]);
       setFolderResults([]);
-      setDictationResults([]);
       setNewFolderRequested(false);
     }
   }, [open]);
@@ -216,9 +225,14 @@ export function SearchCommand({
   }, [newFolderRequested]);
 
   const hasQuery = query.trim().length > 0;
-  const sessionResults = results.filter((r) => r.type === "session");
-  const noteResults = results.filter((r) => r.type === "note");
-  const segmentResults = results.filter((r) => r.type === "segment");
+  const resultGroups = [
+    { heading: "Results", hits: results.filter((r) => r.allWords) },
+    { heading: "Some words match", hits: results.filter((r) => !r.allWords) },
+  ];
+  const selectHit = (hit: LibraryHit) => {
+    if (hit.dictationId) handleSelectDictation(hit.dictationId);
+    else if (hit.sessionId) handleSelect(hit.sessionId);
+  };
 
   // Filter commands by query for non-empty queries
   const matchesQuery = (label: string) =>
@@ -238,7 +252,7 @@ export function SearchCommand({
       </div>
       <CommandList>
         {/* Empty state when query typed but no results */}
-        {hasQuery && !searching && results.length === 0 && folderResults.length === 0 && dictationResults.length === 0 && (
+        {hasQuery && !searching && results.length === 0 && folderResults.length === 0 && (
           <CommandEmpty>
             <div className="flex flex-col items-center gap-2">
               <Search className="h-10 w-10 text-muted-foreground/30" />
@@ -278,88 +292,15 @@ export function SearchCommand({
                 })}
               </CommandGroup>
             )}
-            {sessionResults.length > 0 && (
-              <CommandGroup heading="Sessions">
-                {sessionResults.map((result) => (
-                  <CommandItem
-                    key={`session-${result.sessionId}`}
-                    value={`session-${result.sessionId}`}
-                    onSelect={() => handleSelect(result.sessionId)}
-                  >
-                    <FileText className="shrink-0 text-muted-foreground" />
-                    <span className="text-sm font-medium truncate">
-                      {result.sessionTitle}
-                    </span>
-                    <TypeBadge type="session" />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-            {noteResults.length > 0 && (
-              <CommandGroup heading="Notes">
-                {noteResults.map((result) => (
-                  <CommandItem
-                    key={`note-${result.sessionId}`}
-                    value={`note-${result.sessionId}`}
-                    onSelect={() => handleSelect(result.sessionId)}
-                  >
-                    <PenLine className="shrink-0 text-muted-foreground" />
-                    <div className="flex flex-col gap-0.5 min-w-0">
-                      <span className="text-sm font-medium truncate">
-                        {result.sessionTitle}
-                      </span>
-                      <span className="text-xs text-muted-foreground truncate">
-                        {highlightSnippet(result.snippet, query)}
-                      </span>
-                    </div>
-                    <TypeBadge type="note" />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-            {segmentResults.length > 0 && (
-              <CommandGroup heading="Transcripts">
-                {segmentResults.map((result, i) => (
-                  <CommandItem
-                    key={`seg-${result.sessionId}-${i}`}
-                    value={`seg-${result.sessionId}-${i}`}
-                    onSelect={() => handleSelect(result.sessionId)}
-                  >
-                    <Mic className="shrink-0 text-muted-foreground" />
-                    <div className="flex flex-col gap-0.5 min-w-0">
-                      <span className="text-sm font-medium truncate">
-                        {result.sessionTitle}
-                      </span>
-                      <span className="text-xs text-muted-foreground truncate">
-                        {highlightSnippet(result.snippet, query)}
-                      </span>
-                    </div>
-                    <TypeBadge type="segment" />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            )}
-            {dictationResults.length > 0 && (
-              <CommandGroup heading="Dictations">
-                {dictationResults.map((result) => (
-                  <CommandItem
-                    key={`dict-${result.dictationId}`}
-                    value={`dict-${result.dictationId}`}
-                    onSelect={() => handleSelectDictation(result.dictationId)}
-                  >
-                    <Mic className="shrink-0 text-muted-foreground" />
-                    <div className="flex flex-col gap-0.5 min-w-0">
-                      <span className="text-sm font-medium truncate">
-                        {result.slotName}
-                      </span>
-                      <span className="text-xs text-muted-foreground truncate">
-                        {highlightSnippet(result.snippet, query)}
-                      </span>
-                    </div>
-                    <TypeBadge type="dictation" />
-                  </CommandItem>
-                ))}
-              </CommandGroup>
+            {resultGroups.map(
+              ({ heading, hits }) =>
+                hits.length > 0 && (
+                  <CommandGroup key={heading} heading={heading}>
+                    {hits.map((hit) => (
+                      <HitItem key={hitKey(hit)} hit={hit} onSelect={() => selectHit(hit)} />
+                    ))}
+                  </CommandGroup>
+                ),
             )}
           </>
         )}

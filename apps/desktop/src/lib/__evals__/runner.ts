@@ -18,9 +18,8 @@ import type {
   DbNote,
   DbSessionTag,
   DbDictationHistory,
-  SearchResult,
-  DictationSearchResult,
 } from "@/lib/db";
+import type { LibraryHit, LibrarySearch } from "@/lib/types";
 import type { EvalFixture } from "./types";
 
 export interface EvalDbStub {
@@ -159,76 +158,63 @@ export function buildEvalDbStub(fixture: EvalFixture): EvalDbStub {
         .filter((st) => st.session_id === sessionId)
         .map((st) => ({ ...st })),
 
-    // Search functions used by retrieval tools. Substring match in lieu of FTS5.
-    searchSegments: async (query: string): Promise<SearchResult[]> => {
-      const out: SearchResult[] = [];
-      for (const [sid, segs] of state.segments) {
-        const session = state.sessions.find((s) => s.id === sid);
-        for (const seg of segs) {
-          if (seg.deleted_at || seg.hidden) continue;
-          if (matches(seg.text, query)) {
-            out.push({
-              type: "segment",
-              sessionId: sid,
-              sessionTitle: session?.title ?? "Untitled",
-              snippet: seg.text,
-              source: seg.source as "Mic" | "System",
-              speakerId: seg.speaker_id ?? null,
-            });
-          }
+    // One hit per kind and session, titles first. Substring match in lieu of
+    // the real search in `yapstack-library`.
+    searchLibrary: async (
+      query: string,
+      options: Partial<LibrarySearch> = {},
+    ): Promise<LibraryHit[]> => {
+      const hit = (h: Partial<LibraryHit> & Pick<LibraryHit, "kind">, text: string) => ({
+        sessionId: null,
+        title: null,
+        dictationId: null,
+        slotName: null,
+        source: null,
+        speakerId: null,
+        allWords: true,
+        snippet: [{ text, matched: true }],
+        ...h,
+      });
+      const { folderId, pinned, sessionIds, kinds = [], limit = 50 } = options;
+      const sessions = state.sessions.filter(
+        (s) =>
+          (!sessionIds || sessionIds.includes(s.id)) &&
+          (pinned == null || (s.is_pinned === 1) === pinned) &&
+          (!folderId ||
+            state.sessionFolders.some(
+              (sf) => sf.session_id === s.id && sf.folder_id === folderId,
+            )),
+      );
+      const titles: LibraryHit[] = [];
+      const notes: LibraryHit[] = [];
+      const transcripts: LibraryHit[] = [];
+      for (const s of sessions) {
+        const of = { sessionId: s.id, title: s.title };
+        if (matches(s.title, query)) titles.push(hit({ ...of, kind: "title" }, s.title));
+        const note = state.notes.get(s.id);
+        if (note && matches(note, query)) notes.push(hit({ ...of, kind: "note" }, note));
+        const seg = (state.segments.get(s.id) ?? []).find(
+          (g) => !g.deleted_at && !g.hidden && matches(g.text, query),
+        );
+        if (seg) {
+          const speaker = { source: seg.source, speakerId: seg.speaker_id ?? null };
+          transcripts.push(hit({ ...of, ...speaker, kind: "transcript" }, seg.text));
         }
       }
-      return out;
+      const dictations = state.dictations.flatMap((d) => {
+        const text = [d.output_text, d.input_text].find((t) => matches(t, query));
+        if (!text) return [];
+        const of = { dictationId: d.id, slotName: d.slot_name, sessionId: d.session_id };
+        return [hit({ ...of, kind: "dictation" }, text)];
+      });
+      return [...titles, ...notes, ...transcripts, ...dictations]
+        .filter((h) => kinds.length === 0 || kinds.includes(h.kind))
+        .slice(0, limit);
     },
-    searchNotes: async (query: string): Promise<SearchResult[]> => {
-      const out: SearchResult[] = [];
-      for (const [sid, content] of state.notes) {
-        const session = state.sessions.find((s) => s.id === sid);
-        if (matches(content, query)) {
-          out.push({
-            type: "note",
-            sessionId: sid,
-            sessionTitle: session?.title ?? "Untitled",
-            snippet: content,
-          });
-        }
-      }
-      return out;
-    },
-    searchSessionsByTitle: async (query: string): Promise<SearchResult[]> =>
-      state.sessions
-        .filter((s) => matches(s.title, query))
-        .map((s) => ({
-          type: "session",
-          sessionId: s.id,
-          sessionTitle: s.title || "Untitled",
-          snippet: "",
-        })),
     searchFolders: async (query: string) =>
       state.folders
         .filter((f) => matches(f.name, query))
         .map((f) => ({ id: f.id, name: f.name })),
-    searchDictations: async (
-      query: string,
-    ): Promise<DictationSearchResult[]> => {
-      const out: DictationSearchResult[] = [];
-      for (const d of state.dictations) {
-        if (matches(d.output_text, query) || matches(d.input_text, query)) {
-          out.push({
-            dictationId: d.id,
-            slotName: d.slot_name,
-            // Mirror the production `searchDictations` which prefers
-            // output_text when the match is there, else input_text.
-            snippet: matches(d.output_text, query)
-              ? d.output_text
-              : d.input_text,
-            sessionId: d.session_id,
-          });
-        }
-      }
-      return out;
-    },
-
     listDictationHistory: async (): Promise<DbDictationHistory[]> =>
       state.dictations.map((d) => ({ ...d })),
 
