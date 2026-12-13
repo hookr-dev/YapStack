@@ -401,6 +401,8 @@ export function createAIClient(provider: Provider): OpenAI {
     dangerouslyAllowBrowser: true,
     defaultHeaders: Object.keys(headers).length > 0 ? headers : undefined,
     fetch: tauriFetch,
+    // The SDK logs replies it can't parse, and console.error reaches the log file.
+    logLevel: "off",
   });
 }
 

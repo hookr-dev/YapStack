@@ -53,6 +53,7 @@ import { useAppStore } from "@/stores/appStore";
 import { EVENTS, WINDOWS, type DeliveryFlash } from "@/lib/events";
 import { chooseDictationSurface, useDictation } from "./useDictation";
 import { setDictationTarget } from "@/lib/dictation-target";
+import { formatArgs } from "@/lib/logger";
 import {
   PASTE_BLOCKED_ACTION,
   PASTE_BLOCKED_BODY,
@@ -282,6 +283,21 @@ describe("useDictation AI rewrite failure", () => {
     expect(commands.clipboardPaste).toHaveBeenCalledWith("Deploy to Kubernetes.", true);
     const [, init] = providerFetchMock.mock.calls[0];
     expect(String((init as RequestInit).body)).not.toMatch(/cooper netties|Kubernetes/);
+  });
+
+  it("logs why the rewrite failed without the server's text, which can repeat the dictation", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(400, { error: { message: `Bad request: ${POLISHED}` } }),
+    );
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    const lines = logged.mock.calls.map((args) => formatArgs(args)).join("\n");
+    logged.mockRestore();
+    expect(lines).toContain("The AI server returned an error (400).");
+    expect(lines).not.toContain(POLISHED);
   });
 
   it("surfaces an unavailable model and never falls back to the chat default", async () => {
