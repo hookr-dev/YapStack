@@ -721,7 +721,11 @@ pub fn run() {
             // sees the real data (or a genuinely fresh install). Sync-feature-only: a
             // cutover (and thus a journal) can only exist under the `sync` feature.
             #[cfg(feature = "sync")]
-            sync::recover_interrupted_cutover(&db_path);
+            if let Err(e) = sync::recover_interrupted_cutover(&db_path) {
+                // Opening the DB now would create an empty library.
+                tracing::error!("fatal: {e}");
+                return Err(Box::new(std::io::Error::other(e)));
+            }
 
             // Repo-owned DB command backend (Option A′ stage 2). Opening the
             // service runs the in-repo migration list on its writer connection
@@ -1179,7 +1183,7 @@ mod tests {
         // empty tree there is no journal and no live DB: it must be a clean
         // no-op and must NOT panic. (Sync-feature-only, like setup.)
         #[cfg(feature = "sync")]
-        sync::recover_interrupted_cutover(&db_path);
+        sync::recover_interrupted_cutover(&db_path).unwrap();
 
         // Step 4 — open the repo-owned DB service (runs migrations on a truly
         // fresh DB). This is the exact call that crashed a clean install.
