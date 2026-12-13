@@ -5,6 +5,7 @@ import {
   formatRecoveryCode,
   formatFingerprint,
   isValidRecoveryCode,
+  isUnencryptedServerUrl,
   isValidServerUrl,
   isCommandNotFound,
   formatSyncProgress,
@@ -89,6 +90,25 @@ describe("isValidServerUrl", () => {
   it("rejects junk and non-http schemes", () => {
     expect(isValidServerUrl("not a url")).toBe(false);
     expect(isValidServerUrl("ftp://x")).toBe(false);
+  });
+});
+
+describe("isUnencryptedServerUrl", () => {
+  it("is true for http to another computer", () => {
+    for (const url of ["http://192.168.1.20:8080", "HTTP://nas.local", "http://localhost.example.com"]) {
+      expect(isUnencryptedServerUrl(url), url).toBe(true);
+    }
+  });
+  it("is false for https, this computer, and half-typed addresses", () => {
+    for (const url of [
+      "https://nas.local",
+      "http://localhost:8080",
+      "http://127.0.0.1:8080/",
+      "http://[::1]:8080",
+      "http://",
+    ]) {
+      expect(isUnencryptedServerUrl(url), url).toBe(false);
+    }
   });
 });
 

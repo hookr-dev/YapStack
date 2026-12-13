@@ -190,6 +190,39 @@ describe("SyncSetupWizard — server step", () => {
   });
 });
 
+describe("SyncSetupWizard — a server without https", () => {
+  const warning = /Others on the network can read your sign-in details/;
+  async function enter(address: string) {
+    setup({ serverUrl: "" });
+    const { dialog } = renderWizard();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Get started/ }));
+    await userEvent.type(within(dialog()).getByLabelText("Server address"), address);
+    expect(within(dialog()).queryByText(warning)).not.toBeInTheDocument();
+    act(() => {
+      useAppStore.setState({
+        relayConn: OK_CONN(address),
+        syncConfig: { ...useAppStore.getState().syncConfig, serverUrl: address },
+      });
+    });
+    return dialog;
+  }
+
+  it("warns once the address is checked, and still lets you continue", async () => {
+    const dialog = await enter("http://192.168.1.20:8080");
+    expect(within(dialog()).getAllByText(warning)).toHaveLength(1);
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    expect(within(dialog()).getByText("Your account")).toBeInTheDocument();
+  });
+
+  it("says nothing for https or this computer", async () => {
+    for (const address of ["https://relay.example.com", "http://localhost:8080"]) {
+      const dialog = await enter(address);
+      expect(within(dialog()).queryByText(warning)).not.toBeInTheDocument();
+      cleanup();
+    }
+  });
+});
+
 describe("SyncSetupWizard — sign in", () => {
   function atAccount() {
     setup({ serverUrl: "https://relay.example.com", relayConn: OK_CONN("https://relay.example.com") });

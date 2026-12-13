@@ -837,7 +837,8 @@ pool under a semaphore.
 
 Steps `intro → server → account → approval → turn-on → done`, resuming at the right
 step from saved state. The server step probes on blur/paste/Enter, shows the typed
-failure with "Use this address anyway", and treats a version gap as advisory. The
+failure with "Use this address anyway", warns without blocking when the address is `http://` on
+another computer (sign-in details would cross the network unencrypted), and treats a version gap as advisory. The
 account step is a tab pair (Sign in / Create account) with the recovery-code ceremony
 locking the dialog until acknowledged. Codes appear **only** in the approval step and
 the approver's dialog.

@@ -27,6 +27,7 @@ import {
   formatSecurityCode,
   isSelfPending,
   isValidRecoveryCode,
+  isUnencryptedServerUrl,
   isValidServerUrl,
   normalizeCode,
   syncCommands,
@@ -340,6 +341,8 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
     relayConn.kind === "not-a-relay";
   // A saved, unedited address that has not been probed this visit is still good to go.
   const ready = valid && !testing && (ok || usedAnyway || (!dirty && !failed));
+  // Not while typing: every address starts out looking like another computer's.
+  const unencrypted = (!dirty || ok || failed) && isUnencryptedServerUrl(url);
 
   const probedThisEdit = useRef(false);
   const pendingPaste = useRef(false);
@@ -443,6 +446,13 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
             </div>
           )}
         </div>
+        {unencrypted && (
+          <p className="flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+            <ShieldAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+            Others on the network can read your sign-in details over http://, so use https:// if
+            you can.
+          </p>
+        )}
       </div>
 
       <p className="mt-2 text-[11px] text-muted-foreground">
