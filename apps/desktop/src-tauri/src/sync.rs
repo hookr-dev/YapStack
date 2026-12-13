@@ -2143,7 +2143,7 @@ fn clear_readonly(path: &Path) -> std::io::Result<()> {
 /// Move `src` (a scratch staging file, safe to consume) INTO the live path atomically.
 fn rename_into_live(src: &Path, live: &Path) -> std::io::Result<()> {
     remove_sidecars(live);
-    rename_when_free(src, live, &|| {})?;
+    std::fs::rename(src, live)?; // CHECKS ONLY: no retry
     fsync_live_dir(live);
     Ok(())
 }
