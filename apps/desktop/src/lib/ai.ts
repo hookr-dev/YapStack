@@ -257,6 +257,11 @@ export interface AIConfig {
   defaultModel: ModelRef | null;
   usageDefaults: Record<ModelUsage, ModelChoice>;
   /**
+   * Providers removed while at an address other than their kind's fixed one.
+   * A choice that still names one must not resume at the fixed address.
+   */
+  removedAtOtherAddress?: Pick<ModelRef, "kind" | "label">[];
+  /**
    * Starred models, the picker's opening view. Portable references, so a
    * favorite whose provider is gone stays listed as Unavailable. Absent in
    * state saved before favorites existed.
@@ -290,19 +295,30 @@ export function findProvider(
 }
 
 /**
- * `desired` when no other provider of `kind` uses it, otherwise the first free
- * `desired (2)`, `desired (3)`, and so on. `exceptId` skips the provider being
- * edited.
+ * True for a cloud kind at its own address. Any provider there sends text to
+ * the same company.
+ */
+export function isFixedCloudAddress(kind: AIProviderKind, baseUrl: string): boolean {
+  const { group, defaultBaseUrl } = PROVIDER_KINDS[kind];
+  return group === "cloud" && baseUrl.trim().replace(/\/$/, "") === defaultBaseUrl;
+}
+
+/**
+ * `desired` when no other provider of `kind` uses it and it isn't `reserved`,
+ * otherwise the first free `desired (2)`, `desired (3)`, and so on. `exceptId`
+ * skips the provider being edited.
  */
 export function uniqueProviderLabel(
   providers: Provider[],
   kind: AIProviderKind,
   desired: string,
   exceptId?: string,
+  reserved: string[] = [],
 ): string {
-  const taken = new Set(
-    providers.filter((p) => p.kind === kind && p.id !== exceptId).map((p) => p.label),
-  );
+  const taken = new Set([
+    ...reserved,
+    ...providers.filter((p) => p.kind === kind && p.id !== exceptId).map((p) => p.label),
+  ]);
   if (!taken.has(desired)) return desired;
   let n = 2;
   while (taken.has(`${desired} (${n})`)) n++;

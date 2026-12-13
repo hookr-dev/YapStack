@@ -6,7 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Switch } from "@/components/ui/switch";
 import { DEFAULT_DICTATION_SLOTS, useAppStore } from "@/stores/appStore";
-import { resolveModel } from "@/lib/ai-config";
+import { reservedLabels, resolveModel } from "@/lib/ai-config";
 import {
   UP_FRONT_GROUPS,
   catalogueFor,
@@ -28,6 +28,7 @@ import {
 import { LocalityBadge, ModelPicker } from "./ModelPicker";
 import { TestedChoice } from "./TestedChoice";
 import { USAGE_ROWS } from "./useModelTest";
+import { REMOVED_NAME_IN_USE, useStoredChoices } from "./useStoredChoices";
 import { ProviderMark } from "./ProviderMark";
 
 /**
@@ -132,12 +133,12 @@ function ConnectStep({
   const { kind, provider: existing } = request;
   const info = PROVIDER_KINDS[kind];
   const local = info.group === "local";
-  const providers = useAppStore((s) => s.settings.aiConfig.providers);
+  const aiConfig = useAppStore((s) => s.settings.aiConfig);
+  const { providers } = aiConfig;
   const another = !existing && providers.some((p) => p.kind === kind);
+  const choices = useStoredChoices();
 
-  const [label, setLabel] = useState(() =>
-    existing ? existing.label : uniqueProviderLabel(providers, kind, info.name),
-  );
+  const [typedLabel, setTypedLabel] = useState<string | null>(existing?.label ?? null);
   const [apiKey, setApiKey] = useState(existing?.apiKey ?? request.apiKey ?? "");
   const [baseUrl, setBaseUrl] = useState(existing?.baseUrl ?? info.defaultBaseUrl);
   const [showKey, setShowKey] = useState(false);
@@ -152,12 +153,15 @@ function ConnectStep({
     };
   }, []);
 
+  const reserved = reservedLabels(aiConfig, choices ?? [], kind, baseUrl);
+  const label = typedLabel ?? uniqueProviderLabel(providers, kind, info.name, undefined, reserved);
   const trimmedLabel = label.trim();
   const labelTaken =
     !existing &&
     trimmedLabel !== "" &&
-    uniqueProviderLabel(providers, kind, trimmedLabel) !== trimmedLabel;
+    uniqueProviderLabel(providers, kind, trimmedLabel, undefined, reserved) !== trimmedLabel;
   const canConnect =
+    choices !== null &&
     status.phase !== "connecting" &&
     trimmedLabel !== "" &&
     !labelTaken &&
@@ -205,11 +209,11 @@ function ConnectStep({
   // Connect on a local server asks for nothing, so opening it is the probe.
   const probed = useRef(false);
   useEffect(() => {
-    if (!local || existing || probed.current) return;
+    if (!local || existing || !choices || probed.current) return;
     probed.current = true;
     void connect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [choices]);
 
   const noun = local || kind === "custom" ? "server" : "account";
   const title = existing
@@ -333,13 +337,15 @@ function ConnectStep({
           <Input
             id="connect-label"
             value={label}
-            onChange={(e) => setLabel(e.target.value)}
+            onChange={(e) => setTypedLabel(e.target.value)}
             placeholder={`${info.name} (work)`}
             aria-invalid={labelTaken}
           />
           {labelTaken && (
             <p className="text-xs text-destructive">
-              Another {info.name} {noun} already uses this name.
+              {providers.some((p) => p.kind === kind && p.label === trimmedLabel)
+                ? `Another ${info.name} ${noun} already uses this name.`
+                : REMOVED_NAME_IN_USE}
             </p>
           )}
         </div>

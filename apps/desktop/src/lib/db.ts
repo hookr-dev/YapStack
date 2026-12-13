@@ -1259,6 +1259,15 @@ export async function setChatContextModelRef(contextKey: string, ref: ModelRef):
   );
 }
 
+/** Every chat's override. */
+export async function listChatContextModelRefs(): Promise<ModelRef[]> {
+  const db = await getReadyDb();
+  const rows = await db.select<{ model_ref: string }[]>(
+    "SELECT model_ref FROM chat_context_settings WHERE model_ref IS NOT NULL",
+  );
+  return rows.map((r) => parseModelRef(r.model_ref)).filter((ref) => ref !== null);
+}
+
 /** Remove a chat's override, so it follows the defaults again. */
 export async function clearChatContextModelRef(contextKey: string): Promise<void> {
   const db = await getReadyDb();
