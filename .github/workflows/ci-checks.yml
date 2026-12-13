@@ -288,6 +288,17 @@ jobs:
         env:
           RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
 
+      - name: "Checks only: without the retry, the restore test must fail"
+        shell: bash
+        run: |
+          f=apps/desktop/src-tauri/src/sync.rs
+          sed -i 's/^    rename_when_free(src, live, &|| {})?;/    std::fs::rename(src, live)?;/' $f
+          if git diff --quiet -- $f; then echo "nothing was changed"; exit 1; fi
+          cargo test -p yapstack-desktop --features sync --lib -- a_restore_at_launch | tee out.txt || true
+          grep "a_restore_at_launch_waits_for_another_program_to_let_go ... FAILED" out.txt
+        env:
+          RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
+
   frontend:
     name: Frontend
     runs-on: ubuntu-latest
