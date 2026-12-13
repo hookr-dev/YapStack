@@ -2908,9 +2908,12 @@ fn cutover_with_steps(
     if let Err(e) = std::fs::rename(&staging, live_db) {
         // live→backup happened but staging→live failed: restore the original from backup.
         let _ = std::fs::rename(&backup, live_db);
-        fsync_live_dir(live_db);
-        remove_journal(live_db);
-        let _ = db_service.reopen();
+        if !resume_on_live(live_db, db_service) {
+            return Err(format!(
+                "cutover rename staging→live failed ({e}) and the original couldn't be put \
+                 back. Nothing is lost: restart YapStack to open your library again."
+            ));
+        }
         remove_db_files(&staging);
         return Err(format!(
             "cutover rename staging→live failed; rolled back: {e}"
@@ -3037,11 +3040,26 @@ fn rollback_to_backup(
             }
         }
     }
-    // The interrupted cutover is resolved (rolled back); drop the journal so the next
-    // boot does not attempt recovery on a state we already restored.
-    remove_journal(live_db);
+    resume_on_live(live_db, db_service);
+}
+
+/// Go back to using the live DB after a swap that was undone, and drop the journal so the
+/// next boot doesn't recover a state already restored. If no file could be put back at the
+/// live path, returns false and keeps both the journal and the DB closed: opening it would
+/// create an empty library there, which boot recovery would then take for the real one.
+fn resume_on_live(live_db: &Path, db_service: &crate::db_service::DbServiceState) -> bool {
     fsync_live_dir(live_db);
+    if !definitely_present(live_db) {
+        tracing::error!(
+            "sync: CRITICAL — nothing is at {} after a failed cutover; the library stays closed \
+             until the next launch restores it from the copies beside it",
+            live_db.display()
+        );
+        return false;
+    }
+    remove_journal(live_db);
     let _ = db_service.reopen();
+    true
 }
 
 // ----- SSE / local-write LIVENESS: wake the drain instead of waiting the full interval -----
@@ -6087,7 +6105,12 @@ fn live_db_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// must merge as changesets needs the CRR engine registered on its own connection and opens it
 /// itself. The busy timeout is best-effort — a failure to set it only costs retries.
 fn ad_hoc_conn(db: &Path) -> Result<rusqlite::Connection, String> {
-    let conn = rusqlite::Connection::open(db).map_err(|e| e.to_string())?;
+    // No CREATE: an empty file here would hide a library that boot recovery can still restore.
+    let conn = Connection::open_with_flags(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|e| e.to_string())?;
     let _ = conn.busy_timeout(AD_HOC_BUSY_TIMEOUT);
     Ok(conn)
 }
@@ -9728,6 +9751,53 @@ mod tests {
 
             perform_cutover(&path, &svc).expect("trying again works");
             assert_late_writes_landed(&svc);
+        }
+    }
+
+    /// A swap that can't be finished or undone, because both copies are held for a moment (an
+    /// antivirus scan on Windows). Nothing may open an empty library in their place, and the
+    /// next launch brings the real one back.
+    #[test]
+    fn a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch() {
+        for during in [CutoverStep::BetweenRenames, CutoverStep::AfterRename] {
+            let (_dir, path, svc) = cutover_fixture();
+            let backup = backup_db_path(&path);
+            let held = |p: &Path| PathBuf::from(format!("{}.held", p.display()));
+            let other = match during {
+                CutoverStep::BetweenRenames => cutover_staging_path(&path),
+                _ => path.clone(),
+            };
+            cutover_with_steps(&path, &svc, &|step| {
+                if step != during {
+                    return Ok(());
+                }
+                std::fs::rename(&backup, held(&backup)).unwrap();
+                if during == CutoverStep::BetweenRenames {
+                    std::fs::rename(&other, held(&other)).unwrap();
+                    return Ok(());
+                }
+                svc.discard_pool();
+                std::fs::rename(&other, held(&other)).unwrap();
+                Err("injected".to_string())
+            })
+            .expect_err("the swap fails");
+
+            svc.execute("UPDATE sessions SET title = 'late'", &[])
+                .expect_err("a write is refused, not saved to an empty library");
+            assert!(ad_hoc_conn(&path).is_err());
+            assert!(!path.exists(), "{during:?}: no empty library");
+
+            std::fs::rename(held(&backup), &backup).unwrap();
+            if during == CutoverStep::BetweenRenames {
+                std::fs::rename(held(&other), &other).unwrap();
+            }
+            recover_interrupted_cutover(&path);
+            let svc = crate::db_service::DbService::open(&path)
+                .map(Arc::new)
+                .unwrap();
+            let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+            assert_eq!(sessions, 2, "{during:?}");
+            assert!(!cutover_journal_path(&path).exists());
         }
     }
 
