@@ -187,7 +187,8 @@ final class DictationSession {
 
     /// The keyboard wrote its request and signalled; a warm session answers within its window.
     func startPendingRequest() {
-        guard case .ready = state, let id = exchange?.pendingRequest.read(), exchange?.origin.read()?.opensApp != true else { return }
+        guard case .ready = state, let id = exchange?.pendingRequest.read() else { return }
+        if let origin = exchange?.origin.read(), origin.requestID == id, origin.opensApp == true { return }
         start(id)
     }
 

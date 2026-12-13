@@ -283,6 +283,17 @@ struct DictationSessionTests {
         session.end()
     }
 
+    @Test func aMarkLeftByAnotherRequestDoesntHoldBackASignalledOne() async throws {
+        let session = try await dictate(into: FakeMicrophone(amplitude: 0.5))
+        session.discard()
+        try exchange.origin.write(DictationOrigin(requestID: UUID(), startedInPrivateField: false, opensApp: true))
+        let next = DictationRequest()
+        try exchange.pendingRequest.write(next.id)
+        session.startPendingRequest()
+        #expect(session.state?.requestID == next.id)
+        session.end()
+    }
+
     @Test func aMicrophoneThatCantRestartIsReportedAndWorksOnceTheAppOpens() async throws {
         let microphone = FakeMicrophone(amplitude: 0.5)
         let session = try await dictate(into: microphone)
