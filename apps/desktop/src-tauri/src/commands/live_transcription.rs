@@ -1955,8 +1955,9 @@ const STOP_TAIL_GRACE_SECS: f32 = 0.3;
 // --- Pure stream health decision helpers ---
 
 /// Returns `true` if a write-position stall should trigger a stream restart for the
-/// given source. On Windows, system audio loopback produces zero samples when nothing
-/// is playing — this is normal WASAPI behavior, not a stream failure.
+/// given source. On Windows, system audio loopback delivers nothing when nothing is
+/// playing and the ring buffer fills that time with silence, so its position says
+/// nothing about the stream's health.
 fn should_stall_restart(label: &AudioSourceLabel) -> bool {
     !(cfg!(target_os = "windows") && matches!(label, AudioSourceLabel::System))
 }
@@ -2734,9 +2735,8 @@ async fn evaluate_speculative_signals(
         return Some("stream error callback fired".into());
     }
 
-    // Layer 2: write_pos stall detection. On Windows, system audio loopback
-    // produces zero samples when nothing is playing — that's normal WASAPI
-    // behavior, so `should_stall_restart` skips that case.
+    // Layer 2: write_pos stall detection. `should_stall_restart` skips Windows
+    // system audio, whose position advances even without a stream.
     let current_pos = source_write_pos(&manager, &source.label);
     if current_pos > source.last_seen_write_pos {
         source.last_seen_write_pos = current_pos;
