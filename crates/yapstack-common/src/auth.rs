@@ -306,6 +306,8 @@ pub struct RosterUploadResponse {
 pub struct DeclineDeviceRequest {
     /// The waiting device.
     pub client_id: Uuid,
+    /// Its `request_id` in the device list that the person decided on.
+    pub request_id: Uuid,
 }
 
 /// `GET /devices/roster` — the stored signed roster (§7.5), served verbatim so ANY

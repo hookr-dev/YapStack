@@ -166,8 +166,31 @@ impl Account {
         device(id, &v)
     }
 
+    /// The id of `id`'s request in the device list. Any id, if it isn't listed.
+    async fn request_id(&self, id: Uuid) -> Uuid {
+        let token = Some(self.owner.access.as_str());
+        let (_, v) = send(&self.app, "GET", "/devices", token, None).await;
+        let rows = v["devices"].as_array().unwrap();
+        rows.iter()
+            .find(|r| r["client_id"] == json!(id))
+            .map_or_else(Uuid::new_v4, |r| {
+                serde_json::from_value(r["request_id"].clone()).unwrap()
+            })
+    }
+
+    /// Decline the request that is in the list now.
     async fn decline(&self, by: &Device, target: Uuid) -> (StatusCode, Value) {
-        let body = json!({ "client_id": target });
+        let request = self.request_id(target).await;
+        self.decline_request(by, target, request).await
+    }
+
+    async fn decline_request(
+        &self,
+        by: &Device,
+        target: Uuid,
+        request: Uuid,
+    ) -> (StatusCode, Value) {
+        let body = json!({ "client_id": target, "request_id": request });
         let path = "/devices/decline";
         send(&self.app, "POST", path, Some(&by.access), Some(body)).await
     }
@@ -441,6 +464,83 @@ async fn recovery_works_after_a_decline_and_cannot_be_interrupted_by_one() {
     let (status, _) = a.put_roster(&d, 3, &ids, &[]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(a.decline(&a.owner, id).await.0, StatusCode::OK);
+}
+
+/// Two people decide on the same request, and one decision arrives late. The device has asked
+/// again by then, and nobody has looked at that request.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_late_decline_leaves_a_newer_request_alone() {
+    let a = Account::new().await;
+    let id = a.sign_in(Uuid::new_v4(), false).await.id;
+    let first = a.request_id(id).await;
+    let other = a.sign_in(Uuid::new_v4(), false).await.id;
+    assert_ne!(a.request_id(other).await, first);
+    // Another sign-in while it is waiting is still the same request.
+    a.sign_in(id, false).await;
+    assert_eq!(a.request_id(id).await, first);
+
+    // Asking again by password, and with the recovery code.
+    for recovery in [false, true] {
+        let seen = a.request_id(id).await;
+        for _ in 0..2 {
+            let (status, _) = a.decline_request(&a.owner, id, seen).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        let d = a.sign_in(id, recovery).await;
+        let now = a.request_id(id).await;
+        assert_ne!(now, seen);
+        let (status, v) = a.decline_request(&a.owner, id, seen).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(v["code"], "request_changed");
+        assert_eq!(a.listed(&a.owner, id).await, ("pending".into(), false));
+        assert_eq!(a.refresh(&d.refresh).await.0, StatusCode::OK);
+        assert_eq!(a.request_id(id).await, now);
+    }
+
+    // Once it is approved or removed, that is the answer, whatever the request.
+    let both = [a.owner.id, id];
+    assert_eq!(
+        a.put_roster(&a.owner, 1, &both, &[]).await.0,
+        StatusCode::OK
+    );
+    let (_, v) = a.decline_request(&a.owner, id, first).await;
+    assert_eq!(v["code"], "already_approved");
+    let (status, _) = a.put_roster(&a.owner, 2, &[a.owner.id], &[id]).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = a.decline_request(&a.owner, id, first).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // A removed device that asks again makes a new request too.
+    let removed = a.request_id(id).await;
+    a.sign_in(id, false).await;
+    let (_, v) = a.decline_request(&a.owner, id, removed).await;
+    assert_eq!(v["code"], "request_changed");
+}
+
+/// The late decline is already waiting for the row when the device asks again.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_decline_that_waits_for_a_new_request_does_not_turn_it_down() {
+    let a = Account::new().await;
+    let id = a.sign_in(Uuid::new_v4(), false).await.id;
+    let first = a.request_id(id).await;
+    assert_eq!(a.decline(&a.owner, id).await.0, StatusCode::OK);
+
+    let (tx, pid) = a
+        .hold("SELECT 1 FROM devices WHERE workspace_id = $1 AND status = 'revoked' FOR UPDATE")
+        .await;
+    let late = async {
+        a.wait_for_queue(pid, 1).await;
+        a.decline_request(&a.owner, id, first).await
+    };
+    let release = async {
+        a.wait_for_queue(pid, 2).await;
+        tx.commit().await.unwrap();
+    };
+    let (_, (status, v), ()) = tokio::join!(a.sign_in(id, false), late, release);
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(v["code"], "request_changed");
+    assert_eq!(a.listed(&a.owner, id).await, ("pending".into(), false));
 }
 
 /// A recovery that was given up can be declined once its grant has run out. The leftovers go.

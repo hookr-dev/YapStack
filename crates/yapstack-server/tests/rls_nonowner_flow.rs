@@ -509,18 +509,18 @@ async fn declining_a_device_works_and_isolates_under_app_role() {
     let (tok_a, ws_a, _) = signup_tenant(&app).await;
     let (tok_b, _, _) = signup_tenant(&app).await;
     let waiting = uuid::Uuid::new_v4();
-    sqlx::query(
+    let (request,): (uuid::Uuid,) = sqlx::query_as(
         "INSERT INTO devices (client_id, workspace_id, user_id, ed25519_pub, label, status) \
          SELECT $1, workspace_id, user_id, ed25519_pub, 'waiting', 'pending' \
-         FROM devices WHERE workspace_id = $2",
+         FROM devices WHERE workspace_id = $2 RETURNING request_id",
     )
     .bind(waiting)
     .bind(ws_a)
-    .execute(&owner)
+    .fetch_one(&owner)
     .await
     .unwrap();
 
-    let body = Some(json!({ "client_id": waiting }));
+    let body = Some(json!({ "client_id": waiting, "request_id": request }));
     let decline = |token: String| {
         let (app, body) = (app.clone(), body.clone());
         async move { authed(&app, "POST", "/devices/decline", &token, &[], body).await }
@@ -531,13 +531,14 @@ async fn declining_a_device_works_and_isolates_under_app_role() {
     let mut tx = yapstack_server::db::begin_tenant_tx(&app_pool, ws_a)
         .await
         .unwrap();
-    let row: (String, bool) = sqlx::query_as(
+    let row: (String, bool, bool) = sqlx::query_as(
         "UPDATE devices SET status = 'pending' WHERE client_id = $1 \
-         RETURNING status, declined_at IS NULL",
+         RETURNING status, declined_at IS NULL, request_id <> $2",
     )
     .bind(waiting)
+    .bind(request)
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    assert_eq!(row, ("pending".into(), true));
+    assert_eq!(row, ("pending".into(), true, true));
 }

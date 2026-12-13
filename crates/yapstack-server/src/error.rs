@@ -28,6 +28,10 @@ pub enum AppError {
     /// `recovering`.
     #[error("recovering")]
     Recovering,
+    /// A decline names an earlier request of a device that has asked again since: HTTP 409
+    /// `request_changed`.
+    #[error("request changed")]
+    RequestChanged,
     /// A declined device renews its sign-in: a 401 like any other dead sign-in, which is all
     /// an older app looks at, with the code `device_declined`.
     #[error("sign-in declined")]
@@ -122,6 +126,11 @@ impl IntoResponse for AppError {
                 StatusCode::CONFLICT,
                 "recovering",
                 "this device signed in with the recovery code".into(),
+            ),
+            AppError::RequestChanged => (
+                StatusCode::CONFLICT,
+                "request_changed",
+                "this device has asked again".into(),
             ),
             AppError::SignInDeclined => (
                 StatusCode::UNAUTHORIZED,

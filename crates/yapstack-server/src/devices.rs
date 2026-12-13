@@ -52,6 +52,7 @@ struct DeviceRow {
     sync_capability: i32,
     capability_seen_at: Option<chrono::DateTime<chrono::Utc>>,
     declined: bool,
+    request_id: Uuid,
 }
 
 /// One entry of `GET /devices`.
@@ -62,6 +63,8 @@ pub struct ListedDevice {
     /// This `revoked` device was waiting, and its request was declined (CRYPTO_SPEC §15.10).
     /// Not a status of its own: older apps treat a status they don't know as approved.
     declined: bool,
+    /// The device's latest request to join, which a decline has to name.
+    request_id: Uuid,
 }
 
 #[derive(Serialize)]
@@ -79,7 +82,8 @@ pub async fn list(
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
     let rows: Vec<DeviceRow> = sqlx::query_as(
         "SELECT client_id, ed25519_pub, label, platform, status, added_at, \
-                sync_capability, capability_seen_at, declined_at IS NOT NULL AS declined \
+                sync_capability, capability_seen_at, declined_at IS NOT NULL AS declined, \
+                request_id \
          FROM devices WHERE workspace_id = $1 ORDER BY added_at",
     )
     .bind(auth.tenant_id)
@@ -91,6 +95,7 @@ pub async fn list(
         .into_iter()
         .map(|r| ListedDevice {
             declined: r.declined,
+            request_id: r.request_id,
             device: DeviceInfo {
                 client_id: r.client_id,
                 ed25519_pub: B64.encode(&r.ed25519_pub),
@@ -478,7 +483,9 @@ pub async fn put_roster(
 ///
 /// The row becomes `revoked` with `declined_at` set, and loses its sign-ins and any leftover
 /// of a recovery. The signed roster doesn't change, as a waiting device was never in it. Declining
-/// twice succeeds, so a lost reply can be retried. An approved device is refused with
+/// twice succeeds, so a lost reply can be retried. The decline names the request that the
+/// person saw: if the device has asked again since, it is refused with `request_changed`,
+/// because nobody has decided on the new request yet. An approved device is refused with
 /// `already_approved`, and one with a fresh recovery grant (A7) with `recovering`: whoever
 /// has the recovery code can approve it anyway, and someone at an unlocked device must not be
 /// able to keep them out. Anything else that isn't waiting in this account is a 404.
@@ -501,8 +508,8 @@ pub async fn decline(
     require_active_caller(&mut tx, auth.tenant_id, auth.client_id).await?;
 
     // Locked, so a recovery sign-in running now has either set its grant or comes after.
-    let target: Option<(String, bool, bool)> = sqlx::query_as(
-        "SELECT status, declined_at IS NOT NULL, \
+    let target: Option<(String, bool, Uuid, bool)> = sqlx::query_as(
+        "SELECT status, declined_at IS NOT NULL, request_id, \
                 (recovery_grant_at IS NOT NULL \
                  AND recovery_grant_at > now() - interval '15 minutes') \
          FROM devices WHERE workspace_id = $1 AND client_id = $2 FOR UPDATE",
@@ -512,11 +519,14 @@ pub async fn decline(
     .fetch_optional(&mut *tx)
     .await?;
     match target {
-        Some((s, _, _)) if s == "active" => return Err(AppError::AlreadyApproved),
-        Some((s, _, true)) if s == "pending" => return Err(AppError::Recovering),
-        Some((s, _, _)) if s == "pending" => {}
-        Some((_, true, _)) => return Ok(Json(serde_json::json!({ "status": "ok" }))),
-        _ => return Err(AppError::NotFound),
+        Some((s, ..)) if s == "active" => return Err(AppError::AlreadyApproved),
+        // Removed, and it hasn't asked again.
+        Some((s, false, ..)) if s != "pending" => return Err(AppError::NotFound),
+        None => return Err(AppError::NotFound),
+        Some((_, _, id, _)) if id != req.request_id => return Err(AppError::RequestChanged),
+        Some((_, true, ..)) => return Ok(Json(serde_json::json!({ "status": "ok" }))),
+        Some((.., true)) => return Err(AppError::Recovering),
+        Some(_) => {}
     }
     sqlx::query(
         "UPDATE devices SET status = 'revoked', declined_at = now(), \

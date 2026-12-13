@@ -360,7 +360,7 @@ async fn every_route_is_classified_and_content_needs_an_active_device() {
             ),
             (_, "/devices/decline") => (
                 (*route).to_string(),
-                Some(json!({ "client_id": waiting.id })),
+                Some(json!({ "client_id": waiting.id, "request_id": Uuid::new_v4() })),
             ),
             (_, "/sync/push") => ((*route).to_string(), Some(push_body(waiting.id, 1))),
             (_, "/sync/capability") => (
