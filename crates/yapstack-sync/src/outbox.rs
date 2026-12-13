@@ -960,14 +960,22 @@ pub async fn drain_once<T: SyncTransport + ?Sized>(
     .await
 }
 
+/// What [`drain_once_with_progress`] reports while a cycle runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// After each merged changeset: the RUNNING count of rows applied this cycle.
+    Applied(u64),
+    /// More to pull: the cursor, when a recovery moves it back and after each page. `tip` is
+    /// the relay's newest change as seen when a recovery began this cycle.
+    Pulling { cursor: i64, tip: Option<i64> },
+}
+
 /// [`drain_once`] with a mid-cycle progress reporter.
 ///
-/// `on_applied` is called after each merged changeset with the RUNNING count of rows applied
-/// so far this cycle. A catch-up drains the whole relay backlog inside ONE cycle, so a caller
-/// that only observes the returned [`DrainReport`] cannot show progress until the entire
-/// backlog has landed (minutes). This callback lets it report progressively; it is invoked on
-/// the drain's own thread between merge transactions, so it must be cheap and must never touch
-/// the sync connection.
+/// A catch-up drains the whole relay backlog inside ONE cycle, so a caller that only observes
+/// the returned [`DrainReport`] cannot show progress until the entire backlog has landed
+/// (minutes). `on_progress` lets it report progressively; it is invoked on the drain's own
+/// thread between merge transactions, so it must be cheap.
 // One extra parameter beyond `drain_once`'s already-long session tuple; a struct would not aid
 // clarity here.
 #[allow(clippy::too_many_arguments)]
@@ -978,7 +986,7 @@ pub async fn drain_once_with_progress<T: SyncTransport + ?Sized>(
     client_id: uuid::Uuid,
     schema_version: i32,
     engine_version: i32,
-    on_applied: &mut dyn FnMut(u64),
+    on_progress: &mut dyn FnMut(Progress),
 ) -> Result<DrainReport, SyncError> {
     let mut report = DrainReport::default();
 
@@ -1009,7 +1017,7 @@ pub async fn drain_once_with_progress<T: SyncTransport + ?Sized>(
         transport,
         (client_id, schema_version, engine_version),
         &mut report,
-        on_applied,
+        on_progress,
     )
     .await
     {
@@ -1228,9 +1236,10 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
     transport: &T,
     (client_id, schema_version, engine_version): (uuid::Uuid, i32, i32),
     report: &mut DrainReport,
-    on_applied: &mut dyn FnMut(u64),
+    on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), SyncError> {
     let mut merged_since_pause = 0usize;
+    let mut recovery_tip = None;
     loop {
         let since = state::pull_watermark(conn)?;
         let resp = transport.pull(since, PULL_LIMIT).await?;
@@ -1249,7 +1258,7 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
             _ => relay_history::relay_matches(conn, transport, now).await?,
         };
         if !matches {
-            relay_history::begin_recovery(conn, transport).await?;
+            recovery_tip = Some(start_recovery(conn, transport, on_progress).await?);
             continue;
         }
         let recovering = relay_history::recovering(conn)?;
@@ -1304,7 +1313,7 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
             }
             report.applied += a;
             report.quarantined += q;
-            on_applied(report.applied as u64);
+            on_progress(Progress::Applied(report.applied as u64));
             // Cooperative yield point between batches. On the drain's single-thread runtime
             // this hands the executor a scheduling point between write transactions rather
             // than monopolising it across a long backlog page.
@@ -1330,6 +1339,10 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
         if !resp.changes.is_empty() {
             relay_history::page_consumed(conn, client_id, &resp.changes)?;
             if resp.has_more {
+                on_progress(Progress::Pulling {
+                    cursor: state::pull_watermark(conn)?,
+                    tip: recovery_tip,
+                });
                 continue;
             }
         }
@@ -1337,11 +1350,27 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
         if recovering {
             resend_missing(conn, cipher, client_id, schema_version, engine_version)?;
         } else if relay_history::own_change_missing(conn)? {
-            relay_history::begin_recovery(conn, transport).await?;
+            recovery_tip = Some(start_recovery(conn, transport, on_progress).await?);
             continue;
         }
         return Ok(());
     }
+}
+
+/// Begin a recovery ([`relay_history`]) and report how far back it goes. Returns the relay's
+/// newest change, which can be older than the last one this device saw.
+async fn start_recovery<T: SyncTransport + ?Sized>(
+    conn: &Connection,
+    transport: &T,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<i64, SyncError> {
+    let tip = transport.completeness().await?.max_changeset_seq;
+    relay_history::begin_recovery(conn, transport).await?;
+    on_progress(Progress::Pulling {
+        cursor: state::pull_watermark(conn)?,
+        tip: Some(tip),
+    });
+    Ok(tip)
 }
 
 /// Finish a recovery ([`relay_history`]): stage what the pull from the checkpoint didn't
@@ -3419,8 +3448,10 @@ mod tests {
             inner: relay.clone(),
             page: 2,
         };
-        let report = drain_once_with_progress(b.conn(), &cipher, &paged, cb, sv, ev, &mut |n| {
-            seen.push((n, state::pull_watermark(&probe).unwrap()))
+        let report = drain_once_with_progress(b.conn(), &cipher, &paged, cb, sv, ev, &mut |p| {
+            if let Progress::Applied(n) = p {
+                seen.push((n, state::pull_watermark(&probe).unwrap()))
+            }
         })
         .await
         .unwrap();
