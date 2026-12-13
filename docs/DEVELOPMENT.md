@@ -179,6 +179,18 @@ The script builds release static libraries for both targets (at the app's iOS 26
 
 `check-ios-ffi-size.sh` links each archive into a minimal arm64 program that keeps every exported function, with `-dead_strip`, then `strip -x`, and reports the bytes over an empty program built the same way. The archive's own size counts all of Rust's standard library and says little.
 
+## Building the iOS Rust library
+
+`crates/yapstack-mobile-ffi` exports Rust crates to the iOS app through UniFFI. Cargo features choose what a build carries: `polish` (only `yapstack-polish`, for the keyboard extension) and `full` (for the app; today the same as `polish`). The keyboard's build never links sync, crypto or cr-sqlite; check with `cargo tree -e normal -p yapstack-mobile-ffi --features polish`.
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+./scripts/build-ios-ffi.sh          # --features polish
+./scripts/build-ios-ffi.sh full
+```
+
+The script builds release static libraries for both targets, generates the Swift bindings with the crate's `uniffi-bindgen` binary (feature `bindgen`), and writes `apps/ios/Packages/YapPolish/YapStackMobileFFI.xcframework` plus `Sources/YapPolish/yapstack_mobile_ffi.swift`. Both are gitignored. It honours `CARGO_TARGET_DIR`.
+
 ## Building the DMG
 
 ```bash
