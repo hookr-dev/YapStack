@@ -25,6 +25,9 @@
 > (§13); its §14 lists every place the implementation departs from this spec (e.g. the
 > §10 session store on Windows, the unimplemented §4.3/§4.4 flows, the §7.5 recovery
 > gap). This spec stays normative for every construction it defines.
+>
+> **Draft in this file:** §15 (device pairing, amendment A11) is a proposal under review.
+> It is not normative and nothing in it is built.
 
 ---
 
@@ -774,6 +777,9 @@ it on bootstrap; it cannot forge it (no vault key).
 
 ### 7.5 New-device bootstrap ceremony (LOCKED)
 
+> A second way to add a device, by a one-time code, is proposed in §15 (A11, draft). Until
+> it is ratified this section is the only ceremony.
+
 **First-device special case (self-enrollment).** The account's **first** device does
 not run this ceremony — there is no existing device to approve it. At signup it
 **authors the initial signed roster itself** (§3.2, C2): one device, `counter = 0`,
@@ -1274,3 +1280,534 @@ unwrap under a different part_id OR a different epoch_u32 → fails (identity/an
 - [ ] First device self-enrolls (signed roster, epoch 0); new devices re-anchored via approval ceremony with out-of-band roster-fingerprint + epoch check (C2).
 - [ ] All §13 KAT vectors reproduced in CI on both stacks (parity gate).
 ```
+
+---
+
+## 15. Device pairing (amendment A11, DRAFT)
+
+> **Status: draft for review. Nothing here is built, ratified or normative yet.** Until the
+> owner accepts it and an independent review is recorded, §7.5 stays the only way to add a
+> device, and no code may be written against this section. MUST and SHOULD below describe
+> what the amendment would require. Claims are numbered PC1 to PC20 and tested in §15.13.
+> Open decisions are numbered PD1 to PD8 and listed in §15.2.
+
+Pairing adds a device without typing a relay address, an email or a password. The device
+the user already trusts shows a one-time code. The new device reads it. The new device then
+shows a short number, the user types that number on the trusted device, and the trusted
+device sends what the new one needs through an encrypted channel.
+
+Names used below: **T** is the trusted device, **N** is the new device, and the **code** is
+the QR or the pasted link. They carry the same bytes.
+
+### 15.0 Problems with the starting direction
+
+The agreed direction was: T shows a code with the relay address, a session id and a one-time
+public key; N shows two digits; they are typed on T. Five parts of that needed changing or
+need saying plainly.
+
+1. **Digits taken straight from the channel do not work.** If someone can replace the code
+   before N reads it, they can sit between the two devices and keep trying keys until both
+   sides show the same digits. In a simulation of exactly this flow the attack succeeded
+   300 times out of 300, after about 100 tries each. Four digits did not help: 20 out of 20,
+   in under two seconds each. The digits need a commitment step (§15.6). With it, the same
+   attack succeeded 184 times in 20,000, which is the 1 in 100 that chance gives.
+2. **The scam is moved, not removed.** T never reads a code, so nobody can trick a
+   signed-in device into admitting a stranger by scanning. The reverse is still possible: a
+   stranger sends *their* code, and the user's new computer joins the **stranger's** account.
+   If that computer already has a library, turning sync on would upload it to them. No
+   cryptography stops this, because the stranger really is the account holder. §15.4 step 12
+   and PD6 limit it.
+3. **An unlocked computer becomes enough to add a device.** Today an attacker at an unlocked
+   computer also needs the password. If a paired device needs no password, the check on T
+   ("confirm it's you") is the only thing in the way. It is a security control and not a
+   courtesy (PD4).
+4. **"The code holds no key" is not quite true.** It holds a public key, and this draft adds
+   a one-time secret (PD3). Accurate wording is: the code holds no password and nothing that
+   unlocks your notes.
+5. **"Nothing can be read before approval" means two different things.** With pairing it is
+   enforced by cryptography: N has no key until the digits match. With a password sign-in
+   it can only be a rule the relay follows, because the password already unlocks the vault
+   key. A dishonest relay can ignore that rule (PD2).
+
+### 15.1 What exists today, and what pairing replaces
+
+| Today (§3.2, §7.4, §7.5) | With pairing |
+|---|---|
+| The user types the relay address, email and password on N | N reads the code. The user confirms the relay's host name |
+| N proves the password to the relay with `auth_key` | N never handles the password and sends no `auth_key` |
+| N gets the vault key by unwrapping `wrapped_vault_key_password` | T sends the vault key through the channel after the digits match |
+| N trusts the first salt, epoch and roster the relay serves (§7.4 C2, §3.3) | T sends those values. N rejects a relay that disagrees |
+| The relay lists N as `pending`, and T finds it there by fingerprint | T learns N's key from the channel. N is not on the relay until T enrols it |
+| The user compares 16 characters on both screens and ticks a box | The user types two or four digits |
+| A `pending` device can download the account's ciphertext, and it already holds the vault key | N has no key and no relay access until it is enrolled |
+
+Signing in with the password, approving by comparing codes (§7.5) and recovering with the
+recovery code (A7) all stay. Pairing is a second way in. The app never switches from one to
+the other by itself.
+
+### 15.2 Open decisions
+
+The owner has not confirmed any of these. The rest of the section is written as if every
+recommendation were accepted.
+
+| # | Question | Recommendation and reason |
+|---|---|---|
+| **PD1** | Does a paired device need the password? | **No, provided PD4 is accepted.** Asking for it would stop an attacker who reaches an unlocked T. But it also means typing the account password into a device that was just pointed at a relay by a code, and a relay that receives `auth_key` can test guesses for weak passwords. If PD4 is rejected, the answer becomes yes. |
+| **PD2** | Can a device read anything before approval? | **No.** Pairing gives this by construction. For password sign-ins the relay must also refuse reads from devices that are not active. This reverses the 2026-09-10 decision in SYNC_SPEC §15.B. The app must not describe it as protection from the relay itself. |
+| **PD3** | Does the code carry a one-time secret as well as the public key? | **Yes.** A recording of the pairing then stays safe even if X25519 is broken later, as long as the recorder never saw the code. Everything else the relay stores depends only on symmetric keys and hashes for its secrecy, so without this, pairing would be the first place where breaking X25519 exposes the vault key. It costs 32 bytes. |
+| **PD4** | What counts as "confirm it's you" on T? | **A fingerprint or face check, or the account password.** The computer's login password or PIN must not count, because someone who watched it being typed would pass. If the enrolled fingerprints or faces changed since the last check, ask for the account password, because someone who knows the login password can add their own. On Windows, use the account password until it is tested whether the system prompt can be limited to biometrics. |
+| **PD5** | How many digits? | **Two when scanning, four for a link.** Replacing a QR on a screen in front of the user is hard. Replacing a link in a chat is what a compromised chat account can do, and the prize is the whole library. Four digits turn 1 in 100 into 1 in 10,000 for two more key presses. |
+| **PD6** | What if N already has notes? | **Ask again before they are uploaded,** naming the relay, the email and the number of notes. This is the only protection against joining a stranger's account. |
+| **PD7** | Can a paired device sign in with its device key at any time? | **No, once, within 10 minutes of enrolment.** A permanent device-key sign-in would let every device back in after a password change, which is meant to sign them out (A9). |
+| **PD8** | Must key rotation (§4.4) and a replaceable recovery code ship first? | **Not for computers. Do both before phone pairing.** Phones are lost more often, and phone sync does not exist yet, so this delays nothing. See §15.10. |
+
+### 15.3 The code
+
+```
+code_bytes = LP(code_version(1) = 0x01,
+                mode(1),                # 0x01 scan, 0x02 link
+                relay_url,              # ASCII, at most 255 bytes, as normalised by the client
+                session_id(16),         # CSPRNG, made by T
+                t_pub(32),              # X25519 public key, made for this session only
+                code_secret(32))        # CSPRNG, made for this session only (PD3)
+
+code_text  = "YAPSTACK-PAIR-1." || base64url_nopad(code_bytes)
+```
+
+- The code holds no email, password, account id, token, vault key or recovery code.
+- Everything in it except the relay address is new for each code and never reused.
+- `code_text` is deliberately not a URL. There is no registered scheme, so no web page or
+  other app can open the pairing screen. A chat app has nothing to preview, and a click
+  cannot send it to a browser. N accepts it only from its own scanner or its own paste box.
+- The scanner accepts only mode `0x01` and the paste box only `0x02`.
+- N rejects unknown versions ("update this app"), extra bytes, wrong lengths and addresses
+  the typed sign-in would reject. N sends nothing until the user accepts the host name.
+- T refuses to make a code when its own relay address is a loopback address, because no
+  other device can reach it.
+- When T copies a link it SHOULD ask the system to leave it out of clipboard history, and
+  clear the clipboard at the end of the session if it still holds that link. On Windows the
+  clipboard formats for this are documented (`CanIncludeInClipboardHistory`). This is best
+  effort. Safety rests on the code expiring and working once.
+
+### 15.4 Message flow, and what each side checks
+
+Messages travel through a small mailbox on the relay (§15.8). N writes M1, M3 and M6, and T
+writes M2, M4 and M5. Each slot can be written once.
+
+| Step | Who | What happens | What is checked. Any failure ends the session |
+|---|---|---|---|
+| 1 | T | The user opens Add device | T is active in its own verified roster, sync is on, the user passes the PD4 check, and the relay supports pairing |
+| 2 | T | Makes `session_id`, the key pair, `code_secret` and a random `r_T(32)`. Opens the mailbox, shows the code, starts a 5-minute limit | |
+| 3 | N | Reads the code and shows the relay's host name | The §15.3 rules. The user accepts the host. N is not signed in to another account |
+| 4 | N → T | **M1**: first handshake message, empty payload | T: the handshake authenticates. This proves the sender had the code |
+| 5 | T → N | **M2**: second handshake message. Payload `c_T = SHA-256(LP("yapstack.pair.commit.v1", r_T))` | N: the handshake authenticates. This proves the sender holds T's private key |
+| 6 | N → T | **M3**: `LP(0x03, r_N(32), client_id, ed25519_pub, label, platform, device_sig)` | T: lengths, `label` at most 64 bytes with control and direction characters removed, `device_sig` valid (below), and `client_id` not already in the roster with another key |
+| 7 | T → N | **M4**: `LP(0x04, r_T)` | N: `SHA-256(LP("yapstack.pair.commit.v1", r_T))` equals `c_T` |
+| 8 | N | Shows the digits (§15.6) | Nothing is shown before step 7 passes |
+| 9 | T | Asks for "the number on the new device". If that device shows an error or no number, the user should cancel | The typed number equals T's own. One try |
+| 10 | T | Fetches and verifies the current roster as in §7.5, adds N with the key from **M3**, signs `counter + 1`, uploads it with the enrolment (§15.8) | The existing approval checks, and the relay accepted the upload. A 409 is retried once, as today |
+| 11 | T → N | **M5**: the grant (§15.7) | N: shape and version. If N has an older anchor for this account, the grant must not contradict it or be older |
+| 12 | N | Signs in with its device key (§15.8), checks the relay against the grant, asks the PD6 question if it has notes, then saves the session with sync off | The §15.7 checks |
+| 13 | N → T | **M6**: `LP(0x06)` | T shows "Added". Without M6 it says the device was added but has not finished |
+
+```
+device_sig = Ed25519.sign(N_device_sk, LP("yapstack.pair.device.v1", h, client_id(16),
+                                          ed25519_pub(32), label, platform))
+```
+
+`h` is the Noise handshake hash, so the signature is useless in any other session.
+
+Rules for the whole session:
+
+- **One attempt.** T performs one handshake per code and N performs one per reading. A wrong
+  digit, a message that does not authenticate, an out-of-order message or the time limit ends
+  it. Neither side retries, and a new attempt needs a new code.
+- **T decides when it is over.** Closing the window, locking the screen, sleep, quitting or
+  the time limit makes T erase its keys. After that no message can continue the session,
+  whatever the relay says.
+- **The digits never leave the two screens.** T compares them locally and never tells N or
+  the relay what was typed.
+- **The vault key is sent only in M5**, after the digits matched and the relay accepted the
+  roster.
+- **N keeps the grant in memory** and writes nothing until step 12 passes. If sign-in fails
+  it erases the grant.
+- **T counts unfinished sessions.** A session that reached M3 and did not finish counts as a
+  failure, even if it looks like a network error, because an attacker who can see the digits
+  will not match can hide it that way. After 3 in an hour T stops offering codes for an hour
+  and says someone may be interfering. The count survives a restart.
+
+The relay cannot make T show a prompt. T listens only while the user has the window open.
+
+### 15.5 The channel
+
+**`Noise_NKpsk0_25519_ChaChaPoly_SHA256`** (Noise Protocol Framework, revision 34), from a
+maintained library. N is the initiator and T the responder.
+
+```
+static key of T  = t_pub            (made for this session, never T's device key)
+psk              = code_secret
+prologue         = LP("yapstack.pair.prologue.v1", code_version, mode, relay_url, session_id)
+```
+
+- **Why NK.** N knows T's key before it starts, because it read it from T's screen. N has
+  nothing T could know in advance, so the handshake leaves N unauthenticated. The Noise
+  specification gives messages from N source level 0 ("may have been sent by any party").
+  The digits close that gap, so T sends nothing secret before they match.
+- **Why psk0.** M1 already needs the one-time secret, so a party without the code fails at
+  the first message (PC1).
+- **The prologue** ties the channel to the relay address, the session and the mode. An
+  edited code makes the handshake fail (PC2).
+- **This does not change §1.1.** Content and stored keys still use XChaCha20-Poly1305 with
+  random nonces. The channel uses ChaCha20-Poly1305 with Noise's counters, which is safe
+  here because two parties use fresh keys for at most four messages. Nothing sealed by the
+  channel is stored as content.
+
+**Libraries compared** (registry, repositories and advisories read on 2026-12-13):
+
+| Library | Maintained | Independent audit | Licence | Verdict |
+|---|---|---|---|---|
+| [`snow`](https://github.com/mcginty/snow) 0.10.3 (Noise) | Yes, released 2026-12-01 | Trail of Bits, January 2024, with a fix review in March: 1 medium, 1 low, 8 informational; 8 resolved. [Report linked from its README](https://github.com/mcginty/snow#security). It covers an earlier commit, not 0.10 | Apache-2.0 or MIT | **Recommended** |
+| [`hpke`](https://github.com/rozbb/rust-hpke) 0.15.3 (RFC 9180) | Yes, released 2026-12-13 | No paid audit, by its own README. Cloudflare reviewed version 0.8 | MIT or Apache-2.0 | Good library, wrong shape. HPKE seals in one direction, so we would have to design the two-way handshake and its transcript |
+| [`clatter`](https://github.com/jmlepisto/clatter) 2.3.0 (Noise, post-quantum) | Yes, released 2026-08-30 | None, by its own README | MIT | Revisit if it is audited |
+| [`noise-protocol`](https://github.com/sopium/noise-rust) 0.2.1 | Slow: 0.2.0 in 2023, 0.2.1 in March 2026 | None found | Unlicense | No advantage over `snow` |
+| [`crypto_box`](https://github.com/RustCrypto/nacl-compat) 0.9.1 | Last stable release 2023 | Cure53, version 0.7.1 | Apache-2.0 or MIT | Encrypts single messages. We would have to design the handshake |
+| [`spake2`](https://github.com/RustCrypto/PAKEs) 0.4.0 | Last stable release 2023 | None: "never received an independent third party audit" | MIT or Apache-2.0 | Suits a short typed code. Ours carries 256 bits, so it is not needed |
+
+All of these licences can be used in an AGPL-3.0 project.
+
+Conditions on `snow`:
+
+- **0.10.3 or later.** On 2026-12-01 the project published GHSA-hxgq-9wwm-g797 (medium, nonce
+  reuse when a failed write is retried), GHSA-5396-6p4r-5hxg and GHSA-wgf2-rcv2-vhhr (both
+  low). 0.9.7 carries the fix for the first only. Three advisories in one day is also a sign
+  that more people are looking, so dependency alerts for it must be acted on.
+- **Never retry on the same handshake state.** Any error drops it. The one-attempt rule
+  already requires this, and it avoids the first advisory's failure even if it comes back.
+- **Pass keys as fixed-size arrays,** which rules out the second advisory's wrong lengths.
+- **It does not erase its keys from memory.** The audit lists this as unresolved
+  (TOB-SNOW-8), and the 0.10.3 source still has no zeroing. See §15.12.
+- It adds second copies of `curve25519-dalek` (5.x), `chacha20poly1305` (0.11) and `sha2`
+  (0.11) next to the versions already used. That is a cost in size and review, not a conflict.
+
+**What we still compose ourselves.** Noise does not include the digits. §15.6 is a published
+method built from SHA-256 and HKDF, with no new primitive, but putting it together is our
+work. It is the first thing an independent reviewer should check.
+
+### 15.6 The digits
+
+```
+c_T     = SHA-256(LP("yapstack.pair.commit.v1", r_T))            # sent in M2
+okm(8)  = HKDF-SHA256(salt = h, ikm = LP(r_T, r_N), info = "yapstack.pair.digits.v1", L = 8)
+digits  = u64be(okm) mod 100        (mode 0x01, shown as two digits, "07" included)
+digits  = u64be(okm) mod 10000      (mode 0x02, shown as four digits)
+```
+
+This is a short authentication string with a commitment, the method of Vaudenay (CRYPTO
+2005) and of ZRTP (RFC 6189 §4.4.1.1). T fixes `r_T` before it sees `r_N`, and N releases
+`r_N` only after it holds T's commitment. Someone between the devices must fix their own
+values before the last honest random value appears, so they get one blind guess. The modulo
+bias is below 2⁻⁵⁰. This is an argument and a simulation, not a formal proof.
+
+**What the digits protect against.** Each needs an attacker who has seen or replaced the code.
+
+| Situation | Two digits | Four digits |
+|---|---|---|
+| The relay alone, without the code | Never reaches the digits. It fails at M1 | Same |
+| Someone copied the code and connected first | The user's device shows an error and no number. The attacker wins only if the user types a number anyway: 1 in 100 for a random one | 1 in 10,000 |
+| Someone **replaced** the code and relays between both devices | 1 in 100 per session | 1 in 10,000 per session |
+| Same, with three sessions (the hourly limit) | 2.97% | 0.03% |
+| Same, with ten sessions | 9.56% | 0.10% |
+
+**What they do not protect against.**
+
+- A user who is persuaded to type a number an attacker tells them.
+- The user's new device joining an attacker's account (§15.0 item 2).
+- Malware on either device, or an attacker at an unlocked T who passes the PD4 check.
+- They are not a password. Anyone may learn them once the session is over.
+
+The user **types** the digits because a yes or no question is easy to approve without looking.
+
+### 15.7 What is handed over, and N's trust anchor
+
+```
+grant = LP(0x05, grant_version(1) = 0x01, tenant_id(16), email, vault_key(32),
+           vault_key_epoch(u32be), salt_enc(16), roster_counter(u64be), roster_fingerprint)
+```
+
+`roster_counter` and `roster_fingerprint` (§7.5.5) describe the roster T signed in step 10,
+which already lists N. Nothing else is handed over: no password, `auth_key`, `master_key`,
+recovery code, token, or device key of T. N keeps its own device key and its own tokens.
+
+N treats the grant as its **account anchor**. Before saving anything it checks the relay's
+sign-in answer against it, and stops if any of these is false:
+
+- `tenant_id`, `salt_enc` and the account email are equal to the grant.
+- The served roster's signature verifies with the key derived from `vault_key` (§7.2).
+- The roster's epoch is not lower than the grant's, and its counter is not lower. At the same
+  counter the fingerprint is equal.
+- The roster lists N's `client_id` with N's own public key.
+
+This closes, for paired devices, the two places where a first sign-in has to trust the relay:
+the stale roster (§7.4 C2) and the substituted salt (§2.1, §3.3). One limit remains. T can
+only pass on what T knows. If the relay has been hiding a newer roster from T, N inherits
+T's older view until either device sees the newer one.
+
+### 15.8 Relay changes
+
+Pairing needs a relay update. All changes are additive.
+
+| Change | Rules |
+|---|---|
+| `GET /sync/info` adds `pairing: 1` | A missing field means pairing is not supported |
+| `POST /pair/session` | Active device only, per-(tenant, IP) limit. Takes the `session_id`, and the current `auth_key` when T used the account password for PD4. A new session replaces that device's previous one |
+| `PUT /pair/message`, `GET /pair/message` | One write per slot, at most 4 KiB. N needs only the session id, with per-IP limits. Writing T's slots needs the token of the device that opened the session. Reads wait up to 25 s |
+| `DELETE /pair/session` | T cancels |
+| `PUT /devices/roster` adds `paired_device` and `enrol_proof` | Active callers only, never on the A7 recovery path, never together with a removal. The device must be listed in `active_devices`. The row becomes `active` in the same transaction as the roster, with a one-time `pairing_grant_at`. A `client_id` with another key or another account is refused (409) |
+| `POST /auth/pair/finish` | Signs N in with its device key (below). Per-IP limit. Every failure is the same 401 |
+| Reads need an active device (PD2) | Pull, completeness, stream, snapshot and audio refuse `pending`, `revoked` and device-less tokens. An open stream ends when its device stops being active. `GET /devices` and `GET /devices/roster` stay open, because a waiting device needs them |
+
+The mailbox lives in memory, like the rate limiter. It is never written to the database, so
+pairing messages do not reach backups. A session is dropped after 5 minutes, or a minute
+after M6. A relay restart ends it. The session id travels in a header and not in the path, so
+proxy access logs do not collect it.
+
+When T uses the account password for PD4, the relay answers a correct `auth_key` with the
+password-wrapped vault key, as sign-in does. T accepts the password only if that wrap opens
+to the vault key T already holds. Otherwise a dishonest relay could wave through any password
+typed by someone at an unlocked T.
+
+```
+enrol_proof  = Ed25519.sign(T_device_sk, LP("yapstack.pair.enrol.v1", tenant_id(16),
+                   approver_client_id(16), client_id(16), ed25519_pub(32), counter(u64be)))
+signin_proof = Ed25519.sign(N_device_sk, LP("yapstack.pair.signin.v1", nonce(32),
+                   client_id(16), ed25519_pub(32), email_lower))
+```
+
+- **`enrol_proof`** is checked against T's stored key. Without it, a stolen 15-minute access
+  token would be enough to enrol a device that keeps relay access for good.
+- **`signin_proof`** uses the single-use nonce from `POST /auth/login/begin` (A10). The relay
+  consumes the nonce and `pairing_grant_at` (valid 10 minutes, one use), checks the proof
+  against the **stored** key, and returns tokens bound to `client_id`, the tenant id, the
+  account email, `salt_enc` and the signed roster. It does not return a wrapped vault key.
+- T never asks the relay for N's tokens. That would put N's credentials in T's hands and
+  break the A10 rule that a token names the device that proved its key.
+
+**What a dishonest relay can do**
+
+| It can | Result |
+|---|---|
+| Drop, delay, reorder or repeat messages, or claim the session ended | Pairing fails or times out. Nothing is revealed |
+| Change or replace a message | The channel rejects it and the session ends |
+| Connect as N itself | It has no code, so M1 fails |
+| Put its own device in the device list | T takes N's key from the channel and membership from the signed roster, so it is never signed in |
+| Say it accepted the roster when it did not | N holds the vault key, which the user approved, but refuses the old roster and reports it |
+| Serve N an old roster, another salt, another account or another email | N compares with the grant and stops |
+| Pretend it does not support pairing | The user is offered password sign-in, with today's weaknesses (§3.3). It is always the user's choice |
+| See that a pairing happens, when, between which IP addresses, and message sizes | Accepted. It already sees sign-ins |
+
+### 15.9 Threats and results
+
+| Threat | Result | What is left |
+|---|---|---|
+| **Malicious relay** | Cannot read the grant, join, or change it (PC1, PC3, PC9) | It can block pairing |
+| **Relay records everything now, breaks X25519 later** | Still needs `code_secret`, which it never saw (PC4) | Not covered if the recorder also saw the code, for example a chat provider that also runs the relay |
+| **QR photographed or shown in a shared screen** | Expires in 5 minutes and works once. If the photographer connects first, the user's device shows an error instead of a number, and a wrong number ends it (PC5, PC6) | A user who types a number anyway: 1 in 100. A user who is talked into it |
+| **Link leaked** through chat or clipboard history | Same as a photograph. After use, cancel or expiry it is worthless (PC6, PC7) | Same, at 1 in 10,000 |
+| **Link replaced** by someone who controls the chat | The commitment leaves one blind guess (PC8) | 1 in 10,000 per session, at most 3 an hour |
+| **Wrong device approved** | T signs only the key that came through the channel whose digits matched. T then shows the name and offers Remove. Other devices show "a device was added" from the signed roster | The name is chosen by the new device, so T shows it only after the digits match |
+| **Replay** of old messages, enrolments or sign-ins | New keys per session, the counter inside `enrol_proof`, single-use nonce and grant (PC10, PC11) | None known |
+| **Two new devices race for one code** | The first takes the slot. The other says the code was already used. T talks to one device only (PC5) | The user makes a new code |
+| **Two trusted devices pair at once**, or pairing meets a removal | The roster counter lets one win. The other verifies the new roster and retries once. A removed T is refused (PC12) | A second conflict means starting again |
+| **Guessing the digits** | One try per session and 3 unfinished sessions an hour (PC6, PC13) | The table in §15.6 |
+| **T stolen while unlocked** | The PD4 check stops a new device being added (PC14) | The thief can read what is on T. Someone who can pass the PD4 check can add a device |
+| **T's access token stolen**, without its keys | Cannot sign a roster or an `enrol_proof` (PC11) | Ciphertext for up to 15 minutes, as today |
+| **Stranger's code opened on the user's new device** | The user sees the relay host, then the email as both T and the relay report it, then a question before existing notes are uploaded (PC15) | A user who accepts all of that. **This is social, not cryptographic** |
+| **Malware on T or N** | Not defended. It can read the vault key already | Unchanged from today |
+
+### 15.10 Removing a device, the recovery code and a forgotten password
+
+**Removing a paired device** works as today (SYNC_SPEC §5.7). The relay refuses it at once,
+and with PD2 that includes reads. It cannot use its device key to return (PD7), and whoever
+holds it may not know the password. That is better than today, where knowing the password is
+enough to come back as a reader. Three limits do not change:
+
+- It keeps the notes it already has.
+- It keeps the vault key. Until §4.4 rotation is built, the removed device together with the
+  relay, or with a copy of the relay's database, can read notes written **after** the removal.
+- Devices that a stolen T added before it was removed stay on the account. The Remove dialog
+  MUST list the remaining devices and ask the user to check them. It must not filter by
+  `added_at`, because the thief's T signed that date.
+
+**A device that never had the password:**
+
+| Event | What happens |
+|---|---|
+| Removing another device from it | Asks for the account password, as on any device. It has `salt_enc` from the grant, so this works |
+| Password changed elsewhere | Signed out like every other device (A9). It comes back with the new password or by pairing again. Its notes and vault key stay |
+| Offline for more than 30 days | Same |
+| Password forgotten, recovery code available | Recovery works from any device (A7), then a new password can be set |
+| Password forgotten, recovery code lost, one device still working | Notes stay readable and new devices can still be paired. **No device can be removed and the password cannot be changed.** When the last device is gone, the data is lost |
+
+The last row exists today, but pairing makes it more likely. People who never type their
+password will forget it, and a paired device never showed them the recovery code. An active
+device that holds the vault key could safely make a new recovery code after the PD4 check,
+but the relay has no rule that allows it. That needs its own amendment, and PD8 asks for it
+before phones. Until then the Sync page SHOULD ask from time to time whether the user still
+has the recovery code.
+
+### 15.11 Older apps and relays
+
+| Case | Result |
+|---|---|
+| New T, old relay | "Update the relay to add devices this way." Password sign-in is offered as a separate choice, never started automatically |
+| New relay, old apps | No change. They never see the new routes |
+| Old device already on the account | Accepts the new roster, because the roster format (§7.3) does not change. It sees the paired device like any other |
+| Old app as the new device | It cannot read the code. The user signs in with the password |
+| Unknown `code_version`, `mode` or `grant_version` | Refused with "update this app". Nothing is guessed |
+| Old app waiting for approval on a new relay | Reads are refused until it is approved. Current apps do not sync while waiting, so nothing visible changes |
+| Sign-in from before A10, without a device | Could read until now, and is refused after PD2 |
+| Relay restored from an old backup | The paired device may be missing and the roster older than its anchor. It refuses the older roster, as every device does. Pair it again after another device has repaired the roster |
+
+### 15.12 Logs, screens and memory
+
+- **Never logged, on either device or the relay:** the code or any part of it, the session
+  id, digits typed or shown, random values, keys, proofs, the grant, message bodies, the
+  email, device names.
+- **Logged:** the step reached and a fixed reason such as `expired`, `cancelled`,
+  `wrong_digits`, `bad_message`, `relay_refused`. The relay counts outcomes without account
+  or address.
+- Types that hold secrets have no `Debug` output. Analytics get no pairing events.
+- On T the code text and typed digits pass through the webview, because it draws them. On N
+  the pasted code does. The vault key, the random values and the channel stay in Rust. The
+  number of failures and the time limit are enforced in Rust.
+- The app SHOULD ask the system to hide the pairing window from screen capture. This is best
+  effort and no claim depends on it.
+- Our own buffers are zeroised (§10). `snow` does not clear its keys, so T's one-time key may
+  stay in freed memory until it is overwritten. Someone who can read T's memory can already
+  read the vault key there. The added risk is for a recorded pairing, and only briefly.
+
+### 15.13 Test plan
+
+Each claim has a test that fails if the claim is false. For each one the author MUST also
+remove the guard once, see the test fail, and say so in the pull request. "Hostile relay" is
+a test relay that can drop, delay, repeat, reorder, swap, flip or invent any message or
+answer. It runs against the real client code.
+
+| Claim | Test that would fail if it were false |
+|---|---|
+| **PC1** Without the code nobody gets past M1 | A hostile relay sends M1 made with a wrong secret, a wrong `t_pub`, random bytes and an M1 from another session. T must end each session without asking for digits |
+| **PC2** An edited code fails | Change each field of the code in turn. The handshake must fail every time |
+| **PC3** A changed, dropped, repeated or reordered message reveals nothing and ends the session | For each of M1 to M6, every hostile action and a flip of every byte. Neither side continues, N saves nothing, and T's roster is unchanged before step 10 |
+| **PC4** The channel depends on `code_secret` | Known-answer test: the same keys with another secret give different M3 to M5. A test that has both private X25519 keys but not the secret must fail to decrypt |
+| **PC5** One handshake per code | Two new devices use one code at the same moment, in both orders. Exactly one gets M2. Repeat with a hostile relay that delivers both M1 messages to T |
+| **PC6** One try at the digits, and a wrong one shares nothing | Enter each of the 99 wrong values. No roster upload, no M5, and the right digits are refused afterwards |
+| **PC7** Closing, locking, sleeping or 5 minutes ends it on T | For each event at each step, a hostile relay keeps the mailbox open and delivers valid messages. T must not continue. Uses an injected clock |
+| **PC8** A replaced code wins only by chance | An attacker between T and N, allowed to choose values in any order the protocol permits, over 100,000 simulated sessions with a fixed seed. Success must be within 5 standard deviations of 1 in 100. The same attacker against a build without the commitment must win more than 90% of the time, which shows the test can detect the flaw |
+| **PC9** T never signs a key the relay supplied | A hostile relay lists another key for N's `client_id`, and an extra device. The signed roster must hold only the old members and the M3 key |
+| **PC10** Nothing from one session works in another | Record a full session and replay each message, `device_sig`, `signin_proof` and `enrol_proof` in a second one. All are refused |
+| **PC11** Enrolment needs T's device key, and sign-in works once | Real relay and Postgres: a valid token without `enrol_proof`, with another device's proof, or with an old counter is refused. `pair/finish` twice, after 10 minutes, with another key, and twice at once: one success at most |
+| **PC12** Races leave one valid roster | Two pairings at once, and a pairing against the removal of T and of N, stopped at each step with hooks. The roster verifies, the counter moves by one each time, and a removed device is never active |
+| **PC13** Unfinished sessions count | Three sessions dropped after M3 by a hostile relay. The fourth code must be refused |
+| **PC14** No code without the PD4 check | Call the command directly, without the window, with the check failed, cancelled, unavailable and stale. No session is created. With a hostile relay that accepts every password, a wrong one must still fail. Check by hand on a Mac and on Windows that the login password or PIN is not accepted |
+| **PC15** Existing notes are not uploaded without a separate yes | Pair a device that has notes and answer no. Nothing is pushed, checked at the relay. If the relay's email differs from the grant's, N stops |
+| **PC16** N rejects a relay that disagrees with the grant | A hostile relay serves a validly signed older roster, a lower epoch, the same counter with another roster, another salt, tenant or email, and a roster without N. N stops and saves nothing |
+| **PC17** N gets the vault key only after digits and enrolment | Record the order of events over all flows. M5 never comes before both. A refused roster upload means no M5 |
+| **PC18** Only active devices can read (PD2) | Real relay: pull, completeness, stream, snapshot and audio with pending, revoked and device-less tokens give 403. A stream open during removal is closed. The test lists every route, so a new one must be classified |
+| **PC19** Secrets stay out of logs and storage | Pair with marked values for each secret, then search app logs, relay logs, the database, the settings and the crash report. Nothing is found |
+| **PC20** Old apps and relays fail clearly | The client against a relay without `pairing`, and the existing client test suite against the new relay. No automatic switch to password sign-in |
+
+Also required:
+
+- **Known-answer tests** for §15.14 in `crates/yapstack-crypto`, run on macOS and Windows, and
+  later from the iOS build of the same Rust code. One run of the vectors must come from an
+  implementation that does not use `snow`.
+- **Fuzzing** of the code parser, M3 and the grant. They read data from outside.
+- **An independent review** of this section before any code, and of the code before release.
+- **A test with people** who did not build it, including planted failures: someone else
+  connected first, a wrong number, a stranger's link. If anyone adds the attacker's device,
+  the design goes back for changes.
+
+### 15.14 Test vectors
+
+> Generated on 2026-12-13 by a throwaway program outside this repository using `snow` 0.10.3,
+> `hkdf` 0.12, `sha2` 0.10 and `ed25519-dalek` 2. A second implementation written from the
+> Noise specification in Python, without any Noise library, gave the same bytes. Random
+> values are fixed here only to make the output repeatable.
+
+```
+--- inputs (mode 0x01, relay_url "https://relay.example.com") ---
+t_priv                = 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+t_pub                 = 8f40c5adb68f25624ae5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f
+code_secret           = 404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+session_id            = a0a1a2a3a4a5a6a7a8a9aaabacadaeaf
+e_n_priv              = 606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f
+e_t_priv              = 808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f
+r_t                   = c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf
+r_n                   = e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff
+device seed           = 202122...3f (32 bytes, counting up from 0x20)
+client_id             = 22222222222222222222222222222222
+label, platform       = "Test phone", "ios"
+--- code and handshake ---
+code_bytes            = 000000010100000001010000001968747470733a2f2f72656c61792e6578616d706c652e
+                        636f6d00000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf000000208f40c5adb68f25624a
+                        e5b214ea767a6ec94d829d3d7b5e1ad1ba6f3e2138285f00000020404142434445464748
+                        494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f
+prologue              = 00000019796170737461636b2e706169722e70726f6c6f6775652e763100000001010000
+                        0001010000001968747470733a2f2f72656c61792e6578616d706c652e636f6d00000010
+                        a0a1a2a3a4a5a6a7a8a9aaabacadaeaf
+M1                    = 675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52fd4d085d6
+                        f89a5bd77935987a2ef5d2a6
+c_t                   = c17b9c9ca87f92f0154b56d5cdedbd90a86be2a7bf920d912ca7288d200bad22
+M2                    = 493e82fc74464a59268817623d2053c5eb8e2cc4a988b4fee179ec6b010d531ded10a85e
+                        6980da79859ec1eebdc4eb721ba5cf28cdd6228a8cdfbf5c77e37a0c0ec7191798cb2033
+                        bb220a4e607e619d
+h                     = 93506476a96dd40d5a54c0cd4ead9061a47e43a0eaf3981ab7670b9a212578b7
+--- channel messages ---
+device_pub            = 29acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7
+device_sig            = 8e23024248f484d61d7180abcdc9a58a1b95836c1e8fc0d7a19a6457d33d7756df70fdfa
+                        51c3e056e2fda340639ac04a213902eed4a27a6c00b0a47b950dae0a
+M3                    = 3c52c47bd594c708eb7bcef9c476f651dd5a704477fb8dcf5e499db76c81baec8a5bdd9b
+                        d112a69946a7fba942131c43de5ecb5b3a284dc9a204f120d2035df37b9c00b3e8f0d00a
+                        c3cb27f4c4ef1bfb42ebee95cbf30d8a2ff90f198c0cbd85769e2af37b47948985c46eaa
+                        f08d34c2cf082ed1b55ac61e097ba083642aa27e7af87212b5d1a72c15fc237aadeba95d
+                        93f597adf3eb9d69a6a0a09c6e2a66995efcb74d915bf52bd2b2d3157f3f4d5ad611ba97
+                        56b543e2a8aa4beafec4b0e8a31b93f9263d6b92b4d7
+M4                    = d04e9369e4b85d679cb723b6b97a219d4f43063d134ff9ddad99c7174975f839d72d5174
+                        742009055f842f2c4abc63b48b92cb2b6eb7c42515
+digits_okm            = 9983503d41fc3624   -> digits "52"
+--- grant: tenant_id 11..11, "user@example.com", vault_key 1011..2f, epoch 0,
+    salt_enc 9091..9f, roster_counter 7, roster_fingerprint "ABCDEFGHIJKLMNOP" ---
+grant_plain           = 000000010500000001010000001011111111111111111111111111111111000000107573
+                        6572406578616d706c652e636f6d00000020101112131415161718191a1b1c1d1e1f2021
+                        22232425262728292a2b2c2d2e2f00000004000000000000001090919293949596979899
+                        9a9b9c9d9e9f000000080000000000000007000000104142434445464748494a4b4c4d4e
+                        4f50
+M5                    = ed230806801f31747a136b5e7e799a77aad65ac0f008ff739dc64773af4a367dbb80df00
+                        18c2223f64fd1734f29b9ab7676c51d22525164c3eb157a0c68e763b93a94f6b187e1033
+                        393c69e582fe67790631839c14710371a7b015c1ec37cf81109490bafcb1b1738056925a
+                        37cb9bcd47c43f7af6ace5cd08262e5b7e3e03c9da06bf3d609e54aa56420479b8343572
+                        0cfa5fac288a07d28d02a0b66c5667c704b2
+M6                    = b9458be1e38eaaa1748afeb6ec97f7945353176173
+--- proofs: approver seed 5051..6f, approver_client_id 33..33, counter 7,
+    nonce 3031..4f, email "user@example.com" ---
+approver_pub          = 3f7708d5f5cc2bc633b59d2b3a2ed92e7479220c6f08ade208bebcd8580ab93b
+enrol_proof           = 401644283c7c6ec0da6a7999fe8504d4065db7407558451e281a77591c1a9cc4766a5fe7
+                        a8e55efa282a3c7e205f462d88dcb779190bbce9994612f5e4ad5500
+signin_proof          = 1bc32e5a691bf1d1bb08539666e845c89f9166d15d95d60fbc0ec7a372160e3df3c43808
+                        bf8ad5e1e1d3c7f4cbd1cd2548eece803baae3fce98dc14cff399d0f
+--- same inputs with mode 0x02 (link) ---
+M1                    = 675dd574ed7789310b3d2e7681f3790b466c773b1521fecf36577958371ea52f6ccf7bb7
+                        59d2fd841d7d0e041021c556
+h                     = eb870015d2c6e8e8a373fadce84758af25fd08b4381c9c0f537612aba1003bea
+digits_okm            = ca453ca2634fedbc   -> digits "9436"
+```
+
+### 15.15 References
+
+- T. Perrin, *The Noise Protocol Framework*, revision 34: §7.5 and §7.7 (NK), §9 (psk), §11.2
+  (handshake hash).
+- S. Vaudenay, *Secure Communications over Insecure Channels Based on Short Authenticated
+  Strings*, CRYPTO 2005.
+- RFC 6189 (ZRTP) §4.4.1.1, hash commitment for short authentication strings.
+- RFC 5869 (HKDF), RFC 7748 (X25519), RFC 8032 (Ed25519), RFC 8439 (ChaCha20-Poly1305),
+  RFC 9180 (HPKE).

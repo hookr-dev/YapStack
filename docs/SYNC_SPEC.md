@@ -66,6 +66,7 @@
 | Change password (from Account, or offered right after a recovery sign-in) | Shipped | `sync_change_password`, CRYPTO_SPEC §4.3 + A9 |
 | Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, tile "Remove" |
 | Regenerate the recovery code; rotate the vault key | **Not built** | — |
+| Add a device by scanning a code or pasting a one-time link | **Not built**; design draft under review | CRYPTO_SPEC §15 (A11) |
 | Sync settings or AI connection keys across devices | **Not built**; not planned (§4.5, §15.H) | — |
 | Share a note by private link | **Not built**; tables only | — |
 | Bootstrap a large library from a snapshot instead of replaying history | **Not available in the app**; server routes + engine seam exist (§14 D10), design proposed (§15.F) | — |
@@ -354,6 +355,9 @@ transparently (re-checking the salt), and retries a 401 once before reporting
   `counter + 1` at the current epoch, `PUT /devices/roster` with `active_devices`;
   retry once on 409.
 - The waiting device notices `!isSelfPending` on its next poll and advances.
+
+A second ceremony that uses a one-time code is proposed in CRYPTO_SPEC §15 (A11, draft). It
+would add relay routes next to these and leave this ceremony in place.
 
 ### 5.5 Recovery
 
@@ -1057,6 +1061,8 @@ The relay rejects `POST /sync/push` and `POST /audio/presign` when the token's
 `client_id` row is `pending`; `GET /sync/pull` and `GET /audio/part/{id}` stay open per
 §7.5 step 3. The later slices put `POST /snapshot/presign` and `PUT /auth/password`
 behind the same gate. A stolen password alone can no longer write to the relay.
+*Draft, not decided:* CRYPTO_SPEC §15 (A11, PD2) proposes refusing reads from devices that
+are not active, which would reverse the part of this decision that leaves pull open.
 
 **C. Password change — DONE (slice 2, CRYPTO_SPEC §4.3 + A9).** `PUT /auth/password`
 with the new `auth_key` and password wrap; `salt_enc` retained (A9) so every device's C3
