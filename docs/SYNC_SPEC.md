@@ -341,7 +341,7 @@ transparently (re-checking the salt), and retries a 401 once before reporting
 ### 5.4 Approval ceremony
 
 - While sync is off no drain renews the access token, so the status and the approval check
-  do, one renewal at a time.
+  do, one renewal at a time. If the relay refuses, the phase is `auth_expired`.
 - The waiting device polls status every 3 s and shows its own fingerprint plus
   "Security code XXXX-XXXX-XXXX-XXXX · key vN" (roster fingerprint + epoch, §7.5.4).
 - Every other signed-in device sees an amber "Approve new device" state, a persistent

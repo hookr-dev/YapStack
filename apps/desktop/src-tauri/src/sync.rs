@@ -5723,15 +5723,16 @@ async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> 
     .await
 }
 
+/// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
+const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
+
 /// [`http_get_devices`], first renewing an expired sign-in if sync is off. Once sync is on its
 /// drain does that, but a device can wait for approval much longer than an access token lasts.
 async fn devices_for_status(session: &Session) -> Result<DevicesResponse, String> {
     match http_get_devices(session).await {
         Err(e) if !session.sync_enabled && e.starts_with("relay error 401") => {
             let bearer = refresh_access_token().await.map_err(|e| match e {
-                RefreshFailure::Rejected(_) => {
-                    "Your sign-in expired. Sign out, then sign in again.".to_string()
-                }
+                RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
                 RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
             })?;
             http_get_devices(&Session {
@@ -5905,6 +5906,9 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     // precedence over syncing — an expired session is not "syncing").
     let progress = DRAIN_PROGRESS.get();
     let (phase, last_error) = match DRAIN_HEALTH.get() {
+        _ if last_error.as_deref() == Some(SIGN_IN_EXPIRED) => {
+            ("auth_expired".to_string(), last_error)
+        }
         DrainHealth::AuthExpired => (
             "auth_expired".to_string(),
             Some("Your session expired. Sign in again to resume sync.".to_string()),
@@ -9589,6 +9593,20 @@ mod tests {
             assert!(status.roster[0].is_self && !status.roster[0].pending);
             require_approved(&expired).await.unwrap();
             assert!(!relay.lock().unwrap().ended);
+
+            // A relay that won't renew it is a state of its own, until the next sign-in.
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().ended = true;
+            let status = build_status_dto(&expired).await;
+            assert_eq!(status.phase, "auth_expired");
+            assert_eq!(status.last_error.as_deref(), Some(SIGN_IN_EXPIRED));
+            assert_eq!(
+                require_approved(&expired).await,
+                Err(SIGN_IN_EXPIRED.to_string())
+            );
+            let status = build_status_dto(&sign_in(serve(me).0)).await;
+            assert_eq!(status.phase, "connecting");
 
             // Signing out while a renewal is on its way stays signed out.
             let (url, relay) = serve(me);
