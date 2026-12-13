@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **An interrupted sync setup never leaves you with an empty library.** If YapStack can't put your library back after turning on sync was cut short (a full disk, say), it no longer opens an empty one in its place. It tries again the next time you open the app.
 - **YapStack tells you when it can't open your library.** If the library is damaged, unreadable or held by another program, the app used to crash at launch. Now a message says what to try, where the library is and why it wouldn't open.
 - **Signing out or turning sync off while it's still being set up now sticks.** Setup carried on in the background, turned sync on anyway and could bring back the account you had just signed out of.
+- **A new device can wait longer than 15 minutes for approval.** After that its sign-in ran out, so it went on to Turn on sync without being approved, and that failed.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 

@@ -340,6 +340,8 @@ transparently (re-checking the salt), and retries a 401 once before reporting
 
 ### 5.4 Approval ceremony
 
+- A waiting device renews its own expired access token (sync is off, so no drain does), one
+  renewal at a time. A status it couldn't fetch is shown and doesn't count as approval.
 - The waiting device polls status every 3 s and shows its own fingerprint plus
   "Security code XXXX-XXXX-XXXX-XXXX · key vN" (roster fingerprint + epoch, §7.5.4).
 - Every other signed-in device sees an amber "Approve new device" state, a persistent

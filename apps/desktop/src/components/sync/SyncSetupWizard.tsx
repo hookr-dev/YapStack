@@ -961,16 +961,17 @@ function ApprovalStep({
   const syncStatus = useAppStore((s) => s.syncStatus);
   const refreshSyncStatus = useAppStore((s) => s.refreshSyncStatus);
 
-  const pending = isSelfPending(syncStatus);
+  // A status that couldn't be fetched lists no devices, which is not an answer.
+  const waiting = isSelfPending(syncStatus) || !!syncStatus?.lastError;
   useEffect(() => {
-    if (!pending) {
+    if (!waiting) {
       onApproved();
       return;
     }
     const id = window.setInterval(() => void refreshSyncStatus(), APPROVAL_POLL_MS);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending, refreshSyncStatus]);
+  }, [waiting, refreshSyncStatus]);
 
   const approvers = (syncStatus?.roster ?? []).filter((d) => !d.isSelf && !d.pending);
   const named = approvers.map((d) => d.label).filter((l): l is string => !!l);
@@ -981,7 +982,7 @@ function ApprovalStep({
         <Hourglass />
       </StepIcon>
       <StepHeading title="Approve this device">
-        {approvers.length === 0
+        {approvers.length === 0 && !syncStatus?.lastError
           ? "No other approved device is on this account yet, so nothing can approve this one. Open YapStack on a device you've used with this account before."
           : `On ${
               named.length > 0 ? named.join(" or ") : "a device that's already signed in"
@@ -1007,6 +1008,7 @@ function ApprovalStep({
           <Loader2 className="h-3 w-3 animate-spin" />
           Waiting — this continues by itself once approved.
         </p>
+        <ErrorLine error={syncStatus?.lastError ?? null} />
       </div>
       <div className="mt-auto pt-4">
         <Button variant="outline" className="w-full" onClick={onCancel}>

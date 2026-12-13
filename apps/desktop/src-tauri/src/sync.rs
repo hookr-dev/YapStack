@@ -4172,7 +4172,10 @@ enum RefreshFailure {
 /// distinguishes a REJECTED token (sign out) from an UNREACHABLE relay (retry). NEVER logs
 /// any token.
 async fn refresh_access_token() -> Result<String, RefreshFailure> {
-    let mut session = load_session()
+    // One at a time: a spent refresh token that comes back makes the relay end the session.
+    static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = RENEWING.lock().await;
+    let session = load_session()
         .map_err(RefreshFailure::Transient)?
         .ok_or_else(|| RefreshFailure::Rejected("not signed in".to_string()))?;
     let refresh_token = session.refresh_token.clone().ok_or_else(|| {
@@ -4181,7 +4184,9 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
     let resp = reqwest::Client::new()
         .post(&url)
-        .json(&RefreshRequest { refresh_token })
+        .json(&RefreshRequest {
+            refresh_token: refresh_token.clone(),
+        })
         .send()
         .await
         // A connect/timeout failure means the relay is unreachable — NOT that the token is
@@ -4201,10 +4206,21 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
                 .json()
                 .await
                 .map_err(|e| RefreshFailure::Transient(e.to_string()))?;
-            session.bearer = tokens.access_token.clone();
-            session.refresh_token = Some(tokens.refresh_token);
-            store_session(&session).map_err(RefreshFailure::Transient)?;
-            Ok(tokens.access_token)
+            let access = tokens.access_token.clone();
+            // Merged, so that signing out or in again meanwhile isn't undone.
+            let stored = update_session(|s| {
+                if s.refresh_token == Some(refresh_token) {
+                    s.bearer = tokens.access_token;
+                    s.refresh_token = Some(tokens.refresh_token);
+                }
+            })
+            .map_err(RefreshFailure::Transient)?;
+            if stored.bearer != access {
+                return Err(RefreshFailure::Transient(
+                    "the sign-in changed meanwhile".to_string(),
+                ));
+            }
+            Ok(access)
         }
         Some(fail) => Err(fail),
     }
@@ -5707,6 +5723,27 @@ async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> 
     .await
 }
 
+/// [`http_get_devices`], first renewing an expired sign-in if sync is off. Once sync is on its
+/// drain does that, but a device can wait for approval much longer than an access token lasts.
+async fn devices_for_status(session: &Session) -> Result<DevicesResponse, String> {
+    match http_get_devices(session).await {
+        Err(e) if !session.sync_enabled && e.starts_with("relay error 401") => {
+            let bearer = refresh_access_token().await.map_err(|e| match e {
+                RefreshFailure::Rejected(_) => {
+                    "Your sign-in expired. Sign out, then sign in again.".to_string()
+                }
+                RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
+            })?;
+            http_get_devices(&Session {
+                bearer,
+                ..session.clone()
+            })
+            .await
+        }
+        devices => devices,
+    }
+}
+
 /// `GET /devices/roster` with the session bearer (§7.5) — the authoritative signed roster
 /// and its anti-rollback watermarks, used to re-anchor the counter before an approval.
 async fn http_get_roster(session: &Session) -> Result<RosterFetchResponse, String> {
@@ -5815,7 +5852,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     let mut removed = false;
     let mut fingerprints: std::collections::HashMap<Uuid, String> =
         std::collections::HashMap::new();
-    match http_get_devices(session).await {
+    match devices_for_status(session).await {
         Ok(devs) => {
             // O3: once every device a refused raise named has updated or left, ask again now
             // rather than at the end of the backoff.
@@ -6288,6 +6325,49 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
     }
 }
 
+/// A device still PENDING approval (§7.5) does not turn on sync: the drain would push
+/// as an unapproved member, which is exactly what the ceremony exists to prevent. The
+/// Sync page reads the same device index and shows the waiting state instead of the
+/// control; this is the decision at the command boundary.
+async fn require_approved(session: &Session) -> Result<(), String> {
+    let devices = devices_for_status(session).await?;
+    let me = devices
+        .devices
+        .iter()
+        .find(|d| d.client_id == session.client_id);
+    match me {
+        Some(d) if d.status == "pending" => {
+            return Err(
+                "This device is still waiting for approval from one of your other devices."
+                    .to_string(),
+            );
+        }
+        Some(d) if d.status == "revoked" => {
+            return Err(
+                "This device was removed from the account on another device. Sign out, \
+                 then sign in again to request approval."
+                    .to_string(),
+            );
+        }
+        Some(_) => {}
+        // Not in the device index at all. Since A7 a recovery sign-in enrols the device
+        // and since A10 a sign-in without a valid proof binds no device at all, so the
+        // only ways here are a relay older than this app (it ignored the identity
+        // fields) or a device row that vanished. The relay refuses pushes and audio
+        // uploads from an unenrolled device, so turning sync on would only surface a
+        // permanent error; say so instead.
+        None => {
+            return Err(
+                "The relay doesn't list this device, so it can't sync yet. This usually \
+                 means the app or the relay needs updating; sign out and sign in again \
+                 once both are current."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_enable(
@@ -6298,46 +6378,8 @@ pub async fn sync_enable(
     let stops_seen = runtime.lock().unwrap_or_else(|e| e.into_inner()).stops;
     let session = load_session()?.ok_or_else(|| "Sign in before enabling sync.".to_string())?;
 
-    // A device still PENDING approval (§7.5) does not turn on sync: the drain would push
-    // as an unapproved member, which is exactly what the ceremony exists to prevent. The
-    // Sync page reads the same device index and shows the waiting state instead of the
-    // control; this is the decision at the command boundary.
     if !session.sync_enabled {
-        let devices = http_get_devices(&session).await?;
-        let me = devices
-            .devices
-            .iter()
-            .find(|d| d.client_id == session.client_id);
-        match me {
-            Some(d) if d.status == "pending" => {
-                return Err(
-                    "This device is still waiting for approval from one of your other devices."
-                        .to_string(),
-                );
-            }
-            Some(d) if d.status == "revoked" => {
-                return Err(
-                    "This device was removed from the account on another device. Sign out, \
-                     then sign in again to request approval."
-                        .to_string(),
-                );
-            }
-            Some(_) => {}
-            // Not in the device index at all. Since A7 a recovery sign-in enrols the device
-            // and since A10 a sign-in without a valid proof binds no device at all, so the
-            // only ways here are a relay older than this app (it ignored the identity
-            // fields) or a device row that vanished. The relay refuses pushes and audio
-            // uploads from an unenrolled device, so turning sync on would only surface a
-            // permanent error; say so instead.
-            None => {
-                return Err(
-                    "The relay doesn't list this device, so it can't sync yet. This usually \
-                     means the app or the relay needs updating; sign out and sign in again \
-                     once both are current."
-                        .to_string(),
-                );
-            }
-        }
+        require_approved(&session).await?;
     }
 
     let db_path = live_db_path(&app)?;
@@ -9415,6 +9457,145 @@ mod tests {
             Some(levels),
             "kept for workspace A, never read for B"
         );
+    }
+
+    /// A device waiting for approval past its access token's life, against a relay that
+    /// spends a refresh token on use and ends the session when a spent one comes back.
+    mod waiting_for_approval {
+        use super::super::*;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        #[derive(Default)]
+        struct Relay {
+            /// How many times the sign-in was renewed; tokens are numbered by it.
+            renewals: u32,
+            ended: bool,
+            approved: bool,
+            /// Runs while a renewal is being answered.
+            meanwhile: Option<fn()>,
+        }
+
+        fn serve(me: Uuid) -> (String, Arc<Mutex<Relay>>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let relay = Arc::new(Mutex::new(Relay::default()));
+            let shared = relay.clone();
+            std::thread::spawn(move || {
+                for sock in listener.incoming() {
+                    let mut sock = BufReader::new(sock.unwrap());
+                    let (mut head, mut length) = (String::new(), 0);
+                    loop {
+                        let mut line = String::new();
+                        if sock.read_line(&mut line).unwrap() <= 2 {
+                            break;
+                        }
+                        let line = line.to_lowercase();
+                        if let Some(n) = line.strip_prefix("content-length:") {
+                            length = n.trim().parse().unwrap();
+                        }
+                        head.push_str(&line);
+                    }
+                    let mut body = vec![0; length];
+                    sock.read_exact(&mut body).unwrap();
+                    let body = String::from_utf8(body).unwrap();
+                    let mut relay = shared.lock().unwrap();
+                    let reply = if head.starts_with("post /auth/refresh") {
+                        if !body.contains(&format!("\"refresh-{}\"", relay.renewals)) {
+                            relay.ended = true;
+                        }
+                        if let Some(f) = relay.meanwhile {
+                            f();
+                        }
+                        (!relay.ended).then(|| {
+                            relay.renewals += 1;
+                            serde_json::json!({
+                                "access_token": format!("access-{}", relay.renewals),
+                                "refresh_token": format!("refresh-{}", relay.renewals),
+                                "tenant_id": Uuid::nil(),
+                            })
+                        })
+                    } else {
+                        let valid =
+                            head.contains("bearer access-") && !head.contains("bearer access-0\r");
+                        valid.then(|| {
+                            serde_json::json!({ "devices": [{
+                                "client_id": me,
+                                "ed25519_pub": "",
+                                "label": "This Mac",
+                                "status": if relay.approved { "active" } else { "pending" },
+                                "added_at": "",
+                            }]})
+                        })
+                    };
+                    drop(relay);
+                    let (status, body) = match reply {
+                        Some(json) => ("200 OK", json.to_string()),
+                        None => ("401 Unauthorized", "{}".to_string()),
+                    };
+                    let _ = write!(
+                        sock.get_mut(),
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            (url, relay)
+        }
+
+        /// One test, because the signed-in session is shared by the whole process.
+        #[tokio::test]
+        async fn the_sign_in_is_renewed_so_approval_is_noticed_and_sync_can_start() {
+            let dir = tempfile::tempdir().unwrap();
+            DEV_STORE_DIR.set(dir.path().to_path_buf()).unwrap();
+            let me = Uuid::from_u128(7);
+            let sign_in = |url: String| {
+                let session = Session {
+                    server_url: url,
+                    email: "waiting@example.com".into(),
+                    vault_key_b64: B64.encode([1u8; 32]),
+                    epoch: 0,
+                    tenant_id: Uuid::nil(),
+                    bearer: "access-0".into(),
+                    refresh_token: Some("refresh-0".into()),
+                    device_fingerprint: None,
+                    sync_enabled: false,
+                    client_id: me,
+                    device_sk_b64: B64.encode([7u8; 32]),
+                    salt_enc_b64: None,
+                    roster_counter: 0,
+                    roster_fingerprint: None,
+                };
+                store_session(&session).unwrap();
+                session
+            };
+
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            // The wizard polls every 3 s and the Sync page has its own poll.
+            let (a, b) = tokio::join!(build_status_dto(&expired), build_status_dto(&expired));
+            for status in [a, b] {
+                assert_eq!(status.last_error, None);
+                assert_eq!(status.roster.len(), 1);
+                assert!(status.roster[0].is_self && status.roster[0].pending);
+            }
+            assert!(!relay.lock().unwrap().ended);
+
+            // Approved after more waiting: turning on sync starts from an expired token too.
+            relay.lock().unwrap().approved = true;
+            let status = build_status_dto(&load_session().unwrap().unwrap()).await;
+            assert!(!status.roster[0].pending);
+            require_approved(&expired).await.unwrap();
+            assert!(!relay.lock().unwrap().ended);
+
+            // Signing out while a renewal is on its way stays signed out.
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().meanwhile = Some(|| clear_session().unwrap());
+            assert!(build_status_dto(&expired).await.last_error.is_some());
+            assert!(load_session().unwrap().is_none());
+        }
     }
 
     /// Sign-out and turning sync off clear the published relay levels, so the feature gate

@@ -349,6 +349,22 @@ describe("SyncSetupWizard — create account", () => {
 });
 
 describe("SyncSetupWizard — approval step", () => {
+  it("keeps waiting, and says why, when the server can't be asked", () => {
+    setup({
+      email: "user@example.com",
+      status: makeStatus({ roster: [{ ...SELF, pending: true }, PEER] }),
+    });
+    const { dialog } = renderWizard();
+    act(() => {
+      useAppStore.setState({
+        syncStatus: makeStatus({ roster: [], lastError: "connection refused" }),
+      });
+    });
+    expect(within(dialog()).getByText("Approve this device")).toBeInTheDocument();
+    expect(within(dialog()).getByText("connection refused")).toBeInTheDocument();
+    expect(within(dialog()).queryByText(/No other approved device/)).not.toBeInTheDocument();
+  });
+
   it("polls status and moves on by itself once the other device approves", async () => {
     vi.useFakeTimers();
     try {
