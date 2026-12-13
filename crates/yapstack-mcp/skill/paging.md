@@ -33,7 +33,8 @@ Any word can match, so a full question works as well as keywords. Results
 come best first, and one passage with every word always leads. For up to three
 words, sessions with every word somewhere come next. Hits say `matched: "all
 words"` when the session has every word, spread out or not, and `"any word"`
-otherwise. In longer queries, very common words such as "the" don't count.
+otherwise. A session with only the very common words of a query, such as "the",
+is left out unless the query has no others. Longer queries ignore those words.
 
 Put an exact phrase in double quotes to rank it first. The last word also
 matches longer words it starts, as does any word of four letters or more in a

@@ -279,7 +279,23 @@ struct Found {
     units: u32,
     /// Whether it holds everything typed, common words included.
     everything: bool,
+    /// Whether it has an uncommon word or a phrase of the query.
+    uncommon: bool,
     more: u32,
+}
+
+/// What a session has of the query, in any of the kinds searched.
+#[derive(Clone, Copy, Default)]
+struct Has {
+    units: u32,
+    uncommon: bool,
+}
+
+impl Has {
+    fn add(&mut self, units: u32, uncommon: bool) {
+        self.units |= units;
+        self.uncommon |= uncommon;
+    }
 }
 
 impl Found {
@@ -328,20 +344,32 @@ impl Ctx<'_> {
     /// Every hit, best first.
     fn ranked(&self, kinds: &[HitKind]) -> Result<Vec<(Found, Matched)>> {
         let mut by_kind = Vec::new();
-        let mut of_session = vec![0u32; self.sessions.seconds.len()];
+        let mut of_session = vec![Has::default(); self.sessions.seconds.len()];
         for kind in kinds {
             by_kind.push(match kind {
                 HitKind::Transcript => self.transcripts(&mut of_session)?,
                 _ => self.documents(*kind, &mut of_session)?,
             });
         }
+        // Nearly every session has "the", so beside an uncommon word it is no match
+        // by itself.
+        let needs_uncommon = self.query.terms.iter().any(Term::uncommon);
         let mut ranked = Vec::new();
         for found in by_kind {
             // Scores of different kinds aren't comparable, so within a tier the
             // kinds take turns by rank.
             let mut position = [0usize; 5];
             for f in found {
-                let units = f.session.map_or(f.units, |s| of_session[s]);
+                let Has { units, uncommon } = f.session.map_or(
+                    Has {
+                        units: f.units,
+                        uncommon: f.uncommon,
+                    },
+                    |s| of_session[s],
+                );
+                if needs_uncommon && !uncommon {
+                    continue;
+                }
                 let tier = f.tier(&self.query, units);
                 let turn = &mut position[usize::from(tier)];
                 *turn += 1;
@@ -358,7 +386,7 @@ impl Ctx<'_> {
     }
 
     /// Each session's best passage, in the merged order.
-    fn transcripts(&self, of_session: &mut [u32]) -> Result<Vec<Found>> {
+    fn transcripts(&self, of_session: &mut [Has]) -> Result<Vec<Found>> {
         let terms = &self.query.terms;
         let unmoved = self.unmoved()?;
         let mut matches: Vec<(usize, i64, usize)> = Vec::new();
@@ -403,18 +431,20 @@ impl Ctx<'_> {
             let mut best: Option<((bool, bool, f64), i64, u32)> = None;
             for passage in of_one.chunk_by(|a, b| a.1 == b.1) {
                 let row = passage[0].1;
-                let (mut units, mut score) = (0u32, 0.0);
+                let (mut units, mut score, mut uncommon) = (0u32, 0.0, false);
                 for (_, _, t) in passage {
                     counts[*t] += 1;
                     score += in_passage[*t];
                     units |= terms[*t].unit.map_or(0, |u| 1 << u);
+                    uncommon |= terms[*t].uncommon();
                 }
                 let everything = everything.contains(&row);
                 if everything {
+                    uncommon = true;
                     units = self.query.all_units();
                 }
                 let rank = (everything, units == self.query.all_units(), score);
-                of_session[session] |= units;
+                of_session[session].add(units, uncommon);
                 with_units[units.count_ones() as usize] += 1;
                 if best.as_ref().is_none_or(|(b, _, _)| rank > *b) {
                     best = Some((rank, row, units));
@@ -433,6 +463,7 @@ impl Ctx<'_> {
                 session: Some(session),
                 units,
                 everything,
+                uncommon: of_session[session].uncommon,
                 more: with_units[units.count_ones() as usize] - 1,
             };
             scored.push((score, whole, found));
@@ -507,7 +538,7 @@ impl Ctx<'_> {
     }
 
     /// Notes, titles or dictations, each matched as a whole.
-    fn documents(&self, kind: HitKind, of_session: &mut [u32]) -> Result<Vec<Found>> {
+    fn documents(&self, kind: HitKind, of_session: &mut [Has]) -> Result<Vec<Found>> {
         let terms = &self.query.terms;
         let mut matches: Vec<Match> = Vec::new();
         let mut documents_with = vec![0usize; terms.len()];
@@ -537,19 +568,21 @@ impl Ctx<'_> {
         let mut found: Vec<(f64, Found)> = matches
             .chunk_by(|a, b| a.row == b.row)
             .map(|of_one| {
-                let (mut units, mut score) = (0u32, 0.0);
+                let (mut units, mut score, mut uncommon) = (0u32, 0.0, false);
                 for m in of_one {
+                    uncommon |= terms[m.term].uncommon();
                     units |= terms[m.term].unit.map_or(0, |u| 1 << u);
                     score += m.weight * rarity(total, documents_with[m.term]);
                 }
                 let row = of_one[0].row;
                 let everything = everything.contains(&row);
                 if everything && trusted {
+                    uncommon = true;
                     units = self.query.all_units();
                 }
                 let session = Some(of_one[0].session).filter(|s| *s != usize::MAX);
                 if let Some(s) = session {
-                    of_session[s] |= units;
+                    of_session[s].add(units, uncommon);
                 }
                 let f = Found {
                     kind,
@@ -557,6 +590,7 @@ impl Ctx<'_> {
                     session,
                     units,
                     everything,
+                    uncommon,
                     more: 0,
                 };
                 (score, f)
@@ -1027,6 +1061,60 @@ mod tests {
             ]
         );
         assert!(hits[2].1.starts_with("money-"));
+    }
+
+    #[test]
+    fn a_common_word_finds_nothing_beside_an_uncommon_one() {
+        let fx = Fixture::new();
+        for i in 0..8 {
+            let id = format!("m{i}");
+            meeting(&fx, &id, &["the plan", "over to the team"]);
+            fx.note(&id, "<p>the <strong>plan</strong></p>");
+        }
+        fx.recorded("title", "The launch", "2026-12-01 09:00:00", 600.0);
+        fx.dictation(
+            "d1",
+            "new-note",
+            "2026-12-02 11:00:00",
+            "the end",
+            "the end",
+        );
+        meeting(&fx, "apart", &["a zebra", "the end"]);
+        meeting(&fx, "word", &["zebra crossing"]);
+        for moved in [true, false] {
+            if !moved {
+                fx.as_before_v33();
+            }
+            for query in ["the qwertyish", "\"qwer tyish\" the", "the strong"] {
+                let hits = search(&fx, &View::default(), query);
+                assert!(hits.is_empty(), "{query}: {hits:?}");
+            }
+            for query in ["the zebra", "the zebr", "the ze"] {
+                let mut found = ids(&fx, &View::default(), query);
+                found.sort();
+                let all = ["apart-0", "word-0"];
+                // "ze" isn't long enough to be looked up as a start by itself.
+                let expected = if query == "the ze" {
+                    &all[..0]
+                } else {
+                    &all[..]
+                };
+                assert_eq!(found, expected, "{query}");
+            }
+            // The words of a phrase still find partial matches.
+            let found = ids(&fx, &View::default(), "\"zebra plan\" the");
+            assert_eq!(found.len(), 18, "{found:?}");
+            // Nothing but common words: as likely what was meant as anything.
+            assert_eq!(ids(&fx, &View::default(), "the").len(), 19);
+        }
+        // Pages hold matches only, and end with them.
+        let q = SearchQuery {
+            query: "the zebra".into(),
+            limit: Some(2),
+            ..Default::default()
+        };
+        let page = fx.library().search(&View::default(), &q).unwrap();
+        assert_eq!((page.items.len(), page.more), (2, false));
     }
 
     #[test]

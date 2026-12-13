@@ -3,7 +3,8 @@
 //! Every word is one unit that a passage, or a whole session, has or lacks.
 //! Quoted words are one unit, the exact phrase. Very common English words
 //! ("the", "what") don't count as units in a query longer than [`SHORT`]: in a
-//! short one, "May" or "IT" is as likely a name.
+//! short one, "May" or "IT" is as likely a name. There they rank results but
+//! don't find any by themselves, unless the query has no other words.
 
 /// FTS5 strings take any character but a double quote, so a word is safe once
 /// it is split at these and quoted. Other characters stay, for the tokenizer to
@@ -61,6 +62,13 @@ pub(crate) struct Term {
     pub unit: Option<usize>,
     /// The bare word, lowercase; empty for a phrase.
     pub word: String,
+}
+
+impl Term {
+    /// Whether it is a phrase or a word outside [`COMMON`].
+    pub fn uncommon(&self) -> bool {
+        !common(&self.word)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
