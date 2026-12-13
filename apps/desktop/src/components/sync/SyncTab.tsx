@@ -333,6 +333,18 @@ export function SyncTab() {
         </Alert>
       )}
       <UnreadableChangesWarning status={status} onRetried={() => void refreshSyncStatus()} />
+      {(status.tooBigToSync?.length ?? 0) > 0 && (
+        <Alert className="border-amber-500/40 bg-amber-500/5 text-amber-700 dark:text-amber-400">
+          <AlertTriangle className="h-4 w-4" />
+          <AlertTitle>Too big to sync</AlertTitle>
+          <AlertDescription className="space-y-2 text-xs">
+            <ul className="space-y-0.5">
+              {status.tooBigToSync?.map((name, i) => <li key={i}>{name}</li>)}
+            </ul>
+            <p>Over 5 MB, so the latest version is only on this device. Shorten it to sync it.</p>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Devices */}
       <div className="space-y-2">

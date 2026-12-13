@@ -147,7 +147,8 @@ storage.example.com {
 Then set `MINIO_PUBLIC_ENDPOINT=https://storage.example.com` in `.env` so presigned
 audio/snapshot URLs point clients at the public MinIO hostname, and restart. Keep
 request-body limits generous on the `/audio/*` and `/snapshot/*` paths — clients upload
-**directly to MinIO**, but the presign POSTs are small.
+**directly to MinIO**, but the presign POSTs are small. `/sync/push` needs 8 MB: a long
+note goes up in one request.
 
 **Rate limiting behind the proxy.** The relay throttles `login`, `signup`, and `push`
 per client IP. Behind TLS termination it only sees the proxy's address, so it trusts the

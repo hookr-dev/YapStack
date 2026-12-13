@@ -1211,6 +1211,10 @@ pullBehind: number;
  */
 cryptoQuarantined: number;
 /**
+ * Names of what stays on this device because it is over the 5 MB a relay accepts.
+ */
+tooBigToSync: string[];
+/**
  * S2 — audio upload lane (DISTINCT from changeset sync). Blobs (recordings) still to
  * seal+upload to the relay across both priorities (0 == every local recording is backed
  * up). Surfaced under the "audio-upload" label in the panel; never merged with the

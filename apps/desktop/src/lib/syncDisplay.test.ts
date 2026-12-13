@@ -506,3 +506,12 @@ describe("deriveSyncDisplay — null status guard", () => {
     expect(d.label).toBe("Up to date");
   });
 });
+
+describe("deriveSyncDisplay — something too big to sync", () => {
+  it("doesn't say everything is up to date", () => {
+    const d = derive({ status: status({ phase: "connected", tooBigToSync: ["“Planning”"] }) });
+    expect(d.state).toBe("too-big");
+    expect(d.tone).toBe("amber");
+    expect(d.label).toBe("Synced — 1 item too big");
+  });
+});

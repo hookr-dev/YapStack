@@ -13,6 +13,7 @@ use rusqlite::Connection;
 
 use crate::change::{read_local_changes_since, ChangeRow, Changeset};
 use crate::crypto::ChangesetCipher;
+use crate::held;
 use crate::quarantine::{merge_changeset, replay_pending};
 use crate::relay_history;
 use crate::state;
@@ -49,13 +50,9 @@ const CHUNK_ROWS: usize = 5_000;
 /// budget, so several entries still fit in one `POST /sync/push`.
 const CHUNK_PLAINTEXT_BUDGET: usize = 512 * 1024;
 
-/// Per-request budget for the base64-encoded ciphertext carried in one `POST /sync/push`.
-///
-/// The relay decodes base64 and caps the RAW ciphertext sum at [`MAX_PUSH_BYTES`] (5 MiB,
-/// a 400), but the BINDING gate is the HTTP body itself: axum's default request-body limit
-/// (2 MiB) sees the base64 JSON and rejects overflow with `413 Payload Too Large` — the
-/// symptom this fixes. We keep the base64 ciphertext sum well under 2 MiB, leaving ample
-/// headroom for the surrounding JSON envelope (field names, UUIDs).
+/// How much base64 ciphertext one push batches together. Only an entry sent on its own may be
+/// bigger, up to the relay's cap ([`MAX_PUSH_BYTES`] raw; [`crate::held`] keeps back what
+/// exceeds it).
 const PUSH_WIRE_BUDGET: usize = 1_500_000;
 
 /// Generous per-drain-cycle cap on entries uploaded, so an enormous initial sync still
@@ -65,7 +62,7 @@ const PUSH_MAX_ENTRIES_PER_CYCLE: usize = 100_000;
 
 /// Serialized size one row contributes to a [`Changeset::encode`] payload. Mirrors the
 /// `change.rs` codec exactly so the capture byte budget is measured, not guessed.
-fn row_encoded_size(r: &ChangeRow) -> usize {
+pub(crate) fn row_encoded_size(r: &ChangeRow) -> usize {
     use rusqlite::types::Value;
     let val = match &r.val {
         Value::Null => 1,
@@ -567,12 +564,13 @@ pub(crate) fn enqueue_local_with(
     state::ensure_meta_table(conn)?;
     ensure_outbox_table(conn)?;
     let wm = state::push_watermark(conn)?;
-    let cs = read_local_changes_since(conn, wm)?;
-    if cs.rows.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let chunks = plan_capture_chunks(cs.rows);
+    hold_oversized_entries(conn, cipher, client_id, turnstile)?;
+    let rows = read_local_changes_since(conn, wm)?.rows;
+    let read_through = rows.last().map_or(wm, |r| r.db_version);
+    let chunks = {
+        let _turn = turnstile.acquire();
+        plan_capture_chunks(held::hold_back(conn, rows)?)
+    };
     let mut assigned = Vec::with_capacity(chunks.len());
     let mut committed_wm = wm;
     let mut pending = chunks.into_iter().peekable();
@@ -616,7 +614,64 @@ pub(crate) fn enqueue_local_with(
         }
         after_chunk_commit();
     }
+    // Changes held back leave no chunk to carry the watermark past them.
+    if read_through > committed_wm {
+        let _turn = turnstile.acquire();
+        state::set_push_watermark(conn, read_through)?;
+    }
+
+    let (version, to_check) = held::rows_to_check(conn)?;
+    for row in &to_check {
+        let _turn = turnstile.acquire();
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        for chunk in plan_capture_chunks(held::release(&tx, row)?.unwrap_or_default()) {
+            assigned.push(insert_chunk(
+                &tx,
+                cipher,
+                client_id,
+                schema_version,
+                engine_version,
+                chunk,
+            )?);
+        }
+        tx.commit()?;
+    }
+    if !to_check.is_empty() {
+        let _turn = turnstile.acquire();
+        held::mark_checked(conn, version)?;
+    }
     Ok(assigned)
+}
+
+/// Take entries no relay accepts out of the outbox, left there by builds that queued a value
+/// of any size, and hold their rows instead.
+fn hold_oversized_entries(
+    conn: &Connection,
+    cipher: &ChangesetCipher,
+    client_id: uuid::Uuid,
+    turnstile: &WriteTurnstile,
+) -> Result<(), SyncError> {
+    held::ensure_table(conn)?;
+    let entries: Vec<(i64, Vec<u8>)> = conn
+        .prepare(
+            "SELECT client_seq, ciphertext FROM _yapstack_outbox \
+             WHERE acked=0 AND length(ciphertext) > ?1",
+        )?
+        .query_map([MAX_PUSH_BYTES as i64], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (seq, blob) in entries {
+        let cs = Changeset::decode(&cipher.decrypt(client_id, seq, &blob)?)?;
+        let _turn = turnstile.acquire();
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        for r in &cs.rows {
+            held::hold(&tx, r)?;
+        }
+        tx.execute("DELETE FROM _yapstack_outbox WHERE client_seq=?1", [seq])?;
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 /// Push unacked outbox entries in as many back-to-back batches as it takes to drain them
@@ -624,9 +679,8 @@ pub(crate) fn enqueue_local_with(
 /// `changeset_seq`. Idempotent: a re-push of `(client_id, client_seq)` returns the
 /// ORIGINAL seq and never double-inserts.
 ///
-/// Every request respects BOTH server limits: at most [`MAX_PUSH_CHANGES`] entries AND a
-/// base64 ciphertext body under [`PUSH_WIRE_BUDGET`] (which also keeps the raw sum under
-/// [`MAX_PUSH_BYTES`]). Batches are planned from cheap `(seq, length)` metadata so we
+/// Every request respects BOTH server limits: at most [`MAX_PUSH_CHANGES`] entries AND at
+/// most [`MAX_PUSH_BYTES`] raw; several entries together stay under [`PUSH_WIRE_BUDGET`]. Batches are planned from cheap `(seq, length)` metadata so we
 /// never hold more blob bytes in memory than a single request carries. A mid-loop failure
 /// simply leaves the remaining entries un-acked for the next cycle — no loss, no
 /// double-count (the watermark advanced at capture time, and idempotency covers re-push).
@@ -680,30 +734,14 @@ async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
             break;
         }
 
-        // Push GUARD (defensive, Bug B): the smallest-seq unacked entry is the one that
-        // MUST go first (order + idempotency). If IT ALONE exceeds the wire budget (or the
-        // raw byte cap) it can never be pushed as a single request — sending it is a
-        // guaranteed 413. Capture-time chunking (T021) keeps every fresh entry in budget,
-        // so this only fires for a pre-T021 dev-era entry no production install can have.
-        // Refuse to make the HTTP call and return a DISTINCT error so the drain surfaces it
-        // once instead of hot-looping every 5s.
-        let (first_seq, first_len, batch_level) = metas[0];
-        let first_raw = first_len.max(0) as usize;
-        let first_wire = b64_len(first_raw);
-        if first_wire > PUSH_WIRE_BUDGET || first_raw > MAX_PUSH_BYTES {
-            return Err(SyncError::Oversized {
-                client_seq: first_seq,
-                size: first_wire,
-            });
-        }
-
+        let batch_level = metas[0].2;
         let mut batch_seqs: Vec<i64> = Vec::new();
         let mut wire = 0usize;
         let mut raw = 0usize;
         for (seq, len, level) in &metas {
             let raw_len = (*len).max(0) as usize;
             let b64 = b64_len(raw_len);
-            // The first (guard-checked, in-budget) entry always goes; subsequent entries
+            // The first entry always goes; subsequent entries
             // are added only while the batch stays under BOTH the wire budget and the raw
             // byte cap, AND at the first entry's capability level (ADR 0006 §5.4). Batches
             // never mix levels, so an ungated prefix ships even when the gated entry behind
@@ -1167,8 +1205,7 @@ async fn recover_from_conflict<T: SyncTransport + ?Sized>(
 
 /// Capture this device's local writes, then push the outbox. The push half of one
 /// [`drain_once`] cycle; its error is captured into `DrainReport::push_error` so it cannot
-/// abort the pull. Preserves the capture-before-push ordering and the [`SyncError::Oversized`]
-/// push guard.
+/// abort the pull. Preserves the capture-before-push ordering.
 async fn push_direction<T: SyncTransport + ?Sized>(
     conn: &Connection,
     cipher: &ChangesetCipher,
@@ -1342,7 +1379,11 @@ fn resend_missing(
     engine_version: i32,
 ) -> Result<(), SyncError> {
     ensure_outbox_table(conn)?;
-    let rows = relay_history::rows_to_resend(conn)?;
+    let rows = {
+        let rows = relay_history::rows_to_resend(conn)?;
+        let _turn = WriteTurnstile::process().acquire();
+        held::hold_back(conn, rows)?
+    };
     tracing::info!(
         target: "yapstack::sync",
         rows = rows.len(),
@@ -2319,49 +2360,6 @@ mod tests {
         let reqs = t.requests.lock().unwrap();
         assert_eq!(reqs.len(), 3);
         assert_eq!((reqs[0].0, reqs[1].0, reqs[2].0), (1000, 1000, 500));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn push_guard_refuses_oversized_entry_without_http_call() {
-        // With repair skipped, an oversized first entry must yield SyncError::Oversized
-        // and NEVER reach the transport (no guaranteed-413 HTTP call).
-        struct NeverPush;
-        #[async_trait]
-        impl SyncTransport for NeverPush {
-            async fn push(&self, _r: PushRequest) -> Result<PushResponse, SyncError> {
-                panic!("push_outbox must NOT call the transport for an oversized entry");
-            }
-            async fn pull(&self, _s: i64, _l: i64) -> Result<PullResponse, SyncError> {
-                Ok(PullResponse::default())
-            }
-            async fn completeness(&self) -> Result<CompletenessResponse, SyncError> {
-                Ok(CompletenessResponse::default())
-            }
-        }
-
-        let conn = Connection::open_in_memory().unwrap();
-        ensure_outbox_table(&conn).unwrap();
-        // Opaque bytes whose base64 wire size exceeds the budget (guard checks size only).
-        let blob = vec![0u8; PUSH_WIRE_BUDGET];
-        assert!(b64_len(blob.len()) > PUSH_WIRE_BUDGET);
-        conn.execute(
-            "INSERT INTO _yapstack_outbox \
-             (client_seq, ciphertext, schema_version, engine_version, acked) \
-             VALUES (1,?1,1,16003,0)",
-            rusqlite::params![blob],
-        )
-        .unwrap();
-
-        let err = push_outbox(&conn, Uuid::from_u128(1), &NeverPush)
-            .await
-            .unwrap_err();
-        match err {
-            SyncError::Oversized { client_seq, size } => {
-                assert_eq!(client_seq, 1);
-                assert!(size > PUSH_WIRE_BUDGET);
-            }
-            other => panic!("expected Oversized, got {other:?}"),
-        }
     }
 
     #[test]

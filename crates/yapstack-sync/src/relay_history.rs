@@ -206,6 +206,7 @@ pub(crate) async fn relay_matches<T: SyncTransport + ?Sized>(
 /// clean cycle; does nothing unless every change of ours has been sent and has come back.
 pub(crate) fn save_checkpoint(conn: &Connection, now_ms: i64) -> Result<(), SyncError> {
     ensure_tables(conn)?;
+    crate::held::ensure_table(conn)?;
     let cursor = state::pull_watermark(conn)?;
     let Some((client_id, client_seq)) = anchor(conn)? else {
         return Ok(());
@@ -213,6 +214,7 @@ pub(crate) fn save_checkpoint(conn: &Connection, now_ms: i64) -> Result<(), Sync
     let unsettled: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM _yapstack_relay_checkpoints WHERE changeset_seq >= ?1) \
              OR EXISTS(SELECT 1 FROM _yapstack_unreturned_acks) \
+             OR EXISTS(SELECT 1 FROM _yapstack_held_rows) \
              OR EXISTS(SELECT 1 FROM _yapstack_outbox WHERE acked=0)",
         [cursor],
         |r| r.get(0),

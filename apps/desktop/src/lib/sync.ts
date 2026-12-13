@@ -157,6 +157,8 @@ export interface SyncStatus {
    *  legacy status snapshot (or a synthesized error-fallback state) reads as 0 via `?? 0`
    *  rather than forcing every SyncStatus producer to set it. */
   cryptoQuarantined?: number;
+  /** Names of what stays on this device because it is over the 5 MB a relay accepts. */
+  tooBigToSync?: string[];
   /** S2 — audio-upload lane, DISTINCT from changeset sync. Recordings still to
    *  seal+upload across both priorities (0 == every local recording is backed up). */
   audioUploadOutstanding: number;

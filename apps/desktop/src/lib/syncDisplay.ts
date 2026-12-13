@@ -37,6 +37,7 @@ export type SyncDisplayState =
   | "approval-needed"
   | "caught-up"
   | "quarantined"
+  | "too-big"
   | "syncing"
   | "catching-up"
   | "pending"
@@ -96,7 +97,7 @@ function hostOf(url: string): string {
  * Derive the one display object every sync surface renders. Precedence (binding,
  * plan §1b + R12 + §11.3 crypto-quarantine): off → waiting-approval → approval-needed →
  * unreachable → auth-expired → error →
- * syncing (push) → catching-up (pull behind) → pending → { caught-up | quarantined }.
+ * syncing (push) → catching-up (pull behind) → pending → { caught-up | quarantined | too-big }.
  * Connection failure short-circuits BEFORE any sync phase, "catching up" outranks "up to
  * date" so a pull backlog can never masquerade as green, and — at the caught-up slot only —
  * a nonzero crypto-quarantine count turns the ONLY green state into an amber "Synced — N
@@ -275,6 +276,20 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     const label = `Synced — ${cryptoQuarantined} ${noun} unreadable`;
     return {
       state: "quarantined",
+      label,
+      tone: "amber",
+      icon: "cloud-alert",
+      motion: false,
+      tooltip: label,
+    };
+  }
+
+  // 8b. Same slot: something here is too big to send, so this device isn't fully synced.
+  const tooBig = status?.tooBigToSync?.length ?? 0;
+  if (tooBig > 0) {
+    const label = `Synced — ${tooBig} ${tooBig === 1 ? "item" : "items"} too big`;
+    return {
+      state: "too-big",
       label,
       tone: "amber",
       icon: "cloud-alert",

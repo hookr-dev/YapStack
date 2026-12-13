@@ -173,6 +173,7 @@ app-layer passes reinstate what was stripped after each converged merge:
 | `_yapstack_sync_meta` | `client_id` (unused in production; the keychain identity wins), `pull_watermark`, `push_watermark`, `client_seq`, `seq_reconciled`, `bound_tenant_id` |
 | `_yapstack_sync_prep` | `schema_version` marker that the live DB has been CRR-prepared |
 | `_yapstack_outbox` | encrypted, chunked local changesets awaiting ack |
+| `_yapstack_held_rows` | keys of local rows with a value too big to push (§6.3) |
 | `_yapstack_pending_changes` | schema-gap quarantine (decrypted rows for tables that aren't a CRR here yet, or for unknown columns; clock intact) |
 | `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), keyed by `changeset_seq` plus the author's `(client_id, client_seq)` |
 | `_yapstack_relay_checkpoints` | one per hour: a `changeset_seq`, the change found there, and the local `db_version` through which the relay then held everything (§6.4.1) |
@@ -517,8 +518,11 @@ versions), and stages it in the outbox. A chunk also ends wherever the rows' syn
 capability level changes, so each entry carries one level (§9.3). That cut can fall inside
 one local transaction, so its level-0 half can ship while its gated half is held.
 `push_outbox` ships batches under a 1.5 MB
-wire budget; an entry that can never fit surfaces once as `Blocked` rather than
-hot-looping. `(client_id, client_seq)` is the idempotency key; the relay returns dense
+wire budget; a bigger entry goes alone, up to the 5 MiB the relay accepts. A row with a
+value over that is held back whole (`held.rs`): peers keep its last version that fitted,
+everything else flows, the Sync page names it, and it goes out once it is small enough or
+deleted. An entry over the limit left by an older build is taken out of the outbox and its
+row held the same way. `(client_id, client_seq)` is the idempotency key; the relay returns dense
 commit-ordered `changeset_seq`s and rejects a reused `client_seq` with **different**
 content (counter regression after a restore) with 409, on which the client reseeds its
 counter from the relay's per-client tail. A batch above level 0 goes through the
@@ -994,6 +998,7 @@ onboarding completes.
 | I30 | A `CreateSyncTable` migration is recorded once it applies, or after a failure once its table and each of its indexes are present (on a CRR DB the table a CRR with current triggers); a run cut short reruns, one that isn't recorded is reported in lane status until that same check passes, the drain heal converts a table a run created but didn't convert, and converting never leaves `foreign_keys` changed (§4.3) | `db_service` tests `create_sync_table_*` (incl. `…refuses_an_index_name_another_table_has`), `a_failed_create_sync_table_*`, `every_create_sync_table_migration_is_crr_compatible`; `schema::ensure_crr_*`, `ensure_sync_tables_crr_*`; `sync.rs` `drain_heal_*`, `drain_connection_prep_converts_unconverted_sync_tables`; `SyncTab.test.tsx` ("a synced table whose setup didn't finish…"). Run in CI by "Rust sync feature (macos-latest)" |
 | I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch`, `the_swap_waits_for_another_program_to_let_go`, `a_restore_that_fails_at_launch_is_tried_again_at_the_next`, `a_backup_that_cannot_be_moved_aside_is_never_replaced`, `a_second_cutover_waits_for_the_first_and_finds_it_done`, `an_edit_undone_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up` |
 | I32 | A relay restored from a backup loses no change that a syncing device still has, and no device skips a change stored at a reused number (§6.4.1) | `relay_restore::*`, `audio_queue::uploads_are_checked_again_after_a_relay_restore` |
+| I33 | A change too big to push never holds up another; it goes out once it fits, and is named until then (§6.3) | `large_changes::*`, `sync.rs` `what_is_too_big_to_sync_is_named`, `SyncTab.test.tsx` |
 
 ---
 
@@ -1159,7 +1164,7 @@ bump. The AAD binding is not relaxed.
 | Failure surfacing threshold | 2 consecutive cycles | `sync.rs` |
 | Status poll (glyph) / approval poll | 5 s (2 s active) / 3 s | `SyncStatusGlyph.tsx`, `SyncSetupWizard.tsx` |
 | Outbox chunk | 5 000 rows or 512 KiB plaintext, row-atomic | `outbox.rs` |
-| Push wire budget / relay max batch | 1.5 MB / 1 000 changes, 5 MiB raw | `outbox.rs`, `yapstack-common` |
+| Push wire budget (several entries) / relay max batch | 1.5 MB / 1 000 changes, 5 MiB raw | `outbox.rs`, `yapstack-common` |
 | Pull page | 500 (relay default 500, max 2 000) | `outbox.rs`, `pull.rs` |
 | Access / refresh token TTL | 15 min / 30 days | `jwt.rs` |
 | Presigned URL TTL | 15 min | `config.rs` |

@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **An interrupted sync setup never leaves you with an empty library.** If YapStack can't put your library back after turning on sync was cut short (a full disk, say), it no longer opens an empty one in its place. It tries again the next time you open the app.
 - **YapStack tells you when it can't open your library.** If the library is damaged, unreadable or held by another program, the app used to crash at launch. Now a message says what to try, where the library is and why it wouldn't open.
 - **Restoring your sync server from a backup no longer loses changes.** Your devices used to say they were up to date while the changes made since the backup stayed missing from the server, and they could skip new ones. Now each device notices, catches up again and sends back what the server lost, including changes first made on a device you no longer have. Update every device: older versions don't notice.
+- **A very long note no longer stops everything else from syncing.** Anything over about 1 MB used to block every later change from that device. Now up to 5 MB syncs, and the Sync page names anything bigger while the rest carries on. Shorten it and it syncs.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 

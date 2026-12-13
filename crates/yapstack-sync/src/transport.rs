@@ -747,6 +747,10 @@ impl MockRelay {
 #[async_trait]
 impl SyncTransport for MockRelay {
     async fn push(&self, req: PushRequest) -> Result<PushResponse, SyncError> {
+        let raw: usize = req.changes.iter().map(|c| c.ciphertext.len() / 4 * 3).sum();
+        if raw > yapstack_common::sync::MAX_PUSH_BYTES + 2 {
+            return Err(SyncError::Transport("400: batch too large".into()));
+        }
         let mut g = self.inner.lock().unwrap();
         let mut acks = Vec::with_capacity(req.changes.len());
         for c in req.changes {
