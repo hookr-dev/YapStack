@@ -489,7 +489,7 @@ export function useDictation() {
           usage: "dictation",
           choice: slot.model,
         });
-        if (rewriteModel.status !== "off" && slot.prompt) {
+        if (rewriteModel.status !== "off" && slot.prompt.trim()) {
           stateRef.current = "processing";
           emitBubbleState("processing", slot.name);
 
@@ -582,7 +582,7 @@ export function useDictation() {
         if (phase() === "cancelling") return;
 
         const aiRewritten =
-          slot.model !== "off" && !!slot.prompt && aiFailureReason === null;
+          slot.model !== "off" && !!slot.prompt.trim() && aiFailureReason === null;
 
         trackDictationCompleted({
           slot_id: slotIdRef.current,
