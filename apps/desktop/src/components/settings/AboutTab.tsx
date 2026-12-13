@@ -23,6 +23,7 @@ import appMark from "@/assets/icon.svg";
 import {
   ANALYTICS_DEFAULT,
   ANALYTICS_SUMMARY,
+  LEAVES_AGENTS,
   LEAVES_AI,
   LEAVES_MODEL,
   LEAVES_SPEECH,
@@ -259,6 +260,7 @@ function WhatLeaves({ onOpenGeneral }: { onOpenGeneral: () => void }) {
         <LeavesRow term="Speech recognition">{LEAVES_SPEECH}</LeavesRow>
         <LeavesRow term="Speech model">{LEAVES_MODEL}</LeavesRow>
         <LeavesRow term="AI">{LEAVES_AI}</LeavesRow>
+        <LeavesRow term="AI apps">{LEAVES_AGENTS}</LeavesRow>
         <LeavesRow term="Sync" state={syncEnabled ? "On" : "Off"}>
           {LEAVES_SYNC}
         </LeavesRow>

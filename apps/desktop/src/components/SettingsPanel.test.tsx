@@ -270,6 +270,17 @@ describe("SettingsPanel", () => {
     ).toBeInTheDocument();
   });
 
+  it("About lists what AI apps reading the library may send on", async () => {
+    render(<SettingsPanel />);
+    await openPage("About");
+    const leaves = screen.getByRole("region", { name: LEAVES_TITLE });
+    expect(
+      within(leaves).getByText(
+        "Only if you let them read your library. A connected app may send what it reads to its AI provider.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("About's analytics link opens General", async () => {
     render(<SettingsPanel />);
     await openPage("About");
