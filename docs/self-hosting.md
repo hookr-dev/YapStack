@@ -193,6 +193,10 @@ to guess a weak password.
 
 ### What restoring a backup does to connected devices
 
+Stop the relay, restore **both** the database and the storage, and only then start it again.
+Devices check their recordings as soon as it's back, and would upload everything that isn't
+there yet.
+
 Restoring takes the relay back to the moment of the backup. What happens next depends on the
 app version on each device.
 
