@@ -21,7 +21,6 @@ const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
 
 export function GeneralTab() {
   const theme = useAppStore((s) => s.settings.theme);
-  const showRecordingIndicator = useAppStore((s) => s.settings.showRecordingIndicator);
   const analyticsEnabled = useAppStore((s) => s.settings.analyticsEnabled);
   const updateSettings = useAppStore((s) => s.updateSettings);
 
@@ -65,20 +64,6 @@ export function GeneralTab() {
               size="md"
               checked={autostart}
               onCheckedChange={handleToggleAutostart}
-            />
-          }
-        />
-        <SettingRow
-          id="recording-indicator"
-          label="Recording indicator"
-          htmlFor="settings-recording-indicator"
-          description="A small floating badge while you record with YapStack in the background."
-          control={
-            <Switch
-              id="settings-recording-indicator"
-              size="md"
-              checked={showRecordingIndicator}
-              onCheckedChange={(checked) => updateSettings({ showRecordingIndicator: checked })}
             />
           }
         />

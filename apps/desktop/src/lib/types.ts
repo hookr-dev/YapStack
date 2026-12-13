@@ -83,6 +83,18 @@ async peekCaptureEnergy(windowSecs: number) : Promise<Result<CaptureEnergyDto, C
 }
 },
 /**
+ * The audio Rewind holds, reduced to `bins` peak levels for a waveform.
+ * Empty when nothing has been captured.
+ */
+async getRewindWaveform(bins: number) : Promise<Result<RewindWaveformDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_rewind_waveform", { bins }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Glob-deletes every `{session_id}.*.wav` / `.mp3` under `audio_dir`. Used
  * for sessions that pre-date the v15 `session_audio_parts` migration (where
  * the FE has no per-part path to delete) and as the fallback path inside
@@ -418,35 +430,6 @@ async hideOverlayPanel(label: string) : Promise<Result<null, CommandError>> {
     else return { status: "error", error: e  as any };
 }
 },
-/**
- * Global cursor position in physical pixels, in screen coordinate space.
- * Used by the Insight overlay to implement region-based click-through:
- * the JS polls this and toggles click-through based on whether the cursor
- * falls inside the overlay's header strip or its body.
- */
-async getCursorPosition() : Promise<Result<[number, number], CommandError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("get_cursor_position") };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
-/**
- * Toggle click-through (mouse-event pass-through) on an overlay window.
- * On macOS we *must* call `set_ignores_mouse_events` on the underlying
- * NSPanel — Tauri's JS `setIgnoreCursorEvents` routes through the
- * pre-conversion NSWindow handle and silently no-ops after
- * `tauri-nspanel` swaps in its panel subclass.
- */
-async setOverlayIgnoreCursorEvents(label: string, ignore: boolean) : Promise<Result<null, CommandError>> {
-    try {
-    return { status: "ok", data: await TAURI_INVOKE("set_overlay_ignore_cursor_events", { label, ignore }) };
-} catch (e) {
-    if(e instanceof Error) throw e;
-    else return { status: "error", error: e  as any };
-}
-},
 async getShellPresence() : Promise<ShellPresence> {
     return await TAURI_INVOKE("get_shell_presence");
 },
@@ -457,6 +440,63 @@ async getShellPresence() : Promise<ShellPresence> {
  */
 async claimShellPresence(generation: number, claims: PresenceClaim[]) : Promise<void> {
     await TAURI_INVOKE("claim_shell_presence", { generation, claims });
+},
+async hideTrayPanel() : Promise<void> {
+    await TAURI_INVOKE("hide_tray_panel");
+},
+/**
+ * Fits the panel to its content's `height` in logical points, re-hung off
+ * the tray icon so a panel rising from a bottom taskbar keeps its bottom edge.
+ */
+async fitTrayPanel(height: number) : Promise<void> {
+    await TAURI_INVOKE("fit_tray_panel", { height });
+},
+/**
+ * Pastes `text` into the app the user was in before opening the panel. The
+ * panel never activates YapStack, so hiding it hands key focus back to that
+ * app's window, and the dictation paste then lands there.
+ */
+async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("paste_from_panel", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Places the ambient window as a `width` × `height` envelope in logical
+ * points, hung from a display's notch, menu bar or taskbar, and shows it.
+ * A surface appears on the display the user works on and stays there while
+ * shown. An empty envelope hides it. `levels` says whether the fitted face
+ * draws the live level, which streams only while it does. `hit` is the rect
+ * the page draws in, in the window's top-left space: the window takes
+ * clicks and reports hover only there, and a fit whose `hit` is exactly a
+ * notch is the bare notch at rest. Returns the display this fit was placed
+ * for; when it is not the one the page drew for, the window stays hidden.
+ */
+async fitAmbient(width: number, height: number, levels: boolean, hit: WindowRect | null) : Promise<Result<AmbientDisplay, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("fit_ambient", { width, height, levels, hit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The display the user works on, where the surface would appear now. Main
+ * asks as a dictation starts on macOS: a notch shows the dictation in its
+ * wings, any other display uses the dictation pill. Reads the screens only;
+ * the window and its placement are untouched. Elsewhere there is no notch,
+ * so main never asks and this reports an error.
+ */
+async activeAmbientDisplay() : Promise<Result<AmbientDisplay, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("active_ambient_display") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * Snapshot of recent entries from the in-memory ring buffer.
@@ -502,6 +542,18 @@ async getLogDir() : Promise<Result<string, CommandError>> {
 async revealLogDir() : Promise<Result<null, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("reveal_log_dir") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Every recording-journal entry still in the rotating log files, oldest
+ * first. The Diagnostics recording log groups them by session.
+ */
+async readRecordingJournal() : Promise<Result<RecordingJournalEntry[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("read_recording_journal") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1022,6 +1074,24 @@ dictationsSentElsewhere: boolean;
  */
 rawDictationText: boolean; hiddenFolders: string[] }
 /**
+ * Which edge of the window is pinned: the top edge hangs down from the
+ * screen top or the menu bar; the bottom edge rests on a bottom taskbar.
+ */
+export type AmbientAnchor = "top" | "bottom"
+/**
+ * What a display offers the ambient surface.
+ */
+export type AmbientDisplay =
+/**
+ * A notched screen. The size is the black shape that covers the
+ * hardware notch, bezel overlap included, in points.
+ */
+{ kind: "notch"; width: number; height: number } |
+/**
+ * No notch: a floating pill hung off the menu bar or the taskbar.
+ */
+{ kind: "pill"; anchor: AmbientAnchor }
+/**
  * Fetched-audio cache footprint for the sync panel row ("Fetched audio: N MB — Clear").
  */
 export type AudioCacheStatsDto = { bytes: number; files: number }
@@ -1088,6 +1158,7 @@ export type AudioPreparePartDto =
  * Any other fetch/IO fault, surfaced verbatim (never auto-routed).
  */
 { state: "error"; message: string }
+export type AudioSourceLabel = "Mic" | "System"
 export type BufferStatusDto = { mic: RingBufferInfoDto | null; system: RingBufferInfoDto | null }
 /**
  * One device holding up a floor raise, as lane status shows it.
@@ -1307,6 +1378,12 @@ export type LogLevel = "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
  */
 export type LoginBeginResultDto = { saltMismatch: boolean }
 export type MixConfigDto = { mic_gain: number; system_gain: number; normalize: boolean }
+export type PanelPaste = "pasted" |
+/**
+ * Copied only: macOS won't let YapStack send the paste keystroke until
+ * it is allowed in Accessibility.
+ */
+"needs_accessibility"
 export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 /**
  * Parakeet model variant: the int8 ONNX bundle, or the CoreML build that
@@ -1336,6 +1413,29 @@ export type PresenceClaim = "speech_loading" | "speech_failed"
  */
 export type PresenceState = "idle" | "rewind_on" | "capture" | "needs_you"
 export type PrivacyPane = "Microphone" | "ScreenRecording" | "Accessibility" | "Automation"
+export type RecordingJournalEntry = { ts_ms: number; session_id: string;
+/**
+ * Time since the recording started. `None` for events written outside
+ * the recording, such as `Interrupted`.
+ */
+elapsed_ms: number | null; event: RecordingJournalEvent }
+export type RecordingJournalEvent = { kind: "started"; source: CaptureSourceDto; part_index: number } | { kind: "rewind_saved"; seconds: number } | { kind: "device_switched"; input: AudioSourceLabel; device: string | null } |
+/**
+ * A device change ended on the device already in use.
+ */
+{ kind: "device_kept"; input: AudioSourceLabel; device: string | null } |
+/**
+ * The stream stalled and was restarted on the same device.
+ */
+{ kind: "stream_restarted"; input: AudioSourceLabel; attempt: number } | { kind: "restart_failed"; input: AudioSourceLabel; attempt: number; gave_up: boolean } |
+/**
+ * The first live chunk that left captured audio waiting behind it.
+ */
+{ kind: "fell_behind"; seconds: number } | { kind: "chunk_failed" } | { kind: "stopped"; reason: StopReason } | { kind: "audio_saved"; format: AudioExportFormatDto; seconds: number; encode_ms: number } | { kind: "audio_save_failed" } | { kind: "no_audio" } |
+/**
+ * Found at launch: the app ended while this recording was running.
+ */
+{ kind: "interrupted" }
 /**
  * The workspace's sync capability levels as lane status shows them.
  */
@@ -1398,6 +1498,16 @@ part_index: number;
  * `audio_offset_seconds` so persisted Segments stay continuous.
  */
 offset_base_seconds: number }
+export type RewindWaveformDto = {
+/**
+ * Peak levels (0..1), oldest first. Mic and system audio merge by
+ * taking the louder of the two in each bin.
+ */
+bins: number[];
+/**
+ * Seconds of audio the bins span.
+ */
+seconds: number }
 export type RingBufferInfoDto = { capacity_samples: number; samples_written: number; available_samples: number; capacity_seconds: number; available_seconds: number; sample_rate: number; channels: number }
 export type ScreenCapturePermissionDto = "Granted" | "NotDetermined" | "Unavailable"
 export type ShellPresence = {
@@ -1421,6 +1531,7 @@ export type SignupArgs = { serverUrl: string; email: string; password: string }
 export type SignupResultDto = { recoveryCode: string; deviceFingerprint: string }
 export type SortformerModelInfoDto = { variant: SortformerVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 export type SortformerVariantDto = "V2_1"
+export type StopReason = "requested" | "device_lost" | "engine_failed"
 /**
  * A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.
  */
@@ -1540,6 +1651,10 @@ minClientVersion: string;
  * Verbatim human-readable advisory line.
  */
 raw: string }
+/**
+ * A rect in the window's own top-left space, in logical points.
+ */
+export type WindowRect = { x: number; y: number; width: number; height: number }
 
 /** tauri-specta globals **/
 

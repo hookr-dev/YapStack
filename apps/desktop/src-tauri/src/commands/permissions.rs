@@ -33,6 +33,15 @@ extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
+/// Whether macOS lets YapStack send keystrokes to other apps. Always true
+/// elsewhere, where no such permission exists.
+pub fn accessibility_trusted() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::accessibility_trusted();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
 #[cfg(target_os = "macos")]
 fn preflight() -> bool {
     unsafe { CGPreflightScreenCaptureAccess() }

@@ -14,6 +14,7 @@ use yapstack_audio::BufferPositions;
 use yapstack_common::types::CaptureSource;
 
 use super::error::{validate_session_id, CommandError};
+use crate::recording_journal::{self, RecordingJournalEvent, StopReason};
 
 use super::audio::{AudioManagerState, CaptureSourceDto, MixConfigDto};
 use super::silero_vad::{SileroSource, SileroVad, SILENCE_THRESHOLD, SPEECH_THRESHOLD};
@@ -421,6 +422,19 @@ struct TranscriptionContext {
     /// press and the live loop spawn is included in the dictation
     /// transcript and WAV. `None` for session runtimes.
     dictation_start_pos: Option<u64>,
+}
+
+impl TranscriptionContext {
+    /// Add `event` to this recording's journal. Dictation runs aren't
+    /// recordings and stay out of it.
+    fn journal(&self, event: RecordingJournalEvent) {
+        if !matches!(self.config.source_kind, LiveSourceKind::Session) {
+            return;
+        }
+        if let Some(id) = self.config.session_id.as_deref() {
+            recording_journal::record(id, Some(self.session_start_instant.elapsed()), event);
+        }
+    }
 }
 
 /// Result of transcribing a single chunk.
@@ -1288,19 +1302,23 @@ fn update_scheduler_live_busy(
         .set_scheduler_busy(&ctx.scheduler, busy);
 }
 
+/// Returns `true` for the session's first live chunk that left audio
+/// waiting, so the caller can journal the moment transcription fell behind.
 fn record_live_drain_backlog(
     counters: &Arc<StdMutex<SessionCounters>>,
     origin: JobOrigin,
     backlog_seconds: f32,
-) {
+) -> bool {
     if !matches!(origin, JobOrigin::Live) {
-        return;
+        return false;
     }
     let mut s = counters.lock().expect("counters mutex poisoned");
     s.live_drain_backlog_seconds = backlog_seconds;
     if backlog_seconds > 0.0 {
         s.live_drain_backlog_chunks = s.live_drain_backlog_chunks.saturating_add(1);
+        return s.live_drain_backlog_chunks == 1;
     }
+    false
 }
 
 async fn receive_stop_request_or_snapshot(
@@ -1518,7 +1536,11 @@ async fn dispatch_pre_window_flush(
     )
     .await;
     let Some(prepared) = prepared else { return };
-    record_live_drain_backlog(counters, prepared.origin, prepared.drain_backlog_seconds);
+    if record_live_drain_backlog(counters, prepared.origin, prepared.drain_backlog_seconds) {
+        ctx.journal(RecordingJournalEvent::FellBehind {
+            seconds: prepared.drain_backlog_seconds,
+        });
+    }
     let task_ctx = ctx.clone();
     let task_counters = counters.clone();
     let source_label = prepared.source_label;
@@ -2729,6 +2751,27 @@ async fn evaluate_speculative_signals(
     None
 }
 
+/// Journal event for a restart call that returned `Ok`. `unsettled` is
+/// `record_restart_success`'s verdict and `attempts` the count after it.
+fn restart_journal_event(
+    input: AudioSourceLabel,
+    same_device: bool,
+    unsettled: bool,
+    attempts: u32,
+    device: Option<String>,
+) -> RecordingJournalEvent {
+    if !same_device {
+        RecordingJournalEvent::DeviceSwitched { input, device }
+    } else if unsettled {
+        RecordingJournalEvent::StreamRestarted {
+            input,
+            attempt: attempts,
+        }
+    } else {
+        RecordingJournalEvent::DeviceKept { input, device }
+    }
+}
+
 /// Run a single restart attempt for `source`. Records the attempt timestamp,
 /// invokes the engine's restart entry point, and on success handles the
 /// buffer-replacement bookkeeping (cursor reset + WAV flush-position reset).
@@ -2793,7 +2836,15 @@ async fn attempt_source_restart(
             // tick can retry immediately, and leave last_write_pos_advance
             // alone so Layer 2 fires if write_pos still isn't advancing.
             // See `record_restart_success` for why broker restarts differ.
-            if source.record_restart_success(target, report.same_device) {
+            let unsettled = source.record_restart_success(target, report.same_device);
+            ctx.journal(restart_journal_event(
+                source.label,
+                report.same_device,
+                unsettled,
+                source.restart_attempts,
+                report.bound_device_name.clone(),
+            ));
+            if unsettled {
                 warn!(
                     "{} restart rebound to the same device ({:?}) — stream may still be dead; \
                      retrying on next poll (attempt {}/{})",
@@ -2821,7 +2872,13 @@ async fn attempt_source_restart(
                 "stream health: {} restart failed (attempt {}): {}",
                 source_name, source.restart_attempts, e
             );
-            let status = if source.restart_attempts >= STREAM_RESTART_MAX_ATTEMPTS {
+            let gave_up = source.restart_budget_exhausted();
+            ctx.journal(RecordingJournalEvent::RestartFailed {
+                input: source.label,
+                attempt: source.restart_attempts,
+                gave_up,
+            });
+            let status = if gave_up {
                 "restart_abandoned"
             } else {
                 "restart_failed"
@@ -3375,6 +3432,10 @@ async fn live_transcription_loop(
     mut session_wav_state: Option<SessionWavState>,
     counters: Arc<StdMutex<SessionCounters>>,
 ) {
+    ctx.journal(RecordingJournalEvent::Started {
+        source: ctx.config.source.clone(),
+        part_index: ctx.config.resume.as_ref().map_or(0, |r| r.part_index),
+    });
     let source = ctx.config.source.clone().into();
     let check_mic = matches!(source, CaptureSource::MicOnly | CaptureSource::Mixed);
     let check_system = matches!(source, CaptureSource::SystemOnly | CaptureSource::Mixed);
@@ -3442,6 +3503,12 @@ async fn live_transcription_loop(
         for s in &mut sources {
             s.chunk_index = 10_000;
         }
+        ctx.journal(RecordingJournalEvent::RewindSaved {
+            seconds: backfill_audio
+                .iter()
+                .map(|(samples, sr, _)| samples.len() as f32 / *sr as f32)
+                .fold(0.0, f32::max),
+        });
         let backfill_ctx = ctx.clone();
         let backfill_done_clone = backfill_done.clone();
         let backfill_counters = counters.clone();
@@ -3477,7 +3544,7 @@ async fn live_transcription_loop(
     );
 
     let poll_interval = tuning.poll_interval;
-    let mut exited_fatal = false;
+    let mut stop_reason = StopReason::Requested;
     let mut stop_request: Option<StopRequest> = None;
 
     // Silero VAD runs in-process (bundled V5 ONNX). Single session shared
@@ -3492,6 +3559,9 @@ async fn live_transcription_loop(
                 e
             );
             emit_status(&ctx, LiveTranscriptionPhase::Error, StatusProgress::zero());
+            ctx.journal(RecordingJournalEvent::Stopped {
+                reason: StopReason::EngineFailed,
+            });
             return;
         }
     };
@@ -3746,6 +3816,7 @@ async fn live_transcription_loop(
             let mut manager = audio_state.lock().await;
             let _ = manager.stop_all();
             drop(manager);
+            stop_reason = StopReason::DeviceLost;
             break;
         }
 
@@ -3985,11 +4056,15 @@ async fn live_transcription_loop(
                     )
                     .await;
                     if let Some(prepared) = prepared {
-                        record_live_drain_backlog(
+                        if record_live_drain_backlog(
                             &counters,
                             prepared.origin,
                             prepared.drain_backlog_seconds,
-                        );
+                        ) {
+                            ctx.journal(RecordingJournalEvent::FellBehind {
+                                seconds: prepared.drain_backlog_seconds,
+                            });
+                        }
                         let task_ctx = ctx.clone();
                         let task_counters = counters.clone();
                         let source_label = prepared.source_label;
@@ -4032,7 +4107,7 @@ async fn live_transcription_loop(
 
         if fatal {
             emit_fatal_sidecar_error(&ctx, &counters);
-            exited_fatal = true;
+            stop_reason = StopReason::EngineFailed;
             break;
         }
 
@@ -4064,6 +4139,10 @@ async fn live_transcription_loop(
             }
         }
     }
+
+    ctx.journal(RecordingJournalEvent::Stopped {
+        reason: stop_reason,
+    });
 
     if stop_request.is_some() {
         tokio::time::sleep(Duration::from_secs_f32(STOP_TAIL_GRACE_SECS)).await;
@@ -4211,6 +4290,7 @@ async fn live_transcription_loop(
     };
 
     // Only emit Stopped if we didn't already emit Error (avoids duplicate finalization)
+    let exited_fatal = stop_reason == StopReason::EngineFailed;
     if !exited_fatal {
         emit_status(
             &ctx,
@@ -4981,6 +5061,7 @@ async fn finalize_session_wav(ws: SessionWavState, ctx: &TranscriptionContext) {
         // Finalize WAV only (no MP3 conversion) to release the file handle, then delete.
         let _ = ws.writer.finalize_wav_only();
         let _ = std::fs::remove_file(&wav_path);
+        ctx.journal(RecordingJournalEvent::NoAudio);
         let _ = ctx.app_handle.emit(
             "session-wav-error",
             SessionWavErrorEvent {
@@ -4997,6 +5078,7 @@ async fn finalize_session_wav(ws: SessionWavState, ctx: &TranscriptionContext) {
         .unwrap_or(AudioExportFormatDto::Mp3);
     let bitrate = ctx.config.mp3_bitrate.unwrap_or(64);
     let writer = ws.writer;
+    let encode_started = Instant::now();
     let (path, duration) = match run_blocking_finalize(move || {
         if format.is_mp3() {
             writer.finalize_as_mp3(bitrate)
@@ -5009,9 +5091,15 @@ async fn finalize_session_wav(ws: SessionWavState, ctx: &TranscriptionContext) {
         Ok(out) => out,
         Err(e) => {
             error!("session WAV finalize failed: {}", e);
+            ctx.journal(RecordingJournalEvent::AudioSaveFailed);
             return;
         }
     };
+    ctx.journal(RecordingJournalEvent::AudioSaved {
+        format,
+        seconds: duration,
+        encode_ms: encode_started.elapsed().as_millis() as u64,
+    });
 
     info!(
         "session part {} finalized: {} ({:.1}s)",
@@ -5288,6 +5376,7 @@ async fn transcribe_chunk(
         }
         Err(SchedulerError::Transcription(msg)) => {
             warn!("live transcription: chunk failed: {msg}, skipping");
+            ctx.journal(RecordingJournalEvent::ChunkFailed);
             // The scheduler already attempted a single respawn-and-retry on
             // sidecar death; reaching here means a transient engine error or
             // a post-respawn retry that still failed. Surface a user-visible
@@ -6189,6 +6278,60 @@ mod tests {
         assert!(mic.restart_budget_exhausted());
     }
 
+    /// The headphone-flap replay above, as the recording journal tells it.
+    /// The frontend test renders the same fixture into phrases.
+    #[test]
+    fn headphone_flap_journals_switches_and_kept_devices() {
+        use yapstack_audio::manager::RestartTarget::FollowDefault;
+        const BUILT_IN_MIC: &str = "MacBook Pro Microphone";
+        const SPEAKERS: &str = "MacBook Pro Speakers";
+        const HEADPHONES: &str = "AirPods Pro";
+        let mut mic = SourceVadState::new(AudioSourceLabel::Mic, 0, 0, 24000, 1, 0.0);
+        let mut system = SourceVadState::new(AudioSourceLabel::System, 0, 0, 24000, 2, 0.0);
+
+        let mut journal = Vec::new();
+        for (label, same_device, device) in [
+            (AudioSourceLabel::Mic, false, BUILT_IN_MIC),
+            (AudioSourceLabel::System, false, SPEAKERS),
+            (AudioSourceLabel::Mic, false, HEADPHONES),
+            (AudioSourceLabel::System, true, SPEAKERS),
+            (AudioSourceLabel::Mic, false, BUILT_IN_MIC),
+            (AudioSourceLabel::System, true, SPEAKERS),
+            (AudioSourceLabel::Mic, true, BUILT_IN_MIC),
+            (AudioSourceLabel::System, true, SPEAKERS),
+        ] {
+            let source = match label {
+                AudioSourceLabel::Mic => &mut mic,
+                AudioSourceLabel::System => &mut system,
+            };
+            let unsettled = source.record_restart_success(FollowDefault, same_device);
+            journal.push(restart_journal_event(
+                source.label,
+                same_device,
+                unsettled,
+                source.restart_attempts,
+                Some(device.to_string()),
+            ));
+        }
+
+        let expected: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../src/test/fixtures/journal-failover.json"
+        ))
+        .unwrap();
+        assert_eq!(serde_json::to_value(&journal).unwrap(), expected);
+    }
+
+    #[test]
+    fn watchdog_same_device_restart_journals_the_attempt() {
+        use yapstack_audio::manager::RestartTarget::PreserveBinding;
+        let mut mic = SourceVadState::new(AudioSourceLabel::Mic, 0, 0, 48000, 1, 0.0);
+        let unsettled = mic.record_restart_success(PreserveBinding, true);
+        assert!(matches!(
+            restart_journal_event(mic.label, true, unsettled, mic.restart_attempts, None),
+            RecordingJournalEvent::StreamRestarted { attempt: 1, .. }
+        ));
+    }
+
     // --- VAD state machine tests ---
 
     /// Shorthand for poll_vad under the Silero-based state machine.
@@ -7006,9 +7149,13 @@ mod tests {
             latest_completed_audio_offset_seconds: None,
         }));
 
-        record_live_drain_backlog(&counters, JobOrigin::Backfill, 9.0);
-        record_live_drain_backlog(&counters, JobOrigin::Live, 2.5);
-        record_live_drain_backlog(&counters, JobOrigin::Live, 0.0);
+        assert!(!record_live_drain_backlog(
+            &counters,
+            JobOrigin::Backfill,
+            9.0
+        ));
+        assert!(record_live_drain_backlog(&counters, JobOrigin::Live, 2.5));
+        assert!(!record_live_drain_backlog(&counters, JobOrigin::Live, 0.0));
 
         let state = counters.lock().expect("counters mutex poisoned");
         assert_eq!(state.live_drain_backlog_chunks, 1);

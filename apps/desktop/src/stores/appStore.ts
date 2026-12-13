@@ -64,11 +64,11 @@ import type {
   EngineDescriptorDto,
   ParakeetModelInfoDto,
   SortformerModelInfoDto,
-  PolishStyleDto,
-  InterruptedRecording,
   PermissionStatusDto,
   CommandError,
   Result,
+  PolishStyleDto,
+  InterruptedRecording,
 } from "@/lib/tauri";
 import {
   createSession as dbCreateSession,
@@ -119,7 +119,7 @@ import {
 import type { DbDictationHistory, DbTag } from "@/lib/db";
 import { findBranchConflicts, buildFolderTree, buildChildMap, type FolderTreeNode } from "@/lib/folder-tree";
 import type { DbSession, DbSegment, DbFolder, DbAudioPart } from "@/lib/db";
-import type { SessionPartReadyEvent } from "@/lib/events";
+import type { InsightPlacement, SessionPartReadyEvent } from "@/lib/events";
 import { toast } from "sonner";
 import { toastNotice } from "@/components/toast-notice";
 import { DEFAULT_AI_CONFIG } from "@/lib/ai";
@@ -407,7 +407,12 @@ export interface Settings {
   personalWords: PersonalWord[];
   /** Live insights — overlay-driven LLM extractions on a cadence trigger. */
   insights: InsightsSettings;
-  showRecordingIndicator: boolean;
+  /// Draw transcript and dictation text in the menu bar panel as neutral
+  /// bars, for screen sharing. Persisted so it doesn't reset on restart.
+  hideText: boolean;
+  /// Whether the one-time "still running" notice has been shown on closing
+  /// the main window with Rewind on.
+  closeNoticeShown: boolean;
   /// Opt out of anonymous usage analytics. Default true (ON), matching the
   /// behavior before the toggle existed. Device-local by design: consent is
   /// per-machine and must never travel over sync (SYNC_SPEC §4.5).
@@ -466,6 +471,9 @@ interface AppState {
   /// A paste this launch found Accessibility or Automation off and copied
   /// instead. In memory only.
   pasteBlocked: boolean;
+  /// Why the last Rewind start failed, shown where it was asked for; null
+  /// once a start is attempted again.
+  rewindError: string | null;
 
   // Navigation
   currentView: "note-list" | "note-detail" | "settings";
@@ -626,16 +634,25 @@ interface AppState {
   /** The Current Insight: the slot whose output is rendering in the overlay
    *  right now. Distinct from `settings.insights.defaultInsightId` — the
    *  Default is persisted and drives session-start; Current is ephemeral
-   *  and mutated only by overlay interactions (header dropdown picks,
-   *  × button). Initialized from the Default at session start; cleared on
-   *  session end. Setting to `null` mid-session hides the overlay for that
+   *  and mutated only by the live surfaces (header picks, "Off for this
+   *  recording"). Initialized from the Default at session start; cleared on
+   *  session end. Setting to `null` mid-session hides insights for that
    *  session only — Default is untouched. */
   currentInsightId: string | null;
   setCurrentInsightId: (id: string | null) => void;
+  /** Whether live insights hang from the ambient surface or sit in a card
+   *  the user tore off. Runtime only; a relaunch docks them again. */
+  insightPlacement: InsightPlacement;
+  setInsightPlacement: (placement: InsightPlacement) => void;
 
   // Update availability (runtime, not persisted)
   updateAvailable: { version: string; body: string | undefined } | null;
   updateDismissedVersion: string | null;
+  /** The available update has finished downloading in the background. */
+  updateReady: boolean;
+  /** The user chose to update once the current recording has saved.
+   *  In memory only: the next launch's check finds the update again. */
+  updateAfterRecording: boolean;
 
   // Settings (persisted)
   settings: Settings;
@@ -719,6 +736,11 @@ interface AppState {
   // Actions
   /// `retry`: an explicit user Retry, which ignores `coreMlSwitchFailure`.
   autoSetup: (opts?: { retry?: boolean }) => Promise<void>;
+  /// Starts Rewind capture with the saved mic, source and length. A failure
+  /// lands in `rewindError`.
+  startRewind: () => Promise<void>;
+  /// Stops Rewind capture. Toasts a failure; resolves whether it stopped.
+  pauseRewind: () => Promise<boolean>;
   loadSessions: () => Promise<void>;
   loadFolders: () => Promise<void>;
   /**
@@ -747,17 +769,17 @@ interface AppState {
    */
   settingsRequest: SettingsRequest;
   setSettingsRequest: (request: SettingsRequest) => void;
+  /** This launch's override of setup: `"auto"` shows it until
+   *  `completedFlows.initial` is set; the others come from About, "Finish
+   *  setup", a stopped paste and "Not now". Never persisted. */
+  welcomeVisibility: WelcomeVisibility;
+  setWelcomeVisibility: (visibility: WelcomeVisibility) => void;
 
   /// The recording the last run left unfinished, until the person opens or
   /// dismisses its notice. Memory only: the backend hands it over once per launch.
   interruptedRecording: InterruptedRecording | null;
   takeInterruptedRecording: () => Promise<void>;
   dismissInterruptedRecording: () => void;
-  /** This launch's override of setup: `"auto"` shows it until
-   *  `completedFlows.initial` is set; the others come from About, "Finish
-   *  setup", a stopped paste and "Not now". Never persisted. */
-  welcomeVisibility: WelcomeVisibility;
-  setWelcomeVisibility: (visibility: WelcomeVisibility) => void;
   setListFilter: (filter: ListFilter) => void;
   refreshDevices: () => Promise<void>;
   /**
@@ -1024,7 +1046,8 @@ const defaultSettings: Settings = {
   dictation: DEFAULT_DICTATION_SETTINGS,
   personalWords: [],
   insights: DEFAULT_INSIGHTS_SETTINGS,
-  showRecordingIndicator: true,
+  hideText: false,
+  closeNoticeShown: false,
   analyticsEnabled: true,
   dictationDuckEnabled: false,
   dictationDuckAmount: 0.8,
@@ -1212,6 +1235,7 @@ function createAppStore() {
       screenCapturePermission: null,
       osPermissions: null,
       pasteBlocked: false,
+      rewindError: null,
       currentView: "note-list",
       selectedSessionId: null,
       listFilter: { type: "all" },
@@ -1264,12 +1288,16 @@ function createAppStore() {
       liveInsightStatus: "idle",
       liveInsightError: null,
       currentInsightId: null,
+      insightPlacement: "docked",
+      setInsightPlacement: (placement) => set({ insightPlacement: placement }),
       setLiveInsightResult: (result) => set({ liveInsightResult: result }),
       setLiveInsightStatus: (status) => set({ liveInsightStatus: status }),
       setLiveInsightError: (error) => set({ liveInsightError: error }),
       setCurrentInsightId: (id) => set({ currentInsightId: id }),
       updateAvailable: null,
       updateDismissedVersion: null,
+      updateReady: false,
+      updateAfterRecording: false,
       settings: defaultSettings,
       syncConfig: defaultSyncConfig,
       syncStatus: null,
@@ -1543,7 +1571,7 @@ function createAppStore() {
             }
             reportDbFailure(
               "onLiveSegment/persist",
-              "Failed to save transcript segment",
+              "Couldn't save transcript segment",
               e,
               { id: "segment-write-error" },
             );
@@ -1928,11 +1956,11 @@ function createAppStore() {
           return;
         }
         if (enginePhase !== "ready") {
-          toast.error("Transcription engine is not ready.");
+          toast.error("Speech recognition isn't ready yet.");
           return;
         }
         if (captureStatus?.state !== "Capturing") {
-          toast.error("Audio capture is not active.");
+          toast.error("The mic isn't on yet.");
           return;
         }
 
@@ -1944,7 +1972,7 @@ function createAppStore() {
           return null;
         });
         if (!session) {
-          toast.error("Could not load session.");
+          toast.error("Couldn't load session.");
           return;
         }
         // Defense-in-depth against the resume race (LIVE_SESSION_STATE resume-race
@@ -2022,7 +2050,7 @@ function createAppStore() {
         if (result.status === "error") {
           // No DB rollback needed — we deferred the status flip until after
           // backend success.
-          toast.error(`Could not resume session: ${commandErrorMessage(result.error)}`);
+          toast.error(`Couldn't resume session: ${commandErrorMessage(result.error)}`);
           return;
         }
 
@@ -2106,7 +2134,7 @@ function createAppStore() {
             viewSessionParts: parts,
           });
         } catch (e) {
-          reportDbFailure("openSession", "Failed to open session", e);
+          reportDbFailure("openSession", "Couldn't open session", e);
         }
       },
 
@@ -2158,7 +2186,7 @@ function createAppStore() {
             set({ sessions, sessionFolderMap: restMap, sessionTagMap: restTagMap });
           }
         } catch (e) {
-          reportDbFailure("deleteSession", "Failed to delete session", e);
+          reportDbFailure("deleteSession", "Couldn't delete session", e);
         }
       },
 
@@ -2182,7 +2210,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "markSessionCompleted",
-            "Failed to mark session completed",
+            "Couldn't mark session completed",
             e,
           );
         }
@@ -2373,10 +2401,32 @@ function createAppStore() {
         }));
         toast.info(
           newDefault
-            ? `Selected microphone disappeared — using ${newDefault.name}`
-            : "Selected microphone disappeared — using system default",
+            ? `Mic disconnected. Using ${newDefault.name}.`
+            : "Mic disconnected. Using the system default.",
           { id: "mic-disappeared" },
         );
+      },
+
+      startRewind: async () => {
+        set({ rewindError: null });
+        const { selectedMicDeviceId, captureSource, bufferMaxSeconds } = get().settings;
+        const result = await commands.startCapture(
+          selectedMicDeviceId,
+          captureSource,
+          bufferMaxSeconds,
+        );
+        if (result.status === "error") {
+          set({ rewindError: `Couldn't start Rewind: ${commandErrorMessage(result.error)}` });
+        }
+      },
+
+      pauseRewind: async () => {
+        const result = await commands.stopCapture();
+        if (result.status === "error") {
+          toast.error(`Couldn't pause Rewind: ${commandErrorMessage(result.error)}`);
+          return false;
+        }
+        return true;
       },
 
       autoSetup: (opts) => {
@@ -2739,7 +2789,6 @@ function createAppStore() {
 
         const trackedKeys = [
           "captureSource", "theme", "language", "bufferMaxSeconds",
-          "showRecordingIndicator",
         ] as const;
         for (const key of trackedKeys) {
           if (key in partial) {
@@ -2774,14 +2823,14 @@ function createAppStore() {
           );
         } catch (e) {
           console.error("Failed to restart capture:", e);
-          toast.error("Failed to restart capture");
+          toast.error("Couldn't restart capture");
         }
         await get().refreshPermissions();
       },
 
       clearAllSessions: async () => {
         if (get().activeSessionId) {
-          toast.error("Cannot clear sessions while recording is active");
+          toast.error("Stop recording before deleting all sessions.");
           return;
         }
         try {
@@ -2829,7 +2878,7 @@ function createAppStore() {
             viewSessionSegments: [],
           });
         } catch (e) {
-          reportDbFailure("clearAllSessions", "Failed to clear sessions", e);
+          reportDbFailure("clearAllSessions", "Couldn't delete sessions", e);
         }
       },
 
@@ -2842,7 +2891,7 @@ function createAppStore() {
           const folders = await listFolders();
           set({ folders, ...deriveFolderState(folders) });
         } catch (e) {
-          reportDbFailure("createFolder", "Failed to create folder", e);
+          reportDbFailure("createFolder", "Couldn't create folder", e);
         }
       },
 
@@ -2852,7 +2901,7 @@ function createAppStore() {
           const folders = await listFolders();
           set({ folders, ...deriveFolderState(folders) });
         } catch (e) {
-          reportDbFailure("updateFolder", "Failed to update folder", e);
+          reportDbFailure("updateFolder", "Couldn't update folder", e);
         }
       },
 
@@ -2868,7 +2917,7 @@ function createAppStore() {
           set({ folders, listFilter: newFilter, ...deriveFolderState(folders) });
           await get().loadSessionFolders();
         } catch (e) {
-          reportDbFailure("deleteFolder", "Failed to delete folder", e);
+          reportDbFailure("deleteFolder", "Couldn't delete folder", e);
         }
       },
 
@@ -2878,7 +2927,7 @@ function createAppStore() {
           const folders = await listFolders();
           set({ folders, ...deriveFolderState(folders) });
         } catch (e) {
-          reportDbFailure("moveFolder", "Failed to move folder", e);
+          reportDbFailure("moveFolder", "Couldn't move folder", e);
         }
       },
 
@@ -2908,7 +2957,7 @@ function createAppStore() {
           const freshFolders = await listFolders();
           set({ folders: freshFolders, ...deriveFolderState(freshFolders) });
         } catch (e) {
-          reportDbFailure("reorderFolders", "Failed to reorder folders", e);
+          reportDbFailure("reorderFolders", "Couldn't reorder folders", e);
         }
       },
 
@@ -2921,7 +2970,7 @@ function createAppStore() {
           const sessions = await listSessions();
           set({ sessions });
         } catch (e) {
-          reportDbFailure("togglePin", "Failed to toggle pin", e);
+          reportDbFailure("togglePin", "Couldn't pin", e);
         }
       },
 
@@ -2941,7 +2990,7 @@ function createAppStore() {
           const name = get().folders.find(f => f.id === folderId)?.name ?? "folder";
           toast.success(isRemoving ? `Removed from ${name}` : `Added to ${name}`);
         } catch (e) {
-          reportDbFailure("toggleSessionFolder", "Failed to update folder", e);
+          reportDbFailure("toggleSessionFolder", "Couldn't update folder", e);
         }
       },
 
@@ -2955,7 +3004,7 @@ function createAppStore() {
           const name = get().folders.find(f => f.id === folderId)?.name ?? "folder";
           toast.success(`Added to ${name}`);
         } catch (e) {
-          reportDbFailure("addSessionToFolder", "Failed to add to folder", e);
+          reportDbFailure("addSessionToFolder", "Couldn't add to folder", e);
         }
       },
 
@@ -2968,7 +3017,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "removeSessionFromAllFolders",
-            "Failed to remove from folders",
+            "Couldn't remove from folders",
             e,
           );
         }
@@ -2983,7 +3032,7 @@ function createAppStore() {
           await dbUpdateSegmentText(segmentId, newText);
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("editSegmentText", "Failed to edit segment", e);
+          reportDbFailure("editSegmentText", "Couldn't edit segment", e);
         } finally {
           if (get().editingSegmentId === segmentId) {
             // Through the setter, not a bare set(): closing the guard is what
@@ -2998,7 +3047,7 @@ function createAppStore() {
           await dbSoftDeleteSegment(segmentId);
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("deleteSegment", "Failed to delete segment", e);
+          reportDbFailure("deleteSegment", "Couldn't delete segment", e);
         }
       },
 
@@ -3009,7 +3058,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "toggleSegmentHidden",
-            "Failed to toggle segment visibility",
+            "Couldn't change segment visibility",
             e,
           );
         }
@@ -3096,7 +3145,7 @@ function createAppStore() {
           });
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("deleteSegments", "Failed to delete segments", e);
+          reportDbFailure("deleteSegments", "Couldn't delete segments", e);
         }
       },
 
@@ -3108,7 +3157,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "setSegmentsHidden",
-            "Failed to update segment visibility",
+            "Couldn't update segment visibility",
             e,
           );
         }
@@ -3347,7 +3396,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "deleteDictationHistoryEntry",
-            "Failed to delete entry",
+            "Couldn't delete entry",
             e,
           );
         }
@@ -3376,7 +3425,7 @@ function createAppStore() {
           await dbClearDictationHistory();
           set({ dictationHistory: [] });
         } catch (e) {
-          reportDbFailure("clearDictationHistory", "Failed to clear history", e);
+          reportDbFailure("clearDictationHistory", "Couldn't clear history", e);
         }
       },
 
@@ -3444,7 +3493,7 @@ function createAppStore() {
             viewSessionSegments: [],
           });
         } catch (e) {
-          reportDbFailure("createManualNote", "Failed to create note", e);
+          reportDbFailure("createManualNote", "Couldn't create note", e);
         }
       },
     }),
@@ -3594,12 +3643,6 @@ function createAppStore() {
                 slot.outputAction = "paste";
               }
             }
-          }
-        }
-        if (version < 13 && state.settings) {
-          const old = state.settings as Record<string, unknown>;
-          if (old.showRecordingIndicator === undefined) {
-            old.showRecordingIndicator = true;
           }
         }
         if (version < 14 && state.settings) {
@@ -3889,6 +3932,11 @@ function createAppStore() {
           if (dict?.slots) {
             dict.slots = dict.slots.map((slot) => ({ ...slot, style: "verbatim" }));
           }
+        }
+        if (version < 37 && state.settings) {
+          // The floating recording indicator is gone: the notch, menu-bar
+          // pill or taskbar pill is the one recording indicator, always on.
+          delete (state.settings as Record<string, unknown>).showRecordingIndicator;
         }
         if (version < 38 && state.settings) {
           // The built-in slots shipped "Control+Shift+…" defaults, but global

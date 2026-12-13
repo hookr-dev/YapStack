@@ -1,10 +1,11 @@
-import { listen, emit } from "@tauri-apps/api/event";
+import { listen, emit, emitTo } from "@tauri-apps/api/event";
 import type {
   AudioDeviceInfoDto,
   CaptureStatusDto,
   BufferStatusDto,
   EngineKindDto,
   LiveTranscriptionStatus,
+  PresenceActionKind,
   ShellPresence,
 } from "@/lib/tauri";
 import type { LiveSegmentEvent } from "@/lib/tauri";
@@ -112,18 +113,43 @@ export type LiveTranscriptionPressureEvent = {
   variant: string | null;
 };
 
+/** What the dictation pill shows, on a display without a notch. A delivered
+ *  dictation closes the pill and tells its outcome on the ambient surface
+ *  instead ({@link DeliveryFlash}). */
 export type BubbleState =
   | "recording" | "transcribing" | "processing"
-  | "pasted" | "copied" | "note-created"
-  | "pasted-raw" | "copied-raw" | "note-created-raw"
-  | "paste-blocked"
   | "no-speech" | "no-input" | "error" | "cancelled";
+
+/** Payload for {@link EVENTS.AUDIO_LEVEL}: one source's smoothed level
+ *  (0..1), 15 times a second while capture runs and a level-drawing surface
+ *  is on screen. `seq` counts up per source. */
+export type AudioLevelEvent = {
+  source: "mic" | "system";
+  level: number;
+  seq: number;
+};
+
+/** Whether any display still has a notch, after displays changed. */
+export type ScreensChanged = { notch: boolean };
 
 export type DictationStateEvent = {
   state: BubbleState;
   slotName?: string;
-  /** Why the AI rewrite failed, on the `-raw` states. */
+  /** The slot's shortcut, display-formatted, for "try again" hints. */
+  shortcut?: { keys: string; hold: boolean };
+  /** Why the AI rewrite failed, when it did and the pill stays up anyway
+   *  (a failed paste), so the reason isn't lost. */
   reason?: string;
+};
+
+/** Where a dictation shown in the notch is; `idle` ends it. Its outcome
+ *  arrives as a flash ({@link DeliveryFlash}, {@link DictationIssueFlash}). */
+export type DictationPhase = "recording" | "transcribing" | "processing" | "idle";
+
+/** Payload for {@link EVENTS.AMBIENT_DICTATION}. */
+export type AmbientDictationEvent = {
+  state: DictationPhase;
+  slotName?: string;
 };
 
 // --- Centralized window label constants ---
@@ -131,8 +157,9 @@ export type DictationStateEvent = {
 export const WINDOWS = {
   MAIN: "main",
   DICTATION: "dictation",
-  RECORDING_INDICATOR: "recording-indicator",
   INSIGHT: "insight",
+  TRAY_PANEL: "tray-panel",
+  AMBIENT: "ambient",
 } as const;
 
 // --- Centralized event name constants ---
@@ -141,6 +168,7 @@ export const EVENTS = {
   // Capture
   CAPTURE_STATUS: "capture-status",
   BUFFER_INFO: "buffer-info",
+  AUDIO_LEVEL: "audio-level",
 
   // Live transcription
   LIVE_TRANSCRIPTION_SEGMENT: "live-transcription-segment",
@@ -167,48 +195,170 @@ export const EVENTS = {
   TRAY_NEW_SESSION_ALL: "tray:new-session-all",
   TRAY_STOP_SESSION: "tray:stop-session",
 
+  // Tray panel. Rust emits opened/closed; main answers with snapshots and
+  // handles the panel's requests.
+  TRAY_PANEL_OPENED: "tray-panel:opened",
+  TRAY_PANEL_CLOSED: "tray-panel:closed",
+  TRAY_PANEL_SNAPSHOT: "tray-panel:snapshot",
+  TRAY_PANEL_SET_HIDE_TEXT: "tray-panel:set-hide-text",
+
+  // Requests any shell window (tray panel, ambient) sends to main.
+  SHELL_OPEN_MAIN: "shell:open-main",
+  SHELL_RUN: "shell:run",
+
+  // Ambient notch or pill. Rust reports hover and the pointer
+  // settling on another display; main pushes snapshots and flashes, and
+  // answers the window's snapshot request when it loads.
+  AMBIENT_HOVER: "ambient:hover",
+  AMBIENT_DISPLAY_CHANGED: "ambient:display-changed",
+  AMBIENT_SNAPSHOT: "ambient:snapshot",
+  AMBIENT_REQUEST_SNAPSHOT: "ambient:request-snapshot",
+  AMBIENT_FLASH: "ambient:flash",
+  /** Main → ambient: where a dictation shown in the notch is. */
+  AMBIENT_DICTATION: "ambient:dictation",
+
+  /** Rust → every window: an overlay panel was shown or hidden. */
+  OVERLAY_PANEL_VISIBILITY: "overlay-panel:visibility",
+  /** Rust → every window, macOS only: a display was added, removed or
+   *  rearranged. */
+  SCREENS_CHANGED: "screens:changed",
+
+  // Quit guard. Rust asks main to confirm a quit that would cut off a
+  // recording; main answers once the user confirms.
+  APP_CONFIRM_QUIT: "app:confirm-quit",
+  APP_QUIT_CONFIRMED: "app:quit-confirmed",
+
   // Dictation
   DICTATION_STATE: "dictation:state",
+  /** Any window → main: open the settings for the AI provider a dictation
+   *  rewrite failed on. */
   DICTATION_OPEN_AI_SETTINGS: "dictation:open-ai-settings",
 
-  // Recording indicator
-  RECORDING_INDICATOR_ACTIVE: "recording-indicator:active",
-  RECORDING_INDICATOR_OPEN_MAIN: "recording-indicator:open-main",
-
-  // Insight overlay
+  // Live insights. Main owns the state and pushes it to the torn-off card
+  // (and, docked, to the ambient surface inside its snapshot); the surfaces
+  // send back the user's picks.
   INSIGHT_STATE: "insight:state",
+  /** Card → main: send the current state, as the card just loaded. */
+  INSIGHT_REQUEST_STATE: "insight:request-state",
   INSIGHT_HIDE_REQUEST: "insight:hide-request",
   INSIGHT_CHANGE_ACTIVE: "insight:change-active",
-  /** Main → overlay: whether the overlay window is currently shown. The
-   *  overlay gates its cursor-position poll on this so the hidden window
-   *  doesn't run Tauri IPC ~17×/sec while insights are off or no session is
-   *  live (its webview is created at startup and never unmounts). */
-  INSIGHT_VISIBILITY: "insight:visibility",
+  /** Surface → main: dock the insight in the ambient surface, or tear it
+   *  off into its own card. */
+  INSIGHT_PLACE: "insight:place",
 } as const;
 
-/** Payload for {@link EVENTS.INSIGHT_STATE}. Emitted by the main window's
- *  overlay controller whenever the Active Insight's runtime state changes.
- *  The overlay window listens and renders. */
+/** Where live insights show: hung from the ambient surface, or in a card of
+ *  their own the user tore off. */
+export type InsightPlacement = "docked" | "torn";
+
+/** Payload for {@link EVENTS.INSIGHT_STATE}: the Current Insight's runtime
+ *  state, projected by the main window for surfaces that don't load the
+ *  store. */
 export interface InsightStateEvent {
   insightName: string;
   status: "idle" | "running" | "error";
   content: string | null;
+  /** `content` as sanitized HTML, rendered in main so the surfaces don't
+   *  load the Markdown pipeline. */
+  html: string | null;
   generatedAt: string | null;
   error: string | null;
   /** Current Insight id (or `null` when no insight is running). Reflects
-   *  the runtime `currentInsightId` from the main window's store; used by
-   *  the overlay's in-header switcher to render the checked state. */
+   *  the runtime `currentInsightId` from the main window's store; the
+   *  in-header picker marks it. */
   currentInsightId: string | null;
-  /** All currently-enabled Insight slots — populated so the overlay's
-   *  in-header switcher has a list to render without needing direct
-   *  Zustand access. */
+  /** Every Insight slot, for the in-header picker. */
   slots: { id: string; name: string }[];
+  /** Draw the result as neutral bars (the Hide text setting). */
+  hideText: boolean;
 }
 
-/** Payload for {@link EVENTS.INSIGHT_CHANGE_ACTIVE}. Emitted by the overlay
- *  when the user picks a different Insight (or "None") from the in-header
- *  switcher; the main-window controller listens and writes the change to
- *  Zustand. `null` disables the active assignment entirely. */
+/** One row in the tray panel, projected by the main window from its loaded
+ *  history. `text` is the full dictation (Copy needs it) or the session
+ *  title; the panel clamps it. `meta` is display-ready. */
+export interface TrayPanelItem {
+  kind: "dictation" | "session";
+  id: string;
+  text: string;
+  at: number;
+  meta: string | null;
+}
+
+/** Payload for {@link EVENTS.TRAY_PANEL_SNAPSHOT}: everything the panel shows
+ *  that isn't presence, which it reads from Rust directly. */
+export interface TrayPanelSnapshot {
+  theme: "light" | "dark" | "system";
+  hideText: boolean;
+  canRecord: boolean;
+  session: {
+    id: string;
+    title: string;
+    startedAt: number | null;
+    saving: boolean;
+  } | null;
+  latest: TrayPanelItem | null;
+  recent: TrayPanelItem[];
+  /** The update pill, or null when no update is ready. `queued` once the
+   *  user chose to update after the recording. */
+  update: { label: string; queued: boolean } | null;
+  /** Why the last "Turn on Rewind" failed, or null. */
+  rewindError: string | null;
+}
+
+export type TrayPanelDestination = "app" | "settings" | { session: string };
+
+/** Work the panel hands to main: its own "Turn on Rewind" and update pill,
+ *  or the action a needs-you presence offers. */
+export type TrayPanelAction = "start_rewind" | "install_update" | PresenceActionKind;
+
+/** Payload for {@link EVENTS.AMBIENT_SNAPSHOT}: what the ambient surface
+ *  needs from the store. `session` is the recording in progress, null once
+ *  it is stopping. */
+export interface AmbientSnapshot {
+  session: { title: string; startedAt: number | null } | null;
+  /** Live insights docked in the surface, or null while they are off or
+   *  torn off. */
+  insight: InsightStateEvent | null;
+}
+
+/** Payload for {@link EVENTS.AMBIENT_FLASH}: something that just happened,
+ *  shown on the ambient surface for a moment. */
+export type AmbientFlash =
+  | { kind: "saved"; title: string; seconds: number }
+  | DeliveryFlash
+  | DictationIssueFlash
+  | { kind: "update" };
+
+/** Where a dictation's text went. */
+export type Delivery = "pasted" | "copied" | "note-created";
+
+/** A dictation was delivered. `reason`: why its AI rewrite failed, so the
+ *  words went out as spoken; null when the rewrite ran or wasn't asked for. */
+export interface DeliveryFlash {
+  kind: "delivered";
+  delivery: Delivery;
+  reason: string | null;
+}
+
+/** A dictation shown in the notch heard nothing or failed. `no-input` comes
+ *  mid-recording, which carries on; the others end the dictation. `retry` is
+ *  the slot's shortcut, display-formatted, for the "try again" hint. */
+export interface DictationIssueFlash {
+  kind: "dictation-issue";
+  issue: "no-input" | "no-speech" | "error";
+  retry: { keys: string; hold: boolean } | null;
+  /** Why the AI rewrite failed, when the paste then failed too. */
+  reason?: string;
+}
+
+export interface OverlayPanelVisibility {
+  label: string;
+  visible: boolean;
+}
+
+/** Payload for {@link EVENTS.INSIGHT_CHANGE_ACTIVE}: the user picked another
+ *  Insight in a surface's header. Main writes it to the runtime Current
+ *  Insight only. */
 export interface InsightChangeActiveEvent {
   insightId: string | null;
 }
@@ -218,6 +368,7 @@ export interface InsightChangeActiveEvent {
 type EventPayloadMap = {
   [EVENTS.CAPTURE_STATUS]: CaptureStatusDto;
   [EVENTS.BUFFER_INFO]: BufferStatusDto;
+  [EVENTS.AUDIO_LEVEL]: AudioLevelEvent;
   [EVENTS.LIVE_TRANSCRIPTION_SEGMENT]: LiveSegmentEvent;
   [EVENTS.LIVE_TRANSCRIPTION_STATUS]: LiveTranscriptionStatus;
   [EVENTS.LIVE_TRANSCRIPTION_WARNING]: LiveTranscriptionWarningEvent;
@@ -235,14 +386,29 @@ type EventPayloadMap = {
   [EVENTS.TRAY_NEW_SESSION]: number;
   [EVENTS.TRAY_NEW_SESSION_ALL]: void;
   [EVENTS.TRAY_STOP_SESSION]: void;
-  [EVENTS.DICTATION_STATE]: DictationStateEvent;
+  [EVENTS.TRAY_PANEL_OPENED]: void;
+  [EVENTS.TRAY_PANEL_CLOSED]: void;
+  [EVENTS.TRAY_PANEL_SNAPSHOT]: TrayPanelSnapshot;
+  [EVENTS.SHELL_OPEN_MAIN]: TrayPanelDestination;
+  [EVENTS.SHELL_RUN]: TrayPanelAction;
+  [EVENTS.TRAY_PANEL_SET_HIDE_TEXT]: boolean;
+  [EVENTS.AMBIENT_HOVER]: boolean;
+  [EVENTS.AMBIENT_DISPLAY_CHANGED]: void;
+  [EVENTS.AMBIENT_SNAPSHOT]: AmbientSnapshot;
+  [EVENTS.AMBIENT_REQUEST_SNAPSHOT]: void;
+  [EVENTS.AMBIENT_FLASH]: AmbientFlash;
+  [EVENTS.AMBIENT_DICTATION]: AmbientDictationEvent;
   [EVENTS.DICTATION_OPEN_AI_SETTINGS]: void;
-  [EVENTS.RECORDING_INDICATOR_ACTIVE]: boolean;
-  [EVENTS.RECORDING_INDICATOR_OPEN_MAIN]: void;
+  [EVENTS.OVERLAY_PANEL_VISIBILITY]: OverlayPanelVisibility;
+  [EVENTS.SCREENS_CHANGED]: ScreensChanged;
+  [EVENTS.APP_CONFIRM_QUIT]: void;
+  [EVENTS.APP_QUIT_CONFIRMED]: void;
+  [EVENTS.DICTATION_STATE]: DictationStateEvent;
   [EVENTS.INSIGHT_STATE]: InsightStateEvent;
+  [EVENTS.INSIGHT_REQUEST_STATE]: void;
   [EVENTS.INSIGHT_HIDE_REQUEST]: void;
   [EVENTS.INSIGHT_CHANGE_ACTIVE]: InsightChangeActiveEvent;
-  [EVENTS.INSIGHT_VISIBILITY]: boolean;
+  [EVENTS.INSIGHT_PLACE]: InsightPlacement;
 };
 
 type EventName = keyof EventPayloadMap;
@@ -267,4 +433,13 @@ export function emitEvent<E extends EventName>(
   ...args: EventPayloadMap[E] extends void ? [] : [EventPayloadMap[E]]
 ) {
   return emit(event, args[0]);
+}
+
+/** {@link emitEvent} delivered to one window only. */
+export function emitEventTo<E extends EventName>(
+  target: (typeof WINDOWS)[keyof typeof WINDOWS],
+  event: E,
+  ...args: EventPayloadMap[E] extends void ? [] : [EventPayloadMap[E]]
+) {
+  return emitTo(target, event, args[0]);
 }

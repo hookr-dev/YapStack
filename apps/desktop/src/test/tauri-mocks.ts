@@ -37,6 +37,7 @@ export const tauriCoreMock = () => ({
 export const tauriEventMock = () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
   emit: vi.fn(),
+  emitTo: vi.fn(),
 });
 
 export const tauriWindowMock = () => ({
@@ -51,12 +52,14 @@ export const tauriWindowMock = () => ({
     hide: vi.fn().mockResolvedValue(undefined),
     show: vi.fn().mockResolvedValue(undefined),
     setFocus: vi.fn().mockResolvedValue(undefined),
+    isVisible: vi.fn().mockResolvedValue(false),
   }),
 });
 
 export const tauriDpiMock = () => ({
   PhysicalPosition: vi.fn(),
   PhysicalSize: vi.fn(),
+  LogicalSize: vi.fn(),
 });
 
 export const tauriWebviewWindowMock = () => ({
@@ -195,6 +198,15 @@ export const tauriCommandsMock = () => ({
     polishText: vi.fn(async (text: string, _style: string) => ({ kind: "text", text })),
     setPolishLexicon: vi.fn().mockResolvedValue(undefined),
     restorePolishSpellings: vi.fn(async (text: string) => text),
+    hideTrayPanel: vi.fn().mockResolvedValue(undefined),
+    fitTrayPanel: vi.fn().mockResolvedValue(undefined),
+    pasteFromPanel: vi.fn().mockResolvedValue({ status: "ok", data: "pasted" }),
+    fitAmbient: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: { kind: "notch", width: 191, height: 32 } }),
+    activeAmbientDisplay: vi
+      .fn()
+      .mockResolvedValue({ status: "ok", data: { kind: "pill", anchor: "top" } }),
     applyVolumeDuck: vi.fn().mockResolvedValue(undefined),
     restoreVolume: vi.fn().mockResolvedValue(undefined),
     checkScreenCapturePermission: vi
@@ -226,6 +238,10 @@ export const tauriCommandsMock = () => ({
       status: "ok",
       data: { mic_rms: 0, system_rms: 0 },
     }),
+    getRewindWaveform: vi.fn().mockResolvedValue({
+      status: "ok",
+      data: { bins: [], seconds: 0 },
+    }),
     getAutostartEnabled: vi
       .fn()
       .mockResolvedValue({ status: "ok", data: false }),
@@ -251,6 +267,7 @@ export const tauriCommandsMock = () => ({
     clearLogs: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     getLogDir: vi.fn().mockResolvedValue({ status: "ok", data: "/mock/logs" }),
     revealLogDir: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+    readRecordingJournal: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
     getAgentSnippet: vi.fn().mockResolvedValue({
       status: "ok",
       data: {

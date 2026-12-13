@@ -74,6 +74,39 @@ pnpm check
 #   (which runs tsc --noEmit && eslint . && vitest run)
 ```
 
+## Dev Rig (no mic, model or AI key)
+
+### State gallery
+
+`pnpm dev:frontend`, then open `http://localhost:5173/?window=gallery`. The page renders the real components in each named state, in light and dark: the dictation bubble, the recording indicator and beacon, title bar status, session list empty states, the seeded session and dictation lists, and toasts. It runs in a plain browser with no Tauri.
+
+- Each state is a row in `apps/desktop/src/dev/gallery/states.tsx`, and its anchor id (`#bubble-error`) is stable. A state renders alone at `?window=gallery&state=<id>&theme=<light|dark>`, so its store and events can't leak into another state's.
+- `dev/gallery/ipc.ts` stands in for the Tauri runtime with `@tauri-apps/api/mocks`. Events round-trip in-page, `db_select` list queries read from the fixture library, and every other command resolves to null.
+- `dev/gallery/library.ts` is the seeded library: sessions, segments, notes and dictations, timestamped relative to now.
+- The gallery is DEV-only. `main.tsx` imports it behind `import.meta.env.DEV`, so `vite build` drops it.
+- When you add a component state, add a row. `dev/gallery/gallery.test.tsx` mounts every row, so a state that stops rendering fails `pnpm check`.
+
+### Gallery screenshots
+
+```bash
+pnpm gallery:screenshots                    # every state, light and dark
+pnpm gallery:screenshots --only bubble-     # ids containing "bubble-"
+pnpm gallery:screenshots --url http://localhost:5173   # reuse a running dev server
+```
+
+`scripts/gallery-screenshots.mjs` starts its own Vite server on a free port, then writes `<id>.<theme>.png` to the gitignored `gallery-screenshots/`. Playwright isn't a dependency: the script runs through `npx -p playwright`, with the installed Google Chrome. Set `GALLERY_BROWSER_CHANNEL=` (empty) to use Playwright's own Chromium (`npx playwright install chromium`). Attach the PNGs to UI PRs as evidence and for copy review. They are not pixel-diff assertions.
+
+### Fake AI server
+
+```bash
+pnpm fake-ai                                # http://127.0.0.1:8787/v1, mode ok
+pnpm fake-ai --mode 401 --port 8788
+pnpm fake-ai --text "Scripted reply" --delay 2000
+curl 'http://127.0.0.1:8787/__fake/mode?set=timeout'   # switch modes while it runs
+```
+
+`scripts/fake-ai-server.mjs` is an OpenAI-compatible server with `/v1/models` and `/v1/chat/completions` (streaming too). Add it as a connection with base URL `http://127.0.0.1:8787/v1` and any key. Modes: `ok`, `empty` (an empty reply), `401` (bad key), `404` (wrong base URL), `model-missing` (models list, but chat says the model doesn't exist) and `timeout` (never answers).
+
 ## Feature Flags
 
 ### yapstack-transcription-sidecar
@@ -130,6 +163,21 @@ The CoreML compile cache (ADR [0008](adr/0008-fluidaudio-coreml-mac-default.md))
 Every Rust build of the desktop crate needs both files staged, because tauri-build checks each `externalBin` path. In a fresh worktree, run `./scripts/build-mcp-server.sh --dev` once. tauri-build also copies each staged binary to `target/<profile>/<name>`, the path where cargo writes the `yapstack-mcp` binary that its stdio tests spawn, so stage a real build there, never an empty placeholder.
 
 The `tauri.conf.json` has `externalBin` configured to bundle `binaries/yapstack-transcription-sidecar` and `binaries/yapstack-mcp`. On macOS the bundler signs both with the app's identity and the hardened runtime, and notarization covers the whole `.app`. On Windows the NSIS installer puts both next to `YapStack.exe`.
+
+## Building the iOS Rust library
+
+`crates/yapstack-mobile-ffi` exports Rust crates to the iOS app through UniFFI. Cargo features choose what a build carries: `polish` (only `yapstack-polish`, for the keyboard extension) and `full` (for the app: polish plus `yapstack-schema`, `yapstack-library` and the library writes, so the phone keeps its library in the desktop's `yapstack.db` schema). Neither build links sync, crypto or cr-sqlite yet, and the keyboard's never will; check with `cargo tree -e normal -p yapstack-mobile-ffi --features polish`.
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+./scripts/build-ios-ffi.sh          # polish: apps/ios/Packages/YapPolish
+./scripts/build-ios-ffi.sh full     # full: apps/ios/Packages/YapLibrary
+./scripts/check-ios-ffi-size.sh     # linked size of each; fails if polish passes 3 MB
+```
+
+The script builds release static libraries for both targets (at the app's iOS 26.0 deployment target), generates the Swift bindings with the crate's `uniffi-bindgen` binary (feature `bindgen`), and writes the XCFramework plus the generated Swift into the build's package: `YapPolish/YapStackMobileFFI.xcframework` and `Sources/YapPolish/yapstack_mobile_ffi.swift`, or `YapLibrary/YapStackMobileFFIFull.xcframework` and `Sources/YapMobileFFI/yapstack_mobile_ffi.swift`. All are gitignored. The full build's C module, header folder and archive have their own names, so Xcode can process both XCFrameworks in one build. It honours `CARGO_TARGET_DIR`.
+
+`check-ios-ffi-size.sh` links each archive into a minimal arm64 program that keeps every exported function, with `-dead_strip`, then `strip -x`, and reports the bytes over an empty program built the same way. The archive's own size counts all of Rust's standard library and says little.
 
 ## Building the DMG
 
@@ -194,7 +242,7 @@ Key frontend dependencies beyond React 19 + Vite:
 
 ### Component Tree
 ```
-App (routes by ?window= param: main → MainApp, dictation → DictationBubble, recording-indicator → RecordingIndicator)
+App (routes by ?window= param: main → MainApp, dictation → DictationPill, insight → InsightCard; ambient.html and tray-panel.html are their own entries)
 ├── MainApp (close-to-minimize: hides on X, Cmd+Q still exits)
 │   └── TooltipProvider
 │       └── DndContext
@@ -224,14 +272,14 @@ App (routes by ?window= param: main → MainApp, dictation → DictationBubble, 
 │               │   │           └── AIChatMessage (tool badges, citations, markdown)
 │               │   └── SettingsPanel (tabbed settings)
 │               │       ├── AudioTab
-│               │       ├── GeneralTab (theme, audio save location, recording indicator toggle, clear sessions)
+│               │       ├── GeneralTab (theme, audio save location, clear sessions)
 │               │       ├── ShortcutsTab (keybind viewer/editor with capture mode)
 │               │       └── DictationTab (enable/disable, dynamic slot config)
 │               ├── ListContextBar (AI chat for non-session views)
 │               └── SearchCommand (Cmd+K palette via cmdk)
-├── DictationBubble (separate transparent window, always-on-top)
+├── DictationPill (separate transparent window, always-on-top)
 │   └── YapStackIcon (SVG mask-based icon component)
-└── RecordingIndicator (separate transparent window, always-on-top, 56×120, click → open main)
+└── InsightCard (torn-off live insights card, separate transparent window, drag by its header, dock back)
 ```
 
 ### Hooks
@@ -245,7 +293,7 @@ App (routes by ?window= param: main → MainApp, dictation → DictationBubble, 
 | `useKeyboardShortcuts` | In-app keyboard shortcuts via capture-phase keydown (mounted in AppLayout). 11 actions. |
 | `useGlobalShortcuts` | Global shortcuts via `@tauri-apps/plugin-global-shortcut` (mounted in App.tsx). Handles both static global shortcuts and dynamic dictation slot bindings. Re-registers when bindings or slots change. |
 | `useDictation` | Voice dictation lifecycle with hold-to-talk and toggle modes (mounted in App.tsx, main window only). State machine: idle → recording → transcribing → processing → done. Controls dictation bubble window. Includes no-input detection and history persistence. |
-| `useRecordingIndicator` | Shows/hides recording indicator overlay based on recording state + main window focus + setting. Positions at middle-right of screen. Listens for click-to-open events. Mounted in App.tsx (MainApp). |
+| `useInsightController` | Live insights for the surfaces that show them: writes their picks (switch, off for this recording, dock or tear off) to the store, and shows the torn-off Insight card while insights are live and torn off, pushing it the state. Mounted in App.tsx (MainApp). |
 | `useTrayEvents` | Listens for tray menu Tauri events (`tray:new-session`, `tray:new-session-all`, `tray:stop-session`). Guards on engine/capture state. Mounted in AppLayout. |
 | `useClickOutside` | Detects clicks outside a ref element. Used by FloatingChatBar for collapse-on-click-outside. |
 

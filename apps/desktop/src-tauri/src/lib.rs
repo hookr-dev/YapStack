@@ -6,6 +6,8 @@ mod db;
 mod db_service;
 mod device_broker;
 mod logging;
+mod quit_guard;
+mod recording_journal;
 mod system_volume;
 // YapStack Sync (Gate 5B, T010b). Behind the off-by-default `sync` feature so
 // the default build never links the vendored cr-sqlite CRR engine (nightly +
@@ -16,8 +18,6 @@ mod sync;
 const WINDOW_MAIN: &str = "main";
 #[cfg(target_os = "macos")]
 const WINDOW_DICTATION: &str = "dictation";
-#[cfg(target_os = "macos")]
-const WINDOW_RECORDING_INDICATOR: &str = "recording-indicator";
 #[cfg(target_os = "macos")]
 const WINDOW_INSIGHT: &str = "insight";
 
@@ -332,6 +332,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::audio::check_system_audio_permission,
             commands::audio::get_buffer_info,
             commands::audio::peek_capture_energy,
+            commands::audio_level::get_rewind_waveform,
             commands::capture::delete_session_wav,
             commands::capture::delete_audio_files,
             commands::capture::audio_files_exist,
@@ -365,14 +366,18 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::set_autostart_enabled,
             commands::show_overlay_panel,
             commands::hide_overlay_panel,
-            commands::get_cursor_position,
-            commands::set_overlay_ignore_cursor_events,
             commands::presence::get_shell_presence,
             commands::presence::claim_shell_presence,
+            commands::tray_panel::hide_tray_panel,
+            commands::tray_panel::fit_tray_panel,
+            commands::tray_panel::paste_from_panel,
+            commands::ambient::fit_ambient,
+            commands::ambient::active_ambient_display,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
             commands::logs::reveal_log_dir,
+            commands::logs::read_recording_journal,
             commands::logs::log_frontend,
             db_service::db_execute,
             db_service::db_select,
@@ -399,6 +404,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::audio::check_system_audio_permission,
             commands::audio::get_buffer_info,
             commands::audio::peek_capture_energy,
+            commands::audio_level::get_rewind_waveform,
             commands::capture::delete_session_wav,
             commands::capture::delete_audio_files,
             commands::capture::audio_files_exist,
@@ -432,14 +438,18 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::set_autostart_enabled,
             commands::show_overlay_panel,
             commands::hide_overlay_panel,
-            commands::get_cursor_position,
-            commands::set_overlay_ignore_cursor_events,
             commands::presence::get_shell_presence,
             commands::presence::claim_shell_presence,
+            commands::tray_panel::hide_tray_panel,
+            commands::tray_panel::fit_tray_panel,
+            commands::tray_panel::paste_from_panel,
+            commands::ambient::fit_ambient,
+            commands::ambient::active_ambient_display,
             commands::logs::get_recent_logs,
             commands::logs::clear_logs,
             commands::logs::get_log_dir,
             commands::logs::reveal_log_dir,
+            commands::logs::read_recording_journal,
             commands::logs::log_frontend,
             db_service::db_execute,
             db_service::db_select,
@@ -694,6 +704,12 @@ pub fn run() {
         })
         .manage(Arc::new(Mutex::new(AudioManager::new())) as commands::audio::AudioManagerState)
         .manage(Arc::new(Mutex::new(None::<TrayIcon>)) as TrayState)
+        .manage(commands::tray_panel::TrayIconBounds::default())
+        .manage(commands::ambient::AmbientPlacement::default())
+        .manage(commands::pointer_display::Following::default())
+        .manage(commands::pointer_display::ActiveDisplay::default())
+        .manage(commands::audio_level::LevelStream::default())
+        .manage(quit_guard::QuitGuard::default())
         .manage(Arc::new(commands::presence::PresenceHub::new()) as commands::presence::PresenceHubState)
         .manage(
             Arc::new(Mutex::new(commands::live_transcription::LiveTranscriptionSlots::new()))
@@ -937,6 +953,10 @@ pub fn run() {
                 .icon_as_template(cfg!(target_os = "macos"))
                 .tooltip(format!("{TRAY_TOOLTIP_PREFIX}{words}"))
                 .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    commands::tray_panel::on_tray_event(tray.app_handle(), &event);
+                })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "start_capture" => {
                         let app = app.clone();
@@ -989,11 +1009,7 @@ pub fn run() {
                     "open" => {
                         show_main_window(app);
                     }
-                    "quit" => {
-                        let shutdown = app.state::<ShutdownSignal>();
-                        let _ = shutdown.send(true);
-                        app.exit(0);
-                    }
+                    "quit" => app.exit(0),
                     _ => {}
                 })
                 .build(app)?;
@@ -1067,6 +1083,9 @@ pub fn run() {
                         commands::audio::CaptureStateDto::Error => Mic::Failed,
                     };
                     let truth = CaptureTruth::read(mic, &*live_state.lock().await);
+                    handle
+                        .state::<quit_guard::QuitGuard>()
+                        .observe(&handle, truth.session);
                     let changed = presence.update(truth);
                     if let Some(p) = &changed {
                         let _ = handle.emit(PRESENCE_EVENT, p);
@@ -1105,23 +1124,15 @@ pub fn run() {
 
             // Convert overlay windows to NSPanels for fullscreen visibility
             #[cfg(target_os = "macos")]
-            for label in [WINDOW_DICTATION, WINDOW_RECORDING_INDICATOR, WINDOW_INSIGHT] {
+            for label in [WINDOW_DICTATION, WINDOW_INSIGHT] {
                 if let Some(window) = app.get_webview_window(label) {
                     let panel = window
                         .to_panel::<OverlayPanel>()
                         .expect("failed to convert overlay window to panel");
                     panel.set_level(PanelLevel::MainMenu.value());
-                    // Base panel style: non-activating so clicking it never
-                    // steals focus from the app the user is working in. The
-                    // insight overlay is additionally user-resizable (its
-                    // tauri.conf entry sets `resizable: true`); without the
-                    // Resizable mask bit here, NSPanel conversion would silently
-                    // drop that. The dictation bubble and recording indicator
-                    // are intentionally fixed-size, so they keep the bare mask.
-                    let mut style = StyleMask::empty().nonactivating_panel();
-                    if label == WINDOW_INSIGHT {
-                        style = style.resizable();
-                    }
+                    // Non-activating, so clicking it never steals focus from
+                    // the app the user is working in.
+                    let style = StyleMask::empty().nonactivating_panel();
                     if let Err(e) = panel.set_style_mask(style.into()) {
                         tracing::error!(window = label, "failed to set panel style mask: {e}");
                     }
@@ -1133,6 +1144,14 @@ pub fn run() {
                     );
                 }
             }
+
+            commands::tray_panel::install(app.handle());
+            commands::ambient::install(app.handle());
+            #[cfg(target_os = "macos")]
+            commands::pointer_display::watch_screens(app.handle());
+            #[cfg(target_os = "macos")]
+            commands::pointer_display::watch_focus(app.handle());
+            quit_guard::install(app.handle());
 
             // Every command dependency is managed — unblock frontends that
             // gate on `backend_ready` before their first engine command.
@@ -1150,6 +1169,11 @@ pub fn run() {
             std::process::exit(1);
         })
         .run(|_app, event| match event {
+            RunEvent::ExitRequested { api, .. } => {
+                if _app.state::<quit_guard::QuitGuard>().on_exit_requested(_app, &api) {
+                    let _ = _app.state::<ShutdownSignal>().send(true);
+                }
+            }
             #[cfg(target_os = "macos")]
             RunEvent::Reopen {
                 has_visible_windows: false,

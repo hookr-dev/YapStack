@@ -10,7 +10,7 @@ Canonical names for things in YapStack. Use these in code, commits, and tickets 
 - **Capture source** — `MicOnly | SystemOnly | Mixed` (`CaptureSource` enum, `CaptureSourceDto` for IPC).
 - **Ring buffer** — lock-free SPSC `AudioRingBuffer` (UnsafeCell + atomics). Producer is the cpal callback; consumer is the live transcription loop.
 - **`write_pos`** — monotonic byte cursor on the ring buffer, never resets. Cursors snapshot relative positions for `extract_since(pos)`.
-- **`peek_energy_rms`** — non-consuming RMS over the last N samples. Used by the recording-indicator UI.
+- **`peek_energy_rms`** — non-consuming RMS over the last N samples. Used by the live level meters.
 
 ## Transcription
 

@@ -8433,6 +8433,7 @@ dependencies = [
  "hound",
  "mp3lame-encoder",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -8474,6 +8475,7 @@ name = "yapstack-desktop"
 version = "1.0.0-alpha.13"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "chrono",
  "coreaudio-sys",
  "data-encoding",

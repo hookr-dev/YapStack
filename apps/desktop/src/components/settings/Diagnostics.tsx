@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { LevelMeter } from "@/components/LevelMeter";
 import { LogsPanel } from "@/components/LogsPanel";
+import { RecordingLog } from "@/components/settings/RecordingLog";
 import { DETAILS_COPIED, DETAILS_COPY_FAILED } from "@/components/Notice";
 import { useCaptureLevels } from "@/hooks/useCaptureLevels";
 import { usePreparingModel } from "@/hooks/usePreparingModel";
@@ -235,6 +236,8 @@ export function Diagnostics() {
           )}
         </Group>
       </div>
+
+      <RecordingLog />
 
       <SettingRow id="logs" label="Logs">
         <div className="mt-2 overflow-hidden rounded-md border">
