@@ -25,9 +25,10 @@ export interface DbConnection {
 }
 
 /**
- * Sentinel the Rust backend returns while the DB is briefly unavailable during the
- * A3 CRR cutover file swap (see `db_service::swap_in_progress_err`). The swap window
- * is sub-second, so instead of failing the caller we retry with a short backoff.
+ * Sentinel the Rust backend returns for a read while the DB is briefly unavailable during
+ * the A3 CRR cutover file swap (see `db_service::swap_in_progress_err`). The swap window
+ * is sub-second, so instead of failing the caller we retry with a short backoff. A write
+ * needs no retry here: `DbService::execute` waits until the swap is over.
  */
 const SWAP_SENTINEL = "DB_SWAP_IN_PROGRESS";
 const SWAP_RETRY_DELAY_MS = 250;

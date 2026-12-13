@@ -44,6 +44,8 @@
 //! per-item allow on both halves would be the same suppression written 25 times.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, RwLock};
@@ -53,6 +55,7 @@ use base64::Engine as _;
 use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -1914,10 +1917,12 @@ fn mark_prepared(conn: &Connection) -> rusqlite::Result<()> {
 // drain start) turn the LIVE `yapstack.db` INTO the cr-sqlite CRR database, so the
 // drain captures every write the UI makes. The proven A1-spike sequence is:
 //   1. idempotency gate  2. VACUUM INTO live→staging  3. CRRify staging (crr_migrate +
-//   cascade_gc + enforce_uniqueness + mark_prepared + reset watermarks + checkpoint)
-//   4. quiesce + drop ALL live handles  5. remove stale sidecars  6. atomic rename
-//   live→backup, staging→live  7. reopen pool + assert row counts == pre-swap
-//   8. on ANY failure: roll back (backup→live) and report verbatim.
+//   cascade_gc + enforce_uniqueness + mark_prepared + reset watermarks), then carry over
+//   what the app wrote meanwhile: once while it keeps writing, and once more holding the
+//   write turn, so every later write waits for step 8  4. quiesce + drop ALL live handles
+//   5. remove stale sidecars  6. atomic rename live→backup, staging→live  7. reopen pool
+//   8. assert row counts == pre-swap and that the old file holds nothing newer; on ANY
+//   failure roll back (backup→live) and report verbatim. Only then do waiting writes run.
 // Extension-less writes to CRR tables fail loudly (never corrupt) — the safety net.
 
 /// The pre-cutover backup of the live DB — the escape hatch (§5). Kept forever;
@@ -2427,13 +2432,24 @@ fn synced_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> {
     Ok(out)
 }
 
-/// Per-user-table row counts (F5): EVERY table in `sqlite_master` except SQLite
-/// internals (`sqlite_%`), our own underscore-prefixed bookkeeping (`_sqlx_migrations`,
-/// `_yapstack_sync_%`), and cr-sqlite's bookkeeping/shadow tables (`crsql_%`,
-/// `%__crsql_%`). This is the swap's data-preservation oracle — identical before and
-/// after the cutover — and is broader than [`synced_table_row_counts`] (which counts
-/// only the CRR tables) so a dropped/renamed local table is caught too. Sorted for a
-/// stable comparison.
+/// The tables a cutover must carry over unchanged: EVERY table in `sqlite_master` except
+/// SQLite internals (`sqlite_%`), our own underscore-prefixed bookkeeping
+/// (`_sqlx_migrations`, `_yapstack_sync_%`), cr-sqlite's bookkeeping/shadow tables
+/// (`crsql_%`, `%__crsql_%`), and the storage behind a search index (`%_fts_%`). Triggers
+/// fill that storage, and how many rows it takes depends on the order of the writes, so
+/// only the index itself (`%_fts`, one row per indexed item) can be compared.
+const USER_TABLES: &str = "type='table' \
+    AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+    AND name NOT LIKE '\\_%' ESCAPE '\\' \
+    AND name NOT LIKE 'crsql\\_%' ESCAPE '\\' \
+    AND name NOT LIKE '%\\_\\_crsql\\_%' ESCAPE '\\' \
+    AND name NOT LIKE '%\\_fts\\_%' ESCAPE '\\'";
+
+/// Per-user-table row counts (F5) over [`USER_TABLES`]. This is the swap's data-preservation
+/// oracle — identical before and after the cutover — and is broader than
+/// [`synced_table_row_counts`] (which counts only the CRR tables) so a dropped/renamed local
+/// table is caught too. Sorted for a stable comparison. [`row_hashes`] covers what a count
+/// can't: an edit that only reached the old file.
 fn all_user_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> {
     let conn = Connection::open_with_flags(
         db,
@@ -2441,13 +2457,9 @@ fn all_user_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> 
     )?;
     let _ = conn.busy_timeout(AD_HOC_BUSY_TIMEOUT);
     let names: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' \
-               AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
-               AND name NOT LIKE '\\_%' ESCAPE '\\' \
-               AND name NOT LIKE 'crsql\\_%' ESCAPE '\\' \
-               AND name NOT LIKE '%\\_\\_crsql\\_%' ESCAPE '\\'",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT name FROM sqlite_master WHERE {USER_TABLES}"
+        ))?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -2458,6 +2470,107 @@ fn all_user_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> 
     }
     out.sort();
     Ok(out)
+}
+
+/// A hash of every row in the [`USER_TABLES`], by table and rowid. The search indexes are
+/// left out: they follow their tables through triggers.
+type RowHashes = BTreeMap<String, BTreeMap<i64, u64>>;
+
+/// Read [`RowHashes`] from the attached database `db`. Each table is read once from start to
+/// end, so even a very large library takes about a second.
+fn row_hashes(conn: &Connection, db: &str) -> rusqlite::Result<RowHashes> {
+    let names = conn
+        .prepare(&format!(
+            "SELECT name FROM {db}.sqlite_master \
+             WHERE {USER_TABLES} AND sql NOT LIKE 'CREATE VIRTUAL%'"
+        ))?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut tables = RowHashes::new();
+    for name in names {
+        let mut stmt = conn.prepare(&format!("SELECT rowid, * FROM {db}.\"{name}\""))?;
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([])?;
+        let mut hashes = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let mut hasher = DefaultHasher::new();
+            for i in 1..columns {
+                match row.get_ref(i)? {
+                    ValueRef::Null => 0u8.hash(&mut hasher),
+                    ValueRef::Integer(v) => (1u8, v).hash(&mut hasher),
+                    ValueRef::Real(v) => (2u8, v.to_bits()).hash(&mut hasher),
+                    ValueRef::Text(v) => (3u8, v).hash(&mut hasher),
+                    ValueRef::Blob(v) => (4u8, v).hash(&mut hasher),
+                }
+            }
+            hashes.insert(row.get(0)?, hasher.finish());
+        }
+        tables.insert(name, hashes);
+    }
+    Ok(tables)
+}
+
+/// Bring the cutover copy up to date with the live DB, whose rows hashed to `copied` at some
+/// point before they were copied. Ordinary SQL on purpose: the copy's triggers record the
+/// changes for sync and update the search index. Reads the live DB only, in one snapshot,
+/// and returns that snapshot's hashes.
+fn catch_up_copy(
+    copy: &Connection,
+    live_db: &Path,
+    copied: &RowHashes,
+) -> rusqlite::Result<RowHashes> {
+    // Rows arrive as the live DB already settled them, so a foreign key has nothing to do.
+    copy.execute_batch("PRAGMA foreign_keys=OFF;")?;
+    copy.execute("ATTACH ?1 AS live", [live_db.to_string_lossy()])?;
+    let tx = copy.unchecked_transaction()?;
+    let saved = row_hashes(&tx, "live")?;
+    for (table, rows) in &saved {
+        // The live table's columns. The copy can have more.
+        let columns: Vec<(String, bool)> = tx
+            .prepare("SELECT '\"' || name || '\"', pk FROM pragma_table_info(?1, 'live')")?
+            .query_map([table], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let names: Vec<&str> = columns.iter().map(|(c, _)| c.as_str()).collect();
+        let names = names.join(", ");
+        let (key, values): (Vec<_>, Vec<_>) = columns.iter().partition(|(_, in_key)| *in_key);
+        let key: Vec<&str> = key.iter().map(|(c, _)| c.as_str()).collect();
+        let values: Vec<String> = values
+            .iter()
+            .map(|(c, _)| format!("{c} = excluded.{c}"))
+            .collect();
+
+        let mut save = tx.prepare(&format!(
+            "INSERT INTO main.\"{table}\" ({names}) \
+             SELECT {names} FROM live.\"{table}\" WHERE rowid = ?1 \
+             ON CONFLICT ({}) DO UPDATE SET {}",
+            key.join(", "),
+            values.join(", ")
+        ))?;
+        let before = copied.get(table);
+        for (rowid, hash) in rows {
+            if before.and_then(|b| b.get(rowid)) != Some(hash) {
+                save.execute([rowid])?;
+            }
+        }
+        // The copy now has every live row; any it has besides were deleted meanwhile.
+        let in_copy: i64 =
+            tx.query_row(&format!("SELECT count(*) FROM main.\"{table}\""), [], |r| {
+                r.get(0)
+            })?;
+        if in_copy > rows.len() as i64 {
+            tx.execute(
+                &format!(
+                    "DELETE FROM main.\"{table}\" \
+                     WHERE ({0}) NOT IN (SELECT {0} FROM live.\"{table}\")",
+                    key.join(", ")
+                ),
+                [],
+            )?;
+        }
+    }
+    tx.commit()?;
+    copy.execute_batch("DETACH live;")?;
+    Ok(saved)
 }
 
 /// Remove a DB file plus its `-wal`/`-shm` sidecars (best-effort).
@@ -2490,19 +2603,22 @@ fn discard_legacy_sync_copy(live_db: &Path) {
     remove_db_files(&legacy);
 }
 
-/// Test-only fault injection points for the cutover sequence.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CutoverFault {
-    None,
-    /// Fail right after the VACUUM INTO (before any live handle is closed): the live
-    /// DB is untouched and must be byte-identical, no backup produced.
+/// The points of the cutover where a test can write to the library or inject a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutoverStep {
+    /// Right after the VACUUM INTO, with the app still writing. A failure here leaves the
+    /// live DB byte-identical and produces no backup.
     AfterVacuum,
-    /// Fail after the staging→live rename + reopen (exercises the backup→live
-    /// rollback that restores the byte-identical original live DB).
+    /// The copy has caught up once, and the app is still writing.
+    BeforeHold,
+    /// The copy holds everything the app has saved, and later writes are waiting.
+    CaughtUp,
+    /// After the staging→live rename + reopen. A failure here exercises the backup→live
+    /// rollback that restores the byte-identical original live DB.
     AfterRename,
-    /// Fail BETWEEN the two renames (live→backup done, staging→live not started),
-    /// leaving the mid-swap state on disk so a test can drive boot recovery (F1).
-    /// Does NOT roll back — the journal + `recover_interrupted_cutover` must.
+    /// BETWEEN the two renames (live→backup done, staging→live not started). A failure here
+    /// does NOT roll back: it leaves the mid-swap state on disk, as a crash would, for the
+    /// journal + `recover_interrupted_cutover` to resolve (F1).
     BetweenRenames,
 }
 
@@ -2563,13 +2679,13 @@ fn perform_cutover(
     live_db: &Path,
     db_service: &crate::db_service::DbServiceState,
 ) -> Result<(), String> {
-    cutover_with_fault(live_db, db_service, CutoverFault::None)
+    cutover_with_steps(live_db, db_service, &|_| Ok(()))
 }
 
-fn cutover_with_fault(
+fn cutover_with_steps(
     live_db: &Path,
     db_service: &crate::db_service::DbServiceState,
-    fault: CutoverFault,
+    at_step: &dyn Fn(CutoverStep) -> Result<(), String>,
 ) -> Result<(), String> {
     // Step 1: idempotency gate. An already-CRR live DB just needs its legacy copy gone.
     // An INDETERMINATE probe refuses outright: re-running the cutover would swap the file
@@ -2611,30 +2727,29 @@ fn cutover_with_fault(
     let backup = backup_db_path(live_db);
     remove_db_files(&staging); // clear any partial staging from a prior aborted run
 
-    // Step 2: pre-swap counts across ALL user tables (F5) — the data-preservation oracle
-    // and the journal's content marker.
-    let pre_counts =
-        all_user_table_row_counts(live_db).map_err(|e| format!("pre-swap row counts: {e}"))?;
-
     // Step 2 (spike): VACUUM INTO reads the live DB and writes a fresh compacted copy;
-    // the live DB is never opened for write.
-    {
+    // the live DB is never opened for write. The rows are hashed first, so one written
+    // between the two counts as changed in step 3b and is carried over again.
+    let copied = {
         let live = Connection::open(live_db).map_err(|e| e.to_string())?;
+        let copied = row_hashes(&live, "main").map_err(|e| format!("reading the rows: {e}"))?;
         let target = staging
             .to_str()
             .ok_or_else(|| "non-UTF8 staging path".to_string())?;
         live.execute("VACUUM INTO ?1", [target])
             .map_err(|e| format!("VACUUM INTO staging: {e}"))?;
-    }
+        copied
+    };
 
-    if fault == CutoverFault::AfterVacuum {
+    if let Err(e) = at_step(CutoverStep::AfterVacuum) {
         remove_db_files(&staging);
-        return Err("injected cutover fault after VACUUM (live DB untouched)".to_string());
+        return Err(e);
     }
 
     // Step 3: transform the staging copy into CRR form, reinstate the app-layer
-    // invariants, reset watermarks to zero (§3 uniform reset), checkpoint, drop handle.
-    let prep = (|| -> Result<(), String> {
+    // invariants, reset watermarks to zero (§3 uniform reset), catch up with the live DB,
+    // checkpoint, drop handle.
+    let prep = (|| {
         let db = CrsqlDb::open(&staging).map_err(|e| e.to_string())?;
         let conn = db.conn();
         schema::crr_migrate(conn).map_err(|e| format!("crr_migrate: {e}"))?;
@@ -2661,6 +2776,22 @@ fn cutover_with_fault(
         state::ensure_meta_table(conn).map_err(|e| e.to_string())?;
         state::set_push_watermark(conn, 0).map_err(|e| e.to_string())?;
         state::set_pull_watermark(conn, 0).map_err(|e| e.to_string())?;
+        // Step 3b: the app has been writing to the live DB all along. Carry those writes over
+        // while it goes on, then the last few with the write turn held. Every writer of the
+        // file takes that turn, so from here until it is released, when this function is done
+        // with the swap or has put the original back, a write waits instead of landing in the
+        // file about to be replaced.
+        let catch_up = |copied: &RowHashes| {
+            catch_up_copy(conn, live_db, copied).map_err(|e| format!("catch up: {e}"))
+        };
+        let copied = catch_up(&copied)?;
+        at_step(CutoverStep::BeforeHold)?;
+        let writes_held = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
+        let saved = catch_up(&copied)?;
+        // Pre-swap counts across ALL user tables (F5) — the data-preservation oracle and the
+        // journal's content marker.
+        let pre_counts =
+            all_user_table_row_counts(live_db).map_err(|e| format!("pre-swap row counts: {e}"))?;
         // Step 4a: merge the -wal into the file before we drop the handle + rename.
         // F2: the checkpoint result is load-bearing — verify a FULL checkpoint (busy=0,
         // 0 frames remaining) before we later force-remove the staging sidecars, or we
@@ -2679,13 +2810,21 @@ fn cutover_with_fault(
                 "staging checkpoint incomplete (busy={busy}, log_frames={log}, checkpointed={ckpt})"
             ));
         }
-        Ok(())
+        Ok((writes_held, saved, pre_counts))
     })();
-    if let Err(e) = prep {
+    let (_writes_held, saved, pre_counts) = match prep {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            remove_db_files(&staging);
+            return Err(format!(
+                "cutover staging prep failed (live DB untouched): {e}"
+            ));
+        }
+    };
+
+    if let Err(e) = at_step(CutoverStep::CaughtUp) {
         remove_db_files(&staging);
-        return Err(format!(
-            "cutover staging prep failed (live DB untouched): {e}"
-        ));
+        return Err(e);
     }
 
     // Step 4b: quiesce + drop ALL live handles so the file can be renamed.
@@ -2754,11 +2893,7 @@ fn cutover_with_fault(
 
     // Injected crash BETWEEN the two renames: leave the mid-swap state on disk (live
     // missing, backup + staging present, journal at BackupMoved) for a boot-recovery test.
-    if fault == CutoverFault::BetweenRenames {
-        return Err(
-            "injected cutover fault between renames (mid-swap state left for recovery)".to_string(),
-        );
-    }
+    at_step(CutoverStep::BetweenRenames)?;
 
     // Step 6b: rename staging→live, fsync the directory, advance the journal phase.
     if let Err(e) = std::fs::rename(&staging, live_db) {
@@ -2784,9 +2919,9 @@ fn cutover_with_fault(
         ));
     }
 
-    if fault == CutoverFault::AfterRename {
+    if let Err(e) = at_step(CutoverStep::AfterRename) {
         rollback_to_backup(live_db, &backup, db_service);
-        return Err("injected cutover fault after rename; rolled back".to_string());
+        return Err(e);
     }
 
     // Step 8: verify EVERY user table's row count survived exactly (F5).
@@ -2802,6 +2937,24 @@ fn cutover_with_fault(
             rollback_to_backup(live_db, &backup, db_service);
             return Err(format!(
                 "cutover post-swap count read failed; rolled back: {e}"
+            ));
+        }
+    }
+
+    // Step 8b: verify nothing reached the old file after the last catch-up, not even an
+    // edit, which leaves every count the same.
+    match Connection::open(&backup).and_then(|old| row_hashes(&old, "main")) {
+        Ok(left_behind) if left_behind == saved => {}
+        Ok(_) => {
+            rollback_to_backup(live_db, &backup, db_service);
+            return Err(
+                "cutover missed a change to the database during the swap; rolled back".to_string(),
+            );
+        }
+        Err(e) => {
+            rollback_to_backup(live_db, &backup, db_service);
+            return Err(format!(
+                "cutover post-swap read of the old file failed; rolled back: {e}"
             ));
         }
     }
@@ -9213,6 +9366,277 @@ mod tests {
         );
     }
 
+    /// Run the cutover with a failure injected at `step`.
+    fn cutover_with_fault(
+        live_db: &Path,
+        db_service: &crate::db_service::DbServiceState,
+        step: CutoverStep,
+    ) -> Result<(), String> {
+        cutover_with_steps(live_db, db_service, &|at| {
+            if at == step {
+                return Err(format!("injected cutover fault: {at:?}"));
+            }
+            Ok(())
+        })
+    }
+
+    /// One value from the library, read through the app's own connection.
+    fn library_value(svc: &crate::db_service::DbServiceState, sql: &str) -> serde_json::Value {
+        let rows = svc.select(sql, &[]).unwrap();
+        let row = rows.first().unwrap_or_else(|| panic!("no row: {sql}"));
+        row.values().next().unwrap().clone()
+    }
+
+    /// Run the cutover as each of its two callers does: at launch
+    /// ([`start_drain_if_enabled`]), then from Settings ([`sync_enable`]). `during` runs at
+    /// every step, `after` once sync's side is done.
+    fn cut_over_both_ways(
+        during: impl Fn(CutoverStep, &Path, &crate::db_service::DbServiceState),
+        after: impl Fn(&Path, &crate::db_service::DbServiceState),
+    ) {
+        for at_launch in [true, false] {
+            let (_dir, path, svc) = cutover_fixture();
+            if at_launch {
+                assert_eq!(live_is_crr_prepared(&path), Ok(false));
+            }
+            cutover_with_steps(&path, &svc, &|step| {
+                during(step, &path, &svc);
+                Ok(())
+            })
+            .expect("cutover");
+            reconcile_account_binding(&path, Uuid::from_u128(1)).unwrap();
+            after(&path, &svc);
+        }
+    }
+
+    #[test]
+    fn a_row_added_while_the_cutover_copies_is_kept() {
+        cut_over_both_ways(
+            |step, _, svc| {
+                if step == CutoverStep::AfterVacuum {
+                    svc.execute(
+                        "INSERT INTO segments (id, session_id, source, text, \
+                         audio_offset_seconds, chunk_duration_seconds) \
+                         VALUES ('late','s2','Mic','spoken meanwhile',2,1)",
+                        &[],
+                    )
+                    .expect("accepted");
+                }
+            },
+            |path, svc| {
+                let text = library_value(svc, "SELECT text FROM segments WHERE id = 'late'");
+                assert_eq!(text, "spoken meanwhile");
+                let hit = library_value(
+                    svc,
+                    "SELECT segment_id FROM segments_fts WHERE segments_fts MATCH 'meanwhile'",
+                );
+                assert_eq!(hit, "late", "and it can be searched");
+                // Sync sends it to the other devices.
+                let sent: i64 = CrsqlDb::open(path)
+                    .unwrap()
+                    .conn()
+                    .query_row(
+                        "SELECT count(*) FROM crsql_changes WHERE \"table\" = 'segments' \
+                         AND cid = 'text' AND val = 'spoken meanwhile'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(sent, 1);
+            },
+        );
+    }
+
+    #[test]
+    fn an_edit_made_while_the_cutover_copies_is_kept() {
+        cut_over_both_ways(
+            |step, _, svc| {
+                if step == CutoverStep::AfterVacuum {
+                    svc.execute("UPDATE sessions SET title = 'Renamed' WHERE id = 's1'", &[])
+                        .expect("accepted");
+                    svc.execute(
+                        "UPDATE segments SET text = 'corrected' WHERE id = 'g1'",
+                        &[],
+                    )
+                    .expect("accepted");
+                }
+            },
+            |_, svc| {
+                let title = library_value(svc, "SELECT title FROM sessions WHERE id = 's1'");
+                assert_eq!(title, "Renamed");
+                let hit = library_value(
+                    svc,
+                    "SELECT segment_id FROM segments_fts WHERE segments_fts MATCH 'corrected'",
+                );
+                assert_eq!(hit, "g1");
+                let stale = library_value(
+                    svc,
+                    "SELECT count(*) FROM segments_fts WHERE segments_fts MATCH 'searchable'",
+                );
+                assert_eq!(stale, 0);
+            },
+        );
+    }
+
+    /// What isn't a plain insert or edit of a synced table: a delete and its cascade, a tag
+    /// whose name changes only in case, a row with a two-column key, a local-only table, and
+    /// the two writers that open the file themselves during a recording. Each reaches the
+    /// library before the first catch-up, or between it and the last.
+    #[test]
+    fn every_kind_of_write_made_while_the_cutover_copies_is_kept() {
+        for during in [CutoverStep::AfterVacuum, CutoverStep::BeforeHold] {
+            let (_dir, path, svc) = cutover_fixture();
+            crate::db::register_audio_save_location(&path, Path::new("/")); // creates its table
+            svc.execute("INSERT INTO tags (id, name) VALUES ('t1', 'work')", &[])
+                .unwrap();
+            let recordings = path.parent().unwrap().to_path_buf();
+            cutover_with_steps(&path, &svc, &|step| {
+                if step == during {
+                    for sql in [
+                        "DELETE FROM sessions WHERE id = 's1'",
+                        "UPDATE tags SET name = 'Work' WHERE id = 't1'",
+                        "INSERT INTO session_tags (session_id, tag_id) VALUES ('s2', 't1')",
+                        "INSERT INTO chat_context_settings (context_key, updated_at) \
+                         VALUES ('session:s2', 'now')",
+                    ] {
+                        svc.execute(sql, &[]).expect("accepted");
+                    }
+                    crate::db::register_audio_save_location(&path, &recordings);
+                    crate::db::insert_audio_part_row(&path, &audio_part("s2", 0))
+                        .expect("accepted");
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{during:?}: {e}"));
+
+            let value = |sql| library_value(&svc, sql);
+            assert_eq!(value("SELECT group_concat(id) FROM sessions"), "s2");
+            assert_eq!(value("SELECT count(*) FROM segments"), 0);
+            assert_eq!(value("SELECT count(*) FROM segments_fts"), 0);
+            assert_eq!(value("SELECT name FROM tags"), "Work");
+            assert_eq!(value("SELECT count(*) FROM session_tags"), 1);
+            assert_eq!(value("SELECT count(*) FROM chat_context_settings"), 1);
+            assert_eq!(value("SELECT count(*) FROM audio_save_locations"), 2);
+            assert_eq!(value("SELECT count(*) FROM session_audio_parts"), 1);
+        }
+    }
+
+    /// Start the app's writer and the recording's own on threads of their own, and give them
+    /// time to fail if they are going to. The returned handle waits for both.
+    fn write_on_other_threads(
+        path: &Path,
+        svc: &crate::db_service::DbServiceState,
+    ) -> std::thread::JoinHandle<()> {
+        let (path, svc) = (path.to_path_buf(), svc.clone());
+        let (done, finished) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let app = std::thread::spawn({
+                let done = done.clone();
+                move || {
+                    let res =
+                        svc.execute("UPDATE sessions SET title = 'late' WHERE id = 's1'", &[]);
+                    let _ = done.send(());
+                    res.expect("the app's write is accepted");
+                }
+            });
+            let res = crate::db::insert_audio_part_row(&path, &audio_part("s1", 0));
+            let _ = done.send(());
+            res.expect("the recording's write is accepted");
+            app.join().unwrap();
+        });
+        // Nothing arrives while both wait for the cutover. Only a regression depends on this
+        // being long enough, and then only for how surely it's caught.
+        let _ = finished.recv_timeout(Duration::from_millis(200));
+        handle
+    }
+
+    fn assert_late_writes_landed(svc: &crate::db_service::DbServiceState) {
+        let title = library_value(svc, "SELECT title FROM sessions WHERE id = 's1'");
+        assert_eq!(title, "late");
+        let parts = library_value(svc, "SELECT count(*) FROM session_audio_parts");
+        assert_eq!(parts, 1);
+    }
+
+    /// Writes that arrive during the swap itself wait for it, then land in the new file.
+    #[test]
+    fn writes_made_during_the_swap_wait_and_land_in_the_new_library() {
+        for during in [CutoverStep::BetweenRenames, CutoverStep::AfterRename] {
+            let (_dir, path, svc) = cutover_fixture();
+            let writers = std::cell::RefCell::new(None);
+            cutover_with_steps(&path, &svc, &|step| {
+                if step == during {
+                    *writers.borrow_mut() = Some(write_on_other_threads(&path, &svc));
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{during:?}: {e}"));
+            writers.take().unwrap().join().unwrap();
+            assert!(crr_prepared(&path));
+            assert_late_writes_landed(&svc);
+        }
+    }
+
+    /// The same writes when the swap fails halfway: they land in the original file, which is
+    /// the library again. `BetweenRenames` makes the second rename itself fail.
+    #[test]
+    fn writes_made_during_a_swap_that_fails_land_in_the_original_library() {
+        for during in [CutoverStep::BetweenRenames, CutoverStep::AfterRename] {
+            let (_dir, path, svc) = cutover_fixture();
+            let writers = std::cell::RefCell::new(None);
+            cutover_with_steps(&path, &svc, &|step| {
+                if step == during {
+                    *writers.borrow_mut() = Some(write_on_other_threads(&path, &svc));
+                    if during == CutoverStep::AfterRename {
+                        return Err("injected".to_string());
+                    }
+                    std::fs::remove_file(cutover_staging_path(&path)).unwrap();
+                }
+                Ok(())
+            })
+            .expect_err("the swap fails");
+            writers.take().unwrap().join().unwrap();
+            assert!(!crr_prepared(&path));
+            assert!(!cutover_journal_path(&path).exists());
+            assert_late_writes_landed(&svc);
+
+            perform_cutover(&path, &svc).expect("trying again works");
+            assert_late_writes_landed(&svc);
+        }
+    }
+
+    /// The check after the swap looks at what the rows hold, not just how many there are. A
+    /// writer that ignored the write turn would reach the old file after the catch-up; the
+    /// cutover then goes back to that file, so the edit isn't lost.
+    #[test]
+    fn the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up() {
+        let (_dir, path, svc) = cutover_fixture();
+        let err = cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::CaughtUp {
+                let stray = Connection::open(&path).unwrap();
+                stray
+                    .execute("UPDATE sessions SET title = 'stray' WHERE id = 's1'", [])
+                    .unwrap();
+            }
+            Ok(())
+        })
+        .expect_err("the edit is missing from the new file");
+        assert!(err.contains("missed a change"), "{err}");
+        assert!(!crr_prepared(&path));
+        let title = library_value(&svc, "SELECT title FROM sessions WHERE id = 's1'");
+        assert_eq!(title, "stray");
+    }
+
+    fn audio_part(session: &str, part_index: u32) -> crate::db::AudioPartRow {
+        crate::db::AudioPartRow {
+            session_id: session.into(),
+            part_index,
+            file_path: format!("/recordings/{session}.{part_index}.wav"),
+            format: "wav",
+            duration_seconds: 1.0,
+            sample_rate: 16000,
+        }
+    }
+
     #[test]
     fn already_enabled_non_crr_live_triggers_cutover() {
         // The drain-start decision: an enabled device whose live DB is not CRR must run
@@ -9236,9 +9660,9 @@ mod tests {
         svc.reopen().unwrap();
         let before = std::fs::read(&path).unwrap();
 
-        let err = cutover_with_fault(&path, &svc, CutoverFault::AfterVacuum)
+        let err = cutover_with_fault(&path, &svc, CutoverStep::AfterVacuum)
             .expect_err("injected fault must fail");
-        assert!(err.contains("after VACUUM"));
+        assert!(err.contains("AfterVacuum"));
         assert!(
             !backup_db_path(&path).exists(),
             "no backup on pre-close failure"
@@ -9265,9 +9689,9 @@ mod tests {
         svc.reopen().unwrap();
         let before = std::fs::read(&path).unwrap();
 
-        let err = cutover_with_fault(&path, &svc, CutoverFault::AfterRename)
+        let err = cutover_with_fault(&path, &svc, CutoverStep::AfterRename)
             .expect_err("injected fault must fail");
-        assert!(err.contains("after rename"));
+        assert!(err.contains("AfterRename"));
         // The backup was renamed back to live; live is the original, non-CRR.
         assert!(!backup_db_path(&path).exists(), "backup restored into live");
         assert!(!crr_prepared(&path), "rolled back to non-CRR original");
@@ -9299,6 +9723,9 @@ mod tests {
     /// `reopen()` + step-8 oracle (`all_user_table_row_counts` + `PRAGMA integrity_check`)
     /// and OBSERVES the end state. Pure observation — no hard assert on the corruption half,
     /// which is exactly what "PLAUSIBLE" means; the eprintln lines carry the verdict.
+    ///
+    /// The cutover itself now holds the write turn here, so this call would wait; replayed
+    /// without it, the test shows what a writer that ignored the turn would do to the files.
     ///
     /// Deterministic fact this pins: `open_managed` DOES bypass the `swapping` gate (it
     /// never consults `DbServiceState::swapping`) and DOES open the live path with CREATE
@@ -9450,9 +9877,9 @@ mod tests {
         svc.reopen().unwrap();
         let pre = all_user_table_row_counts(&path).unwrap();
 
-        let err = cutover_with_fault(&path, &svc, CutoverFault::BetweenRenames)
+        let err = cutover_with_fault(&path, &svc, CutoverStep::BetweenRenames)
             .expect_err("injected mid-swap fault");
-        assert!(err.contains("between renames"), "{err}");
+        assert!(err.contains("BetweenRenames"), "{err}");
 
         // Mid-swap on disk: live gone, backup + staging + journal present.
         assert!(!path.exists(), "live renamed to backup");

@@ -193,11 +193,6 @@ impl Pool {
 
     fn execute(&self, query: &str, values: &[JsonValue]) -> rusqlite::Result<DbExecuteResult> {
         let guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        // Every command is one autocommit statement, so the write turn brackets the whole
-        // write transaction. It makes the sync drain's back-to-back capture/merge transactions
-        // hand the lock to this writer in arrival order (see `WriteTurnstile`); reads never
-        // take it.
-        let _turn = WriteTurnstile::process().acquire();
         let conn = guard.conn();
         let mut stmt = conn.prepare(query)?;
         bind_all(&mut stmt, values)?;
@@ -271,10 +266,11 @@ fn bind_all(stmt: &mut rusqlite::Statement<'_>, values: &[JsonValue]) -> rusqlit
 /// for in-flight commands to finish (the write lock), checkpoints the writer, and
 /// drops every connection so `crsql_finalize()` runs and the file can be renamed.
 /// [`DbService::reopen`] rebuilds the pool on the swapped-in file. During the
-/// (sub-second) window, `db_execute`/`db_select` return a retryable `SQLITE_BUSY`
-/// (`DB_SWAP_IN_PROGRESS`); the frontend's Enable flow shows a "Preparing…" state
-/// and the app's polling queries retry — we deliberately **fail-fast rather than
-/// queue** (queueing across the swap risks holding connections we must drop).
+/// (sub-second) window `db_select` returns a retryable `SQLITE_BUSY`
+/// (`DB_SWAP_IN_PROGRESS`), and the frontend retries. A write never sees it: the cutover
+/// holds the [`WriteTurnstile`] turn for longer than that window, and
+/// [`DbService::execute`] waits for the turn before it touches the pool, however long that
+/// takes, so no write is refused or given up on.
 pub struct DbService {
     /// The served file — read only by [`DbService::reopen`] (sync-only cutover), so
     /// it is otherwise dead in the no-sync build.
@@ -332,7 +328,14 @@ impl DbService {
     }
 
     /// Run a write (INSERT/UPDATE/DELETE/DDL) on the serialized writer.
+    ///
+    /// Every command is one autocommit statement, so the write turn brackets the whole
+    /// write transaction. It makes the sync drain's back-to-back capture/merge transactions
+    /// hand the lock to this writer in arrival order (see `WriteTurnstile`); reads never
+    /// take it. The cutover holds the turn across its file swap, so it's taken before
+    /// looking at the pool: a write waits the swap out and runs on the file that came of it.
     pub fn execute(&self, query: &str, values: &[JsonValue]) -> rusqlite::Result<DbExecuteResult> {
+        let _turn = WriteTurnstile::process().acquire();
         if self.swapping.load(Ordering::Acquire) {
             return Err(swap_in_progress_err());
         }
@@ -362,10 +365,8 @@ impl DbService {
     /// renamed. Pairs with [`DbService::reopen`].
     ///
     /// Only exists under the `sync` feature — the cutover it serves is sync-only.
-    /// The short-lived per-call connections in [`crate::db`] (`open_managed`) are
-    /// opened+dropped within a single function and hold no persistent handle across
-    /// the window; they are not tracked here (a rare concurrent open during the
-    /// sub-second window is best-effort and self-heals on retry).
+    /// The short-lived per-call connections in [`crate::db`] (`open_managed`) aren't
+    /// tracked here: the two that can run during a cutover take the write turn it holds.
     #[cfg(feature = "sync")]
     pub fn close_for_swap(&self) -> rusqlite::Result<()> {
         self.swapping.store(true, Ordering::Release);

@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- **Nothing you save while sync is being turned on goes missing.** Turning sync on rebuilds the library, which takes a few seconds, or minutes for a very large one. Anything saved in that time (a line of a recording's transcript, a dictation, an edit to a note) seemed to save but was then missing from the library. Now it's carried over, and you can keep recording while sync turns on. Right at the end, saving pauses for a moment (a few seconds on a very large library) and then carries on by itself.
+
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.
