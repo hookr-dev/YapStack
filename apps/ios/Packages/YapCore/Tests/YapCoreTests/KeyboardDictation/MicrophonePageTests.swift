@@ -61,6 +61,44 @@ struct MicrophonePageTests {
         #expect(stops() == ["user"])
     }
 
+    /// Records through a stubbed audio graph, which `block(value)` feeds one filled block.
+    private func startRecording() {
+        context.evaluateScript("""
+        var timers = [], processor = null;
+        var setTimeout = function (f) { timers.push(f); };
+        var btoa = function (s) { return s; };
+        navigator.mediaDevices.getUserMedia = function () {
+          return Promise.resolve({ getTracks: function () { return [{ stop: function () {} }]; }, getAudioTracks: function () { return []; } });
+        };
+        var AudioContext = function () {
+          this.resume = this.close = function () { return Promise.resolve(); };
+          this.createMediaStreamSource = function () { return { connect: function () {} }; };
+          this.createScriptProcessor = function () { processor = { connect: function () {} }; return processor; };
+        };
+        function block(value) { if (processor.onaudioprocess) processor.onaudioprocess({ inputBuffer: { getChannelData: function () { return new Float32Array([value]); } } }); }
+        function types() { return posted.map(function (o) { return o.type; }).filter(function (t) { return t === 'pcm' || t === 'stopped'; }); }
+        start();
+        """)
+    }
+
+    private func types() -> [String] { context.evaluateScript("types()").toArray() as? [String] ?? [] }
+
+    @Test func aUserStopWaitsForTheBlockBeingFilled() {
+        startRecording()
+        context.evaluateScript("block(1); stop('user');")
+        #expect(types() == ["pcm"])
+        context.evaluateScript("block(2); block(3);")
+        #expect(types() == ["pcm", "pcm", "stopped"])
+        #expect(stops() == ["user"])
+    }
+
+    @Test func aUserStopClosesWithoutABlockWhenNoneArrives() {
+        startRecording()
+        context.evaluateScript("stop('user'); timers.forEach(function (f) { f(); }); block(1);")
+        #expect(types() == ["stopped"])
+        #expect(stops() == ["user"])
+    }
+
     private func wakeLocks() -> [String] { context.evaluateScript("wakeLocks()").toArray() as? [String] ?? [] }
 
     @Test func withoutTheWakeLockAPIThePageSaysSoAndKeepsGoing() {

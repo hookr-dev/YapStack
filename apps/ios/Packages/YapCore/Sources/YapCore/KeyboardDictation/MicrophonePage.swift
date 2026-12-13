@@ -20,6 +20,7 @@ public enum MicrophonePage {
     /// The page stops after this long without a beat.
     public static let deadManTimeoutMs = 3_000
     static let checkIntervalMs = 250
+    static let lastBlockTimeoutMs = 250
 
     /// Pure, so it can be tested on its own: `check(now)` is true once, the first time `now` is
     /// `timeoutMs` past the last beat.
@@ -36,7 +37,7 @@ public enum MicrophonePage {
     public static let script = deadManScript + #"""
     const post = (o) => window.webkit.messageHandlers.\#(handlerName).postMessage(o);
     const deadMan = new DeadMan(\#(deadManTimeoutMs));
-    let stream = null, ctx = null, proc = null, watch = null, wakeLock = null, stopped = false;
+    let stream = null, ctx = null, proc = null, watch = null, wakeLock = null, stopping = false, stopped = false;
     function b64(buffer) {
       const bytes = new Uint8Array(buffer); let s = '';
       for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
@@ -57,7 +58,15 @@ public enum MicrophonePage {
       if (stopped) { lock.release().catch(() => {}); return; }
       wakeLock = lock;
     }
+    // On the user's Stop, the block being filled still holds their last words. It arrives within
+    // 4096 frames (85 ms at 48 kHz); the timer covers a graph that stopped running.
     function stop(reason) {
+      if (reason !== 'user' || !proc) { closeMicrophone(reason); return; }
+      if (stopping) return;
+      stopping = true;
+      setTimeout(() => closeMicrophone(reason), \#(lastBlockTimeoutMs));
+    }
+    function closeMicrophone(reason) {
       if (stopped) return;
       stopped = true;
       if (watch !== null) clearInterval(watch);
@@ -86,6 +95,7 @@ public enum MicrophonePage {
         proc.onaudioprocess = (ev) => {
           if (stopped) return;
           post({type: 'pcm', b64: b64(new Float32Array(ev.inputBuffer.getChannelData(0)).buffer)});
+          if (stopping) closeMicrophone('user');
         };
         source.connect(proc);
         proc.connect(ctx.destination);
