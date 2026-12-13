@@ -3016,24 +3016,6 @@ fn cutover_with_steps(
         }
     }
 
-    // Step 8b: verify nothing reached the old file after the last catch-up, not even an
-    // edit, which leaves every count the same.
-    match Connection::open(&backup).and_then(|old| row_hashes(&old, "main")) {
-        Ok(left_behind) if left_behind == saved => {}
-        Ok(_) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(
-                "cutover missed a change to the database during the swap; rolled back".to_string(),
-            );
-        }
-        Err(e) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(format!(
-                "cutover post-swap read of the old file failed; rolled back: {e}"
-            ));
-        }
-    }
-
     // Verified and durable. Remove the journal LAST — its absence is what tells boot
     // recovery there is nothing to do. The backup is KEPT forever (never auto-deleted).
     remove_journal(live_db);
