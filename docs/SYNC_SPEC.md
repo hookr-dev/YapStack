@@ -673,9 +673,10 @@ snapshot presign and `PUT /auth/password` through `devices::require_active_calle
 or pending with a fresh recovery grant — A7; removal additionally re-authenticates).
 Every read of content, or of how much there is, needs an active device too (CRYPTO_SPEC
 §7.5 step 3): pull, completeness, the SSE stream, `GET /snapshot` and audio GET answer 403 to a
-pending, revoked or device-less sign-in. They check the device row `FOR SHARE` inside the
-reading transaction, after the capability floor row, so a removal either waits for a read
-already running or is seen by it. `GET /devices` and `GET /devices/roster` stay open to
+pending, revoked or device-less sign-in. They check the device row `FOR NO KEY UPDATE` inside
+the reading transaction, after the capability floor row, so a removal either waits for a read
+already running or is seen by it, and later reads queue behind a waiting removal. (New share
+locks would overtake it.) `GET /snapshot` checks again after storage has answered. `GET /devices` and `GET /devices/roster` stay open to
 any sign-in, because a waiting device needs them to see that it was approved. Pull and the
 snapshot routes are also gated by sync capability (§9.3); a caller that isn't active gets
 the 403 without learning the levels. `read_access_flow.rs` lists every route with its
@@ -728,7 +729,7 @@ row first, then `tenant_seq`:
   floor (409 `sync_capability_floor`). Readers must be at or above the floor, which only
   rises, so every reader of a recorded snapshot can apply it;
 - `PUT /sync/capability` locks it `FOR UPDATE`, then the caller's own device row
-  `FOR SHARE` (a caller revoked meanwhile is refused with 403), records the caller's
+  (a caller revoked meanwhile is refused with 403), records the caller's
   header, then re-reads `devices`. Both levels only rise (`GREATEST`). A refused raise records
   `requested`, which every pull returns so a straggler can be nudged.
 

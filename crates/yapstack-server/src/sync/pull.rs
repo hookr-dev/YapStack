@@ -70,7 +70,7 @@ pub async fn pull(
 ) -> Result<Json<PullResponse>, AppError> {
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 
-    // The floor row and the caller's device row stay locked FOR SHARE until commit, so
+    // The floor row and the caller's device row stay locked until commit, so
     // neither a raise nor a removal can land between the checks and the read below.
     let (mut tx, levels) = capability::begin_gated_read(&st.pool, &auth, &headers).await?;
     // Fetch one extra row to compute has_more without a second COUNT query.

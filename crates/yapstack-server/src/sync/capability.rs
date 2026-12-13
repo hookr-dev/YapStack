@@ -191,7 +191,7 @@ struct BlockerRow {
 
 /// `PUT /sync/capability` — raise the workspace floor to at least `L`.
 ///
-/// Locks the floor row `FOR UPDATE`, then the caller's device row `FOR SHARE` (refusing a
+/// Locks the floor row `FOR UPDATE`, then the caller's device row (refusing a
 /// caller that isn't active), records the caller's own header (so a device raising
 /// at cutover never blocks itself), then re-checks eligibility in the same transaction:
 /// every non-revoked device seen within [`CAPABILITY_WINDOW_DAYS`] must report at least `L`.

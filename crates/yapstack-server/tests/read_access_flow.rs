@@ -10,6 +10,8 @@
 //! Only an active device may read content or learn how much there is. A waiting, removed or
 //! device-less sign-in keeps what it needs to see that it was approved.
 
+mod support;
+
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -25,16 +27,21 @@ use tower::ServiceExt;
 use uuid::Uuid;
 use yapstack_server::extract::AuthTenant;
 use yapstack_server::sync::capability;
-use yapstack_server::{build_router, AppState, Config};
+use yapstack_server::{build_router, devices, AppState, Config};
 
 const VAULT_KEY: [u8; 32] = [0x33; 32];
 
 async fn setup() -> AppState {
+    setup_with("").await
+}
+
+async fn setup_with(more_config: &str) -> AppState {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL for --ignored tests");
     let pool = yapstack_server::db::connect(&url).await.unwrap();
     yapstack_server::db::migrate(&pool).await.unwrap();
     let cfg = Config::from_toml_str(&format!(
-        "database_url = \"{url}\"\njwt_secret = \"test-secret\"\nserver_pepper = \"test-pepper\"\n"
+        "database_url = \"{url}\"\njwt_secret = \"test-secret\"\nserver_pepper = \"test-pepper\"\n\
+         {more_config}"
     ))
     .unwrap();
     AppState::new(pool, cfg)
@@ -260,12 +267,26 @@ const READS: [&str; 5] = [
     "/audio/part/7f0c1a52-6b1e-4d55-9b0a-0d8f3c1f2a11",
 ];
 
-/// `(method, path)` for every `.route(…)` in `build_router`.
+/// `(method, path)` for every `.route(…)` in `build_router`. Routes added any other way can't
+/// be seen here, so that fails.
 fn served_routes() -> BTreeSet<(String, String)> {
     let source: String = include_str!("../src/lib.rs")
         .lines()
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect();
+    for other in [
+        "merge",
+        "nest",
+        "nest_service",
+        "route_service",
+        "fallback",
+        "fallback_service",
+    ] {
+        assert!(
+            !source.contains(&format!(".{other}(")),
+            "routes added with .{other}() are missing from this test: use .route(), or teach it"
+        );
+    }
     let mut found = BTreeSet::new();
     for route in source.split(".route(").skip(1) {
         let path = route.split('"').nth(1).unwrap().to_string();
@@ -590,6 +611,140 @@ async fn a_removal_waits_for_a_read_in_progress() {
     assert_eq!(removal, StatusCode::OK);
     let resp = get(&app, "/sync/pull?since=0", &d.token).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+/// A device can't hold off its own removal by reading again and again: a read that arrives
+/// while the removal waits for an earlier one queues behind it.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_new_read_does_not_overtake_a_waiting_removal() {
+    let st = setup().await;
+    let app = build_router(st.clone());
+    let a = signup(&st, &app).await;
+    for path in READS {
+        let d = add_device(&st, &a, "active").await;
+        let (counter,): (i64,) =
+            sqlx::query_as("SELECT counter FROM device_roster WHERE workspace_id = $1")
+                .bind(a.tenant)
+                .fetch_one(&st.pool)
+                .await
+                .unwrap();
+        // Stamp first, so the read below doesn't lock the row by stamping it.
+        get(&app, "/sync/pull?since=0", &d.token).await;
+
+        let mut earlier = st.pool.begin().await.unwrap();
+        devices::require_active_caller_locked(&mut earlier, a.tenant, Some(d.id))
+            .await
+            .unwrap();
+        let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+            .fetch_one(&mut *earlier)
+            .await
+            .unwrap();
+        let remove = [d.id];
+        let (removal, read) = tokio::join!(change_roster(&app, &a, counter + 1, &[], &remove), {
+            let (st, app, d) = (&st, &app, &d);
+            async move {
+                wait_for_waiters(st, pid, 1).await;
+                let (removal_pid,): (i32,) = sqlx::query_as(
+                    "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                )
+                .bind(pid)
+                .fetch_one(&st.pool)
+                .await
+                .unwrap();
+                let release = async {
+                    wait_for_waiters(st, removal_pid, 1).await;
+                    earlier.commit().await.unwrap();
+                };
+                tokio::join!(get(app, path, &d.token), release).0.status()
+            }
+        });
+        assert_eq!(removal, StatusCode::OK);
+        assert_eq!(read, StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
+/// The person removing a device hangs up while the removal is being saved. It was saved, so
+/// the removed device's open stream must have ended.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn hanging_up_during_a_removal_still_ends_the_stream() {
+    let st = setup().await;
+    let app = build_router(st.clone());
+    let a = signup(&st, &app).await;
+
+    // Run the removal one step at a time, looking in between whether it has been saved. The
+    // step that would hear so from the database never runs: the request is dropped instead.
+    // The pause lets the database handle what a step sent. On a slow machine it can be too
+    // short to catch that moment, so try again with a longer one.
+    for (counter, pause) in [(1, 20), (2, 200), (3, 2000)] {
+        let d = add_device(&st, &a, "active").await;
+        let mut theirs = get(&app, "/sync/stream", &d.token).await.into_body();
+        let remove = [d.id];
+        let mut removal = Box::pin(change_roster(&app, &a, counter, &[], &remove));
+        let mut saved = false;
+        while !saved {
+            if futures_util::poll!(removal.as_mut()).is_ready() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(pause)).await;
+            (saved,) =
+                sqlx::query_as("SELECT status = 'revoked' FROM devices WHERE client_id = $1")
+                    .bind(d.id)
+                    .fetch_one(&st.pool)
+                    .await
+                    .unwrap();
+        }
+        drop(removal);
+        if saved {
+            push(&app, &a.owner, 1).await;
+            assert_eq!(next_event(&mut theirs).await, None, "the stream ended");
+            return;
+        }
+    }
+    panic!("never caught the removal between its commit and the answer");
+}
+
+/// The device is removed while storage is asked whether the snapshot is there.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_device_removed_while_storage_is_asked_gets_no_snapshot_link() {
+    let storage = support::StubStorage::start().await;
+    let st = setup_with(&format!(
+        "[storage]\nendpoint = \"{}\"\nregion = \"us-east-1\"\nbucket = \"yapstack\"\n\
+         access_key_id = \"k\"\nsecret_access_key = \"s\"\n",
+        storage.endpoint
+    ))
+    .await;
+    let app = build_router(st.clone());
+    let a = signup(&st, &app).await;
+    push(&app, &a.owner, 1).await;
+    let hash = "ab".repeat(32);
+    let body = json!({ "sha256": hash, "size": 10, "generation": 1, "baseline_seq": 1 });
+    let resp = send(
+        &app,
+        "POST",
+        "/snapshot/presign",
+        Some(&a.owner.token),
+        Some(body),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    storage.put(body_json(resp).await["object_key"].as_str().unwrap());
+
+    let d = add_device(&st, &a, "active").await;
+    let v = body_json(get(&app, "/snapshot", &d.token).await).await;
+    assert_eq!(v["present"], true);
+
+    let paused = storage.pause().await;
+    let (read, removal) = tokio::join!(get(&app, "/snapshot", &d.token), async {
+        storage.asked().await;
+        let removal = change_roster(&app, &a, 1, &[], &[d.id]).await;
+        drop(paused);
+        removal
+    });
+    assert_eq!(removal, StatusCode::OK);
+    assert_eq!(read.status(), StatusCode::FORBIDDEN);
 }
 
 /// One device's requests arriving together don't deadlock on its row, also on the first one
