@@ -30,6 +30,7 @@ import {
   isValidServerUrl,
   normalizeCode,
   recordingsLeftNotice,
+  SWITCH_UNKNOWN_NOTICE,
   syncCommands,
   type SignupResult,
   type SyncStatus,
@@ -1034,7 +1035,10 @@ function TurnOnStep({ onDone }: { onDone: () => void }) {
     syncCommands
       .accountSwitch()
       .then((change) => current && setNotice(recordingsLeftNotice(change)))
-      .catch((e) => current && setError(errText(e)))
+      .catch((e) => {
+        console.warn("[sync] couldn't check for an account switch", e);
+        if (current) setNotice(SWITCH_UNKNOWN_NOTICE);
+      })
       .finally(() => current && setChecking(false));
     return () => {
       current = false;

@@ -408,6 +408,10 @@ export function recordingsLeftNotice(change: AccountSwitch | null): string | nul
     : `${left} recordings aren't on this device, so they stay with the old account.`;
 }
 
+/** For when even that can't be checked. It doesn't stop anyone from turning on sync. */
+export const SWITCH_UNKNOWN_NOTICE =
+  "YapStack couldn't check which recordings are on this device. If you're moving from another sync account, the ones that aren't here stay with it.";
+
 /** Fetched-audio cache footprint as reported by `audio_cache_stats` / `audio_cache_clear`. */
 export interface AudioCacheStats {
   bytes: number;

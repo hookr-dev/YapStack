@@ -5724,6 +5724,23 @@ async fn send_json<Resp: serde::de::DeserializeOwned>(
     resp.json::<Resp>().await.map_err(|e| e.to_string())
 }
 
+/// A relay ties this install to one account. Say so, instead of the refusal it sends for a
+/// second one. Creating an account can also get a bare 500 for that, which only means it when
+/// this install has had an account before.
+fn explain_second_account(error: String, creating: bool, had_account: bool) -> String {
+    if error.contains("already enrolled under a different account") {
+        "This device already has another account on this server. Sign in to that one, or use \
+         another server."
+            .to_string()
+    } else if creating && had_account && error.starts_with("relay error 500") {
+        "The server couldn't create the account. If this device already has one there, sign in \
+         to that one or use another server."
+            .to_string()
+    } else {
+        error
+    }
+}
+
 /// `GET /devices` with the session bearer (§7.5 step 3).
 async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> {
     let url = format!("{}/devices", base_url(&session.server_url));
@@ -7179,10 +7196,13 @@ pub fn audio_cache_stats(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, St
 #[tauri::command]
 #[specta::specta]
 pub fn audio_cache_clear(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, String> {
-    let db_path = live_db_path(&app)?;
-    let cache_dir = fetch_cache_dir(&db_path);
-    let to_upload = yapstack_sync::audio::parts_to_upload(&ad_hoc_conn(&db_path)?)
-        .map_err(|e| e.to_string())?;
+    clear_downloads(&live_db_path(&app)?)
+}
+
+fn clear_downloads(db_path: &Path) -> Result<AudioCacheStatsDto, String> {
+    let cache_dir = fetch_cache_dir(db_path);
+    let to_upload =
+        yapstack_sync::audio::parts_to_upload(&ad_hoc_conn(db_path)?).map_err(|e| e.to_string())?;
     let _removed = yapstack_sync::audio::cache_clear(&cache_dir, |part| {
         fetch_registry().is_active(part) || to_upload.contains(part)
     });
@@ -7236,6 +7256,7 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     // §7.1 device identity (persistent, survives sign-out) + §7.5 first-device self-enrolled
     // roster (counter 0, epoch 0). Sourcing from the identity entry means a re-login on this
     // same install later presents the SAME client_id and is recognised, not re-enrolled.
+    let had_account = load_identity()?.is_some();
     let (dev_seed, client_id) = load_or_create_device_identity()?;
     let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
     let dev_pub_b64 = B64.encode(dev_pub);
@@ -7280,7 +7301,9 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     };
 
     let url = format!("{server_url}/auth/signup");
-    let tokens: TokenResponse = send_json(reqwest::Client::new().post(&url).json(&body)).await?;
+    let tokens: TokenResponse = send_json(reqwest::Client::new().post(&url).json(&body))
+        .await
+        .map_err(|e| explain_second_account(e, true, had_account))?;
 
     let device_fingerprint = sha256_fingerprint(&dev_pub);
     let session = Session {
@@ -7445,7 +7468,8 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
         }
         if !status.is_success() {
             let body = sent.text().await.unwrap_or_default();
-            return Err(format!("relay error {}: {}", status.as_u16(), body.trim()));
+            let error = format!("relay error {}: {}", status.as_u16(), body.trim());
+            return Err(explain_second_account(error, false, true));
         }
         break sent.json().await.map_err(|e| e.to_string())?;
     };
@@ -7548,7 +7572,8 @@ pub async fn sync_recover(
             nonce: nonce_b64,
             proof: proof_b64,
         }))
-        .await?;
+        .await
+        .map_err(|e| explain_second_account(e, false, true))?;
 
     let wrapped_rec = B64
         .decode(resp.wrapped_vault_key_recovery.as_bytes())
@@ -9428,6 +9453,12 @@ mod tests {
         reconcile_account_binding(&path, tenant_a).expect("first bind to A");
         {
             let db = CrsqlDb::open(&path).unwrap();
+            assert!(
+                state::get_meta(db.conn(), "relay_recovery_floor")
+                    .unwrap()
+                    .is_none(),
+                "a first sign-in isn't a switch"
+            );
             state::set_pull_watermark(db.conn(), 5000).unwrap();
             state::set_push_watermark(db.conn(), 4200).unwrap();
             state::set_meta(db.conn(), "pull_anchor", &format!("{tenant_a},1")).unwrap();
@@ -9468,6 +9499,33 @@ mod tests {
                 "the old account's relay history says nothing about the new one's"
             );
         }
+    }
+
+    #[test]
+    fn a_second_account_on_one_server_is_explained() {
+        let refused = || {
+            "relay error 409: {\"code\":\"conflict\",\"message\":\"client_id is already enrolled \
+             under a different account\"}"
+                .to_string()
+        };
+        let broken = || "relay error 500: {\"code\":\"internal\"}".to_string();
+        for creating in [true, false] {
+            let told = explain_second_account(refused(), creating, true);
+            assert!(
+                told.starts_with("This device already has another account"),
+                "{told}"
+            );
+        }
+        let told = explain_second_account(broken(), true, true);
+        assert!(
+            told.contains("If this device already has one there"),
+            "{told}"
+        );
+        // Anything else is the server's own problem, and stays as it was.
+        assert_eq!(explain_second_account(broken(), true, false), broken());
+        assert_eq!(explain_second_account(broken(), false, true), broken());
+        let taken = "relay error 409: {\"message\":\"email already registered\"}".to_string();
+        assert_eq!(explain_second_account(taken.clone(), true, true), taken);
     }
 
     /// One library moves from account A to account B on another relay.
@@ -9611,18 +9669,25 @@ mod tests {
         {
             let db = CrsqlDb::open(&path).unwrap();
             assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 0);
-            assert_eq!(
-                audio::parts_to_upload(db.conn()).unwrap(),
-                [theirs.clone()].into(),
-                "clearing downloads must leave it"
+            assert!(
+                !audio::backfill_walk_completed(db.conn()).unwrap(),
+                "not all here until this device's recordings are looked up again"
             );
         }
+        let download = cache.join(format!("{theirs}.wav"));
+        clear_downloads(&path).unwrap();
+        assert!(
+            download.exists(),
+            "the only copy on its way to the new account"
+        );
         sync(&path, &relay_b, tenant_b, 1).await;
         assert_eq!(
             upload_all(&path, &relay_b, tenant_b).await,
             [mine, theirs],
             "every recording on this device"
         );
+        clear_downloads(&path).unwrap();
+        assert!(!download.exists(), "sent, so it can go");
         {
             let db = CrsqlDb::open(&path).unwrap();
             assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 1);

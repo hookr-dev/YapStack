@@ -319,6 +319,24 @@ describe("SyncSetupWizard — sign in", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
   });
 
+  it("can still turn on sync when that can't be checked, without showing the raw error", async () => {
+    setup({ email: "new@example.com", status: makeStatus() });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_account_switch") throw new Error("database is locked");
+      return null;
+    });
+    const { dialog } = renderWizard();
+    expect(
+      await within(dialog()).findByText(/couldn't check which recordings are on this device/),
+    ).toBeInTheDocument();
+    expect(within(dialog()).queryByText(/database is locked/)).toBeNull();
+    const turnOn = within(dialog()).getByRole("button", { name: "Turn on sync" });
+    expect(turnOn).toBeEnabled();
+    await userEvent.click(turnOn);
+    expect(invokeMock).toHaveBeenCalledWith("sync_enable");
+  });
+
   it("surfaces a turn-on failure verbatim and stays on the step", async () => {
     setup({ email: "user@example.com", status: makeStatus() });
     const { dialog } = renderWizard();

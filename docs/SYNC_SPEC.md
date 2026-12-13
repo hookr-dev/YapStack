@@ -489,12 +489,14 @@ than "off". The audio lane never refreshes; it reloads the persisted bearer.
 3. **Account binding** (`reconcile_account_binding`): if `bound_tenant_id` differs
    from the session tenant, zero both watermarks and empty the outbox, then record the
    binding. Runs outside the cutover idempotency gate at enable and at boot.
-   On a switch from another account the whole library goes to the new one: the recovery of
+   On a switch from an account on another relay the whole library goes to the new one: the recovery of
    §6.4.1 runs from the start, which sends rows from any author, and every recording on this
    device is queued again, downloaded ones included. The old account's unreadable changesets
    are dropped; they are still on its relay. A recording that was never downloaded here can't
    be sent: it needs the old account. `sync_account_switch` counts those from this library, and
    the wizard shows the count before Turn on sync.
+   Switching between two accounts on one relay isn't possible: a relay enrols an install's
+   `client_id` under one account, and refuses the second sign-in (409).
 4. Spawn the drain, then stop any previous drain on a blocking task.
 5. Persist `sync_enabled = true` and refresh the anchor.
 
