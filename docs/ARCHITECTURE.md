@@ -76,15 +76,17 @@ Shared types used across all crates. No business logic.
 ### yapstack-schema
 The local `yapstack.db` schema (ADR 0014). Pure Rust on `rusqlite`; no Tauri. Depended on by the desktop app, and later by the agent-access read layer and the iOS build.
 - `migrations.rs` — `migrations()`, the numbered migration list, with `Migration`, `MigrationKind` and `SchemaObject`. The desktop runner (`db_service::run_migrations`) applies them and records each in `_sqlx_migrations` (`SQLX_MIGRATIONS_DDL`).
+- `search_index.rs` — how `segments_fts` rows are numbered by session (ADR 0015), and `renumber_step`, the resumable step that moves the rows of a library from before v33. The desktop runs it on a background thread after launch (`DbService::renumber_search_in_background`).
 - `lib.rs` — the open policy: `apply_pragmas` (WAL, `foreign_keys`, `BUSY_TIMEOUT`), and `open_read_only` for processes other than the app, which refuses a database migrated past `newest_version()`.
 
 ### yapstack-library
 Read-only queries over `yapstack.db` for processes other than the app (ADR 0009). Every call opens its own connection through `open_read_only`, with a 2 s busy timeout and a 3 s call budget, and drops it before returning. It refuses to open during the sync cutover swap.
 - `view.rs` — `View`: the kinds a client sees, whether pasted or copied dictations and raw dictation text are included, and hidden folders with their descendants. While any folder is hidden, a note dictation whose session is gone is hidden too. Applied as SQL predicates inside every query.
 - `sessions.rs`, `search.rs`, `transcript.rs`, `notes.rs`, `dictations.rs`, `status.rs` — the bounded, paged queries. Search goes through the FTS5 tables; `EXPLAIN QUERY PLAN` tests pin index use.
+- `search.rs`, `fts.rs` — the search (ADR 0015). Any word matches. Transcripts are ranked by best passage and by whole session, merged by reciprocal rank; a fixed order above that puts everything typed, then every word, then a quoted phrase, ahead of partial matches. Word rarity counts visible matches only. `search(&Connection, …)` takes the caller's connection; `Library::search` opens one.
 - `time.rs` — `Window`: `when` keywords and ISO bounds in local time, echoed back with each result.
 - `markdown.rs` — note HTML to Markdown; segment pills become `[seg:ID]`.
-- `fts.rs`, `speakers.rs` — the FTS escaping and speaker-label rules the app's TypeScript also implements; `vectors/*.json` run in both cargo and vitest.
+- `speakers.rs` — the speaker-label rule the app's TypeScript also implements; `vectors/speaker_labels.json` runs in both cargo and vitest.
 - `fixture.rs` (feature `fixture`) — a migrated library on disk for tests.
 - `agents.rs` — `Access`: reads the app-owned `agents.json` (master switch, default view, per-client views) and fails closed when it is missing, unreadable or of another version.
 

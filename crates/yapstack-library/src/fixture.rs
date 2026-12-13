@@ -59,6 +59,16 @@ impl Fixture {
         self.conn.execute_batch(sql).expect(sql);
     }
 
+    /// Puts every transcript back in the search index the way v12 to v32 kept
+    /// it: numbered in writing order, hidden segments included.
+    pub fn as_before_v33(&self) {
+        self.exec(
+            "DELETE FROM segments_fts; DELETE FROM segments_fts_blocks; \
+             INSERT INTO segments_fts (segment_id, session_id, text) \
+             SELECT id, session_id, text FROM segments WHERE deleted_at IS NULL;",
+        );
+    }
+
     /// A finished recording that started at `start` and ran `duration` seconds.
     pub fn recorded(&self, id: &str, title: &str, start: &str, duration: f64) {
         self.conn

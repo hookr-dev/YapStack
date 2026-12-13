@@ -1000,6 +1000,7 @@ Indexes: `idx_dictation_history_created(created_at)`, `idx_dictation_history_slo
 | 18 | Restores the synced-table secondary indexes lost at sync cutover (`SyncIndex`). |
 | 31 | `segments.speaker_id INTEGER` (diarization). Earlier builds added it from the renderer; on those databases the runner records v31 without re-running it. v19–v30 are reserved. |
 | 32 | `chat_context_settings.model_ref TEXT` (ADR 0012): the per-chat override as a JSON model reference `{kind,label,model}`; `NULL` follows the defaults. The renderer backfills it once from `profile_id` after persist v35, then nulls `profile_id`. |
+| 33 | `segments_fts` rows are numbered by session (`segments_fts_blocks`) and hold visible segments only ([ADR 0015](adr/0015-number-the-transcript-index-by-session.md)). `SyncTrigger`; both tables are local-only. Existing rows move in the background after launch. |
 
 **Runtime schema patches** (in `db::ensure_runtime_schema()`, applied at startup before the command backend serves queries):
 

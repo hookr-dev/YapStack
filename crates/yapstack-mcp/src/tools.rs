@@ -69,11 +69,11 @@ impl ToolName {
                  duration, status, folders, tags, a word count and a one-line preview."
             }
             ToolName::SearchLibrary => {
-                "Find words across transcripts, notes, session titles and dictations. Every \
-                 word must match; when that finds fewer than 5 hits, the search widens to any \
-                 word and those hits say matched: \"any word\". Transcript hits give the \
-                 segment id and offset to cite as [seg:ID], with at most one hit per session \
-                 per page and a count of the rest."
+                "Find words across transcripts, notes, session titles and dictations. Any word \
+                 can match. Sessions with every word come first (matched: \"all words\"), the \
+                 rest say matched: \"any word\". Put an exact phrase in double quotes to rank \
+                 it first. Transcript hits give the segment id and offset to cite as [seg:ID], \
+                 one per session: its best passage, with a count of others as good."
             }
             ToolName::GetTranscript => {
                 "Read one session's transcript as speaker turns, each with its offset, speaker \

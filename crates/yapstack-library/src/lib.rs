@@ -15,7 +15,7 @@ mod dictations;
 mod excerpt;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
-pub mod fts;
+mod fts;
 pub mod markdown;
 mod notes;
 mod search;
@@ -32,7 +32,7 @@ pub use yapstack_schema::paths;
 pub use agents::{Access, Off};
 pub use dictations::{Dictation, DictationAction, DictationQuery};
 pub use notes::{Note, NotesPage, NotesQuery};
-pub use search::{HitKind, Matched, SearchHit, SearchQuery};
+pub use search::{search, HitKind, Matched, SearchHit, SearchQuery};
 pub use sessions::{SessionCard, SessionQuery, SessionStatus, SessionType};
 pub use status::Status;
 pub use time::{Order, Window};

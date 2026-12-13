@@ -838,6 +838,7 @@ pub fn run() {
                 }
             };
             app.manage(db_service.clone());
+            db_service.renumber_search_in_background();
 
             // YapStack Sync runtime (deliverable A): manage the drain handle and,
             // if the keychain holds an enabled session, start the encrypted

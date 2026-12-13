@@ -62,6 +62,11 @@ use yapstack_common::write_turnstile::WriteTurnstile;
 /// desktop app; the writer is separate so reads never block behind a write lock.
 const READER_COUNT: usize = 4;
 
+/// Rows one background step moves, and the pause after it. A step holds the write lock
+/// for tens of milliseconds, and the pause leaves at least half the time to other writes.
+const SEARCH_RENUMBER_ROWS: usize = 500;
+const SEARCH_RENUMBER_PAUSE: std::time::Duration = std::time::Duration::from_millis(30);
+
 /// A managed on-disk SQLite connection.
 ///
 /// Under the `sync` feature this is a [`yapstack_sync::CrsqlDb`] — cr-sqlite is
@@ -337,6 +342,57 @@ impl DbService {
         }
     }
 
+    /// One step of renumbering the transcript search index (ADR 0015). Returns whether
+    /// there is more to do. Each step takes the writer and a write turn of its own, so
+    /// other writes go in between.
+    fn renumber_search_step(&self) -> rusqlite::Result<bool> {
+        if self.swapping.load(Ordering::Acquire) {
+            return Err(swap_in_progress_err());
+        }
+        let guard = self.pool.read().unwrap_or_else(|e| e.into_inner());
+        let pool = guard.as_ref().ok_or_else(swap_in_progress_err)?;
+        let writer = pool.writer.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = WriteTurnstile::process().acquire();
+        yapstack_schema::search_index::renumber_step(writer.conn(), SEARCH_RENUMBER_ROWS)
+    }
+
+    /// Finish renumbering the search index on a background thread. Search is complete
+    /// meanwhile, only slower, so nothing waits for this. A quit leaves the rest for the
+    /// next launch.
+    pub fn renumber_search_in_background(self: &Arc<Self>) {
+        let db = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("search-renumber".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let mut steps = 0u32;
+                loop {
+                    match db.renumber_search_step() {
+                        Ok(true) => steps += 1,
+                        Ok(false) => break,
+                        // The cutover swap or another writer: wait it out.
+                        Err(e) if is_busy_error(&e) => {
+                            std::thread::sleep(std::time::Duration::from_secs(1));
+                        }
+                        Err(e) => {
+                            tracing::error!("renumbering the search index stopped: {e}");
+                            return;
+                        }
+                    }
+                    std::thread::sleep(SEARCH_RENUMBER_PAUSE);
+                }
+                if steps > 0 {
+                    tracing::info!(
+                        "renumbered the search index in {steps} steps, {:.1} s",
+                        started.elapsed().as_secs_f64()
+                    );
+                }
+            });
+        if let Err(e) = spawned {
+            tracing::error!("could not start renumbering the search index: {e}");
+        }
+    }
+
     /// Quiesce the pool for the A3 file swap: raise the fast-path gate, wait for
     /// in-flight commands (write lock), checkpoint the writer so the `-wal` merges
     /// into the main file, then drop every connection (`crsql_finalize()` runs on
@@ -502,6 +558,9 @@ fn value_ref_to_json(v: ValueRef<'_>) -> JsonValue {
 ///     migration: its guarded CREATE TABLE and indexes, converted to a CRR before it
 ///     is recorded. One the run can't finish is reported to
 ///     [`SyncTableSetupFailures::process`] for sync lane status.
+///   * The app's own triggers on a sync table, and the local tables they fill, are a
+///     [`yapstack_schema::MigrationKind::SyncTrigger`] migration, applied plainly and
+///     refused if it did anything else.
 ///   * On a non-CRR DB (fresh install before cutover, or the `no-sync` build) every
 ///     migration is applied plainly, exactly as before.
 pub fn run_migrations(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
@@ -793,15 +852,63 @@ fn apply_migration(conn: &Connection, m: &yapstack_schema::Migration) -> rusqlit
     }
 
     conn.execute_batch("BEGIN;")?;
-    let res = conn
-        .execute_batch(m.sql)
-        .and_then(|()| record_migration(conn, m, start.elapsed().as_nanos() as i64));
+    let res = if m.kind == yapstack_schema::MigrationKind::SyncTrigger {
+        apply_sync_trigger_sql(conn, m)
+    } else {
+        conn.execute_batch(m.sql)
+    }
+    .and_then(|()| record_migration(conn, m, start.elapsed().as_nanos() as i64));
     match res {
         Ok(()) => conn.execute_batch("COMMIT;"),
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK;");
             Err(e)
         }
+    }
+}
+
+/// Run a [`yapstack_schema::MigrationKind::SyncTrigger`] migration inside the caller's
+/// transaction, and refuse it (the caller rolls back) when it did more than its kind may:
+/// wrote a row, or changed anything on a synced table except the app's own triggers. The
+/// effect is checked rather than the SQL, because a trigger's body holds statements of its
+/// own. The same on every DB, so a never-synced one can't take what a CRR one would refuse.
+fn apply_sync_trigger_sql(
+    conn: &Connection,
+    m: &yapstack_schema::Migration,
+) -> rusqlite::Result<()> {
+    let rows_before = conn.total_changes();
+    let schema_before = sync_table_schema(conn)?;
+    conn.execute_batch(m.sql)?;
+    if conn.total_changes() != rows_before {
+        return Err(migration_refusal(m, "it writes rows"));
+    }
+    if sync_table_schema(conn)? != schema_before {
+        return Err(migration_refusal(
+            m,
+            "it changes a synced table beyond the app's own triggers",
+        ));
+    }
+    Ok(())
+}
+
+/// The SQL of every table, index and cr-sqlite trigger of the synced tables. A build
+/// without sync doesn't know which tables those are, nor has any CRR to protect.
+fn sync_table_schema(conn: &Connection) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+    #[cfg(feature = "sync")]
+    {
+        conn.prepare(
+            "SELECT name, sql, tbl_name FROM sqlite_master \
+             WHERE type <> 'trigger' OR name LIKE '%\\_\\_crsql\\_%' ESCAPE '\\' ORDER BY name",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)))?
+        .filter(|row| !matches!(row, Ok((_, _, table)) if !names_sync_table(table)))
+        .map(|row| row.map(|(name, sql, _)| (name, sql)))
+        .collect()
+    }
+    #[cfg(not(feature = "sync"))]
+    {
+        let _ = conn;
+        Ok(Vec::new())
     }
 }
 
@@ -844,6 +951,7 @@ fn migration_refusal(m: &yapstack_schema::Migration, why: &str) -> rusqlite::Err
         yapstack_schema::MigrationKind::Plain => "Plain",
         yapstack_schema::MigrationKind::SyncIndex => "SyncIndex",
         yapstack_schema::MigrationKind::CreateSyncTable { .. } => "CreateSyncTable",
+        yapstack_schema::MigrationKind::SyncTrigger => "SyncTrigger",
     };
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -2904,6 +3012,152 @@ mod tests {
                 )
                 .unwrap();
             assert!(captured > 0, "the speaker_id edit is captured for sync");
+        }
+    }
+
+    // ── SyncTrigger (ADR 0015) ──
+
+    fn sync_trigger(sql: &'static str) -> yapstack_schema::Migration {
+        yapstack_schema::Migration {
+            version: 901,
+            description: "test: sync trigger",
+            sql,
+            kind: yapstack_schema::MigrationKind::SyncTrigger,
+            schema_effects: &[],
+        }
+    }
+
+    #[test]
+    fn sync_trigger_that_writes_rows_is_refused_and_rolled_back() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        insert_segment(&conn, "g1", "kept", 1);
+        let m = sync_trigger("CREATE TABLE t (x); DELETE FROM segments;");
+        assert!(run_migrations_list(&conn, &[m]).unwrap().is_empty());
+        assert_eq!(segment_search(&conn, "kept"), vec!["g1"]);
+        assert!(!recorded_versions(&conn).contains(&901));
+        conn.prepare("SELECT x FROM t").expect_err("rolled back");
+    }
+
+    #[test]
+    fn the_service_renumbers_an_older_search_index_in_steps() {
+        let (_dir, path) = temp_db();
+        {
+            let conn = open_managed(&path).unwrap();
+            run_migrations_list(conn.conn(), &migrations_below(33)).unwrap();
+            insert_segment(conn.conn(), "g1", "still found", 1);
+        }
+        let svc = DbService::open(&path).unwrap();
+        let old = "SELECT count(*) AS n FROM segments_fts \
+                   WHERE segments_fts MATCH 'found' AND rowid < 16777216";
+        assert_eq!(svc.select(old, &[]).unwrap()[0]["n"], serde_json::json!(1));
+        let mut steps = 0;
+        while svc.renumber_search_step().unwrap() {
+            steps += 1;
+            assert!(steps < 100);
+        }
+        assert_eq!(svc.select(old, &[]).unwrap()[0]["n"], serde_json::json!(0));
+        let all = "SELECT segment_id FROM segments_fts WHERE segments_fts MATCH 'found'";
+        assert_eq!(svc.select(all, &[]).unwrap().len(), 1);
+    }
+
+    /// On a synced DB, v33 replaces the app's triggers and nothing else: no change is
+    /// captured for sync, cr-sqlite's triggers stay current, and the index follows local
+    /// edits and rows merged from another device, hidden ones excepted.
+    #[cfg(feature = "sync")]
+    #[test]
+    fn v33_on_a_crr_db_indexes_local_and_merged_segments() {
+        let open = |below: i64| {
+            let (dir, path) = temp_db();
+            let db = yapstack_sync::CrsqlDb::open(&path).unwrap();
+            cut_over(db.conn(), &migrations_below(below));
+            (dir, db)
+        };
+        let version = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT crsql_db_version()", [], |r| r.get(0))
+                .unwrap()
+        };
+        let renumber = |conn: &Connection| {
+            while yapstack_schema::search_index::renumber_step(conn, 1).unwrap() {}
+        };
+        let (_a, a) = open(33);
+        let a = a.conn();
+        insert_segment(a, "g1", "before the upgrade", 1);
+        insert_segment(a, "g2", "hidden before the upgrade", 1);
+        a.execute("UPDATE segments SET hidden = 1 WHERE id = 'g2'", [])
+            .unwrap();
+        let before = version(a);
+        assert_eq!(run_migrations(a).unwrap(), vec![33]);
+        renumber(a);
+        assert_eq!(version(a), before, "nothing to sync");
+        assert_crr_triggers_fresh(a);
+        assert_eq!(segment_search(a, "upgrade"), vec!["g1"]);
+        insert_segment(a, "g3", "after the upgrade", 1);
+
+        let (_b, b) = open(i64::MAX);
+        let b = b.conn();
+        let pull = || {
+            let mut rows = a
+                .prepare(
+                    "SELECT \"table\", pk, cid, val, col_version, db_version, site_id, cl, seq \
+                     FROM crsql_changes ORDER BY db_version, seq",
+                )
+                .unwrap();
+            let mut insert = b
+                .prepare(
+                    "INSERT INTO crsql_changes (\"table\", pk, cid, val, col_version, \
+                     db_version, site_id, cl, seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                )
+                .unwrap();
+            let mut rows = rows.query([]).unwrap();
+            while let Some(r) = rows.next().unwrap() {
+                let values: Vec<SqlValue> = (0..9).map(|i| r.get(i).unwrap()).collect();
+                insert.execute(rusqlite::params_from_iter(values)).unwrap();
+            }
+        };
+        pull();
+        assert_eq!(segment_search(b, "upgrade"), vec!["g1", "g3"]);
+        a.execute_batch(
+            "UPDATE segments SET hidden = 1 - hidden WHERE id IN ('g1', 'g2'); \
+             DELETE FROM segments WHERE id = 'g3';",
+        )
+        .unwrap();
+        pull();
+        assert_eq!(segment_search(b, "upgrade"), vec!["g2"]);
+        let blocks: Vec<(String, i64)> = b
+            .prepare(
+                "SELECT b.session_id, count(f.rowid) FROM segments_fts_blocks b \
+                 LEFT JOIN segments_fts f ON f.rowid / 16777216 = b.block GROUP BY 1",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(blocks, vec![("s31".to_string(), 1)]);
+    }
+
+    #[cfg(feature = "sync")]
+    #[test]
+    fn sync_trigger_that_touches_a_synced_table_is_refused() {
+        let (_dir, path) = temp_db();
+        let db = yapstack_sync::CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        cut_over(conn, &yapstack_schema::migrations());
+        for sql in [
+            "ALTER TABLE segments ADD COLUMN extra TEXT;",
+            "DROP TRIGGER segments__crsql_utrig;",
+            "CREATE INDEX idx_segments_text ON segments(text);",
+            "DROP INDEX idx_segments_session_id;",
+        ] {
+            let before = full_schema(conn);
+            assert!(
+                run_migrations_list(conn, &[sync_trigger(sql)])
+                    .unwrap()
+                    .is_empty(),
+                "{sql}"
+            );
+            assert_eq!(full_schema(conn), before, "{sql}");
         }
     }
 

@@ -225,6 +225,13 @@ is applied plainly.
     report; one whose indexes are still missing stays until a restart reruns it, so the
     notice never clears while setup is unfinished.
 
+- **`SyncTrigger`**: the app's own triggers on sync tables and the local-only tables they
+  fill (ADR 0015 §3). Applied plainly: a trigger touches no rows, columns or clocks. On every
+  database the runner refuses and rolls back one that wrote a row, and in a sync build one
+  that changed a sync table, its indexes or a `__crsql` trigger. A trigger's body writes
+  only local tables, so a merged change is indexed here and never published again. The body
+  names no sync table either: cutover's DROP and RENAME fail while a trigger refers to one.
+
 **Indexes survive cutover.** The rebuild (`schema::transform_and_crrify`) captures each
 table's declared non-UNIQUE indexes from `sqlite_master` (never `sqlite_autoindex_*`,
 never UNIQUE) and replays them after the RENAME, alongside the app triggers. Builds
