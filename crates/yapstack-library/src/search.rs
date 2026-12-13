@@ -1,11 +1,12 @@
 //! Keyword search across transcripts, notes, session titles and dictations.
 //!
-//! A match is any word. Transcripts are ranked twice, by each session's best
-//! passage and by the session as a whole, and the two rankings are merged by
-//! reciprocal rank, so a session that keeps coming back to a topic is found even
-//! when no one passage holds every word. Above that sits a fixed order
-//! ([`Found::tier`]): a passage holding everything typed always comes first, and
-//! for a short query so does a session with every word somewhere in it.
+//! A match is any word. Every result is scored on one scale, whatever its kind:
+//! how rare the query's words in that passage are, plus how much its whole session
+//! (transcript, notes and title together) is about them for its length. So a
+//! session that keeps coming back to a topic is found even when no one passage
+//! holds every word, and no kind has a place kept for it. Above that sits a fixed
+//! order ([`Found::tier`]): a passage holding everything typed always comes first,
+//! and for a short query so does a session with every word somewhere in it.
 //!
 //! Word rarity is counted over visible matches only, so what a view hides can't
 //! move what it shows.
@@ -31,14 +32,13 @@ const DEFAULT_PAGE: u32 = 20;
 const MAX_PAGE: u32 = 100;
 const SNIPPET_CHARS: usize = 240;
 
-/// BM25's usual constants, and the usual one for reciprocal rank fusion.
+/// BM25's usual constants.
 const K1: f64 = 1.2;
 const B: f64 = 0.75;
-const RRF_K: f64 = 60.0;
 /// About how long one transcript segment lasts. It only scales word rarity.
 const SECONDS_PER_SEGMENT: f64 = 5.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HitKind {
     #[serde(alias = "transcripts")]
@@ -274,28 +274,14 @@ struct Found {
     kind: HitKind,
     /// Its row in the kind's FTS table.
     row: i64,
-    session: Option<usize>,
     /// The units it has, as bits.
     units: u32,
     /// Whether it holds everything typed, common words included.
     everything: bool,
-    /// Whether it has an uncommon word or a phrase of the query.
-    uncommon: bool,
     more: u32,
-}
-
-/// What a session has of the query, in any of the kinds searched.
-#[derive(Clone, Copy, Default)]
-struct Has {
-    units: u32,
-    uncommon: bool,
-}
-
-impl Has {
-    fn add(&mut self, units: u32, uncommon: bool) {
-        self.units |= units;
-        self.uncommon |= uncommon;
-    }
+    /// How rare the words it has are, added up, plus the same for its whole session
+    /// by BM25: there more mentions count for more, and a long session needs more.
+    score: f64,
 }
 
 impl Found {
@@ -317,12 +303,12 @@ impl Found {
 
 /// One term in one row of an FTS table.
 struct Match {
-    /// Index into [`Sessions`], or `usize::MAX` for a dictation.
+    /// Index into [`Sessions`], or past its end for a dictation, which is ranked as
+    /// a session of its own.
     session: usize,
+    kind: HitKind,
     row: i64,
     term: usize,
-    /// How strongly the row matches this term, up to 1.
-    weight: f64,
 }
 
 struct Ctx<'a> {
@@ -343,144 +329,182 @@ fn rarity(total: f64, with: usize) -> f64 {
 impl Ctx<'_> {
     /// Every hit, best first.
     fn ranked(&self, kinds: &[HitKind]) -> Result<Vec<(Found, Matched)>> {
-        let mut by_kind = Vec::new();
-        let mut of_session = vec![Has::default(); self.sessions.seconds.len()];
-        for kind in kinds {
-            by_kind.push(match kind {
-                HitKind::Transcript => self.transcripts(&mut of_session)?,
-                _ => self.documents(*kind, &mut of_session)?,
-            });
-        }
-        // Nearly every session has "the", so beside an uncommon word it is no match
-        // by itself.
-        let needs_uncommon = self.query.terms.iter().any(Term::uncommon);
-        let mut ranked = Vec::new();
-        for found in by_kind {
-            // Scores of different kinds aren't comparable, so within a tier the
-            // kinds take turns by rank.
-            let mut position = [0usize; 5];
-            for f in found {
-                let Has { units, uncommon } = f.session.map_or(
-                    Has {
-                        units: f.units,
-                        uncommon: f.uncommon,
-                    },
-                    |s| of_session[s],
-                );
-                if needs_uncommon && !uncommon {
-                    continue;
-                }
-                let tier = f.tier(&self.query, units);
-                let turn = &mut position[usize::from(tier)];
-                *turn += 1;
-                let matched = if units == self.query.all_units() {
-                    Matched::AllWords
-                } else {
-                    Matched::AnyWord
+        let terms = &self.query.terms;
+        let unmoved = if kinds.contains(&HitKind::Transcript) {
+            self.unmoved()?
+        } else {
+            HashMap::new()
+        };
+        let mut matches: Vec<Match> = Vec::new();
+        let mut passages_with = vec![0usize; terms.len()];
+        let mut everything: HashSet<(HitKind, i64)> = HashSet::new();
+        let mut dictations: HashMap<i64, usize> = HashMap::new();
+        for kind in kinds.iter().copied() {
+            let found_before = matches.len();
+            for (term, t) in terms.iter().enumerate() {
+                let before = matches.len();
+                self.rows_with(kind, t, &unmoved, |session, row| {
+                    let session = session.unwrap_or_else(|| {
+                        let next = self.sessions.seconds.len() + dictations.len();
+                        *dictations.entry(row).or_insert(next)
+                    });
+                    matches.push(Match {
+                        session,
+                        kind,
+                        row,
+                        term,
+                    });
+                })?;
+                passages_with[term] += matches.len() - before;
+            }
+            if matches.len() > found_before {
+                let all = Term {
+                    expr: self.query.everything.clone(),
+                    unit: None,
+                    word: String::new(),
                 };
-                ranked.push((tier, *turn, f, matched));
+                self.rows_with(kind, &all, &unmoved, |_, row| {
+                    everything.insert((kind, row));
+                })?;
             }
         }
-        ranked.sort_by_key(|(tier, turn, f, _)| (*tier, *turn, f.kind.precedence()));
-        Ok(ranked.into_iter().map(|(_, _, f, m)| (f, m)).collect())
-    }
-
-    /// Each session's best passage, in the merged order.
-    fn transcripts(&self, of_session: &mut [Has]) -> Result<Vec<Found>> {
-        let terms = &self.query.terms;
-        let unmoved = self.unmoved()?;
-        let mut matches: Vec<(usize, i64, usize)> = Vec::new();
-        let mut segments_with = vec![0usize; terms.len()];
-        for (t, term) in terms.iter().enumerate() {
-            let before = matches.len();
-            self.passages(&term.expr, &unmoved, |session, row| {
-                matches.push((session, row, t))
-            })?;
-            segments_with[t] = matches.len() - before;
-        }
-        if matches.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut everything = HashSet::new();
-        self.passages(&self.query.everything, &unmoved, |_, row| {
-            everything.insert(row);
-        })?;
-        matches.sort_unstable();
+        matches.sort_unstable_by_key(|m| (m.session, m.kind, m.row, m.term));
 
         let mut sessions_with = vec![0usize; terms.len()];
         let mut last = vec![usize::MAX; terms.len()];
-        for (session, _, t) in &matches {
-            if last[*t] != *session {
-                last[*t] = *session;
-                sessions_with[*t] += 1;
+        for m in &matches {
+            if last[m.term] != m.session {
+                last[m.term] = m.session;
+                sessions_with[m.term] += 1;
             }
         }
-        let segments = self.sessions.seconds.iter().sum::<f64>() / SECONDS_PER_SEGMENT;
-        let sessions = self.sessions.seconds.len() as f64;
-        let in_passage: Vec<f64> = segments_with.iter().map(|n| rarity(segments, *n)).collect();
-        let in_session: Vec<f64> = sessions_with.iter().map(|n| rarity(sessions, *n)).collect();
+        let sessions = (self.sessions.seconds.len() + dictations.len()) as f64;
+        let passages = self.sessions.seconds.iter().sum::<f64>() / SECONDS_PER_SEGMENT + sessions;
+        let weights = |total: f64, with: &[usize]| -> Vec<f64> {
+            let rarity = |t: usize| rarity(total, with[t]);
+            (0..terms.len())
+                .map(|t| match terms[t].unit {
+                    // A finished word matches its prefix too. It counts once.
+                    Some(_) if t > 0 && terms[t].unit == terms[t - 1].unit => {
+                        rarity(t) - rarity(t - 1)
+                    }
+                    _ => rarity(t),
+                })
+                .collect()
+        };
+        let in_passage = weights(passages, &passages_with);
+        let in_session = weights(sessions, &sessions_with);
         let lengths = self.sessions.relative_lengths();
+        let all = self.query.all_units();
+        // Notes are indexed with their markup, so one that has everything typed may
+        // only have tags that look like it.
+        let markup = terms.iter().any(|t| may_be_markup(&t.word));
+        let needs_uncommon = terms.iter().any(Term::uncommon);
 
-        // (best passage's score, whole session's score, hit)
-        let mut scored: Vec<(f64, f64, Found)> = Vec::new();
-        for of_one in matches.chunk_by(|a, b| a.0 == b.0) {
-            let session = of_one[0].0;
+        let mut ranked: Vec<(u8, Found, Matched)> = Vec::new();
+        for of_one in matches.chunk_by(|a, b| a.session == b.session) {
             let mut counts = vec![0usize; terms.len()];
-            // Passages by how many units they have.
-            let mut with_units = [0u32; 33];
-            let mut best: Option<((bool, bool, f64), i64, u32)> = None;
-            for passage in of_one.chunk_by(|a, b| a.1 == b.1) {
-                let row = passage[0].1;
-                let (mut units, mut score, mut uncommon) = (0u32, 0.0, false);
-                for (_, _, t) in passage {
-                    counts[*t] += 1;
-                    score += in_passage[*t];
-                    units |= terms[*t].unit.map_or(0, |u| 1 << u);
-                    uncommon |= terms[*t].uncommon();
+            let mut session_units = 0u32;
+            let mut uncommon = false;
+            let mut bests: Vec<Found> = Vec::new();
+            for of_kind in of_one.chunk_by(|a, b| a.kind == b.kind) {
+                let kind = of_kind[0].kind;
+                // Passages by how many units they have.
+                let mut with_units = [0u32; 33];
+                let mut best: Option<((bool, bool, f64), i64, u32)> = None;
+                for passage in of_kind.chunk_by(|a, b| a.row == b.row) {
+                    let row = passage[0].row;
+                    let (mut units, mut score) = (0u32, 0.0);
+                    for m in passage {
+                        counts[m.term] += 1;
+                        score += in_passage[m.term];
+                        units |= terms[m.term].unit.map_or(0, |u| 1 << u);
+                        uncommon |= terms[m.term].uncommon();
+                    }
+                    let everything = everything.contains(&(kind, row));
+                    if everything && (kind != HitKind::Note || !markup) {
+                        units = all;
+                        uncommon = true;
+                    }
+                    session_units |= units;
+                    with_units[units.count_ones() as usize] += 1;
+                    let rank = (everything, units == all, score);
+                    if best.as_ref().is_none_or(|(b, _, _)| rank > *b) {
+                        best = Some((rank, row, units));
+                    }
                 }
-                let everything = everything.contains(&row);
-                if everything {
-                    uncommon = true;
-                    units = self.query.all_units();
-                }
-                let rank = (everything, units == self.query.all_units(), score);
-                of_session[session].add(units, uncommon);
-                with_units[units.count_ones() as usize] += 1;
-                if best.as_ref().is_none_or(|(b, _, _)| rank > *b) {
-                    best = Some((rank, row, units));
-                }
+                let ((everything, _, score), row, units) = best.expect("chunks aren't empty");
+                bests.push(Found {
+                    kind,
+                    row,
+                    units,
+                    everything,
+                    more: with_units[units.count_ones() as usize] - 1,
+                    score,
+                });
             }
-            let ((everything, _, score), row, units) = best.expect("chunks aren't empty");
-            let norm = K1 * (1.0 - B + B * lengths[session]);
-            let whole = counts
+            // Nearly every session has "the", so beside an uncommon word it is no
+            // match by itself.
+            if needs_uncommon && !uncommon {
+                continue;
+            }
+            let norm = K1 * (1.0 - B + B * lengths.get(of_one[0].session).unwrap_or(&1.0));
+            let whole: f64 = counts
                 .iter()
                 .zip(&in_session)
-                .map(|(n, idf)| *n as f64 * idf * (K1 + 1.0) / (*n as f64 + norm))
+                .map(|(n, weight)| *n as f64 * weight * (K1 + 1.0) / (*n as f64 + norm))
                 .sum();
-            let found = Found {
-                kind: HitKind::Transcript,
-                row,
-                session: Some(session),
-                units,
-                everything,
-                uncommon: of_session[session].uncommon,
-                more: with_units[units.count_ones() as usize] - 1,
+            let matched = if session_units == all {
+                Matched::AllWords
+            } else {
+                Matched::AnyWord
             };
-            scored.push((score, whole, found));
+            for mut f in bests {
+                f.score += whole;
+                ranked.push((f.tier(&self.query, session_units), f, matched));
+            }
         }
+        ranked.sort_by(|(tier_a, a, _), (tier_b, b, _)| {
+            tier_a
+                .cmp(tier_b)
+                .then(b.score.total_cmp(&a.score))
+                .then(a.kind.precedence().cmp(&b.kind.precedence()))
+        });
+        Ok(ranked.into_iter().map(|(_, f, m)| (f, m)).collect())
+    }
 
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let mut merged: Vec<(f64, f64, f64, Found)> = scored
-            .into_iter()
-            .enumerate()
-            .map(|(rank, (p, w, f))| (p, w, 1.0 / (RRF_K + 1.0 + rank as f64), f))
-            .collect();
-        merged.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.total_cmp(&a.1)));
-        for (rank, m) in merged.iter_mut().enumerate() {
-            m.2 += 1.0 / (RRF_K + 1.0 + rank as f64);
+    /// Calls `each` with the session (`None` for a dictation) and FTS row of every
+    /// visible row of `kind` that matches `term`.
+    fn rows_with(
+        &self,
+        kind: HitKind,
+        term: &Term,
+        unmoved: &HashMap<i64, usize>,
+        mut each: impl FnMut(Option<usize>, i64),
+    ) -> Result<()> {
+        if kind == HitKind::Transcript {
+            return self.passages(&term.expr, unmoved, |session, row| each(Some(session), row));
         }
-        merged.sort_by(|a, b| b.2.total_cmp(&a.2));
-        Ok(merged.into_iter().map(|m| m.3).collect())
+        // Note HTML is indexed as it is stored, markup included.
+        let check_markup = kind == HitKind::Note && may_be_markup(&term.word);
+        let rows = self
+            .documents_sql(kind, &term.expr, check_markup)
+            .rows(self.conn, |r| {
+                let row: i64 = r.get(0)?;
+                if kind == HitKind::Dictation {
+                    return Ok(Some((None, row)));
+                }
+                let in_text = match r.get_ref(2)?.as_str_or_null()? {
+                    Some(html) => excerpt::unmark_tags(html).contains(OPEN),
+                    None => true,
+                };
+                let session = self.sessions.by_id.get(r.get_ref(1)?.as_str()?);
+                Ok(session.filter(|_| in_text).map(|s| (Some(*s), row)))
+            })?;
+        for (session, row) in rows.into_iter().flatten() {
+            each(session, row);
+        }
+        Ok(())
     }
 
     /// Calls `each` with the session and FTS row of every visible segment that
@@ -537,121 +561,25 @@ impl Ctx<'_> {
             .collect())
     }
 
-    /// Notes, titles or dictations, each matched as a whole.
-    fn documents(&self, kind: HitKind, of_session: &mut [Has]) -> Result<Vec<Found>> {
-        let terms = &self.query.terms;
-        let mut matches: Vec<Match> = Vec::new();
-        let mut documents_with = vec![0usize; terms.len()];
-        for (t, term) in terms.iter().enumerate() {
-            let before = matches.len();
-            self.document_matches(kind, term, t, &mut matches)?;
-            let of_term = &mut matches[before..];
-            documents_with[t] = of_term.len();
-            let best = of_term.iter().map(|m| m.weight).fold(0.0, f64::max);
-            of_term
-                .iter_mut()
-                .for_each(|m| m.weight /= best.max(f64::MIN_POSITIVE));
-        }
-        if matches.is_empty() {
-            return Ok(Vec::new());
-        }
-        // Also matches markup, so a note with a word that could be some isn't
-        // taken at its word.
-        let trusted = kind != HitKind::Note || !terms.iter().any(|t| may_be_markup(&t.word));
-        let everything: HashSet<i64> = self
-            .documents_sql(kind, &self.query.everything, false)
-            .rows(self.conn, |r| r.get(0))?
-            .into_iter()
-            .collect();
-        matches.sort_by_key(|m| (m.row, m.term));
-        let total = self.sessions.seconds.len().max(matches.len()) as f64;
-        let mut found: Vec<(f64, Found)> = matches
-            .chunk_by(|a, b| a.row == b.row)
-            .map(|of_one| {
-                let (mut units, mut score, mut uncommon) = (0u32, 0.0, false);
-                for m in of_one {
-                    uncommon |= terms[m.term].uncommon();
-                    units |= terms[m.term].unit.map_or(0, |u| 1 << u);
-                    score += m.weight * rarity(total, documents_with[m.term]);
-                }
-                let row = of_one[0].row;
-                let everything = everything.contains(&row);
-                if everything && trusted {
-                    uncommon = true;
-                    units = self.query.all_units();
-                }
-                let session = Some(of_one[0].session).filter(|s| *s != usize::MAX);
-                if let Some(s) = session {
-                    of_session[s].add(units, uncommon);
-                }
-                let f = Found {
-                    kind,
-                    row,
-                    session,
-                    units,
-                    everything,
-                    uncommon,
-                    more: 0,
-                };
-                (score, f)
-            })
-            .collect();
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Ok(found.into_iter().map(|(_, f)| f).collect())
-    }
-
-    fn document_matches(
-        &self,
-        kind: HitKind,
-        term: &Term,
-        t: usize,
-        out: &mut Vec<Match>,
-    ) -> Result<()> {
-        // Note HTML is indexed as it is stored, markup included.
-        let check_markup = kind == HitKind::Note && may_be_markup(&term.word);
-        let rows = self
-            .documents_sql(kind, &term.expr, check_markup)
-            .rows(self.conn, |r| {
-                let session = match kind {
-                    HitKind::Dictation => Some(usize::MAX),
-                    _ => self.sessions.by_id.get(r.get_ref(1)?.as_str()?).copied(),
-                };
-                let in_text = match r.get_ref(3)?.as_str_or_null()? {
-                    Some(html) => excerpt::unmark_tags(html).contains(OPEN),
-                    None => true,
-                };
-                let (row, rank): (i64, f64) = (r.get(0)?, r.get(2)?);
-                Ok(session.filter(|_| in_text).map(|session| Match {
-                    session,
-                    row,
-                    term: t,
-                    // FTS5's rank is negative, better matches further below zero.
-                    weight: -rank,
-                }))
-            })?;
-        out.extend(rows.into_iter().flatten());
-        Ok(())
-    }
-
-    /// `(rowid, session id, rank, marked note HTML or NULL)` per matching row.
+    /// `(rowid, session id, marked note HTML or NULL)` per matching row.
     fn documents_sql(&self, kind: HitKind, expr: &str, with_html: bool) -> Sql {
         match kind {
             HitKind::Note if with_html => Sql::new(&format!(
-                "SELECT rowid, session_id, rank, highlight(notes_fts, 2, '{OPEN}', '{CLOSE}') \
+                "SELECT rowid, session_id, highlight(notes_fts, 2, '{OPEN}', '{CLOSE}') \
                  FROM notes_fts WHERE notes_fts MATCH ?"
             ))
             .with(expr.to_owned()),
-            HitKind::Note => Sql::new(
-                "SELECT rowid, session_id, rank, NULL FROM notes_fts WHERE notes_fts MATCH ?",
-            )
-            .with(expr.to_owned()),
+            HitKind::Note => {
+                Sql::new("SELECT rowid, session_id, NULL FROM notes_fts WHERE notes_fts MATCH ?")
+                    .with(expr.to_owned())
+            }
             HitKind::Title => Sql::new(
-                "SELECT rowid, session_id, rank, NULL FROM sessions_fts WHERE sessions_fts MATCH ?",
+                "SELECT rowid, session_id, NULL FROM sessions_fts WHERE sessions_fts MATCH ?",
             )
             .with(expr.to_owned()),
             HitKind::Dictation => {
                 let mut sql = Sql::new(
-                    "SELECT dictations_fts.rowid, NULL, dictations_fts.rank, NULL FROM dictations_fts \
+                    "SELECT dictations_fts.rowid, NULL, NULL FROM dictations_fts \
                      JOIN dictation_history d ON d.id = dictations_fts.dictation_id",
                 );
                 sql.bind(" WHERE dictations_fts MATCH ?", self.dictation_expr(expr));
@@ -902,6 +830,7 @@ mod tests {
     fn search(fx: &Fixture, view: &View, query: &str) -> Vec<(HitKind, String, Matched)> {
         let q = SearchQuery {
             query: query.into(),
+            limit: Some(MAX_PAGE),
             ..Default::default()
         };
         fx.library()
@@ -1053,14 +982,83 @@ mod tests {
         );
         let hits = search(&fx, &View::default(), "May budget");
         assert_eq!(
-            hits.iter().map(|h| (h.1.as_str(), h.2)).collect::<Vec<_>>(),
-            [
-                ("launch", Matched::AllWords),
-                ("l1", Matched::AllWords),
-                (hits[2].1.as_str(), Matched::AnyWord)
-            ]
+            hits.iter().map(|h| h.2).collect::<Vec<_>>(),
+            [Matched::AllWords, Matched::AllWords, Matched::AnyWord]
         );
+        // The session's title and its transcript, in either order.
+        assert!(hits[..2].iter().all(|h| h.1 == "launch" || h.1 == "l1"));
         assert!(hits[2].1.starts_with("money-"));
+    }
+
+    /// A library where each of `words` is said now and then.
+    fn with_chatter(fx: &Fixture, words: &[&str]) {
+        for i in 0..30 {
+            let mut lines = vec!["we had lunch by the lake"; 60];
+            lines[i] = words[i % words.len()];
+            meeting(fx, &format!("chat{i}"), &lines);
+        }
+    }
+
+    #[test]
+    fn a_better_match_comes_before_a_weaker_one_of_any_kind() {
+        let fx = Fixture::new();
+        with_chatter(&fx, &["dna", "structure", "watson", "crick"]);
+        let mut lecture = vec!["and then they went on"; 60];
+        lecture[10] = "watson and crick worked it out";
+        lecture[30] = "the structure of dna is a helix";
+        meeting(&fx, "lecture", &lecture);
+        fx.note_only("note", "Reading", "2026-12-01 09:00:00");
+        fx.note("note", "<p>The structure of my essay</p>");
+        fx.recorded("title", "DNA", "2026-12-01 09:00:00", 600.0);
+        fx.dictation("d", "new-note", "2026-12-02 11:00:00", "Watson", "watson");
+        let query = "dna structure watson crick";
+        let first = |kind| {
+            let hits = search(&fx, &View::default(), query);
+            assert_eq!(hits[0].0, kind, "{:?}", &hits[..4]);
+        };
+        first(HitKind::Transcript);
+        // The same four words in one short dictation, then in one note, beat them apart.
+        let all = "Watson, Crick and the structure of DNA";
+        fx.dictation("all", "new-note", "2026-12-02 11:00:00", all, all);
+        first(HitKind::Dictation);
+        fx.exec("DELETE FROM dictation_history WHERE id = 'all'");
+        fx.note("lecture", "<p>Lunch</p>");
+        fx.note_only("good", "Reading", "2026-12-01 09:00:00");
+        fx.note("good", &format!("<p>{all}</p>"));
+        first(HitKind::Note);
+    }
+
+    #[test]
+    fn neither_shortness_nor_length_wins_by_itself() {
+        let fx = Fixture::new();
+        with_chatter(&fx, &["pricing", "supplier"]);
+        fx.recorded("title", "Pricing", "2026-12-01 09:00:00", 600.0);
+        fx.dictation(
+            "d",
+            "new-note",
+            "2026-12-02 11:00:00",
+            "Supplier",
+            "supplier",
+        );
+        // Four hours in which every word turns up, far apart.
+        let mut long = vec!["we had lunch by the lake"; 2880];
+        for (at, word) in [
+            (9, "pricing"),
+            (900, "supplier"),
+            (1800, "quarterly"),
+            (2700, "review"),
+        ] {
+            long[at] = word;
+        }
+        meeting(&fx, "long", &long);
+        let mut about = vec!["so anyway"; 120];
+        about[40] = "supplier pricing for the quarterly numbers";
+        about[41] = "the supplier sent new pricing";
+        meeting(&fx, "about", &about);
+        let hits = search(&fx, &View::default(), "quarterly supplier pricing review");
+        assert_eq!(hits[0].1, "about-40", "{:?}", &hits[..4]);
+        let place = |id: &str| hits.iter().position(|h| h.1.starts_with(id)).unwrap();
+        assert!(place("long-") < place("title") && place("long-") < place("d"));
     }
 
     #[test]
@@ -1275,6 +1273,11 @@ mod tests {
         fx.note("n", "<p>A strong case</p>");
         let hits = search(&fx, &View::default(), "strong");
         assert_eq!(hits, [(HitKind::Note, "n".into(), Matched::AllWords)]);
+        // A word that could be markup doesn't put the note below other kinds.
+        let mut talk = vec!["and then we had lunch"; 1500];
+        talk[7] = "a strong one";
+        meeting(&fx, "long", &talk);
+        assert_eq!(ids(&fx, &View::default(), "strong"), ["n", "long-7"]);
     }
 
     /// What a person hid must not show in a result, a count, or the order.
