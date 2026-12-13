@@ -28,7 +28,7 @@ When bumping the release version, edit all of:
 | [`apps/desktop/src-tauri/Cargo.toml`](../apps/desktop/src-tauri/Cargo.toml) | `version = "X.Y.Z"` (top of file) |
 | [`apps/desktop/src-tauri/tauri.conf.json`](../apps/desktop/src-tauri/tauri.conf.json) | `"version": "X.Y.Z"` |
 | [`Cargo.lock`](../Cargo.lock) | Auto-updates on the next `cargo` invocation; commit the resulting diff |
-| [`CHANGELOG.md`](../CHANGELOG.md) | Rename `## [Unreleased]` → `## [X.Y.Z] - YYYY-MM-DD` and start a fresh empty `[Unreleased]` block above it |
+| [`CHANGELOG.md`](../CHANGELOG.md) | Assemble the `changelog.d/` fragments, then rename `## [Unreleased]` → `## [X.Y.Z] - YYYY-MM-DD` and start a fresh empty `[Unreleased]` block above it (step 4) |
 
 `apps/desktop/package.json` carries an unrelated `"version"` field that does **not** track release versions. Do not touch it as part of a release cut.
 
@@ -46,7 +46,9 @@ This is the path used for every release the project has shipped so far. PR title
 2. **Create the prep branch.** `git checkout -b chore/prepare-vX.Y.Z`.
 3. **Bump the version files** (table above). Run `cargo build -p yapstack-desktop` once to let `Cargo.lock` regenerate.
 4. **Roll the CHANGELOG.**
-   - Cross-reference each `[Unreleased]` entry with the PR it came from (`(#NN)` at end of line). Use `git log --oneline TAG..HEAD` to enumerate.
+   - **Assemble.** Run `pnpm changelog:assemble`. It merges every `changelog.d/*.md` fragment into `## [Unreleased]`, in Keep a Changelog heading order and sorted by fragment filename, after any entries already there.
+   - **Edit the release summary.** Write the release's lead paragraph and any "Before you update" notes above the headings, and tighten the assembled bullets into one voice. Cross-reference each entry with the PR it came from (`(#NN)` at end of line). Use `git log --oneline TAG..HEAD` to enumerate.
+   - **Remove the fragments.** Run the `git rm changelog.d/…` command the assembler printed, so the next release doesn't assemble them again. Leave `changelog.d/README.md`.
    - Rename the section header from `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` (today's date, ISO 8601).
    - Insert a fresh empty `## [Unreleased]` block above the new dated section.
 5. **Sweep the docs.** For any user-visible feature in this release, check whether the relevant doc still accurately describes the surface:

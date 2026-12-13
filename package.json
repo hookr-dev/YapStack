@@ -20,6 +20,8 @@
     "test:watch": "pnpm --filter @yapstack/desktop test:watch",
     "lint": "cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop lint",
     "typecheck": "pnpm --filter @yapstack/desktop typecheck",
-    "check": "cargo build --all && cargo test --all && cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop check"
+    "changelog:assemble": "node scripts/assemble-changelog.mjs",
+    "changelog:check": "node --test scripts/assemble-changelog.test.mjs && node scripts/assemble-changelog.mjs --check",
+    "check": "pnpm changelog:check && cargo build --all && cargo test --all && cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop check"
   }
 }

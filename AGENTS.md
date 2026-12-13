@@ -87,7 +87,7 @@ Agent should respect these without being asked.
 - Running tests, lints, typechecks, formatters.
 - Editing source files inside a single logical task scope.
 - Adding tests.
-- Updating `CHANGELOG.md` under `## [Unreleased]`.
+- Adding a `changelog.d/` fragment.
 - Creating new branches off `main`.
 - Committing locally on a non-`main` branch.
 
@@ -123,9 +123,9 @@ Full version in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md).
 
 ## Changelog discipline
 
-`CHANGELOG.md` is a first-class artifact and **must be updated in the same PR/commit** that makes a user-visible change. "User-visible" means anything a downstream consumer notices: new features, API renames, schema migrations, behaviour changes, perf wins they can feel, bug fixes worth calling out, dependency upgrades that affect compatibility.
+`CHANGELOG.md` is a first-class artifact. A user-visible change **must add a changelog fragment in the same PR/commit**: a `changelog.d/<branch-name-with-slashes-as-dashes>.md` file, never a direct edit to `CHANGELOG.md`, so parallel PRs don't conflict. The release cut assembles fragments into `## [Unreleased]` (see [`changelog.d/README.md`](changelog.d/README.md) and [`docs/RELEASE.md`](docs/RELEASE.md)). "User-visible" means anything a downstream consumer notices: new features, API renames, schema migrations, behaviour changes, perf wins they can feel, bug fixes worth calling out, dependency upgrades that affect compatibility.
 
-Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) under `## [Unreleased]`:
+A fragment holds one or more [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings, each followed by bullets:
 
 - **Added** — new features.
 - **Changed** — behaviour changes to existing features.
@@ -134,11 +134,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) under `#
 - **Fixed** — bug fixes worth surfacing.
 - **Security** — vulnerability fixes.
 
-When cutting a release, rename `[Unreleased]` to the new version with the date (`## [1.0.0-alpha.6] - YYYY-MM-DD`) and start a fresh empty `[Unreleased]` block above it.
+When cutting a release, run `pnpm changelog:assemble`, edit the release summary, remove the fragments, then rename `[Unreleased]` to the new version with the date (`## [1.0.0-alpha.6] - YYYY-MM-DD`) and start a fresh empty `[Unreleased]` block above it. `pnpm check` and CI both run `changelog:check`, which fails on a fragment with an unknown heading.
 
 **Skip the changelog** for: pure refactors, internal test changes, formatting, doc-only edits that don't affect APIs, dependency bumps that don't change behaviour. When in doubt, add an entry — it's cheap.
 
-A missing changelog entry on a user-visible PR is a review-blocking gap, like a missing test.
+A missing changelog fragment on a user-visible PR is a review-blocking gap, like a missing test.
 
 ## Commit and PR conventions
 
@@ -157,7 +157,7 @@ A missing changelog entry on a user-visible PR is a review-blocking gap, like a 
 Run through this before declaring a task done.
 
 - [ ] `pnpm check` is green.
-- [ ] `CHANGELOG.md` updated under `## [Unreleased]`, or change is genuinely not user-visible.
+- [ ] `changelog.d/` fragment added, or change is genuinely not user-visible.
 - [ ] No new files in `.gitignore`-blocked categories accidentally tracked (`.env`, `*.db`, `*.p12`, etc.).
 - [ ] No personal paths, hostnames, or API tokens in diffs.
 - [ ] Tests added for behaviour changes.
