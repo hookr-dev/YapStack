@@ -434,7 +434,8 @@ than "off". The audio lane never refreshes; it reloads the persisted bearer.
   the hero with "Turn on sync".
 - **Sign out**: stops all lanes off the event loop, deletes the session entry, keeps
   the identity and the account anchor, leaves the database CRR-prepared and its
-  watermarks in place (bound to the tenant).
+  watermarks in place (bound to the tenant). This is local only: the app doesn't call
+  `POST /auth/sign-out` yet, so the relay accepts the device's refresh token until it expires.
 - **Change server** is sign-out with a warning.
 - **Forget account**: clears the anchor; the next sign-in is TOFU again. No UI.
 
@@ -645,11 +646,12 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /health`, `GET /version` | none | liveness, build digest |
-| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, optional `billing_url` — the probe sentinel |
+| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `sign_out: 1` (this relay has `POST /auth/sign-out`), optional `billing_url` — the probe sentinel |
 | `POST /auth/signup` | none; per-IP 5/min; optional `X-YapStack-Invite` | create user + workspace + first device + roster |
 | `POST /auth/login/begin` | none; per-IP 120/min | `salt_enc` or a peppered decoy, plus a single-use 5-minute proof-of-possession nonce (A10) |
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
 | `POST /auth/refresh` | refresh JWT | rotation + reuse detection |
+| `POST /auth/sign-out` | refresh JWT in the body | ends that sign-in and the same device's older ones; the device row and the signed roster stay; always the same 200, also for a token that is unknown, used or expired |
 | `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9) |
 | `POST /auth/recover` | none; per-IP | recovery verifier check; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a revoked row); recovery wrap + roster; tokens bound to the device |
 | `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at) |

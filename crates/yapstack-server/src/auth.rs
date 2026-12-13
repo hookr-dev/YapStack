@@ -849,6 +849,63 @@ pub async fn refresh(
     }))
 }
 
+// -------------------------------------------------------------------- sign out
+
+/// `POST /auth/sign-out` — a device ends its own sign-ins. The refresh token is enough, so it
+/// also works after the access token has run out. The device stays on the account and on the
+/// signed list, and can sign in again as itself.
+///
+/// This ends the sign-in the token belongs to and this device's older ones, not a newer one:
+/// a request that was held up until the person had signed in again must not undo that.
+///
+/// The answer is always the same. A token that means nothing here has nothing to end, and a
+/// lost reply can be retried. An access token already issued runs out by itself, within 15
+/// minutes.
+pub async fn sign_out(
+    State(st): State<AppState>,
+    Json(req): Json<RefreshRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let done = Json(serde_json::json!({ "status": "ok" }));
+    let Ok(claims) = st.jwt.verify_refresh(&req.refresh_token) else {
+        return Ok(done);
+    };
+    let mut tx = db::begin_tenant_tx(&st.pool, claims.tenant).await?;
+    // User, device, tokens: the order the other sign-in routes use.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
+        .bind(claims.sub)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "SELECT 1 FROM devices WHERE workspace_id = $1 AND client_id = $2 FOR NO KEY UPDATE",
+    )
+    .bind(claims.tenant)
+    .bind(claims.client_id)
+    .execute(&mut *tx)
+    .await?;
+    // Waits for a renewal of this token that is running, so that the update below also sees
+    // the token it issued.
+    let issued_at: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT issued_at FROM refresh_tokens WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(claims.jti)
+    .bind(claims.tenant)
+    .fetch_optional(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE refresh_tokens SET revoked = true \
+         WHERE workspace_id = $1 AND NOT revoked \
+           AND (family_id = $2 OR (client_id = $3 AND issued_at <= $4))",
+    )
+    .bind(claims.tenant)
+    .bind(claims.family)
+    .bind(claims.client_id)
+    .bind(issued_at)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
 /// Issue an access+refresh pair and persist the refresh row (new family per login).
 async fn issue_pair(
     st: &AppState,
