@@ -831,12 +831,8 @@ function parseToolCalls(
     try {
       const parsed = JSON.parse(tc.arguments) as Record<string, unknown>;
       return { id: tc.id, name: tc.name, arguments: parsed };
-    } catch (e) {
-      console.warn(
-        `[ai] tool ${tc.name} returned malformed JSON arguments: ${
-          e instanceof Error ? e.message : String(e)
-        }`,
-      );
+    } catch {
+      console.warn(`[ai] tool ${tc.name} returned malformed JSON arguments`);
       return { id: tc.id, name: tc.name, arguments: { __parseError: tc.arguments } };
     }
   });
