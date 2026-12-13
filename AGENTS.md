@@ -11,7 +11,7 @@ If you have one question, the answer is probably here. If not, follow the doc ro
 - **Goal**: real-time on-device audio capture + transcription on macOS and Windows.
 - **Engine**: Parakeet TDT v3 (NVIDIA, 25 European languages, WebGPU on macOS and Windows with CPU fallback). Whisper was removed per ADR 0005.
 - **Stack**: Tauri v2 (Rust backend) + React 19/TypeScript frontend, SQLite via a repo-owned rusqlite command backend, sidecar binary for inference IPC over JSON-line stdin/stdout.
-- **Verification**: `pnpm check` is the local gate. Run it before declaring work done. CI also runs Rust checks on Windows, which a Mac can't reproduce; see [Keeping CI green](#keeping-ci-green).
+- **Verification**: `pnpm check:changed` is the inner loop: it runs only the checks your diff can affect. `pnpm check` is the full local gate; run it before declaring work done when Rust or IPC changed. CI also runs Rust checks on Windows, which a Mac can't reproduce; see [Keeping CI green](#keeping-ci-green).
 - **License**: AGPL-3.0. New code stays open under the same license.
 
 ## Doc router (read these on demand)
@@ -37,6 +37,7 @@ If you have one question, the answer is probably here. If not, follow the doc ro
 ```bash
 # Full verification — gates merge
 pnpm check                                 # Rust build + test + fmt + clippy + TS typecheck + ESLint + vitest
+pnpm check:changed                         # only what the diff vs origin/main can affect; --dry-run prints the plan
 
 # Test
 pnpm test                                  # Rust + frontend
@@ -180,19 +181,25 @@ CI (`.github/workflows/ci-checks.yml`) runs more than `pnpm check` does on one m
 
 | Job | Runner | What it runs |
 |---|---|---|
-| Rust Format | Ubuntu | `cargo fmt --all -- --check` |
+| Changed scopes | Ubuntu | classifies the PR's paths into Rust and frontend scopes |
+| Rust Format | Ubuntu | `cargo fmt --all -- --check`, the repo-hygiene checks (`check-changed.mjs --mechanical`) |
 | Frontend | Ubuntu, Node 24 | ESLint, typecheck, vitest (pnpm 10.28.2) |
 | Rust (macos-latest) | macOS | `cargo clippy --all -- -D warnings`, `cargo test --all` |
 | Rust sync feature (macos-latest) | macOS, plus `nightly-2023-10-05` | `cargo clippy -p yapstack-desktop --features sync --all-targets -- -D warnings`, `cargo test -p yapstack-desktop --features sync` |
 | Rust fluidaudio feature (macos-26) | macOS, Xcode 26.6 pinned | `cargo clippy -p yapstack-transcription-sidecar --features webgpu,fluidaudio --all-targets -- -D warnings`, `cargo test` with the same features, a `minos 14.0` check on the sidecar |
 | Rust (windows-latest) | Windows | `cargo clippy --all -- -D warnings`, clippy on the sidecar with `--features webgpu`, `cargo test --all` |
+| ci-ok | Ubuntu | passes when every job above succeeded or was skipped by the path filter |
 
 - **Windows-only code compiles only in CI.** Anything behind `#[cfg(windows)]` / `cfg(target_os = "windows")` is never built on a Mac. Review those paths by reading them, keep them small, and expect the Windows leg to be the first to catch mistakes.
 - **The Rust toolchain is pinned** in `rust-toolchain.toml`. Bump it in its own PR; new releases routinely add clippy lints, and CI runs clippy with `-D warnings`.
 - **The desktop `sync` feature has its own CI job** ("Rust sync feature (macos-latest)"); `pnpm check` doesn't build it. If you touch sync integration in the desktop crate, run `cargo test -p yapstack-desktop --features sync` locally first (it needs `rustup toolchain install nightly-2023-10-05` for the vendored cr-sqlite bundle).
 - **Tauri npm/Rust versions must align.** `scripts/check-tauri-versions.mjs` (run in the Rust Format job) fails when an `@tauri-apps/*` npm package and its Rust crate resolve to different major.minor versions in the lockfiles, which `tauri build` rejects. Run `node scripts/check-tauri-versions.mjs` locally after bumping a Tauri plugin on either side.
 - **Some npm packages must resolve to one version.** `scripts/check-lockfile-singletons.mjs` (run in the Rust Format job) fails when ProseMirror (`prosemirror-model`/`-state`/`-transform`/`-view`), `react` or `react-dom` has more than one version in `pnpm-lock.yaml`; duplicate copies break the notes editor and React at runtime. The fix is `pnpm dedupe`; run it when reviewing grouped dependabot npm PRs too.
-- **Only Server Integration is path-filtered.** `server-integration.yml` runs only when `crates/yapstack-server/`, `crates/yapstack-sync/`, `crates/yapstack-crypto/`, `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `deploy/` or the workflow itself change. `ci.yml` has no paths filter: it runs on every push to a PR targeting `main` and every push to `main`, and a new PR push cancels that PR's in-flight run.
+- **PR runs skip jobs the diff can't affect.** The `Changed scopes` job classifies the PR's paths with `scripts/check-changed.mjs --print-scopes`, the same table `pnpm check:changed` uses. The four Rust jobs run only when `crates/`, `apps/desktop/src-tauri/`, `Cargo.*`, `rust-toolchain.toml`, `.cargo/`, `vendor/`, a workflow or that script changed; Frontend runs only when `apps/desktop/` outside `src-tauri/`, the root `package.json`, the pnpm lockfile or workspace file, a workflow or that script changed. Rust Format always runs. Pushes to `main` run every job, and a new PR push cancels that PR's in-flight run. A path that can break a job must be in that job's list in the script.
+- **`ci-ok` is the required check.** It needs every job and passes when each one succeeded or was skipped by the filter. Add any new job to its `needs`.
+- **Repo-hygiene checks live in one list.** The `MECHANICAL` list in `scripts/check-changed.mjs` holds the node checks below and the path-scope test (`scripts/check-changed.test.mjs`). `pnpm check` runs it through `pnpm check:repo`, `pnpm check:changed` runs it first, and CI's Rust Format job runs it with `--mechanical`. Add a new repo check there, not as its own CI step.
+- **Numbered ledgers must stay unique.** `scripts/check-ledgers.mjs` (run in the Rust Format job) fails when two `docs/adr/` files share a number, two desktop migrations in `db.rs` or two server migrations share a version, or the persisted-settings `migrate()` repeats a `version < N` step or has one above the persist `version`. Parallel branches that claim the same number merge without a git conflict; renumber the later one.
+- **Server Integration has its own path filter.** `server-integration.yml` runs only when `crates/yapstack-server/`, `crates/yapstack-sync/`, `crates/yapstack-crypto/`, `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `deploy/` or the workflow itself change.
 - **Tests must be deterministic.** Don't assert on thread timing or lock races; SQLite's busy handler isn't fair, so a race that passes locally can starve on a slower runner. Use hooks, channels, or explicit ordering instead.
 - **Never make CI green by retrying, sleeping, or `#[ignore]`-ing a failing test.** Find the cause. If a test is genuinely flaky and blocking, say so and ask before quarantining it.
 - **Dependabot PRs fail for real reasons too.** Check whether the failure reproduces on `main` before blaming the bump, and vice versa.
