@@ -3006,7 +3006,7 @@ fn held_by_another_program(e: &std::io::Error) -> bool {
 /// reads away, and one already running stops within 3 seconds. `while_held` runs before each
 /// new try. Any other error fails at once.
 fn rename_when_free(from: &Path, to: &Path, while_held: &dyn Fn()) -> std::io::Result<()> {
-    let give_up = Instant::now() + Duration::from_secs(5);
+    let give_up = Instant::now(); // CHECKS ONLY: no retry
     loop {
         match std::fs::rename(from, to) {
             Err(e) if held_by_another_program(&e) && Instant::now() < give_up => {
