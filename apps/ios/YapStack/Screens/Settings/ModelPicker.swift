@@ -80,8 +80,8 @@ struct LocalityNote: View {
 }
 
 /// The picker itself: the host's modes, Favorites, then one section per provider with the
-/// catalogue's models up front and its More and Older models folded, its locality and its
-/// status. Search ranks every provider's models in one list and offers "Use <text> on
+/// current choice, recent and recommended models up front, More and Older models folded, its
+/// locality and its status. Opening it checks the providers whose list is due. Search ranks every provider's models in one list and offers "Use <text> on
 /// <provider>". Swipe a model, or long-press it, to star it.
 struct ModelPickerList: View {
     @Environment(AISettings.self) private var ai
@@ -91,6 +91,19 @@ struct ModelPickerList: View {
     @Binding var choice: SlotModelChoice
     var inheritTarget: ModelRef?
     @State private var query = ""
+    /// What each provider listed when the picker opened. A check that finishes meanwhile doesn't
+    /// move the rows on show: they change when the person asks, or searches.
+    @State private var held: [String: ListSnapshot] = [:]
+
+    private struct ListSnapshot: Equatable {
+        let models: [String]?
+        let failure: String?
+
+        init(_ provider: AIProvider) {
+            models = provider.availableModels
+            failure = provider.checkFailure
+        }
+    }
 
     var body: some View {
         List {
@@ -126,7 +139,7 @@ struct ModelPickerList: View {
             if needle.isEmpty {
                 favoritesSection
                 ForEach(ai.config.providers) { provider in
-                    providerSection(provider)
+                    providerSection(shown(provider))
                 }
             } else {
                 searchSection
@@ -141,6 +154,64 @@ struct ModelPickerList: View {
         .searchable(text: $query, prompt: "Search all models or type a model id")
         .autocorrectionDisabled()
         .textInputAutocapitalization(.never)
+        .toolbar {
+            if ai.config.providers.contains(where: \.enabled) {
+                ToolbarItem(placement: .topBarTrailing) { refreshControl }
+            }
+        }
+        .onAppear {
+            showLatest()
+            ai.refreshDue()
+        }
+        .onChange(of: query) { showLatest() }
+    }
+
+    /// Refresh, a spinner while a check runs, or what a finished check brought.
+    @ViewBuilder
+    private var refreshControl: some View {
+        let changed = ai.config.providers.filter { $0.enabled && isChanged($0) }
+        if !ai.checking.isEmpty {
+            ProgressView()
+                .accessibilityLabel("Checking models")
+        } else if !changed.isEmpty {
+            Button(changed.allSatisfy { $0.checkFailure != nil } ? "Check failed" : "Show updates") {
+                withAnimation { showLatest() }
+            }
+        } else {
+            Button("Refresh models", systemImage: "arrow.clockwise") { refresh() }
+        }
+    }
+
+    private func refresh() {
+        Task {
+            await withTaskGroup { group in
+                for provider in ai.config.providers where provider.enabled {
+                    group.addTask { await ai.refresh(provider.id) }
+                }
+            }
+            showLatest()
+        }
+    }
+
+    private func showLatest() {
+        held = Dictionary(uniqueKeysWithValues: ai.config.providers.map { ($0.id, ListSnapshot($0)) })
+    }
+
+    /// The provider as it was when the picker opened. One with no models to show takes a new
+    /// list at once.
+    private func shown(_ provider: AIProvider) -> AIProvider {
+        guard let snapshot = held[provider.id], snapshot != ListSnapshot(provider) else { return provider }
+        var old = provider
+        old.availableModels = snapshot.models
+        old.checkFailure = snapshot.failure
+        return ModelCatalogue.catalogue(for: old).models.isEmpty ? provider : old
+    }
+
+    private func isChanged(_ provider: AIProvider) -> Bool {
+        let old = shown(provider)
+        guard old != provider else { return false }
+        return old.checkFailure != provider.checkFailure
+            || ModelCatalogue.catalogue(for: old).models != ModelCatalogue.catalogue(for: provider).models
     }
 
     private var needle: String {
@@ -176,7 +247,7 @@ struct ModelPickerList: View {
     private var searchSection: some View {
         let enabled = ai.config.providers.filter(\.enabled)
         let entries = enabled.flatMap { provider in
-            ModelCatalogue.catalogue(for: provider).models.map { (provider, $0) }
+            ModelCatalogue.catalogue(for: shown(provider)).models.map { (provider, $0) }
         }
         let hits = ModelCatalogue.rank(query: needle, entries) { provider, model in
             ModelSearchEntry(
@@ -190,12 +261,12 @@ struct ModelPickerList: View {
         let exact = Set(hits.filter { $0.1.id == needle }.map(\.0.id))
         Section {
             ForEach(hits.prefix(60), id: \.1.id) { provider, model in
-                modelRow(ModelRef(kind: provider.kind, label: provider.label, model: model.id), detail: provider.label)
+                modelRow(ModelRef(kind: provider.kind, label: provider.label, model: model.id), role: model.role, detail: provider.label)
             }
             if !needle.contains(" ") {
                 ForEach(enabled.filter { !$0.kind.isOnDevice && !exact.contains($0.id) }) { provider in
                     let ref = ModelRef(kind: provider.kind, label: provider.label, model: needle)
-                    option("Use “\(needle)” on \(provider.label)", selected: false) { choice = .model(ref) }
+                    option("Use “\(needle)” on \(provider.label)", selected: false) { pick(ref) }
                 }
             }
             if hits.isEmpty, needle.contains(" ") {
@@ -207,10 +278,12 @@ struct ModelPickerList: View {
     @ViewBuilder
     private func providerSection(_ provider: AIProvider) -> some View {
         let catalogue = ModelCatalogue.catalogue(for: provider)
-        let upFront = catalogue.models.filter(\.group.isUpFront)
-        let more = catalogue.models.filter { $0.group == .more }
-        let older = catalogue.models.filter { $0.group == .older }
-        let ref = { (model: String) in ModelRef(kind: provider.kind, label: provider.label, model: model) }
+        let sections = ModelCatalogue.sections(
+            kind: provider.kind,
+            catalogue: catalogue,
+            current: choice.ref.flatMap { $0.names(provider) ? $0.model : nil },
+            recents: (ai.config.recents ?? []).filter { $0.names(provider) }.map(\.model)
+        )
         Section {
             if !provider.enabled {
                 LocalityNote(text: "Off. Turn it on in Providers to use its models.", symbol: "power")
@@ -218,19 +291,15 @@ struct ModelPickerList: View {
                 if let failure = provider.checkFailure {
                     LocalityNote(text: "Last check failed: \(failure)", symbol: "exclamationmark.circle")
                 }
-                // A stored model this list doesn't offer stays in view: it still runs.
-                if let stored = choice.ref, stored.names(provider), !catalogue.models.contains(where: { $0.id == stored.model }) {
-                    modelRow(stored, detail: catalogue.hidden.contains { $0.id == stored.model } ? "Hidden" : "Not listed")
+                ForEach(sections) { section in
+                    pickerSection(section, provider: provider, catalogue: catalogue)
                 }
-                ForEach(upFront) { model in
-                    modelRow(ref(model.id))
-                }
-                if upFront.isEmpty, more.isEmpty, older.isEmpty {
-                    Text("No models listed. Type a model id in the search field.")
+                if catalogue.models.isEmpty {
+                    Text(emptyReason(provider, catalogue))
                         .foregroundStyle(.inkSecondary)
+                    Button("Refresh") { refresh() }
+                        .disabled(!ai.checking.isEmpty)
                 }
-                foldedGroup("More models", more, ref)
-                foldedGroup("Older models", older, ref)
             }
         } header: {
             HStack(spacing: 6) {
@@ -243,29 +312,71 @@ struct ModelPickerList: View {
         }
     }
 
-    @ViewBuilder
-    private func foldedGroup(_ title: String, _ models: [CatalogueModel], _ ref: @escaping (String) -> ModelRef) -> some View {
-        if !models.isEmpty {
-            DisclosureGroup {
-                ForEach(models) { model in
-                    modelRow(ref(model.id))
-                }
-            } label: {
-                LabeledContent(title) {
-                    Text("\(models.count)").monospacedDigit()
-                }
-                .foregroundStyle(.inkSecondary)
-            }
+    private func emptyReason(_ provider: AIProvider, _ catalogue: ProviderCatalogue) -> String {
+        let reason = if !catalogue.hidden.isEmpty {
+            "Every \(provider.label) model is hidden."
+        } else if provider.availableModels == nil {
+            "\(provider.label) hasn’t listed its models yet."
+        } else {
+            "\(provider.label) lists no text models."
+        }
+        return provider.kind.isOnDevice ? reason : "\(reason) Type a model id in the search field to add one."
+    }
+
+    /// What an open section is called. The rest need no heading: the checkmark marks the current
+    /// choice, and the list's header names the provider.
+    private func heading(_ key: PickerSection.Key) -> String? {
+        switch key {
+        case .recent: "Recent"
+        case .group(.recommended): "Recommended"
+        case .group(.newest): "Newest available"
+        case .group(.added): "Added by you"
+        default: nil
         }
     }
 
-    /// One row shape for every model: its name, an optional detail (the provider, or why it
-    /// isn't listed), a star when it is a favorite, and the check.
-    private func modelRow(_ ref: ModelRef, detail: String? = nil) -> some View {
+    @ViewBuilder
+    private func pickerSection(_ section: PickerSection, provider: AIProvider, catalogue: ProviderCatalogue) -> some View {
+        let rows = ForEach(section.models) { model in
+            let ref = ModelRef(kind: provider.kind, label: provider.label, model: model.id)
+            // A stored model the list doesn't offer still runs: the provider decides.
+            let missing = catalogue.models.contains { $0.id == model.id } ? nil
+                : catalogue.hidden.contains { $0.id == model.id } ? "Hidden" : "Not listed"
+            modelRow(ref, role: model.role, detail: missing)
+        }
+        if section.folded {
+            DisclosureGroup {
+                rows
+            } label: {
+                LabeledContent(section.key == .group(.more) ? "More models" : "Older models") {
+                    Text("\(section.models.count)").monospacedDigit()
+                }
+                .foregroundStyle(.inkSecondary)
+            }
+        } else {
+            if let heading = heading(section.key) {
+                Text(heading)
+                    .font(.footnote)
+                    .foregroundStyle(.inkSecondary)
+                    .listRowSeparator(.hidden, edges: .bottom)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            rows
+        }
+    }
+
+    private func pick(_ ref: ModelRef) {
+        ai.recordRecent(ref, replacing: choice.ref)
+        choice = .model(ref)
+    }
+
+    /// One row shape for every model: its name, what a recommended model is for (or its id), an
+    /// optional detail (the provider, or why it isn't listed), a star when it is a favorite, and the check.
+    private func modelRow(_ ref: ModelRef, role: String? = nil, detail: String? = nil) -> some View {
         let name = displayName(ref)
-        let subtitle = [name == ref.model ? nil : ref.model, detail].compactMap { $0 }.joined(separator: " · ")
+        let subtitle = [role ?? (name == ref.model ? nil : ref.model), detail].compactMap { $0 }.joined(separator: " · ")
         return option(name, detail: subtitle.isEmpty ? nil : subtitle, mark: ref, favorite: ai.isFavorite(ref), selected: choice == .model(ref)) {
-            choice = .model(ref)
+            pick(ref)
         }
         .swipeActions { favoriteButton(ref) }
         .contextMenu { favoriteButton(ref) }

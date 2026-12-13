@@ -9,11 +9,14 @@ import os
 public final class AISettings {
     public private(set) var config: AIConfig
     public private(set) var slots: [DictationSlot]
+    /// The ids of the providers being checked now, whoever asked.
+    public private(set) var checking: Set<String> = []
+    @ObservationIgnored private var checks: [String: Task<Void, Never>] = [:]
 
     /// Nil when there is no file, or when the file couldn't be read: then changes stay in memory
     /// and never overwrite what's there.
-    @ObservationIgnored private let configFile: SharedFile<AIConfig>?
-    @ObservationIgnored private let slotsFile: SharedFile<[DictationSlot]>?
+    @ObservationIgnored private var configFile: SharedFile<AIConfig>?
+    @ObservationIgnored private var slotsFile: SharedFile<[DictationSlot]>?
     @ObservationIgnored public let keys: any ProviderKeyStore
     @ObservationIgnored private let client: OpenAICompatibleClient
     @ObservationIgnored private let rewriter: TextRewriter
@@ -116,9 +119,40 @@ public final class AISettings {
         return provider
     }
 
+    /// How old a model list gets before opening a picker checks it again.
+    static let listMaxAge: TimeInterval = 24 * 60 * 60
+    /// How long after a failed check opening a picker tries again.
+    static let retryAfterFailure: TimeInterval = 60 * 60
+
+    /// Checks every provider that's on and was last checked too long ago, or never, each at its
+    /// own address.
+    public func refreshDue(now: Date = Date()) {
+        for provider in config.providers where provider.enabled {
+            let maxAge = provider.checkFailure == nil ? Self.listMaxAge : Self.retryAfterFailure
+            if let checked = provider.checkedAt, now.timeIntervalSince(checked) <= maxAge { continue }
+            _ = check(provider.id)
+        }
+    }
+
     /// Lists the provider's models again. A failure keeps the last-known catalogue and goes on
-    /// the status line.
+    /// the status line. Asking again while a check runs waits for that one.
     public func refresh(_ id: String) async {
+        await check(id).value
+    }
+
+    private func check(_ id: String) -> Task<Void, Never> {
+        if let running = checks[id] { return running }
+        checking.insert(id)
+        let task = Task {
+            await runCheck(id)
+            checks[id] = nil
+            checking.remove(id)
+        }
+        checks[id] = task
+        return task
+    }
+
+    private func runCheck(_ id: String) async {
         guard let provider = config.provider(id: id) else { return }
         var failure: String?
         var models = provider.availableModels
@@ -165,6 +199,7 @@ public final class AISettings {
             config.usageDefaults[usage] = move(config.usageDefaults[usage])
         }
         config.favorites = config.favorites?.map(move)
+        config.recents = config.recents?.map(move)
         for index in slots.indices {
             if case let .model(ref) = slots[index].model { slots[index].model = .model(move(ref)) }
         }
@@ -242,6 +277,19 @@ public final class AISettings {
         saveConfig()
     }
 
+    // MARK: Recent models
+
+    private static let maxRecents = 12
+
+    /// Remembers a pick, and the model it replaced, for the picker's Recent models.
+    public func recordRecent(_ picked: ModelRef, replacing replaced: ModelRef?) {
+        var front = [picked]
+        if let replaced, replaced != picked { front.append(replaced) }
+        let rest = (config.recents ?? []).filter { !front.contains($0) }
+        config.recents = Array((front + rest).prefix(Self.maxRecents))
+        saveConfig()
+    }
+
     // MARK: Slots
 
     public func slot(_ id: String) -> DictationSlot? {
@@ -310,8 +358,10 @@ public final class AISettings {
     }
 
     #if DEBUG
-    /// Replaces everything, for screenshots.
+    /// Replaces everything, for screenshots. From then on changes stay in memory.
     public func seed(_ config: AIConfig, slots: [DictationSlot]? = nil) {
+        configFile = nil
+        slotsFile = nil
         self.config = config
         if let slots { self.slots = slots }
     }

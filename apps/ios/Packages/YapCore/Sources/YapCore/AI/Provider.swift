@@ -121,17 +121,21 @@ public struct AIConfig: Codable, Equatable, Sendable {
     /// Starred models, the picker's first section. Portable references, so a favorite whose
     /// provider is gone stays listed as Unavailable. Absent in config saved before favorites.
     public var favorites: [ModelRef]?
+    /// Models picked on this iPhone, newest first. Absent until one is picked.
+    public var recents: [ModelRef]?
 
     public init(
         providers: [AIProvider] = [],
         defaultModel: ModelRef? = nil,
         usageDefaults: UsageDefaults = UsageDefaults(),
-        favorites: [ModelRef]? = nil
+        favorites: [ModelRef]? = nil,
+        recents: [ModelRef]? = nil
     ) {
         self.providers = providers
         self.defaultModel = defaultModel
         self.usageDefaults = usageDefaults
         self.favorites = favorites
+        self.recents = recents
     }
 
     public static let empty = AIConfig()

@@ -88,6 +88,74 @@ struct AISettingsTests {
         #expect(refreshed.checkFailure == "Couldn't list models from 127.0.0.1:\(server.port).")
     }
 
+    private func waitForChecks(_ ai: AISettings) async {
+        for provider in ai.config.providers where ai.checking.contains(provider.id) { await ai.refresh(provider.id) }
+    }
+
+    @Test func openingAPickerChecksOnlyProvidersThatAreOnAndDue() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json(#"{"data":[{"id":"new"}]}"#))
+        let ai = settings()
+        let now = Date()
+        func provider(_ id: String, hoursOld: Double?, enabled: Bool = true) -> AIProvider {
+            AIProvider(
+                id: id, kind: .custom, label: id, baseURL: server.baseURL, enabled: enabled,
+                availableModels: ["old"], checkedAt: hoursOld.map { now.addingTimeInterval(-$0 * 3600) }
+            )
+        }
+        ai.seed(AIConfig(providers: [
+            provider("stale", hoursOld: 25), provider("never", hoursOld: nil),
+            provider("fresh", hoursOld: 23), provider("off", hoursOld: 99, enabled: false),
+        ]))
+
+        ai.refreshDue(now: now)
+        #expect(ai.checking == ["stale", "never"])
+        await waitForChecks(ai)
+
+        #expect(ai.config.providers.map(\.availableModels) == [["new"], ["new"], ["old"], ["old"]])
+        #expect(ai.checking.isEmpty)
+        ai.refreshDue()
+        #expect(ai.checking.isEmpty)
+    }
+
+    @Test func aFailedCheckWaitsAnHourBeforeAPickerTriesAgain() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json("{}", status: 500))
+        let ai = settings()
+        ai.seed(AIConfig(providers: [
+            AIProvider(id: "p", kind: .custom, label: "p", baseURL: server.baseURL, availableModels: ["old"]),
+        ]))
+
+        ai.refreshDue()
+        await waitForChecks(ai)
+        #expect(ai.config.providers[0].availableModels == ["old"])
+        #expect(ai.config.providers[0].checkFailure != nil)
+
+        ai.refreshDue()
+        #expect(ai.checking.isEmpty)
+        ai.refreshDue(now: Date().addingTimeInterval(2 * 3600))
+        #expect(ai.checking == ["p"])
+        await waitForChecks(ai)
+    }
+
+    @Test func recentModelsKeepTheReplacedOneAndMoveWithARename() {
+        let ai = settings()
+        let ref = { (model: String) in ModelRef(kind: .openai, label: "OpenAI", model: model) }
+        ai.seed(AIConfig(providers: [AIProvider(id: "p", kind: .openai, label: "OpenAI", baseURL: "https://api.openai.com/v1")]))
+
+        ai.recordRecent(ref("b"), replacing: ref("a"))
+        ai.recordRecent(ref("c"), replacing: ref("b"))
+        ai.recordRecent(ref("a"), replacing: nil)
+        #expect(ai.config.recents == [ref("a"), ref("c"), ref("b")])
+
+        ai.rename("p", to: "Work")
+        #expect(ai.config.recents?.map(\.label) == ["Work", "Work", "Work"])
+    }
+
     @Test func useItIsTheConsentForDictation() {
         let ai = settings()
         let ref = ModelRef(kind: .openai, label: "OpenAI", model: "gpt-5.4-mini")

@@ -11,7 +11,7 @@ struct ModelCatalogueTests {
                 let models: [[String]]
                 let hidden: [[String]]
                 let notText: [String]
-                let `default`: String
+                let `default`: String?
             }
 
             let name: String
@@ -20,6 +20,54 @@ struct ModelCatalogueTests {
             let customModels: [String]?
             let hiddenModels: [String]?
             let expect: Expected
+        }
+
+        struct Families: Decodable {
+            let name: String
+            let kind: AIProviderKind
+            let availableModels: [String]?
+            let expect: [[String]]
+        }
+
+        struct Name: Decodable {
+            let kind: AIProviderKind
+            let id: String
+            let expect: String
+        }
+
+        struct Sections: Decodable {
+            /// `["recommended", false, ["gpt-6-luna"]]`
+            struct Expected: Decodable, Equatable {
+                let key: String
+                let collapsed: Bool
+                let models: [String]
+
+                init(_ section: PickerSection) {
+                    key = switch section.key {
+                    case .current: "current"
+                    case .recent: "recent"
+                    case .all: "all"
+                    case let .group(group): group.rawValue
+                    }
+                    collapsed = section.folded
+                    models = section.models.map(\.id)
+                }
+
+                init(from decoder: any Decoder) throws {
+                    var row = try decoder.unkeyedContainer()
+                    key = try row.decode(String.self)
+                    collapsed = try row.decode(Bool.self)
+                    models = try row.decode([String].self)
+                }
+            }
+
+            let name: String
+            let kind: AIProviderKind
+            let availableModels: [String]?
+            let hiddenModels: [String]?
+            let current: String?
+            let recents: [String]
+            let expect: [Expected]
         }
 
         struct Search: Decodable {
@@ -41,6 +89,9 @@ struct ModelCatalogueTests {
         }
 
         let classify: [Classify]
+        let families: [Families]
+        let names: [Name]
+        let sections: [Sections]
         let search: Search
 
         static let shared: Vectors = {
@@ -68,6 +119,30 @@ struct ModelCatalogueTests {
         #expect(catalogue.hidden.map { [$0.id, $0.group.rawValue] } == c.expect.hidden)
         #expect(catalogue.notText == c.expect.notText)
         #expect(catalogue.defaultModel == c.expect.default)
+    }
+
+    @Test(arguments: Vectors.shared.families.map(\.name))
+    func families(name: String) {
+        let c = Vectors.shared.families.first { $0.name == name }!
+        let recommended = ModelCatalogue.catalogue(kind: c.kind, availableModels: c.availableModels).models
+            .filter { $0.group == .recommended }
+        #expect(recommended.map { [$0.id, $0.name, $0.role ?? ""] } == c.expect)
+    }
+
+    @Test(arguments: Vectors.shared.names.map(\.id))
+    func names(id: String) {
+        let c = Vectors.shared.names.first { $0.id == id }!
+        #expect(ModelCatalogue.displayName(kind: c.kind, id: id) == c.expect)
+    }
+
+    @Test(arguments: Vectors.shared.sections.map(\.name))
+    func sections(name: String) {
+        let c = Vectors.shared.sections.first { $0.name == name }!
+        let catalogue = ModelCatalogue.catalogue(
+            kind: c.kind, availableModels: c.availableModels, hiddenModels: c.hiddenModels ?? []
+        )
+        let sections = ModelCatalogue.sections(kind: c.kind, catalogue: catalogue, current: c.current, recents: c.recents)
+        #expect(sections.map(Vectors.Sections.Expected.init) == c.expect)
     }
 
     @Test(arguments: Vectors.shared.search.cases.map(\.query))

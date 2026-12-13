@@ -1,26 +1,30 @@
 import Foundation
 
 /// Where a model sits in a picker, as on the desktop (`lib/model-catalogue.ts`).
-/// - `recommended`: a current model the catalogue names for this kind, shown first.
+/// - `recommended`: the newest version this provider lists of a family the catalogue names for
+///   its kind, shown first.
+/// - `newest`: stands in for `recommended` when none can be shown.
 /// - `added`: a model id the user added by hand, shown first.
-/// - `listed`: a current model from a kind with no curated list (servers on the computer and
-///   custom servers list only what the user installed), shown first.
+/// - `listed`: a current model from a kind with no families (servers on the computer and custom
+///   servers list only what the user installed), shown first.
 /// - `more`: a current model the catalogue doesn't name, in a folded group.
-/// - `older`: a dated snapshot or an older family, in a folded group.
-public enum ModelGroup: String, Codable, Sendable {
-    case recommended, added, listed, more, older
+/// - `older`: a dated snapshot, a superseded version or an older family, in a folded group.
+public enum ModelGroup: String, Codable, Sendable, CaseIterable {
+    case recommended, newest, added, listed, more, older
 
     /// The groups a picker shows up front; the rest are folded.
-    public var isUpFront: Bool { self == .recommended || self == .added || self == .listed }
+    public var isUpFront: Bool { self != .more && self != .older }
 }
 
 public struct CatalogueModel: Equatable, Sendable, Identifiable {
     public let id: String
     /// The catalogue's display name, or the id when it has none.
     public let name: String
-    public let group: ModelGroup
-    /// The catalogue's default for this kind.
-    public let isDefault: Bool
+    public internal(set) var group: ModelGroup
+    /// The newest version of the kind's default family.
+    public var isDefault = false
+    /// What a recommended model is for, such as "Fast".
+    public var role: String?
 }
 
 public struct ProviderCatalogue: Equatable, Sendable {
@@ -31,13 +35,31 @@ public struct ProviderCatalogue: Equatable, Sendable {
     /// Listed ids left out because YapStack can't use them to write text.
     public let notText: [String]
 
-    /// The model a new provider starts on: the catalogue's default when listed, else the first
-    /// model offered up front.
+    /// The model a new provider starts on: the newest of the default family when listed, else
+    /// the first model offered up front.
     public var defaultModel: String? {
         models.first(where: \.isDefault)?.id
             ?? models.first(where: { $0.group.isUpFront })?.id
             ?? models.first?.id
     }
+}
+
+/// One block of a provider's models in the picker, in display order.
+public struct PickerSection: Equatable, Sendable, Identifiable {
+    /// - `current`: the stored choice, when it would otherwise be folded or missing.
+    /// - `recent`: recently used models that would otherwise be folded.
+    /// - `all`: every model, for a provider with only a few.
+    /// - otherwise one `ModelGroup`.
+    public enum Key: Hashable, Sendable {
+        case current, recent, all
+        case group(ModelGroup)
+    }
+
+    public let key: Key
+    public let folded: Bool
+    public let models: [CatalogueModel]
+
+    public var id: Key { key }
 }
 
 /// The bundled model catalogue and the rules that turn a provider's raw model list into what a
@@ -46,27 +68,34 @@ public struct ProviderCatalogue: Equatable, Sendable {
 /// same vectors. A provider's list is advisory: nothing here decides whether a choice runs.
 public enum ModelCatalogue {
     struct KindData: Decodable {
-        struct Entry: Decodable {
-            let id: String
+        struct Family: Decodable {
+            let role: String
+            let pattern: String
             let name: String
+            let current: String
             let isDefault: Bool?
         }
 
-        let models: [Entry]
+        let families: [Family]
         let olderPatterns: [String]
+        let specialistPatterns: [String]
+        let retired: [String]
         let notTextPatterns: [String]
     }
 
     struct FileData: Decodable {
         let snapshotPattern: String
         let notTextPatterns: [String]
+        let specialistPatterns: [String]
         let kinds: [String: KindData]
     }
 
-    struct Rules: Sendable {
-        let models: [(id: String, name: String, isDefault: Bool)]
-        let older: [NSRegularExpression]
-        let notText: [NSRegularExpression]
+    struct Rules {
+        var families: [(data: KindData.Family, pattern: NSRegularExpression)] = []
+        var older: [NSRegularExpression] = []
+        var specialist: [NSRegularExpression] = []
+        var retired: Set<String> = []
+        var notText: [NSRegularExpression] = []
     }
 
     /// The bundled copy of the desktop's catalogue file.
@@ -77,14 +106,16 @@ public enum ModelCatalogue {
     }()
 
     nonisolated(unsafe) private static let snapshot = regex(file.snapshotPattern)
-    nonisolated(unsafe) private static let globalNotText = file.notTextPatterns.map(regex)
     nonisolated(unsafe) private static let rulesByKind: [String: Rules] = file.kinds.mapValues { kind in
         Rules(
-            models: kind.models.map { ($0.id, $0.name, $0.isDefault == true) },
+            families: kind.families.map { ($0, regex($0.pattern)) },
             older: kind.olderPatterns.map(regex),
-            notText: kind.notTextPatterns.map(regex)
+            specialist: (file.specialistPatterns + kind.specialistPatterns).map(regex),
+            retired: Set(kind.retired),
+            notText: (file.notTextPatterns + kind.notTextPatterns).map(regex)
         )
     }
+    private static let unknownKind = Rules(notText: file.notTextPatterns.map(regex))
 
     private static func regex(_ pattern: String) -> NSRegularExpression {
         try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
@@ -94,112 +125,208 @@ public enum ModelCatalogue {
         re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    private static func rules(_ kind: AIProviderKind) -> Rules {
-        rulesByKind[kind.rawValue] ?? Rules(models: [], older: [], notText: [])
+    /// The pattern's captured groups, or nil when it doesn't match.
+    private static func captures(_ re: NSRegularExpression, _ text: String) -> [String]? {
+        guard let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        return (1..<m.numberOfRanges).map { Range(m.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
     }
 
-    /// False for embeddings, speech, image, moderation and realtime models, and for models that
-    /// need an API YapStack doesn't call.
+    private static func rules(_ kind: AIProviderKind) -> Rules {
+        rulesByKind[kind.rawValue] ?? unknownKind
+    }
+
+    private static func withoutDate(_ id: String) -> String {
+        snapshot.stringByReplacingMatches(in: id, range: NSRange(id.startIndex..., in: id), withTemplate: "")
+    }
+
+    /// False for embeddings, speech, image, moderation, realtime and live voice models, and for
+    /// models that need an API YapStack doesn't call.
     public static func isTextModel(kind: AIProviderKind, id: String) -> Bool {
-        !(globalNotText + rules(kind).notText).contains { matches($0, id) }
+        !rules(kind).notText.contains { matches($0, id) }
+    }
+
+    /// True when the provider has shut this id down. A retired id without a date covers its
+    /// snapshots.
+    private static func isRetired(_ rules: Rules, _ id: String) -> Bool {
+        rules.retired.contains(id) || rules.retired.contains(withoutDate(id))
+    }
+
+    private struct FamilyVersion {
+        let family: Int
+        let version: [Int]
+        /// The family's name for this version, such as "GPT-6.3 Astra".
+        let name: String
+    }
+
+    /// The catalogue family a model belongs to and its version, or nil. A snapshot has its
+    /// model's version.
+    private static func familyVersion(_ rules: Rules, _ id: String) -> FamilyVersion? {
+        let base = withoutDate(id)
+        for (index, family) in rules.families.enumerated() {
+            guard let captured = captures(family.pattern, base)?.first else { continue }
+            let parts = captured.split(whereSeparator: { $0 == "." || $0 == "-" })
+            return FamilyVersion(
+                family: index,
+                version: parts.compactMap { Int($0) },
+                name: family.data.name.replacingOccurrences(of: "{version}", with: parts.joined(separator: "."))
+            )
+        }
+        return nil
+    }
+
+    /// Where an id sorts among the same model's: the plain id, then full-dated snapshots newest
+    /// first, then four-digit snapshots highest first.
+    private static func snapshotKey(_ id: String) -> (rank: Int, date: Int) {
+        if let date = captures(fullDate, id) { return (1, -(Int(date.joined()) ?? 0)) }
+        if let date = captures(shortDate, id) { return (2, -(Int(date[0]) ?? 0)) }
+        return (0, 0)
+    }
+
+    private static let fullDate = regex("-(\\d{4})-?(\\d{2})-?(\\d{2})$")
+    private static let shortDate = regex("-(\\d{4})$")
+
+    /// True when `a` sorts first: the newer version, part by part as numbers (10 before 9, 6.2
+    /// before 6), then by snapshot.
+    private static func isNewer(_ a: (id: String, version: [Int]), _ b: (id: String, version: [Int])) -> Bool {
+        if a.version != b.version { return b.version.lexicographicallyPrecedes(a.version) }
+        return snapshotKey(a.id) < snapshotKey(b.id)
+    }
+
+    private static func recommended(_ family: KindData.Family, id: String, name: String) -> CatalogueModel {
+        CatalogueModel(id: id, name: name, group: .recommended, isDefault: family.isDefault == true, role: family.role)
+    }
+
+    /// The newest version of each family in the provider's list, in the catalogue's order.
+    private static func newestOfFamilies(_ kind: AIProviderKind, _ live: [String]) -> [CatalogueModel] {
+        let rules = rules(kind)
+        var newest: [Int: (id: String, version: [Int], name: String)] = [:]
+        for id in live where isTextModel(kind: kind, id: id) && !isRetired(rules, id) {
+            guard let match = familyVersion(rules, id) else { continue }
+            if let best = newest[match.family], !isNewer((id, match.version), (best.id, best.version)) { continue }
+            newest[match.family] = (id, match.version, match.name)
+        }
+        return rules.families.enumerated().compactMap { index, family in
+            newest[index].map { recommended(family.data, id: $0.id, name: $0.name) }
+        }
+    }
+
+    /// Where an older model sorts, newest first, as the desktop's `sortOlder`. The kind's
+    /// `olderPatterns` are listed newest first, so the matching pattern's index comes first.
+    /// What no pattern names sorts before them all when it is a superseded version of a family
+    /// (highest version first) or a snapshot of a model offered up front, and after them all
+    /// otherwise. Then by snapshot date, the plain id first. Ties keep the provider's order.
+    private static func sortOlder(_ rules: Rules, _ models: [CatalogueModel], upFront: Set<String>) -> [CatalogueModel] {
+        struct Row {
+            let model: CatalogueModel
+            let pattern: Int
+            let rank: Int
+            let version: [Int]
+            let date: Int
+            let index: Int
+        }
+        let rows = models.enumerated().map { index, model in
+            let base = withoutDate(model.id)
+            let pattern = rules.older.firstIndex { matches($0, base) }
+            let version = familyVersion(rules, model.id)?.version
+            let superseded = pattern == nil && (version != nil || upFront.contains(base))
+            let key = snapshotKey(model.id)
+            return Row(
+                model: model,
+                pattern: superseded ? -1 : pattern ?? rules.older.count,
+                rank: key.rank,
+                version: superseded ? version ?? [] : [],
+                date: key.date,
+                index: index
+            )
+        }
+        return rows.sorted { a, b in
+            if a.pattern != b.pattern { return a.pattern < b.pattern }
+            if a.rank != b.rank { return a.rank < b.rank }
+            if a.version != b.version { return b.version.lexicographicallyPrecedes(a.version) }
+            if a.date != b.date { return a.date < b.date }
+            return a.index < b.index
+        }
+        .map(\.model)
+    }
+
+    private static func idOrder(_ a: CatalogueModel, _ b: CatalogueModel) -> ComparisonResult {
+        a.id.compare(b.id, options: [.numeric, .caseInsensitive])
+    }
+
+    private static let newestCount = 3
+
+    /// What to show first when no family can be: one plain id from each of the newest
+    /// `olderPatterns` with one, the shortest id and then the highest. When no pattern matches,
+    /// the first models there are.
+    private static func newestAvailable(_ rules: Rules, _ models: [CatalogueModel]) -> [CatalogueModel] {
+        let plain = models.filter { model in
+            !matches(snapshot, model.id) && !isRetired(rules, model.id)
+                && !rules.specialist.contains { matches($0, model.id) }
+        }
+        var picked: [CatalogueModel] = []
+        for pattern in rules.older where picked.count < newestCount {
+            let best = plain.filter { matches(pattern, $0.id) && !picked.contains($0) }.min { a, b in
+                a.id.count != b.id.count ? a.id.count < b.id.count : idOrder(a, b) == .orderedDescending
+            }
+            if let best { picked.append(best) }
+        }
+        return picked.isEmpty ? Array((plain.isEmpty ? models : plain).prefix(newestCount)) : picked
     }
 
     /// The catalogue's name for a model, or its id.
     public static func displayName(kind: AIProviderKind, id: String) -> String {
-        rules(kind).models.first { $0.id == id }?.name ?? id
+        familyVersion(rules(kind), id)?.name ?? id
     }
 
-    private static func isOlder(kind: AIProviderKind, id: String) -> Bool {
-        matches(snapshot, id) || rules(kind).older.contains { matches($0, id) }
-    }
-
-    /// Sort a provider's models into picker groups. With no list yet, the curated models stand
-    /// in for it. Curated models appear only when the provider lists them; hand-added ids are
-    /// always offered.
+    /// Sort a provider's models into picker groups. With no list yet, each family's current id
+    /// stands in for it. Otherwise only ids the provider lists are offered, plus the ones the
+    /// user added by hand.
     public static func catalogue(
         kind: AIProviderKind,
         availableModels live: [String]?,
         customModels: [String] = [],
         hiddenModels: [String] = []
     ) -> ProviderCatalogue {
-        let kindRules = rules(kind)
+        let rules = rules(kind)
         let hiddenIDs = Set(hiddenModels)
-        var seen = Set<String>()
         var notText: [String] = []
-        var upFront: [CatalogueModel] = []
+        var upFront = live.map { newestOfFamilies(kind, $0) } ?? rules.families.map {
+            recommended($0.data, id: $0.data.current, name: displayName(kind: kind, id: $0.data.current))
+        }
+        var seen = Set(upFront.map(\.id))
         var listed: [CatalogueModel] = [], more: [CatalogueModel] = [], older: [CatalogueModel] = []
+        let model = { (id: String, group: ModelGroup) in
+            CatalogueModel(id: id, name: displayName(kind: kind, id: id), group: group)
+        }
 
-        for entry in kindRules.models where live == nil || live!.contains(entry.id) {
-            seen.insert(entry.id)
-            upFront.append(CatalogueModel(id: entry.id, name: entry.name, group: .recommended, isDefault: entry.isDefault))
+        for id in customModels where seen.insert(id).inserted {
+            upFront.append(model(id, .added))
         }
-        for id in customModels where !seen.contains(id) {
-            seen.insert(id)
-            upFront.append(CatalogueModel(id: id, name: displayName(kind: kind, id: id), group: .added, isDefault: false))
-        }
-        for id in live ?? [] where !seen.contains(id) {
-            seen.insert(id)
-            guard isTextModel(kind: kind, id: id) else {
+        for id in live ?? [] where seen.insert(id).inserted {
+            if !isTextModel(kind: kind, id: id) {
                 notText.append(id)
-                continue
-            }
-            let model = { (group: ModelGroup) in
-                CatalogueModel(id: id, name: displayName(kind: kind, id: id), group: group, isDefault: false)
-            }
-            if isOlder(kind: kind, id: id) {
-                older.append(model(.older))
-            } else if kindRules.models.isEmpty {
-                listed.append(model(.listed))
+            } else if matches(snapshot, id) || familyVersion(rules, id) != nil || rules.older.contains(where: { matches($0, id) }) {
+                older.append(model(id, .older))
+            } else if rules.families.isEmpty {
+                listed.append(model(id, .listed))
             } else {
-                more.append(model(.more))
+                more.append(model(id, .more))
             }
         }
 
-        let byID: (CatalogueModel, CatalogueModel) -> Bool = {
-            $0.id.compare($1.id, options: [.numeric, .caseInsensitive]) == .orderedAscending
+        let byID = { (a: CatalogueModel, b: CatalogueModel) in idOrder(a, b) == .orderedAscending }
+        let ordered = upFront + listed.sorted(by: byID) + more.sorted(by: byID)
+            + sortOlder(rules, older, upFront: Set((upFront + listed).map(\.id)))
+        var models = ordered.filter { !hiddenIDs.contains($0.id) }
+        if !models.contains(where: { $0.group == .recommended || $0.group == .listed }) {
+            let newest = newestAvailable(rules, models.filter { !$0.group.isUpFront })
+            models = newest.map {
+                var model = $0
+                model.group = .newest
+                return model
+            } + models.filter { !newest.contains($0) }
         }
-        let ordered = upFront + listed.sorted(by: byID) + more.sorted(by: byID) + sortOlder(kind: kind, older, upFront: Set((upFront + listed).map(\.id)))
-        return ProviderCatalogue(
-            models: ordered.filter { !hiddenIDs.contains($0.id) },
-            hidden: ordered.filter { hiddenIDs.contains($0.id) },
-            notText: notText
-        )
-    }
-
-    /// Where an older model sorts, newest first, as the desktop's `olderSortKey`. The kind's
-    /// `olderPatterns` are listed newest family first, so the family's index comes first. A
-    /// dated snapshot of a model offered up front sorts before every family; anything else no
-    /// family names sorts after them all. Within a family: the plain id, then full-dated
-    /// snapshots newest first, then four-digit snapshots highest first. Ties keep the
-    /// provider's order.
-    private static func olderSortKey(kind: AIProviderKind, id: String, upFront: Set<String>) -> (Int, Int, Int) {
-        let range = NSRange(id.startIndex..., in: id)
-        let base = snapshot.stringByReplacingMatches(in: id, range: range, withTemplate: "")
-        let older = rules(kind).older
-        let family = older.firstIndex { matches($0, base) } ?? (upFront.contains(base) ? -1 : older.count)
-        if let m = fullDate.firstMatch(in: id, range: range) {
-            let digits = (1...3).map { (id as NSString).substring(with: m.range(at: $0)) }.joined()
-            return (family, 1, -(Int(digits) ?? 0))
-        }
-        if let m = shortDate.firstMatch(in: id, range: range) {
-            return (family, 2, -(Int((id as NSString).substring(with: m.range(at: 1))) ?? 0))
-        }
-        return (family, 0, 0)
-    }
-
-    nonisolated(unsafe) private static let fullDate = regex("-(\\d{4})-(\\d{2})-(\\d{2})$")
-    nonisolated(unsafe) private static let shortDate = regex("-(\\d{4})$")
-
-    private static func sortOlder(kind: AIProviderKind, _ models: [CatalogueModel], upFront: Set<String>) -> [CatalogueModel] {
-        models.enumerated()
-            .map { (index: $0.offset, model: $0.element, key: olderSortKey(kind: kind, id: $0.element.id, upFront: upFront)) }
-            .sorted { a, b in
-                if a.key.0 != b.key.0 { return a.key.0 < b.key.0 }
-                if a.key.1 != b.key.1 { return a.key.1 < b.key.1 }
-                if a.key.2 != b.key.2 { return a.key.2 < b.key.2 }
-                return a.index < b.index
-            }
-            .map(\.model)
+        return ProviderCatalogue(models: models, hidden: ordered.filter { hiddenIDs.contains($0.id) }, notText: notText)
     }
 
     public static func catalogue(for provider: AIProvider) -> ProviderCatalogue {
@@ -209,6 +336,52 @@ public enum ModelCatalogue {
             customModels: provider.customModels ?? [],
             hiddenModels: provider.hiddenModels ?? []
         )
+    }
+
+    private static let recentCount = 3
+    private static let showAllCount = 5
+
+    /// Lay out a provider's models, as the desktop's `pickerSections`. `current` is the stored
+    /// model id when the choice names this provider; it is always in an open section, listed or
+    /// not. `recents` are this provider's recently used ids, newest first. A model appears once.
+    public static func sections(
+        kind: AIProviderKind,
+        catalogue: ProviderCatalogue,
+        current: String?,
+        recents: [String]
+    ) -> [PickerSection] {
+        let models = catalogue.models
+        let showAll = models.count <= showAllCount
+        let isFolded = { (model: CatalogueModel) in !showAll && !model.group.isUpFront }
+
+        var first: [CatalogueModel] = []
+        if let current {
+            if let offered = models.first(where: { $0.id == current }) {
+                if isFolded(offered) { first = [offered] }
+            } else {
+                first = [CatalogueModel(id: current, name: displayName(kind: kind, id: current), group: .added)]
+            }
+        }
+        let recent = recents
+            .filter { $0 != current }
+            .compactMap { id in models.first { $0.id == id } }
+            .filter(isFolded)
+            .prefix(recentCount)
+
+        let lifted = Set((first + recent).map(\.id))
+        let rest = models.filter { !lifted.contains($0.id) }
+        var sections = [
+            PickerSection(key: .current, folded: false, models: first),
+            PickerSection(key: .recent, folded: false, models: Array(recent)),
+        ]
+        if showAll {
+            sections.append(PickerSection(key: .all, folded: false, models: rest))
+        } else {
+            sections += ModelGroup.allCases.map { group in
+                PickerSection(key: .group(group), folded: !group.isUpFront, models: rest.filter { $0.group == group })
+            }
+        }
+        return sections.filter { !$0.models.isEmpty }
     }
 }
 
@@ -253,7 +426,7 @@ public extension ModelCatalogue {
 
     private static func groupPenalty(_ group: ModelGroup) -> Int {
         switch group {
-        case .recommended, .added, .listed: 0
+        case .recommended, .newest, .added, .listed: 0
         case .more: 4
         case .older: 8
         }

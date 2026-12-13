@@ -1,5 +1,5 @@
 {
-  "$comment": "Cases every platform's model catalogue must reproduce: the desktop (lib/model-catalogue.test.ts) and the iPhone (YapCore ModelCatalogueTests, from a verbatim copy). Each classify case lists the models a picker offers in order with their group (Older models newest first), the hidden ones, the ids left out as not text, and the default a new provider starts on. Each search case lists the matching ids, best first.",
+  "$comment": "Cases every platform's model catalogue must reproduce: the desktop (lib/model-catalogue.test.ts) and the iPhone (YapCore ModelCatalogueTests, from a verbatim copy). Each classify case lists the models a picker offers in order with their group (Older models newest first), the hidden ones, the ids left out as not text, and the default a new provider starts on. Each families case lists the recommended models as id, name and role. Each names case is a model's display name. Each sections case lists a provider's pane as section, collapsed and ids, for a stored choice (current) and this provider's recently used ids, newest first. Each search case lists the matching ids, best first.",
   "classify": [
     {
       "name": "OpenAI: curated first, a snapshot of a current model then older families newest first, non-text and Responses-only models left out",
@@ -162,7 +162,7 @@
             "recommended"
           ],
           [
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "recommended"
           ]
         ],
@@ -267,6 +267,10 @@
             "recommended"
           ],
           [
+            "anthropic/claude-sonnet-4.5",
+            "recommended"
+          ],
+          [
             "openai/gpt-6-luna-pro",
             "more"
           ],
@@ -276,10 +280,6 @@
           ],
           [
             "anthropic/claude-opus-5",
-            "older"
-          ],
-          [
-            "anthropic/claude-sonnet-4.5",
             "older"
           ],
           [
@@ -493,6 +493,1459 @@
         ],
         "default": "gemini-4-hydrogen"
       }
+    },
+    {
+      "name": "OpenAI list saved before GPT-6 Luna existed: the newest version of each family it does have, live voice left out",
+      "kind": "openai",
+      "availableModels": [
+        "chat-latest",
+        "gpt-live-1",
+        "gpt-6-astra",
+        "gpt-5.6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.6-sol",
+        "gpt-5.6",
+        "gpt-5.5",
+        "gpt-5.5-2026-04-23",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-2026-03-05",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.4-nano",
+        "gpt-5.2",
+        "gpt-5.1",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o3",
+        "gpt-realtime",
+        "gpt-image-2",
+        "text-embedding-3-small",
+        "whisper-1"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-5.6-luna",
+            "recommended"
+          ],
+          [
+            "gpt-5.6-terra",
+            "recommended"
+          ],
+          [
+            "gpt-5.6-sol",
+            "recommended"
+          ],
+          [
+            "gpt-6-astra",
+            "recommended"
+          ],
+          [
+            "chat-latest",
+            "more"
+          ],
+          [
+            "gpt-5.6",
+            "older"
+          ],
+          [
+            "gpt-5.5",
+            "older"
+          ],
+          [
+            "gpt-5.5-2026-04-23",
+            "older"
+          ],
+          [
+            "gpt-5.4",
+            "older"
+          ],
+          [
+            "gpt-5.4-mini",
+            "older"
+          ],
+          [
+            "gpt-5.4-nano",
+            "older"
+          ],
+          [
+            "gpt-5.4-mini-2026-03-17",
+            "older"
+          ],
+          [
+            "gpt-5.4-2026-03-05",
+            "older"
+          ],
+          [
+            "gpt-5.2",
+            "older"
+          ],
+          [
+            "gpt-5.1",
+            "older"
+          ],
+          [
+            "gpt-5",
+            "older"
+          ],
+          [
+            "gpt-5-mini",
+            "older"
+          ],
+          [
+            "gpt-4.1",
+            "older"
+          ],
+          [
+            "gpt-4.1-mini",
+            "older"
+          ],
+          [
+            "o3",
+            "older"
+          ],
+          [
+            "gpt-4o",
+            "older"
+          ],
+          [
+            "gpt-4o-mini",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [
+          "gpt-live-1",
+          "gpt-5.5-pro",
+          "gpt-realtime",
+          "gpt-image-2",
+          "text-embedding-3-small",
+          "whisper-1"
+        ],
+        "default": "gpt-5.6-luna"
+      }
+    },
+    {
+      "name": "Versions compare as numbers, part by part; superseded versions no pattern names lead Older, highest first",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-9-luna",
+        "gpt-10-luna",
+        "gpt-6-luna",
+        "gpt-6.2-sol",
+        "gpt-6.10-sol",
+        "gpt-6-sol",
+        "gpt-7-astra",
+        "gpt-7.1-astra",
+        "gpt-5.6-terra"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-10-luna",
+            "recommended"
+          ],
+          [
+            "gpt-5.6-terra",
+            "recommended"
+          ],
+          [
+            "gpt-6.10-sol",
+            "recommended"
+          ],
+          [
+            "gpt-7.1-astra",
+            "recommended"
+          ],
+          [
+            "gpt-9-luna",
+            "older"
+          ],
+          [
+            "gpt-7-astra",
+            "older"
+          ],
+          [
+            "gpt-6.2-sol",
+            "older"
+          ],
+          [
+            "gpt-6-luna",
+            "older"
+          ],
+          [
+            "gpt-6-sol",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "gpt-10-luna"
+      }
+    },
+    {
+      "name": "Specialist variants never match a family",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-6.2-sol",
+        "gpt-6.3-sol-healthcare",
+        "gpt-6.4-sol-cyber",
+        "gpt-6.5-sol-pro",
+        "gpt-6.6-sol-codex",
+        "gpt-6.7-sol-search",
+        "my-gpt-9-sol"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-6.2-sol",
+            "recommended"
+          ],
+          [
+            "gpt-6.3-sol-healthcare",
+            "more"
+          ],
+          [
+            "gpt-6.4-sol-cyber",
+            "more"
+          ],
+          [
+            "gpt-6.7-sol-search",
+            "more"
+          ],
+          [
+            "my-gpt-9-sol",
+            "more"
+          ]
+        ],
+        "hidden": [],
+        "notText": [
+          "gpt-6.5-sol-pro",
+          "gpt-6.6-sol-codex"
+        ],
+        "default": "gpt-6.2-sol"
+      }
+    },
+    {
+      "name": "A plain id wins over its snapshots; a snapshot stands in when its version has no plain id",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-6-luna-2026-11-20",
+        "gpt-6-luna",
+        "gpt-6.1-terra-2026-10-26",
+        "gpt-6.1-terra-2026-11-30",
+        "gpt-5.6-terra"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-6-luna",
+            "recommended"
+          ],
+          [
+            "gpt-6.1-terra-2026-11-30",
+            "recommended"
+          ],
+          [
+            "gpt-6.1-terra-2026-10-26",
+            "older"
+          ],
+          [
+            "gpt-6-luna-2026-11-20",
+            "older"
+          ],
+          [
+            "gpt-5.6-terra",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "gpt-6-luna"
+      }
+    },
+    {
+      "name": "Anthropic: dated ids are versions, not newer ones; a retired model is never recommended",
+      "kind": "anthropic",
+      "availableModels": [
+        "claude-haiku-4-5-20251001",
+        "claude-sonnet-4-5-20250929",
+        "claude-sonnet-4-20250514",
+        "claude-opus-4-5-20251101",
+        "claude-opus-4-6",
+        "claude-opus-4-1-20250805"
+      ],
+      "expect": {
+        "models": [
+          [
+            "claude-haiku-4-5-20251001",
+            "recommended"
+          ],
+          [
+            "claude-opus-4-6",
+            "recommended"
+          ],
+          [
+            "claude-opus-4-5-20251101",
+            "older"
+          ],
+          [
+            "claude-opus-4-1-20250805",
+            "older"
+          ],
+          [
+            "claude-sonnet-4-5-20250929",
+            "older"
+          ],
+          [
+            "claude-sonnet-4-20250514",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "claude-haiku-4-5-20251001"
+      }
+    },
+    {
+      "name": "No family listed: Newest available takes one plain id from each of the newest families, skipping retired and specialist models",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-4o",
+        "gpt-4o-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-5",
+        "o3",
+        "gpt-5.2",
+        "gpt-5.2-2025-12-11",
+        "gpt-5.4-cyber",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.5-cyber-preview",
+        "gpt-5.1",
+        "chat-latest"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-5.2",
+            "newest"
+          ],
+          [
+            "gpt-4.1",
+            "newest"
+          ],
+          [
+            "gpt-4o",
+            "newest"
+          ],
+          [
+            "chat-latest",
+            "more"
+          ],
+          [
+            "gpt-5.5-cyber-preview",
+            "older"
+          ],
+          [
+            "gpt-5.4-cyber",
+            "older"
+          ],
+          [
+            "gpt-5.4-mini-2026-03-17",
+            "older"
+          ],
+          [
+            "gpt-5.1",
+            "older"
+          ],
+          [
+            "gpt-5.2-2025-12-11",
+            "older"
+          ],
+          [
+            "gpt-5",
+            "older"
+          ],
+          [
+            "gpt-4.1-mini",
+            "older"
+          ],
+          [
+            "o3",
+            "older"
+          ],
+          [
+            "gpt-4o-mini",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "gpt-5.2"
+      }
+    },
+    {
+      "name": "Gemini before its named families: Newest available skips shut-down versions",
+      "kind": "gemini",
+      "availableModels": [
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-3.1-pro-preview",
+        "gemini-3.5-flash",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-3.8-live"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gemini-3.8-flash",
+            "newest"
+          ],
+          [
+            "gemini-3.6-flash",
+            "newest"
+          ],
+          [
+            "gemini-3.1-pro-preview",
+            "newest"
+          ],
+          [
+            "gemini-3.7-flash",
+            "older"
+          ],
+          [
+            "gemini-3.5-flash",
+            "older"
+          ],
+          [
+            "gemini-2.5-flash",
+            "older"
+          ],
+          [
+            "gemini-2.5-pro",
+            "older"
+          ]
+        ],
+        "hidden": [],
+        "notText": [
+          "gemini-3.8-live"
+        ],
+        "default": "gemini-3.8-flash"
+      }
+    },
+    {
+      "name": "Nothing the catalogue knows: the first three usable models",
+      "kind": "openrouter",
+      "availableModels": [
+        "x-ai/grok-4.7",
+        "qwen/qwen4-max",
+        "deepseek/deepseek-v4.1-flash:batch",
+        "mistralai/mistral-large-4-0",
+        "minimax/minimax-m4",
+        "z-ai/glm-5.4:free",
+        "z-ai/glm-5.4"
+      ],
+      "expect": {
+        "models": [
+          [
+            "minimax/minimax-m4",
+            "newest"
+          ],
+          [
+            "mistralai/mistral-large-4-0",
+            "newest"
+          ],
+          [
+            "qwen/qwen4-max",
+            "newest"
+          ],
+          [
+            "x-ai/grok-4.7",
+            "more"
+          ],
+          [
+            "z-ai/glm-5.4",
+            "more"
+          ],
+          [
+            "z-ai/glm-5.4:free",
+            "more"
+          ]
+        ],
+        "hidden": [],
+        "notText": [
+          "deepseek/deepseek-v4.1-flash:batch"
+        ],
+        "default": "minimax/minimax-m4"
+      }
+    },
+    {
+      "name": "Every recommended model hidden: Newest available stands in",
+      "kind": "gemini",
+      "availableModels": [
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemma-4-31b-it"
+      ],
+      "hiddenModels": [
+        "gemini-4-hydrogen"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gemini-4-argon",
+            "newest"
+          ],
+          [
+            "gemini-3.8-flash",
+            "newest"
+          ],
+          [
+            "gemini-3.6-flash",
+            "newest"
+          ],
+          [
+            "gemma-4-31b-it",
+            "more"
+          ]
+        ],
+        "hidden": [
+          [
+            "gemini-4-hydrogen",
+            "recommended"
+          ]
+        ],
+        "notText": [],
+        "default": "gemini-4-argon"
+      }
+    },
+    {
+      "name": "A hand-added model doesn't replace Newest available",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-5.5",
+        "gpt-5.4"
+      ],
+      "customModels": [
+        "gpt-7-luna"
+      ],
+      "expect": {
+        "models": [
+          [
+            "gpt-5.5",
+            "newest"
+          ],
+          [
+            "gpt-5.4",
+            "newest"
+          ],
+          [
+            "gpt-7-luna",
+            "added"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "gpt-5.5"
+      }
+    },
+    {
+      "name": "A local server that lists only dated models still offers some up front",
+      "kind": "lmstudio",
+      "availableModels": [
+        "mistral-small-2603",
+        "magistral-2509"
+      ],
+      "expect": {
+        "models": [
+          [
+            "mistral-small-2603",
+            "newest"
+          ],
+          [
+            "magistral-2509",
+            "newest"
+          ]
+        ],
+        "hidden": [],
+        "notText": [],
+        "default": "mistral-small-2603"
+      }
+    },
+    {
+      "name": "No text models",
+      "kind": "openai",
+      "availableModels": [
+        "text-embedding-3-small",
+        "whisper-1",
+        "gpt-live-1"
+      ],
+      "expect": {
+        "models": [],
+        "hidden": [],
+        "notText": [
+          "text-embedding-3-small",
+          "whisper-1",
+          "gpt-live-1"
+        ],
+        "default": null
+      }
+    },
+    {
+      "name": "An empty list is a checked list: the current ids don't stand in",
+      "kind": "openai",
+      "availableModels": [],
+      "expect": {
+        "models": [],
+        "hidden": [],
+        "notText": [],
+        "default": null
+      }
+    }
+  ],
+  "families": [
+    {
+      "name": "OpenAI, a current list",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "gpt-6.2-astra"
+      ],
+      "expect": [
+        [
+          "gpt-6-luna",
+          "GPT-6 Luna",
+          "Fast"
+        ],
+        [
+          "gpt-6.1-terra",
+          "GPT-6.1 Terra",
+          "Balanced"
+        ],
+        [
+          "gpt-6.2-sol",
+          "GPT-6.2 Sol",
+          "More capable"
+        ],
+        [
+          "gpt-6.3-astra",
+          "GPT-6.3 Astra",
+          "Most capable"
+        ]
+      ]
+    },
+    {
+      "name": "OpenAI, the stale list",
+      "kind": "openai",
+      "availableModels": [
+        "chat-latest",
+        "gpt-live-1",
+        "gpt-6-astra",
+        "gpt-5.6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.6-sol",
+        "gpt-5.6",
+        "gpt-5.5",
+        "gpt-5.5-2026-04-23",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-2026-03-05",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.4-nano",
+        "gpt-5.2",
+        "gpt-5.1",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o3",
+        "gpt-realtime",
+        "gpt-image-2",
+        "text-embedding-3-small",
+        "whisper-1"
+      ],
+      "expect": [
+        [
+          "gpt-5.6-luna",
+          "GPT-5.6 Luna",
+          "Fast"
+        ],
+        [
+          "gpt-5.6-terra",
+          "GPT-5.6 Terra",
+          "Balanced"
+        ],
+        [
+          "gpt-5.6-sol",
+          "GPT-5.6 Sol",
+          "More capable"
+        ],
+        [
+          "gpt-6-astra",
+          "GPT-6 Astra",
+          "Most capable"
+        ]
+      ]
+    },
+    {
+      "name": "Anthropic, dated ids",
+      "kind": "anthropic",
+      "availableModels": [
+        "claude-haiku-4-5-20251001",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-fable-5-2"
+      ],
+      "expect": [
+        [
+          "claude-haiku-4-5-20251001",
+          "Claude Haiku 4.5",
+          "Fast"
+        ],
+        [
+          "claude-sonnet-5-5",
+          "Claude Sonnet 5.5",
+          "Balanced"
+        ],
+        [
+          "claude-opus-5-5",
+          "Claude Opus 5.5",
+          "More capable"
+        ],
+        [
+          "claude-fable-5-2",
+          "Claude Fable 5.2",
+          "Most capable"
+        ]
+      ]
+    },
+    {
+      "name": "Gemini",
+      "kind": "gemini",
+      "availableModels": [
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-4.5-hydrogen"
+      ],
+      "expect": [
+        [
+          "gemini-4.5-hydrogen",
+          "Gemini 4.5 Hydrogen",
+          "Fast"
+        ],
+        [
+          "gemini-4-neon",
+          "Gemini 4 Neon",
+          "Balanced"
+        ],
+        [
+          "gemini-4-carbon",
+          "Gemini 4 Carbon",
+          "Most capable"
+        ]
+      ]
+    },
+    {
+      "name": "OpenRouter",
+      "kind": "openrouter",
+      "availableModels": [
+        "anthropic/claude-haiku-5.5",
+        "anthropic/claude-haiku-5.5:batch",
+        "anthropic/claude-sonnet-5.5",
+        "openai/gpt-6-luna",
+        "openai/gpt-6-luna-pro",
+        "openai/gpt-6.2-sol",
+        "google/gemini-4-hydrogen",
+        "google/gemini-4-neon",
+        "~openai/gpt-luna-latest"
+      ],
+      "expect": [
+        [
+          "anthropic/claude-haiku-5.5",
+          "Claude Haiku 5.5",
+          "Fast"
+        ],
+        [
+          "anthropic/claude-sonnet-5.5",
+          "Claude Sonnet 5.5",
+          "Balanced"
+        ],
+        [
+          "openai/gpt-6-luna",
+          "GPT-6 Luna",
+          "Fast"
+        ],
+        [
+          "openai/gpt-6.2-sol",
+          "GPT-6.2 Sol",
+          "More capable"
+        ],
+        [
+          "google/gemini-4-hydrogen",
+          "Gemini 4 Hydrogen",
+          "Fast"
+        ],
+        [
+          "google/gemini-4-neon",
+          "Gemini 4 Neon",
+          "Balanced"
+        ]
+      ]
+    },
+    {
+      "name": "Never checked: each family's current id",
+      "kind": "openai",
+      "availableModels": null,
+      "expect": [
+        [
+          "gpt-6-luna",
+          "GPT-6 Luna",
+          "Fast"
+        ],
+        [
+          "gpt-6.1-terra",
+          "GPT-6.1 Terra",
+          "Balanced"
+        ],
+        [
+          "gpt-6.2-sol",
+          "GPT-6.2 Sol",
+          "More capable"
+        ],
+        [
+          "gpt-6.3-astra",
+          "GPT-6.3 Astra",
+          "Most capable"
+        ]
+      ]
+    }
+  ],
+  "names": [
+    {
+      "kind": "openai",
+      "id": "gpt-6.3-astra",
+      "expect": "GPT-6.3 Astra"
+    },
+    {
+      "kind": "openai",
+      "id": "gpt-5.6-luna",
+      "expect": "GPT-5.6 Luna"
+    },
+    {
+      "kind": "openai",
+      "id": "gpt-6.2-sol-2026-11-17",
+      "expect": "GPT-6.2 Sol"
+    },
+    {
+      "kind": "openai",
+      "id": "gpt-6.2-sol-healthcare",
+      "expect": "gpt-6.2-sol-healthcare"
+    },
+    {
+      "kind": "openai",
+      "id": "gpt-5.4-mini",
+      "expect": "gpt-5.4-mini"
+    },
+    {
+      "kind": "anthropic",
+      "id": "claude-haiku-4-5-20251001",
+      "expect": "Claude Haiku 4.5"
+    },
+    {
+      "kind": "anthropic",
+      "id": "claude-opus-4-20250514",
+      "expect": "Claude Opus 4"
+    },
+    {
+      "kind": "gemini",
+      "id": "gemini-4-neon",
+      "expect": "Gemini 4 Neon"
+    },
+    {
+      "kind": "openrouter",
+      "id": "anthropic/claude-sonnet-4.6",
+      "expect": "Claude Sonnet 4.6"
+    },
+    {
+      "kind": "ollama",
+      "id": "llama3.2",
+      "expect": "llama3.2"
+    }
+  ],
+  "sections": [
+    {
+      "name": "The stale list: recommended versions up front, the rest collapsed",
+      "kind": "openai",
+      "availableModels": [
+        "chat-latest",
+        "gpt-live-1",
+        "gpt-6-astra",
+        "gpt-5.6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.6-sol",
+        "gpt-5.6",
+        "gpt-5.5",
+        "gpt-5.5-2026-04-23",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-2026-03-05",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.4-nano",
+        "gpt-5.2",
+        "gpt-5.1",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o3",
+        "gpt-realtime",
+        "gpt-image-2",
+        "text-embedding-3-small",
+        "whisper-1"
+      ],
+      "current": null,
+      "recents": [],
+      "expect": [
+        [
+          "recommended",
+          false,
+          [
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
+            "gpt-5.6-sol",
+            "gpt-6-astra"
+          ]
+        ],
+        [
+          "more",
+          true,
+          [
+            "chat-latest"
+          ]
+        ],
+        [
+          "older",
+          true,
+          [
+            "gpt-5.6",
+            "gpt-5.5",
+            "gpt-5.5-2026-04-23",
+            "gpt-5.4",
+            "gpt-5.4-mini",
+            "gpt-5.4-nano",
+            "gpt-5.4-mini-2026-03-17",
+            "gpt-5.4-2026-03-05",
+            "gpt-5.2",
+            "gpt-5.1",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "o3",
+            "gpt-4o",
+            "gpt-4o-mini"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "A current choice in Older moves to the top",
+      "kind": "openai",
+      "availableModels": [
+        "chat-latest",
+        "gpt-live-1",
+        "gpt-6-astra",
+        "gpt-5.6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.6-sol",
+        "gpt-5.6",
+        "gpt-5.5",
+        "gpt-5.5-2026-04-23",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-2026-03-05",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.4-nano",
+        "gpt-5.2",
+        "gpt-5.1",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o3",
+        "gpt-realtime",
+        "gpt-image-2",
+        "text-embedding-3-small",
+        "whisper-1"
+      ],
+      "current": "gpt-5.4-mini",
+      "recents": [],
+      "expect": [
+        [
+          "current",
+          false,
+          [
+            "gpt-5.4-mini"
+          ]
+        ],
+        [
+          "recommended",
+          false,
+          [
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
+            "gpt-5.6-sol",
+            "gpt-6-astra"
+          ]
+        ],
+        [
+          "more",
+          true,
+          [
+            "chat-latest"
+          ]
+        ],
+        [
+          "older",
+          true,
+          [
+            "gpt-5.6",
+            "gpt-5.5",
+            "gpt-5.5-2026-04-23",
+            "gpt-5.4",
+            "gpt-5.4-nano",
+            "gpt-5.4-mini-2026-03-17",
+            "gpt-5.4-2026-03-05",
+            "gpt-5.2",
+            "gpt-5.1",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "o3",
+            "gpt-4o",
+            "gpt-4o-mini"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "A current choice already up front stays in place",
+      "kind": "openai",
+      "availableModels": [
+        "chat-latest",
+        "gpt-live-1",
+        "gpt-6-astra",
+        "gpt-5.6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.6-sol",
+        "gpt-5.6",
+        "gpt-5.5",
+        "gpt-5.5-2026-04-23",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-2026-03-05",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.4-nano",
+        "gpt-5.2",
+        "gpt-5.1",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o3",
+        "gpt-realtime",
+        "gpt-image-2",
+        "text-embedding-3-small",
+        "whisper-1"
+      ],
+      "current": "gpt-5.6-luna",
+      "recents": [],
+      "expect": [
+        [
+          "recommended",
+          false,
+          [
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
+            "gpt-5.6-sol",
+            "gpt-6-astra"
+          ]
+        ],
+        [
+          "more",
+          true,
+          [
+            "chat-latest"
+          ]
+        ],
+        [
+          "older",
+          true,
+          [
+            "gpt-5.6",
+            "gpt-5.5",
+            "gpt-5.5-2026-04-23",
+            "gpt-5.4",
+            "gpt-5.4-mini",
+            "gpt-5.4-nano",
+            "gpt-5.4-mini-2026-03-17",
+            "gpt-5.4-2026-03-05",
+            "gpt-5.2",
+            "gpt-5.1",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "o3",
+            "gpt-4o",
+            "gpt-4o-mini"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "A current choice the list lacks is shown first",
+      "kind": "openai",
+      "availableModels": [
+        "chat-latest",
+        "gpt-live-1",
+        "gpt-6-astra",
+        "gpt-5.6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.6-sol",
+        "gpt-5.6",
+        "gpt-5.5",
+        "gpt-5.5-2026-04-23",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-2026-03-05",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.4-nano",
+        "gpt-5.2",
+        "gpt-5.1",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o3",
+        "gpt-realtime",
+        "gpt-image-2",
+        "text-embedding-3-small",
+        "whisper-1"
+      ],
+      "current": "gpt-6-luna",
+      "recents": [],
+      "expect": [
+        [
+          "current",
+          false,
+          [
+            "gpt-6-luna"
+          ]
+        ],
+        [
+          "recommended",
+          false,
+          [
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
+            "gpt-5.6-sol",
+            "gpt-6-astra"
+          ]
+        ],
+        [
+          "more",
+          true,
+          [
+            "chat-latest"
+          ]
+        ],
+        [
+          "older",
+          true,
+          [
+            "gpt-5.6",
+            "gpt-5.5",
+            "gpt-5.5-2026-04-23",
+            "gpt-5.4",
+            "gpt-5.4-mini",
+            "gpt-5.4-nano",
+            "gpt-5.4-mini-2026-03-17",
+            "gpt-5.4-2026-03-05",
+            "gpt-5.2",
+            "gpt-5.1",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "o3",
+            "gpt-4o",
+            "gpt-4o-mini"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "Recent models that would be collapsed, three at most, without the current one, hidden ones or ids no longer listed",
+      "kind": "openai",
+      "availableModels": [
+        "chat-latest",
+        "gpt-live-1",
+        "gpt-6-astra",
+        "gpt-5.6-luna",
+        "gpt-5.6-terra",
+        "gpt-5.6-sol",
+        "gpt-5.6",
+        "gpt-5.5",
+        "gpt-5.5-2026-04-23",
+        "gpt-5.5-pro",
+        "gpt-5.4",
+        "gpt-5.4-2026-03-05",
+        "gpt-5.4-mini",
+        "gpt-5.4-mini-2026-03-17",
+        "gpt-5.4-nano",
+        "gpt-5.2",
+        "gpt-5.1",
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4o",
+        "gpt-4o-mini",
+        "o3",
+        "gpt-realtime",
+        "gpt-image-2",
+        "text-embedding-3-small",
+        "whisper-1"
+      ],
+      "hiddenModels": [
+        "gpt-5.1"
+      ],
+      "current": "gpt-5.5",
+      "recents": [
+        "gpt-5.5",
+        "gpt-5.6-sol",
+        "gpt-5.1",
+        "gpt-4.5",
+        "gpt-5.4",
+        "chat-latest",
+        "gpt-4o",
+        "gpt-4.1"
+      ],
+      "expect": [
+        [
+          "current",
+          false,
+          [
+            "gpt-5.5"
+          ]
+        ],
+        [
+          "recent",
+          false,
+          [
+            "gpt-5.4",
+            "chat-latest",
+            "gpt-4o"
+          ]
+        ],
+        [
+          "recommended",
+          false,
+          [
+            "gpt-5.6-luna",
+            "gpt-5.6-terra",
+            "gpt-5.6-sol",
+            "gpt-6-astra"
+          ]
+        ],
+        [
+          "older",
+          true,
+          [
+            "gpt-5.6",
+            "gpt-5.5-2026-04-23",
+            "gpt-5.4-mini",
+            "gpt-5.4-nano",
+            "gpt-5.4-mini-2026-03-17",
+            "gpt-5.4-2026-03-05",
+            "gpt-5.2",
+            "gpt-5",
+            "gpt-5-mini",
+            "gpt-4.1",
+            "gpt-4.1-mini",
+            "o3",
+            "gpt-4o-mini"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "Five models or fewer: all shown, nothing collapsed",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-6-luna",
+        "gpt-5.5",
+        "gpt-5.4",
+        "chat-latest",
+        "gpt-4o",
+        "whisper-1"
+      ],
+      "current": "gpt-4o",
+      "recents": [
+        "gpt-5.4"
+      ],
+      "expect": [
+        [
+          "all",
+          false,
+          [
+            "gpt-6-luna",
+            "chat-latest",
+            "gpt-5.5",
+            "gpt-5.4",
+            "gpt-4o"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "Six models: collapsed groups again",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-6-luna",
+        "gpt-5.5",
+        "gpt-5.4",
+        "chat-latest",
+        "gpt-4o",
+        "gpt-5.2"
+      ],
+      "current": null,
+      "recents": [],
+      "expect": [
+        [
+          "recommended",
+          false,
+          [
+            "gpt-6-luna"
+          ]
+        ],
+        [
+          "more",
+          true,
+          [
+            "chat-latest"
+          ]
+        ],
+        [
+          "older",
+          true,
+          [
+            "gpt-5.5",
+            "gpt-5.4",
+            "gpt-5.2",
+            "gpt-4o"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "A local server with one model",
+      "kind": "ollama",
+      "availableModels": [
+        "llama3.2"
+      ],
+      "current": null,
+      "recents": [],
+      "expect": [
+        [
+          "all",
+          false,
+          [
+            "llama3.2"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "Newest available, then the collapsed groups",
+      "kind": "openai",
+      "availableModels": [
+        "gpt-5.5",
+        "gpt-5.4",
+        "gpt-5.4-mini",
+        "gpt-5.2",
+        "gpt-4o",
+        "chat-latest"
+      ],
+      "current": null,
+      "recents": [],
+      "expect": [
+        [
+          "newest",
+          false,
+          [
+            "gpt-5.5",
+            "gpt-5.4",
+            "gpt-5.2"
+          ]
+        ],
+        [
+          "more",
+          true,
+          [
+            "chat-latest"
+          ]
+        ],
+        [
+          "older",
+          true,
+          [
+            "gpt-5.4-mini",
+            "gpt-4o"
+          ]
+        ]
+      ]
+    },
+    {
+      "name": "No text models",
+      "kind": "openai",
+      "availableModels": [
+        "whisper-1"
+      ],
+      "current": null,
+      "recents": [],
+      "expect": []
     }
   ],
   "search": {
