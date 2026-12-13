@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
@@ -10,8 +10,10 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
-import type { AIConfig, ModelRef } from "@/lib/ai";
+import { ModelListError, type AIConfig, type ModelRef, type Provider } from "@/lib/ai";
 import { OPENAI_LIKE_MODELS } from "@/test/fixtures/openai-like-models";
+
+const { listMock } = vi.hoisted(() => ({ listMock: vi.fn() }));
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
@@ -20,12 +22,19 @@ vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
 vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
 vi.mock("@/lib/db-backend", () => tauriSqlMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
+vi.mock("@/lib/ai", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/ai")>("@/lib/ai");
+  return { ...actual, fetchModelList: listMock };
+});
 
 import { useAppStore } from "@/stores/appStore";
 import { ModelPicker } from "./ModelPicker";
 
 const MINI: ModelRef = { kind: "openai", label: "OpenAI", model: "gpt-6-luna" };
 const LLAMA: ModelRef = { kind: "ollama", label: "Ollama", model: "llama3.1:8b" };
+
+const CHECKED_NOW = new Date().toISOString();
+const CHECKED_LONG_AGO = "2026-09-14T09:00:00.000Z";
 
 const CONFIG: AIConfig = {
   providers: [
@@ -37,6 +46,7 @@ const CONFIG: AIConfig = {
       apiKey: "sk-x",
       enabled: true,
       availableModels: OPENAI_LIKE_MODELS,
+      fetchedAt: CHECKED_NOW,
     },
     {
       id: "p-local",
@@ -46,6 +56,7 @@ const CONFIG: AIConfig = {
       apiKey: "",
       enabled: true,
       availableModels: ["llama3.1:8b", "nomic-embed-text:latest"],
+      fetchedAt: CHECKED_NOW,
     },
   ],
   defaultModel: MINI,
@@ -56,7 +67,12 @@ function seed(patch: Partial<AIConfig> = {}) {
   useAppStore.setState((s) => ({ settings: { ...s.settings, aiConfig: { ...CONFIG, ...patch } } }));
 }
 
+/** Seed with OpenAI changed. */
+const seedOpenAI = (provider: Partial<Provider>, patch: Partial<AIConfig> = {}) =>
+  seed({ ...patch, providers: CONFIG.providers.map((p) => (p.id === "p-cloud" ? { ...p, ...provider } : p)) });
+
 beforeEach(() => {
+  listMock.mockReset();
   Element.prototype.scrollIntoView = vi.fn();
   seed();
 });
@@ -77,10 +93,10 @@ describe("ModelPicker", () => {
     expect(screen.getByRole("button", { name: "OpenAI · Connected" })).toHaveAttribute("aria-pressed", "true");
     expect(within(list).getByText("Sent to OpenAI")).toBeInTheDocument();
     expect(optionNames(list)).toEqual([
-      "GPT-6 Luna (gpt-6-luna)",
-      "GPT-6.1 Terra (gpt-6.1-terra)",
-      "GPT-6.2 Sol (gpt-6.2-sol)",
-      "GPT-6.2 Astra (gpt-6.2-astra)",
+      "GPT-6 Luna (gpt-6-luna), Fast",
+      "GPT-6.1 Terra (gpt-6.1-terra), Balanced",
+      "GPT-6.2 Sol (gpt-6.2-sol), More capable",
+      "GPT-6.2 Astra (gpt-6.2-astra), Most capable",
       expect.stringMatching(/^More models\d+$/),
       expect.stringMatching(/^Older models\d+$/),
     ]);
@@ -127,8 +143,8 @@ describe("ModelPicker", () => {
     render(<ModelPicker ariaLabel="Slot model" modes="none" value={MINI} onChange={onChange} />);
     const list = await open();
     expect(screen.getByRole("button", { name: "Favorites" })).toHaveAttribute("aria-pressed", "true");
-    expect(optionNames(list)).toEqual(["GPT-6.2 Sol (gpt-6.2-sol)"]);
-    await userEvent.click(within(list).getByRole("option", { name: "GPT-6.2 Sol (gpt-6.2-sol)" }));
+    expect(optionNames(list)).toEqual(["GPT-6 Luna (gpt-6-luna), Fast", "GPT-6.2 Sol (gpt-6.2-sol), More capable"]);
+    await userEvent.click(within(list).getByRole("option", { name: /^GPT-6.2 Sol/ }));
     expect(onChange).toHaveBeenCalledWith({ ...MINI, model: "gpt-6.2-sol" });
   });
 
@@ -202,7 +218,7 @@ describe("ModelPicker", () => {
     seed({ providers: CONFIG.providers.map((p) => (p.id === "p-cloud" ? { ...p, hiddenModels: ["gpt-6.1-terra"] } : p)) });
     render(<ModelPicker ariaLabel="Slot model" modes="none" value={MINI} onChange={vi.fn()} />);
     const list = await open();
-    expect(optionNames(list)).not.toContain("GPT-6.1 Terra (gpt-6.1-terra)");
+    expect(within(list).queryByRole("option", { name: /GPT-6.1 Terra/ })).toBeNull();
     await userEvent.keyboard("terra");
     expect(within(screen.getByRole("listbox")).queryByRole("option", { name: /GPT-6.1 Terra/ })).toBeNull();
   });
@@ -219,5 +235,108 @@ describe("ModelPicker", () => {
       name: "Ollama · Can't reach localhost:11434. Is Ollama running?, needs attention",
     });
     expect(within(ollama).getByRole("img", { name: "needs attention" })).toHaveClass("bg-destructive");
+  });
+
+  it("keeps a current choice from a collapsed group at the top, once", async () => {
+    render(<ModelPicker ariaLabel="Slot model" modes="none" value={{ ...MINI, model: "gpt-5.2" }} onChange={vi.fn()} />);
+    const list = await open();
+    expect(optionNames(list)[0]).toBe("gpt-5.2");
+    await userEvent.click(within(list).getByRole("option", { name: /^Older models/ }));
+    expect(optionNames(list).filter((n) => n === "gpt-5.2")).toHaveLength(1);
+  });
+
+  it("remembers picks, and the model a pick replaced, as Recent", async () => {
+    const onChange = vi.fn();
+    const old: ModelRef = { ...MINI, model: "gpt-5.2" };
+    const { rerender } = render(<ModelPicker ariaLabel="Slot model" modes="none" value={old} onChange={onChange} />);
+    await open();
+    await userEvent.click(screen.getByRole("option", { name: /^GPT-6 Luna/ }));
+    expect(onChange).toHaveBeenCalledWith(MINI);
+    expect(useAppStore.getState().settings.aiConfig.recents).toEqual([MINI, old]);
+
+    rerender(<ModelPicker ariaLabel="Slot model" modes="none" value={MINI} onChange={onChange} />);
+    const list = await open();
+    expect(within(within(list).getByRole("group", { name: "Recent" })).getAllByRole("option")).toHaveLength(1);
+    expect(optionNames(list)[0]).toBe("gpt-5.2");
+  });
+
+  it("heads stand-ins Newest available, and folds nothing for a provider with five models or fewer", async () => {
+    seedOpenAI({ availableModels: ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.2", "gpt-4o", "chat-latest"] });
+    const { unmount } = render(<ModelPicker ariaLabel="Slot model" modes="none" value={null} onChange={vi.fn()} />);
+    let list = await open();
+    expect(within(list).queryByRole("group", { name: "Recommended" })).toBeNull();
+    const newest = within(list).getByRole("group", { name: "Newest available" });
+    expect(within(newest).getAllByRole("option").map((o) => o.getAttribute("aria-label"))).toEqual(["gpt-5.5", "gpt-5.4", "gpt-5.2"]);
+    unmount();
+
+    seedOpenAI({ availableModels: ["gpt-5.5", "gpt-5.4", "gpt-4o", "gpt-4o-2024-08-06", "chat-latest"] });
+    render(<ModelPicker ariaLabel="Slot model" modes="none" value={null} onChange={vi.fn()} />);
+    list = await open();
+    expect(optionNames(list)).toHaveLength(5);
+    expect(within(list).queryByRole("option", { name: /models\d+$/ })).toBeNull();
+  });
+
+  it("says when a provider lists no text models, and offers Refresh and adding an id", async () => {
+    seedOpenAI({ availableModels: ["whisper-1"] });
+    listMock.mockResolvedValue(["whisper-1", "gpt-6-luna"]);
+    render(<ModelPicker ariaLabel="Slot model" modes="none" value={null} onChange={vi.fn()} />);
+    const list = await open();
+    expect(list).toHaveTextContent("OpenAI lists no text models.");
+    expect(within(list).getByRole("button", { name: "Add a model id" })).toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: "Refresh" }));
+    expect(await within(list).findByRole("option", { name: /^GPT-6 Luna/ })).toBeInTheDocument();
+  });
+
+  describe("when it opens on a list over a day old", () => {
+    const STALE = { availableModels: ["gpt-5.6-luna", "gpt-5.6-sol"], fetchedAt: CHECKED_LONG_AGO };
+
+    it("refreshes in the background without moving the rows until asked", async () => {
+      let answer!: (models: string[]) => void;
+      listMock.mockReturnValue(new Promise<string[]>((resolve) => (answer = resolve)));
+      seedOpenAI(STALE);
+      const onChange = vi.fn();
+      render(<ModelPicker ariaLabel="Slot model" modes="none" value={null} onChange={onChange} />);
+      const list = await open();
+      expect(listMock.mock.calls).toEqual([["openai", "https://api.openai.com/v1", "sk-x"]]);
+      const before = ["GPT-5.6 Luna (gpt-5.6-luna), Fast", "GPT-5.6 Sol (gpt-5.6-sol), More capable"];
+      expect(optionNames(list)).toEqual(before);
+      expect(screen.getByRole("button", { name: "Checking OpenAI" })).toBeDisabled();
+
+      await act(async () => answer(["gpt-6-luna", "gpt-5.6-luna", "gpt-5.6-sol"]));
+      expect(optionNames(list)).toEqual(before);
+      await userEvent.click(screen.getByRole("button", { name: "Show updates" }));
+      expect(optionNames(list)).toEqual(["GPT-6 Luna (gpt-6-luna), Fast", before[1], "GPT-5.6 Luna (gpt-5.6-luna)"]);
+      expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it("never changes a stored choice when a newer version arrives", async () => {
+      listMock.mockResolvedValue(["gpt-6-luna", "gpt-5.6-luna"]);
+      const stored: ModelRef = { ...MINI, model: "gpt-5.6-luna" };
+      seedOpenAI(STALE, { defaultModel: stored, favorites: [] });
+      const onChange = vi.fn();
+      render(<ModelPicker ariaLabel="Slot model" modes="none" value={stored} onChange={onChange} />);
+      await open();
+      await userEvent.click(await screen.findByRole("button", { name: "Show updates" }));
+      expect(onChange).not.toHaveBeenCalled();
+      expect(useAppStore.getState().settings.aiConfig.defaultModel).toEqual(stored);
+    });
+
+    it("keeps the old list when the check fails, and says so", async () => {
+      listMock.mockRejectedValue(new ModelListError("key-rejected", "HTTP 401"));
+      seedOpenAI(STALE);
+      render(<ModelPicker ariaLabel="Slot model" modes="none" value={null} onChange={vi.fn()} />);
+      const list = await open();
+      const failed = await screen.findByRole("button", { name: "Check failed" });
+      expect(optionNames(list)).toHaveLength(2);
+      expect(screen.getByRole("button", { name: /^OpenAI · .*needs attention$/ })).toBeInTheDocument();
+      await userEvent.click(failed);
+      expect(list).toHaveTextContent("Last check failed");
+      expect(optionNames(list)).toHaveLength(3);
+
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+      await open();
+      expect(listMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

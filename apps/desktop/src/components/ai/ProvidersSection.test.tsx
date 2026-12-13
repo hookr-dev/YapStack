@@ -244,7 +244,7 @@ describe("Providers list", () => {
 
     // Point Live insights at a different model, then turn dictation on.
     await userEvent.click(within(useIt).getByRole("button", { name: /^Live insights:/ }));
-    await userEvent.click(await screen.findByRole("option", { name: "GPT-6.2 Sol (gpt-6.2-sol)" }));
+    await userEvent.click(await screen.findByRole("option", { name: "GPT-6.2 Sol (gpt-6.2-sol), More capable" }));
     await userEvent.click(within(useIt).getByRole("switch", { name: /Turn on AI rewrite for Clean & Focus and Engineer/ }));
     await userEvent.click(within(useIt).getByRole("button", { name: "Done" }));
 

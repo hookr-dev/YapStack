@@ -17,7 +17,7 @@ export function ModelsSection() {
   const updateSettings = useAppStore((s) => s.updateSettings);
 
   const setConfig = (next: Partial<AIConfig>) =>
-    updateSettings({ aiConfig: { ...aiConfig, ...next } });
+    updateSettings({ aiConfig: { ...useAppStore.getState().settings.aiConfig, ...next } });
   const setUsageDefault = (usage: ModelUsage, choice: ModelChoice) =>
     setConfig({ usageDefaults: { ...aiConfig.usageDefaults, [usage]: choice } });
 

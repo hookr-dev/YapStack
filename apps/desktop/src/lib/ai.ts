@@ -262,6 +262,8 @@ export interface AIConfig {
    * state saved before favorites existed.
    */
   favorites?: ModelRef[];
+  /** Models picked on this device, newest first. Absent until one is picked. */
+  recents?: ModelRef[];
 }
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
@@ -279,6 +281,18 @@ export function toggleModelRef(refs: readonly ModelRef[], ref: ModelRef): ModelR
   return refs.some((r) => sameModelRef(r, ref))
     ? refs.filter((r) => !sameModelRef(r, ref))
     : [...refs, ref];
+}
+
+const MAX_RECENTS = 12;
+
+/** `recents` with `picked` first and the model it replaced, if any, next. */
+export function addRecentModel(
+  recents: readonly ModelRef[],
+  picked: ModelRef,
+  replaced: ModelRef | null,
+): ModelRef[] {
+  const front = replaced && !sameModelRef(replaced, picked) ? [picked, replaced] : [picked];
+  return [...front, ...recents.filter((r) => !front.some((f) => sameModelRef(f, r)))].slice(0, MAX_RECENTS);
 }
 
 /** The provider on this device that a reference names, by kind and label. */

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { Command as CommandPrimitive } from "cmdk";
 import {
   AlertTriangle,
@@ -7,6 +7,8 @@ import {
   ChevronRight,
   Cloud,
   Laptop,
+  Loader2,
+  RefreshCw,
   Search,
   Settings2,
   Star,
@@ -26,19 +28,21 @@ import {
 } from "@/lib/ai";
 import {
   GROUP_LABEL,
-  UP_FRONT_GROUPS,
   catalogueFor,
   modelDisplayName,
+  pickerSections,
   rankModels,
   type CatalogueModel,
+  type PickerSection,
   type ProviderCatalogue,
 } from "@/lib/model-catalogue";
 import { cn } from "@/lib/utils";
+import { checkProvider, refreshDueProviders, useCheckingProviders } from "@/hooks/useProviderCheck";
 import { GlyphView, ProviderMark } from "./ProviderMark";
 import { providerGlyphs } from "./providerMarks";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { ProviderModelsDialog } from "./ProviderModels";
-import { toggleFavorite } from "./modelPreferences";
+import { recordRecentModel, toggleFavorite } from "./modelPreferences";
 
 /**
  * Which choices the host can store. The picker never offers a mode its host
@@ -90,10 +94,17 @@ export function ModelPicker(props: ModelPickerProps) {
     else if (props.modes === "inherit") {
       if (next !== "off") props.onChange(next);
     } else if (typeof next === "object") props.onChange(next);
+    // Recorded last: a host may save its choice over the config it last rendered.
+    if (typeof next === "object") recordRecentModel(next, typeof value === "object" ? value : null);
+  }
+
+  function changeOpen(next: boolean) {
+    setOpen(next);
+    if (next) refreshDueProviders();
   }
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -201,6 +212,18 @@ function openingTab(providers: Provider[], favorites: FavoriteEntry[], current: 
   return currentProvider?.id ?? providers.find((p) => p.enabled)?.id ?? providers[0]?.id ?? FAVORITES;
 }
 
+/** What a check can change about a provider while the picker is open. */
+type ListSnapshot = Pick<Provider, "availableModels" | "fetchError">;
+
+const snapshotOf = ({ availableModels, fetchError }: Provider): ListSnapshot => ({ availableModels, fetchError });
+
+/** True when the pane would change if `latest` replaced the list on show. */
+function listChanged(shown: Provider, latest: Provider): boolean {
+  if (shown === latest) return false;
+  const rows = (p: Provider) => catalogueFor(p).models.map((m) => `${m.group} ${m.id}`).join("\n");
+  return shown.fetchError !== latest.fetchError || rows(shown) !== rows(latest);
+}
+
 type RowRenderer = (provider: Provider, model: CatalogueModel, extra?: Partial<RowProps>) => ReactNode;
 
 /**
@@ -229,9 +252,26 @@ function ModelPickerPanel({
     () => (storedFavorites ?? []).map((ref) => ({ ref, provider: findProvider(providers, ref) })),
     [storedFavorites, providers],
   );
+  const checking = useCheckingProviders();
+  // A check that finishes while the picker is open doesn't move the rows on
+  // show: each pane keeps the list it opened with until the user asks for the
+  // new one, changes tab or types a search. A pane with no rows takes it at once.
+  const [held, setHeld] = useState(() => new Map(providers.map((p) => [p.id, snapshotOf(p)])));
+  const shownProviders = useMemo(
+    () =>
+      providers.map((p) => {
+        const snapshot = held.get(p.id);
+        if (!snapshot || (snapshot.availableModels === p.availableModels && snapshot.fetchError === p.fetchError)) {
+          return p;
+        }
+        const shown = { ...p, ...snapshot };
+        return catalogueFor(shown).models.length === 0 ? p : shown;
+      }),
+    [providers, held],
+  );
   const catalogues = useMemo(
-    () => new Map(providers.map((p) => [p.id, catalogueFor(p)])),
-    [providers],
+    () => new Map(shownProviders.map((p) => [p.id, catalogueFor(p)])),
+    [shownProviders],
   );
   const glyphs = useMemo(() => providerGlyphs(providers), [providers]);
 
@@ -241,6 +281,16 @@ function ModelPickerPanel({
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const query = search.trim();
+
+  const showLatest = () =>
+    setHeld(new Map(useAppStore.getState().settings.aiConfig.providers.map((p) => [p.id, snapshotOf(p)])));
+  const refresh = async (providerId: string) => {
+    await checkProvider(providerId);
+    showLatest();
+  };
+
+  const storedRecents = useAppStore((s) => s.settings.aiConfig.recents);
+  const recents = storedRecents ?? [];
 
   const storedProvider = stored ? findProvider(providers, stored) : undefined;
   const storedMissing = stored !== null && !storedProvider?.enabled;
@@ -261,6 +311,7 @@ function ModelPickerPanel({
       return next;
     });
   const showTab = (next: Tab) => {
+    showLatest();
     setSearch("");
     setTab(next);
   };
@@ -275,6 +326,7 @@ function ModelPickerPanel({
         providerLabel={provider.label}
         name={model.name}
         id={model.id}
+        role={model.role}
         selected={isSelected(ref)}
         favorite={isFavorite(ref)}
         onSelect={() => onSelect(ref)}
@@ -297,15 +349,30 @@ function ModelPickerPanel({
       />
     );
   } else if (tab === FAVORITES) {
-    body = <FavoritesPane favorites={favorites} row={row} />;
+    body = (
+      <FavoritesPane
+        favorites={favorites}
+        current={stored}
+        recents={recents}
+        providers={shownProviders}
+        catalogues={catalogues}
+        row={row}
+      />
+    );
   } else {
-    const provider = providers.find((p) => p.id === tab);
-    if (provider) {
+    const provider = shownProviders.find((p) => p.id === tab);
+    const latest = providers.find((p) => p.id === tab);
+    if (provider && latest) {
       body = (
         <ProviderPane
           provider={provider}
           catalogue={catalogues.get(provider.id)!}
-          stored={stored && storedProvider?.id === provider.id ? stored : null}
+          current={stored && storedProvider?.id === provider.id ? stored.model : null}
+          recents={recents.filter((ref) => findProvider(providers, ref)?.id === provider.id).map((ref) => ref.model)}
+          check={checking.has(provider.id) ? "running" : listChanged(provider, latest) ? "finished" : "idle"}
+          checkFailed={!!latest.fetchError}
+          onRefresh={() => void refresh(provider.id)}
+          onShowLatest={showLatest}
           expanded={expanded}
           onToggleGroup={toggleGroup}
           onManageModels={() => onManageModels(provider.id)}
@@ -351,7 +418,10 @@ function ModelPickerPanel({
           <CommandPrimitive.Input
             autoFocus
             value={search}
-            onValueChange={setSearch}
+            onValueChange={(next) => {
+              showLatest();
+              setSearch(next);
+            }}
             placeholder="Search all models or type a model id"
             className="h-9 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
           />
@@ -467,22 +537,52 @@ function PaneHeading({ children, aside }: { children: ReactNode; aside?: ReactNo
   );
 }
 
-function FavoritesPane({ favorites, row }: { favorites: FavoriteEntry[]; row: RowRenderer }) {
+function FavoritesPane({
+  favorites,
+  current,
+  recents,
+  providers,
+  catalogues,
+  row,
+}: {
+  favorites: FavoriteEntry[];
+  current: ModelRef | null;
+  recents: ModelRef[];
+  providers: Provider[];
+  catalogues: Map<string, ProviderCatalogue>;
+  row: RowRenderer;
+}) {
+  const isFavorite = (ref: ModelRef) => favorites.some((f) => sameModelRef(f.ref, ref));
+  const offered = (ref: ModelRef) => {
+    const provider = findProvider(providers, ref);
+    const model = provider?.enabled && catalogues.get(provider.id)?.models.find((m) => m.id === ref.model);
+    return provider && model ? { provider, model } : null;
+  };
+  const modelFor = (ref: ModelRef): CatalogueModel =>
+    offered(ref)?.model ?? {
+      id: ref.model,
+      name: modelDisplayName(ref.kind, ref.model),
+      group: "added",
+      isDefault: false,
+    };
+  const currentProvider = current && !isFavorite(current) ? findProvider(providers, current) : undefined;
+  const recent = recents
+    .filter((ref) => !isFavorite(ref) && !(current && sameModelRef(ref, current)))
+    .flatMap((ref) => offered(ref) ?? [])
+    .slice(0, 3);
   return (
     <>
       <PaneHeading>Favorites</PaneHeading>
+      {current &&
+        currentProvider?.enabled &&
+        row(currentProvider, modelFor(current))}
       {favorites.length === 0 && (
         <p className="px-2 py-3 text-sm text-muted-foreground">
           No favorites yet. Star a model to keep it here.
         </p>
       )}
       {favorites.map(({ ref, provider }) => {
-        const model: CatalogueModel = {
-          id: ref.model,
-          name: modelDisplayName(ref.kind, ref.model),
-          group: "added",
-          isDefault: false,
-        };
+        const model = modelFor(ref);
         if (provider?.enabled) return row(provider, model);
         // A favorite whose provider is off or gone stays listed, but can't be picked.
         return (
@@ -503,15 +603,87 @@ function FavoritesPane({ favorites, row }: { favorites: FavoriteEntry[]; row: Ro
           />
         );
       })}
+      {recent.length > 0 && (
+        <CommandPrimitive.Group heading="Recent" className={SECTION}>
+          {recent.map(({ provider, model }) => row(provider, model))}
+        </CommandPrimitive.Group>
+      )}
     </>
   );
+}
+
+/** A headed block of rows. */
+const SECTION =
+  "[&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:pt-1.5 [&_[cmdk-group-heading]]:pb-0.5 [&_[cmdk-group-heading]]:text-xs [&_[cmdk-group-heading]]:text-muted-foreground";
+
+/** What an open section is called. The rest need no heading: the check marks the current choice, and the pane names the provider. */
+const SECTION_HEADING: Partial<Record<PickerSection["key"], string>> = {
+  recent: "Recent",
+  recommended: GROUP_LABEL.recommended,
+  newest: GROUP_LABEL.newest,
+  added: GROUP_LABEL.added,
+};
+
+/** The pane heading's refresh control: one fixed slot, so a check never moves the rows. */
+function RefreshControl({
+  label,
+  check,
+  checkFailed,
+  onRefresh,
+  onShowLatest,
+}: {
+  label: string;
+  check: "idle" | "running" | "finished";
+  checkFailed: boolean;
+  onRefresh: () => void;
+  onShowLatest: () => void;
+}) {
+  if (check === "finished") {
+    return (
+      <button
+        type="button"
+        onClick={onShowLatest}
+        className={cn("shrink-0 underline underline-offset-2", checkFailed ? "text-destructive" : "text-foreground")}
+      >
+        {checkFailed ? "Check failed" : "Show updates"}
+      </button>
+    );
+  }
+  const running = check === "running";
+  const Icon = running ? Loader2 : RefreshCw;
+  const name = running ? `Checking ${label}` : `Refresh ${label} models`;
+  return (
+    <button
+      type="button"
+      aria-label={name}
+      title={name}
+      disabled={running}
+      onClick={onRefresh}
+      className="flex size-5 shrink-0 items-center justify-center rounded transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Icon className={cn("size-3", running && "animate-spin")} />
+    </button>
+  );
+}
+
+/** Why a pane has no models. */
+function emptyReason(provider: Provider, catalogue: ProviderCatalogue, checking: boolean): string {
+  if (catalogue.hidden.length > 0) return `Every ${provider.label} model is hidden.`;
+  if (checking) return "Checking…";
+  if (provider.availableModels === undefined) return `${provider.label} hasn't listed its models yet.`;
+  return `${provider.label} lists no text models.`;
 }
 
 function ProviderPane({
   provider,
   catalogue,
-  stored,
+  current,
+  recents,
+  check,
+  checkFailed,
   expanded,
+  onRefresh,
+  onShowLatest,
   onToggleGroup,
   onManageModels,
   onSetUp,
@@ -519,41 +691,53 @@ function ProviderPane({
 }: {
   provider: Provider;
   catalogue: ProviderCatalogue;
-  /** The host's stored choice when it names this provider. */
-  stored: ModelRef | null;
+  /** The host's stored model id when its choice names this provider. */
+  current: string | null;
+  /** This provider's recently used model ids, newest first. */
+  recents: string[];
+  /** `finished` when a check brought something this pane doesn't show yet. */
+  check: "idle" | "running" | "finished";
+  checkFailed: boolean;
   expanded: ReadonlySet<string>;
+  onRefresh: () => void;
+  onShowLatest: () => void;
   onToggleGroup: (key: string) => void;
   onManageModels: () => void;
   onSetUp: () => void;
   row: RowRenderer;
 }) {
-  const upFront = catalogue.models.filter((m) => UP_FRONT_GROUPS.has(m.group));
-  const more = catalogue.models.filter((m) => m.group === "more");
-  const older = catalogue.models.filter((m) => m.group === "older");
+  const sections = pickerSections(provider.kind, catalogue, { current, recents });
 
-  // A stored model this list doesn't offer stays visible at the top: it still
-  // runs (the provider decides), it just isn't listed or was hidden.
-  const offered = stored !== null && catalogue.models.some((m) => m.id === stored.model);
-  const pinned =
-    stored && !offered
-      ? row(
-          provider,
-          { id: stored.model, name: modelDisplayName(stored.kind, stored.model), group: "added", isDefault: false },
-          catalogue.hidden.some((m) => m.id === stored.model)
-            ? { badge: { text: "Hidden" }, title: "Hidden from the picker. Show it again in Models." }
-            : {
-                badge: { text: "Not listed" },
-                title: `${provider.label} didn't list this model at its last check. YapStack still sends to it.`,
-              },
-        )
-      : null;
+  // A stored model the list doesn't offer still runs (the provider decides);
+  // the badge says why it isn't in the list.
+  const sectionRow = (model: CatalogueModel) => {
+    if (catalogue.models.some((m) => m.id === model.id)) return row(provider, model);
+    return row(
+      provider,
+      model,
+      catalogue.hidden.some((m) => m.id === model.id)
+        ? { badge: { text: "Hidden" }, title: "Hidden from the picker. Show it again in Models." }
+        : {
+            badge: { text: "Not listed" },
+            title: `${provider.label} didn't list this model at its last check. YapStack still sends to it.`,
+          },
+    );
+  };
 
-  const group = (key: "more" | "older", models: CatalogueModel[]) => {
-    if (models.length === 0) return null;
+  const renderSection = ({ key, collapsed, models }: PickerSection) => {
+    const heading = SECTION_HEADING[key];
+    if (heading) {
+      return (
+        <CommandPrimitive.Group key={key} heading={heading} className={SECTION}>
+          {models.map(sectionRow)}
+        </CommandPrimitive.Group>
+      );
+    }
+    if (!collapsed) return <Fragment key={key}>{models.map(sectionRow)}</Fragment>;
     const id = `${provider.id}:${key}`;
     const isOpen = expanded.has(id);
     return (
-      <>
+      <Fragment key={key}>
         <CommandPrimitive.Item
           value={`${id}::__group__`}
           onSelect={() => onToggleGroup(id)}
@@ -561,11 +745,11 @@ function ProviderPane({
           className={cn(ITEM, "text-muted-foreground")}
         >
           <ChevronRight className={cn("size-3.5 shrink-0 transition-transform", isOpen && "rotate-90")} />
-          <span className="min-w-0 flex-1 truncate">{GROUP_LABEL[key]}</span>
+          <span className="min-w-0 flex-1 truncate">{GROUP_LABEL[key as "more" | "older"]}</span>
           <span className="shrink-0 text-xs tabular-nums">{models.length}</span>
         </CommandPrimitive.Item>
-        {isOpen && models.map((m) => row(provider, m))}
-      </>
+        {isOpen && models.map(sectionRow)}
+      </Fragment>
     );
   };
 
@@ -575,13 +759,24 @@ function ProviderPane({
         aside={
           <>
             <LocalityBadge provider={provider} />
-            <button
-              type="button"
-              onClick={onManageModels}
-              className="ml-auto shrink-0 underline-offset-2 hover:text-foreground hover:underline"
-            >
-              Models…
-            </button>
+            <span className="ml-auto flex shrink-0 items-center gap-2">
+              {provider.enabled && (
+                <RefreshControl
+                  label={provider.label}
+                  check={check}
+                  checkFailed={checkFailed}
+                  onRefresh={onRefresh}
+                  onShowLatest={onShowLatest}
+                />
+              )}
+              <button
+                type="button"
+                onClick={onManageModels}
+                className="underline-offset-2 hover:text-foreground hover:underline"
+              >
+                Models…
+              </button>
+            </span>
           </>
         }
       >
@@ -612,17 +807,29 @@ function ProviderPane({
               <span className="shrink-0 text-xs underline underline-offset-2">Set up {provider.label}</span>
             </CommandPrimitive.Item>
           )}
-          {pinned}
-          {upFront.map((m) => row(provider, m))}
-          {upFront.length === 0 && !pinned && (
-            <p className="px-2 py-1.5 text-xs text-muted-foreground">
-              {more.length + older.length > 0
-                ? "Nothing to show first. Open a group below, or type a model id above."
-                : "No models listed. Type a model id above."}
-            </p>
+          {sections.map(renderSection)}
+          {catalogue.models.length === 0 && (
+            <div className="space-y-1 px-2 py-3 text-sm text-muted-foreground">
+              <p>{emptyReason(provider, catalogue, check === "running")}</p>
+              <p className="flex gap-3">
+                <button
+                  type="button"
+                  disabled={check === "running"}
+                  onClick={onRefresh}
+                  className="underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                >
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={onManageModels}
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  {catalogue.hidden.length > 0 ? "Show a model" : "Add a model id"}
+                </button>
+              </p>
+            </div>
           )}
-          {group("more", more)}
-          {group("older", older)}
         </>
       )}
     </>
@@ -696,6 +903,8 @@ interface RowProps {
   providerLabel: string;
   name: string;
   id: string;
+  /** What a recommended model is for. Shown in place of its id. */
+  role?: string;
   selected: boolean;
   favorite: boolean;
   disabled?: boolean;
@@ -706,8 +915,8 @@ interface RowProps {
 }
 
 /**
- * Every model row has one shape: the provider's icon, the name (and the id
- * when the name differs), an optional state badge, the favorite star and the
+ * Every model row has one shape: the provider's icon, the name (with what a
+ * recommended model is for, or the id when the name differs), an optional state badge, the favorite star and the
  * check. The icon names the provider, so a row needs no second line.
  */
 function ModelRow({
@@ -716,6 +925,7 @@ function ModelRow({
   providerLabel,
   name,
   id,
+  role,
   selected,
   favorite,
   disabled,
@@ -725,20 +935,22 @@ function ModelRow({
   onToggleFavorite,
 }: RowProps) {
   // Named for what it picks; the star inside it is a mouse shortcut with its own label.
-  const accessibleName = `${name}${name !== id ? ` (${id})` : ""}${badge ? `, ${badge.text}` : ""}`;
+  const accessibleName = `${name}${name !== id ? ` (${id})` : ""}${role ? `, ${role}` : ""}${badge ? `, ${badge.text}` : ""}`;
   return (
     <CommandPrimitive.Item
       value={value}
       onSelect={onSelect}
       disabled={disabled}
-      title={title}
+      title={title ?? (role ? id : undefined)}
       aria-label={accessibleName}
       className={ITEM}
     >
       <ProviderMark kind={kind} label={providerLabel} className="text-muted-foreground" />
       <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
         <span className="truncate">{name}</span>
-        {name !== id && <span className="truncate text-xs text-muted-foreground">{id}</span>}
+        {(role || name !== id) && (
+          <span className="truncate text-xs text-muted-foreground">{role ?? id}</span>
+        )}
       </span>
       {badge && (
         <span

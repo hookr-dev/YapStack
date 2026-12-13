@@ -20,7 +20,7 @@ export const OPENAI_LIKE_MODELS: string[] = [
   "o4-mini", "o4-mini-2025-04-16", "o4-mini-deep-research", "o3", "o3-2025-04-16", "o3-mini", "o3-mini-2025-01-31",
   "o3-pro", "o3-deep-research", "o1", "o1-2024-12-17", "o1-pro", "o1-mini",
   "codex-mini-latest", "computer-use-preview",
-  "gpt-realtime", "gpt-realtime-2025-08-28", "gpt-realtime-mini", "gpt-audio", "gpt-audio-mini",
+  "gpt-realtime", "gpt-realtime-2025-08-28", "gpt-realtime-mini", "gpt-audio", "gpt-audio-mini", "gpt-live-1",
   "gpt-image-1", "gpt-image-1-mini", "dall-e-3", "dall-e-2", "sora-2",
   "text-embedding-3-large", "text-embedding-3-small", "text-embedding-ada-002",
   "tts-1", "tts-1-hd", "tts-1-1106", "whisper-1",

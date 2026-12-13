@@ -39,7 +39,7 @@ import {
 import { choiceUsesProvider, moveChoice } from "@/lib/ai-config";
 import { moveChatContextModelRefs } from "@/lib/db";
 import { formatRelativeTime } from "@/lib/utils";
-import { useProviderCheck } from "@/hooks/useProviderCheck";
+import { checkProvider, useCheckingProviders } from "@/hooks/useProviderCheck";
 import type { ConnectRequest } from "./ConnectFlow";
 import { LocalityBadge } from "./ModelPicker";
 import { ProviderModelsDialog } from "./ProviderModels";
@@ -105,6 +105,7 @@ function renameProvider(provider: Provider, label: string) {
         insights: move(config.usageDefaults.insights),
       },
       favorites: config.favorites?.map(move),
+      recents: config.recents?.map(move),
     },
     dictation: {
       ...settings.dictation,
@@ -130,7 +131,7 @@ function renameProvider(provider: Provider, label: string) {
  */
 export function ProvidersList({ onConnect }: { onConnect: (request: ConnectRequest) => void }) {
   const providers = useAppStore((s) => s.settings.aiConfig.providers);
-  const { check, checkingId } = useProviderCheck();
+  const checking = useCheckingProviders();
   const [renaming, setRenaming] = useState<Provider | null>(null);
   const [managing, setManaging] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ provider: Provider; affected: string[] } | null>(null);
@@ -143,9 +144,9 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
             <ProviderRow
               key={provider.id}
               provider={provider}
-              checking={checkingId === provider.id}
+              checking={checking.has(provider.id)}
               onToggle={(enabled) => updateProvider(provider.id, { enabled })}
-              onTest={() => void check(provider.id)}
+              onTest={() => void checkProvider(provider.id)}
               onModels={() => setManaging(provider.id)}
               onRename={() => setRenaming(provider)}
               onUpdate={() => onConnect({ kind: provider.kind, provider })}

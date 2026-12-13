@@ -1044,7 +1044,7 @@ Settings are stored via Zustand's `persist` middleware with `localStorage`. Sche
 | `Provider` | `{ id, kind: AIProviderKind, label, baseUrl, apiKey, enabled, availableModels?, fetchedAt?, fetchError? }`. `enabled: false` keeps the key and catalogue; `fetchError` is the last check's failure in plain words |
 | `ModelRef` | `{ kind: AIProviderKind, label, model }` |
 | `ModelChoice` / `SlotModelChoice` | `ModelRef \| "inherit"` / `ModelChoice \| "off"` |
-| `AIConfig` | `{ providers: Provider[], defaultModel: ModelRef \| null, usageDefaults: Record<"actions" \| "dictation" \| "insights", ModelChoice> }` |
+| `AIConfig` | `{ providers: Provider[], defaultModel: ModelRef \| null, usageDefaults: Record<"actions" \| "dictation" \| "insights", ModelChoice>, favorites?: ModelRef[], recents?: ModelRef[] }`. `favorites` are starred models; `recents` are the models last picked on this device, newest first |
 | `ChatMessage` | `{ id, role, content, action?: AIActionType, isStreaming?, toolExecutions? }` |
 | `FileAttachment` | `{ name, content }` |
 | `AIActionType` | `string` — any action ID. Built-in values: `"summarize"`, `"key-points"`, `"action-items"`, `"meeting-minutes"`, `"general"`. Extensible for custom actions. |

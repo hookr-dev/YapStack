@@ -54,7 +54,7 @@ function ProviderModels({ provider, favorites }: { provider: Provider; favorites
     `${catalogue.hidden.length} hidden`,
   ].join(" · ");
 
-  const shownGroups = (["recommended", "added", "listed", "more", "older"] as const)
+  const shownGroups = (["recommended", "newest", "added", "listed", "more", "older"] as const)
     .map((group) => ({
       group,
       models: catalogue.models.filter((m) => m.group === group && matches(m)),

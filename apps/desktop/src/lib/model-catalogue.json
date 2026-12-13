@@ -1,7 +1,7 @@
 {
-  "$comment": "The bundled model catalogue. Both the desktop (lib/model-catalogue.ts) and the iPhone (YapCore ModelCatalogue) read this file, and both check their rules against model-catalogue-vectors.json. Patterns are case-insensitive regular expressions matched against the model id; keep them to the syntax JavaScript and NSRegularExpression share (no lookbehind). olderPatterns are listed newest family first: the picker's Older models group sorts by that order, then by the date in the id, newest first. Edit the data here, never in code.",
-  "version": 2,
-  "snapshotPattern": "-(\\d{4}-\\d{2}-\\d{2}|\\d{4})$",
+  "$comment": "The bundled model catalogue. Both the desktop (lib/model-catalogue.ts) and the iPhone (YapCore ModelCatalogue) read this file, and both check their rules against model-catalogue-vectors.json. Patterns are case-insensitive regular expressions matched against the model id; keep them to the syntax JavaScript and NSRegularExpression share (no lookbehind). A family's pattern is matched with any snapshot date removed and captures the version, which fills {version} in its name; current stands in until a provider's list has been read. olderPatterns are listed newest family first: the Older models group sorts by that order, and the Newest available models are taken from it. specialistPatterns and retired keep models out of Newest available; a retired id without a date covers its snapshots. scripts/check-model-catalogue.mjs reports when this file falls behind. Edit the data here, never in code.",
+  "version": 3,
+  "snapshotPattern": "-(\\d{4}-\\d{2}-\\d{2}|\\d{8}|\\d{4})$",
   "notTextPatterns": [
     "embed",
     "(^|[-_/:.])(tts|whisper|transcribe|stt)([-_:.]|$)",
@@ -13,28 +13,40 @@
     "(^|[-_/])(bge|minilm|e5)([-_:.]|$)",
     "computer-use"
   ],
+  "specialistPatterns": [
+    "(^|[-_/])(healthcare|cyber|codex|search|legal|guard|safeguard|translate|rosalind)([-_:.]|$)"
+  ],
   "kinds": {
     "openai": {
-      "models": [
+      "families": [
         {
-          "id": "gpt-6-luna",
-          "name": "GPT-6 Luna",
+          "role": "Fast",
+          "pattern": "^gpt-(\\d{1,2}(?:\\.\\d{1,2})*)-luna$",
+          "name": "GPT-{version} Luna",
+          "current": "gpt-6-luna",
           "isDefault": true
         },
         {
-          "id": "gpt-6.1-terra",
-          "name": "GPT-6.1 Terra"
+          "role": "Balanced",
+          "pattern": "^gpt-(\\d{1,2}(?:\\.\\d{1,2})*)-terra$",
+          "name": "GPT-{version} Terra",
+          "current": "gpt-6.1-terra"
         },
         {
-          "id": "gpt-6.2-sol",
-          "name": "GPT-6.2 Sol"
+          "role": "More capable",
+          "pattern": "^gpt-(\\d{1,2}(?:\\.\\d{1,2})*)-sol$",
+          "name": "GPT-{version} Sol",
+          "current": "gpt-6.2-sol"
         },
         {
-          "id": "gpt-6.2-astra",
-          "name": "GPT-6.2 Astra"
+          "role": "Most capable",
+          "pattern": "^gpt-(\\d{1,2}(?:\\.\\d{1,2})*)-astra$",
+          "name": "GPT-{version} Astra",
+          "current": "gpt-6.3-astra"
         }
       ],
       "olderPatterns": [
+        "^gpt-6\\.2-astra($|-)",
         "^gpt-6\\.1-(sol|astra)($|-)",
         "^gpt-6-(sol|astra|terra)($|-)",
         "^gpt-5\\.6",
@@ -52,32 +64,78 @@
         "^gpt-3\\.5",
         "-chat-latest$"
       ],
+      "specialistPatterns": [
+        "-pro($|-)",
+        "daybreak",
+        "(^|-)chat-latest$"
+      ],
+      "retired": [
+        "gpt-5",
+        "gpt-5-mini",
+        "gpt-5-nano",
+        "gpt-5-pro",
+        "gpt-5-chat-latest",
+        "gpt-5.1-chat-latest",
+        "gpt-5.2-chat-latest",
+        "gpt-5.3-chat-latest",
+        "gpt-5.4-cyber",
+        "o4-mini",
+        "o3",
+        "o3-mini",
+        "o3-pro",
+        "o1",
+        "o1-pro",
+        "o1-mini",
+        "o1-preview",
+        "chatgpt-4o-latest",
+        "gpt-4.5-preview",
+        "gpt-4.1-nano",
+        "gpt-4o-2024-05-13",
+        "gpt-4o-search-preview-2025-03-11",
+        "gpt-4o-mini-search-preview-2025-03-11",
+        "gpt-4",
+        "gpt-4-32k",
+        "gpt-4-turbo",
+        "gpt-4-turbo-preview",
+        "gpt-4-1106-preview",
+        "gpt-4-0125-preview",
+        "gpt-3.5-turbo"
+      ],
       "notTextPatterns": [
         "codex",
         "-pro($|-)",
         "deep-research",
         "^(davinci|babbage)",
-        "-instruct$"
+        "-instruct$",
+        "^gpt-live($|-)"
       ]
     },
     "anthropic": {
-      "models": [
+      "families": [
         {
-          "id": "claude-haiku-5-5",
-          "name": "Claude Haiku 5.5",
+          "role": "Fast",
+          "pattern": "^claude-haiku-(\\d{1,2}(?:-\\d{1,2})?)$",
+          "name": "Claude Haiku {version}",
+          "current": "claude-haiku-5-5",
           "isDefault": true
         },
         {
-          "id": "claude-sonnet-5-5",
-          "name": "Claude Sonnet 5.5"
+          "role": "Balanced",
+          "pattern": "^claude-sonnet-(\\d{1,2}(?:-\\d{1,2})?)$",
+          "name": "Claude Sonnet {version}",
+          "current": "claude-sonnet-5-5"
         },
         {
-          "id": "claude-opus-5-5",
-          "name": "Claude Opus 5.5"
+          "role": "More capable",
+          "pattern": "^claude-opus-(\\d{1,2}(?:-\\d{1,2})?)$",
+          "name": "Claude Opus {version}",
+          "current": "claude-opus-5-5"
         },
         {
-          "id": "claude-fable-5-2",
-          "name": "Claude Fable 5.2"
+          "role": "Most capable",
+          "pattern": "^claude-fable-(\\d{1,2}(?:-\\d{1,2})?)$",
+          "name": "Claude Fable {version}",
+          "current": "claude-fable-5-2"
         }
       ],
       "olderPatterns": [
@@ -90,22 +148,49 @@
         "^claude-haiku-4",
         "^claude-3"
       ],
+      "specialistPatterns": [
+        "mythos"
+      ],
+      "retired": [
+        "claude-opus-4-1",
+        "claude-opus-4",
+        "claude-opus-4-0",
+        "claude-sonnet-4-5",
+        "claude-sonnet-4",
+        "claude-sonnet-4-0",
+        "claude-3-7-sonnet",
+        "claude-3-7-sonnet-latest",
+        "claude-3-5-sonnet",
+        "claude-3-5-sonnet-latest",
+        "claude-3-5-haiku",
+        "claude-3-5-haiku-latest",
+        "claude-3-opus",
+        "claude-3-opus-latest",
+        "claude-3-sonnet",
+        "claude-3-haiku"
+      ],
       "notTextPatterns": []
     },
     "gemini": {
-      "models": [
+      "families": [
         {
-          "id": "gemini-4-hydrogen",
-          "name": "Gemini 4 Hydrogen",
+          "role": "Fast",
+          "pattern": "^gemini-(\\d{1,2}(?:\\.\\d{1,2})*)-hydrogen$",
+          "name": "Gemini {version} Hydrogen",
+          "current": "gemini-4-hydrogen",
           "isDefault": true
         },
         {
-          "id": "gemini-4-neon",
-          "name": "Gemini 4 Neon"
+          "role": "Balanced",
+          "pattern": "^gemini-(\\d{1,2}(?:\\.\\d{1,2})*)-neon$",
+          "name": "Gemini {version} Neon",
+          "current": "gemini-4-neon"
         },
         {
-          "id": "gemini-4-carbon",
-          "name": "Gemini 4 Carbon"
+          "role": "Most capable",
+          "pattern": "^gemini-(\\d{1,2}(?:\\.\\d{1,2})*)-carbon$",
+          "name": "Gemini {version} Carbon",
+          "current": "gemini-4-carbon"
         }
       ],
       "olderPatterns": [
@@ -119,6 +204,21 @@
         "^gemini-2\\.5",
         "^gemini-2($|\\.|-)",
         "^gemini-1"
+      ],
+      "specialistPatterns": [
+        "-customtools$"
+      ],
+      "retired": [
+        "gemini-3.7-flash",
+        "gemini-3.5-flash",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3-pro-preview",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-001",
+        "gemini-2.0-flash-lite",
+        "gemini-2.0-flash-lite-001"
       ],
       "notTextPatterns": [
         "-live($|-)",
@@ -135,34 +235,47 @@
       ]
     },
     "openrouter": {
-      "models": [
+      "families": [
         {
-          "id": "anthropic/claude-haiku-5.5",
-          "name": "Claude Haiku 5.5",
+          "role": "Fast",
+          "pattern": "^anthropic/claude-haiku-(\\d{1,2}(?:\\.\\d{1,2})*)$",
+          "name": "Claude Haiku {version}",
+          "current": "anthropic/claude-haiku-5.5",
           "isDefault": true
         },
         {
-          "id": "anthropic/claude-sonnet-5.5",
-          "name": "Claude Sonnet 5.5"
+          "role": "Balanced",
+          "pattern": "^anthropic/claude-sonnet-(\\d{1,2}(?:\\.\\d{1,2})*)$",
+          "name": "Claude Sonnet {version}",
+          "current": "anthropic/claude-sonnet-5.5"
         },
         {
-          "id": "openai/gpt-6-luna",
-          "name": "GPT-6 Luna"
+          "role": "Fast",
+          "pattern": "^openai/gpt-(\\d{1,2}(?:\\.\\d{1,2})*)-luna$",
+          "name": "GPT-{version} Luna",
+          "current": "openai/gpt-6-luna"
         },
         {
-          "id": "openai/gpt-6.2-sol",
-          "name": "GPT-6.2 Sol"
+          "role": "More capable",
+          "pattern": "^openai/gpt-(\\d{1,2}(?:\\.\\d{1,2})*)-sol$",
+          "name": "GPT-{version} Sol",
+          "current": "openai/gpt-6.2-sol"
         },
         {
-          "id": "google/gemini-4-hydrogen",
-          "name": "Gemini 4 Hydrogen"
+          "role": "Fast",
+          "pattern": "^google/gemini-(\\d{1,2}(?:\\.\\d{1,2})*)-hydrogen$",
+          "name": "Gemini {version} Hydrogen",
+          "current": "google/gemini-4-hydrogen"
         },
         {
-          "id": "google/gemini-4-neon",
-          "name": "Gemini 4 Neon"
+          "role": "Balanced",
+          "pattern": "^google/gemini-(\\d{1,2}(?:\\.\\d{1,2})*)-neon$",
+          "name": "Gemini {version} Neon",
+          "current": "google/gemini-4-neon"
         }
       ],
       "olderPatterns": [
+        "^openai/gpt-6\\.2-astra",
         "^openai/gpt-6\\.1-(sol|astra)",
         "^openai/gpt-6-(sol|astra)",
         "^anthropic/claude-[a-z]+-5(\\.1)?$",
@@ -178,39 +291,56 @@
         "^openai/(gpt-4|gpt-3\\.5)",
         "^meta-llama/llama-(2|3)"
       ],
+      "specialistPatterns": [
+        "^openai/.*-pro($|[-:])",
+        "mythos",
+        "-customtools$",
+        ":"
+      ],
+      "retired": [],
       "notTextPatterns": [
         ":batch$"
       ]
     },
     "ollama": {
-      "models": [],
+      "families": [],
       "olderPatterns": [],
+      "specialistPatterns": [],
+      "retired": [],
       "notTextPatterns": []
     },
     "lmstudio": {
-      "models": [],
+      "families": [],
       "olderPatterns": [],
+      "specialistPatterns": [],
+      "retired": [],
       "notTextPatterns": []
     },
     "llamacpp": {
-      "models": [],
+      "families": [],
       "olderPatterns": [],
+      "specialistPatterns": [],
+      "retired": [],
       "notTextPatterns": []
     },
     "custom": {
-      "models": [],
+      "families": [],
       "olderPatterns": [],
+      "specialistPatterns": [],
+      "retired": [],
       "notTextPatterns": []
     }
   },
   "sources": {
-    "checked": "2026-12-04",
+    "checked": "2026-12-12",
     "openai": [
       "https://developers.openai.com/api/docs/models",
+      "https://developers.openai.com/api/docs/deprecations",
       "https://developers.openai.com/api/docs/models/gpt-6-luna",
       "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
       "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
-      "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+      "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "https://developers.openai.com/api/docs/models/gpt-live-1 (voice; only the Live endpoint supported)",
       "https://developers.openai.com/api/docs/models/gpt-5.4-pro (Chat Completions not supported)",
       "https://developers.openai.com/api/docs/models/gpt-5.5-pro (Chat Completions not supported)",
       "https://developers.openai.com/api/docs/models/gpt-5.3-codex (Chat Completions not supported)",
@@ -223,10 +353,12 @@
     ],
     "anthropic": [
       "https://platform.claude.com/docs/en/about-claude/models/overview",
+      "https://platform.claude.com/docs/en/about-claude/model-deprecations",
       "https://platform.claude.com/docs/en/api/openai-sdk (Chat Completions compatibility)"
     ],
     "google": [
       "https://aistudio.google.com/docs/models",
+      "https://aistudio.google.com/docs/deprecations",
       "https://aistudio.google.com/docs/openai (Chat Completions compatibility)"
     ]
   }

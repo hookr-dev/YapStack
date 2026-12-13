@@ -4,10 +4,13 @@ import {
   catalogueFor,
   defaultModelFor,
   isTextModel,
+  modelDisplayName,
+  pickerSections,
   rankModels,
   type ModelGroup,
   type SearchEntry,
 } from "./model-catalogue";
+import data from "./model-catalogue.json";
 import vectors from "./model-catalogue-vectors.json";
 import { OPENAI_LIKE_MODELS } from "@/test/fixtures/openai-like-models";
 
@@ -17,8 +20,19 @@ type ClassifyCase = {
   availableModels: string[] | null;
   customModels?: string[];
   hiddenModels?: string[];
-  expect: { models: [string, ModelGroup][]; hidden: [string, ModelGroup][]; notText: string[]; default: string };
+  expect: { models: [string, ModelGroup][]; hidden: [string, ModelGroup][]; notText: string[]; default: string | null };
 };
+
+type ListCase<Expect> = {
+  name: string;
+  kind: AIProviderKind;
+  availableModels: string[] | null;
+  hiddenModels?: string[];
+  expect: Expect;
+};
+type SectionsCase = ListCase<[string, boolean, string[]][]> & { current: string | null; recents: string[] };
+
+const listOf = (c: ListCase<unknown>) => catalogueFor({ ...c, availableModels: c.availableModels ?? undefined });
 
 describe("model catalogue vectors (shared with the iPhone)", () => {
   for (const c of vectors.classify as unknown as ClassifyCase[]) {
@@ -36,12 +50,47 @@ describe("model catalogue vectors (shared with the iPhone)", () => {
     });
   }
 
+  for (const c of vectors.families as unknown as ListCase<[string, string, string][]>[]) {
+    it(`families: ${c.name}`, () => {
+      const recommended = listOf(c).models.filter((m) => m.group === "recommended");
+      expect(recommended.map((m) => [m.id, m.name, m.role])).toEqual(c.expect);
+    });
+  }
+
+  for (const c of vectors.names) {
+    it(`names ${c.id}`, () => {
+      expect(modelDisplayName(c.kind as AIProviderKind, c.id)).toBe(c.expect);
+    });
+  }
+
+  for (const c of vectors.sections as unknown as SectionsCase[]) {
+    it(`sections: ${c.name}`, () => {
+      const sections = pickerSections(c.kind, listOf(c), c);
+      expect(sections.map((s) => [s.key, s.collapsed, s.models.map((m) => m.id)])).toEqual(c.expect);
+    });
+  }
+
   for (const c of vectors.search.cases) {
     it(`search "${c.query}"`, () => {
       const entries = vectors.search.entries as SearchEntry[];
       expect(rankModels(c.query, entries).map((e) => e.id)).toEqual(c.expect);
     });
   }
+});
+
+describe("the catalogue file", () => {
+  it("names every family's current id, and has a default family wherever it has families", () => {
+    for (const [kind, { families }] of Object.entries(data.kinds)) {
+      for (const family of families) {
+        const never = catalogueFor({ kind: kind as AIProviderKind });
+        const entry = never.models.find((m) => m.id === family.current);
+        expect(entry?.name).not.toBe(family.current);
+      }
+      if (families.length > 0) {
+        expect(families.filter((f) => "isDefault" in f && f.isDefault)).toHaveLength(1);
+      }
+    }
+  });
 });
 
 describe("an OpenAI-sized list", () => {
@@ -67,14 +116,14 @@ describe("an OpenAI-sized list", () => {
     const offered = catalogue.models.map((m) => m.id);
     for (const id of ["text-embedding-3-large", "tts-1-hd", "whisper-1", "dall-e-3", "gpt-image-1",
       "omni-moderation-latest", "gpt-realtime", "gpt-audio", "gpt-4o-mini-transcribe", "gpt-5-codex",
-      "o3-pro", "sora-2", "computer-use-preview"]) {
+      "o3-pro", "sora-2", "computer-use-preview", "gpt-live-1"]) {
       expect(offered).not.toContain(id);
       expect(catalogue.notText).toContain(id);
     }
   });
 
   it("puts every dated snapshot in Older", () => {
-    const dated = catalogue.models.filter((m) => /-(\d{4}-\d{2}-\d{2}|\d{4})$/.test(m.id));
+    const dated = catalogue.models.filter((m) => /-(\d{4}-\d{2}-\d{2}|\d{8}|\d{4})$/.test(m.id));
     expect(dated.length).toBeGreaterThan(10);
     expect(dated.every((m) => m.group === "older")).toBe(true);
   });
