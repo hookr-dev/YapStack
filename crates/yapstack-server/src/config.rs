@@ -54,14 +54,15 @@ pub struct Config {
 /// presigned URLs locally; it never uploads or downloads bytes itself.
 #[derive(Debug, Clone, Deserialize)]
 pub struct StorageConfig {
-    /// e.g. `https://s3.us-east-1.amazonaws.com` or `http://minio:9000`.
+    /// Where the RELAY reaches storage for its own checks and deletes, e.g.
+    /// `https://s3.us-east-1.amazonaws.com` or `http://minio:9000`.
     pub endpoint: String,
     pub region: String,
     pub bucket: String,
     pub access_key_id: String,
     pub secret_access_key: String,
-    /// Optional client-facing endpoint if it differs from the signing endpoint
-    /// (e.g. a public MinIO hostname). Defaults to `endpoint`.
+    /// Where DEVICES reach storage, if that differs (e.g. a public MinIO hostname). Upload
+    /// and download URLs are signed for it. Defaults to `endpoint`.
     #[serde(default)]
     pub public_endpoint: Option<String>,
     /// Presigned-URL lifetime in seconds (default 15 min).

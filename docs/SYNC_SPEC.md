@@ -596,7 +596,10 @@ dictation_history.id`.
 - The relay: within-tenant dedup on ciphertext hash, mapping-count refcount, a
   `released_at` stamp when refcount hits 0, and a GC sweep (default every 24 h,
   7-day grace, storage object deleted **before** the row, then
-  `tenant_usage.storage_bytes` decremented in the same transaction, floored at 0).
+  `tenant_usage.storage_bytes` decremented in the same transaction, floored at 0). Its own
+  HEAD and DELETE go to `[storage].endpoint`; client PUT and GET URLs are signed for
+  `public_endpoint`. A failed HEAD is "not known", never "absent", where acting on it would
+  replace something stored.
 
 ### 7.3 Server completeness invariant (owner)
 

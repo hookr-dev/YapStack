@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- **If you host a relay: it can now check and clean up its own audio storage.** With the standard Docker setup the relay looked for MinIO at the address meant for your devices, which it couldn't reach, so audio that had been replaced was never deleted. It now uses the internal address. The first cleanup runs a minute after the upgrade and may free space that built up.
+
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.

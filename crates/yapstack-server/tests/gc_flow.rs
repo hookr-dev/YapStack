@@ -323,7 +323,12 @@ async fn gc_deletes_object_and_row_live() {
     let orphan = Sha256::digest(b"opaque-orphan-row".as_slice()).to_vec();
     seed_blob(&pool, ws, &orphan, 99, 0, Some(old)).await; // no object put
 
-    let stats = gc::run_sweep(&pool, &store, ChronoDuration::days(7), Utc::now())
+    // Devices reach storage somewhere the relay can't, as with the default compose file.
+    let relay_view = StorageConfig {
+        public_endpoint: Some("http://storage.invalid:9000".to_string()),
+        ..store.clone()
+    };
+    let stats = gc::run_sweep(&pool, &relay_view, ChronoDuration::days(7), Utc::now())
         .await
         .unwrap();
 
