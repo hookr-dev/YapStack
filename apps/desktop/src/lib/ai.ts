@@ -292,6 +292,8 @@ export function describeAIRequestError(err: unknown): string {
   }
   if (err instanceof NotFoundError) return "The model wasn't found.";
   if (err instanceof APIError) return `The AI server returned an error (${err.status}).`;
+  // Its message quotes the reply.
+  if (err instanceof SyntaxError) return "The AI server's reply couldn't be read.";
   return err instanceof Error ? err.message : String(err);
 }
 

@@ -4,7 +4,7 @@ vi.mock("@/lib/db", () => ({}));
 vi.mock("@tauri-apps/plugin-http", () => ({ fetch: vi.fn() }));
 
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
-import { createAIClient, streamChat, type Provider } from "./ai";
+import { createAIClient, describeAIRequestError, streamChat, type Provider } from "./ai";
 
 const WORDS = "the merger closes on Friday";
 const PROVIDER: Provider = {
@@ -38,4 +38,14 @@ it("a chat reply the SDK can't parse fails without its text reaching the log", a
   };
   await expect(read()).rejects.toThrow();
   expect(everythingLogged()).not.toContain(WORDS);
+});
+
+it("a 200 reply with broken JSON is described without its text", async () => {
+  vi.mocked(tauriFetch).mockResolvedValue(
+    new Response(WORDS, { headers: { "content-type": "application/json" } }),
+  );
+  const error = await createAIClient(PROVIDER)
+    .chat.completions.create({ model: "m", messages: [{ role: "user", content: "Hi" }] })
+    .then(() => null, (e: unknown) => e);
+  expect(describeAIRequestError(error)).toBe("The AI server's reply couldn't be read.");
 });
