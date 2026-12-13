@@ -9582,10 +9582,11 @@ mod tests {
             }
             assert!(!relay.lock().unwrap().ended);
 
-            // Approved after more waiting: turning on sync starts from an expired token too.
+            // Approved, with sync still off: neither the Sync page nor turning it on fails.
             relay.lock().unwrap().approved = true;
-            let status = build_status_dto(&load_session().unwrap().unwrap()).await;
-            assert!(!status.roster[0].pending);
+            let status = build_status_dto(&expired).await;
+            assert_eq!(status.last_error, None);
+            assert!(status.roster[0].is_self && !status.roster[0].pending);
             require_approved(&expired).await.unwrap();
             assert!(!relay.lock().unwrap().ended);
 
