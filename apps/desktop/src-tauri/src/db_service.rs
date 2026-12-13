@@ -1526,6 +1526,19 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
+    /// The header is fine here, so only reading the tables shows the damage.
+    #[test]
+    fn a_library_damaged_after_its_header_is_reported_as_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yapstack.db");
+        drop(DbService::open(&path).unwrap());
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[100..4096].fill(0x5a);
+        std::fs::write(&path, &bytes).unwrap();
+        let error = DbService::open(&path).err().unwrap();
+        assert!(is_damaged(&error), "{error}");
+    }
+
     /// R7 fresh-install crash regression: opening the DB at a path whose parent
     /// directory does NOT exist must succeed (create the dir + a usable empty,
     /// migrated DB) rather than fail with SQLITE_CANTOPEN. This is the exact

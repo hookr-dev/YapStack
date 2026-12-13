@@ -97,7 +97,7 @@ impl CrsqlDb {
         let conn = Connection::open(path)?;
         apply_sync_pragmas(&conn)?;
         // Read the file first: on a corrupt one, the extension's init fails without saying why.
-        conn.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
+        conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
         init_crsqlite_on(&conn)?;
         Self::confirm_crr(&conn)?;
         Ok(Self { conn })
