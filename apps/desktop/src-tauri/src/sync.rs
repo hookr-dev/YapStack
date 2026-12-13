@@ -2618,6 +2618,9 @@ enum CutoverStep {
     /// After the staging→live rename + reopen. A failure here exercises the backup→live
     /// rollback that restores the byte-identical original live DB.
     AfterRename,
+    /// Windows refused one of the two renames because another program has the file open. The
+    /// rename is about to be tried again; a failure here is ignored.
+    RenameHeld,
     /// BETWEEN the two renames (live→backup done, staging→live not started). A failure here
     /// does NOT roll back: it leaves the mid-swap state on disk, as a crash would, for the
     /// journal + `recover_interrupted_cutover` to resolve (F1).
@@ -2891,12 +2894,16 @@ fn cutover_with_steps(
     // Step 6a: rename live→backup, then fsync the directory so the rename is durable, then
     // advance the journal phase. Recovery treats SwapStarted-with-live-missing identically
     // to BackupMoved, so a crash before the phase write is still handled safely.
-    if let Err(e) = std::fs::rename(live_db, &backup) {
+    let while_held = || {
+        let _ = at_step(CutoverStep::RenameHeld);
+    };
+    if let Err(e) = rename_when_free(live_db, &backup, &while_held) {
         remove_journal(live_db);
         let _ = db_service.reopen();
         remove_db_files(&staging);
-        return Err(format!(
-            "cutover rename live→backup failed (live DB in place): {e}"
+        return Err(swap_error(
+            &e,
+            format!("cutover rename live→backup failed (live DB in place): {e}"),
         ));
     }
     fsync_live_dir(live_db);
@@ -2908,9 +2915,9 @@ fn cutover_with_steps(
     at_step(CutoverStep::BetweenRenames)?;
 
     // Step 6b: rename staging→live, fsync the directory, advance the journal phase.
-    if let Err(e) = std::fs::rename(&staging, live_db) {
+    if let Err(e) = rename_when_free(&staging, live_db, &while_held) {
         // live→backup happened but staging→live failed: restore the original from backup.
-        let _ = std::fs::rename(&backup, live_db);
+        let _ = rename_when_free(&backup, live_db, &|| {});
         if !resume_on_live(live_db, db_service) {
             return Err(format!(
                 "cutover rename staging→live failed ({e}) and the original couldn't be put \
@@ -2918,8 +2925,9 @@ fn cutover_with_steps(
             ));
         }
         remove_db_files(&staging);
-        return Err(format!(
-            "cutover rename staging→live failed; rolled back: {e}"
+        return Err(swap_error(
+            &e,
+            format!("cutover rename staging→live failed; rolled back: {e}"),
         ));
     }
     fsync_live_dir(live_db);
@@ -2987,6 +2995,40 @@ fn cutover_with_steps(
     Ok(())
 }
 
+/// True if Windows refused to rename a file because another program has it open.
+fn held_by_another_program(e: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows) && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+}
+
+/// Rename one of the library's files, waiting up to 5 seconds for another program to let go
+/// of it: an AI app partway through a read, or a virus scan. The cutover journal turns new
+/// reads away, and one already running stops within 3 seconds. `while_held` runs before each
+/// new try. Any other error fails at once.
+fn rename_when_free(from: &Path, to: &Path, while_held: &dyn Fn()) -> std::io::Result<()> {
+    let give_up = Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if held_by_another_program(&e) && Instant::now() < give_up => {
+                while_held();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// What to tell the user about a rename that failed with `e`. `detail` is for the log when
+/// there is something they can do about it.
+fn swap_error(e: &std::io::Error, detail: String) -> String {
+    if held_by_another_program(e) {
+        tracing::error!("sync: {detail}");
+        return "Another program is using your library. Close it, then turn on sync again."
+            .to_string();
+    }
+    detail
+}
+
 /// Restore the original live DB from its backup after a post-rename failure, then
 /// reopen the pool. Best-effort: the backup is the source of truth for recovery.
 fn rollback_to_backup(
@@ -3005,9 +3047,9 @@ fn rollback_to_backup(
     // Move the (now-CRR) failed live aside, then restore the byte-identical backup.
     let failed = live_db.with_file_name("yapstack.db.crr-cutover-failed");
     remove_db_files(&failed);
-    let moved_aside = std::fs::rename(live_db, &failed).is_ok();
+    let moved_aside = rename_when_free(live_db, &failed, &|| {}).is_ok();
     remove_sidecars(live_db);
-    match std::fs::rename(backup, live_db) {
+    match rename_when_free(backup, live_db, &|| {}) {
         // Only NOW is the scratch copy redundant: the pre-sync original is back at the
         // live path. Deleting it before this point would delete the only current copy.
         Ok(()) => remove_db_files(&failed),
@@ -3016,7 +3058,7 @@ fn rollback_to_backup(
             // scratch we just moved aside is the user's CURRENT data — never delete it.
             // Put it back at the live path if we can; otherwise leave it where it is and
             // name the exact path that holds it.
-            if moved_aside && std::fs::rename(&failed, live_db).is_ok() {
+            if moved_aside && rename_when_free(&failed, live_db, &|| {}).is_ok() {
                 tracing::error!(
                     "sync: CRITICAL — cutover rollback could not restore the backup {} → {}: {e}; \
                      the post-cutover DB was moved back into place at {} and the pre-sync data is \
@@ -9740,6 +9782,99 @@ mod tests {
             assert_eq!(sessions, 2, "{during:?}");
             assert!(!cutover_journal_path(&path).exists());
         }
+    }
+
+    /// Open a database as an AI app's reader does. On Windows its file can't be renamed until
+    /// the connection is dropped.
+    fn hold_open(db: &Path) -> Connection {
+        let conn =
+            Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        conn.query_row("SELECT count(*) FROM sessions", [], |_| Ok(()))
+            .unwrap();
+        conn
+    }
+
+    /// Another program has the library, or the copy about to replace it, open at the swap.
+    /// Windows refuses the rename; it's tried again, and works once the program lets go.
+    #[test]
+    fn the_swap_waits_for_another_program_to_let_go() {
+        for during in [CutoverStep::CaughtUp, CutoverStep::BetweenRenames] {
+            let (_dir, path, svc) = cutover_fixture();
+            let holder = std::cell::RefCell::new(None);
+            let refused = std::cell::Cell::new(false);
+            cutover_with_steps(&path, &svc, &|step| {
+                if step == during {
+                    *holder.borrow_mut() = Some(match during {
+                        CutoverStep::CaughtUp => hold_open(&path),
+                        _ => hold_open(&cutover_staging_path(&path)),
+                    });
+                }
+                if step == CutoverStep::RenameHeld {
+                    refused.set(true);
+                    drop(holder.take());
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{during:?}: {e}"));
+            assert_eq!(refused.get(), cfg!(windows), "{during:?}");
+            assert!(crr_prepared(&path));
+            let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+            assert_eq!(sessions, 2);
+        }
+    }
+
+    /// The same while the swap is being undone: the original still comes back.
+    #[test]
+    fn undoing_the_swap_waits_for_another_program_to_let_go() {
+        let (_dir, path, svc) = cutover_fixture();
+        let holder = std::cell::RefCell::new(None);
+        cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::AfterRename {
+                let conn = hold_open(&path);
+                *holder.borrow_mut() = Some(std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    drop(conn);
+                }));
+                return Err("injected".to_string());
+            }
+            Ok(())
+        })
+        .expect_err("the swap is undone");
+        holder.take().unwrap().join().unwrap();
+        assert!(!crr_prepared(&path), "the original is back");
+        assert!(!backup_db_path(&path).exists());
+        let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+        assert_eq!(sessions, 2);
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(windows),
+        ignore = "only Windows refuses to rename a file that is open"
+    )]
+    fn a_library_another_program_never_lets_go_of_is_left_as_it_was() {
+        let (_dir, path, svc) = cutover_fixture();
+        let holder = std::cell::RefCell::new(None);
+        let err = cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::CaughtUp {
+                *holder.borrow_mut() = Some(hold_open(&path));
+            }
+            Ok(())
+        })
+        .expect_err("the library can't be renamed");
+        assert_eq!(
+            err,
+            "Another program is using your library. Close it, then turn on sync again."
+        );
+        svc.execute("UPDATE sessions SET title = 'after' WHERE id = 's1'", &[])
+            .expect("the app can still save");
+        assert!(!cutover_journal_path(&path).exists());
+        assert!(!cutover_staging_path(&path).exists());
+
+        drop(holder.take());
+        perform_cutover(&path, &svc).expect("trying again works");
+        let title = library_value(&svc, "SELECT title FROM sessions WHERE id = 's1'");
+        assert_eq!(title, "after");
     }
 
     /// The check after the swap looks at what the rows hold, not just how many there are. A
