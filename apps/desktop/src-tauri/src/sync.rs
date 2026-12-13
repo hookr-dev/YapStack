@@ -2744,8 +2744,10 @@ fn cutover_with_steps(
         let target = staging
             .to_str()
             .ok_or_else(|| "non-UTF8 staging path".to_string())?;
-        live.execute("VACUUM INTO ?1", [target])
-            .map_err(|e| format!("VACUUM INTO staging: {e}"))?;
+        live.execute("VACUUM INTO ?1", [target]).map_err(|e| {
+            remove_db_files(&staging); // a full disk leaves part of the copy
+            format!("VACUUM INTO staging: {e}")
+        })?;
         Connection::open(&staging)
             .and_then(|copy| row_hashes(&copy, "main"))
             .map_err(|e| format!("reading the copied rows: {e}"))?
@@ -9771,6 +9773,30 @@ mod tests {
             duration_seconds: 1.0,
             sample_rate: 16000,
         }
+    }
+
+    /// Stands in for a full disk: part of the library can't be read, so the copy stops
+    /// partway.
+    #[test]
+    fn a_copy_that_stops_partway_is_removed() {
+        let (_dir, path, svc) = cutover_fixture();
+        for i in 0..40 {
+            svc.execute(
+                "INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, \
+                 chunk_duration_seconds) VALUES (?, 's1', 'Mic', ?, 0, 1)",
+                &[format!("d{i}").into(), "words ".repeat(1_000).into()],
+            )
+            .unwrap();
+        }
+        svc.close_for_swap().unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let half = bytes.len() / 2;
+        bytes[half..].fill(0xff);
+        std::fs::write(&path, bytes).unwrap();
+
+        let err = perform_cutover(&path, &svc).expect_err("the copy fails");
+        assert!(err.contains("VACUUM INTO staging"), "{err}");
+        assert!(!cutover_staging_path(&path).exists());
     }
 
     #[test]
