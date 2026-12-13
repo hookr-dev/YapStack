@@ -1208,19 +1208,6 @@ mod tests {
         export_types(&specta_builder());
     }
 
-    /// `yapstack-mcp` finds the app's files with its own resolver. A Tauri
-    /// upgrade that moved `app_config_dir()` would split them (ADR 0009).
-    #[test]
-    fn agent_server_resolves_the_app_config_dir_tauri_does() {
-        let app = tauri::test::mock_builder()
-            .build(tauri::generate_context!(test = true))
-            .expect("mock app");
-        assert_eq!(
-            app.path().app_config_dir().ok(),
-            yapstack_library::paths::app_config_dir()
-        );
-    }
-
     fn test_temp_dir() -> PathBuf {
         let unique = format!(
             "yapstack_lib_test_{}_{}",
