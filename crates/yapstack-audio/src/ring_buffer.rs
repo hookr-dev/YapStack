@@ -1,8 +1,27 @@
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::Serialize;
+
+/// How long a stream may go without audio before the missing time counts as
+/// silence. A healthy loopback stream delivers every 10 ms or so.
+const SILENCE_GAP: Duration = Duration::from_millis(100);
+
+/// Keeps a buffer on wall-clock time when its platform delivers nothing while
+/// nothing plays. See [`AudioRingBuffer::start_silence_fill`].
+struct SilenceFill {
+    now: Box<dyn Fn() -> Duration + Send + Sync>,
+    /// `now()` at `origin_pos`. Every fill is measured from here, so errors at
+    /// the edges of one gap don't add up over many.
+    origin: Duration,
+    origin_pos: usize,
+    /// End of the newest captured audio, as `now()` nanoseconds.
+    captured_until: AtomicU64,
+    active: AtomicBool,
+    /// Held by readers only, so none sees a gap another is still zeroing.
+    reader: Mutex<()>,
+}
 
 /// A lock-free, single-producer single-consumer ring buffer for audio samples.
 ///
@@ -20,6 +39,7 @@ pub struct AudioRingBuffer {
     capacity: usize,
     sample_rate: u32,
     channels: u16,
+    silence_fill: OnceLock<SilenceFill>,
 }
 
 /// Manual `Debug` impl that prints buffer metadata only — never the sample
@@ -80,6 +100,7 @@ impl AudioRingBuffer {
             capacity,
             sample_rate,
             channels,
+            silence_fill: OnceLock::new(),
         }
     }
 
@@ -116,7 +137,6 @@ impl AudioRingBuffer {
             return;
         }
 
-        let pos = self.write_pos.load(Ordering::Relaxed);
         let original_len = data.len();
 
         // If data is larger than capacity, only write the last `capacity` samples.
@@ -128,29 +148,82 @@ impl AudioRingBuffer {
             data
         };
 
-        // Compute the effective write offset after skipping samples
-        let effective_pos = pos + (original_len - data.len());
+        let mut pos = self.write_pos.load(Ordering::Relaxed);
+        loop {
+            // Compute the effective write offset after skipping samples
+            let effective_pos = pos + (original_len - data.len());
 
-        let offset = effective_pos % self.capacity;
+            let offset = effective_pos % self.capacity;
 
-        if offset + data.len() <= self.capacity {
-            for (i, &sample) in data.iter().enumerate() {
-                self.buffer[offset + i].store(sample.to_bits(), Ordering::Relaxed);
+            if offset + data.len() <= self.capacity {
+                for (i, &sample) in data.iter().enumerate() {
+                    self.buffer[offset + i].store(sample.to_bits(), Ordering::Relaxed);
+                }
+            } else {
+                // Two-part copy: end of buffer, then start
+                let first = self.capacity - offset;
+                for (i, &sample) in data[..first].iter().enumerate() {
+                    self.buffer[offset + i].store(sample.to_bits(), Ordering::Relaxed);
+                }
+                for (i, &sample) in data[first..].iter().enumerate() {
+                    self.buffer[i].store(sample.to_bits(), Ordering::Relaxed);
+                }
             }
-        } else {
-            // Two-part copy: end of buffer, then start
-            let first = self.capacity - offset;
-            for (i, &sample) in data[..first].iter().enumerate() {
-                self.buffer[offset + i].store(sample.to_bits(), Ordering::Relaxed);
-            }
-            for (i, &sample) in data[first..].iter().enumerate() {
-                self.buffer[i].store(sample.to_bits(), Ordering::Relaxed);
+
+            // Commit the write position with Release ordering so the consumer
+            // sees all the data we just wrote.
+            match self.write_pos.compare_exchange(
+                pos,
+                pos + original_len,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                // A reader claimed these positions as silence. Give them back
+                // and write after them.
+                Err(head) => {
+                    self.zero(effective_pos, head.min(pos + original_len));
+                    pos = head;
+                }
             }
         }
+    }
 
-        // Commit the write position with Release ordering so the consumer
-        // sees all the data we just wrote.
-        self.write_pos.store(pos + original_len, Ordering::Release);
+    /// Call before writing each delivery of `len` samples. If the platform
+    /// delivered nothing for a while, writes the missing time as silence first.
+    ///
+    /// `age` is how long ago the first of the samples was captured, or `None`
+    /// to assume they ended just now. Does nothing without
+    /// [`Self::start_silence_fill`], and never allocates or locks.
+    pub(crate) fn begin_delivery(&self, len: usize, age: Option<Duration>) {
+        let Some(fill) = self.silence_fill.get() else {
+            return;
+        };
+        let duration = self.duration_of(len);
+        let start = (fill.now)().saturating_sub(age.unwrap_or(duration));
+        let previous_end = Duration::from_nanos(fill.captured_until.swap(
+            start.saturating_add(duration).as_nanos() as u64,
+            Ordering::AcqRel,
+        ));
+        if start.saturating_sub(previous_end) <= SILENCE_GAP {
+            return;
+        }
+        let target = self.position_at(fill, start);
+        let mut pos = self.write_pos.load(Ordering::Acquire);
+        loop {
+            let end = pos + self.whole_frames(target.saturating_sub(pos));
+            if end == pos {
+                return;
+            }
+            self.zero(pos.max(end.saturating_sub(self.capacity)), end);
+            match self
+                .write_pos
+                .compare_exchange(pos, end, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return,
+                Err(head) => pos = head,
+            }
+        }
     }
 
     /// Writes i16 samples, converting to f32 via a stack scratch buffer.
@@ -183,6 +256,97 @@ impl AudioRingBuffer {
         }
     }
 
+    fn zero(&self, from: usize, to: usize) {
+        for pos in from..to {
+            self.buffer[pos % self.capacity].store(0.0f32.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    // --- Silence fill ---
+
+    /// Makes time in which the stream delivers nothing count as silence, so
+    /// positions keep wall-clock time. For streams that stop delivering while
+    /// nothing plays (WASAPI loopback). Call once the stream is running; after
+    /// a restart onto the same buffer, the time it was down counts too.
+    ///
+    /// `now` is any monotonic clock. The audio callback reads it.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn start_silence_fill(&self, now: impl Fn() -> Duration + Send + Sync + 'static) {
+        let fill = self.silence_fill.get_or_init(|| {
+            let origin = now();
+            SilenceFill {
+                origin,
+                origin_pos: self.write_pos.load(Ordering::Acquire),
+                captured_until: AtomicU64::new(origin.as_nanos() as u64),
+                active: AtomicBool::new(false),
+                reader: Mutex::new(()),
+                now: Box::new(now),
+            }
+        });
+        fill.active.store(true, Ordering::Release);
+    }
+
+    /// Freezes the buffer, as a stopped stream's buffer should be.
+    pub(crate) fn stop_silence_fill(&self) {
+        if let Some(fill) = self.silence_fill.get() {
+            fill.active.store(false, Ordering::Release);
+        }
+    }
+
+    pub(crate) fn silence_fill_active(&self) -> bool {
+        self.silence_fill
+            .get()
+            .is_some_and(|fill| fill.active.load(Ordering::Acquire))
+    }
+
+    /// The write position every read works from. Counts silence that is still
+    /// going on, which no callback has reported yet.
+    fn head(&self) -> usize {
+        let Some(fill) = self.silence_fill.get() else {
+            return self.write_pos.load(Ordering::Acquire);
+        };
+        let _reader = fill.reader.lock().expect("silence fill lock poisoned");
+        let now = (fill.now)();
+        let captured_until = Duration::from_nanos(fill.captured_until.load(Ordering::Acquire));
+        if fill.active.load(Ordering::Acquire) && now.saturating_sub(captured_until) > SILENCE_GAP {
+            let target = self.position_at(fill, now);
+            loop {
+                let pos = self.write_pos.load(Ordering::Acquire);
+                // Half the ring at most: a callback that resumes now writes
+                // straight after the claim, and must not wrap into cells
+                // still being zeroed.
+                let len = self.whole_frames(target.saturating_sub(pos).min(self.capacity / 2));
+                if len == 0 {
+                    break;
+                }
+                // Claim before zeroing, so the zeros can't land on new audio.
+                if self
+                    .write_pos
+                    .compare_exchange(pos, pos + len, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    self.zero(pos, pos + len);
+                }
+            }
+        }
+        self.write_pos.load(Ordering::Acquire)
+    }
+
+    fn position_at(&self, fill: &SilenceFill, time: Duration) -> usize {
+        let frames = time.saturating_sub(fill.origin).as_nanos() * self.sample_rate as u128
+            / Duration::from_secs(1).as_nanos();
+        fill.origin_pos + frames as usize * self.channels as usize
+    }
+
+    fn duration_of(&self, samples: usize) -> Duration {
+        let frames = (samples / self.channels as usize) as u64;
+        Duration::from_nanos(frames * 1_000_000_000 / self.sample_rate as u64)
+    }
+
+    fn whole_frames(&self, samples: usize) -> usize {
+        samples - samples % self.channels as usize
+    }
+
     // --- Consumer API (app thread, may allocate) ---
 
     /// Returns the last `duration_seconds` of audio in chronological order.
@@ -194,7 +358,7 @@ impl AudioRingBuffer {
 
     /// Returns the last `num_samples` samples in chronological order.
     pub fn snapshot_samples(&self, num_samples: usize) -> Vec<f32> {
-        let write_pos = self.write_pos.load(Ordering::Acquire);
+        let write_pos = self.head();
 
         if write_pos == 0 {
             return Vec::new();
@@ -233,14 +397,14 @@ impl AudioRingBuffer {
 
     /// Returns all valid data in the buffer in chronological order.
     pub fn snapshot_all(&self) -> Vec<f32> {
-        let write_pos = self.write_pos.load(Ordering::Acquire);
+        let write_pos = self.head();
         let available = write_pos.min(self.capacity);
         self.snapshot_samples(available)
     }
 
     /// Returns diagnostic information about the buffer.
     pub fn info(&self) -> RingBufferInfo {
-        let write_pos = self.write_pos.load(Ordering::Acquire);
+        let write_pos = self.head();
         let available = write_pos.min(self.capacity);
         let samples_per_second = self.sample_rate as f32 * self.channels as f32;
 
@@ -257,7 +421,7 @@ impl AudioRingBuffer {
 
     /// Returns the total number of samples written (monotonic counter).
     pub fn samples_written(&self) -> usize {
-        self.write_pos.load(Ordering::Acquire)
+        self.head()
     }
 
     /// Returns samples written since `since_pos`, clamped to capacity.
@@ -273,7 +437,7 @@ impl AudioRingBuffer {
     /// querying the current write position — callers can use the returned position
     /// as the next `since_pos` without losing samples.
     pub fn snapshot_since_with_pos(&self, since_pos: usize) -> (Vec<f32>, usize) {
-        let write_pos = self.write_pos.load(Ordering::Acquire);
+        let write_pos = self.head();
 
         if write_pos <= since_pos {
             return (Vec::new(), since_pos);
@@ -309,7 +473,7 @@ impl AudioRingBuffer {
     /// [`snapshot_since_with_pos`], this never reads past `until_pos`, which
     /// lets callers enforce a hard stop boundary even while capture continues.
     pub fn snapshot_range(&self, from_pos: usize, until_pos: usize) -> AudioRangeSnapshot {
-        let write_pos = self.write_pos.load(Ordering::Acquire);
+        let write_pos = self.head();
         let end_pos = until_pos.min(write_pos);
 
         if end_pos <= from_pos {
@@ -366,7 +530,7 @@ impl AudioRingBuffer {
     /// Uses an `f64` accumulator for precision over large windows.
     /// Returns `None` if no new samples exist since `since_pos`.
     pub fn rms_energy_since(&self, since_pos: usize, max_samples: usize) -> Option<f32> {
-        let write_pos = self.write_pos.load(Ordering::Acquire);
+        let write_pos = self.head();
 
         if write_pos <= since_pos {
             return None;
@@ -450,8 +614,260 @@ pub fn clamp_backfill_to_available(requested_seconds: f32, available_seconds: f3
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A loopback stream that, like WASAPI's, delivers 10 ms packets while
+    /// something plays and nothing at all otherwise, on a clock the test turns.
+    pub(crate) struct FakeLoopback {
+        pub buffer: SharedAudioRingBuffer,
+        clock: Arc<AtomicU64>,
+    }
+
+    impl FakeLoopback {
+        const PACKET: Duration = Duration::from_millis(10);
+
+        pub fn start(history_secs: f32, sample_rate: u32, channels: u16) -> Self {
+            let buffer = Arc::new(AudioRingBuffer::with_duration(
+                history_secs,
+                sample_rate,
+                channels,
+            ));
+            let loopback = Self {
+                buffer,
+                clock: Arc::new(AtomicU64::new(3_600_000_000_000)),
+            };
+            loopback.resume();
+            loopback
+        }
+
+        /// What `SystemAudioCapture::start` does once its stream is running.
+        pub fn resume(&self) {
+            let clock = Arc::clone(&self.clock);
+            self.buffer
+                .start_silence_fill(move || Duration::from_nanos(clock.load(Ordering::Relaxed)));
+        }
+
+        pub fn wait(&self, time: Duration) {
+            self.clock
+                .fetch_add(time.as_nanos() as u64, Ordering::Relaxed);
+        }
+
+        /// Delivers one packet of `level` whose last sample was captured
+        /// `late` ago.
+        fn deliver(&self, level: f32, late: Duration) {
+            let frames = self.buffer.sample_rate() as usize / 100;
+            let data = vec![level; frames * self.buffer.channels() as usize];
+            self.buffer
+                .begin_delivery(data.len(), Some(Self::PACKET + late));
+            self.buffer.write(&data);
+        }
+
+        pub fn play(&self, level: f32, time: Duration) {
+            for _ in 0..time.as_nanos() / Self::PACKET.as_nanos() {
+                self.wait(Self::PACKET);
+                self.deliver(level, Duration::ZERO);
+            }
+        }
+
+        fn seconds_at(&self, pos: usize) -> f32 {
+            pos as f32 / (self.buffer.sample_rate() as f32 * self.buffer.channels() as f32)
+        }
+    }
+
+    const fn secs(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+
+    fn assert_near(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() <= 0.1,
+            "expected {expected} s within 100 ms, got {actual} s"
+        );
+    }
+
+    /// Start of the first sample at `level`, in seconds since capture began.
+    fn heard_at(loopback: &FakeLoopback, level: f32) -> f32 {
+        let all = loopback.buffer.snapshot_all();
+        let first = loopback.buffer.samples_written() - all.len();
+        let index = all.iter().position(|&s| s == level).expect("level heard");
+        loopback.seconds_at(first + index)
+    }
+
+    #[test]
+    fn sound_after_a_silent_gap_keeps_its_time() {
+        for reads_during_gap in [false, true] {
+            let loopback = FakeLoopback::start(300.0, 1000, 2);
+            loopback.play(0.25, secs(5));
+            for _ in 0..600 {
+                loopback.wait(Duration::from_millis(100));
+                if reads_during_gap {
+                    loopback.buffer.samples_written();
+                }
+            }
+            loopback.play(0.5, secs(5));
+
+            assert_near(heard_at(&loopback, 0.25), 0.0);
+            assert_near(heard_at(&loopback, 0.5), 65.0);
+            assert_near(loopback.seconds_at(loopback.buffer.samples_written()), 70.0);
+            // Nothing that was played is lost, and the gap holds only silence.
+            let all = loopback.buffer.snapshot_all();
+            for level in [0.25, 0.5] {
+                assert_eq!(all.iter().filter(|&&s| s == level).count(), 10_000);
+            }
+            assert_eq!(
+                all.iter().filter(|&&s| s == 0.0).count(),
+                all.len() - 20_000
+            );
+        }
+    }
+
+    #[test]
+    fn silence_counts_while_it_is_still_going_on() {
+        let loopback = FakeLoopback::start(300.0, 1000, 2);
+        loopback.wait(secs(40));
+        assert_near(loopback.buffer.info().available_seconds, 40.0);
+
+        loopback.play(0.5, secs(5));
+        loopback.wait(secs(60));
+        assert!(loopback
+            .buffer
+            .snapshot(60.0 - 0.1)
+            .iter()
+            .all(|&s| s == 0.0));
+        assert_near(heard_at(&loopback, 0.5), 40.0);
+    }
+
+    /// A minute of unbroken sound whose callbacks run up to 60 ms late and then
+    /// catch up in a burst, with a reader polling throughout.
+    #[test]
+    fn late_callbacks_add_no_silence() {
+        let loopback = FakeLoopback::start(10.0, 1000, 1);
+        let mut waiting = 0;
+        for i in 0..6000u64 {
+            loopback.wait(FakeLoopback::PACKET);
+            waiting += 1;
+            loopback.buffer.samples_written();
+            if i * 7919 % 13 < 4 || waiting == 7 {
+                for late in (0..waiting).rev() {
+                    loopback.deliver(0.5, FakeLoopback::PACKET * late);
+                }
+                waiting = 0;
+            }
+        }
+        let delivered = (6000 - waiting as usize) * 10;
+        assert_eq!(loopback.buffer.samples_written(), delivered);
+        assert!(loopback.buffer.snapshot_all().iter().all(|&s| s == 0.5));
+    }
+
+    /// Four hours of unbroken sound from devices whose clocks run 0.1% slow
+    /// and fast: 14 s apart from the PC's clock by the end, and still no gap.
+    #[test]
+    fn a_long_steady_run_adds_no_silence() {
+        for packet_nanos in [10_010_000, 9_990_000] {
+            let loopback = FakeLoopback::start(10.0, 1000, 1);
+            for i in 0..1_440_000 {
+                loopback.wait(Duration::from_nanos(packet_nanos));
+                loopback.deliver(0.5, Duration::ZERO);
+                if i % 10 == 0 {
+                    loopback.buffer.samples_written();
+                }
+            }
+            assert_eq!(loopback.buffer.samples_written(), 14_400_000);
+        }
+    }
+
+    #[test]
+    fn errors_do_not_add_up_over_many_gaps() {
+        let loopback = FakeLoopback::start(300.0, 1000, 2);
+        let mut clock = 0.0;
+        for i in 0..500u64 {
+            let gap = Duration::from_millis(130 + i * 37 % 900);
+            loopback.wait(gap);
+            // Read while the next packet is already being captured.
+            loopback.wait(Duration::from_millis(9));
+            loopback.buffer.samples_written();
+            loopback.wait(Duration::from_millis(1));
+            loopback.deliver(0.5, Duration::ZERO);
+            clock += gap.as_secs_f32() + 0.01;
+            assert_near(
+                loopback.seconds_at(loopback.buffer.samples_written()),
+                clock,
+            );
+        }
+    }
+
+    #[test]
+    fn a_gap_longer_than_the_buffer_leaves_no_old_audio() {
+        for reads_during_gap in [false, true] {
+            let loopback = FakeLoopback::start(10.0, 1000, 2);
+            loopback.play(0.25, secs(10));
+            loopback.wait(secs(47));
+            if reads_during_gap {
+                loopback.buffer.samples_written();
+            }
+            loopback.play(0.5, secs(1));
+            let all = loopback.buffer.snapshot_all();
+            assert_eq!(all.len(), 20_000);
+            assert!(all.iter().all(|&s| s != 0.25));
+            assert_near(heard_at(&loopback, 0.5), 57.0);
+        }
+    }
+
+    #[test]
+    fn a_stopped_stream_freezes_and_a_restart_counts_the_time_down() {
+        let loopback = FakeLoopback::start(300.0, 1000, 2);
+        loopback.play(0.25, secs(5));
+        loopback.buffer.stop_silence_fill();
+        loopback.wait(secs(30));
+        assert_near(loopback.buffer.info().available_seconds, 5.0);
+
+        loopback.resume();
+        loopback.play(0.5, secs(1));
+        assert_near(heard_at(&loopback, 0.5), 35.0);
+    }
+
+    /// A callback and two readers racing over the edges of gaps: every sample
+    /// played must be read back once, in order, with only silence between.
+    #[test]
+    fn filling_while_sound_resumes_loses_and_repeats_nothing() {
+        const SAMPLES: usize = 200_000;
+        let buffer = Arc::new(AudioRingBuffer::new(1 << 23, 1000, 1));
+        let clock = Arc::new(AtomicU64::new(0));
+        let fill_clock = Arc::clone(&clock);
+        buffer
+            .start_silence_fill(move || Duration::from_millis(fill_clock.load(Ordering::Relaxed)));
+        let done = Arc::new(AtomicBool::new(false));
+        let readers: Vec<_> = (0..2)
+            .map(|_| {
+                let (buffer, done) = (Arc::clone(&buffer), Arc::clone(&done));
+                std::thread::spawn(move || {
+                    let (mut pos, mut heard) = (0, Vec::new());
+                    loop {
+                        let last = done.load(Ordering::Acquire);
+                        let (new, next) = buffer.snapshot_since_with_pos(pos);
+                        heard.extend(new.into_iter().filter(|&s| s != 0.0));
+                        pos = next;
+                        if last {
+                            return heard;
+                        }
+                    }
+                })
+            })
+            .collect();
+        for packet in 0..SAMPLES / 10 {
+            clock.fetch_add(if packet % 3 == 0 { 111 } else { 10 }, Ordering::Relaxed);
+            let data: Vec<f32> = (1..=10).map(|i| (packet * 10 + i) as f32).collect();
+            buffer.begin_delivery(data.len(), None);
+            buffer.write(&data);
+        }
+        done.store(true, Ordering::Release);
+        for reader in readers {
+            let heard = reader.join().unwrap();
+            assert_eq!(heard.len(), SAMPLES);
+            assert!(heard.iter().enumerate().all(|(i, &s)| s == (i + 1) as f32));
+        }
+    }
 
     #[test]
     fn test_new() {

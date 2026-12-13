@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- **Rewind works on a quiet Windows PC.** Windows sends no system audio while nothing plays, and YapStack skipped that time instead of counting it as silence. A Rewind with both sources on could come back short or empty, or reach back to much older system audio, and the other speaker's lines were stamped early after every quiet stretch. Mac is unchanged.
+
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.

@@ -981,6 +981,7 @@ The `AudioRingBuffer` is the performance-critical component:
 - **Producer** (audio callback): writes via `UnsafeCell`, stores `write_pos` with `Release`
 - **Consumer** (app thread): loads `write_pos` with `Acquire`, reads from buffer
 - **Monotonic counter**: `write_pos` never resets (wraps via modulo), enabling `snapshot_since()`
+- **Silence fill** (Windows system audio only): WASAPI loopback delivers nothing while nothing plays, so `start_silence_fill()` puts the buffer on the PC's clock. When more than 100 ms is missing, the next callback (`begin_delivery()`, placed by the packet's capture timestamp) or the next read, whichever comes first, writes the missing time as zeros. A read claims the gap with a compare-and-swap before zeroing it, so a callback never waits: if it loses the race it writes its packet after the claim. The clock leaves out sleep, when the mic buffer doesn't advance either. Other buffers never start a fill and have one writer.
 - **Bounded reads**: `snapshot_range(from, until)` reads only the requested half-open cursor range, caps to committed samples, and reports `overrun` when the ring buffer has already overwritten the requested start. Hard-stop finalization and bounded live draining use this instead of implicitly reading to the current write head.
 - **Per-buffer format**: Each ring buffer is created with its device's native sample rate and channel count. `start_mic()` does not mutate `AudioManager.config` — the buffer carries its own format. All extraction methods read each buffer's `sample_rate()` / `channels()` and deinterleave multi-channel data to mono before mixing or WAV export.
 - **Default config**: `capture_history_seconds` (Rust default 180, frontend default 300 via `bufferMaxSeconds`). Devices typically operate at 48kHz (mono for mic, stereo for system audio on macOS). Ring buffer size is calculated from the actual device rate. `DEFAULT_SAMPLE_RATE` (16kHz) in `yapstack_common::config` is a fallback when no buffer is active.
@@ -1011,8 +1012,8 @@ JSON-line protocol over stdin/stdout. Each message is a single JSON object follo
 
 ### Windows WASAPI notes
 
-- **System audio loopback** uses WASAPI event-driven loopback capture. When no application is producing audio, the loopback stream delivers zero packets — this is expected WASAPI behavior, not a stream error.
-- The stream health watchdog skips write-position stall detection for system audio on Windows to avoid false restart storms during silence. System streams rely solely on the cpal error callback flag for failure detection.
+- **System audio loopback** uses WASAPI event-driven loopback capture. When no application is producing audio, the loopback stream delivers zero packets — this is expected WASAPI behavior, not a stream error. The ring buffer counts that time as silence (see Ring Buffer Design), and mixed extraction waits for it so the saved file stays in step.
+- The stream health watchdog skips write-position stall detection for system audio on Windows, because filled silence advances the position even without a stream. System streams rely solely on the cpal error callback flag for failure detection.
 - Microphone privacy settings on Windows 10/11 can block desktop app access. Capture-start failures surface as `CaptureState::Error` with an error message visible in the title bar and via toast notification.
 
 ## Audio Playback
