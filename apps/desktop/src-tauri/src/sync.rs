@@ -9293,11 +9293,13 @@ mod tests {
                     .collect();
                 crate::db_service::run_migrations_list(&conn, &old).unwrap();
                 conn.execute_batch(
-                    "INSERT INTO sessions (id, title, source) VALUES ('s1', 'Long', 'Mic');
-                     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+                    "CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS
+                         (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999) SELECT i FROM n;
+                     INSERT INTO sessions (id, title, source)
+                         SELECT 's' || i, 'One', 'Mic' FROM n WHERE i < 5000;
                      INSERT INTO segments (id, session_id, source, text, audio_offset_seconds,
                          chunk_duration_seconds)
-                     SELECT 'g' || i, 's1', 'Mic', 'item ' || i || ' of the budget', i, 5 FROM n;",
+                     SELECT 'g' || i, 's' || (i / 4), 'Mic', 'item ' || i || ' of the budget', i, 5 FROM n;",
                 )
                 .unwrap();
             }
