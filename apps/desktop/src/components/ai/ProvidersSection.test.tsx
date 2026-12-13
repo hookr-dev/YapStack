@@ -553,6 +553,53 @@ describe("a removed provider's name", () => {
     expect(statuses()).toEqual(ALL_UNAVAILABLE);
   });
 
+  // Opening Connect on a local server looks for it at its default address.
+  it.each([
+    ["ollama", "Ollama", "http://127.0.0.1:11434/v1"],
+    ["lmstudio", "LM Studio", "http://127.0.0.1:1234/v1"],
+    ["llamacpp", "llama.cpp", "http://127.0.0.1:8080/v1"],
+  ] as const)("comes back with %s at its default address", async (kind, label, address) => {
+    seedNamed({ kind, label, model: "llama3" }, address);
+    render(<ProvidersSection />);
+    await remove(label);
+    expect(statuses()).toEqual(ALL_UNAVAILABLE);
+    fetchMock.mockResolvedValue(listed(["llama3"]));
+    await userEvent.click(screen.getByRole("button", { name: `Connect ${label}` }));
+    await screen.findByRole("dialog", { name: /^Use / });
+
+    expect(labels()).toEqual([label]);
+    expect(statuses()).toEqual(["ready", "ready", "ready"]);
+  });
+
+  it("isn't given back when the removed local server was at another address", async () => {
+    seedNamed({ kind: "ollama", label: "Ollama", model: "llama3" }, "http://10.0.0.5:11434/v1");
+    render(<ProvidersSection />);
+    await remove("Ollama");
+    fetchMock.mockResolvedValue(listed(["llama3"]));
+    await userEvent.click(screen.getByRole("button", { name: "Connect Ollama" }));
+    await screen.findByRole("dialog", { name: /^Use / });
+
+    expect(labels()).toEqual(["Ollama (2)"]);
+    expect(statuses()).toEqual(ALL_UNAVAILABLE);
+  });
+
+  it("isn't given to a local server connected at another address", async () => {
+    seedNamed({ kind: "ollama", label: "Ollama", model: "llama3" }, "http://127.0.0.1:11434/v1");
+    render(<ProvidersSection />);
+    await remove("Ollama");
+    fetchMock.mockRejectedValueOnce(new Error("refused")).mockResolvedValue(listed(["llama3"]));
+    await userEvent.click(screen.getByRole("button", { name: "Connect Ollama" }));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    await userEvent.click(screen.getByRole("button", { name: "Advanced" }));
+    await userEvent.clear(screen.getByLabelText("Address"));
+    await userEvent.type(screen.getByLabelText("Address"), "http://10.0.0.5:11434/v1");
+    await userEvent.click(again);
+    await screen.findByRole("dialog", { name: /^Use / });
+
+    expect(labels()).toEqual(["Ollama (2)"]);
+    expect(statuses()).toEqual(ALL_UNAVAILABLE);
+  });
+
   it("can't be taken by renaming another provider", async () => {
     seedNamed(SERVER, "http://10.0.0.5:8000/v1");
     const { settings, updateSettings } = useAppStore.getState();

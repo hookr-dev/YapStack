@@ -257,8 +257,8 @@ export interface AIConfig {
   defaultModel: ModelRef | null;
   usageDefaults: Record<ModelUsage, ModelChoice>;
   /**
-   * Providers removed while at an address other than their kind's fixed one.
-   * A choice that still names one must not resume at the fixed address.
+   * Providers removed while at an address other than their kind's default.
+   * A choice that still names one must not resume at the default address.
    */
   removedAtOtherAddress?: Pick<ModelRef, "kind" | "label">[];
   /**
@@ -295,12 +295,13 @@ export function findProvider(
 }
 
 /**
- * True for a cloud kind at its own address. Any provider there sends text to
- * the same company.
+ * True for a cloud or local kind at its unchanged default address, which
+ * always leads to the same company or stays on this computer.
+ * Custom servers have no default address.
  */
-export function isFixedCloudAddress(kind: AIProviderKind, baseUrl: string): boolean {
+export function isDefaultAddress(kind: AIProviderKind, baseUrl: string): boolean {
   const { group, defaultBaseUrl } = PROVIDER_KINDS[kind];
-  return group === "cloud" && baseUrl.trim().replace(/\/$/, "") === defaultBaseUrl;
+  return group !== "custom" && baseUrl.trim().replace(/\/$/, "") === defaultBaseUrl;
 }
 
 /**
