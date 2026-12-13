@@ -1064,7 +1064,8 @@ The relay rejects `POST /sync/push` and `POST /audio/presign` when the token's
 behind the same gate. A stolen password alone can no longer write to the relay.
 *Changed by the owner on 2026-12-13, not built yet:* a device can't download notes until it
 is approved. The relay will also refuse reads from devices that are not active, which
-reverses the part of this decision that leaves pull open (CRYPTO_SPEC §15, PD2). Decided the
+reverses the part of this decision that leaves pull open (CRYPTO_SPEC §15, PD2). This part
+is accepted on its own and is built first, as a separate pull request. Decided the
 same day: a paired computer needs no password of its own when the existing one confirms with
 a fingerprint, a face or the account password (PD1), and pairing for computers may ship
 before key rotation and a replaceable recovery code, while phones wait for both (PD8).

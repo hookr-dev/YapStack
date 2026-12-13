@@ -26,8 +26,9 @@
 > §10 session store on Windows, the unimplemented §4.3/§4.4 flows, the §7.5 recovery
 > gap). This spec stays normative for every construction it defines.
 >
-> **Draft in this file:** §15 (device pairing, amendment A11) is a proposal under review.
-> It is not normative and nothing in it is built.
+> **Draft in this file:** §15 (device pairing, amendment A11) is under review and nothing in
+> it is built. One part is accepted on its own: a device can't read before approval (PD2),
+> whose relay change goes ahead as a separate pull request.
 
 ---
 
@@ -1354,7 +1355,7 @@ the other by itself.
 | # | Question | Decision and reason |
 |---|---|---|
 | **PD1** | Does a paired device need the password, and if not, what protects T? | **No password on N, provided T makes an identity check that can't be skipped: a fingerprint or face, or the account password.** Each half depends on the other. Asking for the password on N would mean typing it into a device that was just pointed at a relay by a code, and a relay that receives `auth_key` can test guesses for weak passwords. The computer's login password or PIN must not count, because someone who watched it being typed would pass. **What this means in practice:** on Windows, and on a Mac without Touch ID, "no password" means typing it on the old computer instead of the new one. Windows can change only if a test shows its system prompt can be limited to biometrics. |
-| **PD2** | Can a device read anything before approval? | **No.** Pairing gives this by construction. For password sign-ins the relay must also refuse reads from devices that are not active. This reverses that part of the 2026-09-10 decision in SYNC_SPEC §15.B, and replaces "may pull/read" in §7.5 step 3 once it is built. The app must not describe it as protection from the relay itself. |
+| **PD2** | Can a device read anything before approval? | **No.** Pairing gives this by construction. For password sign-ins the relay must also refuse reads from devices that are not active. This reverses that part of the 2026-09-10 decision in SYNC_SPEC §15.B, and replaces "may pull/read" in §7.5 step 3 once it is built. It is accepted on its own, and its relay change does not wait for the rest of this section. The app must not describe it as protection from the relay itself. |
 | **PD8** | Must key rotation (§4.4) and a replaceable recovery code ship first? | **Pairing for computers may ship before them. Phones must wait for both.** Phones are lost more often, and phone sync does not exist yet, so this delays nothing. See §15.10. |
 
 **Settled by this design.** These change only if review finds a fault.
@@ -1363,7 +1364,7 @@ the other by itself.
 |---|---|---|
 | **PD3** | The code carries a one-time secret as well as the public key | A recording of the pairing then stays safe even if X25519 is broken later, as long as the recorder never saw the code. Everything else the relay stores depends only on symmetric keys and hashes for its secrecy, so without this, pairing would be the first place where breaking X25519 exposes the vault key. It costs 32 bytes |
 | **PD5** | Four digits, for a scan and for a link. This changes the two digits of the starting direction | Two more key presses turn 1 in 100 into 1 in 10,000. It matters most when a replaced code is read many times: 60 readings succeed 45% of the time against two digits and 0.6% against four. One length also removes the need for the code to say how it was delivered |
-| **PD6** | N always asks before sync can start, whether or not it has notes: "Does your other computer say **[this device's name]** was added?" | It is the only check on joining a stranger's account apart from the relay's host name, which a stranger can make look right. A new computer without notes needs it too, because everything written there later would go to the stranger |
+| **PD6** | N always asks before sync can start, whether or not it has notes: "Does your other computer say **[this device's name]** was added just now?" | It is the only check on joining a stranger's account apart from the relay's host name, which a stranger can make look right. A new computer without notes needs it too, because everything written there later would go to the stranger |
 | **PD7** | A paired device can sign in with its device key once, within 10 minutes of enrolment | A permanent device-key sign-in would let every device back in after a password change, which is meant to sign them out (A9) |
 
 PD4 is now part of PD1. Below, **identity check** means the check described there. If the
@@ -1406,18 +1407,18 @@ writes M2, M4 and M5. Each slot can be written once.
 |---|---|---|---|
 | 1 | T | The user opens Add device | T is active in its own verified roster, sync is on, the user passes the identity check, and the relay supports pairing |
 | 2 | T | Makes `session_id`, the key pair, `code_secret` and a random `r_T(32)`. Opens the mailbox, shows the code, starts a 5-minute limit | |
-| 3 | N | Reads the code and stops the scanner. Shows the relay's host name | The §15.3 rules. N has not used this `session_id` before. The user accepts the host. N is not signed in to another account |
+| 3 | N | Reads the code and stops the scanner. Shows the relay's host name | The §15.3 rules. N has not used this `session_id` before. The user accepts the host. N is not signed in, or it has a **kept session** that needs signing in again, for example after a password change elsewhere. It may then pair only with that same account (step 11) |
 | 4 | N → T | **M1**: first handshake message, empty payload | T: the handshake authenticates. This proves the sender had the code |
 | 5 | T → N | **M2**: second handshake message. Payload `c_T = SHA-256(LP("yapstack.pair.commit.v1", r_T))` | N: the handshake authenticates. This proves the sender holds T's private key |
 | 6 | N → T | N first saves its own `client_id` and device key, so a later attempt uses the same ones. **M3**: `LP(0x03, r_N(32), client_id, ed25519_pub, label, platform, device_sig)`. N shortens `label` to 64 bytes at a character boundary | T: lengths, `device_sig` valid (below), and `client_id` not already in the roster with another key. Control and direction characters are then removed from `label` |
 | 7 | T → N | **M4**: `LP(0x04, r_T)` | N: `SHA-256(LP("yapstack.pair.commit.v1", r_T))` equals `c_T` |
 | 8 | N | Shows the digits (§15.6) | Nothing is shown before step 7 passes |
 | 9 | T | Asks for "the number on the new device". If that device shows an error or no number, the user should cancel | The typed number equals T's own. One try |
-| 10 | T | Fetches and verifies the current roster as in §7.5, adds N with the key from **M3**, signs `counter + 1`, uploads it with the enrolment (§15.8). If N is already listed with the same key, its entry is kept and not repeated | The existing approval checks, and the relay accepted the upload. If the list changed meanwhile, T verifies the new one and retries once, as today. If the reply is lost, T reads the list again: if it is exactly the roster T signed, the upload worked; if not, T may retry once |
-| 11 | T → N | **M5**: the grant (§15.7) | N: shape and version. If N has an older anchor for this account, the grant must not contradict it or be older |
-| 12 | N | Signs in with its device key (§15.8) and checks the relay against the grant. Then saves the session with **sync off** and marked **not confirmed** | The §15.7 checks |
+| 10 | T | Fetches and verifies the current roster as in §7.5, adds N with the key from **M3**, signs `counter + 1`, uploads it with the enrolment (§15.8). If N is already listed with the same key, its entry is kept and not repeated | The existing approval checks, and the relay accepted the upload. If the list changed meanwhile, T verifies the new one and retries once, as today. If N belongs to another account, T sends the refusal below in place of M5 and ends the session. If the reply is lost, T reads the list again: if it is exactly the roster T signed, the upload worked; if not, T may retry once |
+| 11 | T → N | **M5**: the grant (§15.7) | N: shape and version. If N has an older anchor for this account, the grant must not contradict it or be older. If N has a kept session, the grant must be for that same account (below) |
+| 12 | N | Signs in with its device key (§15.8) and checks the relay against the grant. Then saves the new session with **sync off** and marked **not confirmed**. A kept session stays beside it until the user says yes | The §15.7 checks |
 | 13 | N → T | **M6**: `LP(0x06)`, sent before any question to the user | T shows "**[name]** was added". Without M6 it says setup did not finish, and offers to pair again or remove the device |
-| 14 | N | Asks the PD6 question. It names the relay and the email, and says how many notes are on this device and will be uploaded | Sync cannot be turned on until the answer is yes (below) |
+| 14 | N | Asks "Does your other computer say **[this device's name]** was added just now?" It names the relay and the email, and says how many notes are on this device and will be uploaded | Sync cannot be turned on until the answer is yes (below) |
 
 ```
 device_sig = Ed25519.sign(N_device_sk, LP("yapstack.pair.device.v1", h, client_id(16),
@@ -1430,22 +1431,48 @@ device_sig = Ed25519.sign(N_device_sk, LP("yapstack.pair.device.v1", h, client_i
 
 | Answer | Result |
 |---|---|
-| Yes, it says that | The session is marked confirmed and sync can start |
-| Not now, or the window is closed | N stays added with sync off. The question comes back before sync can be turned on. This is also the answer for someone who does not want to upload the notes yet |
-| No, it doesn't | N signs out and erases the session, vault key and anchor, and tells the user to make a new code. If the account was the user's own, its entry stays on the list and a new pairing reuses it |
+| **Yes, start sync** | The session is marked confirmed, replaces a kept one, and sync starts. N refreshes its access token first if it has run out |
+| **Not now**, or the window is closed | N stays added with sync off. The question comes back before sync can be turned on. This is also the answer for someone who does not want to upload the notes yet |
+| **No, it doesn't** | N signs out and erases everything this pairing created, then tells the user to make a new code (below) |
 
 T says so when M6 arrives, and its device list keeps showing the name, so the question can
 still be answered later. The check sits in the Rust command that starts sync, not only in the
-window. Once M6 has arrived the pairing is complete for T, whatever the answer is.
+window. Once M6 has arrived the pairing is complete for T, whatever the answer is. A session
+saved by an app from before pairing has no such mark and counts as confirmed.
+
+**What "No" erases.** The new session, its vault key and its anchor, and also N's device id
+and device key. A device id is unique across the whole relay and is now tied to the account N
+just joined, so keeping it would make every later pairing with the real account on that relay
+fail. N makes a new id and key for its next attempt. If the account was the user's own after
+all, the old entry stays in its device list until the user removes it there.
+
+"No" never erases or changes anything that was there before this pairing. Until the user
+says yes, the new anchor is kept with the unconfirmed session and not written over a saved
+one, so a stranger's values cannot replace the saved baseline. If N had a kept session, that
+session stays as it was, with its device id and key.
+
+**A kept session.** The grant is for the same account only if the relay address and
+`tenant_id` are the same and, at the same epoch, the vault key is the same. The vault key is
+what counts, because a relay can repeat an account's id, salt and email. If any of these
+differs, N stops before it signs in, saves nothing, and leaves the kept session untouched. It
+tells the user to sign out first if they want to change accounts.
+
+**A device id that belongs to another account.** This also happens without an attacker, when
+someone first signed up with another email by mistake. The relay refuses the upload with
+`device_other_account`, and T sends `LP(0x07, reason(1) = 0x01)` through the channel in place
+of M5. N then offers **Start again as a new device**, which discards its device id and key
+and asks for a new code. N does not offer this while it has a kept session, because that
+session needs the id.
 
 **If either side stops part-way:**
 
 | Stopped | State | What the user does |
 |---|---|---|
 | Before step 10 | Nothing changed. N has only its own device key | Make a new code |
+| T's upload was refused because N belongs to another account | Nothing changed on T's account | Choose "Start again as a new device" on N, then make a new code |
 | After the upload, before N has the grant | N is on the list without a key or a sign-in. It cannot read anything | Make a new code. The entry is reused |
 | After the grant, before step 12 is saved | Same. The grant was only in memory | Same |
-| After step 12, before M6 arrives | N is added with sync off. T says setup did not finish | Answer "No" and pair again, or check the device list on T |
+| After step 12, before M6 arrives | N is added with sync off. T says setup did not finish | Check the device list on T. If it shows this device, answer yes. Otherwise make a new code |
 | At the question | Added with sync off | Answer it later |
 
 Rules for the whole session:
@@ -1596,7 +1623,7 @@ Pairing needs a relay update. All changes are additive.
 
 | Change | Rules |
 |---|---|
-| `GET /sync/info` adds `pairing: 1` | A missing field means pairing is not supported |
+| `GET /sync/info` adds `pairing: 1` and `decline: 1` | A missing field means that feature is not supported. They are separate because Decline ships first |
 | `POST /pair/session` | Active device only, per-(tenant, IP) limit. Takes the `session_id`, and the current `auth_key` when T used the account password for the identity check. A new session replaces that device's previous one |
 | `PUT /pair/message`, `GET /pair/message` | One write per slot, at most 4 KiB. Writing the same bytes again succeeds, so a lost reply can be retried. Different bytes are refused. N needs only the session id, with per-IP limits. Writing T's slots needs the token of the device that opened the session. Reads wait up to 25 s |
 | `DELETE /pair/session` | T cancels |
@@ -1626,10 +1653,14 @@ signin_proof = Ed25519.sign(N_device_sk, LP("yapstack.pair.signin.v1", nonce(32)
 - **`enrol_proof`** is checked against T's stored key. Without it, a stolen 15-minute access
   token would be enough to enrol a device that keeps relay access for good.
 - **`signin_proof`** uses the single-use nonce from `POST /auth/login/begin` (A10). The relay
-  consumes the nonce and `pairing_grant_at` (valid 10 minutes, one use) while holding a lock
-  on the device row, requires that row to be `active`, checks the proof against the
-  **stored** key, and returns tokens bound to `client_id`, the tenant id, the
+  consumes the nonce and `pairing_grant_at` (valid 10 minutes, one use), requires the device
+  row to be `active`, checks the proof against the **stored** key, and returns tokens bound to `client_id`, the tenant id, the
   account email, `salt_enc` and the signed roster. It does not return a wrapped vault key.
+- **Lock order.** `pair/finish` locks the user row, then the device row, then the token rows,
+  and reads the grant and the status only after it holds the first two. This is the order
+  sign-in, refresh and password change use (#306). Locking only the device row is not enough:
+  a sign-in could then survive a password change that runs at the same moment. A password
+  change clears `pairing_grant_at` after it has locked the user row.
 - T never asks the relay for N's tokens. That would put N's credentials in T's hands and
   break the A10 rule that a token names the device that proved its key.
 
@@ -1668,7 +1699,11 @@ signin_proof = Ed25519.sign(N_device_sk, LP("yapstack.pair.signin.v1", nonce(32)
 **The notice on other devices.** Today a waiting device raises a lasting alert everywhere,
 because it is `pending`. A paired device is never `pending`, so that alert would not appear.
 Every other device of the account MUST therefore show "[name] was added to your account" when
-its verified roster lists a device that its last verified roster did not. The notice stays
+its verified roster lists a device that its last verified roster did not. For this each
+device reads and verifies the signed roster when sync starts and at least every 15 minutes
+while the app runs with sync on, and stores the members it saw. With nothing stored yet, as
+on the first read after an app update and on N's own first read, it stores the list and shows
+nothing. A device shows no notice for one it added itself. The notice stays
 until the user dismisses it, offers Review, and does not depend on the relay's device list. A
 relay can delay it by withholding the new roster, but cannot alter it.
 
@@ -1684,17 +1719,25 @@ Decline. It is not needed inside pairing, where cancelling on T does the same.
   removed, which asks for the password.
 - **What the relay does:** in one transaction, under the same roster lock as an approval, it
   changes a `pending` row to `revoked`, sets a new `declined_at`, clears any recovery grant
-  and one-time sign-in, and ends the device's sign-ins. If the device is already active the
+  and one-time sign-in, and ends the device's sign-ins. `declined_at` may be set only on a
+  `revoked` row. Whatever moves the row out of `revoked`, which is asking again, recovery or
+  pairing, clears it in the same statement, and a database constraint enforces this.
+  Otherwise one device that was declined and later paired would make the relay refuse every
+  later approval. If the device is already active the
   answer is 409 `already_approved`. The signed roster does not change, because a waiting
   device was never in it.
 - **Decline against approve:** the first one to commit wins. An ordinary approval that names
   a row with `declined_at` is refused with 409 `device_declined`. Pairing may still add that
   device.
 - **What the declined device sees:** "Your request was declined on another device", with Ask
-  again and Sign out. Its own notes stay on it. `GET /devices` marks its row `declined`, and
-  once its access token has run out the refresh answer gives the same reason, so a device
-  that was asleep is told too. Ask again is a new password sign-in. It makes a new waiting
-  request and clears `declined_at`.
+  again and Sign out. Its own notes stay on it. In `GET /devices` its `status` stays
+  `revoked` and a separate field, `declined: true`, says why. There must be no new `status`
+  text, because older apps treat everything except `revoked` and `pending` as approved and
+  would show a stranger as one of the user's devices. Once its access token has run out the
+  refresh answer gives the same reason, so a device that was asleep is told too. N ignores a
+  decline when the signed roster lists N with its own key, because then the relay's answer is
+  wrong. Ask again is a new password sign-in. It makes a new waiting
+  request.
 - **What the person who declined sees:** the request disappears on every device, with "If
   this wasn't you, change your password." Whoever asked knew it.
 - **Recovery is not blocked.** A declined device that uses the recovery code gets its grant
@@ -1741,6 +1784,7 @@ has the recovery code.
 | Case | Result |
 |---|---|
 | New T, old relay | "Update the relay to add devices this way." Password sign-in is offered as a separate choice, never started automatically |
+| New app, relay without `decline` | Decline is not shown. The request can be ignored, as today |
 | New relay, old apps | No change. They never see the new routes |
 | Old device already on the account | Accepts the new roster, because the roster format (§7.3) does not change. It sees the paired device like any other |
 | Old app as the new device | It cannot read the code. The user signs in with the password |
@@ -1783,23 +1827,23 @@ answer. It runs against the real client code.
 | **PC5** One handshake per code | Two new devices use one code at the same moment, in both orders. Exactly one gets M2. Repeat with a hostile relay that delivers both M1 messages to T |
 | **PC6** One try at the digits, and a wrong one shares nothing | All 9,999 wrong values against the comparison, and a sample through full sessions. No roster upload, no M5, and the right digits are refused afterwards |
 | **PC7** Closing, locking, sleeping or 5 minutes ends it on T | For each event at each step, a hostile relay keeps the mailbox open and delivers valid messages. T must not continue. Uses an injected clock |
-| **PC8** A replaced code wins only by chance, and reading it again adds no more than one guess | An attacker between T and N, allowed to choose values in any order the protocol permits, with a fixed seed. Run 100,000 sessions with the digits cut to two in the test, so there are enough wins to measure, and 1,000,000 with four digits and random hashes in place of handshakes. Success must be within 5 standard deviations of chance. Repeat with N reading the **same** code 60 times in one T session: N must refuse the second reading. Repeat with 60 **different** attacker codes: success must match 60 guesses. Against a build without the commitment the attacker must win more than 90% of the time, which shows the test can detect the flaw. Separately, a peer that **holds the code** and reveals an `r_T` that does not match its commitment must be refused, and N must show no digits |
+| **PC8** A replaced code wins only by chance, and reading it again adds no more than one guess | An attacker between T and N, allowed to choose values in any order the protocol permits, with a fixed seed. Run 100,000 sessions with the digits cut to two in the test, so there are enough wins to measure, and 1,000,000 with four digits and random hashes in place of handshakes. Success must be within 5 standard deviations of chance. Repeat with N reading the **same** code 60 times in one T session: N must refuse the second reading, also after N restarts. Repeat with 60 **different** attacker codes: success must match 60 guesses. Against a build without the commitment the attacker must win more than 90% of the time, which shows the test can detect the flaw. Separately, a peer that **holds the code** and reveals an `r_T` that does not match its commitment must be refused, and N must show no digits |
 | **PC9** T never signs a key the relay supplied | A hostile relay lists another key for N's `client_id`, and an extra device. The signed roster must hold only the old members and the M3 key |
 | **PC10** Nothing from one session works in another | Record a full session and replay each message, `device_sig`, `signin_proof` and `enrol_proof` in a second one. All are refused |
-| **PC11** Enrolment needs T's device key, and the one-time sign-in works once and dies with the device or the password | Real relay and Postgres. A valid token without `enrol_proof`, with another device's proof, or with an old counter is refused. `pair/finish` twice, after 10 minutes, with another key, and twice at once: one success at most. **Enrol, do not sign in, then remove the device: refused, also after it was approved again by password. Enrol, then change the password: refused.** `pair/finish` against a removal and against a password change at the same moment, stopped with hooks in both orders, leaves no usable sign-in |
+| **PC11** Enrolment needs T's device key, and the one-time sign-in works once and dies with the device or the password | Real relay and Postgres. A valid token without `enrol_proof`, with another device's proof, or with an old counter is refused. `pair/finish` twice, after 10 minutes, with another key, and twice at once: one success at most. **Enrol, do not sign in, then remove the device: refused, also after it was approved again by password. Enrol, then change the password: refused.** `pair/finish` against a removal and against a password change at the same moment, stopped with hooks in both orders, leaves no usable sign-in. Check the lock order itself: hold the user row in another transaction, and `pair/finish` must wait there before it locks the device row. A build that locks only the device row must fail the password-change race |
 | **PC12** Races leave one valid roster | Two pairings at once, and a pairing against the removal of T and of N, stopped at each step with hooks. The roster verifies, the counter moves by one each time, and a removed device is never active |
 | **PC13** Unfinished sessions are counted | A hostile relay drops three sessions after M3. The warning must appear before the fourth code, also after a restart. Three sessions that reached M6 and were left at the question must not cause it |
 | **PC14** No code without the identity check | Call the command directly, without the window, with the check failed, cancelled, unavailable and stale. No session is created. With a hostile relay that accepts every password, a wrong one must still fail. Check by hand on a Mac and on Windows that the login password or PIN is not accepted |
-| **PC15** Sync never starts on N without a yes to the step 14 question | With notes and without, on an attacker's relay that shows the user's own email. Call the command that starts sync directly while not confirmed, after "Not now", and after a restart: nothing is pushed or pulled, checked at the relay. After "No" no session, vault key or anchor is left. The question names this device, the relay, the email and the number of notes |
-| **PC16** N rejects a relay that disagrees with the grant | A hostile relay serves a validly signed older roster, a lower epoch, the same counter with another roster, another salt, tenant or email, and a roster without N. N stops and saves no session. The same email in other capitals must be accepted |
+| **PC15** Sync never starts on N without a yes to the step 14 question | With notes and without, on an attacker's relay that shows the user's own email. Call the command that starts sync directly while not confirmed, after "Not now", and after a restart: nothing is pushed or pulled, checked at the relay. After "No" no session, vault key or anchor is left. The question names this device, the relay, the email and the number of notes. After "No" on an attacker's account, pairing with the real account **on the same relay** works. "Yes" more than 15 minutes later, and after a restart, starts sync. A device whose id belongs to another account is offered "Start again as a new device", and pairing then works. A session saved by an earlier app syncs without the question |
+| **PC16** N rejects a relay that disagrees with the grant | A hostile relay serves a validly signed older roster, a lower epoch, the same counter with another roster, another salt, tenant or email, and a roster without N. N stops and saves no session. The same email in other capitals must be accepted. With a kept session for another account, including one whose `tenant_id`, salt and email the relay copied but whose vault key differs, N refuses the grant before signing in and the kept session is unchanged byte for byte. With one for the same account, "No" leaves it and its anchor unchanged |
 | **PC17** N gets the vault key only after digits and enrolment | Record the order of events over all flows. M5 never comes before both. A refused roster upload means no M5 |
 | **PC18** Only active devices can read (PD2) | Real relay: pull, completeness, stream, snapshot and audio with pending, revoked and device-less tokens give 403. A stream open during removal is closed. The test lists every route, so a new one must be classified |
 | **PC19** Secrets stay out of logs and storage | Pair with marked values for each secret, then search app logs, relay logs, the database, the settings and the crash report. Nothing is found |
 | **PC20** Old apps and relays fail clearly | The client against a relay without `pairing`, and the existing client test suite against the new relay. No automatic switch to password sign-in |
-| **PC21** Stopping at any point leaves a state the user can repair | Stop T and then N before and after every step of §15.4, by ending the process and by losing each reply. The result must match the "stops part-way" table: no device with a key that is not on the list, no saved session that skipped a check, and a new pairing finishes and leaves one entry for the device. Includes: the upload succeeds but its reply is lost, the same mailbox write sent twice, and M6 lost |
-| **PC22** Every other device is told about a new one | Pair with two other devices on the account, one of them offline. Each must show the notice when it next reads the list, keep it after a restart until dismissed, and show it when the relay's device list leaves the new device out. No notice on the device that did the pairing |
-| **PC23** Only an active device can decline, and only a waiting one | Real relay. A decline by a waiting, removed or device-less token is refused, and so is declining an active device or one in another account. After a decline the waiting device's access and refresh tokens cannot read or write notes. Decline and approve at the same moment, stopped with hooks in both orders: one wins, and the row and the signed roster agree |
-| **PC24** A declined device is told, and can ask again or recover | Decline it while it is online, and while it is asleep for longer than its access token lasts. Both times it shows the declined message and not "sign in again". Asking again makes one waiting request. Recovery with the code succeeds after a decline, and after a decline that lands during a recovery |
+| **PC21** Stopping at any point leaves a state the user can repair | Stop T and then N before and after every step of §15.4, by ending the process and by losing each reply. The result must match the "stops part-way" table: no device with a key that is not on the list, no saved session that skipped a check, and a new pairing finishes and leaves one entry for the device, except after "No", which makes a new device. Includes: the upload succeeds but its reply is lost, the same mailbox write sent twice, and M6 lost |
+| **PC22** Every other device is told about a new one | Pair with two other devices on the account, one of them offline. Each must show the notice when it next reads the list, keep it after a restart until dismissed, and show it when the relay's device list leaves the new device out. No notice on the device that did the pairing, on the new device's first read, or on the first read after an update from an app that stored no members. The relay adds the device while the other app stays open: the notice appears within 15 minutes, on an injected clock |
+| **PC23** Only an active device can decline, and only a waiting one | Real relay. A decline by a waiting, removed or device-less token is refused, and so is declining an active device or one in another account. After a decline the waiting device's access and refresh tokens cannot read or write notes. Decline and approve at the same moment, stopped with hooks in both orders: one wins, and the row and the signed roster agree. Decline a device, pair that same device, then approve a third one normally: the approval succeeds |
+| **PC24** A declined device is told, and can ask again or recover | Decline it while it is online, and while it is asleep for longer than its access token lasts. Both times it shows the declined message and not "sign in again". Asking again makes one waiting request. Recovery with the code succeeds after a decline, and after a decline that lands during a recovery. `declined_at` is empty after asking again and being approved, and after recovery. The device list code of the last released app, fed the new relay's answer, never shows a declined device as approved. A relay that claims a decline for a device in the signed roster is ignored. Without `decline` in `/sync/info` the button is not shown |
 
 Also required:
 
@@ -1807,7 +1851,8 @@ Also required:
   later from the iOS build of the same Rust code. One run of the vectors must come from an
   implementation that does not use `snow`.
 - **Fuzzing** of the code parser, M3 and the grant. They read data from outside.
-- **An independent review** of this section before any code, and of the code before release.
+- **An independent review** of the pairing and Decline parts of this section before their code
+  is written, and of all the code before release. The PD2 relay change does not wait for this.
 - **A test with people** who did not build it, including planted failures: someone else
   connected first, a wrong number, a stranger's link on a new computer without notes. If anyone
   adds the attacker's device or answers yes for the stranger's account, the design goes back
@@ -1883,7 +1928,22 @@ signin_proof          = 1bc32e5a691bf1d1bb08539666e845c89f9166d15d95d60fbc0ec7a3
                         bf8ad5e1e1d3c7f4cbd1cd2548eece803baae3fce98dc14cff399d0f
 ```
 
-### 15.15 References
+### 15.15 Build order
+
+Each step is its own pull request and is reviewed before the next one that depends on it.
+#306 and #320 merge first.
+
+1. Relay: reads need an approved device (PD2). Accepted, and can start now.
+2. Relay: Decline (§15.10).
+3. Shared crypto: the code, the channel, the digits and the test vectors (§15.3 to §15.7).
+4. Relay: pairing (§15.8).
+5. Desktop: Decline and the "a device was added" notice (§15.9, §15.10).
+6. Desktop: pairing, on Mac and Windows together. #298 merges before this, so that the sync
+   setup tests run on Windows.
+
+Phones follow only after key rotation and a replaceable recovery code (PD8).
+
+### 15.16 References
 
 - T. Perrin, *The Noise Protocol Framework*, revision 34: §7.5 and §7.7 (NK), §9 (psk), §11.2
   (handshake hash).
