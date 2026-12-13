@@ -351,6 +351,7 @@ pub fn run(
                     folder: a.folder,
                     limit: a.limit,
                     cursor: a.cursor,
+                    ..SearchQuery::default()
                 },
             )?;
             let mut ids: Vec<String> = page
