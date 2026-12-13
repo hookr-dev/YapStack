@@ -2689,6 +2689,11 @@ fn cutover_with_steps(
     db_service: &crate::db_service::DbServiceState,
     at_step: &dyn Fn(CutoverStep) -> Result<(), String>,
 ) -> Result<(), String> {
+    // Two runs would share the staging file and the journal. A second one (the setup dialog
+    // closed and opened again) waits here, then finds the work done in step 1.
+    static RUNNING: Mutex<()> = Mutex::new(());
+    let _only_run = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+
     // Step 1: idempotency gate. An already-CRR live DB just needs its legacy copy gone.
     // An INDETERMINATE probe refuses outright: re-running the cutover would swap the file
     // and zero the watermarks on a DB we cannot prove needs it.
@@ -9611,6 +9616,36 @@ mod tests {
         .expect("cutover");
         let hidden = library_value(&svc, "SELECT hidden FROM segments WHERE id = 'g1'");
         assert_eq!(hidden, 0);
+    }
+
+    #[test]
+    fn a_second_cutover_waits_for_the_first_and_finds_it_done() {
+        let (_dir, path, svc) = cutover_fixture();
+        let (started, second_started) = std::sync::mpsc::channel();
+        let second = std::cell::RefCell::new(None);
+        cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::AfterVacuum {
+                let (path, svc, started) = (path.clone(), svc.clone(), started.clone());
+                *second.borrow_mut() = Some(std::thread::spawn(move || {
+                    cutover_with_steps(&path, &svc, &|step| {
+                        let _ = started.send(step);
+                        Ok(())
+                    })
+                }));
+                // Time to overlap, if it's going to.
+                let overlap = second_started.recv_timeout(Duration::from_millis(200));
+                assert!(overlap.is_err(), "the second run reached {overlap:?}");
+            }
+            Ok(())
+        })
+        .expect("the first");
+        let second = second.take().unwrap().join().unwrap();
+        second.expect("the second");
+        let redone = second_started.try_recv();
+        assert!(redone.is_err(), "the second run reached {redone:?}");
+        assert!(crr_prepared(&path));
+        let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+        assert_eq!(sessions, 2);
     }
 
     /// Start the app's writer and the recording's own on threads of their own, and give them
