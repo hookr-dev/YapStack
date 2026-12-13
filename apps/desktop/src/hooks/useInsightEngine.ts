@@ -4,6 +4,7 @@ import {
   assembleTranscriptContext,
   isVisibleSegment,
   createAIClient,
+  describeAIRequestError,
 } from "@/lib/ai";
 import { resolveModel } from "@/lib/ai-config";
 import {
@@ -276,7 +277,8 @@ export function useInsightEngine() {
       } catch (e) {
         if (abort.signal.aborted) return;
         const msg = e instanceof Error ? e.message : String(e);
-        log.warn(`fire: LLM call failed — ${msg}`, "insights");
+        // The server's own text can repeat the transcript, so only the app's goes in the log.
+        log.warn(`fire: LLM call failed — ${describeAIRequestError(e)}`, "insights");
         erroredRef.current = true;
         state.setLiveInsightStatus("error");
         state.setLiveInsightError(msg);

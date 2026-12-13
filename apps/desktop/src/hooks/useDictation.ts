@@ -513,8 +513,8 @@ export function useDictation() {
               }
             } catch (aiErr) {
               if (abort.signal.aborted) return;
-              console.error("AI rewrite failed, delivering polished text:", aiErr);
               aiFailureReason = describeAIRequestError(aiErr);
+              console.error("AI rewrite failed, delivering polished text:", aiFailureReason);
             }
           }
         }
