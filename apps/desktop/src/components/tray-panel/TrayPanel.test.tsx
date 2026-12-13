@@ -290,15 +290,28 @@ describe("TrayPanel", () => {
     expect(screen.queryByRole("button", { name: /Record/ })).not.toBeInTheDocument();
   });
 
-  it("hides dictation text but keeps session titles and controls", async () => {
+  it("hides dictation text and session titles but keeps the controls", async () => {
     const user = userEvent.setup();
     await openPanel({ hideText: true });
     expect(screen.queryByText("Move the review to Thursday")).not.toBeInTheDocument();
     expect(screen.queryByText("Sounds good")).not.toBeInTheDocument();
-    expect(screen.getAllByLabelText("Text hidden")).toHaveLength(2);
-    expect(screen.getByText("Weekly sync")).toBeInTheDocument();
+    expect(screen.queryByText("Weekly sync")).not.toBeInTheDocument();
+    expect(screen.getAllByLabelText("Text hidden")).toHaveLength(3);
     await user.click(screen.getByRole("button", { name: "Show text" }));
     expect(emitted(EVENTS.TRAY_PANEL_SET_HIDE_TEXT)).toEqual([false]);
+  });
+
+  it("hides the title of the session being recorded", async () => {
+    const session = { id: "live", title: "Exit interview", startedAt: Date.now(), saving: false };
+    await openPanel(
+      { hideText: true, session, latest: null, recent: [] },
+      { state: "capture", title: "Recording" },
+    );
+    expect(screen.queryByText("Exit interview")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Text hidden")).toBeInTheDocument();
+
+    fire(EVENTS.TRAY_PANEL_SNAPSHOT, snapshot({ hideText: false, session, latest: null, recent: [] }));
+    expect(screen.getByText("Exit interview")).toBeInTheDocument();
   });
 
   it("offers the action a needs-you presence carries", async () => {

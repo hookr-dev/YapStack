@@ -96,10 +96,8 @@ function clockTime(at: number, now: number): string {
 }
 
 function ItemText({ item, hideText, words }: { item: TrayPanelItem; hideText: boolean; words: number }) {
-  if (hideText && item.kind === "dictation") {
-    return <RedactedText text={item.text} words={words} />;
-  }
-  return <>{item.text || "Untitled"}</>;
+  const text = item.text || "Untitled";
+  return hideText ? <RedactedText text={text} words={words} /> : <>{text}</>;
 }
 
 function Keycap({ children }: { children: ReactNode }) {
@@ -210,7 +208,14 @@ export function TrayPanelView({
   const outcomeFor = (item: TrayPanelItem) => (outcome?.id === item.id ? outcome : null);
   const latest = snapshot?.latest ?? null;
   const latestOutcome = latest ? outcomeFor(latest) : null;
-  const detail = recording ? session.title : presence?.detail;
+  const detail =
+    recording && session.title && hideText ? (
+      <RedactedText text={session.title} words={6} />
+    ) : recording ? (
+      session.title
+    ) : (
+      presence?.detail
+    );
 
   const capture = !snapshot ? (
     <p className="text-xs text-muted-foreground">Starting…</p>
