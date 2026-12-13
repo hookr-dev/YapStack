@@ -1063,19 +1063,36 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_word_matches_as_a_prefix() {
+    fn the_last_word_and_the_longer_words_of_a_short_query_match_as_prefixes() {
         let fx = Fixture::new();
-        meeting(&fx, "m", &["exporting the formats"]);
+        meeting(&fx, "m", &["the expense form is due"]);
         meeting(&fx, "n", &["expert formulas"]);
-        assert_eq!(ids(&fx, &View::default(), "expo"), ["m-0"]);
-        let hits = search(&fx, &View::default(), "expe form");
-        assert_eq!(hits.len(), 2);
-        assert!(hits.iter().all(|h| h.2 == Matched::AnyWord), "{hits:?}");
+        let all = |query: &str| {
+            let hits = search(&fx, &View::default(), query);
+            hits.into_iter()
+                .filter(|h| h.2 == Matched::AllWords)
+                .map(|h| h.1)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(all("expens form"), ["m-0"]);
+        assert_eq!(all("exp"), ["m-0", "n-0"]);
+        assert!(all("exp form").is_empty(), "too short to guess from");
         // However short, what is being typed decides between whole matches.
         meeting(&fx, "o", &["john", "ask john franks", "john"]);
         meeting(&fx, "p", &["john", "ask john", "john"]);
         assert_eq!(ids(&fx, &View::default(), "john f")[0], "o-1");
-        assert!(ids(&fx, &View::default(), "expe zzz").is_empty());
+        assert!(ids(&fx, &View::default(), "expert zzz") == ["n-0"]);
+    }
+
+    #[test]
+    fn german_compounds_and_endings_still_match() {
+        let fx = Fixture::new();
+        meeting(&fx, "both", &["hallo", "die Budgetplanung für den Kunden"]);
+        meeting(&fx, "one", &["das Budget", "Budget", "mehr Budget"]);
+        let hits = search(&fx, &View::default(), "budget kunde");
+        assert_eq!(hits[0].1, "both-1");
+        assert_eq!(hits[0].2, Matched::AllWords);
+        assert_eq!(hits[1].2, Matched::AnyWord);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ### Changed
 
-- AI apps that read your library find sessions from some of the words, even when the words are spread over a conversation. Sessions with every word still come first. Put a phrase in double quotes to rank exact matches first.
+- AI apps that read your library find sessions from some of the words, even when the words are spread over a conversation. A passage with every word still comes first. Put a phrase in double quotes to rank exact matches first.
 
 ### Fixed
 

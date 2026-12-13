@@ -47,6 +47,11 @@ const MAX_UNITS: usize = 32;
 /// first letter after a finished word doesn't match half the library.
 const MIN_PREFIX: usize = 3;
 
+/// In a short query every word does from this length: people shorten words, and
+/// German and Finnish put endings and whole words after them. In a long one the
+/// extra matches cost more time than they are worth.
+const MIN_PREFIX_WITHIN: usize = 4;
+
 /// One thing to look up, and what finding it counts towards.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Term {
@@ -101,11 +106,21 @@ impl Query {
             return None;
         }
 
+        let mut words: Vec<&str> = Vec::new();
+        for w in typed.iter().flatten() {
+            if !words.iter().any(|x| x.to_lowercase() == w.to_lowercase()) {
+                words.push(w);
+            }
+        }
+        let short = words.len() + phrases.iter().map(Vec::len).sum::<usize>() <= SHORT;
+
         let only_word = phrases.is_empty() && typed.len() == 1 && typed[0].len() == 1;
         let last = typed.last().and_then(|w| w.last()).copied();
         let is_prefix = |w: &str| {
             let is_last = last.is_some_and(|l| l.to_lowercase() == w.to_lowercase());
-            unspaced(w) || (is_last && (only_word || w.chars().count() >= MIN_PREFIX))
+            unspaced(w)
+                || (short && stem(w))
+                || (is_last && (only_word || (w.chars().count() >= MIN_PREFIX && !common(w))))
         };
 
         let mut q = Query::default();
@@ -116,18 +131,13 @@ impl Query {
             q.push_unit(quote(phrase), phrase.len() == 1, phrase[0]);
         }
         for (i, word) in typed.iter().enumerate() {
-            let star = i + 1 == typed.len() || unspaced(word[word.len() - 1]);
+            let star = i + 1 == typed.len()
+                || unspaced(word[word.len() - 1])
+                || (short && stem(word[word.len() - 1]));
             everything.push(format!("{}{}", quote(word), if star { "*" } else { "" }));
         }
         q.everything = everything.join(" ");
 
-        let mut words: Vec<&str> = Vec::new();
-        for w in typed.iter().flatten() {
-            if !words.iter().any(|x| x.to_lowercase() == w.to_lowercase()) {
-                words.push(w);
-            }
-        }
-        let short = words.len() + phrases.iter().map(Vec::len).sum::<usize>() <= SHORT;
         if !short && (words.iter().any(|w| !common(w)) || !phrases.is_empty()) {
             words.retain(|w| !common(w));
         }
@@ -199,6 +209,11 @@ fn common(word: &str) -> bool {
     COMMON.binary_search(&word.to_lowercase().as_str()).is_ok()
 }
 
+/// Whether `word` of a short query also matches longer words it starts.
+fn stem(word: &str) -> bool {
+    word.chars().count() >= MIN_PREFIX_WITHIN && !common(word)
+}
+
 fn quote(words: &[&str]) -> String {
     format!("\"{}\"", words.join(" "))
 }
@@ -222,14 +237,26 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_word_is_a_prefix_and_its_exact_form_counts_too() {
+    fn a_prefix_is_searched_with_its_exact_form() {
         assert_eq!(
-            exprs("export format"),
-            ["\"export\"", "\"format\"*", "\"format\""]
+            exprs("csv format"),
+            ["\"csv\"", "\"format\"*", "\"format\""]
         );
-        assert_eq!(everything("export format"), "\"export\" \"format\"*");
-        // A first letter after a finished word is not searched as a prefix.
-        assert_eq!(exprs("export f"), ["\"export\"", "\"f\""]);
+        assert_eq!(everything("csv format"), "\"csv\" \"format\"*");
+        // From four letters, earlier words of a short query too.
+        assert_eq!(
+            exprs("expens for"),
+            ["\"expens\"*", "\"expens\"", "\"for\""]
+        );
+        assert_eq!(everything("expens form"), "\"expens\"* \"form\"*");
+        assert_eq!(
+            everything("expens form for travel"),
+            "\"expens\" \"form\" \"for\" \"travel\"*"
+        );
+        // A first letter after a finished word is not searched as a prefix,
+        // nor is a common word: "the" starts a tenth of everything said.
+        assert_eq!(exprs("csv f"), ["\"csv\"", "\"f\""]);
+        assert_eq!(exprs("csv the"), ["\"csv\"", "\"the\""]);
         assert_eq!(exprs("f"), ["\"f\"*", "\"f\""]);
     }
 
@@ -294,7 +321,7 @@ mod tests {
         assert_eq!(everything("会议 預算"), "\"会议\"* \"預算\"*");
         assert_eq!(everything("会议、預算"), "\"会议 預算\"*");
         // A combining accent stays inside its word.
-        assert_eq!(everything("cafe\u{301} bar"), "\"cafe\u{301}\" \"bar\"*");
+        assert_eq!(everything("cafe\u{301} bar"), "\"cafe\u{301}\"* \"bar\"*");
     }
 
     #[test]
