@@ -193,24 +193,32 @@ to guess a weak password.
 
 ### What restoring a backup does to connected devices
 
-Restoring takes the relay back to the moment of the backup. The devices don't notice:
+Restoring takes the relay back to the moment of the backup. What happens next depends on the
+app version on each device.
 
-- Anything synced after the backup is gone from the relay, and **no device sends it again**.
-  It stays in the library of each device that already had it. A device added later never
-  gets it.
-- Each device carries on from where it was before. The relay gives new changes the numbers
-  of the lost ones, so a device can **skip other devices' new changes** until the relay
-  catches up with where it was.
+**Apps that recover from a restore** (the changelog entry is "Restoring your sync server from
+a backup no longer loses changes") notice it by themselves. They catch up again and send back
+the changes and recordings the relay lost. Open YapStack on every device after a restore, and
+leave it open until sync has caught up. A change is lost only if no updated device that has it
+ever syncs again.
+
+**Older apps don't notice:**
+
+- They **never send again** what the backup lost. It stays in their own library, and reaches
+  the relay only if an updated device has it too.
+- The relay gives new changes the numbers of the lost ones, so an older app can **skip other
+  devices' new changes**.
 - Sync shows **no error** and can say everything is up to date.
-- Some devices may be asked to sign in again. That doesn't repair any of this.
-- Password changes and device removals made after the backup are undone as well.
 
-There is no supported way to repair this yet, so:
+So update the app on every device, ideally before restoring. Keep the library of any device
+that can't be updated: it may hold the only copy of a change.
 
-- Restore over a relay in use only if its data is really lost. Run drills on a separate
-  stack, as above.
+With any version:
+
+- Password changes, and devices added or removed since the backup, have to be done again.
+- Some devices may be asked to sign in again.
 - Use the newest backup you have. With PITR, recover to the last moment before the failure.
-- Keep every device's library afterwards. One of them may hold the only copy of a change.
+- Run drills on a separate stack, as above, not over a relay in use.
 
 ## Two-device onboarding
 
