@@ -1,0 +1,2 @@
+### Fixed
+- **YapStack no longer asks for Screen Recording on every launch.** On a Mac it now asks only when you start a recording, or pick a capture source, that includes system audio, and never again once you've been asked. Until Screen Recording is allowed, Rewind and recordings use the microphone only, and a live recording says "System audio is off" with a button that opens the Screen Recording pane in System Settings. Your capture source setting stays as you chose it, and microphone-only users are never asked.
