@@ -2,7 +2,8 @@
 //!
 //! Every word is one unit that a passage, or a whole session, has or lacks.
 //! Quoted words are one unit, the exact phrase. Very common English words
-//! ("the", "what") don't count as units unless they are all there is.
+//! ("the", "what") don't count as units in a query longer than [`SHORT`]: in a
+//! short one, "May" or "IT" is as likely a name.
 
 /// FTS5 strings take any character but a double quote, so a word is safe once
 /// it is split at these and quoted. Other characters stay, for the tokenizer to
@@ -35,6 +36,9 @@ const COMMON: &[&str] = &[
     "this", "those", "to", "under", "us", "was", "we", "were", "what", "when", "where", "which",
     "who", "whom", "whose", "why", "will", "with", "would", "you", "your",
 ];
+
+/// How many words make a short query.
+const SHORT: usize = 3;
 
 /// A pasted paragraph is searched by this many distinct words.
 const MAX_UNITS: usize = 32;
@@ -123,7 +127,8 @@ impl Query {
                 words.push(w);
             }
         }
-        if words.iter().any(|w| !common(w)) || !phrases.is_empty() {
+        let short = words.len() + phrases.iter().map(Vec::len).sum::<usize>() <= SHORT;
+        if !short && (words.iter().any(|w| !common(w)) || !phrases.is_empty()) {
             words.retain(|w| !common(w));
         }
         words.truncate(MAX_UNITS - phrases.len());
@@ -165,6 +170,13 @@ impl Query {
             },
         });
         self.units += 1;
+    }
+
+    /// Whether a session with every unit spread over it comes before better
+    /// partial matches. A long meeting has all the words of a long question by
+    /// chance, so there it says little.
+    pub fn every_unit_first(&self) -> bool {
+        self.units <= SHORT
     }
 
     /// The bits of a match that has every unit.
@@ -229,6 +241,20 @@ mod tests {
             "\"what\" \"was\" \"the\" \"budget\"*"
         );
         assert_eq!(exprs("to be"), ["\"to\"", "\"be\""]);
+    }
+
+    #[test]
+    fn a_short_query_keeps_its_common_words() {
+        for (text, units) in [
+            ("May budget", 2),
+            ("ask Will Smith", 3),
+            ("the IT budget", 3),
+            ("\"pay rise\" may", 2),
+            ("may it be budget", 1),
+            ("\"the pay rise\" may", 1),
+        ] {
+            assert_eq!(Query::parse(text).unwrap().units, units, "{text}");
+        }
     }
 
     #[test]
