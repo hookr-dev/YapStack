@@ -61,6 +61,8 @@ pub enum AmbientAnchor {
 pub enum AmbientDisplay {
     /// A notched screen. The size is the black shape that covers the
     /// hardware notch, bezel overlap included, in points.
+    // Only macOS has notched displays.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Notch { width: f64, height: f64 },
     /// No notch: a floating pill hung off the menu bar or the taskbar.
     Pill { anchor: AmbientAnchor },
