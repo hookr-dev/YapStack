@@ -36,7 +36,7 @@ struct KeyboardStateStripTests {
     @Test func aRescuedDictationAndAFailureShareOneChip() {
         let state = KeyboardState()
         state.rescued = RescuedDictation(text: "Pick up milk.")
-        state.phase = .failed(.dictation(.transcription(.noSpeech)))
+        state.phase = .failed(.dictation(.transcription(.noSpeech, audio: .nothingToSave)))
         #expect(state.strip.lane == .rescued)
         #expect(state.strip.mic == .microphone)
     }

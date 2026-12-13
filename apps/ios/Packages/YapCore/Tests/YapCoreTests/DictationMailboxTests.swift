@@ -25,8 +25,8 @@ struct DictationMailboxTests {
     }
 
     @Test func preservesTheFailure() throws {
-        let result = DictationResult(requestID: UUID(), outcome: .failed(.transcription(.speechModelMissing)))
+        let result = DictationResult(requestID: UUID(), outcome: .failed(.transcription(.speechModelMissing, audio: .saved)))
         try mailbox.post(result)
-        #expect(mailbox.take(requestID: result.requestID)?.outcome == .failed(.transcription(.speechModelMissing)))
+        #expect(mailbox.take(requestID: result.requestID)?.outcome == .failed(.transcription(.speechModelMissing, audio: .saved)))
     }
 }

@@ -25,7 +25,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .dictation(.captureInProgress): "YapStack is recording."
         case .dictation(.microphoneUnavailable): "YapStack couldn't use the microphone."
         case .dictation(.interrupted): "Something else took the microphone."
-        case let .dictation(.transcription(failure)): "\(failure.reason)."
+        case let .dictation(.transcription(failure, _)): "\(failure.reason)."
         case .inKeyboard(.microphone): "The keyboard couldn't use the microphone."
         case .inKeyboard(.recognition): "The keyboard couldn't transcribe that."
         case .inKeyboard(.stoppedEarly): "Recording stopped early."
@@ -35,10 +35,12 @@ public enum KeyboardFailure: Equatable, Sendable {
 
     public var detail: String {
         switch self {
+        case .dictation(let failure) where failure.audio == .saved: "The audio is saved in YapStack."
+        case .dictation(let failure) where failure.audio == .notSaved: "The audio couldn't be saved."
         case .appNotRunning: "Open it, then come back."
         case .dictation(.captureInProgress): "Stop that recording to dictate."
         case .dictation(.microphoneUnavailable): "Open it to check."
-        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)), .dictation(.interrupted): "Try again."
+        case .dictation(.transcription(.noSpeech, _)), .dictation(.transcription(.recognitionFailed, _)), .dictation(.interrupted): "Try again."
         case .dictation(.transcription): "Open YapStack to fix it."
         case .inKeyboard(.microphone): "Dictate in YapStack instead."
         case .inKeyboard(.recognition), .inKeyboard(.stoppedEarly): "The audio is saved in YapStack."
@@ -52,15 +54,16 @@ public enum KeyboardFailure: Equatable, Sendable {
     /// label wraps to at most two lines there.
     public var stripLabel: String {
         switch self {
+        case .dictation(let failure) where failure.audio == .notSaved: "Audio not saved"
         case .appNotRunning: "YapStack not running"
         case .dictation(.captureInProgress): "Already recording"
         case .dictation(.interrupted): "Mic interrupted"
         case .dictation(.microphoneUnavailable), .inKeyboard(.microphone): "Mic unavailable"
-        case .dictation(.transcription(.noSpeech)): "No speech"
-        case .dictation(.transcription(.recognitionFailed)), .inKeyboard(.recognition): "Couldn't transcribe"
-        case .dictation(.transcription(.speechModelMissing)): "No speech model"
-        case .dictation(.transcription(.speechModelUnusable)): "Speech model failed"
-        case .dictation(.transcription(.appClosed)): "YapStack closed"
+        case .dictation(.transcription(.noSpeech, _)): "No speech"
+        case .dictation(.transcription(.recognitionFailed, _)), .inKeyboard(.recognition): "Couldn't transcribe"
+        case .dictation(.transcription(.speechModelMissing, _)): "No speech model"
+        case .dictation(.transcription(.speechModelUnusable, _)): "Speech model failed"
+        case .dictation(.transcription(.appClosed, _)): "YapStack closed"
         case .inKeyboard(.stoppedEarly): "Stopped early"
         case let .cannotDictateHere(blocker): blocker.handoffReason?.label ?? "Can't dictate here"
         }
@@ -69,7 +72,8 @@ public enum KeyboardFailure: Equatable, Sendable {
     public var action: Action {
         switch self {
         case .appNotRunning: .dictateInApp
-        case .dictation(.transcription(.noSpeech)), .dictation(.transcription(.recognitionFailed)), .dictation(.interrupted): .retry
+        case .dictation(let failure) where failure.audio == .saved: .openApp
+        case .dictation(.transcription(.noSpeech, _)), .dictation(.transcription(.recognitionFailed, _)), .dictation(.interrupted): .retry
         case .dictation: .openApp
         case .inKeyboard(.microphone): .dictateInApp
         case .inKeyboard: .openApp

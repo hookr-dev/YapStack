@@ -2,8 +2,9 @@ import Testing
 @testable import YapCore
 
 struct KeyboardFailureTests {
-    static let every: [KeyboardFailure] = [.appNotRunning, .dictation(.captureInProgress), .dictation(.microphoneUnavailable), .dictation(.interrupted)]
-        + TranscriptionFailure.allCases.map { .dictation(.transcription($0)) }
+    static let every: [KeyboardFailure] = [.appNotRunning, .dictation(.captureInProgress), .dictation(.microphoneUnavailable)]
+        + DictationAudio.allCases.map { .dictation(.interrupted(audio: $0)) }
+        + TranscriptionFailure.allCases.flatMap { failure in DictationAudio.allCases.map { .dictation(.transcription(failure, audio: $0)) } }
         + [.inKeyboard(.microphone), .inKeyboard(.recognition), .inKeyboard(.stoppedEarly)]
         + [.microphoneNotGranted, .recognizerUnavailable, .speechAssetNotInstalled, .lowMemory, .heldOffAfterFailures].map { .cannotDictateHere($0) }
 
@@ -21,11 +22,25 @@ struct KeyboardFailureTests {
     }
 
     @Test func actionsNameWhatTheyActOn() {
-        #expect(KeyboardFailure.dictation(.transcription(.noSpeech)).action.title == "Retry")
-        #expect(KeyboardFailure.dictation(.transcription(.noSpeech)).action.accessibilityLabel == "Retry dictation")
+        #expect(KeyboardFailure.dictation(.transcription(.noSpeech, audio: .nothingToSave)).action.title == "Retry")
+        #expect(KeyboardFailure.dictation(.transcription(.noSpeech, audio: .nothingToSave)).action.accessibilityLabel == "Retry dictation")
         #expect(KeyboardFailure.appNotRunning.action.title == "Open")
         #expect(KeyboardFailure.appNotRunning.action.accessibilityLabel == "Open YapStack")
         #expect(KeyboardFailure.inKeyboard(.recognition).action.accessibilityLabel == "Open YapStack")
+    }
+
+    @Test func anInterruptedDictationSaysItsAudioIsSavedAndOpensTheApp() {
+        let failure = KeyboardFailure.dictation(.interrupted(audio: .saved))
+        #expect(failure.stripLabel == "Mic interrupted")
+        #expect(failure.sentence == "Something else took the microphone. The audio is saved in YapStack.")
+        #expect(failure.action == .openApp)
+    }
+
+    @Test func audioThatCouldntBeSavedIsSaidInTheStripItself() {
+        for failure in [DictationFailure.interrupted(audio: .notSaved), .transcription(.recognitionFailed, audio: .notSaved)] {
+            #expect(KeyboardFailure.dictation(failure).stripLabel == "Audio not saved")
+            #expect(KeyboardFailure.dictation(failure).detail == "The audio couldn't be saved.")
+        }
     }
 
     @Test func aMissingMicrophoneSaysSoAndOpensTheAppOnlyWhenAsked() {

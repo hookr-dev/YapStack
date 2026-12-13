@@ -844,7 +844,7 @@ final class KeyboardViewController: UIInputViewController {
             dictation.discardCapture()
             deliver(text, startedPrivate: origin.startedInPrivateField)
         case .noSpeech:
-            state.phase = .failed(.dictation(.transcription(.noSpeech)))
+            state.phase = .failed(.dictation(.transcription(.noSpeech, audio: .nothingToSave)))
         case let .failed(failure):
             state.phase = .failed(.inKeyboard(failure))
         case .discarded:
@@ -1067,7 +1067,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
         guard let polished = pipeline.polish(raw, slot: slot, words: settings.words) else {
-            state.phase = .failed(.dictation(.transcription(.noSpeech)))
+            state.phase = .failed(.dictation(.transcription(.noSpeech, audio: .nothingToSave)))
             return
         }
         let input = RewriteInput(raw: raw, polished: polished, slot: slot, config: settings.config, startedInPrivateField: startedPrivate)

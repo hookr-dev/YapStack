@@ -37,7 +37,8 @@ public struct SealedAudioInbox: Sendable {
         self.directory = directory
     }
 
-    /// Where the keyboard leaves its own recordings for the app. Under Library, so a device's
+    /// Where the keyboard leaves its own recordings for the app, and the app leaves Keyboard
+    /// dictation audio that didn't become text. Under Library, so a device's
     /// App Group container listing shows it. Nil when the App Group is unreachable.
     public static func keyboardCaptures(fileManager: FileManager = .default) -> SealedAudioInbox? {
         AppGroup.containerURL(fileManager: fileManager)
@@ -56,6 +57,28 @@ public struct SealedAudioInbox: Sendable {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
         try manifest(for: audio.id).write(audio)
         return try SealedAudioWriter(handle: FileHandle(forWritingTo: url), audio: audio, manifest: manifest(for: audio.id))
+    }
+
+    /// Copies a recording in, already sealed. Throws without leaving a partial copy.
+    public func save(recordingAt url: URL, startedAt: Date) throws {
+        let file = try AVAudioFile(forReading: url)
+        let format = StreamingAudioConverter.speechFormat
+        guard
+            let converter = StreamingAudioConverter(from: file.processingFormat, to: format),
+            let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 65_536)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        let writer = try begin(SealedAudio(startedAt: startedAt, sampleRate: Int(format.sampleRate)))
+        do {
+            while file.framePosition < file.length {
+                try file.read(into: buffer)
+                try writer.append(PCMData.int16Bytes(converter.convert(buffer)))
+            }
+            try writer.append(PCMData.int16Bytes(converter.flush()))
+            try writer.seal()
+        } catch {
+            discard(writer.audio.id)
+            throw error
+        }
     }
 
     /// Captures another process can take: every sealed one, and any `recording` one whose

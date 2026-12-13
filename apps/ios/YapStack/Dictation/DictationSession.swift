@@ -17,7 +17,9 @@ final class DictationSession {
     private let transcription: TranscriptionScheduler
     @ObservationIgnored private let exchange: DictationExchange?
     @ObservationIgnored private let level = DarwinNotifyState(name: DictationSignal.level)
-    @ObservationIgnored private let input = DictationInput()
+    @ObservationIgnored private let input: any DictationMicrophone
+    /// Where audio that didn't become text goes, for the library to list and transcribe.
+    @ObservationIgnored private let inbox: SealedAudioInbox?
     @ObservationIgnored private var activity = CaptureActivity()
     @ObservationIgnored private var observers: [DarwinNotificationObserver] = []
     @ObservationIgnored private var timeout: Task<Void, Never>?
@@ -31,10 +33,14 @@ final class DictationSession {
     init(
         transcription: TranscriptionScheduler,
         exchange: DictationExchange? = DictationExchange(),
+        input: any DictationMicrophone = DictationInput(),
+        inbox: SealedAudioInbox? = .keyboardCaptures(),
         length: @escaping () -> DictationSessionLength = { DictationSessionLength(in: KeyboardPreference.shared) }
     ) {
         self.transcription = transcription
         self.exchange = exchange
+        self.input = input
+        self.inbox = inbox
         self.length = length
         // A session file left by a previous process describes a microphone nobody holds.
         exchange?.session.clear()
@@ -88,14 +94,15 @@ final class DictationSession {
         }
     }
 
-    /// Releases the microphone. A dictation in progress is dropped.
+    /// Releases the microphone. A dictation in progress is dropped; one already stopped still
+    /// posts its text.
     func end() {
-        guard state != nil else { return }
-        if state?.requestID != nil { discard() }
+        guard let state else { return }
+        if let id = state.requestID, state != .finishing(requestID: id) { discard() }
         timeout?.cancel()
         observers = []
         input.close()
-        state = nil
+        self.state = nil
         exchange?.session.clear()
         DarwinNotificationObserver.post(DictationSignal.sessionChanged)
         DictationSessionControl.reload()
@@ -114,7 +121,7 @@ final class DictationSession {
     }
 
     private func arm() async -> Bool {
-        guard await AVAudioApplication.requestRecordPermission() else { return false }
+        guard await input.requestPermission() else { return false }
         input.onInterruptionBegan = { [weak self] in self?.failInterruptedDictation() }
         do {
             try input.open()
@@ -191,35 +198,51 @@ final class DictationSession {
         startLevel()
     }
 
-    private func stop() {
-        guard let id = state?.requestID, let duration = input.stopWriting() else { return }
+    func stop() {
+        guard let id = state?.requestID, let take = input.stopWriting() else { return }
         stopLevel()
         publish(.finishing(requestID: id))
-        activity.update(.saved(duration: duration, transcript: .transcribing))
+        activity.update(.saved(duration: take.duration, transcript: .transcribing))
         Task {
             let url = audioURL(for: id)
             let outcome: DictationResult.Outcome
             do throws(TranscriptionFailure) {
                 outcome = .transcribed(try await transcription.transcribe(audioAt: url, lane: .urgent))
+                try? FileManager.default.removeItem(at: url)
             } catch {
-                outcome = .failed(.transcription(error))
+                let isSilent = error == .noSpeech && take.peak < InKeyboardOutcome.voicedPeak
+                outcome = .failed(.transcription(error, audio: isSilent ? drop(url) : save(take, at: url)))
             }
-            try? FileManager.default.removeItem(at: url)
             post(DictationResult(requestID: id, outcome: outcome))
             guard state == .finishing(requestID: id) else { return }
             becomeReady()
         }
     }
 
-    /// iOS took the microphone mid-dictation. What was kept is incomplete, so the keyboard is told
-    /// why instead of getting text that reads as the whole dictation, or no speech.
+    /// iOS took the microphone mid-dictation. The audio is incomplete, so it goes to the library and
+    /// the keyboard is told why, instead of getting text that reads as the whole dictation.
     private func failInterruptedDictation() {
-        guard let id = state?.requestID, state != .finishing(requestID: id) else { return }
-        discard()
-        post(DictationResult(requestID: id, outcome: .failed(.interrupted)))
+        guard let id = state?.requestID, let take = input.stopWriting() else { return }
+        stopLevel()
+        let audio = save(take, at: audioURL(for: id))
+        becomeReady()
+        post(DictationResult(requestID: id, outcome: .failed(.interrupted(audio: audio))))
     }
 
-    private func discard() {
+    /// The temporary file goes only once its copy is sealed.
+    private func save(_ take: DictationTake, at url: URL) -> DictationAudio {
+        guard take.duration > 0 else { return drop(url) }
+        guard let inbox, (try? inbox.save(recordingAt: url, startedAt: take.startedAt)) != nil else { return .notSaved }
+        try? FileManager.default.removeItem(at: url)
+        return .saved
+    }
+
+    private func drop(_ url: URL) -> DictationAudio {
+        try? FileManager.default.removeItem(at: url)
+        return .nothingToSave
+    }
+
+    func discard() {
         guard let id = state?.requestID else { return }
         _ = input.stopWriting()
         stopLevel()
@@ -261,17 +284,40 @@ final class DictationSession {
     }
 }
 
+/// What one dictation recorded, from start to Stop or an interruption.
+struct DictationTake {
+    var startedAt = Date()
+    var duration: TimeInterval = 0
+    /// The loudest sample.
+    var peak: Float = 0
+}
+
+/// The microphone a session holds and the file it writes each dictation to.
+protocol DictationMicrophone: AnyObject, Sendable {
+    /// Runs on the main actor when an interruption begins, as for a call.
+    var onInterruptionBegan: @MainActor () -> Void { get set }
+    var isPaused: Bool { get set }
+    /// The smoothed level of the audio being kept, or 0 when nothing is.
+    var level: Double { get }
+    func requestPermission() async -> Bool
+    func open() throws
+    func close()
+    func startWriting(to url: URL) throws
+    /// Closes the file and returns what it holds, or nil if nothing was being written.
+    func stopWriting() -> DictationTake?
+}
+
 /// The microphone input. While open it holds the microphone and discards every buffer unless a
 /// file is being written. Its state is shared between the main actor and AVAudioEngine's tap
 /// queue (not the real-time render thread), so a lock is fine here.
-private final class DictationInput: @unchecked Sendable {
+private final class DictationInput: DictationMicrophone, @unchecked Sendable {
     private let log = Logger(subsystem: "dev.yapstack.app", category: "dictation-session")
     private let engine = AVAudioEngine()
     private let lock = NSLock()
     private var file: AVAudioFile?
     private var buffers = 0
+    private var take = DictationTake()
     private var sessionObservers: [NSObjectProtocol] = []
-    /// Runs on the main actor when an interruption begins, as for a call.
     var onInterruptionBegan: @MainActor () -> Void = {}
     private var paused = false
     private var envelope = LevelEnvelope()
@@ -281,9 +327,12 @@ private final class DictationInput: @unchecked Sendable {
         set { lock.withLock { paused = newValue } }
     }
 
-    /// The smoothed level of the audio being kept, or 0 when nothing is.
     var level: Double {
         lock.withLock { file == nil || paused ? 0 : envelope.level }
+    }
+
+    func requestPermission() async -> Bool {
+        await AVAudioApplication.requestRecordPermission()
     }
 
     func open() throws {
@@ -343,18 +392,20 @@ private final class DictationInput: @unchecked Sendable {
         lock.withLock {
             self.file = file
             buffers = 0
+            take = DictationTake()
             paused = false
             envelope = LevelEnvelope()
         }
     }
 
-    /// Closes the file and returns the seconds it holds, or nil if nothing was being written.
-    func stopWriting() -> TimeInterval? {
+    func stopWriting() -> DictationTake? {
         lock.withLock {
             defer { file = nil }
             guard let file else { return nil }
             log.notice("dictation kept \(self.buffers, privacy: .public) buffers, engine running \(self.engine.isRunning, privacy: .public)")
-            return Double(file.length) / file.processingFormat.sampleRate
+            take.duration = Double(file.length) / file.processingFormat.sampleRate
+            file.close()
+            return take
         }
     }
 
@@ -363,6 +414,7 @@ private final class DictationInput: @unchecked Sendable {
             guard let file, !paused else { return }
             try? file.write(from: buffer)
             buffers += 1
+            take.peak = max(take.peak, PCMData.peak(buffer))
             guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return }
             var sum: Float = 0
             for index in 0..<Int(buffer.frameLength) { sum += samples[index] * samples[index] }

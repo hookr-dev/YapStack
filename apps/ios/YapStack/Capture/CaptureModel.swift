@@ -286,8 +286,9 @@ final class CaptureModel {
         play(.discarded)
     }
 
-    /// Takes what the keyboard recorded but didn't turn into text (it was killed, or its
-    /// recognizer failed) and lists each as a keyboard recording, transcribed here.
+    /// Takes what the keyboard or Keyboard dictation recorded but didn't turn into text (it was
+    /// killed or interrupted, or recognition failed) and lists each as a keyboard recording,
+    /// transcribed here.
     func pickUpKeyboardCaptures(from inbox: SealedAudioInbox? = .keyboardCaptures()) {
         guard let inbox else { return }
         for audio in inbox.pending() {

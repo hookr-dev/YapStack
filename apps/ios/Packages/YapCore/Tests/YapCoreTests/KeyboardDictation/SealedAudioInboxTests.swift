@@ -80,4 +80,35 @@ struct SealedAudioInboxTests {
         }
         #expect(read == pcm)
     }
+
+    /// A microphone-format recording: Float32 at 48 kHz, a 440 Hz tone.
+    private func recording(frames: Int) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "recording-\(UUID().uuidString).caf")
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)))
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for i in 0..<frames { buffer.floatChannelData![0][i] = 0.5 * sin(Float(i) * 2 * .pi * 440 / 48_000) }
+        try file.write(from: buffer)
+        return url
+    }
+
+    @Test func aSavedRecordingIsSealedWhole() throws {
+        try inbox.save(recordingAt: recording(frames: 150_000), startedAt: t0)
+        let saved = try #require(inbox.pending(now: t0).first)
+        #expect(saved.state == .sealed)
+        #expect(saved.startedAt == t0)
+        #expect(saved.sampleRate == 16_000)
+        #expect(abs(inbox.frameCount(saved.id) - 50_000) <= 1)
+        let pcm = try Data(contentsOf: inbox.pcmURL(for: saved.id))
+        let loudest = pcm.withUnsafeBytes { $0.bindMemory(to: Int16.self).map { abs(Int($0)) }.max() ?? 0 }
+        #expect((15_000...17_500).contains(loudest))
+    }
+
+    @Test func aRecordingThatCantBeReadThrowsAndLeavesNothing() {
+        #expect(throws: (any Error).self) {
+            try inbox.save(recordingAt: inbox.directory.appending(path: "missing.caf"), startedAt: t0)
+        }
+        #expect(inbox.pending(now: t0 + 3_600).isEmpty)
+    }
 }
