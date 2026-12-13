@@ -5386,6 +5386,7 @@ pub async fn start_live_transcription(
     dictation_owns_mic: tauri::State<'_, super::transcription::DictationOwnsMicState>,
     restart_intent_inbox: tauri::State<'_, RestartIntentInbox>,
     live_session_present: tauri::State<'_, LiveSessionPresent>,
+    presence: tauri::State<'_, super::presence::PresenceHubState>,
     app_handle: AppHandle,
     mut config: LiveTranscriptionConfig,
 ) -> Result<LiveTranscriptionStartResult, CommandError> {
@@ -5926,6 +5927,7 @@ pub async fn start_live_transcription(
                     let mut slots = live_state_for_finalizer.lock().await;
                     *slots.slot_mut(runtime_source_kind) = RuntimeSlot::Idle;
                 }
+                super::presence::signal_edge(&ctx_guard.app_handle);
 
                 // Final step: signal the broker that no live session owns audio
                 // state. Session-only — dictation runtimes don't touch this flag.
@@ -5951,6 +5953,7 @@ pub async fn start_live_transcription(
         });
     }
     starting_revert_guard.disarm();
+    presence.signal_edge();
 
     Ok(LiveTranscriptionStartResult {
         effective_start_epoch_ms,
@@ -5963,6 +5966,7 @@ pub async fn stop_live_transcription(
     live_state: tauri::State<'_, LiveTranscriptionState>,
     audio_state: tauri::State<'_, AudioManagerState>,
     restart_intent_inbox: tauri::State<'_, RestartIntentInbox>,
+    presence: tauri::State<'_, super::presence::PresenceHubState>,
     kind: Option<LiveSourceKind>,
 ) -> Result<(), CommandError> {
     // Tauri/Specta can't fill a missing invoke arg from a Rust `default`
@@ -6016,6 +6020,7 @@ pub async fn stop_live_transcription(
     let stop_tx = runtime.controller.stop_tx.take();
     *slot = RuntimeSlot::Stopping(runtime);
     drop(guard);
+    presence.signal_edge();
 
     if let Some(tx) = stop_tx {
         let positions = {

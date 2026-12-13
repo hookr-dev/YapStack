@@ -58,7 +58,7 @@ describe("deriveSyncDisplay — device approval ceremony (§7.5)", () => {
     });
     expect(d.state).toBe("waiting-approval");
     expect(d.label).toBe("Waiting for approval");
-    expect(d.tone).toBe("amber");
+    expect(d.tone).toBe("attention");
     expect(d.icon).toBe("device-alert");
     expect(d.motion).toBe(false);
   });
@@ -134,7 +134,7 @@ describe("deriveSyncDisplay — connection health short-circuits sync phase", ()
       });
       expect(d.state).toBe("unreachable");
       expect(d.label).toBe("Can't reach relay");
-      expect(d.tone).toBe("amber");
+      expect(d.tone).toBe("attention");
       expect(d.icon).toBe("cloud-off");
       expect(d.motion).toBe(false);
     },
@@ -170,7 +170,7 @@ describe("deriveSyncDisplay — connection health short-circuits sync phase", ()
     });
     expect(d.state).toBe("unreachable");
     expect(d.label).toBe("Can't reach relay");
-    expect(d.tone).toBe("amber");
+    expect(d.tone).toBe("attention");
     expect(d.icon).toBe("cloud-off");
     expect(d.tooltip).toBe("Can't reach relay.example.com");
   });
@@ -196,7 +196,7 @@ describe("deriveSyncDisplay — auth expired", () => {
     const d = derive({ status: status({ phase: "auth_expired" }) });
     expect(d.state).toBe("auth-expired");
     expect(d.label).toBe("Sign in again to sync");
-    expect(d.tone).toBe("amber");
+    expect(d.tone).toBe("attention");
     expect(d.icon).toBe("cloud-alert");
   });
 
@@ -353,7 +353,7 @@ describe("deriveSyncDisplay — crypto-quarantine honesty (§11.3, the FINDING)"
       }),
     });
     expect(d.state).toBe("quarantined");
-    expect(d.tone).toBe("amber");
+    expect(d.tone).toBe("attention");
     expect(d.icon).toBe("cloud-alert");
     expect(d.motion).toBe(false);
     expect(d.label).toBe("Synced — 3 changes unreadable");
@@ -437,7 +437,7 @@ describe("deriveSyncDisplay — crypto-quarantine honesty (§11.3, the FINDING)"
       }),
     });
     expect(d.state).toBe("quarantined");
-    expect(d.tone).toBe("amber");
+    expect(d.tone).toBe("attention");
     expect(d.label).toBe("Synced — 2 changes unreadable");
   });
 });

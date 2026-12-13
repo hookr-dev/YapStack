@@ -1,0 +1,5 @@
+### Added
+- **The welcome checklist shows each permission's real state.** When the mic, Screen Recording, Accessibility or System Events is turned off for YapStack, its row says what to do and has a button that opens that exact page in System Settings. On Windows the mic row opens the microphone privacy page when Windows is blocking the mic. Coming back to YapStack re-checks, so the row updates as soon as you've changed the setting.
+- **Paste asks for help instead of failing.** On a Mac, if Accessibility isn't allowed or System Events is turned off, dictation copies your words instead of pasting them, the bubble says "Paste needs permission · copied", and a "Show me how" button opens the welcome at the paste row.
+- **The status card's mic problem links to the privacy page** when the OS has turned the mic off for YapStack, rather than to audio settings.
+- This computer's sound can be allowed from the welcome. If macOS needs YapStack to restart before it applies, the row says so and offers "Quit and reopen".

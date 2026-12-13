@@ -20,7 +20,7 @@ Skip everything else until a task forces it.
 | Transcription engines | `crates/yapstack-transcription-sidecar/src/engines/` (`parakeet.rs`) |
 | Tauri command layer | `apps/desktop/src-tauri/src/commands/` |
 | Live transcription loop | `apps/desktop/src-tauri/src/commands/live_transcription.rs` |
-| DB migrations | `apps/desktop/src-tauri/src/db.rs` |
+| DB migrations | `crates/yapstack-schema/src/migrations.rs` |
 | Frontend Zustand store | `apps/desktop/src/stores/appStore.ts` |
 | AI chat tools | `apps/desktop/src/lib/ai-tools.ts` |
 | Settings UI | `apps/desktop/src/components/settings/` |
@@ -48,7 +48,7 @@ When uncertain, `git grep -n <symbol>` from repo root.
 
 ### Adding a database column
 
-1. Update `apps/desktop/src-tauri/src/db.rs` migration list — append a new versioned migration. Don't edit existing migrations.
+1. Update the migration list in `crates/yapstack-schema/src/migrations.rs` — append a new versioned migration. Don't edit existing migrations.
 2. If the migration must run before `tauri-plugin-sql` initialization, add it to `db::ensure_runtime_schema()`.
 3. Update the frontend type in `apps/desktop/src/lib/db.ts`.
 4. Add a test that exercises the new column.

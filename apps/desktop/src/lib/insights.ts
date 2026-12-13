@@ -17,6 +17,8 @@
  * Insight tick, Insight fire, Insight result, Insight overlay, Insight backfill).
  */
 
+import type { ModelChoice } from "./ai";
+
 /** Cadence preset for an Insight's trigger — a *rhythm*, orthogonal to content.
  *  The three named tiers form a monotonic tempo scale and resolve to a fixed
  *  {@link TriggerConfig} from {@link TRIGGER_PRESETS}; `"custom"` uses the four
@@ -59,7 +61,7 @@ export interface Insight {
   id: string; // uuid
   name: string; // user label, duplicates allowed
   type: InsightType; // what it extracts (template origin of the prompt)
-  profileId: string | null; // → AI Profile id; null = unconfigured
+  model: ModelChoice; // "inherit" follows the Live insights default
   prompt: string; // user-editable system prompt
   trigger: InsightTrigger; // cadence — when this Insight fires
 }
@@ -298,7 +300,7 @@ export function buildInsight(name: string): Insight {
     id: crypto.randomUUID(),
     name: name.trim() || "New Insight",
     type: "custom",
-    profileId: null,
+    model: "inherit",
     prompt: "",
     trigger: { preset: "balanced", ...TRIGGER_PRESETS.balanced },
   };

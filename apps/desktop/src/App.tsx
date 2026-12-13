@@ -6,10 +6,12 @@ import { useAppStore } from "@/stores/appStore";
 import type { ThemeMode } from "@/stores/appStore";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useDictation } from "@/hooks/useDictation";
+import { usePolishLexicon } from "@/hooks/usePolishLexicon";
 import { useRecordingIndicator } from "@/hooks/useRecordingIndicator";
 import { useInsightEngine } from "@/hooks/useInsightEngine";
 import { useInsightOverlayController } from "@/hooks/useInsightOverlayController";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
+import { usePresenceClaims } from "@/hooks/usePresenceClaims";
 import { DictationBubble } from "@/components/DictationBubble";
 import { RecordingIndicator } from "@/components/RecordingIndicator";
 import { InsightOverlay } from "@/components/InsightOverlay";
@@ -46,10 +48,12 @@ function MainApp() {
   const theme = useAppStore((s) => s.settings.theme);
   useGlobalShortcuts();
   useDictation();
+  usePolishLexicon();
   useRecordingIndicator();
   useInsightEngine();
   useInsightOverlayController();
   useUpdateCheck();
+  usePresenceClaims();
 
   // Apply theme on mount and when setting changes
   useEffect(() => {

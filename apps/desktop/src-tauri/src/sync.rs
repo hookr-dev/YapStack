@@ -1948,7 +1948,7 @@ fn cutover_staging_path(live_db: &Path) -> PathBuf {
 /// Path of the durable cutover journal. Its presence at boot means a cutover was
 /// interrupted and must be recovered before the DB is opened.
 fn cutover_journal_path(live_db: &Path) -> PathBuf {
-    live_db.with_file_name("yapstack.db.cutover-journal")
+    live_db.with_file_name(yapstack_schema::paths::CUTOVER_JOURNAL_FILE)
 }
 
 const CUTOVER_JOURNAL_VERSION: u32 = 1;
@@ -2639,9 +2639,8 @@ fn cutover_with_fault(
         let conn = db.conn();
         schema::crr_migrate(conn).map_err(|e| format!("crr_migrate: {e}"))?;
         // (Bug fix) crr_migrate CRRifies whatever column shape the live copy currently
-        // has — on a fresh device that is the base-migration shape (13-col segments,
-        // 6-col chat_messages) because the frontend's runtime ALTERs (db.ts) had not
-        // yet added speaker_id / the chat_messages columns before cutover ran. Apply the
+        // has — on a device whose ledger skipped the column migrations (v13, v14, v31)
+        // that is the base-migration shape (13-col segments, 6-col chat_messages). Apply the
         // codified out-of-band ALTERs through the crsql alter dance NOW, while the table
         // is CRR but before it becomes live, so those columns are CRR-tracked instead of
         // being added later by a bare (and swallowed) frontend ALTER that desyncs the
@@ -8532,11 +8531,11 @@ mod tests {
     }
 
     /// Build a live DB through the REAL db_service migration runner (all migrations,
-    /// fresh) and seed a couple of rows — WITHOUT the frontend's out-of-band
-    /// speaker_id ALTER. `add_speaker_id` mimics a long-lived dev DB whose frontend
-    /// already patched segments.speaker_id in (the Mac-shaped 14-column divergence).
+    /// fresh) and seed a couple of rows. `speaker_id: false` drops v31's column again,
+    /// giving the 13-column `segments` of a DB from before v31 that never had the
+    /// renderer's patch (the shape the R8 cutover bug hit).
     fn migration_chain_fixture(
-        add_speaker_id: bool,
+        speaker_id: bool,
     ) -> (
         tempfile::TempDir,
         PathBuf,
@@ -8545,8 +8544,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("yapstack.db");
         let svc = crate::db_service::DbService::open(&path).expect("open service");
-        if add_speaker_id {
-            svc.execute("ALTER TABLE segments ADD COLUMN speaker_id INTEGER", &[])
+        if !speaker_id {
+            svc.execute("ALTER TABLE segments DROP COLUMN speaker_id", &[])
                 .unwrap();
         }
         svc.execute(
@@ -8563,26 +8562,30 @@ mod tests {
         (dir, path, std::sync::Arc::new(svc))
     }
 
-    /// R8 regression: a FRESH-install live DB built purely by the migration chain has a
-    /// 13-column `segments` (speaker_id is a frontend runtime patch, not a migration).
+    /// R8 regression: a pre-v31 live DB built by the migration chain alone has a
+    /// 13-column `segments` (speaker_id was a renderer runtime patch then).
     /// The hardcoded rebuild expected 14 columns and crashed cutover with
     /// `segments__crr_rebuild has 14 columns but 13 values were supplied`. The derived
     /// rebuild must follow the live 13-column shape. This test — built through the REAL
     /// db_service runner, not a hand-written fixture — is the one that would have caught
-    /// today's bug.
+    /// that bug.
     #[test]
-    fn cutover_fresh_migration_chain_no_speaker_id_succeeds() {
+    fn cutover_migration_chain_without_speaker_id_succeeds() {
         let (_dir, path, svc) = migration_chain_fixture(false);
-        // Precondition: the migration chain leaves segments at 13 columns, no speaker_id.
+        // Precondition: segments at 13 columns, no speaker_id.
         let cols = svc
             .select("SELECT name FROM pragma_table_info('segments')", &[])
             .unwrap();
-        assert_eq!(cols.len(), 13, "fresh migration chain: 13-column segments");
+        assert_eq!(
+            cols.len(),
+            13,
+            "pre-v31 migration chain: 13-column segments"
+        );
         assert!(
             !cols
                 .iter()
                 .any(|r| r["name"] == serde_json::json!("speaker_id")),
-            "fresh migration chain must NOT carry speaker_id"
+            "pre-v31 migration chain must NOT carry speaker_id"
         );
 
         assert!(!crr_prepared(&path));
@@ -8633,16 +8636,16 @@ mod tests {
         );
     }
 
-    /// R8 Mac-shaped divergence: a dev DB whose schema DIFFERS from the fresh chain by
-    /// the runtime-patched 14th column (segments.speaker_id) must ALSO cut over cleanly.
-    /// Dynamic derivation makes this automatic — the same code path adapts to 14 columns.
+    /// R8 Mac-shaped divergence: a DB with the 14th column (segments.speaker_id, from
+    /// v31 or the pre-v31 renderer patch) must ALSO cut over cleanly. Dynamic
+    /// derivation makes this automatic — the same code path adapts to 14 columns.
     #[test]
-    fn cutover_dev_db_with_speaker_id_succeeds() {
+    fn cutover_db_with_speaker_id_succeeds() {
         let (_dir, path, svc) = migration_chain_fixture(true);
         let cols = svc
             .select("SELECT name FROM pragma_table_info('segments')", &[])
             .unwrap();
-        assert_eq!(cols.len(), 14, "dev DB: 14-column segments");
+        assert_eq!(cols.len(), 14, "14-column segments");
         assert_eq!(cols[13]["name"], serde_json::json!("speaker_id"));
 
         let pre = synced_table_row_counts(&path).unwrap();
@@ -8784,12 +8787,12 @@ mod tests {
 
     /// A `CreateSyncTable` of `shares` (the stand-in for a table added after cutover) with
     /// the given SQL.
-    fn shares_migration(sql: &'static str) -> crate::db::Migration {
-        crate::db::Migration {
+    fn shares_migration(sql: &'static str) -> yapstack_schema::Migration {
+        yapstack_schema::Migration {
             version: 990,
             description: "test: create sync table",
             sql,
-            kind: crate::db::MigrationKind::CreateSyncTable { table: "shares" },
+            kind: yapstack_schema::MigrationKind::CreateSyncTable { table: "shares" },
             schema_effects: &[],
         }
     }
@@ -8983,6 +8986,62 @@ mod tests {
         // Second run is a no-op (idempotency gate) — no error, still CRR.
         perform_cutover(&path, &svc).expect("second cutover is a no-op");
         assert!(crr_prepared(&path));
+    }
+
+    /// Gate G2 (ADR 0009): an agent reader issues calls the whole time the CRR cutover
+    /// runs. The cutover completes, or aborts cleanly and succeeds on retry; no row is
+    /// lost; and the reader only ever gets the library or "updating".
+    #[test]
+    fn cutover_completes_while_an_agent_reads() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use yapstack_library::{Error, Library, SessionQuery, View};
+
+        let (_dir, path, svc) = cutover_fixture();
+        let pre = all_user_table_row_counts(&path).unwrap();
+        let library = Library::new(&path);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (first_call, first_call_done) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn({
+            let library = library.clone();
+            let stop = stop.clone();
+            move || {
+                let (mut read, mut updating) = (0, 0);
+                while !stop.load(Ordering::Acquire) {
+                    match library.list_sessions(&View::default(), &SessionQuery::default()) {
+                        Ok(page) => {
+                            assert_eq!(page.items.len(), 2, "the reader sees the whole library");
+                            read += 1;
+                        }
+                        Err(Error::Updating) => updating += 1,
+                        Err(e) => panic!("the reader got {e}"),
+                    }
+                    if read + updating == 1 {
+                        first_call.send(()).unwrap();
+                    }
+                }
+                (read, updating)
+            }
+        });
+        first_call_done.recv().unwrap();
+
+        let mut aborted = 0;
+        while let Err(e) = perform_cutover(&path, &svc) {
+            assert!(
+                e.starts_with("cutover could not quiesce"),
+                "only the checkpoint may abort: {e}"
+            );
+            aborted += 1;
+            assert!(aborted < 20, "the cutover never got past the reader: {e}");
+        }
+        stop.store(true, Ordering::Release);
+        reader.join().unwrap();
+
+        assert!(crr_prepared(&path));
+        assert_eq!(all_user_table_row_counts(&path).unwrap(), pre);
+        let after = library
+            .list_sessions(&View::default(), &SessionQuery::default())
+            .expect("the reader works on the CRR database");
+        assert_eq!(after.items.len(), 2);
     }
 
     #[test]

@@ -72,7 +72,7 @@ export function InsightSwitcher({
         data-tauri-drag-region="false"
       >
         {slots.length === 0 ? (
-          <p className="px-3 py-3 text-center text-[10px] text-muted-foreground">
+          <p className="px-3 py-3 text-center text-2xs text-muted-foreground">
             No enabled insights. Configure in Settings → AI → Insights.
           </p>
         ) : (

@@ -179,7 +179,7 @@ app-layer passes reinstate what was stripped after each converged merge:
 
 ### 4.3 Schema evolution on a CRR database
 
-Migrations (`db.rs`) carry a `kind` (ADR 0006 §1). On a CRR database the runner
+Migrations (`yapstack-schema`) carry a `kind` (ADR 0006 §1). On a CRR database the runner
 (`db_service::apply_migration`) treats them as follows; on a non-CRR database every kind
 is applied plainly.
 
@@ -871,7 +871,7 @@ onboarding completes.
 ## 11. Versioning and evolution
 
 - **Additive-only schema changes between releases** (decision report §6.2). A new
-  synced column must be added in `db.rs` migrations (wrapped through `crsql_alter` on a
+  synced column must be added in `yapstack-schema` migrations (wrapped through `crsql_alter` on a
   CRR DB by `run_migrations`) **and** registered in `OUT_OF_BAND_ALTERS`. A new synced
   table is a `CreateSyncTable` migration (§4.3) and ships gated (§4.1, §9.3); it never
   bumps `SYNC_SCHEMA_VERSION`.

@@ -36,7 +36,7 @@
         "title": "YapStack - Dictation",
         "url": "index.html?window=dictation",
         "width": 220,
-        "height": 96,
+        "height": 104,
         "visible": false,
         "resizable": false,
         "decorations": false,
@@ -106,7 +106,7 @@
     "createUpdaterArtifacts": "v1Compatible",
     "active": true,
     "targets": "all",
-    "externalBin": ["binaries/yapstack-transcription-sidecar"],
+    "externalBin": ["binaries/yapstack-transcription-sidecar", "binaries/yapstack-mcp"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

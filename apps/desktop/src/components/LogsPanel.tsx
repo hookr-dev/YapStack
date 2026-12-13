@@ -30,14 +30,14 @@ type LevelStyle = {
 
 const LEVEL_STYLES: Record<LogEntry["level"], LevelStyle> = {
   ERROR: {
-    row: "bg-red-500/10",
-    level: "text-red-500",
-    message: "text-red-500/90",
+    row: "bg-destructive/10",
+    level: "text-destructive",
+    message: "text-destructive/90",
   },
   WARN: {
-    row: "bg-yellow-500/[0.07]",
-    level: "text-yellow-500",
-    message: "text-yellow-200",
+    row: "bg-muted/60",
+    level: "font-semibold text-foreground",
+    message: "text-foreground",
   },
   INFO: {
     row: "",
@@ -253,7 +253,7 @@ export function LogsPanel() {
       <div
         ref={viewportRef}
         onScroll={onScroll}
-        className="h-[260px] divide-y divide-border/40 overflow-y-auto border-t border-border px-1 py-1 font-mono text-[10px] leading-4"
+        className="h-[260px] divide-y divide-border/40 overflow-y-auto border-t border-border px-1 py-1 font-mono text-2xs leading-4"
       >
         {entries.length === 0 ? (
           <div className="text-muted-foreground/60">No log entries yet.</div>
@@ -264,7 +264,7 @@ export function LogsPanel() {
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="h-6 gap-1 px-2 text-[10px] text-muted-foreground"
+                  className="h-6 gap-1 px-2 text-2xs text-muted-foreground"
                   onClick={loadOlder}
                   disabled={loadingOlder}
                 >
@@ -280,7 +280,7 @@ export function LogsPanel() {
         )}
       </div>
       <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2">
-        <span className="text-[10px] text-muted-foreground">
+        <span className="text-2xs text-muted-foreground">
           {entries.length} {entries.length === 1 ? "entry" : "entries"}
         </span>
         <div className="flex items-center gap-1">

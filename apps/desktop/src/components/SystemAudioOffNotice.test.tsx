@@ -9,14 +9,10 @@ import {
   tauriWebviewWindowMock,
   tauriSqlMock,
   tauriCommandsMock,
-  tauriOpenerMock,
 } from "@/test/tauri-mocks";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { commands } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
-import {
-  SCREEN_CAPTURE_SETTINGS_URL,
-  type ScreenCapturePermission,
-} from "@/lib/screen-capture-permission";
+import type { ScreenCapturePermission } from "@/lib/screen-capture-permission";
 import type { CaptureSourceDto } from "@/lib/types";
 import { SystemAudioOffNotice } from "./SystemAudioOffNotice";
 
@@ -26,7 +22,6 @@ vi.mock("@tauri-apps/api/window", () => tauriWindowMock());
 vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
 vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
 vi.mock("@tauri-apps/plugin-sql", () => tauriSqlMock());
-vi.mock("@tauri-apps/plugin-opener", () => tauriOpenerMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
 vi.mock("@aptabase/tauri", () => ({
   trackEvent: vi.fn().mockResolvedValue(undefined),
@@ -53,7 +48,7 @@ describe("SystemAudioOffNotice", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Open System Settings" }),
     );
-    expect(openUrl).toHaveBeenCalledWith(SCREEN_CAPTURE_SETTINGS_URL);
+    expect(commands.openPrivacySettings).toHaveBeenCalledWith("ScreenRecording");
   });
 
   it("just asked this launch: says reopening brings system audio back", () => {

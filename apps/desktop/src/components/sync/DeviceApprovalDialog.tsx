@@ -97,7 +97,7 @@ export function DeviceApprovalDialog({
               {formatFingerprint(device.fingerprint)}
             </p>
             {rosterFingerprint && (
-              <p className="mt-1.5 text-[10px] text-muted-foreground">
+              <p className="mt-1.5 text-2xs text-muted-foreground">
                 {formatSecurityCode(rosterFingerprint, vaultKeyEpoch)}
               </p>
             )}

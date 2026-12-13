@@ -16,6 +16,9 @@ yapstack/
 │   ├── yapstack-transcription-sidecar/  # Standalone Parakeet inference binary
 │   ├── yapstack-crypto/           # E2E primitives: AEAD envelopes, KDFs, roster signing, KATs
 │   ├── yapstack-sync/             # Sync engine: CRDT capture/merge, outbox, audio blobs, transport
+│   ├── yapstack-schema/           # Local SQLite schema: migration list, open policy, read-only open
+│   ├── yapstack-library/          # Read-only queries over the local library, for agent access
+│   ├── yapstack-mcp/              # Read-only stdio MCP server binary over yapstack-library
 │   ├── yapstack-server/           # Self-hostable blind relay (axum + Postgres + MinIO)
 │   └── yapstack-entitlements/     # Typed quantitative limits (Limit::Unlimited | Max) + admin contract
 ├── apps/
@@ -23,8 +26,10 @@ yapstack/
 │       ├── src/                # React frontend
 │       └── src-tauri/          # Tauri backend (commands, state management)
 └── scripts/
-    ├── build-sidecars.sh                  # Wrapper: builds every sidecar worker
+    ├── build-sidecars.sh                  # Wrapper: builds every bundled binary
     ├── build-transcription-sidecar.sh     # Build the transcription sidecar for target triples
+    ├── build-mcp-server.sh                # Build and stage yapstack-mcp for target triples
+    ├── staging.sh                         # Shared helpers for staging binaries into binaries/
     └── download-test-fixtures.sh
 ```
 
@@ -37,6 +42,7 @@ yapstack-desktop
 ├── yapstack-transcription
 │   └── yapstack-common
 ├── yapstack-common
+├── yapstack-schema
 └── (feature `sync`) yapstack-sync
     ├── yapstack-crypto
     └── yapstack-common
@@ -44,6 +50,10 @@ yapstack-desktop
 
 yapstack-transcription-sidecar (standalone binary)
 └── yapstack-common
+
+yapstack-mcp (standalone binary, bundled beside the app)
+└── yapstack-library (read-only queries, no Tauri)
+    └── yapstack-schema
 
 yapstack-server (standalone binary, the relay)
 ├── yapstack-common
@@ -62,6 +72,30 @@ Shared types used across all crates. No business logic.
 - `types.rs` — Domain types (`CaptureState`, `CaptureSource`, `PermissionStatus`, `EngineKind`, etc.). `TranscriptSegment` carries an optional `speaker_id` for Parakeet+Sortformer output. IPC protocol (`SidecarRequest`, `SidecarResponse`) is engine-agnostic; `Transcribe` carries an optional `diarization: bool`.
 - `engines.rs` — Static `engine_catalogue()` exposing `EngineDescriptor { kind, display_name, languages, supports_diarization }` per engine (one entry today: Parakeet). Single source of truth for engine capabilities + supported languages, consumed by both backend validation and the frontend (via the `get_engine_catalogue` Tauri command).
 - `hallucination.rs` — Two-tier filler/outro pattern tables: `is_always_reject(text)` (canned outros, dropped at any confidence) and `is_marginal_reject(text)` (short fillers, dropped only at low confidence by the caller).
+
+### yapstack-schema
+The local `yapstack.db` schema (ADR 0014). Pure Rust on `rusqlite`; no Tauri. Depended on by the desktop app, and later by the agent-access read layer and the iOS build.
+- `migrations.rs` — `migrations()`, the numbered migration list, with `Migration`, `MigrationKind` and `SchemaObject`. The desktop runner (`db_service::run_migrations`) applies them and records each in `_sqlx_migrations` (`SQLX_MIGRATIONS_DDL`).
+- `lib.rs` — the open policy: `apply_pragmas` (WAL, `foreign_keys`, `BUSY_TIMEOUT`), and `open_read_only` for processes other than the app, which refuses a database migrated past `newest_version()`.
+
+### yapstack-library
+Read-only queries over `yapstack.db` for processes other than the app (ADR 0009). Every call opens its own connection through `open_read_only`, with a 2 s busy timeout and a 3 s call budget, and drops it before returning. It refuses to open during the sync cutover swap.
+- `view.rs` — `View`: the kinds a client sees, whether pasted or copied dictations and raw dictation text are included, and hidden folders with their descendants. Applied as SQL predicates inside every query.
+- `sessions.rs`, `search.rs`, `transcript.rs`, `notes.rs`, `dictations.rs`, `status.rs` — the bounded, paged queries. Search goes through the FTS5 tables; `EXPLAIN QUERY PLAN` tests pin index use.
+- `time.rs` — `Window`: `when` keywords and ISO bounds in local time, echoed back with each result.
+- `markdown.rs` — note HTML to Markdown; segment pills become `[seg:ID]`.
+- `fts.rs`, `speakers.rs` — the FTS escaping and speaker-label rules the app's TypeScript also implements; `vectors/*.json` run in both cargo and vitest.
+- `fixture.rs` (feature `fixture`) — a migrated library on disk for tests.
+- `agents.rs` — `Access`: reads the app-owned `agents.json` (master switch, default view, per-client views) and fails closed when it is missing, unreadable or of another version.
+
+### yapstack-mcp
+The `yapstack-mcp` stdio MCP server (ADR 0009). It ships as a second `externalBin` beside the transcription sidecar (`Contents/MacOS/` on macOS, the install directory on Windows) and speaks MCP, not the sidecar IPC. Each AI app launches its own copy with `--client <id>`. It opens no port and links no HTTP, TLS or socket crate (`scripts/check-mcp-no-network.sh`, run in CI).
+- `server.rs` — the `rmcp` handler. Every request re-reads `agents.json`; when access is off only `yapstack_status` is listed, with no prompts or resources. A watcher checks the file every 2 s and sends the tool, prompt and resource `list_changed` notifications. Library calls run on the blocking pool.
+- `tools.rs` — the six read-only tools: names, descriptions, argument schemas (unknown arguments are refused) and their mapping onto `yapstack-library`. Responses are capped at 100,000 characters.
+- `prompts.rs` — seven prompts (`recap-day`, `last-meeting`, …), each a request in the person's voice naming the tools to use. A prompt is listed only when the view holds a kind it needs.
+- `resources.rs` — `yapstack://` Markdown resources (`today`, `day/{date}`, `session/latest`, `session/{id}`, `dictations/recent`), capped at 50,000 characters, and the skill (`skill/SKILL.md` plus references, from `crates/yapstack-mcp/skill/`).
+- `instructions.rs` — the `initialize` instructions and the description of a client's view.
+- `activity.rs` — appends one line per tool call, prompt or resource read to `agents-activity.jsonl`: time, client, what was asked for by name, result count, returned ids. No query text, no content.
 
 ### yapstack-audio
 All audio capture and processing. Core of the application.
@@ -106,6 +140,7 @@ Tauri commands layer. Thin wrappers that convert between domain types and DTOs (
 - `commands/dictation.rs` — `clipboard_paste` command for voice dictation output. Writes text to system clipboard via `pbcopy` (macOS) or `clip` (Windows), optionally triggers auto-paste via `osascript` keystroke simulation.
 - `commands/system_volume.rs` — `apply_volume_duck`, `restore_volume`. Generic system-output volume control wrapping the `system_volume` mechanism module. Policy of *when* to duck lives in callers (currently dictation only); the commands themselves know nothing about dictation.
 - `system_volume.rs` (mechanism, not a command module) — Snapshots `(device_id, level)` on first apply so restore targets the *originally* ducked device even if the default output changes mid-session (AirPods connect, USB DAC unplug). Only ever lowers — never raises — so a user already below the target is left alone. macOS uses CoreAudio FFI against `kAudioHardwareServiceDeviceProperty_VirtualMainVolume`; Windows / Linux are no-op `Unsupported` stubs behind the same trait.
+- `commands/agents.rs` + `agents/` — Settings → Agents (ADR 0009). `agents/setup.rs` writes each AI app's setup text pointing at the bundled `yapstack-mcp`, and refuses while macOS runs the app translocated or from the disk image. `agents/handshake.rs` is the Test button: it launches the server, runs MCP `initialize` and `tools/list`, and returns a verdict without calling a tool. `agents/activity.rs` reads and trims `agents-activity.jsonl`. The commands write `agents.json` through `yapstack_library::agents::AgentsSettings`, the same type the server reads, and never touch another app's configuration.
 - `commands/mod.rs` — `show_overlay_panel`, `hide_overlay_panel` commands (cfg-gated: macOS uses NSPanel via `tauri-nspanel`, non-macOS falls back to WebviewWindow show/hide). `get_autostart_enabled`, `set_autostart_enabled` commands via `tauri-plugin-autostart`.
 
 ## Data Flow
@@ -452,11 +487,11 @@ Five `Arc<Mutex<T>>` (or `Arc<T>`) states managed by Tauri:
 - `LiveTranscriptionState` — `Arc<Mutex<LiveTranscriptionSlots>>` with `session` and `dictation` slots, each carrying explicit `Idle | Starting | Running | Stopping` lifecycle. Same-kind double-start is rejected even during finalization.
 - `DictationOwnsMicState` — `Arc<DictationOwnsMic>` (mutex-protected window list). Records the open dictation window's start position and a list of closed `[start, end)` windows. Drives session mic suspension, WAV muting, and dictation-runtime cursor initialization.
 
-Startup also runs `db::ensure_runtime_schema()` *before* the command backend serves queries — it opens the SQLite DB directly via `rusqlite`, sweeps stale `recording`-status sessions left by a prior crash, and creates the `audio_save_locations` table used by reconciliation on next startup. The Parakeet+Sortformer `segments.speaker_id INTEGER` column is added separately by the frontend's `getDb()` after migrations run, sidestepping a "ghost" v11 entry that some local dev DBs picked up from another branch.
+Startup also runs `db::ensure_runtime_schema()` *before* the command backend serves queries — it opens the SQLite DB directly via `rusqlite`, sweeps stale `recording`-status sessions left by a prior crash, and creates the `audio_save_locations` table used by reconciliation on next startup. Every other schema object comes from the numbered migrations; the frontend runs no DDL.
 
 ### Frontend (TypeScript)
 - **State**: Zustand store (`stores/appStore.ts`) with persisted settings (**version 33**, migrations for schema changes). Settings include capture source, **selected engine** (`"Parakeet"`, the only engine per ADR 0005; v33 rewrites any other persisted value), **selected Parakeet variant** (`"TdtV3Int8"`, the only one; v33 rewrites a persisted `"TdtV3"`), **diarization enabled**, **per-session `speakerNames` map** (renames `Speaker N` → custom labels, persisted client-side), language (kept even when the engine doesn't list it), theme, sidebar state, buffer size, AI settings, shortcut bindings, audio save location, dictation settings, `showRecordingIndicator`. The store also caches the engine catalogue (`engineCatalogue: EngineDescriptorDto[]`) and Parakeet/Sortformer download status (`parakeetModels`, `sortformerStatus`) loaded on `autoSetup`.
-- **Persistence**: SQLite through the repo-owned command backend (`db_service.rs` + `lib/db-backend.ts`, consumed by `lib/db.ts`) for sessions, segments, notes, note versions, folders, session_folders (many-to-many), chat messages, dictation history, tags, session_tags, FTS5 search tables, and `session_audio_parts`. DB file at app data dir. 17 SQL migration versions; `segments.speaker_id INTEGER` is added by the frontend's `getDb()` after migrations run (or by the sync engine's out-of-band ALTER on a CRR database).
+- **Persistence**: SQLite through the repo-owned command backend (`db_service.rs` + `lib/db-backend.ts`, consumed by `lib/db.ts`) for sessions, segments, notes, note versions, folders, session_folders (many-to-many), chat messages, dictation history, tags, session_tags, FTS5 search tables, and `session_audio_parts`. DB file at app data dir. Every table, index, FTS5 table and trigger comes from the numbered migrations in `crates/yapstack-schema`.
 - **Type generation**: Specta-generated types in `src/lib/types.ts` (auto-generated, excluded from tsconfig). Tauri command wrappers in `src/lib/tauri.ts`.
 - **Serialization queue**: `onLiveSegment` uses a promise queue (`segmentQueueTail`) to prevent concurrent backfill + live events from racing on DB writes.
 - **Hooks**: `useAutoSetup` (engine init), `useCaptureEvents` (backend status push), `useLiveTranscriptionEvents` (segment/phase/backfill/session-part-ready/session-wav-error events), `useCreateSession` (session creation guard), `useDownloadProgress` (model download), `useKeyboardShortcuts` (in-app capture-phase keydown in AppLayout), `useGlobalShortcuts` (Tauri global-shortcut plugin in App.tsx), `useDictation` (hold-to-talk or toggle mode voice dictation lifecycle in App.tsx; also registers Escape as a global hotkey while non-idle for cancel), `useDictationEntry` (per-row state for `DictationFeedEntry` and `DictationTrayItem` — copy/play/move-to-note/delete handlers), `useRecordingIndicator` (show/hide floating overlay when recording + unfocused, in App.tsx), `useTrayEvents` (listen for tray menu actions, in AppLayout), `useChatMessages` (chat message lifecycle: send, stream, tool execution, undo, DB persistence).
@@ -465,7 +500,7 @@ Startup also runs `db::ensure_runtime_schema()` *before* the command backend ser
   - **Active recording**: `SessionHeader` + `AutoTagSuggestions` + resizable split pane (`ChatView` left with backfill indicator, `NoteEditor` right). Stop / pause-style controls live in `SessionHeader`; the floating `RecordingIndicator` window provides the cross-app stop affordance via `useRecordingIndicator`.
   - **Completed transcription**: `SessionHeader` + `AudioPlayer` + resizable split pane (`ChatView` left, `NoteEditor` + `NoteHistoryPanel` right)
   - **Manual notes**: `SessionHeader` + full-width `NoteEditor` + `NoteHistoryPanel`
-- **Settings UI**: Tabbed (`AudioTab`, `TranscriptionTab`, `GeneralTab`, `ShortcutsTab`, `DictationTab`). `TranscriptionTab` shows the engine as a static "Parakeet TDT v3" line, a read-only "Auto-detected: N European languages" disclosure derived from `engineCatalogue` (plus a notice when the saved `settings.language` isn't in it), `ParakeetModelSection` for the model download, a Retry button that re-runs `autoSetup` when `enginePhase` is `"error"`, and a Switch-style **diarization toggle** (currently disabled and locked off). `GeneralTab` manages theme, audio save location, and session clearing. `DictationTab` manages dictation enable/disable, dynamic slot configuration (name, keybind, output action, AI prompt), and slot add/delete.
+- **Settings UI**: Tabbed pages listed in `SettingsPanel.tsx`. There is no Transcription page: the speech engine has no user settings. Settings › Advanced › Speech details (`SpeechDetails.tsx`) names the model and where it runs, downloads and deletes Parakeet models, and shows the speech setup failures with their one action: Retry re-runs `autoSetup({ retry: true })` when `enginePhase` is `"error"`, and Try again calls `retryCoreMlSwitch` after a failed switch to the Neural Engine model (macOS only). The title-bar status card also offers Retry while speech setup has failed. `GeneralTab` manages theme and launch at login. `DictationTab` manages dictation enable/disable and the dictation slots.
 - **Transcript view (`components/transcript/`)**: `ChatView` renders the flat row list built by `rows.ts::buildTranscriptRows`: segment rows, speaker-header rows and the backfill "Processing prior audio" divider, each with a stable key. Segments with blank text get no row. When no segment in a half (backfill or live) carries a `speaker_id`, that half is a flat segment list; otherwise each run of consecutive same-speaker segments gets a `Speaker N` header with a 4-color palette. Runs are keyed by `SpeakerKey` (`lib/speakers.ts`: `mic` / `system`, or `<channel>:c<N>` per diarization cluster), so mic and system clusters with the same number stay separate. `TranscriptRowView.tsx` renders one row (`EditableSegment`, `SpeakerHeader` or the divider). Speaker headers are inline-editable; renames persist to the per-session `speakerNames` Zustand map, keyed by `SpeakerKey`.
 - **AI prompts**: `ai-prompts.ts::getSystemPrompt(directive, ..., { hasSpeakers })` injects a `SPEAKER_INSTRUCTION` paragraph telling the model to attribute statements correctly when the active session has diarization data. `ai.ts::assembleTranscriptContext(segments, speakers?)` adds `(label)` prefixes per segment.
 - **Speaker labels (`lib/speakers.ts`)**: `resolveSpeakerLabel(seg, speakers, audience)` is the one source of speaker labels for AI context, search snippets, insights, export and transcript headers. Self → "You" (model) / "Me" (human); a named speaker → its name; a cluster → "Speaker N"; else "Other" / "Them". Only the undiarized mic channel is the user by default; a diarized mic cluster is not. `speaker_key_override` (per segment) and `is_self_override` (per speaker) win over the automatic values.
@@ -473,7 +508,7 @@ Startup also runs `db::ensure_runtime_schema()` *before* the command backend ser
 - **AI Chat**: `AIContextProvider` wraps `FloatingChatBar` to provide context-dependent AI chat. `FloatingChatBar` delegates chat logic to the `useChatMessages` hook and input UI to `ChatInputBar` (with `ContextPill` and `ModelPickerPill` sub-components in `components/chat/`). Factory functions in `ai-context.ts` assemble sources/tools/prompts for session vs. multi-session (folder) contexts. `resolveListContext()` centralizes context resolution for non-session views (all, pinned, folder, dictation). `ListContextBar` renders the floating chat bar for list-level contexts. See [AI Chat & Tool Calling](#ai-chat--tool-calling) below.
 - **Dictation**: `DictationBubble` renders in a separate Tauri window. `YapStackIcon` provides a reusable SVG mask-based icon component. See [Dictation](#dictation) below.
 - **Recording Indicator**: `RecordingIndicator` renders in a separate transparent always-on-top window (56×120). Shows a pulsing YapStack icon with drag handle when recording and main window is unfocused. Clicking the icon opens the main window to the active session. Controlled by `useRecordingIndicator` hook (uses `commands.showOverlayPanel("recording-indicator")` / `hideOverlayPanel`). Toggleable via `showRecordingIndicator` setting.
-- **System Tray**: Enhanced tray menu with dynamic items based on capture/recording state. Menu: Open YapStack → Status (Idle/Listening/Recording) → Start/Stop Listening (disabled during recording) → New Session + backfill submenu → Stop Session → Quit. Tray icon uses a dedicated monochrome PNG template (`tray-icon.png`). Events dispatched via Tauri `emit`/`listen` to `useTrayEvents` hook.
+- **System Tray**: Icon, tooltip and menu follow the Rust-derived shell presence (`commands/presence.rs`). Four glyph shapes in `icons/tray/` (mark only, hollow dot for Rewind on, solid dot for capture, exclamation for needs you): monochrome templates on macOS, coloured on Windows; `scripts/generate-tray-icons.py` regenerates them. Menu: Open YapStack → presence words → Turn Rewind On / Pause Rewind (disabled while recording or saving) → Start Recording + Start from Earlier submenu → Stop Recording → Quit. Events dispatched via Tauri `emit`/`listen` to `useTrayEvents` hook.
 - **Close-to-minimize**: Main window `closeRequested` event is intercepted — window hides instead of closing. Cmd+Q still exits (OS-level). Tray "Quit" calls `app.exit(0)`.
 - **Cross-platform overlay windows**: Dictation and recording-indicator windows are converted to NSPanels on macOS via `tauri-nspanel` (`#[cfg(target_os = "macos")]`). NSPanel config: `PanelLevel::MainMenu`, non-activating (`StyleMask::nonactivating_panel`), stationary + `move_to_active_space` + `full_screen_auxiliary` collection behavior. On non-macOS: `visibleOnAllWorkspaces: true` in `tauri.conf.json` + standard WebviewWindow show/hide. Frontend uses `commands.showOverlayPanel(label)` / `commands.hideOverlayPanel(label)` — platform-agnostic.
 
@@ -482,7 +517,7 @@ Startup also runs `db::ensure_runtime_schema()` *before* the command backend ser
 The persisted domain model. All writes flow through the repo-owned command backend via `lib/db.ts`; the DB file lives in the app data dir.
 
 - **Sessions** (`sessions`) — capture + transcription root. Owns a title, pinned flag, start/end timestamps, zero-or-more `session_audio_parts` rows (one per recording run; resumed sessions append a new part), and optional note via `notes.session_id` FK. `session_type` distinguishes `"transcription"` (recorded + transcribed) from `"manual"` (no transcript — note-only).
-- **Segments** (`segments`) — transcript rows keyed by session, with timestamps, text, and an optional `speaker_id`. Writes serialize through the `segmentQueueTail` promise queue to prevent backfill / live races. `speaker_id` is added by the frontend's `getDb()` after migrations run (outside the migration list — see API_REFERENCE schema note).
+- **Segments** (`segments`) — transcript rows keyed by session, with timestamps, text, and an optional `speaker_id`. Writes serialize through the `segmentQueueTail` promise queue to prevent backfill / live races. `speaker_id` comes from migration v31.
 - **Notes** (`notes`) + **note versions** (`note_versions`) — rich-text body (Tiptap HTML). Versions persist the history for restore. One note per session.
 - **Folders** (`folders`) — nested via `parent_id` (root has null). Carry `icon`, `color`, `description`. The `description` feeds the AI multi-session system prompt as an organizational layer (see `AI_CONTEXT.md`).
 - **Session ↔ folder junction** (`session_folders`) — many-to-many. A session can live in multiple folders; branch conflicts detected by `findBranchConflicts()` in `lib/folder-tree.ts`.

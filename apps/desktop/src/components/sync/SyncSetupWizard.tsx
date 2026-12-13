@@ -164,7 +164,7 @@ export function SyncSetupWizard({
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogPortal>
-        <DialogOverlay className="bg-black/60" />
+        <DialogOverlay className="bg-overlay/60" />
         <DialogPrimitive.Content
           className="fixed left-[50%] top-[50%] z-50 w-full max-w-md translate-x-[-50%] translate-y-[-50%] border bg-background p-6 shadow-lg sm:rounded-lg duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
           onPointerDownOutside={(e) => {
@@ -420,8 +420,8 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
             </p>
           )}
           {failed && (
-            <div className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5">
-              <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+            <div className="space-y-1 rounded-md border border-destructive/30 bg-destructive/5 p-2.5">
+              <p className="text-xs font-medium text-destructive">
                 {relayConn.kind === "tls-error"
                   ? "Certificate problem"
                   : relayConn.kind === "not-a-relay"

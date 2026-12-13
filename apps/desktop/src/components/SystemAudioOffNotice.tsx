@@ -1,11 +1,8 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { VolumeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppStore } from "@/stores/appStore";
-import {
-  includesSystemAudio,
-  SCREEN_CAPTURE_SETTINGS_URL,
-} from "@/lib/screen-capture-permission";
+import { includesSystemAudio } from "@/lib/screen-capture-permission";
+import { openPrivacyPane } from "@/lib/os-permissions";
 
 /** Shown on a live recording that runs mic-only because macOS Screen Recording is off. */
 export function SystemAudioOffNotice() {
@@ -31,7 +28,7 @@ export function SystemAudioOffNotice() {
         variant="outline"
         size="xs"
         className="shrink-0"
-        onClick={() => void openUrl(SCREEN_CAPTURE_SETTINGS_URL)}
+        onClick={() => void openPrivacyPane("ScreenRecording")}
       >
         Open System Settings
       </Button>

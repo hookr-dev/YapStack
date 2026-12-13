@@ -112,7 +112,7 @@ export function SyncStatusGlyph() {
 const TONE_CLASS: Record<SyncDisplayTone, string> = {
   muted: "text-muted-foreground",
   active: "text-primary",
-  amber: "text-amber-600 dark:text-amber-400",
+  attention: "text-foreground",
   destructive: "text-destructive",
 };
 

@@ -8,7 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
  *
  * Backend swap only: the served database is the same plain `yapstack.db`; the
  * CRR cutover is A3. On a SQL error the underlying command rejects, matching the
- * plugin so `db.ts`'s idempotent `.catch()` runtime patches keep working.
+ * plugin.
  *
  * The default-export `{ load }` shape mirrors the plugin's default export so the
  * shared test mock (`tauriSqlMock`) keeps the same seam.

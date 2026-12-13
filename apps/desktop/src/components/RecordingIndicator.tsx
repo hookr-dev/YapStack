@@ -31,14 +31,14 @@ export function RecordingIndicator() {
       data-tauri-drag-region
     >
       <div
-        className="flex flex-col items-center gap-1 rounded-full bg-background pt-2 pb-1 px-2 shadow-lg border border-white/[0.08]"
+        className="flex flex-col items-center gap-1 rounded-full bg-background pt-2 pb-1 px-2 shadow-lg border border-border"
         data-tauri-drag-region
       >
         <button
-          className="flex items-center justify-center rounded-full p-1 ring-2 ring-red-500 shadow-[0_0_12px_rgba(239,68,68,0.5)] animate-pulse cursor-pointer"
+          className="flex items-center justify-center rounded-full p-1 ring-2 ring-capture animate-pulse cursor-pointer"
           onClick={() => emitEvent(EVENTS.RECORDING_INDICATOR_OPEN_MAIN)}
         >
-          <YapStackIcon className="pointer-events-none h-3 w-3 text-red-500" />
+          <YapStackIcon className="pointer-events-none h-3 w-3 text-capture" />
         </button>
         <div className="flex items-center justify-center py-1" data-tauri-drag-region>
           <GripVertical className="pointer-events-none h-4 w-4 text-muted-foreground/40" />

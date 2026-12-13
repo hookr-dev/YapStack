@@ -22,6 +22,7 @@ If you have one question, the answer is probably here. If not, follow the doc ro
 - [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — exact signatures, struct fields, error variants, Tauri command shapes.
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — build issues, feature flags, sidecar compilation, test infrastructure, model paths.
 - [`docs/FRONTEND.md`](docs/FRONTEND.md) — Tailwind tokens, shadcn inventory, framework stack, shortcuts, UX patterns.
+- [`docs/DESIGN.md`](docs/DESIGN.md) — the locked desktop design system: every token's light/dark value, role and allowed uses, and how to change one (manifest entry with a why, owner review).
 - [`docs/AI_CONTEXT.md`](docs/AI_CONTEXT.md) — AI chat context flow, tool registry + how to add a tool.
 - [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) — design, testing, and coding posture. Read before refactoring.
 - [`docs/LOCAL_LLM.md`](docs/LOCAL_LLM.md) — llama.cpp, LM Studio, Ollama integration.
@@ -61,8 +62,8 @@ cargo build -p yapstack-transcription-sidecar --features parakeet               
 cargo build -p yapstack-transcription-sidecar --features parakeet,webgpu                        # + ORT-WebGPU EP (what ships on Windows)
 cargo build -p yapstack-transcription-sidecar --features parakeet,webgpu,fluidaudio             # + CoreML/ANE via FluidAudio (what ships on Apple silicon; Xcode 26, ADR 0008)
 
-# Sidecar release/dev build (copies into apps/desktop/src-tauri/binaries/ + mirrors target/debug/,
-# then smoke-launches the staged copies on macOS)
+# Sidecar + yapstack-mcp release/dev build (copies into apps/desktop/src-tauri/binaries/ + mirrors
+# target/debug/, then smoke-launches the staged copies). Desktop builds need both staged.
 ./scripts/build-sidecars.sh
 ./scripts/build-sidecars.sh --dev
 
@@ -95,7 +96,7 @@ Agent should respect these without being asked.
 - Committing locally on a non-`main` branch.
 
 ### Ask first
-- **Database schema migrations** (`apps/desktop/src-tauri/src/db.rs` versioned migrations, frontend `getDb()` runtime patches). Schema bumps require an [ADR](docs/adr/) and a migration plan.
+- **Database schema migrations** (`crates/yapstack-schema` versioned migrations, frontend `getDb()` runtime patches). Schema bumps require an [ADR](docs/adr/) and a migration plan.
 - **Sidecar IPC protocol changes** (`crates/yapstack-common/src/types.rs` `SidecarRequest`/`SidecarResponse`). Forward/backward compatibility matters across mismatched sidecar/host versions.
 - **Tauri command surface changes** (add/remove/rename in `apps/desktop/src-tauri/src/commands/`). These regenerate TS bindings via specta.
 - **Dependency upgrades** beyond patch level. Especially `tauri`, `parakeet-rs`, `ort`, `react`.

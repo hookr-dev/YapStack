@@ -11,6 +11,13 @@ async healthCheck() : Promise<HealthStatus> {
 async backendReady() : Promise<boolean> {
     return await TAURI_INVOKE("backend_ready");
 },
+/**
+ * Hands over the recording the last run left unfinished, once per launch: a
+ * second call returns `None`.
+ */
+async takeInterruptedRecording() : Promise<InterruptedRecording | null> {
+    return await TAURI_INVOKE("take_interrupted_recording");
+},
 async listAudioDevices() : Promise<Result<AudioDeviceInfoDto[], CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_audio_devices") };
@@ -279,6 +286,23 @@ async clipboardPaste(text: string, autoPaste: boolean) : Promise<Result<null, Co
     else return { status: "error", error: e  as any };
 }
 },
+async polishText(text: string, style: PolishStyleDto) : Promise<PolishedTextDto> {
+    return await TAURI_INVOKE("polish_text", { text, style });
+},
+/**
+ * Replaces the personal words every later dictation is polished with.
+ */
+async setPolishLexicon(words: PersonalWordDto[]) : Promise<void> {
+    await TAURI_INVOKE("set_polish_lexicon", { words });
+},
+/**
+ * Writes each personal word found in `text` in its saved spelling and
+ * leaves every other character as it was. Used on an AI rewrite, which
+ * never receives the personal words.
+ */
+async restorePolishSpellings(text: string) : Promise<string> {
+    return await TAURI_INVOKE("restore_polish_spellings", { text });
+},
 /**
  * Reduce the system output volume by `amount` (0.0..=1.0) of its current
  * level — i.e. land on `current * (1 - amount)`. Snapshots the prior
@@ -313,6 +337,50 @@ async checkScreenCapturePermission() : Promise<Result<ScreenCapturePermissionDto
 async requestScreenCapturePermission() : Promise<Result<ScreenCapturePermissionDto, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("request_screen_capture_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * macOS reads the mic's authorization directly. Windows has no
+ * non-prompting check, so it reports from the last capture error.
+ */
+async checkMicrophonePermission() : Promise<Result<PermissionStatusDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_microphone_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether macOS lets YapStack send keystrokes. The OS reports only trusted
+ * or not, so "not trusted" is `NotDetermined`.
+ */
+async checkAccessibilityPermission() : Promise<Result<PermissionStatusDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_accessibility_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether macOS lets YapStack drive System Events, which paste goes
+ * through. Never prompts; the first paste does.
+ */
+async checkAutomationPermission() : Promise<Result<PermissionStatusDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_automation_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openPrivacySettings(pane: PrivacyPane) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_privacy_settings", { pane }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -378,6 +446,17 @@ async setOverlayIgnoreCursorEvents(label: string, ignore: boolean) : Promise<Res
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async getShellPresence() : Promise<ShellPresence> {
+    return await TAURI_INVOKE("get_shell_presence");
+},
+/**
+ * Replaces the main window's leased claims. `generation` must increase on
+ * every call; the window renews the same set on a heartbeat while it is
+ * non-empty.
+ */
+async claimShellPresence(generation: number, claims: PresenceClaim[]) : Promise<void> {
+    await TAURI_INVOKE("claim_shell_presence", { generation, claims });
 },
 /**
  * Snapshot of recent entries from the in-memory ring buffer.
@@ -452,8 +531,7 @@ async logFrontend(level: FrontendLogLevel, module: string | null, message: strin
 }
 },
 /**
- * `db.execute(sql, params)` — write path. Rejects on SQL error so the
- * frontend's `.catch()` on idempotent runtime patches keeps working.
+ * `db.execute(sql, params)` — write path. Rejects on SQL error.
  */
 async dbExecute(query: string, values: JsonValue[]) : Promise<Result<DbExecuteResult, string>> {
     try {
@@ -807,6 +885,80 @@ async writeTextFile(path: string, contents: string) : Promise<Result<null, Comma
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * The setup text for `client`, pointing at the bundled server.
+ */
+async getAgentSnippet(client: AgentClient) : Promise<Result<AgentSnippet, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_snippet", { client }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Launches the server as `client` would, runs `initialize` and
+ * `tools/list`, and reports what happened. Reads no library data.
+ */
+async testAgentConnection(client: AgentClient) : Promise<Result<HandshakeVerdict, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_agent_connection", { client }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getAgentAccess() : Promise<Result<AgentAccess, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_access") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The master switch. Off by default; a running server notices within 2 s.
+ */
+async setAgentAccessEnabled(enabled: boolean) : Promise<Result<AgentAccess, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_agent_access_enabled", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sets the default view (`client` empty), or one app's own view. An app's
+ * `view` left empty makes it use the default again. A view has at least
+ * one kind: an app that should see nothing is disconnected instead.
+ */
+async setAgentView(client: AgentClient | null, view: AgentView | null) : Promise<Result<AgentAccess, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_agent_view", { client, view }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Recent requests from connected apps, without queries or content.
+ */
+async getAgentActivity() : Promise<Result<AgentActivity, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_activity") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clearAgentActivity() : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_agent_activity") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -820,6 +972,55 @@ async writeTextFile(path: string, contents: string) : Promise<Result<null, Comma
 
 /** user-defined types **/
 
+/**
+ * The switch and the views, as Settings → Agents shows them.
+ */
+export type AgentAccess = { enabled: boolean; defaultView: AgentView;
+/**
+ * Apps with their own view; every other app uses the default.
+ */
+clients: ClientView[] }
+export type AgentActivity = {
+/**
+ * Newest first.
+ */
+recent: AgentRequest[];
+/**
+ * Client ids with a request in the last 7 days, most recent first.
+ */
+clientsThisWeek: string[] }
+/**
+ * An AI app YapStack writes setup text for. Its serde name is the
+ * `--client` id the server keys this app's view on
+ * (`yapstack_library::agents::KNOWN_CLIENTS`, plus "other").
+ */
+export type AgentClient = "claude-code" | "claude-desktop" | "codex" | "cursor" | "vscode" | "windsurf" | "gemini-cli" | "other"
+/**
+ * One request, by name only: never a query or library text.
+ */
+export type AgentRequest = { at: string; client: string; kind: RequestKind; name: string; ok: boolean; results: number }
+/**
+ * What Settings → Agents shows for one app.
+ */
+export type AgentSnippet = { kind: "ready"; serverPath: string; text: string } |
+/**
+ * macOS is running the app from a randomized copy (App Translocation)
+ * or straight off the disk image. That path disappears, so a snippet
+ * with it would break: the person moves the app to Applications first.
+ */
+{ kind: "moveToApplications"; serverPath: string }
+/**
+ * What one app may read. Mirrors `yapstack_library::View`.
+ */
+export type AgentView = { transcripts: boolean; notes: boolean; dictations: boolean;
+/**
+ * Dictations pasted or copied into another app.
+ */
+dictationsSentElsewhere: boolean;
+/**
+ * The words as heard, before clean-up.
+ */
+rawDictationText: boolean; hiddenFolders: string[] }
 /**
  * Fetched-audio cache footprint for the sync panel row ("Fetched audio: N MB — Clear").
  */
@@ -905,6 +1106,7 @@ export type CaptureEnergyDto = { mic_rms: number | null; system_rms: number | nu
 export type CaptureSourceDto = "MicOnly" | "SystemOnly" | "Mixed"
 export type CaptureStateDto = "Idle" | "Capturing" | "Error"
 export type CaptureStatusDto = { state: CaptureStateDto; mic_active: boolean; system_audio_active: boolean; error_message: string | null }
+export type ClientView = { client: AgentClient; view: AgentView }
 /**
  * Unified error type for all Tauri commands.
  *
@@ -942,7 +1144,37 @@ export type EngineKindDto = "Parakeet"
  * Lowercase serde matches the JS-side string literals.
  */
 export type FrontendLogLevel = "error" | "warn" | "info" | "debug" | "trace"
+export type HandshakeVerdict =
+/**
+ * The server answered and listed its tools.
+ */
+{ verdict: "answers"; tools: number } |
+/**
+ * The server answered, but agent access is off on this computer.
+ */
+{ verdict: "accessOff" } |
+/**
+ * Nothing to launch at this path.
+ */
+{ verdict: "missing"; path: string } |
+/**
+ * The command exited (or couldn't start) before it answered.
+ */
+{ verdict: "exited"; code: number | null; stderr: string } |
+/**
+ * Something answered, but not a YapStack server.
+ */
+{ verdict: "notYapStack" } |
+/**
+ * No answer within the timeout.
+ */
+{ verdict: "noAnswer" }
 export type HealthStatus = { status: string; version: string }
+/**
+ * This device's most recent recording that was still running when the app last
+ * stopped, found by the boot sweep. `saved_seconds` is how much of it was kept.
+ */
+export type InterruptedRecording = { session_id: string; saved_seconds: number }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
  * Routing identity of a live-transcription runtime. `Session` is the
@@ -1082,6 +1314,28 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+export type PersonalWordDto = { spelling: string; soundsLike: string[] }
+/**
+ * A dictation slot's style. `docs/DICTATION_STYLES.md` defines each one.
+ */
+export type PolishStyleDto = "verbatim" | "standard" | "formal" | "casual"
+export type PolishedTextDto =
+/**
+ * Nothing worth delivering: empty, punctuation or only hesitations.
+ */
+{ kind: "nonActionable" } | { kind: "text"; text: string }
+/**
+ * The one thing the user can do about a `NeedsYou` state.
+ */
+export type PresenceAction = { kind: PresenceActionKind; label: string }
+export type PresenceActionKind = "retry_speech" | "open_audio_settings"
+export type PresenceClaim = "speech_loading" | "speech_failed"
+/**
+ * The four states the tray draws as four glyph shapes, in precedence order
+ * from highest: `NeedsYou` > `Capture` > `RewindOn` > `Idle`.
+ */
+export type PresenceState = "idle" | "rewind_on" | "capture" | "needs_you"
+export type PrivacyPane = "Microphone" | "ScreenRecording" | "Accessibility" | "Automation"
 /**
  * The workspace's sync capability levels as lane status shows them.
  */
@@ -1131,6 +1385,7 @@ normalizedUrl: string;
  * Advisory — the probe still succeeds ("update this app", never blocking, §0.3).
  */
 versionAdvisory: VersionAdvisory | null }
+export type RequestKind = "tool" | "prompt" | "resource"
 export type ResumeConfig = {
 /**
  * The index of the new part being recorded — equals the count of
@@ -1145,6 +1400,17 @@ part_index: number;
 offset_base_seconds: number }
 export type RingBufferInfoDto = { capacity_samples: number; samples_written: number; available_samples: number; capacity_seconds: number; available_seconds: number; sample_rate: number; channels: number }
 export type ScreenCapturePermissionDto = "Granted" | "NotDetermined" | "Unavailable"
+export type ShellPresence = {
+/**
+ * Increases by one on every emitted change. A window keeps the value
+ * with the highest `seq` it has seen, so a getter reply that races the
+ * event can't roll it back.
+ */
+seq: number; state: PresenceState; title: string; detail: string | null;
+/**
+ * Whether any audio is being saved, read from capture truth alone.
+ */
+kept: string; action: PresenceAction | null }
 /**
  * Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
  */
