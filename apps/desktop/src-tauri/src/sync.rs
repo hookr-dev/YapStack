@@ -4237,6 +4237,8 @@ enum RefreshFailure {
 /// distinguishes a REJECTED token (sign out) from an UNREACHABLE relay (retry). NEVER logs
 /// any token.
 async fn refresh_access_token() -> Result<String, RefreshFailure> {
+    // Everyone who needs a fresh token waits behind the one request.
+    const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
     // One at a time: a spent refresh token that comes back makes the relay end the session.
     static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_at_a_time = RENEWING.lock().await;
@@ -4249,6 +4251,7 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
     let resp = reqwest::Client::new()
         .post(&url)
+        .timeout(TIMEOUT)
         .json(&RefreshRequest {
             refresh_token: refresh_token.clone(),
         })
@@ -5830,6 +5833,13 @@ async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> 
                 RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
                 RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
             })?;
+            // Someone may have signed in elsewhere while this waited. That token is only for
+            // the relay it came from.
+            let stayed =
+                |s: Session| same_account(&s, session) && s.server_url == session.server_url;
+            if !load_session()?.is_some_and(stayed) {
+                return Err("the sign-in changed meanwhile".to_string());
+            }
             http_get_devices(&Session {
                 bearer,
                 ..session.clone()
@@ -9614,7 +9624,12 @@ mod tests {
             ended: bool,
             approved: bool,
             /// Runs while a renewal is being answered.
-            meanwhile: Option<fn()>,
+            meanwhile: Option<Box<dyn Fn() + Send>>,
+            /// Runs while the device list is being answered.
+            while_listing: Option<Box<dyn Fn() + Send>>,
+            listed: u32,
+            /// Takes renewals and never answers them.
+            silent: bool,
         }
 
         fn serve(me: Uuid) -> (String, Arc<Mutex<Relay>>) {
@@ -9623,15 +9638,21 @@ mod tests {
             let relay = Arc::new(Mutex::new(Relay::default()));
             let shared = relay.clone();
             std::thread::spawn(move || {
+                let mut unanswered = Vec::new();
                 for sock in listener.incoming() {
                     let mut sock = BufReader::new(sock.unwrap());
                     let (head, body) = read_request(&mut sock);
                     let mut relay = shared.lock().unwrap();
-                    let reply = if head.starts_with("post /auth/refresh") {
-                        if !body.contains(&format!("\"refresh-{}\"", relay.renewals)) {
+                    let renewing = head.starts_with("post /auth/refresh");
+                    if renewing && relay.silent {
+                        unanswered.push(sock);
+                        continue;
+                    }
+                    let reply = if renewing {
+                        if !body.contains(&format!("\"refresh-{}", relay.renewals)) {
                             relay.ended = true;
                         }
-                        if let Some(f) = relay.meanwhile {
+                        if let Some(f) = &relay.meanwhile {
                             f();
                         }
                         (!relay.ended).then(|| {
@@ -9643,6 +9664,10 @@ mod tests {
                             })
                         })
                     } else {
+                        relay.listed += 1;
+                        if let Some(f) = &relay.while_listing {
+                            f();
+                        }
                         let valid =
                             head.contains("bearer access-") && !head.contains("bearer access-0\r");
                         valid.then(|| {
@@ -9729,9 +9754,58 @@ mod tests {
             // Signing out while a renewal is on its way stays signed out.
             let (url, relay) = serve(me);
             let expired = sign_in(url);
-            relay.lock().unwrap().meanwhile = Some(|| clear_session().unwrap());
+            relay.lock().unwrap().meanwhile = Some(Box::new(|| clear_session().unwrap()));
             assert!(build_status_dto(&expired).await.last_error.is_some());
             assert!(load_session().unwrap().is_none());
+
+            // Signing in on another server meanwhile: neither the renewal that was on its way
+            // nor the one that uses the new sign-in mixes the two up.
+            let (new_url, new_relay) = serve(me);
+            let newer = Session {
+                server_url: new_url,
+                tenant_id: Uuid::from_u128(1),
+                bearer: "newer".into(),
+                refresh_token: Some("refresh-0-newer".into()),
+                ..sign_in(String::new())
+            };
+            let sign_in_there = || -> Option<Box<dyn Fn() + Send>> {
+                let newer = newer.clone();
+                Some(Box::new(move || store_session(&newer).unwrap()))
+            };
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().while_listing = sign_in_there();
+            assert!(build_status_dto(&expired).await.last_error.is_some());
+            assert_eq!(new_relay.lock().unwrap().renewals, 1);
+            assert_eq!(
+                relay.lock().unwrap().listed,
+                1,
+                "the new token never reaches the old server"
+            );
+
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().meanwhile = sign_in_there();
+            assert!(build_status_dto(&expired).await.last_error.is_some());
+            assert_eq!(relay.lock().unwrap().renewals, 1);
+            let kept = load_session().unwrap().unwrap();
+            assert_eq!(
+                (kept.bearer, kept.refresh_token),
+                (newer.bearer, newer.refresh_token)
+            );
+
+            // A server that takes the renewal and never answers doesn't hold everyone up.
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().silent = true;
+            let both =
+                async { tokio::join!(build_status_dto(&expired), require_approved(&expired)) };
+            let (status, enable) = tokio::time::timeout(Duration::from_secs(30), both)
+                .await
+                .expect("both give up");
+            assert!(status.last_error.is_some() && enable.is_err());
+            assert!(load_session().unwrap().unwrap().refresh_token.is_some());
+            clear_session().unwrap();
         }
     }
 
