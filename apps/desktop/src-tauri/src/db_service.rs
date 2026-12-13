@@ -180,11 +180,6 @@ impl Pool {
 
     fn execute(&self, query: &str, values: &[JsonValue]) -> rusqlite::Result<DbExecuteResult> {
         let guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        // Every command is one autocommit statement, so the write turn brackets the whole
-        // write transaction. It makes the sync drain's back-to-back capture/merge transactions
-        // hand the lock to this writer in arrival order (see `WriteTurnstile`); reads never
-        // take it.
-        let _turn = WriteTurnstile::process().acquire();
         let conn = guard.conn();
         let mut stmt = conn.prepare(query)?;
         bind_all(&mut stmt, values)?;
@@ -331,7 +326,13 @@ impl DbService {
     }
 
     /// Run a write (INSERT/UPDATE/DELETE/DDL) on the serialized writer.
+    ///
+    /// Every command is one autocommit statement, so the write turn brackets the whole
+    /// write transaction. It makes the sync drain's back-to-back capture/merge transactions
+    /// hand the lock to this writer in arrival order (see `WriteTurnstile`); reads never
+    /// take it. It's taken before the pool, as in [`DbService::renumber_search_step`].
     pub fn execute(&self, query: &str, values: &[JsonValue]) -> rusqlite::Result<DbExecuteResult> {
+        let _turn = WriteTurnstile::process().acquire();
         if self.swapping.load(Ordering::Acquire) {
             return Err(swap_in_progress_err());
         }
@@ -362,15 +363,19 @@ impl DbService {
     /// One step of renumbering the transcript search index (ADR 0015). Returns whether
     /// there is more to do. Each step takes the writer and a write turn of its own, so
     /// other writes go in between.
+    ///
+    /// The order of the locks matters: `renumbering`, the write turn, the pool, the writer.
+    /// A save takes the last three in that order. The turn can't go first, because the
+    /// cutover holds `renumbering` when it asks for the turn.
     fn renumber_search_step(&self) -> rusqlite::Result<bool> {
         let _step = self.renumbering.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = WriteTurnstile::process().acquire();
         if self.swapping.load(Ordering::Acquire) {
             return Err(swap_in_progress_err());
         }
         let guard = self.pool.read().unwrap_or_else(|e| e.into_inner());
         let pool = guard.as_ref().ok_or_else(swap_in_progress_err)?;
         let writer = pool.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let _turn = WriteTurnstile::process().acquire();
         yapstack_schema::search_index::renumber_step(writer.conn(), SEARCH_RENUMBER_ROWS)
     }
 
@@ -3086,6 +3091,42 @@ mod tests {
         assert_eq!(svc.select(old, &[]).unwrap()[0]["n"], serde_json::json!(0));
         let all = "SELECT segment_id FROM segments_fts WHERE segments_fts MATCH 'found'";
         assert_eq!(svc.select(all, &[]).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn renumbering_and_saves_never_wait_for_each_other() {
+        let (_dir, path) = temp_db();
+        let svc = Arc::new(DbService::open(&path).unwrap());
+        svc.execute("INSERT INTO sessions (id, source) VALUES ('s', 'Mic')", &[])
+            .unwrap();
+        let (done, all_done) = std::sync::mpsc::channel();
+        for saver in 0..3 {
+            let (svc, done) = (svc.clone(), done.clone());
+            std::thread::spawn(move || {
+                for i in 0..400 {
+                    if saver == 0 {
+                        svc.renumber_search_step().unwrap();
+                    } else {
+                        let title = json!(format!("{saver} {i}"));
+                        svc.execute("UPDATE sessions SET title = ? WHERE id = 's'", &[title])
+                            .unwrap();
+                    }
+                }
+                done.send(()).unwrap();
+            });
+        }
+        for _ in 0..3 {
+            if all_done
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .is_err()
+            {
+                // The write turn is process-wide, so a panic here would leave every other
+                // test that writes waiting for ever.
+                let message = b"renumbering and saves are waiting for each other\n";
+                let _ = std::io::Write::write_all(&mut std::io::stderr(), message);
+                std::process::abort();
+            }
+        }
     }
 
     /// On a synced DB, v33 replaces the app's triggers and nothing else: no change is

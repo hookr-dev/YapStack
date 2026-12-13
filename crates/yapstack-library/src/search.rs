@@ -221,6 +221,8 @@ pub fn search(conn: &Connection, view: &View, q: &SearchQuery) -> Result<Page<Se
 /// checked against this list, so it is the one place they are filtered.
 struct Sessions {
     seconds: Vec<f64>,
+    /// When each began, as a Julian day.
+    created: Vec<f64>,
     by_id: HashMap<String, usize>,
     by_block: HashMap<i64, usize>,
 }
@@ -228,7 +230,8 @@ struct Sessions {
 impl Sessions {
     fn load(conn: &Connection, scope: &Scope, q: &SearchQuery) -> Result<Self> {
         let mut sql = Sql::new(
-            "SELECT s.id, b.block, COALESCE(s.duration_seconds, 0) FROM sessions s \
+            "SELECT s.id, b.block, COALESCE(s.duration_seconds, 0), \
+             COALESCE(julianday(s.created_at), 0) FROM sessions s \
              LEFT JOIN segments_fts_blocks b ON b.session_id = s.id WHERE 1",
         );
         session_filters(&mut sql, scope, "s", q.window.as_ref(), q.folder.as_deref())?;
@@ -241,15 +244,17 @@ impl Sessions {
                 serde_json::Value::from(ids.clone()).to_string(),
             );
         }
-        let rows: Vec<(String, Option<i64>, f64)> =
-            sql.rows(conn, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows: Vec<(String, Option<i64>, f64, f64)> =
+            sql.rows(conn, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         let mut out = Sessions {
             seconds: Vec::with_capacity(rows.len()),
+            created: Vec::with_capacity(rows.len()),
             by_id: HashMap::with_capacity(rows.len()),
             by_block: HashMap::with_capacity(rows.len()),
         };
-        for (i, (id, block, seconds)) in rows.into_iter().enumerate() {
+        for (i, (id, block, seconds, created)) in rows.into_iter().enumerate() {
             out.seconds.push(seconds);
+            out.created.push(created);
             out.by_id.insert(id, i);
             out.by_block.extend(block.map(|b| (b, i)));
         }
@@ -279,6 +284,8 @@ struct Found {
     /// Whether it holds everything typed, common words included.
     everything: bool,
     more: u32,
+    /// When its session began or the dictation was made, as a Julian day.
+    created: f64,
     /// How rare the words it has are, added up, plus the same for its whole session
     /// by BM25: there more mentions count for more, and a long session needs more.
     score: f64,
@@ -299,6 +306,15 @@ impl Found {
             4
         }
     }
+}
+
+/// What a matching row belongs to.
+enum Owner {
+    /// Index into [`Sessions`].
+    Session(usize),
+    Dictation {
+        created: f64,
+    },
 }
 
 /// One term in one row of an FTS table.
@@ -338,16 +354,25 @@ impl Ctx<'_> {
         let mut matches: Vec<Match> = Vec::new();
         let mut passages_with = vec![0usize; terms.len()];
         let mut everything: HashSet<(HitKind, i64)> = HashSet::new();
+        // Dictations are numbered on from the sessions.
         let mut dictations: HashMap<i64, usize> = HashMap::new();
+        let mut created = self.sessions.created.clone();
         for kind in kinds.iter().copied() {
             let found_before = matches.len();
             for (term, t) in terms.iter().enumerate() {
                 let before = matches.len();
-                self.rows_with(kind, t, &unmoved, |session, row| {
-                    let session = session.unwrap_or_else(|| {
-                        let next = self.sessions.seconds.len() + dictations.len();
-                        *dictations.entry(row).or_insert(next)
-                    });
+                // Note HTML is indexed as it is stored, markup included.
+                let check_markup = kind == HitKind::Note && may_be_markup(&t.word);
+                self.rows_with(kind, &t.expr, check_markup, &unmoved, |owner, row| {
+                    let session = match owner {
+                        Owner::Session(s) => s,
+                        Owner::Dictation { created: at } => {
+                            *dictations.entry(row).or_insert_with(|| {
+                                created.push(at);
+                                created.len() - 1
+                            })
+                        }
+                    };
                     matches.push(Match {
                         session,
                         kind,
@@ -358,12 +383,10 @@ impl Ctx<'_> {
                 passages_with[term] += matches.len() - before;
             }
             if matches.len() > found_before {
-                let all = Term {
-                    expr: self.query.everything.clone(),
-                    unit: None,
-                    word: String::new(),
-                };
-                self.rows_with(kind, &all, &unmoved, |_, row| {
+                // Markup isn't checked here: below, a note that could match by its
+                // tags isn't taken at its word.
+                let all = &self.query.everything;
+                self.rows_with(kind, all, false, &unmoved, |_, row| {
                     everything.insert((kind, row));
                 })?;
             }
@@ -378,7 +401,7 @@ impl Ctx<'_> {
                 sessions_with[m.term] += 1;
             }
         }
-        let sessions = (self.sessions.seconds.len() + dictations.len()) as f64;
+        let sessions = created.len() as f64;
         let passages = self.sessions.seconds.iter().sum::<f64>() / SECONDS_PER_SEGMENT + sessions;
         let weights = |total: f64, with: &[usize]| -> Vec<f64> {
             let rarity = |t: usize| rarity(total, with[t]);
@@ -440,6 +463,7 @@ impl Ctx<'_> {
                     units,
                     everything,
                     more: with_units[units.count_ones() as usize] - 1,
+                    created: created[of_one[0].session],
                     score,
                 });
             }
@@ -468,41 +492,50 @@ impl Ctx<'_> {
             tier_a
                 .cmp(tier_b)
                 .then(b.score.total_cmp(&a.score))
+                // Short texts often tie. Newest first, then any order that stays put
+                // from page to page.
+                .then(b.created.total_cmp(&a.created))
                 .then(a.kind.precedence().cmp(&b.kind.precedence()))
+                .then(a.row.cmp(&b.row))
         });
         Ok(ranked.into_iter().map(|(_, f, m)| (f, m)).collect())
     }
 
-    /// Calls `each` with the session (`None` for a dictation) and FTS row of every
-    /// visible row of `kind` that matches `term`.
+    /// Calls `each` with the owner and FTS row of every visible row of `kind` that
+    /// matches `expr`. `check_markup` leaves out notes that match only by their tags,
+    /// which means marking up each one in full.
     fn rows_with(
         &self,
         kind: HitKind,
-        term: &Term,
+        expr: &str,
+        check_markup: bool,
         unmoved: &HashMap<i64, usize>,
-        mut each: impl FnMut(Option<usize>, i64),
+        mut each: impl FnMut(Owner, i64),
     ) -> Result<()> {
         if kind == HitKind::Transcript {
-            return self.passages(&term.expr, unmoved, |session, row| each(Some(session), row));
+            return self.passages(expr, unmoved, |session, row| {
+                each(Owner::Session(session), row)
+            });
         }
-        // Note HTML is indexed as it is stored, markup included.
-        let check_markup = kind == HitKind::Note && may_be_markup(&term.word);
         let rows = self
-            .documents_sql(kind, &term.expr, check_markup)
+            .documents_sql(kind, expr, check_markup)
             .rows(self.conn, |r| {
                 let row: i64 = r.get(0)?;
                 if kind == HitKind::Dictation {
-                    return Ok(Some((None, row)));
+                    let created = r.get(3)?;
+                    return Ok(Some((Owner::Dictation { created }, row)));
                 }
                 let in_text = match r.get_ref(2)?.as_str_or_null()? {
                     Some(html) => excerpt::unmark_tags(html).contains(OPEN),
                     None => true,
                 };
                 let session = self.sessions.by_id.get(r.get_ref(1)?.as_str()?);
-                Ok(session.filter(|_| in_text).map(|s| (Some(*s), row)))
+                Ok(session
+                    .filter(|_| in_text)
+                    .map(|s| (Owner::Session(*s), row)))
             })?;
-        for (session, row) in rows.into_iter().flatten() {
-            each(session, row);
+        for (owner, row) in rows.into_iter().flatten() {
+            each(owner, row);
         }
         Ok(())
     }
@@ -561,7 +594,8 @@ impl Ctx<'_> {
             .collect())
     }
 
-    /// `(rowid, session id, marked note HTML or NULL)` per matching row.
+    /// `(rowid, session id, marked note HTML or NULL)` per matching row, and when it
+    /// was made for a dictation.
     fn documents_sql(&self, kind: HitKind, expr: &str, with_html: bool) -> Sql {
         match kind {
             HitKind::Note if with_html => Sql::new(&format!(
@@ -579,7 +613,8 @@ impl Ctx<'_> {
             .with(expr.to_owned()),
             HitKind::Dictation => {
                 let mut sql = Sql::new(
-                    "SELECT dictations_fts.rowid, NULL, NULL FROM dictations_fts \
+                    "SELECT dictations_fts.rowid, NULL, NULL, COALESCE(julianday(d.created_at), 0) \
+                     FROM dictations_fts \
                      JOIN dictation_history d ON d.id = dictations_fts.dictation_id",
                 );
                 sql.bind(" WHERE dictations_fts MATCH ?", self.dictation_expr(expr));
@@ -1421,6 +1456,52 @@ mod tests {
         assert_eq!(hit.segment_id.as_deref(), Some("s2"));
         assert_eq!(hit.at.as_deref(), Some("1:30"));
         assert_eq!(hit.speaker.as_deref(), Some("Speaker 2"));
+    }
+
+    #[test]
+    fn equal_matches_come_newest_first_whatever_order_they_arrived_in() {
+        let fx = Fixture::new();
+        let days = [("b", 3), ("e", 9), ("a", 1), ("d", 7), ("c", 5)];
+        for (id, day) in days {
+            let at = format!("2026-12-0{day} 09:00:00");
+            let said = format!("the budget for {id}");
+            fx.dictation(&format!("d-{id}"), "new-note", &at, &said, &said);
+            fx.recorded(&format!("t-{id}"), "Budget", &at, 60.0);
+            fx.recorded(&format!("s-{id}"), "Meeting", &at, 60.0);
+            fx.segment(
+                &format!("s-{id}"),
+                &format!("g-{id}"),
+                "Mic",
+                None,
+                0.0,
+                &said,
+            );
+            fx.note_only(&format!("n-{id}"), "Jotting", &at);
+            fx.note(&format!("n-{id}"), &format!("<p>{said}</p>"));
+        }
+        for kinds in HitKind::ALL.iter().map(|k| vec![*k]).chain([vec![]]) {
+            let mut seen: Vec<SearchHit> = Vec::new();
+            let mut cursor = None;
+            loop {
+                let q = SearchQuery {
+                    query: "budget".into(),
+                    kinds: kinds.clone(),
+                    limit: Some(2),
+                    cursor,
+                    ..Default::default()
+                };
+                let page = fx.library().search(&View::default(), &q).unwrap();
+                seen.extend(page.items);
+                if !page.more {
+                    break;
+                }
+                cursor = page.next_cursor;
+            }
+            let of_kinds = if kinds.is_empty() { 4 } else { 1 };
+            assert_eq!(seen.len(), 5 * of_kinds, "{kinds:?}");
+            let when: Vec<_> = seen.iter().map(|h| h.when.as_str()).collect();
+            assert!(when.is_sorted_by(|a, b| a >= b), "{kinds:?}: {when:?}");
+        }
     }
 
     #[test]
