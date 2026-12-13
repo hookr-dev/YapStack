@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- **If you host a relay: many devices signing in at once no longer stall it.** Each sign-in held one database connection while waiting for a second, so 16 at the same moment could leave the relay unresponsive for up to 30 seconds.
+
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.
