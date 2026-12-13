@@ -16,10 +16,12 @@
 //! What the caller still has to do, because it needs the relay, the roster or a disk
 //! (§15.4, §15.7):
 //!
-//! - T: the identity check before a code is made, no code for a loopback relay address, and
-//!   the five-minute limit.
+//! - T: the identity check before a code is made, no code if
+//!   [`RelayAddress::is_this_computer`], and the five-minute limit.
 //! - T: check N's id against the roster before [`TrustedReceived::reveal`].
-//! - T: upload the roster, and build [`AcceptedRoster`] only when the relay has it.
+//! - T: if N is already listed, put [`PairedDevice::name`] in its entry before signing.
+//! - T: upload the roster, and build [`AcceptedRoster`] only when the relay has it. Read the
+//!   id and key from the accepted list, not from [`TrustedMatched::device`].
 //! - N: refuse a session id it has used before, and confirm the relay's host with the user.
 //! - N: save its own id and key before M3 is sent.
 //! - N: before [`NewGranted::signin_proof`], compare the [`Grant`] with a kept session, which

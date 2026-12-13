@@ -84,15 +84,43 @@ fn grant() -> Grant {
     }
 }
 
-/// The roster entry the relay accepted for `device`.
-fn accepted(device: &PairedDevice) -> AcceptedRoster {
-    AcceptedRoster {
-        tenant_id: [0x11; 16],
-        client_id: device.client_id,
-        public_key: device.public_key,
-        roster_counter: 7,
-        roster_fingerprint: "ABCDEFGHIJKLMNOP".into(),
+const FINGERPRINT: &str = "ABCDEFGHIJKLMNOP";
+
+/// A device list on the relay.
+struct List {
+    counter: u64,
+    fingerprint: &'static str,
+    members: Vec<([u8; 16], [u8; 32])>,
+}
+
+impl List {
+    /// The list T signs: its own entry and the new device.
+    fn with(device: &PairedDevice) -> Self {
+        Self {
+            counter: 7,
+            fingerprint: FINGERPRINT,
+            members: vec![
+                ([0x33; 16], [0x44; 32]),
+                (device.client_id, device.public_key),
+            ],
+        }
     }
+
+    /// What the app builds from the list the relay accepted: the entry comes from the list.
+    fn accepted(&self, client_id: &[u8; 16]) -> Option<AcceptedRoster> {
+        let (client_id, public_key) = *self.members.iter().find(|(id, _)| id == client_id)?;
+        Some(AcceptedRoster {
+            tenant_id: [0x11; 16],
+            client_id,
+            public_key,
+            roster_counter: self.counter,
+            roster_fingerprint: self.fingerprint.into(),
+        })
+    }
+}
+
+fn accepted(device: &PairedDevice) -> AcceptedRoster {
+    List::with(device).accepted(&device.client_id).unwrap()
 }
 
 /// Sign for the roster, then send [`grant`] with `email` after `edit` changed the roster.
@@ -101,7 +129,7 @@ fn send_grant(
     email: &str,
     edit: impl FnOnce(&mut AcceptedRoster),
 ) -> Result<(Vec<u8>, TrustedGranted), PairError> {
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7);
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, FINGERPRINT);
     let mut roster = accepted(t.device());
     edit(&mut roster);
     t.grant(&roster, &account(email, &seq(0x10)))
@@ -333,7 +361,7 @@ fn spec_vectors() {
         "401644283c7c6ec0da6a7999fe8504d4065db7407558451e281a77591c1a9cc4766a5fe7
          a8e55efa282a3c7e205f462d88dcb779190bbce9994612f5e4ad5500",
     );
-    let proof = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7);
+    let proof = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, FINGERPRINT);
     assert_eq!(proof.to_vec(), enrol);
 
     let roster = accepted(t.device());
@@ -443,6 +471,9 @@ fn code_parsing_is_strict() {
         "https://evil.example\\@relay.example.com",
         "https://relay\\",
         "https://relay/a/../b",
+        "https://relay.",
+        "https://relay//.",
+        "https://relay/%61",
         "https://relay?",
         "https://evil.example?relay.example.com",
         "https://evil.example#relay.example.com",
@@ -517,9 +548,17 @@ fn a_saved_address_is_converted_or_explained() {
         (
             "http://192.168.1.9:8080",
             "http://192.168.1.9:8080",
-            "192.168.1.9",
+            "192.168.1.9:8080",
         ),
-        ("http://[::1]:8080", "http://[::1]:8080", "[::1]"),
+        ("http://[::1]:8080", "http://[::1]:8080", "[::1]:8080"),
+        ("https://relay:80", "https://relay:80", "relay:80"),
+        ("https://relay.example.com.", URL, "relay.example.com"),
+        (
+            "https://relay.example.com.:8443/Sync/",
+            "https://relay.example.com:8443/Sync",
+            "relay.example.com:8443",
+        ),
+        ("https://relay/a/../b/.", "https://relay/b", "relay"),
     ] {
         let address = RelayAddress::from_saved(saved).unwrap();
         assert_eq!((address.as_str(), address.host()), (text, host));
@@ -539,12 +578,49 @@ fn a_saved_address_is_converted_or_explained() {
         ("https://:pw@relay", AddressProblem::HasUserInfo),
         ("https://relay?", AddressProblem::HasQueryOrFragment),
         ("https://relay/#x", AddressProblem::HasQueryOrFragment),
+        ("https://relay..", AddressProblem::NotAnAddress),
+        ("https://.", AddressProblem::NotAnAddress),
+        ("https://relay//.", AddressProblem::UnusualPath),
+        ("https://relay/a//b", AddressProblem::UnusualPath),
+        ("https://relay/%61", AddressProblem::UnusualPath),
+        ("https://relay/\u{e9}", AddressProblem::UnusualPath),
+        ("https://relay/a b", AddressProblem::UnusualPath),
         (&long, AddressProblem::TooLong),
     ] {
         let refused = RelayAddress::from_saved(saved).err();
         assert_eq!(refused, Some(problem), "{saved:?}");
     }
     assert!(RelayAddress::from_saved(&long[..255]).is_ok());
+}
+
+#[test]
+fn addresses_that_mean_this_computer_are_recognised() {
+    let this = |text: &str| RelayAddress::from_saved(text).unwrap().is_this_computer();
+    for host in [
+        "localhost",
+        "LOCALHOST.",
+        "relay.localhost",
+        "127.0.0.1",
+        "127.1",
+        "127.9.9.9",
+        "0.0.0.0",
+        "[::1]",
+        "[::]",
+        "[::ffff:127.0.0.1]",
+        "[::ffff:0.0.0.0]",
+    ] {
+        assert!(this(&format!("http://{host}:8080")), "{host}");
+    }
+    for host in [
+        "relay.example.com",
+        "localhost.example.com",
+        "mylocalhost",
+        "192.168.1.9",
+        "[::ffff:192.168.1.9]",
+        "[fd00::1]",
+    ] {
+        assert!(!this(&format!("http://{host}:8080")), "{host}");
+    }
 }
 
 /// Every random value of the entry points the app calls, read from three sessions. The other
@@ -1119,11 +1195,14 @@ fn both_devices_show_the_same_name() {
 #[test]
 fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
     type Edit = fn(&mut AcceptedRoster);
-    let edits: [(&str, Edit); 4] = [
+    let edits: [(&str, Edit); 5] = [
         ("tenant", |r| r.tenant_id[15] ^= 1),
         ("client id", |r| r.client_id[15] ^= 1),
         ("key", |r| r.public_key[31] ^= 1),
         ("counter", |r| r.roster_counter += 1),
+        ("fingerprint", |r| {
+            r.roster_fingerprint = "QRSTUVWXYZ234567".into();
+        }),
     ];
     let mut rng = StdRng::seed_from_u64(19);
     for (what, edit) in edits {
@@ -1137,21 +1216,33 @@ fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
     let refused = t.grant(&roster, &account(EMAIL, &seq(0x10))).err();
     assert_eq!(refused, Some(PairError::InvalidInput));
 
+    // The reply was lost, and another device's list won the same counter without N in it. The
+    // list has no entry to build from, and an entry taken from the channel is refused too.
+    let (mut t, _) = matched(&mut rng);
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, FINGERPRINT);
+    let other = List {
+        counter: 7,
+        fingerprint: "QRSTUVWXYZ234567",
+        members: vec![([0x33; 16], [0x44; 32]), ([0x55; 16], [0x66; 32])],
+    };
+    assert!(other.accepted(&t.device().client_id).is_none());
+    let mut wrong = other.accepted(&[0x55; 16]).unwrap();
+    wrong.client_id = t.device().client_id;
+    wrong.public_key = t.device().public_key;
+    let refused = t.grant(&wrong, &account(EMAIL, &seq(0x10))).err();
+    assert_eq!(refused, Some(PairError::InvalidInput));
+
     // A retry is signed again, and the grant follows the last one.
     let (mut t, n) = matched(&mut rng);
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 6);
-    let (m5, _) = send_grant(t, "User@Example.COM", |r| {
-        r.roster_fingerprint = "QRSTUVWXYZ234567".into();
-    })
-    .ok()
-    .unwrap();
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 6, "QRSTUVWXYZ234567");
+    let (m5, _) = send_grant(t, "User@Example.COM", |_| ()).ok().unwrap();
     let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
         panic!("a grant was sent");
     };
     let got = n.grant();
     assert_eq!(got.tenant_id, [0x11; 16]);
     assert_eq!(got.roster_counter, 7);
-    assert_eq!(got.roster_fingerprint, "QRSTUVWXYZ234567");
+    assert_eq!(got.roster_fingerprint, FINGERPRINT);
     assert_eq!(got.email, EMAIL);
 }
 
@@ -1528,6 +1619,29 @@ fn fuzz_code() {
         accepted > 100,
         "the fuzzer must reach the accepting path: {accepted}"
     );
+}
+
+/// What T converts an address to is always what N accepts, with the same host.
+#[test]
+fn fuzz_addresses() {
+    const PIECES: [&str; 22] = [
+        "relay", "RELAY", "\u{e9}", "\u{3002}", "\u{ff0f}", ".", "..", "/", "//", ":", "80", "443",
+        "%2e", "%61", "%", "@", "?", "#", "[::1]", "127.1", "0x7f", " ",
+    ];
+    let mut rng = StdRng::seed_from_u64(20);
+    let mut converted = 0;
+    for _ in 0..scaled(20_000) {
+        let mut saved = String::from(["https://", "HTTP://"][rng.gen_range(0..2)]);
+        for _ in 0..rng.gen_range(1..7) {
+            saved.push_str(PIECES[rng.gen_range(0..PIECES.len())]);
+        }
+        if let Ok(address) = RelayAddress::from_saved(&saved) {
+            let read = RelayAddress::from_code(address.as_str());
+            assert!(read.is_some_and(|r| r == address), "{saved:?}");
+            converted += 1;
+        }
+    }
+    assert!(converted > 100, "{converted}");
 }
 
 /// The same for the plaintext of M3 to M6, which a holder of the code controls fully.

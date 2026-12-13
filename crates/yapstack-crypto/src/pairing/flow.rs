@@ -327,8 +327,8 @@ impl TrustedComparing {
 pub struct TrustedMatched {
     channel: Channel,
     device: PairedDevice,
-    /// Tenant and counter in the last enrolment proof.
-    signed: Option<([u8; 16], u64)>,
+    /// Tenant, counter and fingerprint of the roster last signed.
+    signed: Option<([u8; 16], u64, String)>,
 }
 
 /// The roster the relay accepted, with the new device in it.
@@ -338,7 +338,9 @@ pub struct TrustedMatched {
 /// 10). This prevents a mistake in the calling code. It can't stop a caller that lies.
 pub struct AcceptedRoster {
     pub tenant_id: [u8; 16],
-    /// The paired device, as listed in that roster.
+    /// The paired device's entry, read from the accepted list itself. Never copy it from
+    /// [`TrustedMatched::device`]: the check in [`TrustedMatched::grant`] would then compare
+    /// the device with itself.
     pub client_id: [u8; 16],
     pub public_key: [u8; 32],
     pub roster_counter: u64,
@@ -362,6 +364,10 @@ impl TrustedMatched {
 
     /// The proof that goes with the roster upload. It always names the device from the
     /// channel. Sign again with the new counter if the upload is retried.
+    ///
+    /// `roster_fingerprint` is that of the roster being uploaded (§7.5.5). It is not part of
+    /// the proof. [`Self::grant`] compares it, because another device's roster can win the
+    /// same counter.
     #[must_use]
     pub fn enrol_proof(
         &mut self,
@@ -369,8 +375,9 @@ impl TrustedMatched {
         approver_client_id: &[u8; 16],
         tenant_id: &[u8; 16],
         roster_counter: u64,
+        roster_fingerprint: &str,
     ) -> [u8; 64] {
-        self.signed = Some((*tenant_id, roster_counter));
+        self.signed = Some((*tenant_id, roster_counter, roster_fingerprint.to_owned()));
         EnrolClaim {
             tenant_id,
             approver_client_id,
@@ -392,7 +399,15 @@ impl TrustedMatched {
         accepted: &AcceptedRoster,
         account: &AccountToShare<'_>,
     ) -> Result<(Vec<u8>, TrustedGranted), PairError> {
-        if self.signed != Some((accepted.tenant_id, accepted.roster_counter))
+        let is_signed = self
+            .signed
+            .as_ref()
+            .is_some_and(|(tenant_id, counter, print)| {
+                *tenant_id == accepted.tenant_id
+                    && *counter == accepted.roster_counter
+                    && *print == accepted.roster_fingerprint
+            });
+        if !is_signed
             || accepted.client_id != self.device.client_id
             || accepted.public_key != self.device.public_key
         {

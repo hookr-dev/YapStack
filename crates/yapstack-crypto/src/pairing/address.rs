@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! The relay address inside a code (CRYPTO_SPEC §15.3).
 
-use url::Url;
+use std::net::IpAddr;
+
+use url::{Host, Url};
 
 const MAX_ADDRESS_BYTES: usize = 255;
 
@@ -12,6 +14,7 @@ const MAX_ADDRESS_BYTES: usize = 255;
 pub struct RelayAddress {
     text: String,
     host: String,
+    this_computer: bool,
 }
 
 /// Why a saved relay address can't go into a code. The messages are meant for the user.
@@ -25,24 +28,26 @@ pub enum AddressProblem {
     HasUserInfo,
     #[error("The relay address contains a ? or #. Save it without that part.")]
     HasQueryOrFragment,
+    #[error("The relay address has a path that can't be shared with another device. Use only letters, digits, single slashes and - . _ ~ in it.")]
+    UnusualPath,
     #[error("The relay address is too long to share with another device.")]
     TooLong,
 }
 
 impl RelayAddress {
     /// Turn the address T has saved into the one accepted form. Capital letters in the scheme
-    /// or host, a non-ASCII host name, a default port and final slashes are converted. The
-    /// result names the same server.
+    /// or host, a non-ASCII host name, a final dot on the host, a default port and final
+    /// slashes are converted. The result names the same server, and one relay has one form.
     ///
     /// # Errors
     /// [`AddressProblem`], with a message to show.
     pub fn from_saved(saved: &str) -> Result<Self, AddressProblem> {
-        let saved = saved.trim();
+        let saved = saved.trim().trim_end_matches('/');
         // The parser silently drops tabs and line breaks and reads a backslash as a slash.
         if saved.chars().any(|c| c.is_control() || c == '\\') {
             return Err(AddressProblem::NotAnAddress);
         }
-        let url = Url::parse(saved).map_err(|_| AddressProblem::NotAnAddress)?;
+        let mut url = Url::parse(saved).map_err(|_| AddressProblem::NotAnAddress)?;
         if !matches!(url.scheme(), "https" | "http") {
             return Err(AddressProblem::NotHttp);
         }
@@ -52,14 +57,42 @@ impl RelayAddress {
         if url.query().is_some() || url.fragment().is_some() {
             return Err(AddressProblem::HasQueryOrFragment);
         }
-        let host = url.host_str().ok_or(AddressProblem::NotAnAddress)?;
+        let mut host = url
+            .host_str()
+            .ok_or(AddressProblem::NotAnAddress)?
+            .to_owned();
+        if let Some(without_dot) = host.strip_suffix('.') {
+            if without_dot.is_empty() || without_dot.ends_with('.') {
+                return Err(AddressProblem::NotAnAddress);
+            }
+            let without_dot = without_dot.to_owned();
+            url.set_host(Some(&without_dot))
+                .map_err(|_| AddressProblem::NotAnAddress)?;
+            host = without_dot;
+        }
+        // Percent-encoding and empty segments would give one path several spellings.
+        let usual = |b: u8| b.is_ascii_alphanumeric() || b"/-._~".contains(&b);
+        if url.path().contains("//") || !url.path().bytes().all(usual) {
+            return Err(AddressProblem::UnusualPath);
+        }
+        // `None` for the scheme's default port.
+        if let Some(port) = url.port() {
+            host = format!("{host}:{port}");
+        }
         let text = url.as_str().trim_end_matches('/');
         if text.len() > MAX_ADDRESS_BYTES {
             return Err(AddressProblem::TooLong);
         }
+        let this_computer = match url.host() {
+            Some(Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+            Some(Host::Ipv4(ip)) => is_this_computer(ip.into()),
+            Some(Host::Ipv6(ip)) => is_this_computer(ip.to_canonical()),
+            None => false,
+        };
         Ok(Self {
             text: text.to_owned(),
-            host: host.to_owned(),
+            host,
+            this_computer,
         })
     }
 
@@ -73,10 +106,22 @@ impl RelayAddress {
         &self.text
     }
 
-    /// The host to show. An international name is in its ASCII form (`xn--…`), so a
+    /// Whether the address means the computer it is used on, so no other device can reach the
+    /// relay with it. T makes no code then.
+    #[must_use]
+    pub fn is_this_computer(&self) -> bool {
+        self.this_computer
+    }
+
+    /// The host to show, with the port unless it is the scheme's default. Another port can be
+    /// another person's relay. An international name is in its ASCII form (`xn--…`), so a
     /// look-alike letter can't pass for another host.
     #[must_use]
     pub fn host(&self) -> &str {
         &self.host
     }
+}
+
+fn is_this_computer(ip: IpAddr) -> bool {
+    ip.is_loopback() || ip.is_unspecified()
 }
