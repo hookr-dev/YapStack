@@ -1288,8 +1288,8 @@ unwrap under a different part_id OR a different epoch_u32 → fails (identity/an
 
 > **Status: draft, changed after an external review.** The owner has made the decisions in
 > §15.2. The review asked for changes before building, and they are in this version, which has
-> not been reviewed again yet. The draft code for the shared crypto (#324) follows it
-> afterwards. Nothing from this section is merged or released (§15.15). Until it is ratified
+> not been reviewed again yet. The draft code for the shared crypto (#324) follows this
+> version. Nothing from this section is merged or released (§15.15). Until it is ratified
 > and the next review is recorded, §7.5 stays the only way to add a device. MUST and SHOULD
 > below describe what the amendment would require. Claims are numbered PC1 to PC24 and tested
 > in §15.13. Decisions are numbered PD1 to PD8 and listed in §15.2. None is open.
@@ -2133,7 +2133,7 @@ database is already at the highest number it knows, so if #323's migration 0016 
    counter back. The anchor is also missed when the same relay or email is spelled another way.
    Both need fixing before pairing relies on them.
 5. Shared crypto: the code, the channel, the digits and the test vectors (§15.3 to §15.7).
-   Draft: #324. It has to be updated to this version first.
+   Draft: #324. It reproduces the §15.14 vectors.
 6. Relay: pairing (§15.8).
 7. Desktop: Decline and the "a device was added" notice (§15.9, §15.10). The same release must
    contain #321.
