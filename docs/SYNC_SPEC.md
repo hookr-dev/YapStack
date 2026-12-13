@@ -457,15 +457,16 @@ than "off". The audio lane never refreshes; it reloads the persisted bearer.
 
    **Writes during the cutover.** Converting a large library takes minutes, and the app
    keeps saving to the live file meanwhile (a recording's transcript, dictation, notes).
-   `catch_up_copy` finds the rows whose hash changed and carries them into the copy,
-   then drops the ones deleted meanwhile, as ordinary SQL, so the copy's triggers record
-   them for sync and for search. It runs twice, first while the app keeps writing, then
-   holding the process `WriteTurnstile` turn. The turn is held until the swap is
-   verified or rolled back, and every writer that can run during a cutover takes it
-   before touching the file. A write that arrives in between waits, with no time limit,
-   and lands in whichever file is then the library. The wait is about two reads of the
-   whole library: half a second for 60,000 segments, 2 to 4 seconds for 1,000 hours
-   (800,000). Reads go on, except during the renames, where `db_select` returns
+   Every row is hashed from the copy as soon as it's made, before it is converted.
+   `catch_up_copy` finds the live rows whose hash differs and carries them into the
+   copy, then drops the ones deleted meanwhile, as ordinary SQL, so the copy's triggers
+   record them for sync and for search. It runs twice, first while the app keeps
+   writing, then holding the process `WriteTurnstile` turn. The turn is held until the
+   swap is verified or rolled back, and every writer that can run during a cutover takes
+   it before touching the file. A write that arrives in between waits, with no time
+   limit, and lands in whichever file is then the library. The wait is about two reads
+   of the whole library: half a second for 60,000 segments, 2 to 4 seconds for 1,000
+   hours (800,000). Reads go on, except during the renames, where `db_select` returns
    `DB_SWAP_IN_PROGRESS` and the front end retries. No other process writes to the file:
    a second launch hands over to the first, and the sidecar never opens it.
 
@@ -951,7 +952,7 @@ onboarding completes.
 | I-NT2 | The full secondary-index set of a freshly migrated non-CRR DB equals the set after cutover plus migrations; a `SyncIndex` migration never stales CRR triggers and refuses every UNIQUE index (§4.3) | `r3_migration::crr_migration_preserves_secondary_indexes`, `db_service` tests `cutover_keeps_the_fresh_index_set`, `v18_restores_the_fresh_index_set_on_a_db_cut_over_without_indexes`, `sync_index_*` |
 | I29 | A row of a post-cutover table never reaches a relay whose floor is below its level: an unlisted table is level 1, capture and push never mix levels, nothing above 0 is sent before this connection has proof the relay enforces the gate, and a cached refusal only withholds (§9.3) | `schema::a_table_outside_the_cutover_set_needs_at_least_table_readiness`, `outbox::never_synced_device_holds_rows_of_a_post_cutover_table_until_the_floor_rises`, `an_accepted_raise_that_leaves_the_floor_below_proves_nothing`, `an_unreachable_relay_forgets_the_gate_proof`, `captured_levels_cut_batches_and_the_ungated_prefix_acks`, `a_relay_without_the_capability_gate_never_receives_a_gated_batch`, `the_gate_proof_is_per_connection_so_a_respawn_proves_it_again`, `a_blocked_raise_backs_off_until_the_relay_or_the_roster_changes`, `the_backoff_runs_from_when_the_refusal_arrived`, `a_pull_showing_the_floor_raised_ends_the_backoff`, `a_persisted_floor_never_authorizes_a_gated_push`, `restored_outbox_keeps_entry_levels_and_stays_held`, `restored_relay_below_the_old_floor_refuses_again`, `sync.rs` `account_switch_recaptures_gated_rows_at_their_level_and_starts_the_floor_from_nothing` |
 | I30 | A `CreateSyncTable` migration is recorded once it applies, or after a failure once its table and each of its indexes are present (on a CRR DB the table a CRR with current triggers); a run cut short reruns, one that isn't recorded is reported in lane status until that same check passes, the drain heal converts a table a run created but didn't convert, and converting never leaves `foreign_keys` changed (§4.3) | `db_service` tests `create_sync_table_*` (incl. `…refuses_an_index_name_another_table_has`), `a_failed_create_sync_table_*`, `every_create_sync_table_migration_is_crr_compatible`; `schema::ensure_crr_*`, `ensure_sync_tables_crr_*`; `sync.rs` `drain_heal_*`, `drain_connection_prep_converts_unconverted_sync_tables`; `SyncTab.test.tsx` ("a synced table whose setup didn't finish…"). Run in CI by "Rust sync feature (macos-latest)" |
-| I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up` |
+| I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `an_edit_undone_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up` |
 
 ---
 
