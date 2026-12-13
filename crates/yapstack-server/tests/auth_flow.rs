@@ -2161,6 +2161,51 @@ async fn finding1_no_get_roster_route_to_reanchor_counter() {
     );
 }
 
+/// Signing in must never hold one database connection while asking the pool for another:
+/// enough devices doing that at once leave every one of them waiting.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn signing_in_and_recovering_need_only_one_connection() {
+    let mut st = setup().await;
+    st.pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let app = build_router(st);
+    let email = format!("kat-{}@example.com", uuid::Uuid::new_v4());
+    let salt_enc = [0x2cu8; 16];
+    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
+    let device = uuid::Uuid::new_v4();
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body_with_client(&email, &salt_enc, &auth_key, device),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    for (path, secret) in [
+        ("/auth/login/finish", json!({ "auth_key": auth_key })),
+        (
+            "/auth/recover",
+            json!({ "recovery_auth_key": client_recovery_auth_key(&RECOVERY_BYTES) }),
+        ),
+    ] {
+        let (nonce, proof) = pop(&app, &email, device).await;
+        let mut body = json!({
+            "email": email, "client_id": device, "ed25519_pub": dev_pub_b64(device),
+            "nonce": nonce, "proof": proof
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(secret.as_object().unwrap().clone());
+        let resp = post(&app, path, body).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+    }
+}
+
 /// FINDING #2 — the ONLY membership source `sync_approve_device` consults is
 /// `GET /devices` (sync.rs:5517), and it folds EVERY row whose relay-supplied
 /// `status == "active"` into the vault-signed roster (sync.rs:5536-5548, :5574),
@@ -2257,49 +2302,4 @@ async fn finding2_get_devices_status_is_relay_mutable_unsigned_membership_source
          cryptographically-unbound membership; an honest approver folds it into a \
          vault-signed roster (finding #2)"
     );
-}
-
-/// Signing in must never hold one database connection while asking the pool for another:
-/// enough devices doing that at once leave every one of them waiting.
-#[tokio::test]
-#[ignore = "requires a live Postgres via DATABASE_URL"]
-async fn signing_in_and_recovering_need_only_one_connection() {
-    let mut st = setup().await;
-    st.pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .acquire_timeout(std::time::Duration::from_secs(2))
-        .connect(&std::env::var("DATABASE_URL").unwrap())
-        .await
-        .unwrap();
-    let app = build_router(st);
-    let email = format!("kat-{}@example.com", uuid::Uuid::new_v4());
-    let salt_enc = [0x2cu8; 16];
-    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
-    let device = uuid::Uuid::new_v4();
-    let resp = post(
-        &app,
-        "/auth/signup",
-        signup_body_with_client(&email, &salt_enc, &auth_key, device),
-    )
-    .await;
-    assert_eq!(resp.status(), StatusCode::OK);
-
-    for (path, secret) in [
-        ("/auth/login/finish", json!({ "auth_key": auth_key })),
-        (
-            "/auth/recover",
-            json!({ "recovery_auth_key": client_recovery_auth_key(&RECOVERY_BYTES) }),
-        ),
-    ] {
-        let (nonce, proof) = pop(&app, &email, device).await;
-        let mut body = json!({
-            "email": email, "client_id": device, "ed25519_pub": dev_pub_b64(device),
-            "nonce": nonce, "proof": proof
-        });
-        body.as_object_mut()
-            .unwrap()
-            .extend(secret.as_object().unwrap().clone());
-        let resp = post(&app, path, body).await;
-        assert_eq!(resp.status(), StatusCode::OK, "{path}");
-    }
 }
