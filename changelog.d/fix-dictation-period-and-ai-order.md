@@ -4,5 +4,5 @@
 
 ### Fixed
 
-- "Period" stays a word when you're talking about time, as in "a busy period" or "the pay period ends Friday". It used to become a full stop and cut the sentence in two.
+- "Period" stays a word in common phrases about time, such as "a busy period" or "the pay period ends Friday". It used to become a full stop and cut the sentence in two.
 - A dictation slot whose AI instructions are only spaces or blank lines no longer sends your dictation to the model.
