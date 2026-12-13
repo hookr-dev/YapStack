@@ -197,9 +197,11 @@ const DESCRIBES_PERIOD: &[&str] = &[
 /// Words allowed between the describing words ("a very long and difficult period").
 const JOINS_DESCRIPTIONS: &[&str] = &["very", "really", "and"];
 
+/// Words that open a noun phrase. "This" and "that" are left out: before an
+/// adjective they usually mean "so" ("it wasn't that hard period").
 const DETERMINERS: &[&str] = &[
-    "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our",
-    "their", "each", "every", "any", "some", "no", "another",
+    "a", "an", "the", "my", "your", "his", "her", "its", "our", "their", "each", "every", "any",
+    "some", "no", "another",
 ];
 
 /// The words so far end in a determiner and a description of a period, as in
