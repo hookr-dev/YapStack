@@ -15,6 +15,7 @@ use crate::change::{read_local_changes_since, ChangeRow, Changeset};
 use crate::crypto::ChangesetCipher;
 use crate::quarantine::{merge_changeset, replay_pending};
 use crate::relay_history;
+use crate::relay_reply;
 use crate::state;
 use crate::transport::SyncTransport;
 use crate::SyncError;
@@ -763,6 +764,7 @@ async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
             }
             Err(e) => return Err(e),
         };
+        relay_reply::check_acks(client_id, &batch_seqs, &resp)?;
         // R12: record the tenant tip this push disclosed (monotonic, so keep the max).
         server_max =
             Some(server_max.map_or(resp.max_changeset_seq, |m| m.max(resp.max_changeset_seq)));
@@ -823,10 +825,6 @@ async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
 
         total_acked += applied;
 
-        // Defensive: a server that acks nothing must not spin the loop forever.
-        if resp.acks.is_empty() {
-            break;
-        }
         // Yield to pulls on a truly enormous initial sync rather than starving them.
         if total_acked >= PUSH_MAX_ENTRIES_PER_CYCLE {
             break;
@@ -1226,6 +1224,7 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
     loop {
         let since = state::pull_watermark(conn)?;
         let resp = transport.pull(since, PULL_LIMIT).await?;
+        relay_reply::check_page(since, &resp)?;
         report.relay_capability = Some(SyncCapabilityLevels {
             required_sync_capability: resp.required_sync_capability,
             requested_sync_capability: resp.requested_sync_capability,
