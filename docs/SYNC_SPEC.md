@@ -356,8 +356,10 @@ transparently (re-checking the salt), and retries a 401 once before reporting
 
 **Declining (relay side; no app offers it yet).** `POST /devices/decline` lets an active
 device turn a waiting one down, without a password. The relay sets the row to `revoked` with
-`declined_at`, clears its recovery grant and ends its sign-ins. The signed roster doesn't
-change. A decline takes the roster row lock that an approval takes, so the first to commit
+`declined_at` and ends its sign-ins. The signed roster doesn't change. A device whose
+recovery grant (§5.5) hasn't run out can't be declined (409 `recovering`): whoever has the
+code can approve it anyway, and someone at an unlocked device must not be able to keep them
+out. A decline takes the roster row lock that an approval takes, so the first to commit
 wins and the other gets a 409: `already_approved` for a decline, `device_declined` for an
 approval. The declined device finds `declined: true` next to its `revoked` status in
 `GET /devices`, and once its access token has run out, the code `device_declined` in the 401
@@ -672,7 +674,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at, declined) |
 | `GET /devices/roster` | access JWT (pending allowed) | stored signed roster + watermarks |
 | `PUT /devices/roster` | access JWT with `client_id` whose row is **active** (plus the current `auth_key` when `revoked_devices` is non-empty), or pending with a fresh `recovery_grant_at` (then exactly counter+1, same epoch, names itself, promotes nobody else) | counter strictly increases, epoch never decreases, 64-byte signature present; promotes `active_devices`; revokes `revoked_devices` (active callers only, never self); consumes the grant |
-| `POST /devices/decline` | access JWT of an **active** device; per-(tenant, IP) 120/min | turns a pending device down (§5.4); 409 `already_approved` for an active one, 404 for anything else that isn't waiting in this account; declining twice succeeds |
+| `POST /devices/decline` | access JWT of an **active** device; per-(tenant, IP) 120/min | turns a pending device down (§5.4); 409 `already_approved` for an active one, 409 `recovering` while its recovery grant is fresh, 404 for anything else that isn't waiting in this account; declining twice succeeds |
 | `POST /sync/push` | access JWT of an active device; per-(tenant, IP) 120/min | ≤1000 changes, ≤5 MiB raw; dense commit-ordered seqs from `tenant_seq` under `FOR UPDATE`; idempotent; 409 on content-differing reuse; choke-metered; 409 `sync_capability_floor` when `X-YapStack-Batch-Capability` is above the floor (taken `FOR SHARE` before `tenant_seq`) |
 | `GET /sync/pull?since&limit` | access JWT of an active device | dense pages, never gated by entitlements; records `X-YapStack-Sync-Capability` (absent = 0) on the caller's device row; 426 `update_required` below the floor; every page carries `required_sync_capability` and `requested_sync_capability` |
 | `PUT /sync/capability` | access JWT of an active device | raise the floor to `required_sync_capability` under the floor row `FOR UPDATE`: 200 with the levels when every non-revoked device seen in 30 days reports at least that level, else 409 `sync_capability_blocked` listing them (and `requested` rises) |

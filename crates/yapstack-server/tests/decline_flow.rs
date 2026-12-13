@@ -419,29 +419,99 @@ async fn asking_again_makes_one_request_that_can_be_approved() {
 
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
-async fn recovery_works_after_a_decline_and_after_one_that_lands_during_it() {
+async fn recovery_works_after_a_decline_and_cannot_be_interrupted_by_one() {
     let a = Account::new().await;
     let id = a.sign_in(Uuid::new_v4(), false).await.id;
     assert_eq!(a.decline(&a.owner, id).await.0, StatusCode::OK);
 
-    // Declined again between the recovery sign-in and the roster it uploads.
+    // Between the recovery sign-in and the roster it uploads, a decline is refused.
     let d = a.sign_in(id, true).await;
     assert_eq!(a.listed(&d, id).await, ("pending".into(), false));
-    assert_eq!(a.decline(&a.owner, id).await.0, StatusCode::OK);
+    let (status, v) = a.decline(&a.owner, id).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(v["code"], "recovering");
     let ids = [a.owner.id, id];
-    let (status, _) = a.put_roster(&d, 1, &ids, &[]).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "a decline ends the grant");
-
-    let d = a.sign_in(id, true).await;
     assert_eq!(a.put_roster(&d, 1, &ids, &[]).await.0, StatusCode::OK);
     assert_eq!(a.listed(&d, id).await, ("active".into(), false));
 
-    // A removed device still gets no grant (SYNC_SPEC §15.D).
+    // A removed device still gets no grant (SYNC_SPEC §15.D), so it can be declined.
     let (status, _) = a.put_roster(&a.owner, 2, &[a.owner.id], &[id]).await;
     assert_eq!(status, StatusCode::OK);
     let d = a.sign_in(id, true).await;
     let (status, _) = a.put_roster(&d, 3, &ids, &[]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(a.decline(&a.owner, id).await.0, StatusCode::OK);
+}
+
+/// A recovery that was given up can be declined once its grant has run out. The leftovers go.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn an_expired_recovery_can_be_declined() {
+    let a = Account::new().await;
+    let d = a.sign_in(Uuid::new_v4(), true).await;
+    let set_age = |minutes: i32| {
+        sqlx::query(
+            "UPDATE devices SET recovery_grant_at = now() - make_interval(mins => $2) \
+             WHERE client_id = $1",
+        )
+        .bind(d.id)
+        .bind(minutes)
+        .execute(&a.st.pool)
+    };
+    set_age(14).await.unwrap();
+    assert_eq!(a.decline(&a.owner, d.id).await.1["code"], "recovering");
+    set_age(16).await.unwrap();
+    assert_eq!(a.decline(&a.owner, d.id).await.0, StatusCode::OK);
+    let (left,): (bool,) = sqlx::query_as(
+        "SELECT recovery_grant_at IS NOT NULL OR recovered_at IS NOT NULL \
+         FROM devices WHERE client_id = $1",
+    )
+    .bind(d.id)
+    .fetch_one(&a.st.pool)
+    .await
+    .unwrap();
+    assert!(!left);
+}
+
+/// Decline and a recovery sign-in at the same moment. Whichever comes first, the device ends
+/// up waiting with a grant that works.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn decline_against_recovery_never_stops_the_recovery() {
+    for recovery_first in [true, false] {
+        let a = Account::new().await;
+        let id = a.sign_in(Uuid::new_v4(), false).await.id;
+        let (held, pid) = a
+            .hold("SELECT 1 FROM devices WHERE workspace_id = $1 AND status = 'pending' FOR UPDATE")
+            .await;
+        let recover = async {
+            if !recovery_first {
+                a.wait_for_queue(pid, 1).await;
+            }
+            a.sign_in(id, true).await
+        };
+        let decline = async {
+            if recovery_first {
+                a.wait_for_queue(pid, 1).await;
+            }
+            a.decline(&a.owner, id).await
+        };
+        let release = async {
+            a.wait_for_queue(pid, 2).await;
+            held.commit().await.unwrap();
+        };
+        let (d, declined, ()) = tokio::join!(recover, decline, release);
+        if recovery_first {
+            assert_eq!(declined.0, StatusCode::CONFLICT);
+            assert_eq!(declined.1["code"], "recovering");
+        } else {
+            assert_eq!(declined.0, StatusCode::OK);
+        }
+        assert_eq!(a.listed(&d, id).await, ("pending".into(), false));
+        let ids = [a.owner.id, id];
+        assert_eq!(a.put_roster(&d, 1, &ids, &[]).await.0, StatusCode::OK);
+        assert_eq!(a.refresh(&d.refresh).await.0, StatusCode::OK);
+    }
 }
 
 /// Decline and approve at the same moment: the first in the queue for the roster wins, and

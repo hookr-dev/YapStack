@@ -24,6 +24,10 @@ pub enum AppError {
     /// A decline names a device that is already approved: HTTP 409 `already_approved`.
     #[error("already approved")]
     AlreadyApproved,
+    /// A decline names a device that just signed in with the recovery code: HTTP 409
+    /// `recovering`.
+    #[error("recovering")]
+    Recovering,
     /// A declined device renews its sign-in: a 401 like any other dead sign-in, which is all
     /// an older app looks at, with the code `device_declined`.
     #[error("sign-in declined")]
@@ -113,6 +117,11 @@ impl IntoResponse for AppError {
                 StatusCode::CONFLICT,
                 "already_approved",
                 "this device is already approved".into(),
+            ),
+            AppError::Recovering => (
+                StatusCode::CONFLICT,
+                "recovering",
+                "this device signed in with the recovery code".into(),
             ),
             AppError::SignInDeclined => (
                 StatusCode::UNAUTHORIZED,

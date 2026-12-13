@@ -471,10 +471,12 @@ pub async fn put_roster(
 /// `POST /devices/decline` — an active device turns down a waiting one (CRYPTO_SPEC §15.10).
 /// It needs no password, because it gives nobody access and the other device can ask again.
 ///
-/// The row becomes `revoked` with `declined_at` set, and loses its recovery grant and its
-/// sign-ins. The signed roster doesn't change, as a waiting device was never in it. Declining
+/// The row becomes `revoked` with `declined_at` set, and loses its sign-ins and any leftover
+/// of a recovery. The signed roster doesn't change, as a waiting device was never in it. Declining
 /// twice succeeds, so a lost reply can be retried. An approved device is refused with
-/// `already_approved`; anything else that isn't waiting in this account is a 404.
+/// `already_approved`, and one with a fresh recovery grant (A7) with `recovering`: whoever
+/// has the recovery code can approve it anyway, and someone at an unlocked device must not be
+/// able to keep them out. Anything else that isn't waiting in this account is a 404.
 pub async fn decline(
     State(st): State<AppState>,
     auth: AuthTenant,
@@ -493,18 +495,22 @@ pub async fn decline(
         .await?;
     require_active_caller(&mut tx, auth.tenant_id, auth.client_id).await?;
 
-    let target: Option<(String, bool)> = sqlx::query_as(
-        "SELECT status, declined_at IS NOT NULL FROM devices \
-         WHERE workspace_id = $1 AND client_id = $2 FOR UPDATE",
+    // Locked, so a recovery sign-in running now has either set its grant or comes after.
+    let target: Option<(String, bool, bool)> = sqlx::query_as(
+        "SELECT status, declined_at IS NOT NULL, \
+                (recovery_grant_at IS NOT NULL \
+                 AND recovery_grant_at > now() - interval '15 minutes') \
+         FROM devices WHERE workspace_id = $1 AND client_id = $2 FOR UPDATE",
     )
     .bind(auth.tenant_id)
     .bind(req.client_id)
     .fetch_optional(&mut *tx)
     .await?;
     match target {
-        Some((s, _)) if s == "pending" => {}
-        Some((s, _)) if s == "active" => return Err(AppError::AlreadyApproved),
-        Some((_, true)) => return Ok(Json(serde_json::json!({ "status": "ok" }))),
+        Some((s, _, _)) if s == "active" => return Err(AppError::AlreadyApproved),
+        Some((s, _, true)) if s == "pending" => return Err(AppError::Recovering),
+        Some((s, _, _)) if s == "pending" => {}
+        Some((_, true, _)) => return Ok(Json(serde_json::json!({ "status": "ok" }))),
         _ => return Err(AppError::NotFound),
     }
     sqlx::query(
