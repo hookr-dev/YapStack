@@ -12,6 +12,7 @@ use std::borrow::Cow;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use chrono::{Duration, Utc};
@@ -180,6 +181,12 @@ impl Relay {
 }
 
 async fn presign(app: &axum::Router, token: &str, part: Uuid, sha: &str) -> Value {
+    let resp = try_presign(app, token, part, sha).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+async fn try_presign(app: &axum::Router, token: &str, part: Uuid, sha: &str) -> Response {
     let session = Uuid::from_u128(7);
     let req = Request::builder()
         .method("POST")
@@ -189,9 +196,7 @@ async fn presign(app: &axum::Router, token: &str, part: Uuid, sha: &str) -> Valu
         .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())
         .unwrap();
-    let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap()
+    app.clone().oneshot(req).await.unwrap()
 }
 
 async fn signup(app: &axum::Router) -> (String, Uuid) {
@@ -343,59 +348,240 @@ async fn racing_first_uploads_keep_every_refcount_right() {
     assert_eq!(r.refcounts().await.len(), 3);
 }
 
-/// A relay already holding audio, upgraded from the schema before replacements.
+/// The upload request waits on storage part-way; the device is removed meanwhile.
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
-async fn upgrading_keeps_the_audio_a_relay_already_has() {
+async fn a_device_removed_while_storage_is_asked_cannot_reserve_an_upload() {
     let _turn = turn().await;
-    let admin = db::connect(&database_url()).await.unwrap();
-    let name = format!("yapstack_upgrade_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
-        .execute(&admin)
+    let r = Relay::start().await;
+    let part = Uuid::new_v4();
+    let (a, b, c) = (sha('a'), sha('b'), sha('c'));
+    r.upload(part, &a).await;
+    r.presign(part, &b).await;
+
+    let paused = r.storage.pause().await;
+    let (app, token, sha) = (r.app.clone(), r.token.clone(), c.clone());
+    let upload = tokio::spawn(async move { try_presign(&app, &token, part, &sha).await.status() });
+    r.storage.asked().await;
+    let mut tx = db::begin_tenant_tx(&r.pool, r.tenant).await.unwrap();
+    sqlx::query("UPDATE devices SET status = 'revoked' WHERE workspace_id = $1")
+        .bind(r.tenant)
+        .execute(&mut *tx)
         .await
         .unwrap();
-    let url = format!("{}/{name}", database_url().rsplit_once('/').unwrap().0);
-    let pool = db::connect(&url).await.unwrap();
-    let mut before = sqlx::migrate!("./migrations");
-    before.migrations = Cow::Owned(
-        before
-            .iter()
-            .filter(|m| m.version <= 14)
-            .cloned()
-            .collect::<Vec<_>>(),
-    );
-    before.run(&pool).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(paused);
 
-    let r = Relay::on(pool, &url).await;
+    assert_eq!(upload.await.unwrap(), StatusCode::FORBIDDEN);
+    assert_eq!(r.refcounts().await, [(a, 1), (b, 1)]);
+}
+
+/// A relay on the schema before replacements, in a database of its own.
+struct OldRelay {
+    relay: Relay,
+    admin: PgPool,
+    name: String,
+}
+
+impl OldRelay {
+    async fn start() -> Self {
+        let admin = db::connect(&database_url()).await.unwrap();
+        let name = format!("yapstack_upgrade_{}", Uuid::new_v4().simple());
+        sqlx::query(&format!("CREATE DATABASE {name}"))
+            .execute(&admin)
+            .await
+            .unwrap();
+        let url = format!("{}/{name}", database_url().rsplit_once('/').unwrap().0);
+        let pool = db::connect(&url).await.unwrap();
+        let mut before = sqlx::migrate!("./migrations");
+        before.migrations = Cow::Owned(
+            before
+                .iter()
+                .filter(|m| m.version <= 14)
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        before.run(&pool).await.unwrap();
+        let relay = Relay::on(pool, &url).await;
+        Self { relay, admin, name }
+    }
+
+    /// The statements the relay ran for `/audio/presign` up to and including alpha.13.
+    async fn presign(&self, part: Uuid, sha: &str) {
+        let r = &self.relay;
+        let hash = hex::decode(sha).unwrap();
+        let mut tx = db::begin_tenant_tx(&r.pool, r.tenant).await.unwrap();
+        let old: Option<(Vec<u8>,)> =
+            sqlx::query_as("SELECT ciphertext_sha256 FROM audio_objects WHERE part_id = $1")
+                .bind(part)
+                .fetch_optional(&mut *tx)
+                .await
+                .unwrap();
+        let old = old.map(|(hash,)| hash);
+        if let Some(old) = old.as_ref().filter(|old| **old != hash) {
+            sqlx::query(
+                "UPDATE audio_blobs \
+                 SET refcount = GREATEST(0, refcount - 1), \
+                     released_at = CASE WHEN refcount - 1 <= 0 AND released_at IS NULL \
+                                        THEN now() ELSE released_at END \
+                 WHERE workspace_id = $1 AND ciphertext_sha256 = $2",
+            )
+            .bind(r.tenant)
+            .bind(old)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO audio_objects (workspace_id, part_id, session_id, ciphertext_sha256) \
+             VALUES ($1, $2, $2, $3) \
+             ON CONFLICT (workspace_id, part_id) \
+             DO UPDATE SET ciphertext_sha256 = EXCLUDED.ciphertext_sha256, \
+                           session_id = EXCLUDED.session_id, created_at = now()",
+        )
+        .bind(r.tenant)
+        .bind(part)
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        if old.as_ref() != Some(&hash) {
+            sqlx::query(
+                "INSERT INTO audio_blobs (workspace_id, ciphertext_sha256, size_bytes, refcount) \
+                 VALUES ($1, $2, 100, 1) \
+                 ON CONFLICT (workspace_id, ciphertext_sha256) \
+                 DO UPDATE SET refcount = audio_blobs.refcount + 1, released_at = NULL",
+            )
+            .bind(r.tenant)
+            .bind(&hash)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    async fn upload(&self, part: Uuid, sha: &str) {
+        self.presign(part, sha).await;
+        let key = yapstack_server::storage::object_key(self.relay.tenant, sha);
+        self.relay.storage.put(&key);
+    }
+
+    async fn drop_database(self) {
+        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
+            .execute(&self.admin)
+            .await
+            .unwrap();
+    }
+}
+
+/// Upgrading a relay that has audio, some of it mid-replacement in every way it can be. The
+/// first sweep runs long after the blobs were released, with the role the relay serves as.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn upgrading_goes_back_to_the_last_copy_that_arrived() {
+    let _turn = turn().await;
+    let old = OldRelay::start().await;
+    let parts = [(); 5].map(|()| Uuid::new_v4());
+    let [untouched, finished, interrupted, repeated, never] = parts;
+
+    old.upload(untouched, &sha('1')).await;
+
+    old.upload(finished, &sha('2')).await;
+    old.upload(finished, &sha('3')).await;
+
+    old.upload(interrupted, &sha('4')).await;
+    old.presign(interrupted, &sha('5')).await;
+    old.presign(interrupted, &sha('5')).await; // the same request again
+
+    old.upload(repeated, &sha('6')).await;
+    old.upload(repeated, &sha('7')).await;
+    old.presign(repeated, &sha('8')).await;
+    old.presign(repeated, &sha('9')).await;
+
+    old.presign(never, &sha('a')).await;
+    old.presign(never, &sha('b')).await;
+
+    let r = &old.relay;
+    db::migrate(&r.pool).await.unwrap();
+    let as_app = sqlx::postgres::PgPoolOptions::new()
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE yapstack_app").execute(conn).await?;
+                Ok(())
+            })
+        })
+        .connect_with((*r.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let storage = r.cfg.storage.as_ref().unwrap();
+    let later = Utc::now() + Duration::days(30);
+    gc::run_sweep(&as_app, storage, GRACE, later).await.unwrap();
+
+    for (part, expected) in parts.into_iter().zip(['1', '3', '4', '7', 'b']) {
+        assert_eq!(r.served(part).await, sha(expected));
+    }
+    // What is served counts once; so does a missing one that may still turn up.
+    let referenced = r
+        .refcounts()
+        .await
+        .into_iter()
+        .filter(|(_, count)| *count == 1)
+        .map(|(hash, _)| hash)
+        .collect::<Vec<_>>();
+    for kept in ['1', '3', '4', '7', 'b'] {
+        assert!(referenced.contains(&sha(kept)), "{kept}");
+    }
+
+    // Replacing the recovered one works as usual from here.
+    r.upload(interrupted, &sha('c')).await;
+    assert_eq!(r.served(interrupted).await, sha('c'));
+    r.refcounts().await;
+    drop(as_app);
+    old.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn nothing_is_deleted_after_upgrading_until_storage_can_be_checked() {
+    let _turn = turn().await;
+    let old = OldRelay::start().await;
     let part = Uuid::new_v4();
     let (a, b) = (sha('a'), sha('b'));
-    let mut tx = db::begin_tenant_tx(&r.pool, r.tenant).await.unwrap();
-    for sql in [
-        "INSERT INTO audio_blobs (workspace_id, ciphertext_sha256, size_bytes, refcount) \
-         VALUES ($1, $2, 100, 1)",
-        "INSERT INTO audio_objects (workspace_id, ciphertext_sha256, part_id, session_id) \
-         VALUES ($1, $2, $3, $3)",
-    ] {
-        let insert = sqlx::query(sql)
-            .bind(r.tenant)
-            .bind(hex::decode(&a).unwrap());
-        let insert = if sql.contains("$3") {
-            insert.bind(part)
-        } else {
-            insert
-        };
-        insert.execute(&mut *tx).await.unwrap();
-    }
-    tx.commit().await.unwrap();
-
+    old.upload(part, &a).await;
+    old.presign(part, &b).await;
+    let r = &old.relay;
     db::migrate(&r.pool).await.unwrap();
-    assert_eq!(r.served(part).await, a);
-    r.upload(part, &b).await;
-    assert_eq!(r.served(part).await, b);
-    assert_eq!(r.refcounts().await, [(a, 0), (b, 1)]);
 
-    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    r.storage.fail_checks(true);
+    r.sweep(Duration::days(30)).await;
+    assert_eq!(r.refcounts().await, [(a.clone(), 0), (b, 1)]);
+
+    r.storage.fail_checks(false);
+    r.sweep(Duration::days(30)).await;
+    assert_eq!(r.served(part).await, a);
+    old.drop_database().await;
+}
+
+/// Two parts sharing one blob (no app makes these): each is counted.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn upgrading_counts_a_blob_two_parts_shared() {
+    let _turn = turn().await;
+    let old = OldRelay::start().await;
+    let (p, q) = (Uuid::new_v4(), Uuid::new_v4());
+    let (a, b, c) = (sha('a'), sha('b'), sha('c'));
+    old.upload(p, &a).await;
+    old.presign(q, &a).await;
+    old.presign(p, &b).await; // `a` is still used by `q`
+    old.presign(q, &c).await; // and now by nobody
+    let r = &old.relay;
+    db::migrate(&r.pool).await.unwrap();
+
+    r.sweep(Duration::days(30)).await;
+    assert_eq!(r.served(q).await, a);
+    let counts = r.refcounts().await;
+    assert_eq!(counts[0], (a, 1));
+    assert!(counts.contains(&(b, 1)));
+    old.drop_database().await;
 }

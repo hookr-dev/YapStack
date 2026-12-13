@@ -599,6 +599,12 @@ dictation_history.id`.
   blob, when it next looks (a `GET /audio/part/{id}`, another presign, or the GC sweep) and
   finds the new object in storage. If storage can't be asked, nothing changes. A replacement
   that hasn't arrived after 7 days is dropped. A part's first upload is mapped directly.
+- Before 0015 a re-upload request released the existing blob at once, so a released blob can
+  be a part's only copy. Each GC sweep therefore starts by checking every part that still has
+  released blobs: if the one it serves isn't in storage, it goes back to the newest one that
+  is. The history is exact: a replacement created its blob row and released the old one in one
+  transaction, so `created_at` equals the old one's `released_at`. If storage can't be asked,
+  those blobs aren't deleted.
 - The relay: within-tenant dedup on ciphertext hash, mapping-count refcount (served and pending references alike, changed under the part's row
   lock), a
   `released_at` stamp when refcount hits 0, and a GC sweep (default every 24 h,

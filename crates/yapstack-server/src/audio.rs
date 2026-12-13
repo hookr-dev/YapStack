@@ -175,6 +175,47 @@ pub(crate) async fn abandon_pending(
     Ok(())
 }
 
+/// Serve `earlier`, a released blob, in place of `missing`, whose upload never arrived. The
+/// missing one waits as the pending replacement unless a newer one already does.
+pub(crate) async fn restore_earlier(
+    pool: &PgPool,
+    tenant: Uuid,
+    part_id: Uuid,
+    missing: &[u8],
+    earlier: &[u8],
+) -> Result<(), AppError> {
+    let mut tx = db::begin_tenant_tx(pool, tenant).await?;
+    let part: Option<(Option<Vec<u8>>,)> = sqlx::query_as(
+        "SELECT pending_sha256 FROM audio_objects \
+         WHERE workspace_id = $1 AND part_id = $2 AND ciphertext_sha256 = $3 FOR UPDATE",
+    )
+    .bind(tenant)
+    .bind(part_id)
+    .bind(missing)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some((pending,)) = part {
+        sqlx::query(
+            "UPDATE audio_objects \
+             SET ciphertext_sha256 = $3, \
+                 pending_at = CASE WHEN pending_sha256 IS NULL THEN now() ELSE pending_at END, \
+                 pending_sha256 = COALESCE(pending_sha256, ciphertext_sha256) \
+             WHERE workspace_id = $1 AND part_id = $2",
+        )
+        .bind(tenant)
+        .bind(part_id)
+        .bind(earlier)
+        .execute(&mut *tx)
+        .await?;
+        add_ref(&mut tx, tenant, earlier).await?;
+        if pending.is_some() {
+            drop_ref(&mut tx, tenant, missing).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Point a part at `hash`, adjusting refcounts to match. A part with no blob yet takes it
 /// directly; otherwise the served blob stays and `hash` becomes the pending replacement.
 /// Returns whether `hash` is pending. The blob row must already exist.
@@ -278,7 +319,9 @@ pub async fn presign(
     if let Some((earlier,)) = earlier {
         tx.commit().await?;
         let _ = settle_pending(&st.pool, cfg, auth.tenant_id, q.part_id, &earlier).await;
+        // A new transaction, so the device may have been removed in between.
         tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+        crate::devices::require_active_caller(&mut tx, auth.tenant_id, auth.client_id).await?;
     }
 
     // Create the blob row, or find the existing one. Two concurrent presigns of one new blob
