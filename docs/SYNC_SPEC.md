@@ -489,6 +489,11 @@ than "off". The audio lane never refreshes; it reloads the persisted bearer.
 3. **Account binding** (`reconcile_account_binding`): if `bound_tenant_id` differs
    from the session tenant, zero both watermarks and empty the outbox, then record the
    binding. Runs outside the cutover idempotency gate at enable and at boot.
+   On a switch from another account the whole library goes to the new one: the recovery of
+   §6.4.1 runs from the start, which sends rows from any author, and every recording on this
+   device is queued again, downloaded ones included. The old account's unreadable changesets
+   are dropped; they are still on its relay. A recording that was never downloaded here can't
+   be sent: it needs the old account.
 4. Spawn the drain, then stop any previous drain on a blocking task.
 5. Persist `sync_enabled = true` and refresh the anchor.
 
@@ -983,7 +988,7 @@ onboarding completes.
 | I16 | A restored DB re-acquires its own history (own echoes merge) | `outbox` restore tests |
 | I17 | Stale CRR triggers are detected and healed without touching sync state | `trigger_arity::*` |
 | I18 | Audio round-trips byte-equal; wrong identity or truncation fails verification; cache is never written on failure | `audio_queue::*`, `audio_fetch::*` |
-| I19 | A pending device cannot enable sync; sign-out keeps the anchor; an account switch resets watermarks and the outbox | `sync.rs` unit tests (`reconcile_account_binding_*`), `SyncSetupWizard.test.tsx` |
+| I19 | A pending device cannot enable sync; sign-out keeps the anchor; an account switch resets watermarks and the outbox, and sends the whole library | `sync.rs` unit tests (`reconcile_account_binding_*`, `switching_account_*`), `SyncSetupWizard.test.tsx` |
 | I20 | One status derivation with the stated precedence; "Up to date" only when nothing is pending, behind, quarantined, failing or unreachable | `syncDisplay.test.ts`, `SyncStatusGlyph.test.tsx` |
 | I21 | Failing drain cycles surface after two in a row and clear on success; a rejected refresh expires the session without a hot loop | `sync.rs` unit tests (`fail_surface_step`, `classify_refresh_status`) |
 | I22 | The boot sweep never finalises or deletes a foreign recording | `db.rs` sweep matrix tests, `NoteDetailView.test.tsx` |

@@ -2668,6 +2668,21 @@ fn reset_sync_state_for_new_binding(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// Hand the whole library to another account: what other devices wrote, and the recordings
+/// already uploaded to the old one. Rows held for an app update are part of the library and
+/// go too; the old account's unreadable changesets are not.
+fn send_library_to_new_account(
+    conn: &Connection,
+    downloaded_audio: &Path,
+) -> Result<(), yapstack_sync::SyncError> {
+    yapstack_sync::relay_history::send_whole_library(conn)?;
+    outbox::clear_crypto_quarantine(conn)?;
+    yapstack_sync::audio::upload_everything_again(
+        conn,
+        &yapstack_sync::audio::downloaded_parts(downloaded_audio),
+    )
+}
+
 /// Bind the live DB to `session_tenant` and reset its sync state on an account SWITCH (item 1).
 /// Compares the DB's recorded [`K_BOUND_TENANT`] to the current session's tenant; on a mismatch
 /// (including a first-ever bind, or a DB last synced as a different account) it resets the
@@ -2690,6 +2705,10 @@ fn reconcile_account_binding(live_db: &Path, session_tenant: Uuid) -> Result<(),
             session_tenant
         );
         reset_sync_state_for_new_binding(conn)?;
+        if bound.is_some() {
+            send_library_to_new_account(conn, &fetch_cache_dir(live_db))
+                .map_err(|e| e.to_string())?;
+        }
         state::set_meta(conn, K_BOUND_TENANT, &session_tenant.to_string())
             .map_err(|e| e.to_string())?;
     }
@@ -7065,15 +7084,19 @@ pub fn audio_cache_stats(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, St
 /// in-flight downloads (a sibling dir this command doesn't touch), never in-cache-dir
 /// decrypt temps, and never a file whose part has a live fetch slot (in-flight or
 /// unobserved-terminal — the simplest rule that can't corrupt a running fetch). Source
-/// audio is untouched by construction (the cache dir only ever holds fetched copies).
+/// audio is untouched by construction (the cache dir only ever holds fetched copies). A copy
+/// still to be uploaded, after a switch to another account, stays too.
 /// Returns the remaining footprint (what the skips kept).
 #[tauri::command]
 #[specta::specta]
 pub fn audio_cache_clear(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, String> {
     let db_path = live_db_path(&app)?;
     let cache_dir = fetch_cache_dir(&db_path);
-    let _removed =
-        yapstack_sync::audio::cache_clear(&cache_dir, |part| fetch_registry().is_active(part));
+    let to_upload = yapstack_sync::audio::parts_to_upload(&ad_hoc_conn(&db_path)?)
+        .map_err(|e| e.to_string())?;
+    let _removed = yapstack_sync::audio::cache_clear(&cache_dir, |part| {
+        fetch_registry().is_active(part) || to_upload.contains(part)
+    });
     let s = yapstack_sync::audio::cache_stats(&cache_dir);
     Ok(AudioCacheStatsDto {
         bytes: s.bytes,
@@ -9356,6 +9379,154 @@ mod tests {
                 "the old account's relay history says nothing about the new one's"
             );
         }
+    }
+
+    /// One library moves from account A to account B on another relay.
+    #[tokio::test]
+    async fn switching_account_sends_the_whole_library_and_none_of_the_old_upload_state() {
+        use yapstack_sync::audio::{self, AudioSealContext, DrainStep};
+        use yapstack_sync::transport::{MockRelay, SyncTransport};
+        async fn sync(path: &Path, relay: &MockRelay, tenant: Uuid, device: u128) {
+            let db = CrsqlDb::open(path).unwrap();
+            let cipher = ChangesetCipher::new(
+                [7u8; 32],
+                1,
+                tenant,
+                SYNC_SCHEMA_VERSION,
+                CRSQLITE_ENGINE_VERSION,
+            );
+            for _ in 0..3 {
+                let r = outbox::drain_once(
+                    db.conn(),
+                    &cipher,
+                    relay,
+                    Uuid::from_u128(device),
+                    SYNC_SCHEMA_VERSION as i32,
+                    CRSQLITE_ENGINE_VERSION as i32,
+                )
+                .await
+                .unwrap();
+                assert!(r.first_transport_error().is_none(), "{r:?}");
+            }
+        }
+        fn titles(path: &Path) -> Vec<String> {
+            Connection::open(path)
+                .unwrap()
+                .prepare("SELECT title FROM sessions WHERE title <> '' ORDER BY title")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+        fn unreadable_change(seq: i64) -> yapstack_common::sync::PushRequest {
+            yapstack_common::sync::PushRequest {
+                changes: vec![yapstack_common::sync::PushChange {
+                    client_id: Uuid::from_u128(99),
+                    client_seq: seq,
+                    ciphertext: "AAAA".into(),
+                    schema_version: 1,
+                    engine_version: 1,
+                }],
+            }
+        }
+        async fn upload_all(path: &Path, relay: &MockRelay, tenant: Uuid) -> Vec<String> {
+            let db = CrsqlDb::open(path).unwrap();
+            let conn = db.conn();
+            audio::ensure_queue_table(conn).unwrap();
+            audio::backfill_walk(conn, |p| Path::new(p).exists()).unwrap();
+            let ctx = AudioSealContext {
+                vault_key: [7u8; 32],
+                tenant_id: *tenant.as_bytes(),
+                epoch: 1,
+            };
+            let temp = path.with_file_name("audio-upload-tmp");
+            let mut sent = Vec::new();
+            loop {
+                match audio::drain_one(conn, relay, &ctx, &temp).await.unwrap() {
+                    DrainStep::Uploaded { part_id, .. } => sent.push(part_id),
+                    DrainStep::Idle => break,
+                    other => panic!("{other:?}"),
+                }
+            }
+            sent.sort();
+            sent
+        }
+
+        let (tenant_a, tenant_b) = (Uuid::from_u128(0xA), Uuid::from_u128(0xB));
+        let (relay_a, relay_b) = (MockRelay::new(), MockRelay::new());
+        let (dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).unwrap();
+        let (_peer_dir, peer, peer_svc) = cutover_fixture();
+        perform_cutover(&peer, &peer_svc).unwrap();
+        // One recording made here, one made and one only listed by the other device.
+        let [mine, theirs, elsewhere] = [1u128, 2, 3].map(|n| Uuid::from_u128(n).to_string());
+        let wav = dir.path().join("mine.wav");
+        std::fs::write(&wav, b"mine").unwrap();
+        let record = |db: &Path, part: &str, title: &str, file: &str| {
+            let db = CrsqlDb::open(db).unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO sessions (id, title, source) VALUES (?1, ?2, 'Mic')",
+                    [part, title],
+                )
+                .unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, \
+                     format, duration_seconds, sample_rate) VALUES (?1, ?1, 0, ?2, 'wav', 1, 16000)",
+                    [part, file],
+                )
+                .unwrap();
+        };
+        record(&path, &mine, "Mine", wav.to_str().unwrap());
+        record(&peer, &theirs, "Theirs", "/other-device/theirs.wav");
+        record(
+            &peer,
+            &elsewhere,
+            "Elsewhere",
+            "/other-device/elsewhere.wav",
+        );
+
+        reconcile_account_binding(&path, tenant_a).unwrap();
+        sync(&peer, &relay_a, tenant_a, 2).await;
+        relay_a.push(unreadable_change(1)).await.unwrap();
+        sync(&path, &relay_a, tenant_a, 1).await;
+        assert_eq!(
+            upload_all(&path, &relay_a, tenant_a).await,
+            std::slice::from_ref(&mine)
+        );
+        let cache = fetch_cache_dir(&path);
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join(format!("{theirs}.wav")), b"theirs").unwrap();
+
+        relay_b.push(unreadable_change(1)).await.unwrap();
+        reconcile_account_binding(&path, tenant_b).unwrap();
+        {
+            let db = CrsqlDb::open(&path).unwrap();
+            assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 0);
+            assert_eq!(
+                audio::parts_to_upload(db.conn()).unwrap(),
+                [theirs.clone()].into(),
+                "clearing downloads must leave it"
+            );
+        }
+        sync(&path, &relay_b, tenant_b, 1).await;
+        assert_eq!(
+            upload_all(&path, &relay_b, tenant_b).await,
+            [mine, theirs],
+            "every recording on this device"
+        );
+        {
+            let db = CrsqlDb::open(&path).unwrap();
+            assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 1);
+        }
+
+        let (_new_dir, new_device, new_svc) = cutover_fixture();
+        perform_cutover(&new_device, &new_svc).unwrap();
+        sync(&new_device, &relay_b, tenant_b, 3).await;
+        assert!(titles(&path).contains(&"Theirs".to_string()));
+        assert_eq!(titles(&new_device), titles(&path));
     }
 
     /// ADR 0006 §5.4: an account switch resets the push watermark, so the whole history is
