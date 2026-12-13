@@ -3,7 +3,7 @@ import { log } from "./logger";
 import { commands } from "./tauri";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
-import type { LibraryHit, LibrarySearch } from "./types";
+import type { LibraryResults, LibrarySearch } from "./types";
 
 // --- Types ---
 
@@ -794,13 +794,13 @@ export async function getNoteVersions(
 // --- Search ---
 
 /**
- * Sessions and dictations that match any word of `query`, best first. Sessions
- * with every word come before the rest (`allWords`).
+ * Sessions and dictations that match any word of `query`, best first.
+ * For a short query those with every word all come first (`allWordsFirst`).
  */
 export async function searchLibrary(
   query: string,
   options: Partial<Omit<LibrarySearch, "query">> = {},
-): Promise<LibraryHit[]> {
+): Promise<LibraryResults> {
   const db = await getReadyDb();
   return await db.search({
     query,

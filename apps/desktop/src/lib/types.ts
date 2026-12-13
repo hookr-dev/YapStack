@@ -555,7 +555,7 @@ async dbSelect(query: string, values: JsonValue[]) : Promise<Result<(Partial<{ [
 /**
  * Sessions and dictations that match any word of the query, best first.
  */
-async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryHit[], string>> {
+async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("search_library", { search }) };
 } catch (e) {
@@ -1190,7 +1190,7 @@ export type HealthStatus = { status: string; version: string }
 export type InterruptedRecording = { session_id: string; saved_seconds: number }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
- * One result, best first. A session has at most one per kind: its best passage
+ * One result. A session has at most one per kind: its best passage
  * stands for its transcript.
  */
 export type LibraryHit = { kind: SearchKind;
@@ -1206,6 +1206,16 @@ source: string | null; speakerId: number | null; snippet: SnippetPart[];
  * Whether the session, or the dictation, has every word of the query.
  */
 allWords: boolean }
+export type LibraryResults = {
+/**
+ * Best first.
+ */
+hits: LibraryHit[];
+/**
+ * Whether every hit with all the words comes before any with only some. Not so
+ * for a longer query, whose hits are one list.
+ */
+allWordsFirst: boolean }
 /**
  * What to search. Limiting the sessions in any way leaves dictations out.
  */

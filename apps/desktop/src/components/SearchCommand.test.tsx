@@ -10,7 +10,7 @@ import {
   tauriSqlMock,
   tauriCommandsMock,
 } from "@/test/tauri-mocks";
-import type { LibraryHit } from "@/lib/types";
+import type { LibraryHit, LibraryResults } from "@/lib/types";
 import { useAppStore } from "@/stores/appStore";
 import { SearchCommand } from "./SearchCommand";
 
@@ -65,9 +65,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
   useAppStore.setState({ openSession, sessions: [], folders: [] });
-  searchLibrary.mockResolvedValue(HITS);
+  searchLibrary.mockResolvedValue({ hits: HITS, allWordsFirst: true });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 async function type(query: string) {
   render(<SearchCommand open onOpenChange={onOpenChange} />);
@@ -87,6 +90,28 @@ describe("SearchCommand results", () => {
     expect(partial.textContent).not.toContain("Monday sync");
   });
 
+  it("keeps a longer query's results in one list", async () => {
+    const hits = [...HITS].reverse();
+    searchLibrary.mockResolvedValue({ hits, allWordsFirst: false });
+    await type("when is the budget for may");
+    await screen.findByText("Monday sync");
+    expect(screen.getAllByRole("group")).toHaveLength(1);
+    expect(
+      screen.getAllByRole("option").map((o) => o.getAttribute("data-value")),
+    ).toEqual(["dictation-d1", "title-s2", "transcript-s1"]);
+  });
+
+  it("says so when a search fails, instead of showing earlier results", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await type("budget");
+    await screen.findByText("Monday sync");
+    searchLibrary.mockRejectedValue("disk I/O error");
+    await userEvent.type(screen.getByRole("combobox"), "s");
+    await screen.findByText("Search didn't work");
+    expect(screen.queryByText("Monday sync")).toBeNull();
+    expect(screen.queryByText(/No results/)).toBeNull();
+  });
+
   it("marks the words that matched", async () => {
     await type("budget");
     await screen.findByText("Monday sync");
@@ -103,15 +128,15 @@ describe("SearchCommand results", () => {
   });
 
   it("drops results that arrive after the query changed", async () => {
-    let finish: (hits: LibraryHit[]) => void = () => {};
+    let finish: (found: LibraryResults) => void = () => {};
     searchLibrary.mockImplementationOnce(
       () => new Promise((resolve) => (finish = resolve)),
     );
     await type("old");
     await waitFor(() => expect(searchLibrary).toHaveBeenCalledWith("old"));
-    searchLibrary.mockResolvedValue([]);
+    searchLibrary.mockResolvedValue({ hits: [], allWordsFirst: true });
     await userEvent.type(screen.getByRole("combobox"), "er");
-    finish(HITS);
+    finish({ hits: HITS, allWordsFirst: true });
     await screen.findByText("Try a different search term");
     expect(screen.queryByText("Monday sync")).toBeNull();
   });

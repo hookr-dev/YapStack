@@ -117,6 +117,12 @@ pub struct SearchQuery {
 }
 
 impl SearchQuery {
+    /// Whether every session with all the words comes before any without. Only
+    /// for a short query: a longer one's results are one list, best first.
+    pub fn every_word_first(&self) -> bool {
+        Query::parse(&self.query).is_some_and(|q| q.every_unit_first())
+    }
+
     /// Whether only some sessions are searched, which leaves dictations out:
     /// they aren't filed.
     fn limits_sessions(&self) -> bool {

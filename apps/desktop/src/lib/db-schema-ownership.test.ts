@@ -15,7 +15,7 @@ vi.mock("@/lib/db-backend", () => ({
     load: vi.fn(async () => ({
       execute: executeMock,
       select: selectMock,
-      search: vi.fn().mockResolvedValue([]),
+      search: vi.fn().mockResolvedValue({ hits: [], allWordsFirst: true }),
     })),
   },
 }));

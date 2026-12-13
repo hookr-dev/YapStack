@@ -68,7 +68,7 @@ pub struct SnippetPart {
     pub matched: bool,
 }
 
-/// One result, best first. A session has at most one per kind: its best passage
+/// One result. A session has at most one per kind: its best passage
 /// stands for its transcript.
 #[derive(Clone, Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +85,16 @@ pub struct LibraryHit {
     pub snippet: Vec<SnippetPart>,
     /// Whether the session, or the dictation, has every word of the query.
     pub all_words: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryResults {
+    /// Best first.
+    pub hits: Vec<LibraryHit>,
+    /// Whether every hit with all the words comes before any with only some. Not so
+    /// for a longer query, whose hits are one list.
+    pub all_words_first: bool,
 }
 
 impl From<SearchHit> for LibraryHit {
@@ -119,7 +129,7 @@ impl From<SearchHit> for LibraryHit {
     }
 }
 
-fn search(conn: &Connection, q: LibrarySearch) -> Result<Vec<LibraryHit>, Error> {
+fn search(conn: &Connection, q: LibrarySearch) -> Result<LibraryResults, Error> {
     let view = View {
         dictations_sent_elsewhere: true,
         raw_dictation_text: true,
@@ -136,15 +146,18 @@ fn search(conn: &Connection, q: LibrarySearch) -> Result<Vec<LibraryHit>, Error>
         ..SearchQuery::default()
     };
     match yapstack_library::search(conn, &view, &query) {
-        Ok(page) => Ok(page.items.into_iter().map(Into::into).collect()),
+        Ok(page) => Ok(LibraryResults {
+            hits: page.items.into_iter().map(Into::into).collect(),
+            all_words_first: query.every_word_first(),
+        }),
         // Nothing to look for (only punctuation), or a folder that is gone.
-        Err(Error::Invalid(_) | Error::NotFound(_)) => Ok(Vec::new()),
+        Err(Error::Invalid(_) | Error::NotFound(_)) => Ok(LibraryResults::default()),
         Err(e) => Err(e),
     }
 }
 
 /// The error is a string, as `db_select`'s is: the frontend retries both by it.
-fn run(db: &DbService, q: LibrarySearch) -> Result<Vec<LibraryHit>, String> {
+fn run(db: &DbService, q: LibrarySearch) -> Result<LibraryResults, String> {
     db.read(|conn| search(conn, q))
         .map_err(|e| e.to_string())?
         .map_err(|e| match e {
@@ -159,7 +172,7 @@ fn run(db: &DbService, q: LibrarySearch) -> Result<Vec<LibraryHit>, String> {
 pub async fn search_library(
     service: State<'_, DbServiceState>,
     search: LibrarySearch,
-) -> Result<Vec<LibraryHit>, String> {
+) -> Result<LibraryResults, String> {
     let db = service.inner().clone();
     tokio::task::spawn_blocking(move || run(&db, search))
         .await
@@ -208,6 +221,7 @@ mod tests {
     fn found(db: &DbService, q: LibrarySearch) -> Vec<(String, bool)> {
         run(db, q)
             .unwrap()
+            .hits
             .into_iter()
             .map(|h| (h.dictation_id.or(h.session_id).unwrap(), h.all_words))
             .collect()
@@ -220,6 +234,15 @@ mod tests {
         assert_eq!(hits[0], ("both".into(), true));
         assert!(hits.contains(&("some".into(), false)), "hidden: {hits:?}");
         assert!(hits.contains(&("d".into(), false)), "pasted: {hits:?}");
+    }
+
+    #[test]
+    fn only_a_short_query_puts_all_words_first() {
+        let (_dir, db) = library();
+        let first = |query: &str| run(&db, ask(query)).unwrap().all_words_first;
+        assert!(first("may budget"));
+        assert!(first("when was the budget agreed"), "two that count");
+        assert!(!first("budget agreed launch may travel"));
     }
 
     #[test]
@@ -264,7 +287,8 @@ mod tests {
                 ..ask("cafe")
             },
         )
-        .unwrap();
+        .unwrap()
+        .hits;
         let parts: Vec<(&str, bool)> = hits[0]
             .snippet
             .iter()
@@ -287,6 +311,6 @@ mod tests {
     #[test]
     fn nothing_to_look_for_finds_nothing() {
         let (_dir, db) = library();
-        assert!(run(&db, ask(" ?! \"")).unwrap().is_empty());
+        assert!(run(&db, ask(" ?! \"")).unwrap().hits.is_empty());
     }
 }

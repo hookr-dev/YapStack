@@ -208,11 +208,14 @@ describe("search_sessions", () => {
     useAppStore.setState((s) => ({
       settings: { ...s.settings, speakerNames: { s1: { 2: "Ana" } } },
     }));
-    vi.mocked(searchLibrary).mockResolvedValue([
-      hit({ kind: "transcript", source: "System", speakerId: 2 }),
-      hit({ kind: "title" }),
-      hit({ kind: "note", sessionId: "s2", title: "", allWords: false }),
-    ]);
+    vi.mocked(searchLibrary).mockResolvedValue({
+      allWordsFirst: true,
+      hits: [
+        hit({ kind: "transcript", source: "System", speakerId: 2 }),
+        hit({ kind: "title" }),
+        hit({ kind: "note", sessionId: "s2", title: "", allWords: false }),
+      ],
+    });
     const { result, observation } = await search(["s1", "s2"]);
     expect(observation?.affectedIds).toEqual(["s1", "s2"]);
     expect(result).toContain("source=segment matched=all words\n  snippet: (Ana) the budget");
@@ -221,7 +224,7 @@ describe("search_sessions", () => {
   });
 
   it("searches only the chat's sessions", async () => {
-    vi.mocked(searchLibrary).mockResolvedValue([]);
+    vi.mocked(searchLibrary).mockResolvedValue({ hits: [], allWordsFirst: true });
     await search(["s1"]);
     expect(searchLibrary).toHaveBeenLastCalledWith(
       "budget launch",

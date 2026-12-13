@@ -1007,7 +1007,7 @@ registerTool({
       };
     }
 
-    const [hits, folders, sessionFolders] = await Promise.all([
+    const [{ hits }, folders, sessionFolders] = await Promise.all([
       searchLibrary(query, {
         kinds: ["title", "note", "transcript"],
         folderId: filters?.folder_id ?? null,
@@ -1436,7 +1436,7 @@ registerTool({
       };
     }
 
-    const top = await searchLibrary(query, {
+    const { hits: top } = await searchLibrary(query, {
       kinds: ["dictation"],
       limit,
       snippetChars: 600,

@@ -13,7 +13,7 @@ import {
   CommandLoading,
 } from "@/components/ui/command";
 import { searchLibrary, searchFolders } from "@/lib/db";
-import type { LibraryHit, SearchKind, SnippetPart } from "@/lib/types";
+import type { LibraryHit, LibraryResults, SearchKind, SnippetPart } from "@/lib/types";
 import { trackSearchUsed } from "@/lib/analytics";
 import { formatShortcutDisplay } from "@/lib/utils";
 import { getBinding } from "@/lib/shortcuts";
@@ -102,6 +102,8 @@ function HitItem({ hit, onSelect }: { hit: LibraryHit; onSelect: () => void }) {
   );
 }
 
+const NO_RESULTS: LibraryResults = { hits: [], allWordsFirst: true };
+
 export function SearchCommand({
   open,
   onOpenChange,
@@ -121,9 +123,10 @@ export function SearchCommand({
   const shortcutBindings = useAppStore((s) => s.settings.shortcutBindings);
 
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<LibraryHit[]>([]);
+  const [results, setResults] = useState<LibraryResults>(NO_RESULTS);
   const [folderResults, setFolderResults] = useState<{ id: string; name: string }[]>([]);
   const [searching, setSearching] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [newFolderRequested, setNewFolderRequested] = useState(false);
 
   // Recent sessions (last 5 opened/created)
@@ -138,8 +141,9 @@ export function SearchCommand({
   // Debounced search
   useEffect(() => {
     if (!query.trim()) {
-      setResults([]);
+      setResults(NO_RESULTS);
       setFolderResults([]);
+      setFailed(false);
       setSearching(false);
       return;
     }
@@ -148,16 +152,21 @@ export function SearchCommand({
     setSearching(true);
     const timeout = setTimeout(async () => {
       try {
-        const [hits, fResults] = await Promise.all([
+        const [found, fResults] = await Promise.all([
           searchLibrary(query.trim()),
           searchFolders(query.trim()),
         ]);
         if (!current) return;
-        setResults(hits);
+        setResults(found);
         setFolderResults(fResults);
+        setFailed(false);
         trackSearchUsed();
       } catch (e) {
         console.error("Search failed:", e);
+        if (!current) return;
+        setResults(NO_RESULTS);
+        setFolderResults([]);
+        setFailed(true);
       } finally {
         if (current) setSearching(false);
       }
@@ -210,8 +219,9 @@ export function SearchCommand({
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setResults([]);
+      setResults(NO_RESULTS);
       setFolderResults([]);
+      setFailed(false);
       setNewFolderRequested(false);
     }
   }, [open]);
@@ -225,10 +235,13 @@ export function SearchCommand({
   }, [newFolderRequested]);
 
   const hasQuery = query.trim().length > 0;
-  const resultGroups = [
-    { heading: "Results", hits: results.filter((r) => r.allWords) },
-    { heading: "Some words match", hits: results.filter((r) => !r.allWords) },
-  ];
+  const { hits, allWordsFirst } = results;
+  const resultGroups = allWordsFirst
+    ? [
+        { heading: "Results", hits: hits.filter((h) => h.allWords) },
+        { heading: "Some words match", hits: hits.filter((h) => !h.allWords) },
+      ]
+    : [{ heading: "Results", hits }];
   const selectHit = (hit: LibraryHit) => {
     if (hit.dictationId) handleSelectDictation(hit.dictationId);
     else if (hit.sessionId) handleSelect(hit.sessionId);
@@ -252,12 +265,16 @@ export function SearchCommand({
       </div>
       <CommandList>
         {/* Empty state when query typed but no results */}
-        {hasQuery && !searching && results.length === 0 && folderResults.length === 0 && (
+        {hasQuery && !searching && hits.length === 0 && folderResults.length === 0 && (
           <CommandEmpty>
             <div className="flex flex-col items-center gap-2">
               <Search className="h-10 w-10 text-muted-foreground/30" />
-              <p className="text-sm text-muted-foreground">No results for &ldquo;{query}&rdquo;</p>
-              <p className="text-xs text-muted-foreground/60">Try a different search term</p>
+              <p className="text-sm text-muted-foreground">
+                {failed ? "Search didn't work" : <>No results for &ldquo;{query}&rdquo;</>}
+              </p>
+              <p className="text-xs text-muted-foreground/60">
+                {failed ? "Try again in a moment" : "Try a different search term"}
+              </p>
             </div>
           </CommandEmpty>
         )}

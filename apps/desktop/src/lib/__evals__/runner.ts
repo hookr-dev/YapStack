@@ -19,7 +19,7 @@ import type {
   DbSessionTag,
   DbDictationHistory,
 } from "@/lib/db";
-import type { LibraryHit, LibrarySearch } from "@/lib/types";
+import type { LibraryHit, LibraryResults, LibrarySearch } from "@/lib/types";
 import type { EvalFixture } from "./types";
 
 export interface EvalDbStub {
@@ -163,7 +163,7 @@ export function buildEvalDbStub(fixture: EvalFixture): EvalDbStub {
     searchLibrary: async (
       query: string,
       options: Partial<LibrarySearch> = {},
-    ): Promise<LibraryHit[]> => {
+    ): Promise<LibraryResults> => {
       const hit = (h: Partial<LibraryHit> & Pick<LibraryHit, "kind">, text: string) => ({
         sessionId: null,
         title: null,
@@ -207,9 +207,10 @@ export function buildEvalDbStub(fixture: EvalFixture): EvalDbStub {
         const of = { dictationId: d.id, slotName: d.slot_name, sessionId: d.session_id };
         return [hit({ ...of, kind: "dictation" }, text)];
       });
-      return [...titles, ...notes, ...transcripts, ...dictations]
+      const hits = [...titles, ...notes, ...transcripts, ...dictations]
         .filter((h) => kinds.length === 0 || kinds.includes(h.kind))
         .slice(0, limit);
+      return { hits, allWordsFirst: true };
     },
     searchFolders: async (query: string) =>
       state.folders
