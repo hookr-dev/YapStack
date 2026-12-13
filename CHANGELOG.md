@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Changed
 - **A new device can't download anything until you approve it.** Signing in with your password used to be enough to fetch the account's encrypted notes while waiting. A removed device now stops receiving changes at once, instead of within 15 minutes. This takes effect when you update your sync relay.
 
+### Security
+- **If you host a relay: a removed device can't slip back in by timing.** Renewing a session at the same moment as its device was removed could leave that device able to keep reading, and a sign-in with the old password could complete just after the password changed. Both are now refused. A renewal that met a password change could also fail one of the two with a server error.
+
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.
