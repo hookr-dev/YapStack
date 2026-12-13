@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- **If you host a relay: installing and upgrading with Docker works again.** MinIO's images can no longer be pulled, which stopped both. The relay now uses a maintained fork of MinIO that also fixes published security holes MinIO left open. Your stored audio, settings and ports stay as they are; see "Object storage image" in `docs/self-hosting.md`. The documented upgrade command is corrected too: it stopped at `docker compose pull`.
+
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.
