@@ -7659,6 +7659,10 @@ mod tests {
                 &self.windows,
                 Some(&mut self.wav),
             );
+            // As the loop does, or the stop would score the whole recording.
+            for (source, input) in self.sources.iter_mut().zip(audio.silero_inputs) {
+                source.silero.read_pos = input.new_pos;
+            }
             if let Some((samples, sr, positions)) = audio.wav_flush {
                 write_session_wav_samples(&mut self.wav, &samples, sr, positions);
             }
@@ -7850,6 +7854,107 @@ mod tests {
             assert!(
                 apart.abs_diff(500) <= 20,
                 "{first:?} first: {apart} ms apart"
+            );
+        }
+    }
+
+    /// On Windows the system buffer also fills the time its stream delivers
+    /// nothing. The time a restart took must not be counted twice.
+    #[test]
+    fn a_restart_and_the_windows_silence_fill_count_the_gap_once() {
+        let clock = Arc::new(std::sync::atomic::AtomicU64::new(1000));
+        let start_fill = |buffer: &SharedAudioRingBuffer| {
+            let clock = Arc::clone(&clock);
+            buffer.start_silence_fill(move || Duration::from_millis(clock.load(Ordering::Relaxed)));
+        };
+        for case in 0..24 {
+            let quiet = case & 1 != 0;
+            let in_place = case & 2 != 0;
+            let restarted = match case & 4 {
+                0 => AudioSourceLabel::Mic,
+                _ => AudioSourceLabel::System,
+            };
+            let delay = [10, 80, 100][case / 8];
+
+            let mut recording = FakeRecording::new();
+            start_fill(&recording.system);
+            // 10 ms packets. On a quiet PC the system side delivers only
+            // around its tone.
+            let capture = |recording: &mut FakeRecording, ms: usize, down| {
+                for _ in 0..ms / 10 {
+                    clock.fetch_add(10, Ordering::Relaxed);
+                    let in_second = recording.ms % 1000;
+                    for (label, buffer, level, tone_at, delivers) in [
+                        (AudioSourceLabel::Mic, &recording.mic, 0.2, 200, true),
+                        (
+                            AudioSourceLabel::System,
+                            &recording.system,
+                            0.5,
+                            700,
+                            !quiet || (600..900).contains(&in_second),
+                        ),
+                    ] {
+                        if !delivers || down == Some(label) {
+                            continue;
+                        }
+                        let tone = (tone_at..tone_at + 100).contains(&in_second);
+                        let packet =
+                            vec![if tone { level } else { 0.0 }; 480 * buffer.channels() as usize];
+                        buffer.begin_delivery(packet.len(), Some(Duration::from_millis(10)));
+                        buffer.write(&packet);
+                    }
+                    recording.ms += 10;
+                }
+            };
+            let run = |recording: &mut FakeRecording, ticks: usize| {
+                for _ in 0..ticks {
+                    capture(recording, 100, None);
+                    recording.tick();
+                }
+            };
+
+            run(&mut recording, 14);
+            capture(&mut recording, 50, None);
+            let slot = match restarted {
+                AudioSourceLabel::Mic => &mut recording.mic,
+                AudioSourceLabel::System => &mut recording.system,
+            };
+            slot.stop_silence_fill();
+            if in_place {
+                slot.mark_stream_restart();
+            }
+            capture(&mut recording, RESTART_MS, Some(restarted));
+            let slot = match restarted {
+                AudioSourceLabel::Mic => &mut recording.mic,
+                AudioSourceLabel::System => &mut recording.system,
+            };
+            if !in_place {
+                *slot = Arc::new(yapstack_audio::AudioRingBuffer::with_duration(
+                    30.0, 48_000, 1,
+                ));
+            }
+            if restarted == AudioSourceLabel::System {
+                start_fill(slot);
+            }
+            capture(&mut recording, delay, None);
+            recording.tick();
+            run(&mut recording, 20);
+
+            let recorded = recording.ms;
+            let (length, mic, system) = recording.stop();
+            let case = format!(
+                "{restarted:?} restart, in place: {in_place}, quiet: {quiet}, after {delay} ms"
+            );
+            assert_tones(&mic, &[200, 1200, 2200, 3200], &format!("{case}: mic"));
+            let system_tones: &[usize] = match restarted {
+                AudioSourceLabel::Mic => &[700, 1700, 2700, 3700],
+                // The tone at 1700 fell into the restart.
+                AudioSourceLabel::System => &[700, 2700, 3700],
+            };
+            assert_tones(&system, system_tones, &format!("{case}: system"));
+            assert!(
+                length.abs_diff(recorded) <= 20,
+                "{case}: file is {length} ms of {recorded}"
             );
         }
     }

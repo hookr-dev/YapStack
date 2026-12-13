@@ -199,7 +199,7 @@ impl AudioRingBuffer {
     /// `age` is how long ago the first of the samples was captured, or `None`
     /// to assume they ended just now. Does nothing without
     /// [`Self::start_silence_fill`], and never allocates or locks.
-    pub(crate) fn begin_delivery(&self, len: usize, age: Option<Duration>) {
+    pub fn begin_delivery(&self, len: usize, age: Option<Duration>) {
         let Some(fill) = self.silence_fill.get() else {
             return;
         };
@@ -274,8 +274,7 @@ impl AudioRingBuffer {
     /// a restart onto the same buffer, the time it was down counts too.
     ///
     /// `now` is any monotonic clock. The audio callback reads it.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub(crate) fn start_silence_fill(&self, now: impl Fn() -> Duration + Send + Sync + 'static) {
+    pub fn start_silence_fill(&self, now: impl Fn() -> Duration + Send + Sync + 'static) {
         let fill = self.silence_fill.get_or_init(|| {
             let origin = now();
             SilenceFill {
@@ -291,7 +290,7 @@ impl AudioRingBuffer {
     }
 
     /// Freezes the buffer, as a stopped stream's buffer should be.
-    pub(crate) fn stop_silence_fill(&self) {
+    pub fn stop_silence_fill(&self) {
         if let Some(fill) = self.silence_fill.get() {
             fill.active.store(false, Ordering::Release);
         }
