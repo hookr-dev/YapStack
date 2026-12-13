@@ -1611,55 +1611,6 @@ mod tests {
     }
 
     #[test]
-    fn zz_measure() {
-        for (msr, ssr) in [
-            (44_100u32, 48_000u32),
-            (48_000, 44_100),
-            (24_000, 48_000),
-            (16_000, 48_000),
-            (48_000, 48_000),
-        ] {
-            let mic = Arc::new(AudioRingBuffer::with_duration(5.0, msr, 1));
-            let system = Arc::new(AudioRingBuffer::with_duration(5.0, ssr, 1));
-            let m = AudioManager::with_buffers(Arc::clone(&mic), Arc::clone(&system));
-            let mut p = m.buffer_positions();
-            let (mut mt, mut st, mut out) = (0usize, 0usize, 0usize);
-            // ticks of a little over 100 ms, streams delivering 10 ms packets
-            let mut ms = 0usize;
-            for tick in 0..2350usize {
-                ms += [100, 102, 103, 101][tick % 4];
-                let (a, b) = (ms * msr as usize / 1000, ms * ssr as usize / 1000);
-                mic.write(&vec![0.0; a - mt]);
-                system.write(&vec![0.0; b - st]);
-                mt = a;
-                st = b;
-                let (x, _, n) = m.extract_since(&p, CaptureSource::Mixed, None).unwrap();
-                out += x.len();
-                p = n;
-            }
-            let (tm, ts) = (
-                p.mic_pos as f64 / msr as f64,
-                p.system_pos as f64 / ssr as f64,
-            );
-            println!(
-                "DRIFT mic {msr} sys {ssr}: {:.0} s, mic-system {:.2} ms, file {:.2} ms short",
-                ms as f64 / 1000.0,
-                (tm - ts) * 1000.0,
-                ms as f64 - out as f64 * 1000.0 / msr as f64
-            );
-        }
-        for sr in [16_000u32, 24_000, 44_100, 48_000] {
-            let n = sr as usize / 10;
-            let x: Vec<f32> = (0..n)
-                .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / sr as f32).sin())
-                .collect();
-            let old = yapstack_common::audio::resample(&x, sr, 16_000).unwrap();
-            let near = old.iter().rev().take_while(|s| s.abs() < 0.01).count();
-            println!("VAD {sr}->16000 per 100 ms: {} of 1600 samples, lost {:.2} ms, near-silent tail {near}", old.len(), (1600.0 - old.len() as f32) / 16.0);
-        }
-    }
-
-    #[test]
     fn test_restart_without_buffer_errors() {
         let mut manager = AudioManager::new();
         let result = manager.restart_mic(RestartTarget::PreserveBinding);
