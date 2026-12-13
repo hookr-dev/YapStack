@@ -84,16 +84,18 @@ struct DictationSessionTests {
     private let root = FileManager.default.temporaryDirectory.appending(path: "session-\(UUID().uuidString)")
     private let request = DictationRequest()
     private var exchange: DictationExchange { DictationExchange(directory: root.appending(path: "Dictation")) }
+    private var temporary: URL { root.appending(path: "Temporary") }
     private var inbox: SealedAudioInbox { SealedAudioInbox(directory: root.appending(path: "Inbox")) }
 
     private func dictate(
         into microphone: FakeMicrophone, speech: FakeSpeech = FakeSpeech(.success("Hi there.")), inbox: SealedAudioInbox? = nil,
         fromPrivateField isPrivate: Bool = false
     ) async throws -> DictationSession {
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         try exchange.origin.write(DictationOrigin(requestID: request.id, startedInPrivateField: isPrivate))
         let session = DictationSession(
             transcription: TranscriptionScheduler(loader: speech), exchange: exchange, input: microphone,
-            inbox: inbox ?? self.inbox, length: { .fiveMinutes }
+            inbox: inbox ?? self.inbox, temporary: temporary, length: { .fiveMinutes }
         )
         await session.begin(request)
         return session
@@ -245,6 +247,19 @@ struct DictationSessionTests {
         await session.begin(opened)
         #expect(session.state?.requestID == opened.id)
         #expect(microphone.isRunning)
+        session.end()
+    }
+
+    @Test func launchDeletesAudioAPreviousProcessLeftAndNothingElse() async throws {
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        let leftover = temporary.appending(path: "dictation-\(UUID().uuidString).caf")
+        let other = temporary.appending(path: "export.caf")
+        for file in [leftover, other] { try Data([1]).write(to: file) }
+        let microphone = FakeMicrophone(amplitude: 0.5)
+        let session = try await dictate(into: microphone)
+        #expect(!FileManager.default.fileExists(atPath: leftover.path))
+        #expect(FileManager.default.fileExists(atPath: other.path))
+        #expect(microphone.fileExists)
         session.end()
     }
 
