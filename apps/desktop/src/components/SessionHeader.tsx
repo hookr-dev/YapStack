@@ -220,7 +220,7 @@ export function SessionHeader({
         segments: segmentCountForKind(kind),
       });
     } catch {
-      toast.error("Clipboard copy failed");
+      toast.error("Couldn't copy");
     }
   };
 
@@ -338,7 +338,7 @@ export function SessionHeader({
         <button
           className="rounded p-1 text-muted-foreground hover:bg-muted shrink-0"
           onClick={() => navigateTo("note-list")}
-          aria-label="Back to notes"
+          aria-label="Back"
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
@@ -576,8 +576,7 @@ export function SessionHeader({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete session?</AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete this session and its transcriptions.
-              This action cannot be undone.
+              This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

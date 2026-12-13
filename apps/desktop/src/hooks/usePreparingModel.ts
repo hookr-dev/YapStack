@@ -7,7 +7,7 @@ export const PREPARING_MODEL_AFTER_MS = 3_000;
 
 /// Shown while the model is being prepared: both in Diagnostics, the detail
 /// also on the Transcription page.
-export const PREPARING_MODEL_TITLE = "Preparing model…";
+export const PREPARING_MODEL_TITLE = "Getting speech ready…";
 export const PREPARING_MODEL_DETAIL =
   "The first time after an update can take a minute.";
 

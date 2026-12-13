@@ -129,7 +129,6 @@ export function SyncTab() {
     try {
       const status = await syncCommands.removeDevice(device.fingerprint, password);
       setSyncStatus(status);
-      toast.success(`${device.label ?? "Device"} removed.`);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -140,7 +139,6 @@ export function SyncTab() {
       const status = await syncCommands.disable();
       setSyncStatus(status);
       setSyncConfig({ syncEnabled: false });
-      toast.success("Sync is off on this device.");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -152,7 +150,6 @@ export function SyncTab() {
       setSyncStatus(null);
       setSyncConfig({ email: null, syncEnabled: false });
       resetProbe();
-      toast.success("Signed out of sync.");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
     }
@@ -180,7 +177,7 @@ export function SyncTab() {
               This build doesn't include sync. Official releases do. To build it
               yourself, compile with{" "}
               <code className="rounded bg-muted px-1 py-0.5 font-mono">--features sync</code>{" "}
-              and point it at your own server: see{" "}
+              and point it at your own Relay: see{" "}
               <span className="font-medium text-foreground">docs/self-hosting.md</span>.
             </>
           }
@@ -229,7 +226,7 @@ export function SyncTab() {
               ? "This device is signed in and waiting for one of your other devices to approve it."
               : midway
                 ? `Signed in as ${syncStatus?.email}. Sync is off on this device.`
-                : "Record on one device, read and edit on another. Everything is encrypted before it leaves this device — the server you run only ever holds scrambled data."}
+                : "Record on one device, read and edit on another."}
           </p>
           <Button size="compact" onClick={() => openWizard("auto")}>
             {waiting ? "Continue setup" : midway ? "Turn on sync" : "Set up sync"}
@@ -314,7 +311,7 @@ export function SyncTab() {
         {status.versionAdvisory && (
           <Alert className="text-sm">
             <ShieldAlert className="h-4 w-4" />
-            <AlertTitle>A newer YapStack is available for this relay</AlertTitle>
+            <AlertTitle>Your Relay supports a newer YapStack</AlertTitle>
             <AlertDescription className="text-xs/4">{status.versionAdvisory.raw}</AlertDescription>
           </Alert>
         )}
@@ -438,7 +435,7 @@ export function SyncTab() {
                 </AlertDialogTrigger>
                 <AlertDialogContent>
                   <AlertDialogHeader>
-                    <AlertDialogTitle>Change sync server?</AlertDialogTitle>
+                    <AlertDialogTitle>Change Relay?</AlertDialogTitle>
                     <AlertDialogDescription>
                       This signs you out here; your notes stay. Then set up sync with the
                       new Relay.
@@ -581,8 +578,8 @@ function SyncCapabilityNoticeRow({
         <ShieldAlert className="h-4 w-4" />
         <AlertTitle>Update YapStack to keep syncing</AlertTitle>
         <AlertDescription className="text-xs/4">
-          Your account now holds changes this version can't apply, so syncing is paused on
-          this device. Your local notes are untouched. Update to resume.
+          Your account has changes this version can't apply. Syncing resumes after you
+          update.
         </AlertDescription>
       </Alert>
     );
@@ -603,9 +600,9 @@ function SyncCapabilityNoticeRow({
     return (
       <Alert className="text-sm">
         <ShieldAlert className="h-4 w-4" />
-        <AlertTitle>Your sync server needs an update</AlertTitle>
+        <AlertTitle>Your Relay needs an update</AlertTitle>
         <AlertDescription className="text-xs/4">
-          Changes made on this device are waiting until the sync server is updated. Changes
+          Changes made on this device are waiting until the Relay is updated. Changes
           from your other devices still arrive.
         </AlertDescription>
       </Alert>
@@ -617,9 +614,8 @@ function SyncCapabilityNoticeRow({
       <AlertTitle>Waiting for other devices to update</AlertTitle>
       <AlertDescription className="space-y-2 text-xs/4">
         <p>
-          Some changes on this device need every device you've used in the last 30 days to
-          run a newer YapStack. They'll send once these update. Changes from your other
-          devices still arrive. Remove any you no longer use.
+          Some changes from here wait until every device used in the last 30 days runs a
+          newer YapStack. Remove devices you no longer use.
         </p>
         <ul className="space-y-1">
           {notice.blockers.map((b, i) => {
@@ -683,7 +679,7 @@ function AddDeviceButton({ email, serverUrl }: { email: string; serverUrl: strin
           <SheetHeader className="p-0">
             <SheetTitle>Add a device</SheetTitle>
             <p className="text-sm text-muted-foreground">
-              Devices join by signing in with your account. Here's the whole thing:
+              Devices join by signing in with your account:
             </p>
           </SheetHeader>
           <ol className="mt-2 space-y-4 text-sm">
@@ -691,15 +687,14 @@ function AddDeviceButton({ email, serverUrl }: { email: string; serverUrl: strin
               Any Mac or Windows PC works.
             </GuideStep>
             <GuideStep n={2} title="Open Settings → Sync there and sign in">
-              Use the same server and account as this device:
+              Use the same Relay and account as this device:
               <div className="mt-2 space-y-1 rounded-md bg-muted/50 p-2.5 font-mono text-xs">
                 <p>{serverUrl}</p>
                 <p>{email}</p>
               </div>
             </GuideStep>
             <GuideStep n={3} title="Approve it from here">
-              It appears in your devices as a request. Check that the codes on
-              both screens match, then approve. It starts syncing right away.
+              It shows up here as a request. Check the codes match, then approve.
             </GuideStep>
           </ol>
         </SheetContent>
@@ -1020,9 +1015,8 @@ function ChangePasswordDialog() {
         <DialogHeader>
           <DialogTitle>Change password</DialogTitle>
           <DialogDescription>
-            Your other devices will ask you to sign in again with the new password.
-            Your encryption key and your notes are untouched. If you've forgotten the
-            current password, sign out and use your recovery code.
+            Your other devices will ask for the new password. Forgot the current one?
+            Sign out and use your recovery code.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3">

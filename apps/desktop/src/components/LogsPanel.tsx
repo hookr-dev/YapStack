@@ -208,7 +208,7 @@ export function LogsPanel() {
       await navigator.clipboard.writeText(formatLogEntries(entries));
       toast.success(`Copied ${entries.length} log ${entries.length === 1 ? "line" : "lines"}`);
     } catch (err) {
-      toast.error("Failed to copy logs");
+      toast.error("Couldn't copy logs");
       console.error(err);
     }
   };
@@ -217,7 +217,7 @@ export function LogsPanel() {
     try {
       await revealLogDir();
     } catch (err) {
-      toast.error("Failed to reveal log folder");
+      toast.error("Couldn't show the log folder");
       console.error(err);
     }
   };
@@ -243,7 +243,7 @@ export function LogsPanel() {
       setFetchLimit(INITIAL_LOG_FETCH);
       setHasMoreHistory(false);
     } catch (err) {
-      toast.error("Failed to clear logs");
+      toast.error("Couldn't clear logs");
       console.error(err);
     }
   };

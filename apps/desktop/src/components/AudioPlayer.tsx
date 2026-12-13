@@ -70,7 +70,7 @@ export function AudioPlayer({
   // console. The common cause is a missing/unreadable file (e.g. audio that
   // never reached this device); keep the copy factual, no stack traces.
   const surfacePlaybackError = useCallback(() => {
-    toast.error("Couldn't play audio — file missing or unreadable");
+    toast.error("Couldn't play this audio. The file is missing or unreadable.");
   }, []);
 
   const safePartIndex = Math.min(partIndex, Math.max(parts.length - 1, 0));

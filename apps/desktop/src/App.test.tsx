@@ -68,7 +68,7 @@ describe("App", () => {
     await renderApp();
     expect(
       screen.getByText(
-        "Waiting for engine and audio capture to be ready...",
+        "Getting ready…",
       ),
     ).toBeInTheDocument();
   });

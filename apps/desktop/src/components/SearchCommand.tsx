@@ -243,7 +243,6 @@ export function SearchCommand({
             <div className="flex flex-col items-center gap-2">
               <Search className="h-10 w-10 text-muted-foreground/30" />
               <p className="text-sm text-muted-foreground">No results for &ldquo;{query}&rdquo;</p>
-              <p className="text-xs text-muted-foreground/60">Try a different search term</p>
             </div>
           </CommandEmpty>
         )}
@@ -437,7 +436,7 @@ export function SearchCommand({
 
             {/* Actions */}
             <CommandGroup heading="Actions">
-              {matchesQuery("New Session") && (
+              {matchesQuery("Record") && (
                 <CommandItem
                   value="action-new-session"
                   onSelect={() =>
@@ -447,7 +446,7 @@ export function SearchCommand({
                   }
                 >
                   <Plus className="shrink-0 text-muted-foreground" />
-                  <span className="text-sm">New Session</span>
+                  <span className="text-sm">Record</span>
                 </CommandItem>
               )}
               {matchesQuery("New Note") && (
