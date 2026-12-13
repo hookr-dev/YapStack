@@ -32,12 +32,12 @@ import {
   fetchModelList,
   kindForKey,
   streamChatWithTools,
+  chatWireApiFor,
   describeModelListError,
   ModelListError,
   isVisibleSegment,
   describeAIRequestError,
   type ChatContext,
-  chatWireApiFor,
 } from "./ai";
 import type { DbSegment } from "./db";
 

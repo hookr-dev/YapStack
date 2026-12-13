@@ -24,11 +24,6 @@
     "typecheck": "pnpm --filter @yapstack/desktop typecheck",
     "changelog:assemble": "node scripts/assemble-changelog.mjs",
     "check:changed": "node scripts/check-changed.mjs",
-    "web:dev": "pnpm --filter @yapstack/web dev",
-    "web:build": "pnpm --filter @yapstack/web build",
-    "web:check": "pnpm --filter @yapstack/web check",
-    "web:deploy:staging": "pnpm --filter @yapstack/web run deploy:staging",
-    "web:deploy:prod": "pnpm --filter @yapstack/web run deploy:prod",
     "changelog:check": "node --test scripts/assemble-changelog.test.mjs && node scripts/assemble-changelog.mjs --check",
     "check:repo": "node scripts/check-changed.mjs --mechanical",
     "check": "pnpm changelog:check && pnpm check:repo && cargo build --all && cargo test --all && cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop check"

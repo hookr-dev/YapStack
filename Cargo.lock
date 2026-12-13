@@ -8851,7 +8851,7 @@ dependencies = [
 
 [[package]]
 name = "yapstack-desktop"
-version = "1.0.0-alpha.13"
+version = "1.0.0-alpha.14"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -8953,15 +8953,8 @@ dependencies = [
 name = "yapstack-mobile-ffi"
 version = "0.1.0"
 dependencies = [
- "chrono",
- "rusqlite",
- "tempfile",
- "thiserror 2.0.21",
  "uniffi",
- "uuid",
- "yapstack-library",
  "yapstack-polish",
- "yapstack-schema",
 ]
 
 [[package]]

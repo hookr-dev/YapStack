@@ -2,10 +2,12 @@
 // removed or changed in one file and not the other fails here, so every token change carries a
 // written `why` and the decision it came from. See docs/DESIGN.md, section Changing the system.
 import { describe, expect, it } from "vitest";
-// Node builtin. The app tsconfig is DOM-only (no @types/node), so the import is untyped. Read from
-// disk rather than `?raw`: Vitest stubs CSS imports to an empty string.
-// @ts-expect-error -- untyped Node builtin
-import { readFileSync } from "node:fs";
+// Node builtin, read from disk rather than `?raw`: Vitest stubs CSS imports to an empty string.
+// Whether @types/node is visible depends on the workspace (apps/web brings it in), so the import
+// is typed locally either way.
+const { readFileSync } = (await import("node:fs" as string)) as {
+  readFileSync: (path: URL, encoding: "utf8") => string;
+};
 
 const read = (relative: string): string => readFileSync(new URL(relative, import.meta.url), "utf8");
 const cssText = read("./index.css");

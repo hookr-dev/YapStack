@@ -64,7 +64,6 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --text-2xs: 11px;
-
   /* The one looping animation on presence surfaces (bubble ring, floating
      indicator, sidebar beacon, recording dots). Stepped rather than smooth so
      it repaints a handful of times per cycle, and timed off the motion token

@@ -1062,7 +1062,9 @@ export type AgentSnippet = { kind: "ready"; serverPath: string; text: string } |
  */
 { kind: "moveToApplications"; serverPath: string }
 /**
- * What one app may read. Mirrors `yapstack_library::View`.
+ * What one app may read, as the frontend sees it. Mirrors
+ * `yapstack_library::View`, whose snake_case serde form is the `agents.json`
+ * file format, so the camelCase IPC shape needs its own type.
  */
 export type AgentView = { transcripts: boolean; notes: boolean; dictations: boolean;
 /**

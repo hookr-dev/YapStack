@@ -106,7 +106,8 @@ export const PASTE_ASK_OPEN =
 export const PASTE_ASK_OFF = "Off. Your words are copied, then you press ⌘V.";
 
 export const AI_TITLE = "Rewrite with AI, if you want";
-export const AI_BODY = "A model you choose can tidy dictations and summarize meetings.";
+export const AI_BODY =
+  "A model you choose can tidy dictations and summarize meetings.";
 export const AI_SKIP = "Continue without AI";
 
 export const DONE_TITLE = "You're set";

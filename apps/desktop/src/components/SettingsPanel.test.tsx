@@ -89,7 +89,6 @@ const INVENTORY: {
   { control: "Theme: system", page: "General", find: "Match system" },
   { control: "Launch at login", page: "General", find: "Launch at login" },
   { control: "Analytics", page: "General", find: "Share anonymous usage analytics" },
-  { control: "Recording indicator", page: "General", find: "Recording indicator" },
   { control: "Check for updates", page: "About", find: "Check for updates" },
   { control: "Replay onboarding", page: "About", find: "Show the welcome" },
   { control: "Delete all sessions", page: "Advanced", find: "Delete all sessions" },

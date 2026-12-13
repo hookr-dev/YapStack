@@ -15,6 +15,13 @@ import { revealAudioFile } from "@/lib/reveal-file";
 import { appDataDir } from "@tauri-apps/api/path";
 import type { CaptureSourceDto } from "@/lib/tauri";
 import { AdvancedFold } from "./AdvancedFold";
+import { InfoSheet } from "./InfoSheet";
+import {
+  REWIND_DEFINITION,
+  REWIND_SHEET_DICTATION,
+  REWIND_SHEET_MIC_DOT,
+  REWIND_SHEET_PAUSE,
+} from "@/lib/backfill";
 import { SettingDescription, SettingRow, SettingsSection } from "./SettingRow";
 
 const BUFFER_OPTIONS = [60, 120, 300, 600].map((d) => ({
@@ -34,13 +41,6 @@ const BITRATE_OPTIONS = [
   { kbps: 128, label: "128 kbps" },
   { kbps: 192, label: "192 kbps" },
 ] as const;
-import { InfoSheet } from "./InfoSheet";
-import {
-  REWIND_DEFINITION,
-  REWIND_SHEET_DICTATION,
-  REWIND_SHEET_MIC_DOT,
-  REWIND_SHEET_PAUSE,
-} from "@/lib/backfill";
 
 export function RecordingTab() {
   const captureSource = useAppStore((s) => s.settings.captureSource);
@@ -126,9 +126,12 @@ export function RecordingTab() {
             </Select>
           }
         />
+      </SettingsSection>
+
+      <SettingsSection title="Rewind">
         <SettingRow
           id="buffer-size"
-          label="Rewind length"
+          label="Keep the last"
           aside={
             <InfoSheet label="About Rewind">
               <ul className="list-disc space-y-1.5 pl-4 leading-relaxed text-muted-foreground">
@@ -141,7 +144,7 @@ export function RecordingTab() {
           description={REWIND_DEFINITION}
           control={
             <SegmentedControl
-              aria-label="Rewind length"
+              aria-label="Keep the last"
               value={String(bufferMaxSeconds)}
               onValueChange={(v) => updateSettings({ bufferMaxSeconds: Number(v) })}
               options={BUFFER_OPTIONS}

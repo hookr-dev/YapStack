@@ -136,6 +136,34 @@ describe("persist v35: providers and model references", () => {
     expect(settings.dictation.slots[0]!.model).toEqual(ref);
   });
 
+  it("still runs the later steps when it skips v35 on migrated state", async () => {
+    const ref = { kind: "openai", label: "OpenAI", model: "gpt-fast" };
+    const providers = [
+      { id: "p-1", kind: "openai", label: "OpenAI", baseUrl: "https://api.openai.com/v1", apiKey: "sk-1" },
+    ];
+    seed(
+      {
+        aiConfig: {
+          providers,
+          defaultModel: ref,
+          usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },
+        },
+        showRecordingIndicator: true,
+        dictation: {
+          enabled: true,
+          activationMode: "hold",
+          slots: [{ id: "1", name: "Clean", enabled: true, model: ref, prompt: "x", outputAction: "paste" }],
+        },
+      },
+      34,
+    );
+    const settings = await load();
+    expect(settings.aiConfig.providers).toEqual(providers);
+    expect(settings.dictation.slots[0]!.model).toEqual(ref);
+    expect(settings.dictation.slots[0]!.style).toBe("verbatim");
+    expect(settings as unknown as Record<string, unknown>).not.toHaveProperty("showRecordingIndicator");
+  });
+
   it("starts a new install with no providers and every shipped slot's AI off", async () => {
     const settings = await load();
     expect(settings.aiConfig.providers).toEqual([]);

@@ -76,7 +76,7 @@ This is the path used for every release the project has shipped so far. PR title
     - Verify the auto-generated release notes look right (GitHub generates them from PRs since the previous tag). Edit prose into the body — the CHANGELOG entry for this version is the source of truth; copying it in is encouraged.
     - Sanity-check that `latest.json`'s `version` matches the tag and the URL points at the uploaded `.app.tar.gz`.
     - Download the DMG, install it on a clean macOS Apple Silicon machine, and exercise the golden path (start a session, dictation, system audio capture, verify auto-update points at the new version).
-11. **Publish the draft.** From the GitHub Releases UI, uncheck "Set as a pre-release" only if this is a stable (non-alpha/beta/rc) release; otherwise leave it as a pre-release. Click **Publish release**. Existing installs running the auto-updater will pick up `latest.json` on their next check.
+11. **Publish the draft.** From the GitHub Releases UI, uncheck "Set as a pre-release", check "Set as the latest release", and click **Publish release**. Do this for alphas and betas too: the updater reads `releases/latest/download/latest.json`, and GitHub never treats a pre-release as the latest, so a release left marked as one is not offered to existing installs. They pick up `latest.json` on their next check.
 
 ## Releases that add a synced table
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import { PROVIDER_KINDS, fetchModelList, kindsIn, type AIProviderKind } from "@/lib/ai";
 import { catalogueFor } from "@/lib/model-catalogue";
 import { ProviderMark } from "./ProviderMark";
@@ -62,10 +63,10 @@ export function ConnectGallery({
   const localByStatus = [...local].sort((a, b) => running(a) - running(b));
 
   return (
-    <div className="space-y-4">
+    <>
       {cloud.length > 0 && (
         <GalleryGroup title="Cloud" note="Text is sent to the provider you pick.">
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2 py-3">
             {cloud.map((kind) => (
               <CloudTile key={kind} kind={kind} onConnect={() => onConnect(kind)} />
             ))}
@@ -74,7 +75,7 @@ export function ConnectGallery({
       )}
       {local.length > 0 && (
         <GalleryGroup title="On this computer" note="Nothing leaves this computer.">
-          <ul className="divide-y divide-border rounded-md border border-border bg-card">
+          <ul>
             {localByStatus.map((kind) => (
               <GalleryRow key={kind} kind={kind} onConnect={() => onConnect(kind)}>
                 <LocalStatus server={servers[kind]} />
@@ -85,7 +86,7 @@ export function ConnectGallery({
       )}
       {custom.length > 0 && (
         <GalleryGroup title="Other">
-          <ul className="divide-y divide-border rounded-md border border-border bg-card">
+          <ul>
             {custom.map((kind) => (
               <GalleryRow key={kind} kind={kind} onConnect={() => onConnect(kind)}>
                 {PROVIDER_KINDS[kind].tagline}
@@ -94,7 +95,7 @@ export function ConnectGallery({
           </ul>
         </GalleryGroup>
       )}
-    </div>
+    </>
   );
 }
 
@@ -108,13 +109,9 @@ function GalleryGroup({
   children: React.ReactNode;
 }) {
   return (
-    <section aria-label={title} className="space-y-1.5">
-      <div className="flex items-baseline gap-2">
-        <h5 className="text-sm font-medium">{title}</h5>
-        {note && <p className="min-w-0 truncate text-xs text-muted-foreground">{note}</p>}
-      </div>
+    <SettingsSection title={title} description={note}>
       {children}
-    </section>
+    </SettingsSection>
   );
 }
 
@@ -148,23 +145,21 @@ function GalleryRow({
 }) {
   const info = PROVIDER_KINDS[kind];
   return (
-    <li className="flex items-center gap-3 px-3 py-2">
-      <ProviderMark kind={kind} className="size-4 text-muted-foreground" />
-      <div className="min-w-0 flex-1">
-        <div className="text-sm font-medium">{info.name}</div>
-        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          {children}
-        </div>
-      </div>
-      <Button
-        size="sm"
-        variant="outline"
-        className="shrink-0"
-        onClick={onConnect}
-        aria-label={`Connect ${info.name}`}
-      >
-        Connect
-      </Button>
+    <li>
+      <SettingRow
+        label={
+          <span className="flex min-w-0 items-center gap-2">
+            <ProviderMark kind={kind} className="size-4 text-muted-foreground" />
+            {info.name}
+          </span>
+        }
+        description={<span className="flex min-w-0 items-center gap-1.5">{children}</span>}
+        control={
+          <Button size="compact" variant="secondary" onClick={onConnect} aria-label={`Connect ${info.name}`}>
+            Connect
+          </Button>
+        }
+      />
     </li>
   );
 }

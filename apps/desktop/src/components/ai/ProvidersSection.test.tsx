@@ -88,9 +88,11 @@ describe("Providers list", () => {
       "Sent to Work·Connected · 1 model",
     );
     const groups = Object.fromEntries(
-      screen.getAllByRole("region").map((g) => [
-        within(g).getByRole("heading").textContent,
-        within(g).getAllByRole("button", { name: /^Connect / }).map((b) => b.getAttribute("aria-label")),
+      ["Cloud", "On this computer", "Other"].map((name) => [
+        name,
+        within(screen.getByRole("region", { name }))
+          .getAllByRole("button", { name: /^Connect / })
+          .map((b) => b.getAttribute("aria-label")),
       ]),
     );
     expect(groups).toEqual({

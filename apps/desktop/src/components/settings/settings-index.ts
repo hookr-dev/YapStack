@@ -37,12 +37,6 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
     keywords: ["privacy", "telemetry", "tracking", "usage data"],
   },
   {
-    id: "recording-indicator",
-    page: "general",
-    title: "Recording indicator",
-    keywords: ["floating indicator", "overlay", "recording badge"],
-  },
-  {
     id: "capture-source",
     page: "recording",
     title: "Capture source",
@@ -57,8 +51,8 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
   {
     id: "buffer-size",
     page: "recording",
-    title: "Rewind length",
-    keywords: ["buffer size", "rewind", "backfill", "pre-roll", "retroactive", "history", "minutes", "memory"],
+    title: "Keep the last",
+    keywords: ["rewind", "buffer size", "backfill", "pre-roll", "retroactive", "history", "minutes", "memory"],
   },
   {
     id: "audio-format",

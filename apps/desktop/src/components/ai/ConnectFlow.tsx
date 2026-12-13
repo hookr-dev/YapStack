@@ -254,6 +254,7 @@ function ConnectStep({
       </div>
       <div className="relative">
         <Input
+          density="compact"
           id="connect-key"
           type={showKey ? "text" : "password"}
           value={apiKey}
@@ -296,6 +297,7 @@ function ConnectStep({
         Address
       </Label>
       <Input
+        density="compact"
         id="connect-address"
         value={baseUrl}
         onChange={(e) => setBaseUrl(e.target.value)}
@@ -331,6 +333,7 @@ function ConnectStep({
             Account name
           </Label>
           <Input
+            density="compact"
             id="connect-label"
             value={label}
             onChange={(e) => setLabel(e.target.value)}

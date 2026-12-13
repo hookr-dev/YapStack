@@ -43,9 +43,9 @@ export function TestedChoice({
         <div className={title ? "w-56 shrink-0" : "min-w-0 flex-1"}>{children}</div>
         <Button
           type="button"
-          variant="outline"
-          size="sm"
-          className="h-9 w-16 shrink-0"
+          variant="secondary"
+          size="compact"
+          className="w-16 shrink-0"
           onClick={() => void run(config, request)}
           disabled={state?.status === "running"}
           aria-label={`Test ${label}`}

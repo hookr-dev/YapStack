@@ -1,6 +1,10 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ChevronRight, Download, Trash2 } from "lucide-react";
-import { COREML_SWITCH_FAILED, useAppStore } from "@/stores/appStore";
+import {
+  COREML_SWITCH_FAILED,
+  SWITCH_FAILED_BODY,
+  useAppStore,
+} from "@/stores/appStore";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import {
@@ -23,7 +27,6 @@ import {
   SETUP_FAILED_TITLE,
   SPEECH_MODEL_HOST,
   SPEECH_MODEL_NAME,
-  SWITCH_FAILED_BODY,
 } from "./speech-copy";
 
 interface ModelActionFailure {
