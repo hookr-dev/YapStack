@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{oneshot, Mutex};
 use tracing::{debug, error, info, warn};
 use yapstack_audio::manager::AudioManager;
-use yapstack_audio::BufferPositions;
+use yapstack_audio::{BufferPositions, SharedAudioRingBuffer};
 use yapstack_common::types::CaptureSource;
 
 use super::error::{validate_session_id, CommandError};
@@ -762,6 +762,10 @@ struct StopRequest {
 struct SourceVadState {
     /// Which audio source this tracks.
     label: AudioSourceLabel,
+    /// The ring buffer every position below refers to. A restart can put
+    /// another one in the manager, where these positions mean nothing, so
+    /// reads go through this one until `follow_buffer_replacements` moves on.
+    buffer: Option<SharedAudioRingBuffer>,
     is_speaking: bool,
     /// Scalar buffer position when speech started (extraction start point).
     speech_start_pos: usize,
@@ -853,6 +857,7 @@ impl SourceVadState {
             has_in_flight_task: false,
             earliest_next_chunk_pos: session_start_pos,
             label,
+            buffer: None,
             is_speaking: false,
             speech_start_pos: initial_pos,
             cursor: initial_pos,
@@ -873,6 +878,10 @@ impl SourceVadState {
             dictation_consumed_through: 0,
             flushed_open_at: None,
         }
+    }
+
+    fn write_pos(&self) -> usize {
+        self.buffer.as_ref().map_or(0, |b| b.samples_written())
     }
 
     /// Retry-budget bookkeeping after a restart call returned `Ok`.
@@ -1357,14 +1366,6 @@ fn stop_positions_with_tail(manager: &AudioManager) -> BufferPositions {
     }
 }
 
-/// Get the current write position for a source from the manager.
-fn source_write_pos(manager: &AudioManager, label: &AudioSourceLabel) -> usize {
-    match label {
-        AudioSourceLabel::Mic => manager.mic_write_pos(),
-        AudioSourceLabel::System => manager.system_write_pos(),
-    }
-}
-
 /// Extract mono audio from a source's ring buffer starting at `from_pos`.
 ///
 /// Returns `(audio, new_pos)` where `new_pos` is the atomic write position
@@ -1372,15 +1373,10 @@ fn source_write_pos(manager: &AudioManager, label: &AudioSourceLabel) -> usize {
 /// window where cpal callbacks advance write_pos between snapshot and
 /// position query.
 fn extract_source_audio(
-    manager: &AudioManager,
-    label: &AudioSourceLabel,
+    source: &SourceVadState,
     from_pos: usize,
 ) -> (Option<(Vec<f32>, u32)>, usize) {
-    let buf = match label {
-        AudioSourceLabel::Mic => manager.mic_buffer(),
-        AudioSourceLabel::System => manager.system_buffer(),
-    };
-    let Some(buf) = buf else {
+    let Some(buf) = source.buffer.as_ref() else {
         return (None, from_pos);
     };
     let (snap, new_pos) = buf.snapshot_since_with_pos(from_pos);
@@ -1403,15 +1399,11 @@ struct SourceAudioRange {
 /// Used for hard-stop and queue-drain paths that must not read to the live
 /// write head implicitly.
 fn extract_source_audio_until(
-    manager: &AudioManager,
-    label: &AudioSourceLabel,
+    source: &SourceVadState,
     from_pos: usize,
     until_pos: usize,
 ) -> Option<SourceAudioRange> {
-    let buf = match label {
-        AudioSourceLabel::Mic => manager.mic_buffer(),
-        AudioSourceLabel::System => manager.system_buffer(),
-    }?;
+    let buf = source.buffer.as_ref()?;
     let snap = buf.snapshot_range(from_pos, until_pos);
     if snap.samples.is_empty() {
         return None;
@@ -1465,22 +1457,13 @@ struct ChunkTaskOutcome {
 ///
 /// Sets `vad.has_in_flight_task = true` when a task is dispatched. The main
 /// loop clears it when the task's outcome lands.
-async fn prepare_chunk_dispatch(
+fn prepare_chunk_dispatch(
     vad: &mut SourceVadState,
-    audio_state: &AudioManagerState,
     is_force_chunk: bool,
     origin: JobOrigin,
     max_chunk_duration: Duration,
 ) -> Option<PreparedChunk> {
-    prepare_chunk_dispatch_inner(
-        vad,
-        audio_state,
-        is_force_chunk,
-        origin,
-        max_chunk_duration,
-        None,
-    )
-    .await
+    prepare_chunk_dispatch_inner(vad, is_force_chunk, origin, max_chunk_duration, None)
 }
 
 /// Spawn a chunk task for the session mic source's pending speech bounded
@@ -1498,25 +1481,16 @@ async fn prepare_chunk_dispatch(
 /// without simplifying anything; the lint is a smell-detector that
 /// doesn't apply to internal "pull this duplicated block into one
 /// place" helpers like this one.
-#[allow(clippy::too_many_arguments)]
-async fn dispatch_pre_window_flush(
+fn dispatch_pre_window_flush(
     vad: &mut SourceVadState,
-    audio_state: &AudioManagerState,
     ctx: &TranscriptionContext,
     counters: &Arc<StdMutex<SessionCounters>>,
     chunk_tasks: &mut futures_util::stream::FuturesUnordered<ChunkTaskFuture>,
     max_chunk_duration: Duration,
     ceiling_pos: usize,
 ) {
-    let prepared = prepare_chunk_dispatch_until(
-        vad,
-        audio_state,
-        true,
-        JobOrigin::Live,
-        max_chunk_duration,
-        ceiling_pos,
-    )
-    .await;
+    let prepared =
+        prepare_chunk_dispatch_until(vad, true, JobOrigin::Live, max_chunk_duration, ceiling_pos);
     let Some(prepared) = prepared else { return };
     record_live_drain_backlog(counters, prepared.origin, prepared.drain_backlog_seconds);
     let task_ctx = ctx.clone();
@@ -1550,9 +1524,8 @@ async fn dispatch_pre_window_flush(
 /// dispatch the session's pending speech only up to the boundary
 /// `acquired_at`, not up to whatever write position has accumulated since
 /// (that audio is dictation content).
-async fn prepare_chunk_dispatch_until(
+fn prepare_chunk_dispatch_until(
     vad: &mut SourceVadState,
-    audio_state: &AudioManagerState,
     is_force_chunk: bool,
     origin: JobOrigin,
     max_chunk_duration: Duration,
@@ -1560,13 +1533,11 @@ async fn prepare_chunk_dispatch_until(
 ) -> Option<PreparedChunk> {
     prepare_chunk_dispatch_inner(
         vad,
-        audio_state,
         is_force_chunk,
         origin,
         max_chunk_duration,
         Some(ceiling_pos),
     )
-    .await
 }
 
 /// Where a live chunk starting at `vad.speech_start_pos` ends, given the
@@ -1601,9 +1572,8 @@ fn live_dispatch_end(
     (end, true)
 }
 
-async fn prepare_chunk_dispatch_inner(
+fn prepare_chunk_dispatch_inner(
     vad: &mut SourceVadState,
-    audio_state: &AudioManagerState,
     is_force_chunk: bool,
     origin: JobOrigin,
     max_chunk_duration: Duration,
@@ -1616,10 +1586,7 @@ async fn prepare_chunk_dispatch_inner(
     );
     let current_pos = match ceiling_pos {
         Some(p) => p,
-        None => {
-            let manager = audio_state.lock().await;
-            source_write_pos(&manager, &vad.label)
-        }
+        None => vad.write_pos(),
     };
     // Dictation flushes (`ceiling_pos`) and the final flush keep their
     // exact bounds.
@@ -1632,10 +1599,7 @@ async fn prepare_chunk_dispatch_inner(
         may_seek_pause,
     );
 
-    let extraction = {
-        let manager = audio_state.lock().await;
-        extract_source_audio_until(&manager, &vad.label, vad.speech_start_pos, dispatch_until)
-    };
+    let extraction = extract_source_audio_until(vad, vad.speech_start_pos, dispatch_until);
 
     let Some(extraction) = extraction else {
         // Nothing new in the buffer since last read — advance the cursor to
@@ -1877,11 +1841,8 @@ fn quarantine_chunk_to_wav(
 }
 
 /// Advance the idle cursor to the current write position when not speaking.
-async fn advance_idle_cursor(vad: &mut SourceVadState, audio_state: &AudioManagerState) {
-    let new_pos = {
-        let manager = audio_state.lock().await;
-        source_write_pos(&manager, &vad.label)
-    };
+fn advance_idle_cursor(vad: &mut SourceVadState) {
+    let new_pos = vad.write_pos();
     vad.cursor = new_pos;
     vad.speech_start_pos = new_pos;
 }
@@ -2613,19 +2574,12 @@ fn source_display_name(label: &AudioSourceLabel) -> &'static str {
 /// against three layered signals — OS-authoritative listener events first,
 /// then symptom-based detection (cpal error flag, write-position stall,
 /// device-identity drift) gated by a cooldown — and restarted when any one
-/// of them fires. `session_wav_state` is threaded through so a
-/// buffer-replacing restart can reset the WAV writer's flush position;
-/// otherwise the old position against the fresh buffer stalls writes until
-/// the new counter climbs past it.
-#[allow(clippy::too_many_arguments)]
+/// of them fires. If a restart replaces the ring buffer, the next tick's
+/// `follow_buffer_replacements` moves the source onto the new one.
 async fn check_stream_health(
     sources: &mut [SourceVadState],
     audio_state: &AudioManagerState,
     ctx: &TranscriptionContext,
-    counters: &Arc<StdMutex<SessionCounters>>,
-    chunk_tasks: &mut futures_util::stream::FuturesUnordered<ChunkTaskFuture>,
-    pending_outcomes: &mut Vec<ChunkTaskOutcome>,
-    mut session_wav_state: Option<&mut SessionWavState>,
     is_mixed: bool,
 ) -> bool {
     for source in sources.iter_mut() {
@@ -2647,13 +2601,9 @@ async fn check_stream_health(
         let Some(reason) = evaluate_speculative_signals(source, audio_state).await else {
             continue;
         };
-        // `as_deref_mut` reborrows the `Option<&mut _>` so each loop
-        // iteration gets a fresh mutable view without consuming the slot.
-        #[allow(clippy::needless_option_as_deref)]
-        let ws_borrow = session_wav_state.as_deref_mut();
         // Watchdog-driven restart: cpal error or write-pos stall. The
         // bound device is presumed still correct; just the stream died.
-        let report = attempt_source_restart(
+        attempt_source_restart(
             source,
             audio_state,
             ctx,
@@ -2661,27 +2611,6 @@ async fn check_stream_health(
             yapstack_audio::manager::RestartTarget::PreserveBinding,
         )
         .await;
-        if let Some(mut report) = report {
-            if report.outcome == yapstack_audio::manager::RestartOutcome::BufferReplaced {
-                // `.take()` moves the Arc out of the report; the manager's
-                // own handle has already been dropped, so this is the only
-                // remaining reference to the old buffer (callers own the
-                // unique handle once they observe `BufferReplaced`).
-                let previous_buffer = report.previous_buffer.take();
-                handle_buffer_replacement(
-                    source,
-                    audio_state,
-                    ctx,
-                    counters,
-                    chunk_tasks,
-                    pending_outcomes,
-                    previous_buffer,
-                    ws_borrow,
-                    source_display_name(&source.label),
-                )
-                .await;
-            }
-        }
     }
 
     // Mixed mid-capture fail-fast. The user's intent with Mixed is
@@ -2715,7 +2644,7 @@ async fn evaluate_speculative_signals(
     // Layer 2: write_pos stall detection. On Windows, system audio loopback
     // produces zero samples when nothing is playing — that's normal WASAPI
     // behavior, so `should_stall_restart` skips that case.
-    let current_pos = source_write_pos(&manager, &source.label);
+    let current_pos = source.write_pos();
     if current_pos > source.last_seen_write_pos {
         source.last_seen_write_pos = current_pos;
         source.last_write_pos_advance = Instant::now();
@@ -2729,34 +2658,22 @@ async fn evaluate_speculative_signals(
     None
 }
 
-/// Run a single restart attempt for `source`. Records the attempt timestamp,
-/// invokes the engine's restart entry point, and on success handles the
-/// buffer-replacement bookkeeping (cursor reset + WAV flush-position reset).
+/// Run a single restart attempt for `source`. Records the attempt timestamp
+/// and invokes the engine's restart entry point.
 /// On a watchdog same-device rebind, treats the attempt as partial —
 /// increments the retry counter and clears the cooldown so the next tick
 /// can try again immediately instead of waiting 5 s. Emits a
 /// `stream-health` event in every outcome.
-/// Run a single stream-restart attempt and update `source.restart_attempts`
-/// / `last_restart_at` bookkeeping. **Does not** handle buffer replacement —
-/// the caller inspects the returned `RestartReport` and, if
-/// `outcome == BufferReplaced`, calls `handle_buffer_replacement` with the
-/// full set of live-loop state it needs (`chunk_tasks`, `pending_outcomes`,
-/// `session_wav_state`). Splitting these responsibilities lets the rescue
-/// path coordinate with the in-flight task drain without re-plumbing those
-/// fields through the stream-error code path.
 ///
-/// Returns `Some(report)` on success and `None` on error (where
-/// `restart_attempts` was already incremented and a `stream-health` event
-/// emitted). Same-device rebinds still return `Some` because they're a
-/// successful manager call — the caller's `BufferReplaced` check will be
-/// false so no rescue runs, but the stream-health event is emitted.
+/// Does not handle a replaced ring buffer: `follow_buffer_replacements` does,
+/// in this loop and in any other reading the same source.
 async fn attempt_source_restart(
     source: &mut SourceVadState,
     audio_state: &AudioManagerState,
     ctx: &TranscriptionContext,
     reason: &str,
     target: yapstack_audio::manager::RestartTarget,
-) -> Option<yapstack_audio::manager::RestartReport> {
+) {
     let app_handle = &ctx.app_handle;
     let source_name = source_display_name(&source.label);
     warn!(
@@ -2813,7 +2730,6 @@ async fn attempt_source_restart(
                     bound_device_name: report.bound_device_name.clone(),
                 },
             );
-            Some(report)
         }
         Err(e) => {
             source.restart_attempts += 1;
@@ -2838,234 +2754,161 @@ async fn attempt_source_restart(
                     bound_device_name: None,
                 },
             );
-            None
         }
     }
 }
 
-/// Buffer-replaced bookkeeping. Coordinates the full set of state that gets
-/// invalidated when a ring buffer is swapped out from under us, in an order
-/// that preserves audio continuity *and* the per-source one-in-flight-task
-/// invariant.
+/// Moves every source whose ring buffer was replaced onto the new one.
 ///
-/// Steps (in order):
-///
-/// 1. **Snapshot the swap instant** — read the new buffer's `write_pos` and
-///    sample `session_start_instant.elapsed()` together, before any other
-///    await. The new buffer received its first samples at the manager's
-///    `restart_*` return; reading `write_pos` *now* picks up whatever cpal
-///    has written since, and pairing it with `elapsed()` locks the session-
-///    time → buffer-position bijection at the swap moment. Doing this
-///    *before* the in-flight drain and the pre-swap rescue prevents the
-///    seconds of slow await work from shifting the new anchor forward and
-///    silently discarding audio captured during the rescue window.
-///
-/// 2. **Drain the source's in-flight chunk task**, if any, so the rescue
-///    dispatch below sees the latest `accumulated_text` and doesn't race
-///    a still-running task's outcome. Other sources' outcomes that arrive
-///    in the meantime are pushed onto `pending_outcomes` so the next normal
-///    loop tick applies them — preserves the global drain contract.
-///
-/// 3. **Rescue pre-swap audio** by spawning a `FinalFlush` chunk into
-///    `chunk_tasks` with the *old* anchor and old source format. The chunk
-///    starts at `speech_start_pos` (not `cursor`) so a pending utterance
-///    that hasn't been dispatched yet — typically due to pre-roll
-///    extending the start before the latest extraction, or a previous
-///    too-short extraction — isn't truncated at the front. This goes
-///    through the same chunk_tasks pipeline as a normal dispatch
-///    (`mem::take(accumulated_text)`, `has_in_flight_task = true`,
-///    `chunk_index` increment), so the global text-restoration contract
-///    holds.
-///
-/// 4. **Rescue session-WAV audio** by reading `[ws.flush_positions.*pos,
-///    prev_buf.write_pos)` from `previous_buffer` and appending it to the
-///    WAV with resampling. Scope: `MicOnly` and `SystemOnly` capture
-///    sources; `Mixed` logs a warning and skips (rescuing the mix would
-///    require both sources' old buffers at the same instant and is out of
-///    scope for V1).
-///
-/// 5. **Reset position state and re-anchor** using the values snapshotted
-///    in step 1. After this, the source's `session_start_pos = new_pos@swap`
-///    and `audio_offset_anchor_seconds = new_anchor@swap`. Any audio
-///    captured between the swap instant and now is past `session_start_pos`
-///    and will be picked up by the next chunk extraction.
-///
-/// 6. **Purge `dictation_owns_mic` on Mic-Session.** Closed and open
-///    windows store positions in the old mic ring's coordinate space; the
-///    next session tick would consume them against the new buffer and call
-///    `reset_vad_past(old_end)` which is past the new buffer's `write_pos`.
-///    `clear_for_session` drops both. Any dictation in flight at the moment
-///    of swap loses its session-side bookkeeping — the dictation runtime
-///    handles its own `BufferReplaced` event independently. Also clears
-///    this source's `dictation_consumed_through` / `flushed_open_at` for
-///    the same reason.
-///
-/// 7. **Update WAV flush_positions** to `new_pos@swap`. Done last so the
-///    step-4 rescue isn't re-extracted on the next tick.
-#[allow(clippy::too_many_arguments)]
-async fn handle_buffer_replacement(
-    source: &mut SourceVadState,
+/// Runs once per tick and compares buffers instead of waiting to be told,
+/// because the replacement may have come from anywhere: this loop, the device
+/// broker, or the other live loop when a dictation runs during a session.
+async fn follow_buffer_replacements(
+    sources: &mut [SourceVadState],
     audio_state: &AudioManagerState,
     ctx: &TranscriptionContext,
     counters: &Arc<StdMutex<SessionCounters>>,
     chunk_tasks: &mut futures_util::stream::FuturesUnordered<ChunkTaskFuture>,
     pending_outcomes: &mut Vec<ChunkTaskOutcome>,
-    previous_buffer: Option<yapstack_audio::SharedAudioRingBuffer>,
     mut session_wav_state: Option<&mut SessionWavState>,
-    source_name: &str,
 ) {
-    // (1) Snapshot the swap instant.
-    let (new_pos_at_swap, new_sr, new_ch) = {
-        let manager = audio_state.lock().await;
-        let info = match source.label {
-            AudioSourceLabel::Mic => manager.mic_buffer_info(),
-            AudioSourceLabel::System => manager.system_buffer_info(),
+    for source in sources.iter_mut() {
+        let new_buffer = {
+            let manager = audio_state.lock().await;
+            let current = match source.label {
+                AudioSourceLabel::Mic => manager.mic_buffer(),
+                AudioSourceLabel::System => manager.system_buffer(),
+            };
+            replacement_buffer(source, current)
         };
-        let pos = source_write_pos(&manager, &source.label);
-        info.map(|i| (pos, i.sample_rate, i.channels)).unwrap_or((
-            pos,
-            source.source_sample_rate,
-            source.source_channels,
-        ))
-    };
-    let elapsed_secs = ctx.session_start_instant.elapsed().as_secs_f32();
-    let new_anchor = ctx.session_offset_base_seconds + elapsed_secs;
-
-    // Snapshot every pre-swap value used below before mutating `source`.
-    let old_anchor = source.audio_offset_anchor_seconds;
-    let old_session_start_pos = source.session_start_pos;
-    // Pre-swap rescue extracts from `speech_start_pos`, not `cursor`: a
-    // pending utterance can have `speech_start_pos < cursor` after a
-    // pre-roll rewind or a too-short extraction (see prepare_chunk_dispatch_inner).
-    let old_speech_start_pos = source.speech_start_pos;
-    let old_sr = source.source_sample_rate;
-    let old_ch = source.source_channels;
-    let source_label = source.label;
-
-    // (1a) Mic-Session: rebase dictation_owns_mic *before* the rescues.
-    // Capture the dropped closed windows and the prior open start in OLD
-    // coordinates so the rescue helpers can truncate their extraction
-    // range at the earliest dictation boundary inside it (dictated audio
-    // must never leak into session content). Rebasing the open window's
-    // start to `new_pos_at_swap` keeps the in-flight dictation safe — the
-    // dictation runtime experiences its own buffer-replacement event on
-    // its own SourceVadState and will record the eventual `close(end)` in
-    // new-buffer coordinates, matching the rebased start. This replaces
-    // the previous `clear_for_session()` call which was unsafe while a
-    // dictation was actively owning the mic (it would unwind the open
-    // window and let dictated audio leak into subsequent session segments).
-    let dictation_rebase = if matches!(source.label, AudioSourceLabel::Mic)
-        && matches!(ctx.config.source_kind, LiveSourceKind::Session)
-    {
-        Some(
-            ctx.dictation_owns_mic
-                .rebase_for_mic_buffer_replacement(new_pos_at_swap as u64),
-        )
-    } else {
-        None
-    };
-    // Earliest dictation boundary inside [old_speech_start_pos, old_write_pos).
-    // Used to truncate both the transcript rescue and the WAV rescue so
-    // dictated audio captured before the swap doesn't end up in the
-    // session's transcript or recording. None means the rescue can run
-    // to the full extent of the old buffer.
-    let dictation_truncate_at = dictation_rebase.as_ref().and_then(|r| {
-        let range_end_hint = previous_buffer
-            .as_ref()
-            .map(|b| b.samples_written())
-            .unwrap_or(old_speech_start_pos);
-        earliest_dictation_start_in_range(old_speech_start_pos, range_end_hint, r)
-    });
-
-    // (2) Drain in-flight task for this source so the rescue's
-    // `mem::take(accumulated_text)` and `has_in_flight_task` writes don't
-    // race a still-running task's outcome.
-    if source.has_in_flight_task {
-        drain_in_flight_for_source(source, chunk_tasks, pending_outcomes).await;
-    }
-
-    // (3) Spawn the pre-swap transcription rescue.
-    let rescue_audio = previous_buffer.as_ref().and_then(|prev| {
-        spawn_pre_swap_rescue_chunk(
+        let Some(new_buffer) = new_buffer else {
+            continue;
+        };
+        let session_time =
+            ctx.session_offset_base_seconds + ctx.session_start_instant.elapsed().as_secs_f32();
+        let rescue = handle_buffer_replacement(
             source,
-            prev,
-            old_anchor,
-            old_session_start_pos,
-            old_speech_start_pos,
-            old_sr,
-            old_ch,
-            dictation_truncate_at,
-            ctx,
-            counters,
-            chunk_tasks,
-        )
+            new_buffer,
+            session_time,
+            ctx.config.source_kind,
+            &ctx.dictation_owns_mic,
+            session_wav_state.as_deref_mut(),
+        );
+        // An earlier chunk still holds this source's `accumulated_text`.
+        if source.has_in_flight_task {
+            drain_in_flight_for_source(source, chunk_tasks, pending_outcomes).await;
+        }
+        if let Some(rescue) = rescue {
+            spawn_pre_swap_rescue_chunk(source, rescue, ctx, counters, chunk_tasks);
+        }
+    }
+}
+
+/// `current`, the manager's buffer for `source`, if `source` reads another.
+fn replacement_buffer(
+    source: &SourceVadState,
+    current: Option<&SharedAudioRingBuffer>,
+) -> Option<SharedAudioRingBuffer> {
+    let current = current?;
+    let unchanged = source
+        .buffer
+        .as_ref()
+        .is_some_and(|b| Arc::ptr_eq(b, current));
+    (!unchanged).then(|| Arc::clone(current))
+}
+
+/// Moves `source` onto `new_buffer` and returns the audio it hadn't sent from
+/// the old one, for the caller to transcribe. `session_time` is the current
+/// time on the session timeline.
+///
+/// The source starts at the beginning of the new buffer: all of it was
+/// captured after the swap, and the swap may have happened up to a tick ago.
+/// Nothing here awaits, so the time and the buffer position it is paired with
+/// can't drift apart.
+///
+/// For a session's Mic this also rebases `dictation_owns_mic`, whose windows
+/// are positions in the old buffer, and keeps dictated audio out of what is
+/// rescued. A dictation leaves the windows alone: the session still needs the
+/// old positions when it follows the same swap.
+fn handle_buffer_replacement(
+    source: &mut SourceVadState,
+    new_buffer: SharedAudioRingBuffer,
+    session_time: f32,
+    source_kind: LiveSourceKind,
+    dictation_owns_mic: &super::transcription::DictationOwnsMic,
+    mut session_wav_state: Option<&mut SessionWavState>,
+) -> Option<PreparedChunk> {
+    let (new_sr, new_ch) = (new_buffer.sample_rate(), new_buffer.channels());
+    let captured_since_swap = new_buffer.samples_written() as f32 / (new_sr as f32 * new_ch as f32);
+    let new_anchor = session_time - captured_since_swap;
+    let old_anchor = source.audio_offset_anchor_seconds;
+    let previous_buffer = source.buffer.replace(new_buffer);
+
+    let is_session_mic = matches!(source.label, AudioSourceLabel::Mic)
+        && matches!(source_kind, LiveSourceKind::Session);
+    let dictation_rebase =
+        is_session_mic.then(|| dictation_owns_mic.rebase_for_mic_buffer_replacement(0));
+    // Earliest dictation boundary in the audio about to be rescued. Both the
+    // transcript rescue and the WAV rescue stop there.
+    let dictation_truncate_at = dictation_rebase.as_ref().and_then(|r| {
+        let range_end = previous_buffer.as_ref()?.samples_written();
+        earliest_dictation_start_in_range(source.speech_start_pos, range_end, r)
     });
 
-    // (4) Rescue session-WAV audio from the old buffer (MicOnly / SystemOnly).
-    let wav_rescue = if let (Some(prev), Some(ws)) =
-        (previous_buffer.as_ref(), session_wav_state.as_deref_mut())
-    {
-        rescue_pre_swap_wav_audio(ws, prev, source.label, dictation_truncate_at, source_name)
-    } else {
-        None
-    };
+    let rescue = previous_buffer
+        .as_ref()
+        .and_then(|prev| prepare_pre_swap_rescue_chunk(source, prev, dictation_truncate_at));
+    let wav_rescue = previous_buffer
+        .as_ref()
+        .zip(session_wav_state.as_deref_mut())
+        .and_then(|(prev, ws)| {
+            rescue_pre_swap_wav_audio(
+                ws,
+                prev,
+                source.label,
+                dictation_truncate_at,
+                source_display_name(&source.label),
+            )
+        });
 
-    // (5) Reset position state and re-anchor.
-    source.reset_for_buffer_replacement(new_pos_at_swap, new_sr, new_ch, new_anchor);
-
-    // (6) Mic-Session: clear the source's local mic-ownership cursors.
-    // dictation_owns_mic itself was already rebased in step (1a) — the
-    // open window (if any) now points into the new buffer's coordinate
-    // space, the dropped closed windows are consumed by the rescue
-    // truncation, and no `clear_for_session` is needed.
-    if matches!(source.label, AudioSourceLabel::Mic)
-        && matches!(ctx.config.source_kind, LiveSourceKind::Session)
-    {
+    source.reset_for_buffer_replacement(0, new_sr, new_ch, new_anchor);
+    if is_session_mic {
         source.dictation_consumed_through = 0;
         source.flushed_open_at = None;
     }
 
-    // (7) Update WAV flush positions and log.
-    let (rescue_samples, rescue_duration_secs) = rescue_audio.unwrap_or((0, 0.0));
     let (wav_rescue_samples, wav_rescue_duration_secs) = wav_rescue.unwrap_or((0, 0.0));
-    let dictation_rebase_info = dictation_rebase.as_ref();
-    info!(
+    warn!(
         marker = "buffer_replaced_rebase",
-        source = ?source_label,
+        source_kind = source_kind.as_str(),
+        source = ?source.label,
         old_anchor_secs = old_anchor,
         new_anchor_secs = new_anchor,
-        anchor_delta_secs = new_anchor - old_anchor,
-        elapsed_in_loop_secs = elapsed_secs,
-        rescue_chunk_samples = rescue_samples,
-        rescue_chunk_duration_secs = rescue_duration_secs,
+        rescue_chunk_samples = rescue.as_ref().map_or(0, |c| c.samples.len()),
         wav_rescue_samples,
         wav_rescue_duration_secs,
-        new_write_pos = new_pos_at_swap,
         new_sample_rate = new_sr,
         new_channels = new_ch,
-        dictation_dropped_closed = dictation_rebase_info.map(|r| r.dropped_closed.len()).unwrap_or(0),
-        dictation_prior_open = ?dictation_rebase_info.and_then(|r| r.prior_open),
-        dictation_new_open = ?dictation_rebase_info.and_then(|r| r.new_open),
+        dictation_dropped_closed = dictation_rebase.as_ref().map_or(0, |r| r.dropped_closed.len()),
+        dictation_prior_open = ?dictation_rebase.as_ref().and_then(|r| r.prior_open),
+        dictation_new_open = ?dictation_rebase.as_ref().and_then(|r| r.new_open),
         dictation_truncate_at = ?dictation_truncate_at,
-        "rebased source on buffer replacement"
-    );
-    warn!(
-        "{} buffer replaced on restart ({}Hz/{}ch) — source state reset",
-        source_name, new_sr, new_ch
+        "ring buffer replaced, source moved to the new one"
     );
 
     if let Some(ws) = session_wav_state {
         match source.label {
-            AudioSourceLabel::Mic => ws.flush_positions.mic_pos = new_pos_at_swap,
-            AudioSourceLabel::System => ws.flush_positions.system_pos = new_pos_at_swap,
+            AudioSourceLabel::Mic => ws.flush_positions.mic_pos = 0,
+            AudioSourceLabel::System => ws.flush_positions.system_pos = 0,
         }
         if new_sr != ws.wav_sample_rate {
             info!(
                 "WAV sample-rate mismatch on {} rebind: writer={}Hz, new buffer={}Hz — extracted samples will be resampled on write",
-                source_name, ws.wav_sample_rate, new_sr
+                source_display_name(&source.label), ws.wav_sample_rate, new_sr
             );
         }
     }
+    rescue
 }
 
 /// Earliest mic-buffer position inside `[range_start, range_end)` at which a
@@ -3142,30 +2985,17 @@ async fn drain_in_flight_for_source(
     }
 }
 
-/// Extract `[old_speech_start_pos, old_write_pos)` from the just-swapped-out
-/// ring, deinterleave to mono, and **spawn** a `FinalFlush` chunk into
-/// `chunk_tasks`. Uses the *old* anchor / sample rate / channel count so the
-/// resulting segment's `audio_offset_seconds` reflects pre-swap session-time
-/// even though the transcribe happens after the swap. Mutates source state
-/// exactly the way a normal `prepare_chunk_dispatch` call does (taking
-/// `accumulated_text`, bumping `chunk_index`, setting `has_in_flight_task =
-/// true`) — the global text-restoration contract relies on this so a later
-/// outcome can apply cleanly.
+/// Takes `[source.speech_start_pos, old_write_pos)` from the just-swapped-out
+/// ring as a `FinalFlush` chunk. Must run before the source's positions,
+/// format and anchor are reset: they place the chunk at its pre-swap
+/// session time. Starts at `speech_start_pos`, not `cursor`, so a pending
+/// utterance isn't cut at the front.
 ///
-/// Returns `Some((sample_count, duration_secs))` when a chunk was queued,
-/// `None` for empty / sub-threshold extractions. Caller must have already
-/// drained any prior in-flight task on this source (see
-/// `drain_in_flight_for_source`) — this helper assumes
-/// `source.has_in_flight_task == false`.
-#[allow(clippy::too_many_arguments)]
-fn spawn_pre_swap_rescue_chunk(
+/// `accumulated_text` is left empty for `spawn_pre_swap_rescue_chunk`.
+/// Returns `None` for empty or sub-threshold audio.
+fn prepare_pre_swap_rescue_chunk(
     source: &mut SourceVadState,
-    previous_buffer: &yapstack_audio::SharedAudioRingBuffer,
-    old_anchor: f32,
-    old_session_start_pos: usize,
-    old_speech_start_pos: usize,
-    old_sr: u32,
-    old_ch: u16,
+    previous_buffer: &SharedAudioRingBuffer,
     // Earliest mic-buffer position inside the rescue range where a
     // dictation window begins. The rescue is clamped to end here so
     // dictated audio doesn't leak into the session transcript. `None`
@@ -3173,18 +3003,17 @@ fn spawn_pre_swap_rescue_chunk(
     // position. Always `None` for non-mic sources (System audio is
     // never dictated).
     dictation_truncate_at: Option<usize>,
-    ctx: &TranscriptionContext,
-    counters: &Arc<StdMutex<SessionCounters>>,
-    chunk_tasks: &mut futures_util::stream::FuturesUnordered<ChunkTaskFuture>,
-) -> Option<(usize, f32)> {
+) -> Option<PreparedChunk> {
+    let from = source.speech_start_pos;
+    let (old_sr, old_ch) = (source.source_sample_rate, source.source_channels);
     let old_write_pos = previous_buffer.samples_written();
     let effective_end = dictation_truncate_at
         .map(|d| d.min(old_write_pos))
         .unwrap_or(old_write_pos);
-    if effective_end <= old_speech_start_pos {
+    if effective_end <= from {
         return None;
     }
-    let snapshot = previous_buffer.snapshot_range(old_speech_start_pos, effective_end);
+    let snapshot = previous_buffer.snapshot_range(from, effective_end);
     if snapshot.samples.is_empty() {
         return None;
     }
@@ -3192,7 +3021,7 @@ fn spawn_pre_swap_rescue_chunk(
         warn!(
             marker = "buffer_replaced_overrun",
             source = ?source.label,
-            requested_start = old_speech_start_pos,
+            requested_start = from,
             actual_start = snapshot.start_pos,
             end = snapshot.end_pos,
             "previous buffer overran before pre-swap rescue could read it; \
@@ -3208,33 +3037,38 @@ fn spawn_pre_swap_rescue_chunk(
         return None;
     }
 
-    let samples_since_start = snapshot.start_pos.saturating_sub(old_session_start_pos);
-    let audio_offset_seconds =
-        old_anchor + samples_since_start as f32 / (old_sr as f32 * old_ch as f32);
+    let samples_since_start = snapshot.start_pos.saturating_sub(source.session_start_pos);
+    let audio_offset_seconds = source.audio_offset_anchor_seconds
+        + samples_since_start as f32 / (old_sr as f32 * old_ch as f32);
 
     let chunk_index = source.chunk_index;
     source.chunk_index = source.chunk_index.wrapping_add(1);
-    let accumulated_text = std::mem::take(&mut source.accumulated_text);
-
-    let sample_count = mono.len();
-    let source_label = source.label;
-    let prepared = PreparedChunk {
+    Some(PreparedChunk {
         samples: mono,
         sample_rate: old_sr,
         audio_offset_seconds,
-        source_label,
+        source_label: source.label,
         chunk_index,
-        accumulated_text: accumulated_text.clone(),
+        accumulated_text: String::new(),
         origin: JobOrigin::FinalFlush,
         drain_backlog_seconds: 0.0,
-    };
+    })
+}
 
-    // Mark the source as in-flight via this rescue task. The normal
-    // dispatch path's pending_outcomes drain will restore
-    // `accumulated_text` from the rescue's outcome — same lifecycle as a
-    // regular chunk.
+/// Spawns the rescue chunk into `chunk_tasks` the way a normal dispatch does,
+/// so its outcome restores `accumulated_text`. The caller must have drained
+/// any earlier in-flight task on this source.
+fn spawn_pre_swap_rescue_chunk(
+    source: &mut SourceVadState,
+    mut prepared: PreparedChunk,
+    ctx: &TranscriptionContext,
+    counters: &Arc<StdMutex<SessionCounters>>,
+    chunk_tasks: &mut futures_util::stream::FuturesUnordered<ChunkTaskFuture>,
+) {
+    let source_label = source.label;
+    let accumulated_text = std::mem::take(&mut source.accumulated_text);
+    prepared.accumulated_text = accumulated_text.clone();
     source.has_in_flight_task = true;
-    source.force_drain = false;
 
     let task_ctx = ctx.clone();
     let task_counters = counters.clone();
@@ -3257,7 +3091,6 @@ fn spawn_pre_swap_rescue_chunk(
             }
         }
     }));
-    Some((sample_count, duration))
 }
 
 /// Read `[ws.flush_positions.<source>_pos, prev_buf.write_pos)` from the old
@@ -3541,8 +3374,8 @@ async fn live_transcription_loop(
             }
             // Device broker is asking us to fail over a Source. We
             // honor it by calling the existing `attempt_source_restart`
-            // path (which resets `SourceVadState` cursor + Silero state
-            // and updates the session-WAV flush position). The broker
+            // path; `follow_buffer_replacements` below resets positions if
+            // that replaced the ring buffer. The broker
             // has already debounced and `device_liveness`-gated, so we
             // don't re-check those here. Returning `None` signals "not
             // a stop", so the loop continues normally on the next tick.
@@ -3552,13 +3385,12 @@ async fn live_transcription_loop(
                     RestartIntent::System => AudioSourceLabel::System,
                 };
                 if let Some(source) = sources.iter_mut().find(|s| s.label == target_label) {
-                    let ws_borrow = session_wav_state.as_mut();
                     // Broker-driven restart: the OS just told us the
                     // default device changed. We *want* the new default,
                     // not the previously-bound one — probe the new
                     // default first and let `restart_mic` fall through
                     // to stored id/name only if the OS hasn't settled.
-                    let report = attempt_source_restart(
+                    attempt_source_restart(
                         source,
                         &audio_state,
                         &ctx,
@@ -3566,25 +3398,6 @@ async fn live_transcription_loop(
                         yapstack_audio::manager::RestartTarget::FollowDefault,
                     )
                     .await;
-                    if let Some(mut report) = report {
-                        if report.outcome
-                            == yapstack_audio::manager::RestartOutcome::BufferReplaced
-                        {
-                            let previous_buffer = report.previous_buffer.take();
-                            handle_buffer_replacement(
-                                source,
-                                &audio_state,
-                                &ctx,
-                                &counters,
-                                &mut chunk_tasks,
-                                &mut pending_outcomes,
-                                previous_buffer,
-                                ws_borrow,
-                                source_display_name(&source.label),
-                            )
-                            .await;
-                        }
-                    }
                 }
                 None
             }
@@ -3606,6 +3419,17 @@ async fn live_transcription_loop(
             break;
         }
 
+        follow_buffer_replacements(
+            &mut sources,
+            &audio_state,
+            &ctx,
+            &counters,
+            &mut chunk_tasks,
+            &mut pending_outcomes,
+            session_wav_state.as_mut(),
+        )
+        .await;
+
         // Single lock: per-source audio extraction for Silero VAD +
         // WAV flush extraction. We pull raw mono samples (not just RMS)
         // for each source since the source's `silero.read_pos`, then feed
@@ -3620,8 +3444,7 @@ async fn live_transcription_loop(
             let manager = audio_state.lock().await;
             let mut inputs: Vec<SileroPollInput> = Vec::with_capacity(sources.len());
             for s in &sources {
-                let (samples, new_pos) =
-                    extract_source_audio(&manager, &s.label, s.silero.read_pos);
+                let (samples, new_pos) = extract_source_audio(s, s.silero.read_pos);
                 inputs.push(SileroPollInput {
                     label: s.label,
                     samples,
@@ -3729,10 +3552,6 @@ async fn live_transcription_loop(
             &mut sources,
             &audio_state,
             &ctx,
-            &counters,
-            &mut chunk_tasks,
-            &mut pending_outcomes,
-            session_wav_state.as_mut(),
             matches!(source, CaptureSource::Mixed),
         )
         .await;
@@ -3899,14 +3718,12 @@ async fn live_transcription_loop(
                     {
                         dispatch_pre_window_flush(
                             &mut sources[i],
-                            &audio_state,
                             &ctx,
                             &counters,
                             &mut chunk_tasks,
                             tuning.max_chunk_duration,
                             window_start_us,
-                        )
-                        .await;
+                        );
                     }
                     // Any VAD progress accumulated during the dictation
                     // window is dictation audio and must not become
@@ -3931,14 +3748,12 @@ async fn live_transcription_loop(
                         {
                             dispatch_pre_window_flush(
                                 &mut sources[i],
-                                &audio_state,
                                 &ctx,
                                 &counters,
                                 &mut chunk_tasks,
                                 tuning.max_chunk_duration,
                                 open_start_us,
-                            )
-                            .await;
+                            );
                         }
                         sources[i].flushed_open_at = Some(open_start);
                     }
@@ -3978,12 +3793,10 @@ async fn live_transcription_loop(
                     let is_force = matches!(action, VadAction::ForceChunk);
                     let prepared = prepare_chunk_dispatch(
                         &mut sources[i],
-                        &audio_state,
                         is_force,
                         *origin,
                         tuning.max_chunk_duration,
-                    )
-                    .await;
+                    );
                     if let Some(prepared) = prepared {
                         record_live_drain_backlog(
                             &counters,
@@ -4024,7 +3837,7 @@ async fn live_transcription_loop(
                     // that happened during the in-flight window still gets
                     // covered by the next chunk dispatch.
                     if !in_flight && !sources[i].is_speaking {
-                        advance_idle_cursor(&mut sources[i], &audio_state).await;
+                        advance_idle_cursor(&mut sources[i]);
                     }
                 }
             }
@@ -4065,6 +3878,18 @@ async fn live_transcription_loop(
         }
     }
 
+    // The stop positions refer to the manager's current buffers.
+    follow_buffer_replacements(
+        &mut sources,
+        &audio_state,
+        &ctx,
+        &counters,
+        &mut chunk_tasks,
+        &mut pending_outcomes,
+        session_wav_state.as_mut(),
+    )
+    .await;
+
     if stop_request.is_some() {
         tokio::time::sleep(Duration::from_secs_f32(STOP_TAIL_GRACE_SECS)).await;
     }
@@ -4098,25 +3923,16 @@ async fn live_transcription_loop(
                 AudioSourceLabel::Mic => req.positions.mic_pos,
                 AudioSourceLabel::System => req.positions.system_pos,
             };
-            let speech = stop_tail_has_speech(
-                source,
-                &audio_state,
-                &mut silero,
-                limit,
-                tuning.speech_threshold,
-            )
-            .await;
+            let speech = stop_tail_has_speech(source, &mut silero, limit, tuning.speech_threshold);
             stop_tail_speech.push((source.label, speech));
         }
         copy_final_pending_chunks_until(
             &sources,
-            &audio_state,
             tuning.max_chunk_duration,
             &req.positions,
             skip_mic,
             &stop_tail_speech,
         )
-        .await
     } else {
         Vec::new()
     };
@@ -4130,14 +3946,8 @@ async fn live_transcription_loop(
     if stop_request.is_some() {
         dispatch_copied_final_chunks(&mut sources, final_pending_chunks, &ctx, &counters).await;
     } else {
-        dispatch_final_pending_chunks(
-            &mut sources,
-            &audio_state,
-            &ctx,
-            &counters,
-            tuning.max_chunk_duration,
-        )
-        .await;
+        dispatch_final_pending_chunks(&mut sources, &ctx, &counters, tuning.max_chunk_duration)
+            .await;
         if let Some(ref mut ws) = session_wav_state {
             flush_session_wav_to_limit(ws, &audio_state, None, &ctx).await;
         }
@@ -4304,14 +4114,16 @@ async fn build_initial_sources_and_backfill(
         } else {
             (positions.mic_pos, positions.mic_pos, 48000, 1)
         };
-        sources.push(SourceVadState::new(
+        let mut mic = SourceVadState::new(
             AudioSourceLabel::Mic,
             initial_pos,
             session_start,
             sr,
             ch,
             session_offset_base_seconds,
-        ));
+        );
+        mic.buffer = manager.mic_buffer().cloned();
+        sources.push(mic);
     }
     if check_system {
         if let Some(buf) = manager.system_buffer() {
@@ -4325,14 +4137,16 @@ async fn build_initial_sources_and_backfill(
             } else {
                 (positions.system_pos, positions.system_pos)
             };
-            sources.push(SourceVadState::new(
+            let mut system = SourceVadState::new(
                 AudioSourceLabel::System,
                 initial_pos,
                 session_start,
                 sr,
                 ch,
                 session_offset_base_seconds,
-            ));
+            );
+            system.buffer = Some(Arc::clone(buf));
+            sources.push(system);
         } else if matches!(source, CaptureSource::Mixed) {
             warn!("mixed mode: system buffer unavailable, running mic-only");
         }
@@ -4344,7 +4158,7 @@ async fn build_initial_sources_and_backfill(
             config.backfill_seconds
         );
         for s in sources.iter_mut() {
-            let (audio, current) = extract_source_audio(&manager, &s.label, s.cursor);
+            let (audio, current) = extract_source_audio(s, s.cursor);
             if let Some((samples, sr)) = audio {
                 info!(
                     "backfill extract: source={:?} cursor={} write_pos={} samples={} sr={} duration={:.2}s",
@@ -4518,18 +4332,13 @@ fn final_flush_ranges(
 /// Whether the stop-time flush should treat `source` as having speech in the
 /// audio Silero hadn't scored when stop arrived: `[silero.read_pos, limit)`.
 /// Scores it on the source's own stream so the LSTM context carries over.
-async fn stop_tail_has_speech(
+fn stop_tail_has_speech(
     source: &mut SourceVadState,
-    audio_state: &AudioManagerState,
     silero: &mut SileroVad,
     limit: usize,
     speech_threshold: f32,
 ) -> bool {
-    let tail = {
-        let manager = audio_state.lock().await;
-        extract_source_audio_until(&manager, &source.label, source.silero.read_pos, limit)
-    };
-    let Some(tail) = tail else {
+    let Some(tail) = extract_source_audio_until(source, source.silero.read_pos, limit) else {
         return false;
     };
     silero
@@ -4538,9 +4347,8 @@ async fn stop_tail_has_speech(
         .any(|&p| p >= speech_threshold)
 }
 
-async fn copy_final_pending_chunks_until(
+fn copy_final_pending_chunks_until(
     sources: &[SourceVadState],
-    audio_state: &AudioManagerState,
     max_chunk_duration: Duration,
     stop_positions: &BufferPositions,
     skip_mic: bool,
@@ -4566,11 +4374,7 @@ async fn copy_final_pending_chunks_until(
             .any(|(label, speech)| *label == source.label && *speech);
         for (from, until) in final_flush_ranges(source, limit, max_chunk_duration, tail_has_speech)
         {
-            let extraction = {
-                let manager = audio_state.lock().await;
-                extract_source_audio_until(&manager, &source.label, from, until)
-            };
-            let Some(extraction) = extraction else {
+            let Some(extraction) = extract_source_audio_until(source, from, until) else {
                 break;
             };
             if extraction.overrun {
@@ -4651,7 +4455,6 @@ async fn dispatch_copied_final_chunks(
 /// final segment lands before finalization.
 async fn dispatch_final_pending_chunks(
     sources: &mut [SourceVadState],
-    audio_state: &AudioManagerState,
     ctx: &TranscriptionContext,
     counters: &Arc<StdMutex<SessionCounters>>,
     max_chunk_duration: Duration,
@@ -4666,13 +4469,7 @@ async fn dispatch_final_pending_chunks(
             .iter()
             .find(|s| matches!(s.label, AudioSourceLabel::Mic));
         match mic_source {
-            Some(s) => {
-                let write_pos = {
-                    let manager = audio_state.lock().await;
-                    source_write_pos(&manager, &s.label)
-                };
-                snapshot.overlaps(s.speech_start_pos as u64, write_pos as u64)
-            }
+            Some(s) => snapshot.overlaps(s.speech_start_pos as u64, s.write_pos() as u64),
             None => false,
         }
     };
@@ -4687,12 +4484,7 @@ async fn dispatch_final_pending_chunks(
             if source.has_in_flight_task {
                 break;
             }
-            let has_pending = {
-                let manager = audio_state.lock().await;
-                let write_pos = source_write_pos(&manager, &source.label);
-                write_pos > source.speech_start_pos
-            };
-            if !has_pending {
+            if source.write_pos() <= source.speech_start_pos {
                 break;
             }
             debug!(
@@ -4700,14 +4492,8 @@ async fn dispatch_final_pending_chunks(
                  (speech_start_pos={}, bounded drain)",
                 source.label, source.speech_start_pos
             );
-            let prepared = prepare_chunk_dispatch(
-                source,
-                audio_state,
-                true,
-                JobOrigin::FinalFlush,
-                max_chunk_duration,
-            )
-            .await;
+            let prepared =
+                prepare_chunk_dispatch(source, true, JobOrigin::FinalFlush, max_chunk_duration);
             let Some(prepared) = prepared else { break };
             let source_label = prepared.source_label;
             let final_task = run_chunk_task(prepared, ctx.clone(), counters.clone());
@@ -5493,14 +5279,8 @@ pub async fn start_live_transcription(
             None
         };
         // `skip_preflight` is captured here while we still have the
-        // live_state lock — preflight can replace the mic buffer
-        // (`RestartOutcome::BufferReplaced`), and only the session's
-        // in-loop restart handler resets `SourceVadState` cursors +
-        // session-WAV `flush_positions` on replacement. A preflight-
-        // driven replace from a parallel dictation start would leave
-        // an active session reading stale positions, so dictation
-        // defers to the session's stream-health watchdog when a
-        // session is live.
+        // live_state lock. Dictation defers to the session's
+        // stream-health watchdog when a session is live.
         let skip_preflight = matches!(config.source_kind, LiveSourceKind::Dictation)
             && !guard.slot(LiveSourceKind::Session).is_idle();
         *guard.slot_mut(config.source_kind) = RuntimeSlot::Starting;
@@ -5707,7 +5487,8 @@ pub async fn start_live_transcription(
     // always consumed by the live loop's select! arm — every runtime needs
     // one for the loop to compile. The *sender* is only published to the
     // global inbox for Session runtimes: dictation is short-lived, mic-only,
-    // and never participates in the broker's restart-routing protocol.
+    // and never participates in the broker's restart-routing protocol. It
+    // learns of a replaced buffer from `follow_buffer_replacements`.
     // Without this gate, a dictation start during an active session would
     // overwrite the session loop's installed sender, so subsequent device-
     // change restarts would route to the dictation loop (or hit a closed
@@ -7306,6 +7087,216 @@ mod tests {
         let rebase = state.rebase_for_mic_buffer_replacement(0);
         assert_eq!(earliest_dictation_start_in_range(100, 100, &rebase), None);
         assert_eq!(earliest_dictation_start_in_range(500, 100, &rebase), None);
+    }
+
+    // --- Following a replaced mic buffer ---
+    //
+    // A headset connects mid-dictation: the mic goes from 48 kHz stereo to
+    // 24 kHz mono in a new ring buffer. Every captured frame carries its own
+    // number, so a lost or repeated one shows.
+
+    struct FakeMic {
+        buffer: SharedAudioRingBuffer,
+        frames: usize,
+        seconds: f32,
+    }
+
+    impl FakeMic {
+        fn new() -> Self {
+            Self {
+                buffer: Arc::new(yapstack_audio::AudioRingBuffer::with_duration(
+                    30.0, 48_000, 2,
+                )),
+                frames: 0,
+                seconds: 0.0,
+            }
+        }
+
+        fn connect_headset(&mut self) {
+            self.buffer = Arc::new(yapstack_audio::AudioRingBuffer::with_duration(
+                30.0, 24_000, 1,
+            ));
+        }
+
+        fn capture(&mut self, millis: usize) {
+            let (sr, ch) = (self.buffer.sample_rate(), self.buffer.channels());
+            let count = sr as usize * millis / 1000;
+            let samples: Vec<f32> = (self.frames..self.frames + count)
+                .flat_map(|frame| std::iter::repeat_n(frame as f32, ch as usize))
+                .collect();
+            self.buffer.write(&samples);
+            self.frames += count;
+            self.seconds += millis as f32 / 1000.0;
+        }
+    }
+
+    /// One live loop's Mic source, and the audio it sent to the engine.
+    struct MicLoop {
+        source: SourceVadState,
+        kind: LiveSourceKind,
+        sent: Vec<f32>,
+        /// `(session time, first frame)` of each chunk.
+        chunks: Vec<(f32, f32)>,
+    }
+
+    impl MicLoop {
+        fn start(kind: LiveSourceKind, mic: &FakeMic) -> Self {
+            let pos = mic.buffer.samples_written();
+            let mut source = SourceVadState::new(
+                AudioSourceLabel::Mic,
+                pos,
+                pos,
+                mic.buffer.sample_rate(),
+                mic.buffer.channels(),
+                mic.seconds,
+            );
+            source.buffer = Some(Arc::clone(&mic.buffer));
+            Self {
+                source,
+                kind,
+                sent: Vec::new(),
+                chunks: Vec::new(),
+            }
+        }
+
+        fn send(&mut self, samples: &[f32], offset: f32) {
+            self.chunks.push((offset, samples[0]));
+            self.sent.extend(samples);
+        }
+
+        /// The start of a tick: follow the mic, then read what is new.
+        fn tick(&mut self, mic: &FakeMic, windows: &super::super::transcription::DictationOwnsMic) {
+            if let Some(new) = replacement_buffer(&self.source, Some(&mic.buffer)) {
+                let rescue = handle_buffer_replacement(
+                    &mut self.source,
+                    new,
+                    mic.seconds,
+                    self.kind,
+                    windows,
+                    None,
+                );
+                if let Some(rescue) = rescue {
+                    self.send(&rescue.samples, rescue.audio_offset_seconds);
+                }
+            }
+            let (audio, pos) = extract_source_audio(&self.source, self.source.silero.read_pos);
+            self.source.silero.read_pos = pos;
+            self.source.is_speaking |= audio.is_some();
+        }
+
+        fn end_chunk(&mut self) {
+            let max = Duration::from_secs(10);
+            let chunk =
+                prepare_chunk_dispatch(&mut self.source, false, JobOrigin::Dictation, max).unwrap();
+            self.source.has_in_flight_task = false;
+            self.send(&chunk.samples, chunk.audio_offset_seconds);
+        }
+
+        fn stop(&mut self, mic: &FakeMic) {
+            let limits = BufferPositions {
+                mic_pos: mic.buffer.samples_written(),
+                system_pos: 0,
+            };
+            let max = Duration::from_secs(10);
+            let sources = std::slice::from_ref(&self.source);
+            for chunk in copy_final_pending_chunks_until(sources, max, &limits, false, &[]) {
+                self.send(&chunk.samples, chunk.audio_offset_seconds);
+            }
+        }
+    }
+
+    fn assert_frames(sent: &[f32], expected: std::ops::Range<usize>) {
+        let first_wrong = sent
+            .iter()
+            .zip(expected.clone())
+            .position(|(&got, want)| got != want as f32);
+        assert_eq!(first_wrong, None, "lost, repeated or foreign audio");
+        assert_eq!(sent.len(), expected.len(), "frames sent");
+    }
+
+    #[test]
+    fn dictation_carries_on_when_the_mic_buffer_is_replaced() {
+        let windows = super::super::transcription::DictationOwnsMic::new();
+        let mut mic = FakeMic::new();
+        mic.capture(3000);
+        let first = mic.frames;
+        let mut dictation = MicLoop::start(LiveSourceKind::Dictation, &mic);
+
+        for _ in 0..10 {
+            mic.capture(100);
+            dictation.tick(&mic, &windows);
+        }
+        dictation.end_chunk();
+        for _ in 0..5 {
+            mic.capture(100);
+            dictation.tick(&mic, &windows);
+        }
+        // The swap lands between two ticks, with unread audio on both sides.
+        mic.capture(40);
+        let (swap_frame, swap_seconds) = (mic.frames, mic.seconds);
+        mic.connect_headset();
+        mic.capture(60);
+        for _ in 0..10 {
+            dictation.tick(&mic, &windows);
+            mic.capture(100);
+        }
+        dictation.tick(&mic, &windows);
+        dictation.stop(&mic);
+
+        assert_frames(&dictation.sent, first..mic.frames);
+        let (offset, frame) = *dictation.chunks.last().unwrap();
+        assert_eq!(frame, swap_frame as f32);
+        assert!((offset - swap_seconds).abs() < 0.001, "stamped {offset} s");
+    }
+
+    /// Whichever loop follows the swap first, the dictation keeps its audio
+    /// and the session gets none of it.
+    #[test]
+    fn dictation_during_a_session_carries_on_when_the_mic_buffer_is_replaced() {
+        for session_first in [true, false] {
+            let windows = super::super::transcription::DictationOwnsMic::new();
+            let mut mic = FakeMic::new();
+            let mut session = MicLoop::start(LiveSourceKind::Session, &mic);
+            for _ in 0..10 {
+                mic.capture(100);
+                session.tick(&mic, &windows);
+            }
+            let first = mic.frames;
+            windows.open(mic.buffer.samples_written() as u64);
+            let mut dictation = MicLoop::start(LiveSourceKind::Dictation, &mic);
+            for _ in 0..5 {
+                mic.capture(100);
+                session.tick(&mic, &windows);
+                dictation.tick(&mic, &windows);
+            }
+            mic.capture(40);
+            mic.connect_headset();
+            mic.capture(60);
+            for _ in 0..10 {
+                if session_first {
+                    session.tick(&mic, &windows);
+                    dictation.tick(&mic, &windows);
+                } else {
+                    dictation.tick(&mic, &windows);
+                    session.tick(&mic, &windows);
+                }
+                mic.capture(100);
+            }
+            dictation.tick(&mic, &windows);
+            dictation.stop(&mic);
+            assert_frames(&dictation.sent, first..mic.frames);
+
+            // The session sent its own words up to the hotkey, and the window
+            // that keeps it off the dictated audio covers all of the new buffer.
+            assert_frames(&session.sent, 0..first);
+            let end = mic.buffer.samples_written() as u64;
+            windows.close(end);
+            assert_eq!(
+                windows.snapshot().closed,
+                [MicWindow { start: 0, end }],
+                "session_first: {session_first}"
+            );
+        }
     }
 
     #[tokio::test]
