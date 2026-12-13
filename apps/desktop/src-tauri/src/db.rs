@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use yapstack_common::write_turnstile::WriteTurnstile;
+
 /// Row to insert into `session_audio_parts`. Mirrors the columns in the v15
 /// migration; constructed by both the live finalize path and reconciliation.
 pub struct AudioPartRow {
@@ -62,6 +64,7 @@ pub fn ensure_runtime_schema(db_path: &Path, me: Option<&str>) -> Option<Interru
 /// next startup even if the run dies before any `session_audio_parts` row
 /// is committed. Best-effort: failures are logged and ignored.
 pub fn register_audio_save_location(db_path: &Path, dir: &Path) {
+    let _turn = WriteTurnstile::process().acquire();
     if !db_path.exists() {
         return;
     }
@@ -317,18 +320,18 @@ fn table_exists(conn: &rusqlite::Connection, name: &str) -> bool {
 }
 
 /// Inserts a `session_audio_parts` row. Uses INSERT OR IGNORE so a partial
-/// crash that leaves a row already inserted is recoverable on retry.
+/// crash that leaves a row already inserted is recoverable on retry. The write turn makes
+/// a part finalized while sync is being enabled wait for the cutover's file swap.
 pub fn insert_audio_part_row(db_path: &Path, row: &AudioPartRow) -> rusqlite::Result<()> {
-    // Cutover guard: `open_managed` opens with CREATE, so a finalize racing the A3 CRR
-    // enable-cutover file-swap (live path momentarily absent between renames) would
-    // otherwise resurrect a stray empty `yapstack.db`. Precheck existence like the sibling
-    // read/reconcile callers and refuse rather than create; the finalize caller already
-    // logs the Err and relies on the FE refresh to recover the row.
+    let _turn = WriteTurnstile::process().acquire();
+    // `open_managed` opens with CREATE, so a missing DB must be refused here rather than
+    // resurrected as a stray empty `yapstack.db`. The finalize caller logs the Err, and
+    // `reconcile_audio_parts` recovers the row at the next launch.
     if !db_path.exists() {
         return Err(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
             Some(format!(
-                "insert_audio_part_row: {} does not exist (cutover swap window); \
+                "insert_audio_part_row: {} does not exist; \
                  refusing to create a stray DB",
                 db_path.display()
             )),
