@@ -298,6 +298,8 @@ jobs:
         run: cargo test --all
         env:
           RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
+          # Gives test binaries the manifest they need to load. See the script.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -File ${{ github.workspace }}\scripts\windows-test-runner.ps1
 
   frontend:
     name: Frontend
