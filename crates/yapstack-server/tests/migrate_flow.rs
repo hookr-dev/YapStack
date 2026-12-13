@@ -134,6 +134,48 @@ async fn all() -> Vec<i64> {
     migrator().await.iter().map(|m| m.version).collect()
 }
 
+/// Relays compare these with what their database has applied, so after any edit to a released
+/// migration, even to a comment, every existing relay refuses to start. An empty database, as
+/// in CI, wouldn't notice. Needs no database.
+#[tokio::test]
+async fn released_migrations_never_change() {
+    const RELEASED: &[(i64, &str)] = &[
+        (1, "b83abf498bb2f874e5565adde12b46c8"),
+        (2, "e70b2a59f66106f460e8c53283f8b477"),
+        (3, "c617240183f394b647d67fe3d3361dd3"),
+        (4, "32c28b10ab2887698ffef035b867a7d7"),
+        (5, "b279e81b7c687c83f81c4e226a1d975f"),
+        (6, "30de76598941390515a62881fdc1611e"),
+        (7, "c8aaa6832c6598cda45e9b91be60acf8"),
+        (8, "0ae46e2e7c086f837b6d940f83f1dab8"),
+        (9, "acc1a0edb32d77d350c59dd0e2683b15"),
+        (10, "20786de50fa194c62e61ccbff4649569"),
+        (11, "a9e76c6b7dc37d02a80a20ed1a1a7568"),
+        (12, "2f9a77da57a767a074cbc50cd7ca9d0a"),
+        (13, "8b1807e6c4bb19a1cdb2d125f23e2c5d"),
+        (14, "ddbac1f2e75f1b6b97628ea3723e78a8"),
+    ];
+    let shipped: Vec<(i64, String)> = migrator()
+        .await
+        .iter()
+        .map(|m| (m.version, hex::encode(&m.checksum[..16])))
+        .collect();
+    for (version, checksum) in RELEASED {
+        let now = shipped.iter().find(|(v, _)| v == version);
+        assert!(
+            now.is_some_and(|(_, c)| c == checksum),
+            "migration {version:04} was changed or removed. Relays that have applied it would \
+             refuse to start. Put it back as it was and add a new migration instead."
+        );
+    }
+    for (version, checksum) in &shipped {
+        assert!(
+            RELEASED.iter().any(|(v, _)| v == version),
+            "migration {version:04} is new. Add it to RELEASED: ({version}, \"{checksum}\"),"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
 async fn a_fresh_database_is_set_up_and_then_left_alone() {
@@ -252,6 +294,55 @@ async fn waiting_for_the_lock(db: &Db) -> i64 {
     .fetch_one(&db.admin)
     .await
     .unwrap()
+}
+
+/// The disk fills up, or a migration meets data it can't handle: here, a table that is already
+/// there.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_migration_that_fails_half_way_is_undone() {
+    let db = Db::migrated_without(&[14]).await;
+    let before = db.applied().await;
+    db.run("CREATE TABLE tenant_sync_capability (x int)").await;
+    for (migrate_only, says) in [(true, "the migrate job failed"), (false, "not starting")] {
+        let (ok, log) = db.program(&db.url(), migrate_only);
+        assert!(!ok);
+        assert!(log.contains(says), "{log}");
+        assert_eq!(log.contains("not starting"), !migrate_only, "{log}");
+        assert!(
+            log.contains("migration 0014 failed and was undone"),
+            "{log}"
+        );
+        assert_eq!(db.applied().await, before);
+        // 0014 adds this column before it gets to the table.
+        let (left,): (i64,) = sqlx::query_as(
+            "SELECT count(*) FROM information_schema.columns WHERE column_name = 'sync_capability'",
+        )
+        .fetch_one(&db.owner().await)
+        .await
+        .unwrap();
+        assert_eq!(left, 0);
+    }
+    db.run("DROP TABLE tenant_sync_capability").await;
+    let (ok, log) = db.program(&db.url(), true);
+    assert!(ok, "{log}");
+    db.finish().await;
+}
+
+/// On Postgres 14 and older every role may create tables, so that alone doesn't make a
+/// connection the owner's. The serving role still gets the clear answer.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_role_that_may_only_create_tables_is_told_to_run_the_job() {
+    let db = Db::migrated_without(&[14]).await;
+    db.run("GRANT CREATE ON SCHEMA public TO yapstack_app")
+        .await;
+    let refused = migrate(&db.app().await).await;
+    assert!(
+        matches!(&refused, Err(MigrationError::Missing(m)) if *m == [14]),
+        "{refused:?}"
+    );
+    db.finish().await;
 }
 
 /// A database that an unreleased build migrated, with a draft that has changed since.

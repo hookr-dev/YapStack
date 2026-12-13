@@ -141,6 +141,7 @@ and contents. What you see in the log, and what to do:
 | A migration with a lower number than the newest one arrives late | the same as any upgrade | the same: run the migrate job |
 | An older relay on a newer database (during an upgrade, or after going back) | it starts | nothing |
 | Two relays or migrate jobs started together | one migrates, the other waits and then finds nothing to do | nothing |
+| A migration fails half-way | it is undone, and the migrate job stops with `migration 0015 failed and was undone` and the reason. Migrations before it stay, which the previous relay doesn't mind | leave the previous relay running, fix the cause and run the migrate job again |
 | The database was migrated by an unreleased build, and that migration has changed since | the relay and the migrate job stop with `migration 0015 in this database isn't the one this relay ships`, and change nothing | go back to the build that migrated it, or restore the backup from before it and run the migrate job. For a test relay, start with an empty database |
 
 If the unreleased build had the same migration as the release, there is nothing to do.

@@ -36,6 +36,11 @@ pub enum MigrationError {
          before it and migrate again"
     )]
     Changed(i64),
+    #[error(
+        "migration {0:04} failed and was undone: {1}. The relay that ran on this database \
+         before can keep running"
+    )]
+    Failed(i64, #[source] sqlx::Error),
     #[error(transparent)]
     Migrate(#[from] MigrateError),
     #[error(transparent)]
@@ -57,7 +62,7 @@ pub enum MigrationError {
 ///
 /// # Errors
 /// Returns `Missing` if a migration is missing and this role can't add it, `Changed` if one
-/// was applied with other contents, and the underlying error if a statement fails.
+/// was applied with other contents, `Failed` if one could not be applied, and the underlying error if a statement fails.
 pub async fn migrate(pool: &PgPool) -> Result<(), MigrationError> {
     let mut migrator = sqlx::migrate!("./migrations");
 
@@ -106,6 +111,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), MigrationError> {
     migrator.set_ignore_missing(true);
     migrator.run(pool).await.map_err(|e| match e {
         MigrateError::VersionMismatch(v) => MigrationError::Changed(v),
+        MigrateError::ExecuteMigration(e, v) => MigrationError::Failed(v, e),
         e => MigrationError::Migrate(e),
     })?;
     tracing::info!(migrations = ?missing, "database migrated");
