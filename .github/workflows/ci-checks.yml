@@ -295,7 +295,8 @@ jobs:
         # /FORCE:MULTIPLE: the vendored cr-sqlite no_std bundle (crsql_bundle)
         # defines its own `rust_eh_personality`, which collides with libstd's on
         # the MSVC linker in yapstack-sync's test binaries (same as release.yml).
-        run: cargo test --all
+        # --no-fail-fast: few people build on Windows, so one run lists every failure.
+        run: cargo test --all --no-fail-fast
         env:
           RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
           # Gives test binaries the manifest they need to load. See the script.
