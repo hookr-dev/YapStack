@@ -26,14 +26,16 @@ use axum::extract::State;
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use serde::Serialize;
 use uuid::Uuid;
 use yapstack_common::auth::{
-    DeviceInfo, DevicesResponse, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse,
+    DeclineDeviceRequest, DeviceInfo, RosterFetchResponse, RosterUploadRequest,
+    RosterUploadResponse,
 };
 
 use crate::db;
 use crate::error::AppError;
-use crate::extract::AuthTenant;
+use crate::extract::{AuthTenant, ClientIp};
 use crate::state::AppState;
 
 /// Ed25519 detached signatures are exactly 64 bytes (RFC 8032).
@@ -49,6 +51,22 @@ struct DeviceRow {
     added_at: chrono::DateTime<chrono::Utc>,
     sync_capability: i32,
     capability_seen_at: Option<chrono::DateTime<chrono::Utc>>,
+    declined: bool,
+}
+
+/// One entry of `GET /devices`.
+#[derive(Serialize)]
+pub struct ListedDevice {
+    #[serde(flatten)]
+    device: DeviceInfo,
+    /// This `revoked` device was waiting, and its request was declined (CRYPTO_SPEC §15.10).
+    /// Not a status of its own: older apps treat a status they don't know as approved.
+    declined: bool,
+}
+
+#[derive(Serialize)]
+pub struct DeviceListResponse {
+    devices: Vec<ListedDevice>,
 }
 
 /// `GET /devices` — the account's device index (pending + active) for the approving
@@ -57,11 +75,11 @@ struct DeviceRow {
 pub async fn list(
     State(st): State<AppState>,
     auth: AuthTenant,
-) -> Result<Json<DevicesResponse>, AppError> {
+) -> Result<Json<DeviceListResponse>, AppError> {
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
     let rows: Vec<DeviceRow> = sqlx::query_as(
         "SELECT client_id, ed25519_pub, label, platform, status, added_at, \
-                sync_capability, capability_seen_at \
+                sync_capability, capability_seen_at, declined_at IS NOT NULL AS declined \
          FROM devices WHERE workspace_id = $1 ORDER BY added_at",
     )
     .bind(auth.tenant_id)
@@ -71,18 +89,21 @@ pub async fn list(
 
     let devices = rows
         .into_iter()
-        .map(|r| DeviceInfo {
-            client_id: r.client_id,
-            ed25519_pub: B64.encode(&r.ed25519_pub),
-            label: r.label,
-            platform: r.platform,
-            status: r.status,
-            added_at: r.added_at.to_rfc3339(),
-            sync_capability: r.sync_capability,
-            capability_seen_at: r.capability_seen_at.map(|t| t.to_rfc3339()),
+        .map(|r| ListedDevice {
+            declined: r.declined,
+            device: DeviceInfo {
+                client_id: r.client_id,
+                ed25519_pub: B64.encode(&r.ed25519_pub),
+                label: r.label,
+                platform: r.platform,
+                status: r.status,
+                added_at: r.added_at.to_rfc3339(),
+                sync_capability: r.sync_capability,
+                capability_seen_at: r.capability_seen_at.map(|t| t.to_rfc3339()),
+            },
         })
         .collect();
-    Ok(Json(DevicesResponse { devices }))
+    Ok(Json(DeviceListResponse { devices }))
 }
 
 /// `GET /devices/roster` — the stored signed roster + its authoritative anti-rollback
@@ -357,6 +378,20 @@ pub async fn put_roster(
         }
     }
 
+    // A request that another device declined can't be approved (§15.10). A decline takes the
+    // roster lock too, so whichever commits first wins, and the roster stays as it was.
+    let (declined,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM devices WHERE workspace_id = $1 \
+                        AND client_id = ANY($2) AND declined_at IS NOT NULL)",
+    )
+    .bind(auth.tenant_id)
+    .bind(&req.active_devices)
+    .fetch_one(&mut *tx)
+    .await?;
+    if declined {
+        return Err(AppError::DeviceDeclined);
+    }
+
     // Store the opaque roster + signature + the advanced watermarks verbatim.
     sqlx::query(
         "UPDATE device_roster \
@@ -431,4 +466,64 @@ pub async fn put_roster(
         counter: req.counter,
         vault_key_epoch: req.vault_key_epoch,
     }))
+}
+
+/// `POST /devices/decline` — an active device turns down a waiting one (CRYPTO_SPEC §15.10).
+/// It needs no password, because it gives nobody access and the other device can ask again.
+///
+/// The row becomes `revoked` with `declined_at` set, and loses its recovery grant and its
+/// sign-ins. The signed roster doesn't change, as a waiting device was never in it. Declining
+/// twice succeeds, so a lost reply can be retried. An approved device is refused with
+/// `already_approved`; anything else that isn't waiting in this account is a 404.
+pub async fn decline(
+    State(st): State<AppState>,
+    auth: AuthTenant,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<DeclineDeviceRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if !st.ratelimit.check(auth.tenant_id, &ip) {
+        return Err(AppError::RateLimited);
+    }
+    let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+    // The lock an approval takes, and first, as there. Approvals and removals are the only
+    // ways in or out of `active`, so the caller's status below can't change any more.
+    sqlx::query("SELECT 1 FROM device_roster WHERE workspace_id = $1 FOR UPDATE")
+        .bind(auth.tenant_id)
+        .execute(&mut *tx)
+        .await?;
+    require_active_caller(&mut tx, auth.tenant_id, auth.client_id).await?;
+
+    let target: Option<(String, bool)> = sqlx::query_as(
+        "SELECT status, declined_at IS NOT NULL FROM devices \
+         WHERE workspace_id = $1 AND client_id = $2 FOR UPDATE",
+    )
+    .bind(auth.tenant_id)
+    .bind(req.client_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match target {
+        Some((s, _)) if s == "pending" => {}
+        Some((s, _)) if s == "active" => return Err(AppError::AlreadyApproved),
+        Some((_, true)) => return Ok(Json(serde_json::json!({ "status": "ok" }))),
+        _ => return Err(AppError::NotFound),
+    }
+    sqlx::query(
+        "UPDATE devices SET status = 'revoked', declined_at = now(), \
+                            recovery_grant_at = NULL, recovered_at = NULL \
+         WHERE workspace_id = $1 AND client_id = $2",
+    )
+    .bind(auth.tenant_id)
+    .bind(req.client_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE refresh_tokens SET revoked = true \
+         WHERE workspace_id = $1 AND client_id = $2 AND NOT revoked",
+    )
+    .bind(auth.tenant_id)
+    .bind(req.client_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "status": "ok" })))
 }

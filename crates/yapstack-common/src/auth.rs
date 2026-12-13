@@ -301,6 +301,13 @@ pub struct RosterUploadResponse {
     pub vault_key_epoch: i64,
 }
 
+/// `POST /devices/decline` — turn down a waiting device's request to join.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeclineDeviceRequest {
+    /// The waiting device.
+    pub client_id: Uuid,
+}
+
 /// `GET /devices/roster` — the stored signed roster (§7.5), served verbatim so ANY
 /// authenticated device (including a still-pending one bootstrapping) can re-anchor its
 /// anti-rollback `counter` before signing a new roster. `device_list`/`signature` are the

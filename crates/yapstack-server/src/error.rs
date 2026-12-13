@@ -18,6 +18,16 @@ pub enum AppError {
     Forbidden,
     #[error("conflict: {0}")]
     Conflict(String),
+    /// An approval names a device whose request was declined: HTTP 409 `device_declined`.
+    #[error("device declined")]
+    DeviceDeclined,
+    /// A decline names a device that is already approved: HTTP 409 `already_approved`.
+    #[error("already approved")]
+    AlreadyApproved,
+    /// A declined device renews its sign-in: a 401 like any other dead sign-in, which is all
+    /// an older app looks at, with the code `device_declined`.
+    #[error("sign-in declined")]
+    SignInDeclined,
     #[error("not found")]
     NotFound,
     /// The single-choke-point quota breach (HTTP 429). Carries the machine-readable
@@ -94,6 +104,21 @@ impl IntoResponse for AppError {
             ),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "forbidden".into()),
             AppError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone()),
+            AppError::DeviceDeclined => (
+                StatusCode::CONFLICT,
+                "device_declined",
+                "this device's request was declined".into(),
+            ),
+            AppError::AlreadyApproved => (
+                StatusCode::CONFLICT,
+                "already_approved",
+                "this device is already approved".into(),
+            ),
+            AppError::SignInDeclined => (
+                StatusCode::UNAUTHORIZED,
+                "device_declined",
+                "this device's request was declined".into(),
+            ),
             AppError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".into()),
             AppError::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,
