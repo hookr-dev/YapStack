@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 - **Dictation keeps going when the microphone changes.** Connecting or removing a headset in the middle of a dictation could switch the microphone to another audio format, and everything said after that was lost. Dictation now carries on with the new microphone, on its own or during a recording.
 - **Recordings keep their length after a microphone change.** When the new microphone used a lower sample rate, the saved audio came out about 5% short from then on, so playback drifted away from the transcript.
+- **No more tiny gaps in recordings of both sources.** When the mic and the system audio ran at different sample rates, the other side's audio dropped out for a few milliseconds ten times a second.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 

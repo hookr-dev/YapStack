@@ -1510,6 +1510,140 @@ mod tests {
         assert!(Arc::ptr_eq(&buf, &existing));
     }
 
+    /// The saved file is built from 100 ms extractions. With different rates a
+    /// steady tone must come through them without dips.
+    #[test]
+    fn a_steady_tone_has_no_gaps_when_the_rates_differ() {
+        for other in [16_000, 24_000, 44_100] {
+            for (mic_sr, sys_sr) in [(other, 48_000), (48_000, other)] {
+                let mic = Arc::new(AudioRingBuffer::with_duration(10.0, mic_sr, 1));
+                let system = Arc::new(AudioRingBuffer::with_duration(10.0, sys_sr, 1));
+                let manager = AudioManager::with_buffers(Arc::clone(&mic), Arc::clone(&system));
+                let mix = MixConfig {
+                    mic_gain: 1.0,
+                    system_gain: 1.0,
+                    normalize: false,
+                };
+                let mut positions = manager.buffer_positions();
+                let mut file = Vec::new();
+                for tick in 0..20 {
+                    let frames = sys_sr as usize / 10;
+                    let tone: Vec<f32> = (tick * frames..(tick + 1) * frames)
+                        .map(|i| i as f32 * 440.0 * std::f32::consts::TAU / sys_sr as f32)
+                        .map(|phase| 0.5 * phase.sin())
+                        .collect();
+                    system.write(&tone);
+                    mic.write(&vec![0.0; mic_sr as usize / 10]);
+                    let (samples, _, next) = manager
+                        .extract_since(&positions, CaptureSource::Mixed, Some(&mix))
+                        .unwrap();
+                    file.extend(samples);
+                    positions = next;
+                }
+                // Against the ideal tone, not just its loudness, so a short
+                // dip or a click at a seam shows.
+                let worst = file
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &s)| {
+                        let phase = i as f32 * 440.0 * std::f32::consts::TAU / mic_sr as f32;
+                        (i, (s - 0.5 * phase.sin()).abs())
+                    })
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap();
+                // The resampler shifts the whole tone by part of a sample.
+                assert!(worst.1 < 0.1, "mic {mic_sr}, system {sys_sr}: {worst:?}");
+            }
+        }
+    }
+
+    /// Equal rates and no restart: the file is the plain sum of both sides.
+    #[test]
+    fn extractions_at_equal_rates_are_the_exact_mix() {
+        let mic = Arc::new(AudioRingBuffer::with_duration(10.0, 48_000, 1));
+        let system = Arc::new(AudioRingBuffer::with_duration(10.0, 48_000, 2));
+        let manager = AudioManager::with_buffers(Arc::clone(&mic), Arc::clone(&system));
+        let mix = MixConfig {
+            mic_gain: 1.0,
+            system_gain: 1.0,
+            normalize: false,
+        };
+        let (m, s) = (
+            |i: usize| (i % 97) as f32 / 256.0,
+            |i: usize| (i % 89) as f32 / 256.0,
+        );
+        let mut positions = manager.buffer_positions();
+        let mut file = Vec::new();
+        let (mut mic_frames, mut system_frames) = (0, 0);
+        for tick in 0..50 {
+            // The two sides never deliver quite the same amount per tick.
+            let (a, b) = (4800 + tick % 7 * 10, 4800 + tick % 5 * 15);
+            mic.write(&(mic_frames..mic_frames + a).map(m).collect::<Vec<_>>());
+            system.write(
+                &(system_frames..system_frames + b)
+                    .flat_map(|i| [s(i); 2])
+                    .collect::<Vec<_>>(),
+            );
+            (mic_frames, system_frames) = (mic_frames + a, system_frames + b);
+            let (samples, _, next) = manager
+                .extract_since(&positions, CaptureSource::Mixed, Some(&mix))
+                .unwrap();
+            file.extend(samples);
+            positions = next;
+        }
+        assert_eq!(file.len(), mic_frames.min(system_frames));
+        assert!(file.iter().enumerate().all(|(i, &x)| x == m(i) + s(i)));
+    }
+
+    #[test]
+    fn zz_measure() {
+        for (msr, ssr) in [
+            (44_100u32, 48_000u32),
+            (48_000, 44_100),
+            (24_000, 48_000),
+            (16_000, 48_000),
+            (48_000, 48_000),
+        ] {
+            let mic = Arc::new(AudioRingBuffer::with_duration(5.0, msr, 1));
+            let system = Arc::new(AudioRingBuffer::with_duration(5.0, ssr, 1));
+            let m = AudioManager::with_buffers(Arc::clone(&mic), Arc::clone(&system));
+            let mut p = m.buffer_positions();
+            let (mut mt, mut st, mut out) = (0usize, 0usize, 0usize);
+            // ticks of a little over 100 ms, streams delivering 10 ms packets
+            let mut ms = 0usize;
+            for tick in 0..2350usize {
+                ms += [100, 102, 103, 101][tick % 4];
+                let (a, b) = (ms * msr as usize / 1000, ms * ssr as usize / 1000);
+                mic.write(&vec![0.0; a - mt]);
+                system.write(&vec![0.0; b - st]);
+                mt = a;
+                st = b;
+                let (x, _, n) = m.extract_since(&p, CaptureSource::Mixed, None).unwrap();
+                out += x.len();
+                p = n;
+            }
+            let (tm, ts) = (
+                p.mic_pos as f64 / msr as f64,
+                p.system_pos as f64 / ssr as f64,
+            );
+            println!(
+                "DRIFT mic {msr} sys {ssr}: {:.0} s, mic-system {:.2} ms, file {:.2} ms short",
+                ms as f64 / 1000.0,
+                (tm - ts) * 1000.0,
+                ms as f64 - out as f64 * 1000.0 / msr as f64
+            );
+        }
+        for sr in [16_000u32, 24_000, 44_100, 48_000] {
+            let n = sr as usize / 10;
+            let x: Vec<f32> = (0..n)
+                .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / sr as f32).sin())
+                .collect();
+            let old = yapstack_common::audio::resample(&x, sr, 16_000).unwrap();
+            let near = old.iter().rev().take_while(|s| s.abs() < 0.01).count();
+            println!("VAD {sr}->16000 per 100 ms: {} of 1600 samples, lost {:.2} ms, near-silent tail {near}", old.len(), (1600.0 - old.len() as f32) / 16.0);
+        }
+    }
+
     #[test]
     fn test_restart_without_buffer_errors() {
         let mut manager = AudioManager::new();
