@@ -19,10 +19,10 @@ struct InKeyboardOutcomeTests {
     }
 
     @Test func aMicrophoneFailureKeepsOnlyAudioItCaptured() {
-        #expect(InKeyboardOutcome.microphoneFailed(framesWritten: 0) == .failed(.microphone))
-        #expect(!InKeyboardOutcome.microphoneFailed(framesWritten: 0).keepsAudio)
-        #expect(InKeyboardOutcome.microphoneFailed(framesWritten: 480) == .failed(.stoppedEarly))
-        #expect(InKeyboardOutcome.microphoneFailed(framesWritten: 480).keepsAudio)
+        #expect(InKeyboardOutcome.microphoneFailed(framesCaptured: 0) == .failed(.microphone))
+        #expect(!InKeyboardOutcome.microphoneFailed(framesCaptured: 0).keepsAudio)
+        #expect(InKeyboardOutcome.microphoneFailed(framesCaptured: 480) == .failed(.stoppedEarly))
+        #expect(InKeyboardOutcome.microphoneFailed(framesCaptured: 480).keepsAudio)
         #expect(!InKeyboardOutcome.discarded.keepsAudio)
     }
 

@@ -5,7 +5,7 @@ struct KeyboardFailureTests {
     static let every: [KeyboardFailure] = [.appNotRunning, .dictation(.captureInProgress), .dictation(.microphoneUnavailable)]
         + DictationAudio.allCases.map { .dictation(.interrupted(audio: $0)) }
         + TranscriptionFailure.allCases.flatMap { failure in DictationAudio.allCases.map { .dictation(.transcription(failure, audio: $0)) } }
-        + [.inKeyboard(.microphone), .inKeyboard(.recognition), .inKeyboard(.stoppedEarly)]
+        + [InKeyboardFailure.microphone, .recognition, .stoppedEarly].flatMap { [.inKeyboard($0, audioSaved: true), .inKeyboard($0, audioSaved: false)] }
         + [.microphoneNotGranted, .recognizerUnavailable, .speechAssetNotInstalled, .lowMemory, .heldOffAfterFailures].map { .cannotDictateHere($0) }
 
     @Test(arguments: every) func theStripLabelIsTwoToFourWords(_ failure: KeyboardFailure) {
@@ -26,7 +26,7 @@ struct KeyboardFailureTests {
         #expect(KeyboardFailure.dictation(.transcription(.noSpeech, audio: .nothingToSave)).action.accessibilityLabel == "Retry dictation")
         #expect(KeyboardFailure.appNotRunning.action.title == "Open")
         #expect(KeyboardFailure.appNotRunning.action.accessibilityLabel == "Open YapStack")
-        #expect(KeyboardFailure.inKeyboard(.recognition).action.accessibilityLabel == "Open YapStack")
+        #expect(KeyboardFailure.inKeyboard(.recognition, audioSaved: true).action.accessibilityLabel == "Open YapStack")
     }
 
     @Test func anInterruptedDictationSaysItsAudioIsSavedAndOpensTheApp() {
@@ -34,6 +34,15 @@ struct KeyboardFailureTests {
         #expect(failure.stripLabel == "Mic interrupted")
         #expect(failure.sentence == "Something else took the microphone. The audio is saved in YapStack.")
         #expect(failure.action == .openApp)
+    }
+
+    @Test(arguments: [
+        KeyboardFailure.dictation(.interrupted(audio: .nothingToSave)), .dictation(.transcription(.recognitionFailed, audio: .nothingToSave)),
+        .inKeyboard(.recognition, audioSaved: false), .inKeyboard(.stoppedEarly, audioSaved: false),
+    ])
+    func withoutSavedAudioItOffersRetryAndPromisesNothingInTheApp(_ failure: KeyboardFailure) {
+        #expect(failure.detail == "Try again.")
+        #expect(failure.action == .retry)
     }
 
     @Test func audioThatCouldntBeSavedIsSaidInTheStripItself() {

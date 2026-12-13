@@ -802,7 +802,7 @@ final class KeyboardViewController: UIInputViewController {
             state.warning = .fullAccess
             return
         }
-        let dictation = InKeyboardDictation(inbox: inbox)
+        let dictation = InKeyboardDictation(inbox: startedPrivate ? nil : inbox)
         let origin = origin(of: UUID(), startedPrivate: startedPrivate)
         dictation.onStarted = { [weak self] in
             guard let self, state.phase == .starting else { return }
@@ -846,7 +846,7 @@ final class KeyboardViewController: UIInputViewController {
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech, audio: .nothingToSave)))
         case let .failed(failure):
-            state.phase = .failed(.inKeyboard(failure))
+            state.phase = .failed(.inKeyboard(failure, audioSaved: !origin.startedInPrivateField))
         case .discarded:
             if state.phase != .idle { state.phase = .idle }
         }
@@ -863,11 +863,11 @@ final class KeyboardViewController: UIInputViewController {
             if let exchange, (try? exchange.handOff(.transcribed(text), from: origin)) != nil {
                 dictation.discardCapture()
             } else {
-                // The words couldn't be passed on; their audio stays saved for the app.
-                Self.failureWhileAway = .inKeyboard(.stoppedEarly)
+                // The words couldn't be passed on; any audio kept stays saved for the app.
+                Self.failureWhileAway = .inKeyboard(.stoppedEarly, audioSaved: !origin.startedInPrivateField)
             }
         case let .failed(failure):
-            Self.failureWhileAway = .inKeyboard(failure)
+            Self.failureWhileAway = .inKeyboard(failure, audioSaved: !origin.startedInPrivateField)
         case .noSpeech, .discarded:
             return
         }

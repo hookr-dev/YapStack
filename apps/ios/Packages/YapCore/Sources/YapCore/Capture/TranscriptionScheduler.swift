@@ -22,6 +22,9 @@ public final class TranscriptionScheduler {
         case backlog
     }
 
+    /// The speech model refuses anything shorter, however often it is tried.
+    public static let shortestAudio: TimeInterval = 0.3
+
     private struct Job {
         let url: URL
         let finish: CheckedContinuation<Result<String, TranscriptionFailure>, Never>

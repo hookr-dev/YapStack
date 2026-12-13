@@ -27,11 +27,11 @@ public enum InKeyboardOutcome: Equatable, Sendable {
 
     /// The microphone failed. With nothing captured the keyboard couldn't use it; otherwise the
     /// recording stopped early.
-    public static func microphoneFailed(framesWritten: Int) -> InKeyboardOutcome {
-        framesWritten == 0 ? .failed(.microphone) : .failed(.stoppedEarly)
+    public static func microphoneFailed(framesCaptured: Int) -> InKeyboardOutcome {
+        framesCaptured == 0 ? .failed(.microphone) : .failed(.stoppedEarly)
     }
 
-    /// Whether the captured audio stays sealed for the app to transcribe.
+    /// Whether the captured audio, if the dictation kept any, stays sealed for the app to transcribe.
     public var keepsAudio: Bool {
         switch self {
         case .text, .noSpeech, .discarded, .failed(.microphone): false

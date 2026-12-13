@@ -1,3 +1,4 @@
+import FluidAudio
 import Foundation
 import Testing
 import YapCore
@@ -83,6 +84,10 @@ struct ModelInstallerTests {
 }
 
 struct FluidAudioModelLoaderTests {
+    @Test @MainActor func theShortestAudioWorthKeepingIsTheModelsMinimum() {
+        #expect(TranscriptionScheduler.shortestAudio == ASRConstants.minimumAudioDurationSeconds)
+    }
+
     @Test func withoutTheModelItAsksForTheDownload() async {
         let installer = ModelInstaller(manifest: .parakeetTdtV3CoreML, parentDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
 

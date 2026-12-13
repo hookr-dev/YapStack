@@ -7,7 +7,8 @@ public enum KeyboardFailure: Equatable, Sendable {
     /// The session file said ready, but the app didn't acknowledge the request in time.
     case appNotRunning
     case dictation(DictationFailure)
-    case inKeyboard(InKeyboardFailure)
+    /// `audioSaved` is false for a private field, which leaves no record.
+    case inKeyboard(InKeyboardFailure, audioSaved: Bool)
     /// The keyboard's own speech is chosen but can't run. The app uses a different speech
     /// engine, so the keyboard opens it only when asked.
     case cannotDictateHere(InKeyboardReadiness.Blocker)
@@ -26,9 +27,9 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .dictation(.microphoneUnavailable): "YapStack couldn't use the microphone."
         case .dictation(.interrupted): "Something else took the microphone."
         case let .dictation(.transcription(failure, _)): "\(failure.reason)."
-        case .inKeyboard(.microphone): "The keyboard couldn't use the microphone."
-        case .inKeyboard(.recognition): "The keyboard couldn't transcribe that."
-        case .inKeyboard(.stoppedEarly): "Recording stopped early."
+        case .inKeyboard(.microphone, _): "The keyboard couldn't use the microphone."
+        case .inKeyboard(.recognition, _): "The keyboard couldn't transcribe that."
+        case .inKeyboard(.stoppedEarly, _): "Recording stopped early."
         case let .cannotDictateHere(blocker): blocker.handoffReason?.headline ?? "The keyboard can't dictate here."
         }
     }
@@ -42,8 +43,9 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .dictation(.microphoneUnavailable): "Open it to check."
         case .dictation(.transcription(.noSpeech, _)), .dictation(.transcription(.recognitionFailed, _)), .dictation(.interrupted): "Try again."
         case .dictation(.transcription): "Open YapStack to fix it."
-        case .inKeyboard(.microphone): "Dictate in YapStack instead."
-        case .inKeyboard(.recognition), .inKeyboard(.stoppedEarly): "The audio is saved in YapStack."
+        case .inKeyboard(.microphone, _): "Dictate in YapStack instead."
+        case .inKeyboard(_, audioSaved: true): "The audio is saved in YapStack."
+        case .inKeyboard(_, audioSaved: false): "Try again."
         case .cannotDictateHere: "Open YapStack to dictate there."
         }
     }
@@ -58,13 +60,13 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .appNotRunning: "YapStack not running"
         case .dictation(.captureInProgress): "Already recording"
         case .dictation(.interrupted): "Mic interrupted"
-        case .dictation(.microphoneUnavailable), .inKeyboard(.microphone): "Mic unavailable"
+        case .dictation(.microphoneUnavailable), .inKeyboard(.microphone, _): "Mic unavailable"
         case .dictation(.transcription(.noSpeech, _)): "No speech"
-        case .dictation(.transcription(.recognitionFailed, _)), .inKeyboard(.recognition): "Couldn't transcribe"
+        case .dictation(.transcription(.recognitionFailed, _)), .inKeyboard(.recognition, _): "Couldn't transcribe"
         case .dictation(.transcription(.speechModelMissing, _)): "No speech model"
         case .dictation(.transcription(.speechModelUnusable, _)): "Speech model failed"
         case .dictation(.transcription(.appClosed, _)): "YapStack closed"
-        case .inKeyboard(.stoppedEarly): "Stopped early"
+        case .inKeyboard(.stoppedEarly, _): "Stopped early"
         case let .cannotDictateHere(blocker): blocker.handoffReason?.label ?? "Can't dictate here"
         }
     }
@@ -75,8 +77,9 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .dictation(let failure) where failure.audio == .saved: .openApp
         case .dictation(.transcription(.noSpeech, _)), .dictation(.transcription(.recognitionFailed, _)), .dictation(.interrupted): .retry
         case .dictation: .openApp
-        case .inKeyboard(.microphone): .dictateInApp
-        case .inKeyboard: .openApp
+        case .inKeyboard(.microphone, _): .dictateInApp
+        case .inKeyboard(_, audioSaved: true): .openApp
+        case .inKeyboard(_, audioSaved: false): .retry
         case .cannotDictateHere: .dictateInApp
         }
     }

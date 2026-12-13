@@ -4,17 +4,19 @@ import Testing
 import YapCore
 @testable import YapStack
 
-/// Writes a second of tone, or of silence, for each dictation, in place of the microphone.
+/// Writes a tone, or silence, for each dictation, in place of the microphone.
 private final class FakeMicrophone: DictationMicrophone, @unchecked Sendable {
     var onInterruptionBegan: @MainActor () -> Void = {}
     var isPaused = false
     let level = 0.0
     let amplitude: Float
+    let duration: TimeInterval
     private(set) var url: URL?
     private var isWriting = false
 
-    init(amplitude: Float) {
+    init(amplitude: Float, duration: TimeInterval = 1) {
         self.amplitude = amplitude
+        self.duration = duration
     }
 
     func requestPermission() async -> Bool { true }
@@ -23,9 +25,10 @@ private final class FakeMicrophone: DictationMicrophone, @unchecked Sendable {
 
     func startWriting(to url: URL) throws {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000)!
-        buffer.frameLength = 48_000
-        for i in 0..<48_000 { buffer.floatChannelData![0][i] = amplitude * sin(Float(i) * 2 * .pi * 440 / 48_000) }
+        let frames = Int(duration * 48_000)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames))!
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for i in 0..<frames { buffer.floatChannelData![0][i] = amplitude * sin(Float(i) * 2 * .pi * 440 / 48_000) }
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
         try file.write(from: buffer)
         self.url = url
@@ -35,7 +38,7 @@ private final class FakeMicrophone: DictationMicrophone, @unchecked Sendable {
     func stopWriting() -> DictationTake? {
         guard isWriting else { return nil }
         isWriting = false
-        return DictationTake(startedAt: Date(timeIntervalSince1970: 1_800_000_000), duration: 1, peak: amplitude)
+        return DictationTake(startedAt: Date(timeIntervalSince1970: 1_800_000_000), duration: duration, peak: amplitude)
     }
 
     var fileExists: Bool { url.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
@@ -70,8 +73,10 @@ struct DictationSessionTests {
     private var inbox: SealedAudioInbox { SealedAudioInbox(directory: root.appending(path: "Inbox")) }
 
     private func dictate(
-        into microphone: FakeMicrophone, speech: FakeSpeech = FakeSpeech(.success("Hi there.")), inbox: SealedAudioInbox? = nil
-    ) async -> DictationSession {
+        into microphone: FakeMicrophone, speech: FakeSpeech = FakeSpeech(.success("Hi there.")), inbox: SealedAudioInbox? = nil,
+        fromPrivateField isPrivate: Bool = false
+    ) async throws -> DictationSession {
+        try exchange.origin.write(DictationOrigin(requestID: request.id, startedInPrivateField: isPrivate))
         let session = DictationSession(
             transcription: TranscriptionScheduler(loader: speech), exchange: exchange, input: microphone,
             inbox: inbox ?? self.inbox, length: { .fiveMinutes }
@@ -96,7 +101,7 @@ struct DictationSessionTests {
 
     @Test func aCallMidDictationKeepsTheAudioAndInsertsNothing() async throws {
         let microphone = FakeMicrophone(amplitude: 0.5)
-        let session = await dictate(into: microphone)
+        let session = try await dictate(into: microphone)
         microphone.onInterruptionBegan()
         #expect(try await result() == .failed(.interrupted(audio: .saved)))
         let kept = try #require(inbox.pending().first)
@@ -111,7 +116,7 @@ struct DictationSessionTests {
     func aFailedRecognitionKeepsTheAudio(_ failure: TranscriptionFailure) async throws {
         let microphone = FakeMicrophone(amplitude: 0.5)
         let speech = FakeSpeech(.failure(failure))
-        let session = await dictate(into: microphone, speech: speech)
+        let session = try await dictate(into: microphone, speech: speech)
         #expect(try await stop(session, speech) == .failed(.transcription(failure, audio: .saved)))
         #expect(inbox.pending().count == 1)
         #expect(!microphone.fileExists)
@@ -121,8 +126,38 @@ struct DictationSessionTests {
     @Test func silenceIsNoSpeechAndKeepsNothing() async throws {
         let microphone = FakeMicrophone(amplitude: 0)
         let speech = FakeSpeech(.failure(.noSpeech))
-        let session = await dictate(into: microphone, speech: speech)
+        let session = try await dictate(into: microphone, speech: speech)
         #expect(try await stop(session, speech) == .failed(.transcription(.noSpeech, audio: .nothingToSave)))
+        #expect(inbox.pending().isEmpty)
+        #expect(!microphone.fileExists)
+        session.end()
+    }
+
+    @Test func aTakeTooShortToTranscribeIsNotKept() async throws {
+        let microphone = FakeMicrophone(amplitude: 0.5, duration: 0.29)
+        let speech = FakeSpeech(.failure(.noSpeech))
+        let session = try await dictate(into: microphone, speech: speech)
+        #expect(try await stop(session, speech) == .failed(.transcription(.noSpeech, audio: .nothingToSave)))
+        #expect(inbox.pending().isEmpty)
+        #expect(!microphone.fileExists)
+        session.end()
+    }
+
+    @Test func aCallDuringAPrivateFieldsDictationLeavesNoAudio() async throws {
+        let microphone = FakeMicrophone(amplitude: 0.5)
+        let session = try await dictate(into: microphone, fromPrivateField: true)
+        microphone.onInterruptionBegan()
+        #expect(try await result() == .failed(.interrupted(audio: .nothingToSave)))
+        #expect(inbox.pending().isEmpty)
+        #expect(!microphone.fileExists)
+        session.end()
+    }
+
+    @Test func aFailedRecognitionFromAPrivateFieldLeavesNoAudio() async throws {
+        let microphone = FakeMicrophone(amplitude: 0.5)
+        let speech = FakeSpeech(.failure(.recognitionFailed))
+        let session = try await dictate(into: microphone, speech: speech, fromPrivateField: true)
+        #expect(try await stop(session, speech) == .failed(.transcription(.recognitionFailed, audio: .nothingToSave)))
         #expect(inbox.pending().isEmpty)
         #expect(!microphone.fileExists)
         session.end()
@@ -131,16 +166,16 @@ struct DictationSessionTests {
     @Test func aTranscribedDictationKeepsNoAudio() async throws {
         let microphone = FakeMicrophone(amplitude: 0.5)
         let speech = FakeSpeech(.success("Hi there."))
-        let session = await dictate(into: microphone, speech: speech)
+        let session = try await dictate(into: microphone, speech: speech)
         #expect(try await stop(session, speech) == .transcribed("Hi there."))
         #expect(inbox.pending().isEmpty)
         #expect(!microphone.fileExists)
         session.end()
     }
 
-    @Test func aDiscardedDictationKeepsNoAudio() async {
+    @Test func aDiscardedDictationKeepsNoAudio() async throws {
         let microphone = FakeMicrophone(amplitude: 0.5)
-        let session = await dictate(into: microphone)
+        let session = try await dictate(into: microphone)
         session.discard()
         #expect(inbox.pending().isEmpty)
         #expect(!microphone.fileExists)
@@ -149,7 +184,7 @@ struct DictationSessionTests {
 
     @Test func endingTheSessionAfterStopStillDeliversTheText() async throws {
         let speech = FakeSpeech(.success("Hi there."))
-        let session = await dictate(into: FakeMicrophone(amplitude: 0.5), speech: speech)
+        let session = try await dictate(into: FakeMicrophone(amplitude: 0.5), speech: speech)
         session.stop()
         session.end()
         speech.open.yield()
@@ -161,7 +196,7 @@ struct DictationSessionTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data().write(to: file)
         let microphone = FakeMicrophone(amplitude: 0.5)
-        let session = await dictate(into: microphone, inbox: SealedAudioInbox(directory: file))
+        let session = try await dictate(into: microphone, inbox: SealedAudioInbox(directory: file))
         microphone.onInterruptionBegan()
         #expect(try await result() == .failed(.interrupted(audio: .notSaved)))
         #expect(microphone.fileExists)

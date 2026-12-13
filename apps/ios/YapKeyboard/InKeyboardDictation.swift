@@ -5,7 +5,8 @@ import YapKeyboardUI
 
 /// One dictation recorded and transcribed inside the keyboard. Every block of audio reaches the
 /// App Group before the recognizer sees it, and the file is sealed before the final text is
-/// asked for, so if the keyboard dies the app still finds the audio and transcribes it.
+/// asked for, so if the keyboard dies the app still finds the audio and transcribes it. A
+/// dictation in a private field has no inbox: its audio is never written.
 @MainActor
 final class InKeyboardDictation {
     var onStarted: () -> Void = {}
@@ -14,7 +15,7 @@ final class InKeyboardDictation {
     /// Runs once the microphone is closed and the recognizer is finishing.
     var onFinishing: () -> Void = {}
 
-    private let inbox: SealedAudioInbox
+    private let inbox: SealedAudioInbox?
     private let microphone = WebMicrophone()
     /// Names this dictation's hold on other audio.
     private let holdID = UUID()
@@ -32,14 +33,14 @@ final class InKeyboardDictation {
     private var finishing = false
     private var completion: CheckedContinuation<InKeyboardOutcome, Never>?
 
-    init(inbox: SealedAudioInbox) {
+    init(inbox: SealedAudioInbox?) {
         self.inbox = inbox
     }
 
     /// Opens the microphone and the recognizer together and returns when the dictation ends.
     func run(in host: UIView) async -> InKeyboardOutcome {
         do {
-            writer = try inbox.begin(SealedAudio(startedAt: Date(), sampleRate: Int(StreamingAudioConverter.speechFormat.sampleRate)))
+            writer = try inbox?.begin(SealedAudio(startedAt: Date(), sampleRate: Int(StreamingAudioConverter.speechFormat.sampleRate)))
         } catch {
             return .failed(.microphone)
         }
@@ -76,7 +77,7 @@ final class InKeyboardDictation {
         transcriber.cancel()
         if let id = writer?.audio.id {
             try? writer?.seal()
-            inbox.discard(id)
+            inbox?.discard(id)
         }
         complete(.discarded)
     }
@@ -122,7 +123,7 @@ final class InKeyboardDictation {
             Task { await finish(stoppedBy: reason) }
         case .failed:
             microphone.tearDown()
-            let outcome = InKeyboardOutcome.microphoneFailed(framesWritten: writer?.framesWritten ?? 0)
+            let outcome = InKeyboardOutcome.microphoneFailed(framesCaptured: converter?.framesOut ?? 0)
             if outcome.keepsAudio {
                 try? sealTail()
                 transcriber.cancel()
@@ -203,7 +204,7 @@ final class InKeyboardDictation {
     }
 
     func discardCapture() {
-        if let id = writer?.audio.id { inbox.discard(id) }
+        if let id = writer?.audio.id { inbox?.discard(id) }
     }
 
     private func complete(_ outcome: InKeyboardOutcome) {

@@ -203,6 +203,7 @@ final class DictationSession {
         stopLevel()
         publish(.finishing(requestID: id))
         activity.update(.saved(duration: take.duration, transcript: .transcribing))
+        let isPrivate = startedInPrivateField(id)
         Task {
             let url = audioURL(for: id)
             let outcome: DictationResult.Outcome
@@ -211,7 +212,7 @@ final class DictationSession {
                 try? FileManager.default.removeItem(at: url)
             } catch {
                 let isSilent = error == .noSpeech && take.peak < InKeyboardOutcome.voicedPeak
-                outcome = .failed(.transcription(error, audio: isSilent ? drop(url) : save(take, at: url)))
+                outcome = .failed(.transcription(error, audio: isSilent || isPrivate ? drop(url) : save(take, at: url)))
             }
             post(DictationResult(requestID: id, outcome: outcome))
             guard state == .finishing(requestID: id) else { return }
@@ -224,14 +225,19 @@ final class DictationSession {
     private func failInterruptedDictation() {
         guard let id = state?.requestID, let take = input.stopWriting() else { return }
         stopLevel()
-        let audio = save(take, at: audioURL(for: id))
+        let url = audioURL(for: id)
+        let audio = startedInPrivateField(id) ? drop(url) : save(take, at: url)
         becomeReady()
         post(DictationResult(requestID: id, outcome: .failed(.interrupted(audio: audio))))
     }
 
+    private func startedInPrivateField(_ id: UUID) -> Bool {
+        DictationOrigin.startedInPrivateField(id, stored: exchange?.origin.read())
+    }
+
     /// The temporary file goes only once its copy is sealed.
     private func save(_ take: DictationTake, at url: URL) -> DictationAudio {
-        guard take.duration > 0 else { return drop(url) }
+        guard take.duration >= TranscriptionScheduler.shortestAudio else { return drop(url) }
         guard let inbox, (try? inbox.save(recordingAt: url, startedAt: take.startedAt)) != nil else { return .notSaved }
         try? FileManager.default.removeItem(at: url)
         return .saved

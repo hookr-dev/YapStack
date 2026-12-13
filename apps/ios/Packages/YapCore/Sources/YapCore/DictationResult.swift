@@ -38,7 +38,7 @@ public enum DictationFailure: Codable, Equatable, Sendable {
 
 /// What became of a failed dictation's audio.
 public enum DictationAudio: String, Codable, Sendable, CaseIterable {
-    /// Nothing was recorded, or only silence.
+    /// Silence, too short to transcribe, or from a private field, which leaves no record.
     case nothingToSave
     /// Sealed in `SealedAudioInbox.keyboardCaptures` for the library.
     case saved
