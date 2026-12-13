@@ -773,6 +773,11 @@ struct SourceVadState {
     /// another one in the manager, where these positions mean nothing, so
     /// reads go through this one until `follow_buffer_replacements` moves on.
     buffer: Option<SharedAudioRingBuffer>,
+    /// `buffer`'s restart count when this source last looked.
+    seen_restarts: usize,
+    /// Where the audio of a restarted stream begins in `buffer`, until
+    /// `realign_mixed_wav` has dealt with it.
+    wav_restart_pos: Option<usize>,
     is_speaking: bool,
     /// Scalar buffer position when speech started (extraction start point).
     speech_start_pos: usize,
@@ -865,6 +870,8 @@ impl SourceVadState {
             earliest_next_chunk_pos: session_start_pos,
             label,
             buffer: None,
+            seen_restarts: 0,
+            wav_restart_pos: None,
             is_speaking: false,
             speech_start_pos: initial_pos,
             cursor: initial_pos,
@@ -885,6 +892,11 @@ impl SourceVadState {
             dictation_consumed_through: 0,
             flushed_open_at: None,
         }
+    }
+
+    fn read_from(&mut self, buffer: SharedAudioRingBuffer) {
+        self.seen_restarts = buffer.stream_restarts().0;
+        self.buffer = Some(buffer);
     }
 
     fn write_pos(&self) -> usize {
@@ -2782,27 +2794,30 @@ fn follow_buffer_replacements(
     mut session_wav_state: Option<&mut SessionWavState>,
 ) -> Vec<PreparedChunk> {
     let mut rescued = Vec::new();
-    for i in 0..sources.len() {
-        let current = match sources[i].label {
+    for source in sources.iter_mut() {
+        let current = match source.label {
             AudioSourceLabel::Mic => manager.mic_buffer(),
             AudioSourceLabel::System => manager.system_buffer(),
         };
-        let Some(new_buffer) = replacement_buffer(&sources[i], current) else {
-            continue;
-        };
-        let other_buffer = sources
-            .iter()
-            .find(|s| s.label != sources[i].label)
-            .and_then(|s| s.buffer.clone());
-        rescued.extend(handle_buffer_replacement(
-            &mut sources[i],
-            new_buffer,
-            other_buffer.as_ref(),
-            session_time,
-            source_kind,
-            dictation_owns_mic,
-            session_wav_state.as_deref_mut(),
-        ));
+        if let Some(new_buffer) = replacement_buffer(source, current) {
+            rescued.extend(handle_buffer_replacement(
+                source,
+                new_buffer,
+                session_time,
+                source_kind,
+                dictation_owns_mic,
+                session_wav_state.as_deref_mut(),
+            ));
+        } else if let Some(buffer) = &source.buffer {
+            let (restarts, start_pos) = buffer.stream_restarts();
+            if restarts != source.seen_restarts {
+                source.seen_restarts = restarts;
+                source.wav_restart_pos = Some(start_pos);
+            }
+        }
+    }
+    if let Some(ws) = session_wav_state {
+        realign_mixed_wav(ws, sources, manager, source_kind, dictation_owns_mic);
     }
     rescued
 }
@@ -2910,9 +2925,8 @@ fn replacement_buffer(
 }
 
 /// Moves `source` onto `new_buffer` and returns the audio it hadn't sent from
-/// the old one, for the caller to transcribe. `other_buffer` is what the
-/// session's other source reads, and `session_time` is the current time on the
-/// session timeline.
+/// the old one, for the caller to transcribe. `session_time` is the current
+/// time on the session timeline.
 ///
 /// The source starts at the beginning of the new buffer: all of it was
 /// captured after the swap, and the swap may have happened up to a tick ago.
@@ -2926,7 +2940,6 @@ fn replacement_buffer(
 fn handle_buffer_replacement(
     source: &mut SourceVadState,
     new_buffer: SharedAudioRingBuffer,
-    other_buffer: Option<&SharedAudioRingBuffer>,
     session_time: f32,
     source_kind: LiveSourceKind,
     dictation_owns_mic: &super::transcription::DictationOwnsMic,
@@ -2936,7 +2949,9 @@ fn handle_buffer_replacement(
     let captured_since_swap = new_buffer.samples_written() as f32 / (new_sr as f32 * new_ch as f32);
     let new_anchor = session_time - captured_since_swap;
     let old_anchor = source.audio_offset_anchor_seconds;
-    let previous_buffer = source.buffer.replace(Arc::clone(&new_buffer));
+    let previous_buffer = source.buffer.take();
+    source.read_from(new_buffer);
+    source.wav_restart_pos = Some(0);
 
     let is_session_mic = matches!(source.label, AudioSourceLabel::Mic)
         && matches!(source_kind, LiveSourceKind::Session);
@@ -2954,16 +2969,7 @@ fn handle_buffer_replacement(
         .and_then(|prev| prepare_pre_swap_rescue_chunk(source, prev, dictation_truncate_at));
     let mut wav_rescue = None;
     if let Some(ws) = session_wav_state {
-        if let (CaptureSource::Mixed, Some(other)) = (ws.source, other_buffer) {
-            write_mixed_wav_over_restart(
-                ws,
-                source.label,
-                &new_buffer,
-                other,
-                source_kind,
-                dictation_owns_mic,
-            );
-        } else {
+        if !matches!(ws.source, CaptureSource::Mixed) {
             wav_rescue = previous_buffer.as_ref().and_then(|prev| {
                 rescue_pre_swap_wav_audio(
                     ws,
@@ -2973,10 +2979,10 @@ fn handle_buffer_replacement(
                     source_display_name(&source.label),
                 )
             });
-            match source.label {
-                AudioSourceLabel::Mic => ws.flush_positions.mic_pos = 0,
-                AudioSourceLabel::System => ws.flush_positions.system_pos = 0,
-            }
+        }
+        match source.label {
+            AudioSourceLabel::Mic => ws.flush_positions.mic_pos = 0,
+            AudioSourceLabel::System => ws.flush_positions.system_pos = 0,
         }
         if new_sr != ws.wav_sample_rate {
             info!(
@@ -3014,65 +3020,100 @@ fn handle_buffer_replacement(
     rescue
 }
 
-/// Keeps a Mixed session WAV in step when `replaced` gets a new buffer. The
-/// other source kept capturing during the restart, so its audio up to the
-/// moment the new buffer begins is written alone. Mixing the two from here on
-/// then starts at the same moment on both sides.
-fn write_mixed_wav_over_restart(
+/// Puts the two sides of a Mixed session WAV back in step after a stream was
+/// restarted. The other side kept capturing meanwhile, so its extra audio is
+/// written alone first. Mixing then goes on from the same moment on both.
+fn realign_mixed_wav(
     ws: &mut SessionWavState,
-    replaced: AudioSourceLabel,
-    new_buffer: &SharedAudioRingBuffer,
-    other: &SharedAudioRingBuffer,
+    sources: &mut [SourceVadState],
+    manager: &AudioManager,
     source_kind: LiveSourceKind,
     dictation_owns_mic: &super::transcription::DictationOwnsMic,
 ) {
-    let other_pos = match replaced {
-        AudioSourceLabel::Mic => ws.flush_positions.system_pos,
-        AudioSourceLabel::System => ws.flush_positions.mic_pos,
+    if !matches!(ws.source, CaptureSource::Mixed)
+        || sources.iter().all(|s| s.wav_restart_pos.is_none())
+    {
+        return;
+    }
+    let write = |ws: &mut SessionWavState, limits: BufferPositions| {
+        let old_mic_pos = ws.flush_positions.mic_pos as u64;
+        let mic_channels = manager.mic_buffer().map_or(1, |b| b.channels()) as usize;
+        let Some(mut audio) = manager.extract_since_until(
+            &ws.flush_positions,
+            &limits,
+            ws.source,
+            ws.mix_config.as_ref(),
+        ) else {
+            return;
+        };
+        mute_dictation_window_in_wav_extraction(
+            &mut audio.samples,
+            mic_channels,
+            old_mic_pos,
+            source_kind,
+            dictation_owns_mic,
+            ws.source,
+        );
+        write_session_wav_samples(ws, &audio.samples, audio.sample_rate, audio.new_positions);
     };
-    let (new_sr, new_ch) = (new_buffer.sample_rate() as f64, new_buffer.channels());
-    let (other_sr, other_ch) = (other.sample_rate(), other.channels());
 
-    // Both buffers end now, so count back from their ends.
-    let captured_since_swap = (new_buffer.samples_written() / new_ch as usize) as f64 / new_sr;
-    let waiting = other.snapshot_range(other_pos, usize::MAX);
-    let mut mono =
-        yapstack_common::audio::deinterleave_to_mono(&waiting.samples, other_ch).into_owned();
-    let keep = ((captured_since_swap * other_sr as f64).round() as usize).min(mono.len());
-    mono.truncate(mono.len() - keep);
-    // Not zero only if the other source was restarted too and has less.
-    let new_start = captured_since_swap - keep as f64 / other_sr as f64;
-    let new_start_pos = (new_start * new_sr).round() as usize * new_ch as usize;
-    let other_end_pos = waiting.end_pos - keep * other_ch as usize;
-
-    let mix = ws.mix_config.unwrap_or_default();
-    let (samples, positions) = match replaced {
-        AudioSourceLabel::Mic => (
-            yapstack_audio::mixer::mix_to_mono(&[], &mono, &mix),
-            BufferPositions {
-                mic_pos: new_start_pos,
-                system_pos: other_end_pos,
-            },
-        ),
-        AudioSourceLabel::System => {
-            mute_dictation_window_in_wav_extraction(
-                &mut mono,
-                other_ch as usize,
-                waiting.start_pos as u64,
-                source_kind,
-                dictation_owns_mic,
-                ws.source,
-            );
-            (
-                yapstack_audio::mixer::mix_to_mono(&mono, &[], &mix),
-                BufferPositions {
-                    mic_pos: other_end_pos,
-                    system_pos: new_start_pos,
-                },
-            )
-        }
+    // Mix what came before the restart as usual.
+    let mut limits = BufferPositions {
+        mic_pos: usize::MAX,
+        system_pos: usize::MAX,
     };
-    write_session_wav_samples(ws, &samples, other_sr, positions);
+    let mut before_restart = false;
+    for source in sources.iter() {
+        let Some(start) = source.wav_restart_pos else {
+            continue;
+        };
+        let (pos, limit) = match source.label {
+            AudioSourceLabel::Mic => (ws.flush_positions.mic_pos, &mut limits.mic_pos),
+            AudioSourceLabel::System => (ws.flush_positions.system_pos, &mut limits.system_pos),
+        };
+        *limit = start;
+        before_restart |= pos < start;
+    }
+    if before_restart {
+        write(ws, limits);
+    }
+
+    // Both sides can only be lined up once the restarted one delivers.
+    if sources.iter().any(|s| {
+        s.wav_restart_pos
+            .is_some_and(|start| s.write_pos() <= start)
+    }) {
+        return;
+    }
+
+    // Both buffers end now, so the side with more waiting is ahead by that
+    // much. Write that part of it alone.
+    let mut waiting = |label: AudioSourceLabel, pos: usize| {
+        let source = sources.iter_mut().find(|s| s.label == label)?;
+        source.wav_restart_pos = None;
+        let frames = source.write_pos().saturating_sub(pos) / source.source_channels as usize;
+        let (sr, ch) = (source.source_sample_rate as f64, source.source_channels);
+        Some((frames as f64 / sr, sr, ch as usize))
+    };
+    let BufferPositions {
+        mic_pos,
+        system_pos,
+    } = ws.flush_positions;
+    let mic = waiting(AudioSourceLabel::Mic, mic_pos);
+    let system = waiting(AudioSourceLabel::System, system_pos);
+    let (Some((mic_secs, mic_sr, mic_ch)), Some((system_secs, system_sr, system_ch))) =
+        (mic, system)
+    else {
+        return;
+    };
+    let alone = |secs: f64, sr: f64, ch: usize| (secs.max(0.0) * sr).round() as usize * ch;
+    write(
+        ws,
+        BufferPositions {
+            mic_pos: mic_pos + alone(mic_secs - system_secs, mic_sr, mic_ch),
+            system_pos: system_pos + alone(system_secs - mic_secs, system_sr, system_ch),
+        },
+    );
 }
 
 /// Earliest mic-buffer position inside `[range_start, range_end)` at which a
@@ -3262,7 +3303,7 @@ fn spawn_pre_swap_rescue_chunk(
 /// that would otherwise appear in the persisted audio file when a buffer is
 /// replaced between WAV flushes.
 ///
-/// For one source; `write_mixed_wav_over_restart` handles two.
+/// For one source; `realign_mixed_wav` handles two.
 ///
 /// Returns `Some((sample_count, duration_secs))` when audio was rescued,
 /// `None` for empty extractions or unsupported capture modes.
@@ -4211,7 +4252,9 @@ async fn build_initial_sources_and_backfill(
             ch,
             session_offset_base_seconds,
         );
-        mic.buffer = manager.mic_buffer().cloned();
+        if let Some(buf) = manager.mic_buffer() {
+            mic.read_from(Arc::clone(buf));
+        }
         sources.push(mic);
     }
     if check_system {
@@ -4234,7 +4277,7 @@ async fn build_initial_sources_and_backfill(
                 ch,
                 session_offset_base_seconds,
             );
-            system.buffer = Some(Arc::clone(buf));
+            system.read_from(Arc::clone(buf));
             sources.push(system);
         } else if matches!(source, CaptureSource::Mixed) {
             warn!("mixed mode: system buffer unavailable, running mic-only");
@@ -7597,6 +7640,16 @@ mod tests {
             }
         }
 
+        /// The stream for `label` restarts in the same format.
+        fn restart_in_place(&mut self, label: AudioSourceLabel) {
+            let buffer = match label {
+                AudioSourceLabel::Mic => &self.mic,
+                AudioSourceLabel::System => &self.system,
+            };
+            buffer.mark_stream_restart();
+            self.capture(RESTART_MS, Some(label));
+        }
+
         fn tick(&mut self) {
             let audio = read_tick_audio(
                 &mut self.sources,
@@ -7693,6 +7746,58 @@ mod tests {
         assert_tones(&mic, &[200, 1200, 2200, 3200, 4200, 5200], "mic");
         assert_tones(&system, &[700, 1700, 2700, 3700, 4700, 5700], "system");
         assert!(length.abs_diff(6000) <= 20, "file is {length} ms long");
+    }
+
+    /// Switching between two 48 kHz stereo devices keeps the ring buffer.
+    #[test]
+    fn the_saved_file_stays_in_step_when_a_restart_keeps_the_buffer() {
+        for label in [AudioSourceLabel::Mic, AudioSourceLabel::System] {
+            let mut recording = FakeRecording::new();
+            recording.run_until(2850);
+            recording.capture(50, None);
+            recording.restart_in_place(label);
+            recording.capture(80, None);
+            recording.tick();
+            recording.run_until(6000);
+            let (length, mic, system) = recording.stop();
+            let mic_tones: &[usize] = match label {
+                // The tone at 3200 fell into the mic's restart.
+                AudioSourceLabel::Mic => &[200, 1200, 2200, 4200, 5200],
+                AudioSourceLabel::System => &[200, 1200, 2200, 3200, 4200, 5200],
+            };
+            assert_tones(&mic, mic_tones, "mic");
+            assert_tones(&system, &[700, 1700, 2700, 3700, 4700, 5700], "system");
+            assert!(length.abs_diff(6000) <= 20, "file is {length} ms long");
+        }
+    }
+
+    /// The loop follows the restart before the new stream delivers anything,
+    /// and the first audio then comes in the middle of a tick.
+    #[test]
+    fn the_saved_file_stays_in_step_when_a_restarted_stream_is_slow_to_deliver() {
+        for label in [AudioSourceLabel::Mic, AudioSourceLabel::System] {
+            for in_place in [true, false] {
+                let mut recording = FakeRecording::new();
+                recording.run_until(2400);
+                if in_place {
+                    recording.restart_in_place(label);
+                } else {
+                    recording.restart(label);
+                }
+                recording.tick();
+                recording.capture(90, Some(label));
+                recording.capture(10, None);
+                recording.tick();
+                recording.run_until(6000);
+                let (_, mic, system) = recording.stop();
+                assert_tones(&mic, &[200, 1200, 2200, 3200, 4200, 5200], "mic");
+                assert_eq!(
+                    system.last().unwrap() / 20,
+                    5700 / 20,
+                    "{label:?} {in_place}"
+                );
+            }
+        }
     }
 
     /// The loop never ticks between the swap and the stop.

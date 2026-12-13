@@ -991,6 +991,7 @@ impl AudioManager {
         let format_matches =
             existing.sample_rate() == probed.sample_rate && existing.channels() == probed.channels;
         if format_matches {
+            existing.mark_stream_restart();
             (Arc::clone(existing), RestartOutcome::BufferPreserved)
         } else {
             warn!(
@@ -1555,6 +1556,20 @@ mod tests {
                 assert!(worst.1 < 0.1, "mic {mic_sr}, system {sys_sr}: {worst:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_restart_that_keeps_the_buffer_marks_where_the_new_stream_begins() {
+        let manager = AudioManager::new();
+        let buffer = Arc::new(AudioRingBuffer::new(1000, 48_000, 2));
+        buffer.write(&[0.1; 200]);
+        let same = DeviceStreamConfig {
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let (_, outcome) = manager.pick_buffer_for_restart(&buffer, same);
+        assert_eq!(outcome, RestartOutcome::BufferPreserved);
+        assert_eq!(buffer.stream_restarts(), (1, 200));
     }
 
     /// Equal rates and no restart: the file is the plain sum of both sides.
