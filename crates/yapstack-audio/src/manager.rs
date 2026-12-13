@@ -138,6 +138,16 @@ impl AudioManager {
         Self::from_config(config)
     }
 
+    /// A manager that holds these buffers and no streams, for testing code that
+    /// reads from one.
+    #[doc(hidden)]
+    pub fn with_buffers(mic: SharedAudioRingBuffer, system: SharedAudioRingBuffer) -> Self {
+        let mut manager = Self::new();
+        manager.mic_buffer = Some(mic);
+        manager.system_buffer = Some(system);
+        manager
+    }
+
     fn from_config(config: AudioConfig) -> Self {
         let input_watcher = DefaultDeviceWatcher::new(DefaultDeviceKind::Input)
             .map_err(|e| warn!("input default-device listener unavailable: {}", e))
