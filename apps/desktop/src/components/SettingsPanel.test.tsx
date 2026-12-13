@@ -270,6 +270,14 @@ describe("SettingsPanel", () => {
     expect(within(leaves).getByText(new RegExp(ANALYTICS_DEFAULT))).toBeInTheDocument();
   });
 
+  it("About claims only that audio isn't sent out for transcription, since sync uploads recordings", async () => {
+    render(<SettingsPanel />);
+    await openPage("About");
+    expect(
+      screen.getByText("On this computer. Your audio isn't sent anywhere to be transcribed."),
+    ).toBeInTheDocument();
+  });
+
   it("About's analytics link opens General", async () => {
     render(<SettingsPanel />);
     await openPage("About");

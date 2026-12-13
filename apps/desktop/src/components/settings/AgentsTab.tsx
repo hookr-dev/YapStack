@@ -111,10 +111,10 @@ export function AgentsTab() {
         description="The default for every app. Each app below can narrow it."
         footer={
           <p className="max-w-[60ch] text-pretty">
-            YapStack never sends your library anywhere; a connected app may send
-            what it reads to its AI provider. Your library is stored unencrypted
-            on this computer, and these choices don't stop other software running
-            as you from opening it.
+            Letting apps read your library doesn't upload it, but a connected app
+            may send what it reads to its AI provider. Your library is stored
+            unencrypted on this computer, and these choices don't stop other
+            software running as you from opening it.
           </p>
         }
       >
