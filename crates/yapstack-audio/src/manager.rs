@@ -57,10 +57,6 @@ pub enum RestartTarget {
 /// restart it means the stream is already on the current default, or
 /// (`restart_mic` only) the default couldn't start and the still-working
 /// prior device was kept. Either way the restart completed.
-///
-/// `PartialEq`/`Eq` are not derived because `previous_buffer` is an `Arc`
-/// to a ring buffer whose interior atomics aren't comparable. No production
-/// or test code currently compares whole `RestartReport` values.
 #[derive(Debug, Clone)]
 pub struct RestartReport {
     pub outcome: RestartOutcome,
@@ -72,13 +68,6 @@ pub struct RestartReport {
     /// restart, if known. Surfaced through `stream-health` so the FE can
     /// render a "Switched to {name}" toast on auto-failover.
     pub bound_device_name: Option<String>,
-    /// `Some(arc)` when `outcome == BufferReplaced`: the old
-    /// `Arc<AudioRingBuffer>` that was just swapped out. Callers may extract
-    /// any unconsumed audio from this buffer (its samples still live there)
-    /// before dropping their reference — once dropped, those samples are
-    /// unreachable. `None` for `BufferPreserved` (the slot still points at
-    /// the same buffer the caller already had).
-    pub previous_buffer: Option<SharedAudioRingBuffer>,
 }
 
 /// Compute the post-restart `bound_is_default` flag. Pure for testability.
@@ -147,6 +136,16 @@ impl AudioManager {
 
     pub fn with_config(config: AudioConfig) -> Self {
         Self::from_config(config)
+    }
+
+    /// A manager that holds these buffers and no streams, for testing code that
+    /// reads from one.
+    #[doc(hidden)]
+    pub fn with_buffers(mic: SharedAudioRingBuffer, system: SharedAudioRingBuffer) -> Self {
+        let mut manager = Self::new();
+        manager.mic_buffer = Some(mic);
+        manager.system_buffer = Some(system);
+        manager
     }
 
     fn from_config(config: AudioConfig) -> Self {
@@ -911,14 +910,6 @@ impl AudioManager {
             let (buffer, outcome) = self.pick_buffer_for_restart(&existing, probed);
             match self.mic.start(candidate, Arc::clone(&buffer)) {
                 Ok(()) => {
-                    // Capture the previous Arc only when the slot is about
-                    // to be swapped out — for BufferPreserved the slot
-                    // already pointed at the same Arc and the caller doesn't
-                    // need a separate handle.
-                    let previous_buffer = match outcome {
-                        RestartOutcome::BufferReplaced => Some(Arc::clone(&existing)),
-                        RestartOutcome::BufferPreserved => None,
-                    };
                     self.mic_buffer = Some(buffer);
                     let new_device_id = self.mic.last_device_id().map(|s| s.to_string());
                     let bound_is_default = derive_bound_is_default(
@@ -939,7 +930,6 @@ impl AudioManager {
                         same_device,
                         new_device_id,
                         bound_device_name,
-                        previous_buffer,
                     });
                 }
                 Err(e) => {
@@ -986,12 +976,6 @@ impl AudioManager {
         let (buffer, outcome) = self.pick_buffer_for_restart(&existing, probed);
 
         self.system.start(Arc::clone(&buffer))?;
-        // Capture the previous Arc only when the slot is about to be swapped
-        // out — for BufferPreserved the slot already pointed at the same Arc.
-        let previous_buffer = match outcome {
-            RestartOutcome::BufferReplaced => Some(Arc::clone(&existing)),
-            RestartOutcome::BufferPreserved => None,
-        };
         self.system_buffer = Some(buffer);
 
         let new_device_id = self.system.last_device_id().map(|s| s.to_string());
@@ -1002,7 +986,6 @@ impl AudioManager {
             same_device,
             new_device_id,
             bound_device_name,
-            previous_buffer,
         })
     }
 
@@ -1018,6 +1001,7 @@ impl AudioManager {
         let format_matches =
             existing.sample_rate() == probed.sample_rate && existing.channels() == probed.channels;
         if format_matches {
+            existing.mark_stream_restart();
             (Arc::clone(existing), RestartOutcome::BufferPreserved)
         } else {
             warn!(
@@ -1537,6 +1521,105 @@ mod tests {
         assert!(Arc::ptr_eq(&buf, &existing));
     }
 
+    /// The saved file is built from 100 ms extractions. With different rates a
+    /// steady tone must come through them without dips.
+    #[test]
+    fn a_steady_tone_has_no_gaps_when_the_rates_differ() {
+        for other in [16_000, 24_000, 44_100] {
+            for (mic_sr, sys_sr) in [(other, 48_000), (48_000, other)] {
+                let mic = Arc::new(AudioRingBuffer::with_duration(10.0, mic_sr, 1));
+                let system = Arc::new(AudioRingBuffer::with_duration(10.0, sys_sr, 1));
+                let manager = AudioManager::with_buffers(Arc::clone(&mic), Arc::clone(&system));
+                let mix = MixConfig {
+                    mic_gain: 1.0,
+                    system_gain: 1.0,
+                    normalize: false,
+                };
+                let mut positions = manager.buffer_positions();
+                let mut file = Vec::new();
+                for tick in 0..20 {
+                    let frames = sys_sr as usize / 10;
+                    let tone: Vec<f32> = (tick * frames..(tick + 1) * frames)
+                        .map(|i| i as f32 * 440.0 * std::f32::consts::TAU / sys_sr as f32)
+                        .map(|phase| 0.5 * phase.sin())
+                        .collect();
+                    system.write(&tone);
+                    mic.write(&vec![0.0; mic_sr as usize / 10]);
+                    let (samples, _, next) = manager
+                        .extract_since(&positions, CaptureSource::Mixed, Some(&mix))
+                        .unwrap();
+                    file.extend(samples);
+                    positions = next;
+                }
+                // Against the ideal tone, not just its loudness, so a short
+                // dip or a click at a seam shows.
+                let worst = file
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &s)| {
+                        let phase = i as f32 * 440.0 * std::f32::consts::TAU / mic_sr as f32;
+                        (i, (s - 0.5 * phase.sin()).abs())
+                    })
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap();
+                // The resampler shifts the whole tone by part of a sample.
+                assert!(worst.1 < 0.1, "mic {mic_sr}, system {sys_sr}: {worst:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_restart_that_keeps_the_buffer_marks_where_the_new_stream_begins() {
+        let manager = AudioManager::new();
+        let buffer = Arc::new(AudioRingBuffer::new(1000, 48_000, 2));
+        buffer.write(&[0.1; 200]);
+        let same = DeviceStreamConfig {
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let (_, outcome) = manager.pick_buffer_for_restart(&buffer, same);
+        assert_eq!(outcome, RestartOutcome::BufferPreserved);
+        assert_eq!(buffer.stream_restarts(), (1, 200));
+    }
+
+    /// Equal rates and no restart: the file is the plain sum of both sides.
+    #[test]
+    fn extractions_at_equal_rates_are_the_exact_mix() {
+        let mic = Arc::new(AudioRingBuffer::with_duration(10.0, 48_000, 1));
+        let system = Arc::new(AudioRingBuffer::with_duration(10.0, 48_000, 2));
+        let manager = AudioManager::with_buffers(Arc::clone(&mic), Arc::clone(&system));
+        let mix = MixConfig {
+            mic_gain: 1.0,
+            system_gain: 1.0,
+            normalize: false,
+        };
+        let (m, s) = (
+            |i: usize| (i % 97) as f32 / 256.0,
+            |i: usize| (i % 89) as f32 / 256.0,
+        );
+        let mut positions = manager.buffer_positions();
+        let mut file = Vec::new();
+        let (mut mic_frames, mut system_frames) = (0, 0);
+        for tick in 0..50 {
+            // The two sides never deliver quite the same amount per tick.
+            let (a, b) = (4800 + tick % 7 * 10, 4800 + tick % 5 * 15);
+            mic.write(&(mic_frames..mic_frames + a).map(m).collect::<Vec<_>>());
+            system.write(
+                &(system_frames..system_frames + b)
+                    .flat_map(|i| [s(i); 2])
+                    .collect::<Vec<_>>(),
+            );
+            (mic_frames, system_frames) = (mic_frames + a, system_frames + b);
+            let (samples, _, next) = manager
+                .extract_since(&positions, CaptureSource::Mixed, Some(&mix))
+                .unwrap();
+            file.extend(samples);
+            positions = next;
+        }
+        assert_eq!(file.len(), mic_frames.min(system_frames));
+        assert!(file.iter().enumerate().all(|(i, &x)| x == m(i) + s(i)));
+    }
+
     #[test]
     fn test_restart_without_buffer_errors() {
         let mut manager = AudioManager::new();
@@ -1659,55 +1742,10 @@ mod tests {
             same_device: true,
             new_device_id: Some("dev-A".into()),
             bound_device_name: Some("Dev A".into()),
-            previous_buffer: None,
         };
         assert!(report.same_device);
         assert_eq!(report.new_device_id.as_deref(), Some("dev-A"));
         assert_eq!(report.bound_device_name.as_deref(), Some("Dev A"));
-        assert!(report.previous_buffer.is_none());
-    }
-
-    #[test]
-    fn test_restart_mic_buffer_replaced_returns_previous_buffer() {
-        // Production seam: after `BufferReplaced`, callers (specifically
-        // `handle_buffer_replacement` in the live-transcription loop) must be
-        // able to read any audio captured in the old buffer that hasn't been
-        // consumed yet — otherwise those samples are dropped on the floor
-        // when the Arc is replaced. Asserting the field is populated only on
-        // `BufferReplaced` documents the contract end-to-end.
-        let original = Arc::new(AudioRingBuffer::with_duration(10.0, 16000, 1));
-        original.write(&[0.5; 800]);
-
-        // Pure helper test — we don't need to drive cpal. Construct the
-        // post-restart Arc the same way the production code does.
-        let preserved = original.clone();
-        let preserved_report = RestartReport {
-            outcome: RestartOutcome::BufferPreserved,
-            same_device: true,
-            new_device_id: None,
-            bound_device_name: None,
-            previous_buffer: None,
-        };
-        assert!(Arc::ptr_eq(&preserved, &original));
-        assert!(preserved_report.previous_buffer.is_none());
-
-        let replacement = Arc::new(AudioRingBuffer::with_duration(10.0, 24000, 1));
-        let replaced_report = RestartReport {
-            outcome: RestartOutcome::BufferReplaced,
-            same_device: false,
-            new_device_id: None,
-            bound_device_name: None,
-            previous_buffer: Some(Arc::clone(&original)),
-        };
-        // Replacement is a fresh Arc; previous_buffer still points at the
-        // old ring whose samples are intact.
-        assert!(!Arc::ptr_eq(&replacement, &original));
-        assert!(replaced_report.previous_buffer.is_some());
-        let prev = replaced_report.previous_buffer.as_ref().unwrap();
-        assert!(Arc::ptr_eq(prev, &original));
-        // And the samples written above are still readable through it.
-        let (samples, _new_pos) = prev.snapshot_since_with_pos(0);
-        assert_eq!(samples.len(), 800);
     }
 
     #[test]
