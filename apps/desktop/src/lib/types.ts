@@ -571,6 +571,18 @@ async syncChangePassword(currentPassword: string | null, newPassword: string) : 
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Ask before `sync_enable`: what the old account keeps if this device switches to the
+ * signed-in one. `None` when turning on sync isn't a switch.
+ */
+async syncAccountSwitch() : Promise<Result<AccountSwitchDto | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_account_switch") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async syncEnable() : Promise<Result<SyncStatusDto, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sync_enable") };
@@ -820,6 +832,15 @@ async writeTextFile(path: string, contents: string) : Promise<Result<null, Comma
 
 /** user-defined types **/
 
+/**
+ * What turning on sync would leave behind (see [`account_switch`]).
+ */
+export type AccountSwitchDto = { 
+/**
+ * Recordings in this library whose audio isn't on this device, so they stay with the old
+ * account. `None` when they can't be counted.
+ */
+recordingsLeft: number | null }
 /**
  * Fetched-audio cache footprint for the sync panel row ("Fetched audio: N MB — Clear").
  */

@@ -6316,6 +6316,54 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
     }
 }
 
+/// What turning on sync would leave behind (see [`account_switch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSwitchDto {
+    /// Recordings in this library whose audio isn't on this device, so they stay with the old
+    /// account. `None` when they can't be counted.
+    recordings_left: Option<u64>,
+}
+
+/// The switch that turning on sync for `tenant` would make, or `None` when this library isn't
+/// synced with another account. Reads only; [`reconcile_account_binding`] makes the switch.
+fn account_switch(live_db: &Path, tenant: Uuid) -> Result<Option<AccountSwitchDto>, String> {
+    let conn = ad_hoc_conn(live_db)?;
+    if !schema::table_exists(&conn, "_yapstack_sync_meta").map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let bound = state::get_meta(&conn, K_BOUND_TENANT).map_err(|e| e.to_string())?;
+    if bound.is_none_or(|b| b == tenant.to_string()) {
+        return Ok(None);
+    }
+    let cache_dir = fetch_cache_dir(live_db);
+    // `downloaded_parts` reads an unreadable folder as empty, which would count too many.
+    let readable = !cache_dir.exists() || std::fs::read_dir(&cache_dir).is_ok();
+    let recordings_left = readable
+        .then(|| {
+            let downloaded = yapstack_sync::audio::downloaded_parts(&cache_dir);
+            yapstack_sync::audio::recordings_not_here(&conn, &downloaded)
+                .inspect_err(|e| tracing::warn!("sync: counting recordings to leave behind: {e}"))
+                .ok()
+        })
+        .flatten();
+    Ok(Some(AccountSwitchDto { recordings_left }))
+}
+
+/// Ask before `sync_enable`: what the old account keeps if this device switches to the
+/// signed-in one. `None` when turning on sync isn't a switch.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_account_switch(
+    app: tauri::AppHandle,
+) -> Result<Option<AccountSwitchDto>, String> {
+    let session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    let db_path = live_db_path(&app)?;
+    tokio::task::spawn_blocking(move || account_switch(&db_path, session.tenant_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_enable(
@@ -9529,6 +9577,7 @@ mod tests {
             "/other-device/elsewhere.wav",
         );
 
+        assert_eq!(account_switch(&path, tenant_a), Ok(None), "a first account");
         reconcile_account_binding(&path, tenant_a).unwrap();
         sync(&peer, &relay_a, tenant_a, 2).await;
         relay_a.push(unreadable_change(1)).await.unwrap();
@@ -9540,6 +9589,22 @@ mod tests {
         let cache = fetch_cache_dir(&path);
         std::fs::create_dir_all(&cache).unwrap();
         std::fs::write(cache.join(format!("{theirs}.wav")), b"theirs").unwrap();
+
+        // Asked first, the app names the one recording that can't come along.
+        let left = |recordings_left| Ok(Some(AccountSwitchDto { recordings_left }));
+        assert_eq!(account_switch(&path, tenant_a), Ok(None), "no switch");
+        assert_eq!(account_switch(&path, tenant_b), left(Some(1)));
+        let copy = cache.join(format!("{elsewhere}.wav"));
+        std::fs::write(&copy, b"elsewhere").unwrap();
+        assert_eq!(account_switch(&path, tenant_b), left(Some(0)));
+        std::fs::rename(&copy, dir.path().join("elsewhere.wav")).unwrap();
+        // A downloads folder that can't be read: no guess.
+        let aside = dir.path().join("cache-aside");
+        std::fs::rename(&cache, &aside).unwrap();
+        std::fs::write(&cache, b"").unwrap();
+        assert_eq!(account_switch(&path, tenant_b), left(None));
+        std::fs::rename(&cache, dir.path().join("not-a-folder")).unwrap();
+        std::fs::rename(&aside, &cache).unwrap();
 
         relay_b.push(unreadable_change(1)).await.unwrap();
         reconcile_account_binding(&path, tenant_b).unwrap();

@@ -296,6 +296,29 @@ describe("SyncSetupWizard — sign in", () => {
     expect(within(dialog()).getByText(/keeps in step with your other device/)).toBeInTheDocument();
   });
 
+  it("says which recordings stay behind before an account switch can be confirmed", async () => {
+    setup({ email: "new@example.com", status: makeStatus() });
+    let answer!: (change: { recordingsLeft: number | null }) => void;
+    invokeMock.mockImplementation((cmd: string) =>
+      cmd === "sync_account_switch"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve(null),
+    );
+    const { dialog } = renderWizard();
+    const turnOn = within(dialog()).getByRole("button", { name: "Turn on sync" });
+    expect(turnOn).toBeDisabled();
+    await act(async () => answer({ recordingsLeft: 3 }));
+    expect(
+      within(dialog()).getByText(
+        "3 recordings aren't on this device, so they stay with the old account.",
+      ),
+    ).toBeInTheDocument();
+    expect(turnOn).toBeEnabled();
+    expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
+  });
+
   it("surfaces a turn-on failure verbatim and stays on the step", async () => {
     setup({ email: "user@example.com", status: makeStatus() });
     const { dialog } = renderWizard();

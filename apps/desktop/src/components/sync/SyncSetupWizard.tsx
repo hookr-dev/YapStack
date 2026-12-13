@@ -29,6 +29,7 @@ import {
   isValidRecoveryCode,
   isValidServerUrl,
   normalizeCode,
+  recordingsLeftNotice,
   syncCommands,
   type SignupResult,
   type SyncStatus,
@@ -1025,6 +1026,21 @@ function TurnOnStep({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Turning on sync is what switches accounts, so it waits until this is known.
+  const [checking, setChecking] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    syncCommands
+      .accountSwitch()
+      .then((change) => current && setNotice(recordingsLeftNotice(change)))
+      .catch((e) => current && setError(errText(e)))
+      .finally(() => current && setChecking(false));
+    return () => {
+      current = false;
+    };
+  }, []);
+
   const hasPeers = (syncStatus?.roster ?? []).some((d) => !d.isSelf && !d.pending);
 
   const enable = async () => {
@@ -1053,9 +1069,14 @@ function TurnOnStep({ onDone }: { onDone: () => void }) {
           : "This library is prepared for sync and uploaded to your server, encrypted on this device."}{" "}
         A full backup of your library is kept first.
       </StepHeading>
+      {notice && (
+        <Alert className="mb-2 border-amber-500/40 bg-amber-500/5 text-amber-700 dark:text-amber-400">
+          <AlertDescription>{notice}</AlertDescription>
+        </Alert>
+      )}
       <ErrorLine error={error} />
       <div className="mt-auto pt-4">
-        <Button className="w-full" onClick={enable} disabled={busy}>
+        <Button className="w-full" onClick={enable} disabled={busy || checking}>
           {busy ? (
             <>
               <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />

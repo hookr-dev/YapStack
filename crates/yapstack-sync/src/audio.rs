@@ -564,6 +564,39 @@ pub fn upload_everything_again(
     Ok(())
 }
 
+/// How many recordings in this library have audio that isn't on this device, neither recorded
+/// here nor `downloaded`, so [`upload_everything_again`] can't send them. A session counts once
+/// however many parts it has.
+///
+/// # Errors
+/// Propagates any sqlite error, and a file that can't be looked up.
+pub fn recordings_not_here(
+    conn: &Connection,
+    downloaded: &[(String, PathBuf)],
+) -> Result<u64, SyncError> {
+    let downloaded: HashSet<&str> = downloaded.iter().map(|(id, _)| id.as_str()).collect();
+    let mut parts = conn.prepare(
+        "SELECT id, session_id, file_path FROM session_audio_parts WHERE file_path <> '' \
+         UNION ALL SELECT id, id, wav_file_path FROM dictation_history WHERE wav_file_path <> ''",
+    )?;
+    let mut rows = parts.query([])?;
+    let mut missing = HashSet::new();
+    while let Some(r) = rows.next()? {
+        let (part_id, recording, path): (String, String, String) =
+            (r.get(0)?, r.get(1)?, r.get(2)?);
+        if downloaded.contains(part_id.as_str()) {
+            continue;
+        }
+        let here = Path::new(&path)
+            .try_exists()
+            .map_err(|e| SyncError::Transport(format!("look up audio file: {e}")))?;
+        if !here {
+            missing.insert(recording);
+        }
+    }
+    Ok(missing.len() as u64)
+}
+
 /// Parts still to upload, so their files must stay.
 ///
 /// # Errors

@@ -6,6 +6,7 @@ import {
   formatFingerprint,
   isValidRecoveryCode,
   isValidServerUrl,
+  recordingsLeftNotice,
   isCommandNotFound,
   formatSyncProgress,
   formatCatchingUp,
@@ -89,6 +90,18 @@ describe("isValidServerUrl", () => {
   it("rejects junk and non-http schemes", () => {
     expect(isValidServerUrl("not a url")).toBe(false);
     expect(isValidServerUrl("ftp://x")).toBe(false);
+  });
+});
+
+describe("recordingsLeftNotice", () => {
+  it("says nothing when it isn't a switch or everything comes along", () => {
+    expect(recordingsLeftNotice(null)).toBeNull();
+    expect(recordingsLeftNotice({ recordingsLeft: 0 })).toBeNull();
+  });
+  it("counts what stays, or says it couldn't", () => {
+    expect(recordingsLeftNotice({ recordingsLeft: 1 })).toMatch(/^1 recording isn't/);
+    expect(recordingsLeftNotice({ recordingsLeft: 12 })).toMatch(/^12 recordings aren't/);
+    expect(recordingsLeftNotice({ recordingsLeft: null })).toMatch(/couldn't count them/);
   });
 });
 
