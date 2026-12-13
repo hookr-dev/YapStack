@@ -102,6 +102,12 @@ pub async fn presign(
             .await
             .unwrap_or_default();
 
+        // Storage can take a while to answer, and the device may have been removed in between.
+        let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+        crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id)
+            .await?;
+        tx.commit().await?;
+
         let existing_size = existing_size.max(0) as u64;
 
         if existing_hash == hash {

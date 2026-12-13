@@ -710,7 +710,9 @@ async fn hanging_up_during_a_removal_still_ends_the_stream() {
     panic!("never caught the removal between its commit and the answer");
 }
 
-/// The device is removed while storage is asked whether the snapshot is there.
+/// The device is removed while storage is asked whether the snapshot is there. It gets no
+/// download link, no link to upload the same snapshot again, and can't put another in its
+/// place.
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
 async fn a_device_removed_while_storage_is_asked_gets_no_snapshot_link() {
@@ -724,32 +726,38 @@ async fn a_device_removed_while_storage_is_asked_gets_no_snapshot_link() {
     let app = build_router(st.clone());
     let a = signup(&st, &app).await;
     push(&app, &a.owner, 1).await;
-    let hash = "ab".repeat(32);
-    let body = json!({ "sha256": hash, "size": 10, "generation": 1, "baseline_seq": 1 });
-    let resp = send(
-        &app,
-        "POST",
-        "/snapshot/presign",
-        Some(&a.owner.token),
-        Some(body),
-    )
-    .await;
+    let snapshot = |hash: &str| json!({ "sha256": hash.repeat(32), "size": 10, "generation": 1, "baseline_seq": 1 });
+    let (path, token) = ("/snapshot/presign", Some(a.owner.token.as_str()));
+    let resp = send(&app, "POST", path, token, Some(snapshot("ab"))).await;
     assert_eq!(resp.status(), StatusCode::OK);
-    storage.put(body_json(resp).await["object_key"].as_str().unwrap());
+    let key = body_json(resp).await["object_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
-    let d = add_device(&st, &a, "active").await;
-    let v = body_json(get(&app, "/snapshot", &d.token).await).await;
-    assert_eq!(v["present"], true);
-
-    let paused = storage.pause().await;
-    let (read, removal) = tokio::join!(get(&app, "/snapshot", &d.token), async {
-        storage.asked().await;
-        let removal = change_roster(&app, &a, 1, &[], &[d.id]).await;
-        drop(paused);
-        removal
-    });
-    assert_eq!(removal, StatusCode::OK);
-    assert_eq!(read.status(), StatusCode::FORBIDDEN);
+    // The uploads come first, while the object is still missing.
+    for (counter, method, path, body) in [
+        (1, "POST", path, Some(snapshot("ab"))),
+        (2, "POST", path, Some(snapshot("cd"))),
+        (3, "GET", "/snapshot", None),
+    ] {
+        if method == "GET" {
+            storage.put(&key);
+            let v = body_json(get(&app, path, &a.owner.token).await).await;
+            assert_eq!(v["present"], true);
+        }
+        let d = add_device(&st, &a, "active").await;
+        let paused = storage.pause().await;
+        let request = send(&app, method, path, Some(&d.token), body);
+        let (resp, removal) = tokio::join!(request, async {
+            storage.asked().await;
+            let removal = change_roster(&app, &a, counter, &[], &[d.id]).await;
+            drop(paused);
+            removal
+        });
+        assert_eq!(removal, StatusCode::OK);
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{counter}: {path}");
+    }
 }
 
 /// One device's requests arriving together don't deadlock on its row, also on the first one
