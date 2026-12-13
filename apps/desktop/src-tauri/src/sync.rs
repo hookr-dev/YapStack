@@ -4297,6 +4297,39 @@ fn applied_progress_emitter(app: &tauri::AppHandle) -> impl FnMut(u64) + '_ {
     }
 }
 
+/// Keep the published progress truthful during a long pull: how far behind this device still
+/// is, after each page and from the moment a recovery sends it back to pull again. Puts the
+/// relay's newest change as of that recovery in `recovery_tip`.
+fn cycle_progress<'a>(
+    conn: &'a Connection,
+    published: &'static PubCell<DrainProgress>,
+    last_tip: Option<i64>,
+    recovery_tip: &'a mut Option<i64>,
+    mut on_applied: impl FnMut(u64) + 'a,
+) -> impl FnMut(outbox::Progress) + 'a {
+    move |progress| match progress {
+        outbox::Progress::Applied(rows) => on_applied(rows),
+        outbox::Progress::Pulling { cursor, tip } => {
+            *recovery_tip = tip.or(*recovery_tip);
+            let behind = recovery_tip.or(last_tip).map_or(0, |t| (t - cursor).max(0)) as u64;
+            // This cycle's push has run, so the backlog from before it no longer holds.
+            let prev = published.get();
+            let pending = outbox::pending(conn).unwrap_or(outbox::OutboxPending {
+                entries: prev.pending_entries,
+                bytes: prev.pending_bytes,
+            });
+            published.set(DrainProgress {
+                pending_entries: pending.entries,
+                pending_bytes: pending.bytes,
+                syncing: pending.entries > 0,
+                catching_up: pending.entries == 0 && behind > 0,
+                pull_behind: behind,
+                ..prev
+            });
+        }
+    }
+}
+
 /// Boot-time hook (called from the Tauri `setup` closure): if the keychain holds an
 /// enabled session, ensure the live DB is CRR-prepared (running the one-time A3
 /// cutover if this device was enabled under the old copy architecture — the owner's
@@ -4638,10 +4671,17 @@ fn spawn_drain(
                 // transport error rides on the report rather than aborting the cycle. Only a
                 // cycle-fatal LOCAL (sqlite/replay) fault returns `Err` — never crash the
                 // thread on it; count it toward the failing threshold and retry next cycle.
-                let mut on_applied = applied_progress_emitter(&app);
+                let mut recovery_tip = None;
+                let mut on_progress = cycle_progress(
+                    conn,
+                    &DRAIN_PROGRESS,
+                    last_server_max,
+                    &mut recovery_tip,
+                    applied_progress_emitter(&app),
+                );
                 let mut report =
                     match rt.block_on(outbox::drain_once_with_progress(
-                        conn, &cipher, &transport, client_id, sv, ev, &mut on_applied,
+                        conn, &cipher, &transport, client_id, sv, ev, &mut on_progress,
                     )) {
                         Ok(r) => r,
                         Err(e) => {
@@ -4669,7 +4709,7 @@ fn spawn_drain(
                                 client_id,
                                 sv,
                                 ev,
-                                &mut on_applied,
+                                &mut on_progress,
                             )) {
                                 Ok(r) => r,
                                 Err(e) => {
@@ -4860,7 +4900,8 @@ fn spawn_drain(
                     }
                 }
 
-                last_server_max = relay_tip_after(last_server_max, &report);
+                drop(on_progress);
+                last_server_max = relay_tip_after(recovery_tip.or(last_server_max), &report);
                 // Behind after this cycle: the last-known tip minus the watermark we reached.
                 // A CLEAN full pull drives this to 0; a failed/partial pull leaves the honest
                 // shortfall so we never claim "up to date" over an un-merged peer backlog.
@@ -9356,6 +9397,107 @@ mod tests {
                 "the old account's relay history says nothing about the new one's"
             );
         }
+    }
+
+    /// A cycle that sends this device back to the start reports the distance from there at
+    /// once, and less after each page, for both ways a recovery begins.
+    #[tokio::test]
+    async fn pulling_everything_again_shows_how_far_there_is_to_go() {
+        use yapstack_common::sync::{PushChange, PushRequest};
+        use yapstack_sync::transport::{MockRelay, SyncTransport};
+        static PUBLISHED: PubCell<DrainProgress> = PubCell::new();
+
+        let (_dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).unwrap();
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        let relay = MockRelay::new();
+        // What the changes hold doesn't matter here, only how many pages they fill.
+        relay
+            .push(PushRequest {
+                changes: (1..=1_200)
+                    .map(|client_seq| PushChange {
+                        client_id: Uuid::from_u128(9),
+                        client_seq,
+                        ciphertext: "AAAA".into(),
+                        schema_version: 1,
+                        engine_version: 1,
+                    })
+                    .collect(),
+            })
+            .await
+            .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7u8; 32],
+            1,
+            Uuid::nil(),
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        // Runs one cycle from "up to date" and returns what was published during it.
+        let cycle = |last_tip: i64| {
+            let (relay, cipher) = (&relay, &cipher);
+            async move {
+                PUBLISHED.set(DrainProgress {
+                    last_success: Some("before".into()),
+                    ..Default::default()
+                });
+                let mut shown = Vec::new();
+                let mut recovery_tip = None;
+                let mut publish =
+                    cycle_progress(conn, &PUBLISHED, Some(last_tip), &mut recovery_tip, |_| ());
+                let report = outbox::drain_once_with_progress(
+                    conn,
+                    cipher,
+                    relay,
+                    Uuid::from_u128(1),
+                    SYNC_SCHEMA_VERSION as i32,
+                    CRSQLITE_ENGINE_VERSION as i32,
+                    &mut |p| {
+                        publish(p);
+                        if matches!(p, outbox::Progress::Pulling { .. }) {
+                            let now = PUBLISHED.get();
+                            assert!(now.catching_up && !now.syncing, "{now:?}");
+                            shown.push(now.pull_behind as i64);
+                        }
+                    },
+                )
+                .await
+                .unwrap();
+                drop(publish);
+                assert!(report.first_transport_error().is_none(), "{report:?}");
+                (shown, recovery_tip)
+            }
+        };
+        let first = cycle(1_200).await;
+        assert!(first.1.is_none(), "an ordinary pull isn't a recovery");
+        let tip = state::pull_watermark(conn).unwrap();
+        assert!(tip > 1_200, "this device's own changes follow");
+
+        // A library an older build synced has no record of the relay's history.
+        conn.execute(
+            "DELETE FROM _yapstack_sync_meta WHERE key='pull_anchor'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM _yapstack_relay_checkpoints", [])
+            .unwrap();
+        conn.execute("DELETE FROM temp._yapstack_relay_checked", [])
+            .unwrap();
+        // The last known tip can be one the relay no longer has.
+        let (shown, seen) = cycle(tip + 500).await;
+        assert_eq!(shown, [tip, tip - 500, tip - 1_000]);
+        assert_eq!(seen, Some(tip));
+
+        // A change the relay confirmed and then lost is noticed at the end of a pull.
+        conn.execute(
+            "INSERT INTO _yapstack_unreturned_acks (client_seq, changeset_seq) VALUES (999, ?1)",
+            [tip + 1],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM _yapstack_relay_checkpoints", [])
+            .unwrap();
+        assert_eq!(cycle(tip).await.0, [tip, tip - 500, tip - 1_000]);
     }
 
     /// ADR 0006 §5.4: an account switch resets the push watermark, so the whole history is

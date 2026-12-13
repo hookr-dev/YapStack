@@ -263,6 +263,26 @@ describe("deriveSyncDisplay — syncing + motion gate", () => {
 });
 
 describe("deriveSyncDisplay — catching up (R12, pull behind)", () => {
+  it("counts down while an up-to-date device pulls everything again", () => {
+    const lastSuccess = new Date().toISOString();
+    const labels = [1200, 700, 200, 0].map(
+      (pullBehind) =>
+        derive({
+          status: status({
+            phase: pullBehind > 0 ? "catching_up" : "connected",
+            pullBehind,
+            lastSuccess,
+          }),
+        }).label,
+    );
+    expect(labels.slice(0, 3)).toEqual([
+      "Syncing — catching up (1200 changes to go)",
+      "Syncing — catching up (700 changes to go)",
+      "Syncing — catching up (200 changes to go)",
+    ]);
+    expect(labels[3]).toMatch(/^Up to date/);
+  });
+
   it("phase catching_up maps to the active syncing visual with (N to go) copy", () => {
     const d = derive({
       status: status({
