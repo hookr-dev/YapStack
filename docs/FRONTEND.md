@@ -28,6 +28,17 @@ All colors use [OKLch](https://oklch.com). Runtime values are defined twice: onc
 | Charts | `--chart-1` … `--chart-5` |
 | Sidebar | `--sidebar`, `--sidebar-foreground`, `--sidebar-primary`, `--sidebar-primary-foreground`, `--sidebar-accent`, `--sidebar-accent-foreground`, `--sidebar-border`, `--sidebar-ring` |
 
+### Design lint
+
+A local ESLint plugin in [`apps/desktop/eslint-rules/`](../apps/desktop/eslint-rules) enforces these decisions. Its rules run at `warn` for now. Each rule has a `RuleTester` case in `rules.test.js`.
+
+| Rule | Decision |
+| --- | --- |
+| `yapstack/no-raw-color` | No hex, `rgb()` or `hsl()` in `className`, `style`, `cn()`/`clsx()`/`cva()` strings, or in any Tailwind arbitrary value. Use a token. |
+| `yapstack/no-tiny-text` | No arbitrary font size below 11px (`text-[10px]`). 11px is the type floor. |
+| `yapstack/no-raw-error-toast` | A `toast.error()` title never reads an error's `.message`. Write a plain sentence and keep the raw detail out of the title. |
+| `yapstack/require-disable-reason` | Every `eslint-disable` comment says why, as `-- reason`. |
+
 ### Radius scale
 
 One base, everything else calc'd off it:

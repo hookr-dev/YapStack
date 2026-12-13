@@ -18,6 +18,7 @@ If you have one question, the answer is probably here. If not, follow the doc ro
 
 - [`docs/INDEX.md`](docs/INDEX.md) — fastest router; one-line description per doc.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — data flow, crates, IPC, state, analytics. Cross-cutting concerns.
+- [`docs/STATE_MACHINES.md`](docs/STATE_MACHINES.md) — lifecycle owners, boundary events, pinning tests, shared keys and files. Read before changing a lifecycle or adding a writer.
 - [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — exact signatures, struct fields, error variants, Tauri command shapes.
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — build issues, feature flags, sidecar compilation, test infrastructure, model paths.
 - [`docs/FRONTEND.md`](docs/FRONTEND.md) — Tailwind tokens, shadcn inventory, framework stack, shortcuts, UX patterns.

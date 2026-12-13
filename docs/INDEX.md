@@ -20,6 +20,7 @@ Fast router for humans and AI agents. One line per doc — load this file first 
 - [`API_REFERENCE.md`](API_REFERENCE.md) — exact function signatures, struct fields, error variants, Tauri command shapes. Read before adding or modifying public APIs.
 - [`GLOSSARY.md`](GLOSSARY.md) — domain terms (session, segment, part, dictation, diarization, etc.).
 - [`SYNC_SPEC.md`](SYNC_SPEC.md) — the sync system as built: user contract, device lifecycle, drain, audio lane, relay endpoints, invariants→tests, the divergence register (docs vs code), and the open owner decisions. Start here for any sync work.
+- [`STATE_MACHINES.md`](STATE_MACHINES.md) — who owns each async lifecycle (session, Rewind, dictation, engine setup, sync lanes, update install), the events that cross Rust ↔ renderer, the tests that pin each, and the writer/reader of every shared key and file.
 - [`CRYPTO_SPEC.md`](CRYPTO_SPEC.md) — normative cryptographic design for E2E sync: envelopes, AAD discipline, key hierarchy, device roster, KAT vectors. Read before any sync/crypto work.
 - [`self-hosting.md`](self-hosting.md) — run the sync relay yourself: install, hardening, TLS, backups.
 - [`../deploy/README.md`](../deploy/README.md) — relay day-two operations quick reference (start/stop, env knobs, keep-host-awake, backup).
