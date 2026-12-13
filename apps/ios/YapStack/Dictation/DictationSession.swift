@@ -122,7 +122,7 @@ final class DictationSession {
 
     private func arm() async -> Bool {
         guard await input.requestPermission() else { return false }
-        input.onInterruptionBegan = { [weak self] in self?.failInterruptedDictation() }
+        input.onInterrupted = { [weak self] in self?.failInterruptedDictation() }
         do {
             try input.open()
         } catch {
@@ -185,15 +185,19 @@ final class DictationSession {
 
     private func start(_ id: UUID) {
         guard case .ready = state else { return }
+        timeout?.cancel()
+        let now = Date()
+        // Before the microphone, which can take longer to restart than the keyboard waits.
+        publish(.dictating(requestID: id, startedAt: now))
         do {
+            // A call or a new audio device stopped it while nothing was being dictated.
+            if !input.isRunning { try input.open() }
             try input.startWriting(to: audioURL(for: id))
         } catch {
+            becomeReady()
             post(DictationResult(requestID: id, outcome: .failed(.microphoneUnavailable)))
             return
         }
-        timeout?.cancel()
-        let now = Date()
-        publish(.dictating(requestID: id, startedAt: now))
         activity.update(.live(since: now))
         startLevel()
     }
@@ -220,7 +224,7 @@ final class DictationSession {
         }
     }
 
-    /// iOS took the microphone mid-dictation. The audio is incomplete, so it goes to the library and
+    /// The microphone stopped mid-dictation. The audio is incomplete, so it goes to the library and
     /// the keyboard is told why, instead of getting text that reads as the whole dictation.
     private func failInterruptedDictation() {
         guard let id = state?.requestID, let take = input.stopWriting() else { return }
@@ -300,12 +304,14 @@ struct DictationTake {
 
 /// The microphone a session holds and the file it writes each dictation to.
 protocol DictationMicrophone: AnyObject, Sendable {
-    /// Runs on the main actor when an interruption begins, as for a call.
-    var onInterruptionBegan: @MainActor () -> Void { get set }
+    /// Runs on the main actor when the microphone stops by itself, as for a call or new headphones.
+    var onInterrupted: @MainActor () -> Void { get set }
+    var isRunning: Bool { get }
     var isPaused: Bool { get set }
     /// The smoothed level of the audio being kept, or 0 when nothing is.
     var level: Double { get }
     func requestPermission() async -> Bool
+    /// Starts the microphone, or restarts it after it stopped by itself.
     func open() throws
     func close()
     func startWriting(to url: URL) throws
@@ -316,17 +322,19 @@ protocol DictationMicrophone: AnyObject, Sendable {
 /// The microphone input. While open it holds the microphone and discards every buffer unless a
 /// file is being written. Its state is shared between the main actor and AVAudioEngine's tap
 /// queue (not the real-time render thread), so a lock is fine here.
-private final class DictationInput: DictationMicrophone, @unchecked Sendable {
+final class DictationInput: DictationMicrophone, @unchecked Sendable {
     private let log = Logger(subsystem: "dev.yapstack.app", category: "dictation-session")
-    private let engine = AVAudioEngine()
+    private(set) var engine = AVAudioEngine()
     private let lock = NSLock()
     private var file: AVAudioFile?
     private var buffers = 0
     private var take = DictationTake()
     private var sessionObservers: [NSObjectProtocol] = []
-    var onInterruptionBegan: @MainActor () -> Void = {}
+    var onInterrupted: @MainActor () -> Void = {}
     private var paused = false
     private var envelope = LevelEnvelope()
+
+    var isRunning: Bool { engine.isRunning }
 
     var isPaused: Bool {
         get { lock.withLock { paused } }
@@ -348,6 +356,11 @@ private final class DictationInput: DictationMicrophone, @unchecked Sendable {
         // or wired microphone, since Bluetooth HFP isn't allowed.
         try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true)
+        // A new engine takes the current device's format, which a stopped one can still hold from
+        // before. The session is never deactivated here: that would tell paused music to resume.
+        engine = AVAudioEngine()
+        // Without an input, installing the tap raises an exception rather than an error.
+        guard engine.inputNode.outputFormat(forBus: 0).sampleRate > 0 else { throw CocoaError(.featureUnsupported) }
         engine.inputNode.installTap(onBus: 0, bufferSize: 2_048, format: nil) { [weak self] buffer, _ in
             self?.process(buffer)
         }
@@ -375,8 +388,9 @@ private final class DictationInput: DictationMicrophone, @unchecked Sendable {
 
     /// Logged, so a device log shows whether the keyboard pausing other audio interrupts this
     /// recorder too.
-    private func observeSession() {
+    func observeSession() {
         let center = NotificationCenter.default
+        sessionObservers.forEach(center.removeObserver)
         sessionObservers = [
             center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
                 let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ?? 99
@@ -385,10 +399,19 @@ private final class DictationInput: DictationMicrophone, @unchecked Sendable {
                 guard let self else { return }
                 log.notice("interruption type \(type, privacy: .public) options \(options, privacy: .public) reason \(reason, privacy: .public), engine running \(self.engine.isRunning, privacy: .public)")
                 guard type == AVAudioSession.InterruptionType.began.rawValue else { return }
-                MainActor.assumeIsolated { self.onInterruptionBegan() }
+                MainActor.assumeIsolated { self.onInterrupted() }
             },
             center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.log.error("media services were reset")
+            },
+            // The engine stops itself when the hardware's format changes. One still running has
+            // nothing to report.
+            center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, !self.engine.isRunning else { return }
+                    self.log.notice("the audio hardware changed and stopped the microphone")
+                    self.onInterrupted()
+                }
             },
         ]
     }

@@ -25,7 +25,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .appNotRunning: "YapStack isn't running."
         case .dictation(.captureInProgress): "YapStack is recording."
         case .dictation(.microphoneUnavailable): "YapStack couldn't use the microphone."
-        case .dictation(.interrupted): "Something else took the microphone."
+        case .dictation(.interrupted): "The microphone was interrupted."
         case let .dictation(.transcription(failure, _)): "\(failure.reason)."
         case .inKeyboard(.microphone, _): "The keyboard couldn't use the microphone."
         case .inKeyboard(.recognition, _): "The keyboard couldn't transcribe that."
@@ -73,7 +73,8 @@ public enum KeyboardFailure: Equatable, Sendable {
 
     public var action: Action {
         switch self {
-        case .appNotRunning: .dictateInApp
+        // In front, YapStack can restart a microphone iOS refuses it in the background.
+        case .appNotRunning, .dictation(.microphoneUnavailable): .dictateInApp
         case .dictation(let failure) where failure.audio == .saved: .openApp
         case .dictation(.transcription(.noSpeech, _)), .dictation(.transcription(.recognitionFailed, _)), .dictation(.interrupted): .retry
         case .dictation: .openApp

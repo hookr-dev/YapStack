@@ -1010,6 +1010,9 @@ final class KeyboardViewController: UIInputViewController {
             let result = exchange.mailbox.take(requestID: pending)
         else { return }
         exchange.pendingRequest.clear()
+        // A refusal can come before the window closes, and then says more than "not running".
+        acknowledgement?.cancel()
+        acknowledgement = nil
         Task { await OtherAudioPause.shared.release(pending, "result") }
         let origin = exchange.origin.read()
         let startedPrivate = DictationOrigin.startedInPrivateField(pending, stored: origin)

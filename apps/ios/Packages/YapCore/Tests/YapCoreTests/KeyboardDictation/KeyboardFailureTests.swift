@@ -29,10 +29,16 @@ struct KeyboardFailureTests {
         #expect(KeyboardFailure.inKeyboard(.recognition, audioSaved: true).action.accessibilityLabel == "Open YapStack")
     }
 
+    @Test func anUnavailableMicrophoneOpensTheAppToDictateThere() {
+        let failure = KeyboardFailure.dictation(.microphoneUnavailable)
+        #expect(failure.stripLabel == "Mic unavailable")
+        #expect(failure.action == .dictateInApp)
+    }
+
     @Test func anInterruptedDictationSaysItsAudioIsSavedAndOpensTheApp() {
         let failure = KeyboardFailure.dictation(.interrupted(audio: .saved))
         #expect(failure.stripLabel == "Mic interrupted")
-        #expect(failure.sentence == "Something else took the microphone. The audio is saved in YapStack.")
+        #expect(failure.sentence == "The microphone was interrupted. The audio is saved in YapStack.")
         #expect(failure.action == .openApp)
     }
 
