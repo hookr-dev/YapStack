@@ -471,6 +471,30 @@ async fn a_library_from_an_older_build_is_repaired_once_after_the_update() {
 }
 
 #[tokio::test]
+async fn a_restored_relay_is_asked_about_every_recording_again() {
+    let relay = Relay::new();
+    let a = Device::new(1);
+    a.publish(&relay, "1").await;
+    a.publish(&relay, "2").await;
+    yapstack_sync::audio::ensure_queue_table(a.db.conn()).unwrap();
+    yapstack_sync::audio::enqueue(a.db.conn(), "part", "/recording.wav", "session", 0).unwrap();
+    let queue = "_yapstack_audio_upload_queue";
+    a.db.conn()
+        .execute(&format!("UPDATE {queue} SET state='done'"), [])
+        .unwrap();
+    let state = || -> String {
+        a.db.conn()
+            .query_row(&format!("SELECT state FROM {queue}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    a.sync(&relay).await;
+    assert_eq!(state(), "done");
+    relay.restore_to(1, &[&a]).await;
+    a.sync(&relay).await;
+    assert_eq!(state(), "recheck");
+}
+
+#[tokio::test]
 async fn an_update_sends_nothing_when_the_relay_lost_nothing() {
     let relay = Relay::new();
     let (mut a, b) = (Device::new(1), Device::new(2));
