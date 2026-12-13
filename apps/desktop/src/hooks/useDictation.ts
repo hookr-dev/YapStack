@@ -595,7 +595,7 @@ export function useDictation() {
           usage: "dictation",
           choice: slot.model,
         });
-        if (rewriteModel.status !== "off" && slot.prompt) {
+        if (rewriteModel.status !== "off" && slot.prompt.trim()) {
           stateRef.current = "processing";
           bubble("processing", slot);
 
@@ -688,7 +688,7 @@ export function useDictation() {
         if (phase() === "cancelling") return;
 
         const aiRewritten =
-          slot.model !== "off" && !!slot.prompt && aiFailureReason === null;
+          slot.model !== "off" && !!slot.prompt.trim() && aiFailureReason === null;
 
         // Tell the outcome now and save the history behind it. A delivery
         // closes the pill and borrows the ambient surface, with the reason and

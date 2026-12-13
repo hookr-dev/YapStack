@@ -279,7 +279,13 @@ function SlotItem({
       <ItemField
         field="model"
         label="AI rewrite"
-        description={slot.model === "off" ? "Off. Dictated text is never sent to a model." : undefined}
+        description={
+          slot.model === "off"
+            ? "Off. Dictated text is never sent to a model."
+            : slot.prompt.trim()
+              ? "Runs after the style and can change its result."
+              : undefined
+        }
         control={
           <ModelPicker
             ariaLabel={`AI rewrite model for ${name}`}

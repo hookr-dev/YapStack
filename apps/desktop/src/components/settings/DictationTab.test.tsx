@@ -500,13 +500,17 @@ describe("DictationTab", () => {
       await userEvent.click(screen.getByRole("button", { name: "Edit Test Dictation" }));
       expect(screen.queryByRole("textbox", { name: "Instructions" })).toBeNull();
       expect(screen.getByText("Off. Dictated text is never sent to a model.")).toBeInTheDocument();
+      const order = "Runs after the style and can change its result.";
+      expect(screen.queryByText(order)).toBeNull();
 
       await userEvent.click(screen.getByRole("button", { name: "Edit Reply" }));
+      expect(screen.getByText(order)).toBeInTheDocument();
       const prompt = screen.getByRole("textbox", { name: "Instructions" });
       expect(prompt).toHaveValue(AI_SLOT.prompt);
       await userEvent.clear(prompt);
       expect(slots()[1]!.prompt).toBe("");
       expect(screen.getByText("With no instructions, the rewrite is skipped.")).toBeInTheDocument();
+      expect(screen.queryByText(order)).toBeNull();
       expect(screen.getByRole("button", { name: "Edit Reply" })).toHaveTextContent("AI rewrite, no instructions");
       await userEvent.type(prompt, "Be brief.");
       expect(slots()[1]!.prompt).toBe("Be brief.");

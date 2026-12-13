@@ -300,6 +300,21 @@ describe("useDictation AI rewrite failure", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it("sends nothing to a model when the instructions are blank", async () => {
+    useAppStore.setState((s) => {
+      const dictation = s.settings.dictation;
+      const slots = dictation.slots.map((slot) => ({ ...slot, prompt: " \n" }));
+      return { settings: { ...s.settings, dictation: { ...dictation, slots } } };
+    });
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(providerFetchMock).not.toHaveBeenCalled();
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
+    expect(insertDictationHistoryMock).toHaveBeenCalledWith(expect.objectContaining({ ai_enabled: 0 }));
+  });
+
   it("sends nothing to a model when the slot's AI is off", async () => {
     setSlot("paste", "off");
     renderHook(() => useDictation());
