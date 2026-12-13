@@ -284,7 +284,7 @@ jobs:
 
       - name: Run the cutover, swap and recovery tests (desktop, sync)
         # /FORCE:MULTIPLE: see the Rust (windows-latest) job.
-        run: cargo test -p yapstack-desktop --features sync --lib -- cutover swap recover rollback a_copy_that
+        run: cargo test -p yapstack-desktop --features sync --lib -- cutover swap recover rollback a_copy_that another_program restore_ backup
         env:
           RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
 
