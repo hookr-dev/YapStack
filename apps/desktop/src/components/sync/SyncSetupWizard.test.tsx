@@ -13,7 +13,8 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "@/stores/appStore";
 import type { DeviceRosterEntry, RelayConnState, SyncStatus } from "@/lib/sync";
-import { SyncSetupWizard } from "./SyncSetupWizard";
+import { SETUP_QUESTION } from "./SetupChoices";
+import { SyncSetupWizard, type WizardStart } from "./SyncSetupWizard";
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
 vi.mock("@tauri-apps/api/event", () => tauriEventMock());
@@ -102,7 +103,7 @@ function setup({
   });
 }
 
-function renderWizard(start: "auto" | "sign-in" = "auto") {
+function renderWizard(start: WizardStart = "auto") {
   const onOpenChange = vi.fn();
   render(<SyncSetupWizard open onOpenChange={onOpenChange} start={start} />);
   return { onOpenChange, dialog: () => screen.getByRole("dialog") };
@@ -115,18 +116,41 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("SyncSetupWizard — resume point", () => {
-  it("starts on the intro when nothing is configured", () => {
-    setup();
+  it.each(["", "https://relay.example.com"])("asks first when signed out (saved Relay: '%s')", (serverUrl) => {
+    setup({ serverUrl });
     const { dialog } = renderWizard();
-    expect(within(dialog()).getByText("Your notes on every device")).toBeInTheDocument();
+    expect(within(dialog()).getByRole("heading", { name: SETUP_QUESTION })).toBeInTheDocument();
   });
 
-  it("starts on the server step when a server is already saved", () => {
-    setup({ serverUrl: "https://relay.example.com" });
+  it("yes leads to signing in, and Back returns to the question", async () => {
+    setup({ serverUrl: "https://relay.example.com", relayConn: OK_CONN("https://relay.example.com") });
     const { dialog } = renderWizard();
-    expect(within(dialog()).getByLabelText("Relay address")).toHaveValue(
-      "https://relay.example.com",
-    );
+    await userEvent.click(within(dialog()).getByRole("button", { name: /^Yes/ }));
+    expect(within(dialog()).getByText(/On your other device/)).toBeInTheDocument();
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Back" }));
+    expect(within(dialog()).getByText(SETUP_QUESTION)).toBeInTheDocument();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /^Yes/ }));
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    expect(within(dialog()).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  });
+
+  it("no leads to creating an account, and a wrong answer can be corrected there", async () => {
+    setup({ serverUrl: "https://relay.example.com", relayConn: OK_CONN("https://relay.example.com") });
+    const { dialog } = renderWizard();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /^No/ }));
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    expect(within(dialog()).getByRole("heading", { name: "Create your account" })).toBeInTheDocument();
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Sign in" }));
+    expect(within(dialog()).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Create one" }));
+    expect(within(dialog()).getByRole("heading", { name: "Create your account" })).toBeInTheDocument();
+  });
+
+  it("moves focus into each new step", async () => {
+    setup();
+    const { dialog } = renderWizard();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /^Yes/ }));
+    expect(within(dialog()).getByLabelText("Relay address")).toHaveFocus();
   });
 
   it("starts on turn-on for a signed-in, approved device", () => {
@@ -148,8 +172,7 @@ describe("SyncSetupWizard — resume point", () => {
 describe("SyncSetupWizard — server step", () => {
   it("probes when the field settles and continues once the probe saved the address", async () => {
     setup();
-    const { dialog } = renderWizard();
-    await userEvent.click(within(dialog()).getByRole("button", { name: /Get started/ }));
+    const { dialog } = renderWizard("join");
     const input = within(dialog()).getByLabelText("Relay address");
     await userEvent.type(input, "https://relay.example.com");
     await userEvent.tab();
@@ -157,7 +180,7 @@ describe("SyncSetupWizard — server step", () => {
       expect(useAppStore.getState().probeRelay).toHaveBeenCalledWith("https://relay.example.com"),
     );
     // Not yet: the probe has not come back.
-    expect(within(dialog()).queryByText("Your account")).not.toBeInTheDocument();
+    expect(within(dialog()).queryByRole("heading", { name: "Sign in" })).not.toBeInTheDocument();
 
     // The store's probe resolves + persists (what the real probeRelay does on success).
     act(() => {
@@ -168,13 +191,12 @@ describe("SyncSetupWizard — server step", () => {
     });
     expect(within(dialog()).getByText(/Connected · 42 ms/)).toBeInTheDocument();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
-    expect(within(dialog()).getByText("Your account")).toBeInTheDocument();
+    expect(within(dialog()).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
   });
 
   it("shows the verbatim failure with a use-anyway escape hatch", async () => {
     setup({ serverUrl: "" });
-    const { dialog } = renderWizard();
-    await userEvent.click(within(dialog()).getByRole("button", { name: /Get started/ }));
+    const { dialog } = renderWizard("join");
     await userEvent.type(within(dialog()).getByLabelText("Relay address"), "https://bad.example");
     act(() => {
       useAppStore.setState({
@@ -186,14 +208,14 @@ describe("SyncSetupWizard — server step", () => {
     await userEvent.click(within(dialog()).getByRole("button", { name: /Use this address anyway/ }));
     expect(useAppStore.getState().syncConfig.serverUrl).toBe("https://bad.example");
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
-    expect(within(dialog()).getByText("Your account")).toBeInTheDocument();
+    expect(within(dialog()).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
   });
 });
 
 describe("SyncSetupWizard — sign in", () => {
   function atAccount() {
     setup({ serverUrl: "https://relay.example.com", relayConn: OK_CONN("https://relay.example.com") });
-    const w = renderWizard();
+    const w = renderWizard("join");
     return w;
   }
 
@@ -222,6 +244,24 @@ describe("SyncSetupWizard — sign in", () => {
     expect(await within(dialog()).findByText("Approve this device")).toBeInTheDocument();
     expect(within(dialog()).getByText("AAAA-BBBB-CCCC-DDDD")).toBeInTheDocument();
     expect(within(dialog()).getByText(/On Work Laptop, open Settings/)).toBeInTheDocument();
+    // An address taken with "Use this address anyway" has now answered.
+    expect(useAppStore.getState().resetProbe).toHaveBeenCalled();
+  });
+
+  it("a refused sign-in says what failed and why", async () => {
+    const { dialog } = atAccount();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_login_finish") throw "relay error 401: invalid credentials";
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "wrong");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
+    expect(await within(dialog()).findByText("Couldn't sign in")).toBeInTheDocument();
+    expect(within(dialog()).getByText("relay error 401: invalid credentials")).toBeInTheDocument();
   });
 
   it("after a recovery sign-in, offers a new password before moving on", async () => {
@@ -312,9 +352,8 @@ describe("SyncSetupWizard — sign in", () => {
 describe("SyncSetupWizard — create account", () => {
   it("forces the recovery code to be acknowledged and typed back before finishing", async () => {
     setup({ serverUrl: "https://relay.example.com", relayConn: OK_CONN("https://relay.example.com") });
-    const { dialog, onOpenChange } = renderWizard();
+    const { dialog, onOpenChange } = renderWizard("create");
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
-    await userEvent.click(within(dialog()).getByRole("tab", { name: "Create account" }));
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "sync_signup")
         return { recoveryCode: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", deviceFingerprint: "AAAABBBBCCCCDDDD" };
@@ -372,7 +411,40 @@ describe("SyncSetupWizard — approval step", () => {
   });
 });
 
+describe("SyncSetupWizard — approval can't be checked", () => {
+  it("doesn't take an empty device list for an approval, and offers signing in again", async () => {
+    setup({
+      serverUrl: "https://relay.example.com",
+      email: "user@example.com",
+      status: makeStatus({ roster: [{ ...SELF, pending: true }, PEER] }),
+    });
+    const { dialog } = renderWizard();
+    act(() => {
+      useAppStore.setState({
+        syncStatus: makeStatus({ roster: [], lastError: "relay error 401: token expired" }),
+      });
+    });
+    expect(within(dialog()).queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
+    expect(within(dialog()).getByText("relay error 401: token expired")).toBeInTheDocument();
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Sign in again" }));
+    expect(within(dialog()).getByLabelText("Email")).toHaveValue("user@example.com");
+  });
+});
+
 describe("SyncSetupWizard — expired session re-login", () => {
+  it("doesn't turn sync on by itself where it was off", async () => {
+    setup({ serverUrl: "https://relay.example.com", email: "user@example.com", status: makeStatus({ roster: [], lastError: "relay error 401" }) });
+    const { dialog } = renderWizard("sign-in");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_login_finish") return makeStatus();
+      return null;
+    });
+    await signInAgain(dialog);
+    expect(await within(dialog()).findByRole("button", { name: "Turn on sync" })).toBeInTheDocument();
+    expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
+  });
+
   async function signInAgain(dialog: () => HTMLElement) {
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");

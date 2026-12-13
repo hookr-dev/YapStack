@@ -261,7 +261,9 @@
     --duration-spring: 0ms;
   }
   .animate-presence-pulse,
-  .animate-stroke-draw {
+  .animate-stroke-draw,
+  .onboarding-slide-forward,
+  .onboarding-slide-backward {
     animation: none;
   }
 }

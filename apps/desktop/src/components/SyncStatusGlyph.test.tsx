@@ -45,7 +45,7 @@ function baseStatus(over: Partial<SyncStatus> = {}): SyncStatus {
     pendingEntries: 0,
     pendingBytes: 0,
     ackedThisSession: 0,
-    lastSuccess: null,
+    lastSuccess: new Date().toISOString(),
     pullBehind: 0,
     cryptoQuarantined: 0,
     audioUploadOutstanding: 0,

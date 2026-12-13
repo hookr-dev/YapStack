@@ -9,6 +9,7 @@ import { EVENTS, emitEvent, type BubbleState, type DictationStateEvent } from "@
 import type { useAppStore } from "@/stores/appStore";
 import { seededLibrary, type Library } from "./library";
 import { EmitOnMount } from "./EmitOnMount";
+import { SYNC_STATES } from "./sync-states";
 
 type AppState = ReturnType<typeof useAppStore.getState>;
 
@@ -80,6 +81,7 @@ function showToast(fire: () => void): () => ReactNode {
 const persistent = { duration: Infinity } as const;
 
 export const GALLERY: GalleryGroup[] = [
+  { title: "Sync settings", states: SYNC_STATES },
   {
     title: "Dictation pill",
     states: [
