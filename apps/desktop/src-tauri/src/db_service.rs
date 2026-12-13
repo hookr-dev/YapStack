@@ -106,11 +106,12 @@ impl ManagedConn {
             // CrsqlDb::open already applies busy_timeout + inits cr-sqlite +
             // confirms CRR is callable. We additionally set WAL + foreign keys
             // to match the plugin's sqlx defaults.
-            let db = yapstack_sync::CrsqlDb::open(path).map_err(|e| {
-                rusqlite::Error::SqliteFailure(
+            let db = yapstack_sync::CrsqlDb::open(path).map_err(|e| match e {
+                yapstack_sync::SyncError::Sqlite(e) => e,
+                e => rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
                     Some(format!("cr-sqlite init: {e}")),
-                )
+                ),
             })?;
             apply_pragmas(db.conn())?;
             Ok(Self { inner: db })
@@ -134,6 +135,15 @@ impl ManagedConn {
             &self.inner
         }
     }
+}
+
+/// Whether opening failed because the file's contents are damaged, rather than because it
+/// couldn't be reached.
+pub fn is_damaged(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+    )
 }
 
 /// Apply the pragmas the plugin's sqlx pool applied implicitly:
@@ -1509,8 +1519,9 @@ mod tests {
         let path = dir.path().join("yapstack.db");
         let corrupt = vec![0x5a; 8192];
         std::fs::write(&path, &corrupt).unwrap();
-        let reason = DbService::open(&path).err().unwrap().to_string();
-        assert!(reason.contains("not a database"), "{reason}");
+        let error = DbService::open(&path).err().unwrap();
+        assert_eq!(error.to_string(), "file is not a database");
+        assert!(is_damaged(&error));
         assert_eq!(std::fs::read(&path).unwrap(), corrupt);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }

@@ -766,11 +766,17 @@ pub fn run() {
                     );
                     // SQLite adds the path to some errors; the box already names the folder.
                     let reason = e.to_string().replace(&format!(": {}", db_path.display()), "");
+                    let advice = if db_service::is_damaged(&e) {
+                        "The library file is damaged. If you have a backup of its folder, \
+                         restore that, then open YapStack again."
+                    } else {
+                        "Close any other program that is using its folder, check that the \
+                         disk isn't full, then open YapStack again."
+                    };
                     quit_without_library(
                         app.handle(),
                         format!(
-                            "Close any other program that is using its folder, check that the \
-                             disk isn't full, then open YapStack again.\n\n\
+                            "{advice}\n\n\
                              Folder: {}\n\nReason: {reason}",
                             db_path.parent().unwrap_or(&db_path).display()
                         ),
