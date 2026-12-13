@@ -32,11 +32,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   PROVIDER_KINDS,
+  isFixedCloudAddress,
   uniqueProviderLabel,
   type AIProviderKind,
   type Provider,
 } from "@/lib/ai";
-import { choiceUsesProvider, moveChoice } from "@/lib/ai-config";
+import { choiceUsesProvider, moveChoice, reservedLabels } from "@/lib/ai-config";
 import { moveChatContextModelRefs } from "@/lib/db";
 import { formatRelativeTime } from "@/lib/utils";
 import { checkProvider, useCheckingProviders } from "@/hooks/useProviderCheck";
@@ -48,6 +49,7 @@ import { catalogueFor } from "@/lib/model-catalogue";
 import { ProviderMark } from "./ProviderMark";
 import { ConnectGallery } from "./ConnectGallery";
 import { USAGE_ROWS } from "./useModelTest";
+import { REMOVED_NAME_IN_USE, useStoredChoices } from "./useStoredChoices";
 
 /** Providers that are on first, then the ones turned off in Connect's kind order. */
 function sortedProviders(providers: Provider[]): Provider[] {
@@ -212,10 +214,17 @@ export function ProvidersList({ onConnect }: { onConnect: (request: ConnectReque
                 onClick={() => {
                   const { settings, updateSettings } = useAppStore.getState();
                   const config = settings.aiConfig;
+                  const { id, kind, label, baseUrl } = removing.provider;
                   updateSettings({
                     aiConfig: {
                       ...config,
-                      providers: config.providers.filter((p) => p.id !== removing.provider.id),
+                      providers: config.providers.filter((p) => p.id !== id),
+                      removedAtOtherAddress: [
+                        ...(config.removedAtOtherAddress ?? []).filter(
+                          (r) => r.kind !== kind || r.label !== label,
+                        ),
+                        ...(isFixedCloudAddress(kind, baseUrl) ? [] : [{ kind, label }]),
+                      ],
                     },
                   });
                   setRemoving(null);
@@ -377,9 +386,13 @@ function RenameDialog({
   const [label, setLabel] = useState(provider.label);
   const kindName = PROVIDER_KINDS[provider.kind].name;
   const trimmed = label.trim();
-  const taken =
-    trimmed !== "" && uniqueProviderLabel(providers, provider.kind, trimmed, provider.id) !== trimmed;
+  const aiConfig = useAppStore((s) => s.settings.aiConfig);
+  const choices = useStoredChoices();
   const changed = trimmed !== "" && trimmed !== provider.label;
+  const reserved = reservedLabels(aiConfig, choices ?? [], provider.kind, provider.baseUrl);
+  const taken =
+    changed &&
+    uniqueProviderLabel(providers, provider.kind, trimmed, provider.id, reserved) !== trimmed;
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -388,7 +401,7 @@ function RenameDialog({
           className="contents"
           onSubmit={(e) => {
             e.preventDefault();
-            if (changed && !taken) onRename(trimmed);
+            if (changed && !taken && choices !== null) onRename(trimmed);
           }}
         >
           <DialogHeader>
@@ -407,7 +420,9 @@ function RenameDialog({
             />
             {taken ? (
               <p className="text-xs text-destructive">
-                Another {kindName} provider already uses this name.
+                {providers.some((p) => p.kind === provider.kind && p.label === trimmed)
+                  ? `Another ${kindName} provider already uses this name.`
+                  : REMOVED_NAME_IN_USE}
               </p>
             ) : (
               changed && (
@@ -421,7 +436,7 @@ function RenameDialog({
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={!changed || taken}>
+            <Button type="submit" size="sm" disabled={!changed || taken || choices === null}>
               Rename
             </Button>
           </DialogFooter>

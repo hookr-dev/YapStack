@@ -12,8 +12,9 @@ import {
 } from "@/test/tauri-mocks";
 import { DEFAULT_AI_CONFIG, type AIConfig, type ModelRef } from "@/lib/ai";
 
-const { moveMock, fetchMock, testMock } = vi.hoisted(() => ({
+const { moveMock, chatRefsMock, fetchMock, testMock } = vi.hoisted(() => ({
   moveMock: vi.fn(),
+  chatRefsMock: vi.fn(),
   fetchMock: vi.fn(),
   testMock: vi.fn(),
 }));
@@ -35,12 +36,13 @@ vi.mock("@/lib/ai", async () => {
 });
 vi.mock("@/lib/db", async () => {
   const actual = await vi.importActual<typeof import("@/lib/db")>("@/lib/db");
-  return { ...actual, moveChatContextModelRefs: moveMock };
+  return { ...actual, moveChatContextModelRefs: moveMock, listChatContextModelRefs: chatRefsMock };
 });
 
 import { DEFAULT_DICTATION_SLOTS, useAppStore } from "@/stores/appStore";
 import { checkProvider } from "@/hooks/useProviderCheck";
 import { resolveModel } from "@/lib/ai-config";
+import { buildInsight } from "@/lib/insights";
 import { ProvidersSection } from "./ProvidersSection";
 import { OPENAI_LIKE_MODELS } from "@/test/fixtures/openai-like-models";
 
@@ -78,6 +80,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   Element.prototype.scrollIntoView = vi.fn();
   moveMock.mockResolvedValue(undefined);
+  chatRefsMock.mockResolvedValue([]);
   seed();
 });
 
@@ -465,5 +468,127 @@ describe("Providers list", () => {
     expect(aiConfig.defaultModel).toEqual(WORK);
     expect(aiConfig.usageDefaults.dictation).toEqual(WORK);
     expect(dictation.slots[0]!.model).toEqual(WORK);
+  });
+});
+
+describe("a removed provider's name", () => {
+  const SERVER: ModelRef = { kind: "custom", label: "Custom server", model: "llama3" };
+  const OPENAI: ModelRef = { kind: "openai", label: "OpenAI", model: "gpt-5" };
+
+  /** One provider that `ref` names, used by the default, a slot and an insight. */
+  function seedNamed(ref: ModelRef, baseUrl: string) {
+    seed({
+      providers: [
+        { id: "old", kind: ref.kind, label: ref.label, baseUrl, apiKey: "k", enabled: true, availableModels: [ref.model] },
+      ],
+      defaultModel: ref,
+      usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },
+    });
+    const { settings, updateSettings } = useAppStore.getState();
+    updateSettings({
+      dictation: { ...settings.dictation, slots: [{ ...DEFAULT_DICTATION_SLOTS[1]!, model: ref }] },
+      insights: { ...settings.insights, slots: [{ ...buildInsight("Recap"), model: ref }] },
+    });
+  }
+
+  async function remove(label: string) {
+    await openMenu(label);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Remove…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+  }
+
+  async function connect(kindName: string, fields: { address?: string; key?: string }) {
+    fetchMock.mockResolvedValue(listed(["llama3", "gpt-5"]));
+    await userEvent.click(screen.getByRole("button", { name: `Connect ${kindName}` }));
+    const dialog = screen.getByRole("dialog");
+    if (fields.address) {
+      const advanced = within(dialog).queryByRole("button", { name: "Advanced" });
+      if (advanced) await userEvent.click(advanced);
+      const address = within(dialog).getByLabelText("Address");
+      await userEvent.clear(address);
+      await userEvent.type(address, fields.address);
+    }
+    if (fields.key) await userEvent.type(within(dialog).getByLabelText(/^API key/), fields.key);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+    await screen.findByRole("dialog", { name: /^Use / });
+  }
+
+  const labels = () => useAppStore.getState().settings.aiConfig.providers.map((p) => p.label);
+
+  function statuses() {
+    const { aiConfig, dictation, insights } = useAppStore.getState().settings;
+    return [
+      resolveModel(aiConfig, { usage: "chat", override: null }).status,
+      resolveModel(aiConfig, { usage: "dictation", choice: dictation.slots[0]!.model }).status,
+      resolveModel(aiConfig, { usage: "insights", choice: insights.slots[0]!.model }).status,
+    ];
+  }
+  const ALL_UNAVAILABLE = ["unavailable", "unavailable", "unavailable"];
+
+  it("isn't given to a new custom server while choices still name it", async () => {
+    seedNamed(SERVER, "http://10.0.0.5:8000/v1");
+    render(<ProvidersSection />);
+    await remove("Custom server");
+    await connect("Custom server", { address: "https://api.example.com/v1", key: "k2" });
+
+    expect(labels()).toEqual(["Custom server (2)"]);
+    expect(statuses()).toEqual(ALL_UNAVAILABLE);
+  });
+
+  it("isn't given to a new provider while only a chat names it", async () => {
+    seed({ ...CONFIG, providers: [], defaultModel: null });
+    chatRefsMock.mockResolvedValue([SERVER]);
+    render(<ProvidersSection />);
+    await connect("Custom server", { address: "https://api.example.com/v1" });
+    expect(labels()).toEqual(["Custom server (2)"]);
+  });
+
+  it("comes back with the same cloud provider at its own address", async () => {
+    seedNamed(OPENAI, "https://api.openai.com/v1");
+    render(<ProvidersSection />);
+    await remove("OpenAI");
+    expect(statuses()).toEqual(ALL_UNAVAILABLE);
+    await connect("OpenAI", { key: "sk-new" });
+
+    expect(labels()).toEqual(["OpenAI"]);
+    expect(statuses()).toEqual(["ready", "ready", "ready"]);
+  });
+
+  it("isn't given to a cloud provider connected at an edited address", async () => {
+    seedNamed(OPENAI, "https://api.openai.com/v1");
+    render(<ProvidersSection />);
+    await remove("OpenAI");
+    await connect("OpenAI", { address: "https://proxy.example.com/v1", key: "k" });
+
+    expect(labels()).toEqual(["OpenAI (2)"]);
+    expect(statuses()).toEqual(ALL_UNAVAILABLE);
+  });
+
+  it("isn't given back when the removed cloud provider was at an edited address", async () => {
+    seedNamed(OPENAI, "https://proxy.example.com/v1");
+    render(<ProvidersSection />);
+    await remove("OpenAI");
+    await connect("OpenAI", { key: "sk-new" });
+
+    expect(labels()).toEqual(["OpenAI (2)"]);
+    expect(statuses()).toEqual(ALL_UNAVAILABLE);
+  });
+
+  it("can't be taken by renaming another provider", async () => {
+    seedNamed(SERVER, "http://10.0.0.5:8000/v1");
+    const { settings, updateSettings } = useAppStore.getState();
+    const other = { ...settings.aiConfig.providers[0]!, id: "other", label: "Other" };
+    updateSettings({ aiConfig: { ...settings.aiConfig, providers: [other] } });
+    render(<ProvidersSection />);
+    await openMenu("Other");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+    const name = screen.getByLabelText("Name");
+    await userEvent.clear(name);
+    await userEvent.type(name, "Custom server");
+
+    expect(
+      screen.getByText("Model choices still use this name for a provider you removed."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rename" })).toBeDisabled();
   });
 });
