@@ -612,8 +612,29 @@ const prepareCalls = () =>
     .mock.calls.filter(([cmd]) => cmd === "audio_prepare_part")
     .map(([, args]) => (args as Record<string, unknown>)?.partId);
 
+/** Under `vi.useFakeTimers`: step virtual time (flushing promises and React work in
+ *  `act`) until `done()` holds. Bounded by step count, never by wall-clock, so a slow
+ *  machine takes longer but cannot fail. RTL's `findBy`/`waitFor` must not be used here —
+ *  they poll on the (faked) setTimeout. */
+async function pumpUntil(label: string, done: () => boolean, stepMs = 50, maxSteps = 200) {
+  for (let i = 0; i < maxSteps; i++) {
+    if (done()) return;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(stepMs);
+    });
+  }
+  if (!done()) throw new Error(`pumpUntil: "${label}" not reached after ${maxSteps} steps`);
+}
+
 describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("arms the fetch BY ITSELF when a synced session with missing audio opens", async () => {
+    // Virtual time (see `pumpUntil`): the progress bar lands behind the probe, the first
+    // prepare tick and the label debounce, which a wall-clock `findBy*` budget can lose.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
     mockSyncInvoke({ p0: { state: "fetching", received: 25, total: 100 } });
     openCompleted([makePart()]);
@@ -624,9 +645,9 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
     );
 
     // No click: the progress bar appears on its own and the idle affordance never shows.
-    expect(await screen.findByText("Fetching… 25%")).toBeInTheDocument();
+    await pumpUntil("Fetching… 25%", () => screen.queryByText("Fetching… 25%") !== null);
     expect(screen.queryByText(/click to fetch/)).not.toBeInTheDocument();
-    await waitFor(() => expect(prepareCalls()).toContain("p0"));
+    expect(prepareCalls()).toContain("p0");
     // The session view submits in the HIGH class (outranks background dictation prefetches).
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("audio_prepare_part", {
       partId: "p0",
@@ -707,6 +728,12 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
   });
 
   it("cancel (X) suppresses auto-fetch and offers the manual re-start affordance", async () => {
+    // Virtual time, not wall-clock: the Cancel X only appears after the presence probe,
+    // the first prepare tick and the 150ms label debounce, and a `findBy*` 1s budget
+    // raced that chain under a loaded full-suite run. Only setTimeout is faked, so React's
+    // scheduler and promise resolution still run normally; `pumpUntil` steps virtual time
+    // and checks synchronously, so CPU load can no longer change the outcome.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.mocked(commands.audioFilesExist).mockResolvedValue([false]);
     mockSyncInvoke({ p0: { state: "fetching", received: 25, total: 100 } });
     openCompleted([makePart()]);
@@ -715,13 +742,21 @@ describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () =
         <NoteDetailView />
       </TooltipProvider>,
     );
+    await pumpUntil("Fetching… 25%", () => screen.queryByText("Fetching… 25%") !== null);
     // fireEvent (not userEvent): the resizable-panels lib's global pointer handlers
     // are not jsdom-safe, and this interaction only needs the click itself.
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel fetch" }));
-    // Suppressed: back to the idle affordance (auto-fetch must not instantly re-arm).
-    expect(
-      await screen.findByText("Audio is on Windows — click to fetch"),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel fetch" }));
+    // Suppressed: back to the idle affordance, and it STAYS there across several poll
+    // intervals (auto-fetch must not re-arm after a cancel).
+    await pumpUntil("idle fetch affordance", () =>
+      screen.queryByText("Audio is on Windows — click to fetch") !== null,
+    );
+    const preparesAtCancel = prepareCalls().length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(screen.getByText("Audio is on Windows — click to fetch")).toBeInTheDocument();
+    expect(prepareCalls()).toHaveLength(preparesAtCancel);
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("audio_cancel_part", {
       partId: "p0",
     });
