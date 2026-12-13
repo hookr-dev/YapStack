@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **YapStack tells you when it can't open your library.** If the library is damaged, unreadable or held by another program, the app used to crash at launch. Now a message says what to try, where the library is and why it wouldn't open.
 - **Signing out or turning sync off while it's still being set up now sticks.** Setup carried on in the background, turned sync on anyway and could bring back the account you had just signed out of.
 - **Waiting for approval, or leaving sync off, no longer ends your sign-in.** After 15 minutes the Sync page couldn't check sync any more, and turning sync on failed.
+- **A device you removed says only that.** It could also show "Sync error", and it kept asking your relay every few seconds until its sign-in ran out.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 

@@ -409,6 +409,14 @@ recovery grant** and must be approved anew. Removed peers disappear from the dev
 tiles; a removed device sees "This device was removed" with Sign out (hero when sync is
 off, banner when on) and `sync_enable` refuses it.
 
+With sync on, a removed device stops asking. The app learns of the removal from
+`GET /devices`: each status poll reads it, and so does a drain whose push or pull got a
+403. While the latest list says `revoked`, the drain, audio and SSE lanes hold still and
+the status reports `removed` with no `lastError`; a 403 without that stays an error and is
+retried. Nothing is saved and `sync_enabled` stays as it was, so a wrong list lasts only
+until the next one: the held drain asks again every minute, even with no status poll
+running. When its sign-in can't be renewed either, the drain ends.
+
 **What removal guarantees, honestly.** It is relay-side eviction of that device's
 *tokens*. The removed device keeps what it already synced (retiring its key is vault-key
 rotation, CRYPTO_SPEC §4.4, deferred). If whoever holds it knows the **password**, they
@@ -888,12 +896,11 @@ the approver's dialog.
 the persisted `syncConfig`; neither caller passes `syncingSince` today, so the 2 s motion
 gate is exercised only by its unit test):
 
-`off (signed out)` → `waiting-approval` → `approval-needed` → `off (not enabled)` →
+`off (signed out)` → `removed` → `waiting-approval` → `approval-needed` → `off (not enabled)` →
 `unreachable` (probe failure or drain `unreachable`) → `auth-expired` → `error`
 (phase error or any `lastError`) → `syncing` (motion only past 3 entries or 2 s) →
 `catching-up` (phase or `pullBehind > 0`) → `pending` → `quarantined` (amber "Synced —
-N changes unreadable") → `caught-up` ("Up to date · synced Xm ago"). The `removed` flag
-is rendered by the Sync page alone (§10.1); the derivation does not consume it.
+N changes unreadable") → `caught-up` ("Up to date · synced Xm ago").
 
 The sidebar glyph, badge and status line all render this object. The glyph polls every
 5 s (2 s while syncing or catching up) once the user has ever signed in or enabled
@@ -963,7 +970,7 @@ onboarding completes.
 | I23 | A pending device cannot push or reserve an audio upload; pull stays open (§15.B) | `auth_flow::pending_caller_cannot_push_or_presign_active_can` |
 | I24 | A recovery sign-in enrols the device and lets it re-bootstrap the roster exactly once; the grant never lands on another account's device (§15.A) | `auth_flow::recovery_enrols_device_and_lets_it_rebootstrap_roster_once`, `recovery_cannot_arm_a_grant_on_another_accounts_device` |
 | I25 | A password change needs an active device plus the current `auth_key` or a fresh recovery waiver, keeps `salt_enc`, and revokes every other device's refresh families (§15.C) | `auth_flow::change_password_requires_reauth_or_fresh_recovery_and_keeps_salt` |
-| I26 | Removing a device revokes its access, requires re-authentication, and re-enrols it pending with no grant; the removed device is told so and refuses to enable (§15.D) | `auth_flow::device_removal_revokes_access_and_requires_reapproval`, `device_removal_reauth_and_revoked_row_edges`, `SyncTab.test.tsx` ("a removed device is told so…") |
+| I26 | Removing a device revokes its access, requires re-authentication, and re-enrols it pending with no grant; the removed device is told so and refuses to enable (§15.D) | `auth_flow::device_removal_revokes_access_and_requires_reapproval`, `device_removal_reauth_and_revoked_row_edges`, `SyncTab.test.tsx` ("a removed device is told so…"), `sync::tests::removed_device` |
 | I27 | A password holder cannot mint a token for another device's identity; a sign-in without a valid proof binds no device and cannot write (§15.K) | `auth_flow::password_holder_cannot_impersonate_another_device`, `yapstack-crypto sign::login_pop_message_field_order_and_domain` |
 | I28 | The relay's plaintext roster counter must match the signature-bound one before the client signs anything (§5.4) | `sync.rs` unit test `relay_plaintext_counter_must_match_the_signed_one` |
 | I-NT2 | The full secondary-index set of a freshly migrated non-CRR DB equals the set after cutover plus migrations; a `SyncIndex` migration never stales CRR triggers and refuses every UNIQUE index (§4.3) | `r3_migration::crr_migration_preserves_secondary_indexes`, `db_service` tests `cutover_keeps_the_fresh_index_set`, `v18_restores_the_fresh_index_set_on_a_db_cut_over_without_indexes`, `sync_index_*` |
@@ -1132,6 +1139,7 @@ bump. The AAD binding is not relaxed.
 |---|---|---|
 | Drain interval / write-kick debounce | 5 s / 400 ms | `sync.rs` |
 | SSE reconnect backoff | 1 s → 30 s | `sync.rs` |
+| Device-list recheck while removed | 60 s | `sync.rs` |
 | Audio uploader idle interval / backfill stagger | 8 s / 30 s | `sync.rs` |
 | Failure surfacing threshold | 2 consecutive cycles | `sync.rs` |
 | Status poll (glyph) / approval poll | 5 s (2 s active) / 3 s | `SyncStatusGlyph.tsx`, `SyncSetupWizard.tsx` |

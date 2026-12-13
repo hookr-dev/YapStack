@@ -33,6 +33,7 @@ const SYNC_MOTION_MS = 2000;
  *  `quarantined` added for the §11.3 crypto-quarantine honesty fix). */
 export type SyncDisplayState =
   | "off"
+  | "removed"
   | "waiting-approval"
   | "approval-needed"
   | "caught-up"
@@ -94,7 +95,7 @@ function hostOf(url: string): string {
 
 /**
  * Derive the one display object every sync surface renders. Precedence (binding,
- * plan §1b + R12 + §11.3 crypto-quarantine): off → waiting-approval → approval-needed →
+ * plan §1b + R12 + §11.3 crypto-quarantine): off → removed → waiting-approval → approval-needed →
  * unreachable → auth-expired → error →
  * syncing (push) → catching-up (pull behind) → pending → { caught-up | quarantined }.
  * Connection failure short-circuits BEFORE any sync phase, "catching up" outranks "up to
@@ -122,6 +123,18 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
 
   // 1. Signed out — nothing to say.
   if (!signedIn) return off;
+
+  // 1a. Another device removed this one. Nothing else is worth saying until it signs in again.
+  if (status?.removed) {
+    return {
+      state: "removed",
+      label: "Device removed",
+      tone: "amber",
+      icon: "device-alert",
+      motion: false,
+      tooltip: "This device was removed from your account",
+    };
+  }
 
   // 1b. The device-approval ceremony (§7.5) outranks every sync state, including "off":
   //     it is the one moment a person is standing at another machine waiting on this one.

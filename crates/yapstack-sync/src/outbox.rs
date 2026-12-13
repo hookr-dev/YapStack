@@ -142,6 +142,16 @@ impl DrainReport {
             || matches!(self.pull_error, Some(SyncError::Unauthorized))
     }
 
+    /// True when the relay refused either direction (403): this device was removed, or
+    /// something else is wrong.
+    #[must_use]
+    pub fn is_forbidden(&self) -> bool {
+        [&self.push_error, &self.pull_error]
+            .into_iter()
+            .flatten()
+            .any(SyncError::is_forbidden)
+    }
+
     /// The first non-fatal transport error observed this cycle (push preferred over pull),
     /// for the caller to surface. `None` when both directions were clean.
     pub fn first_transport_error(&self) -> Option<&SyncError> {
