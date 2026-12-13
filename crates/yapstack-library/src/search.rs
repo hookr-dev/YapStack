@@ -392,6 +392,8 @@ mod tests {
             "Remember the format review",
             "remember the export format review",
         );
+        fx.note_only("reminder", "Reminder", "2026-12-02 11:00:00");
+        fx.exec("UPDATE dictation_history SET session_id = 'reminder' WHERE id = 'noted'");
         fx
     }
 

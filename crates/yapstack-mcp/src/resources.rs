@@ -500,6 +500,13 @@ mod tests {
             "Sent to Sam",
             "sent to sam",
         );
+        fx.dictation(
+            "deleted-note",
+            "new-note",
+            "2026-12-02 11:00:00",
+            "Call the clinic",
+            "call the clinic",
+        );
         let view = View {
             hidden_folders: vec!["p".into()],
             ..View::default()
@@ -518,12 +525,18 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !day.text.contains("Doctor") && !day.text.contains("Sam"),
+            ["Doctor", "Sam", "clinic"]
+                .iter()
+                .all(|w| !day.text.contains(w)),
             "{}",
             day.text
         );
         let recent = read(&lib, &view, &ResourceUri::RecentDictations).unwrap();
-        assert!(!recent.text.contains("Sam"), "{}", recent.text);
+        assert!(
+            !recent.text.contains("Sam") && !recent.text.contains("clinic"),
+            "{}",
+            recent.text
+        );
     }
 
     #[test]

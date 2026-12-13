@@ -80,7 +80,7 @@ The local `yapstack.db` schema (ADR 0014). Pure Rust on `rusqlite`; no Tauri. De
 
 ### yapstack-library
 Read-only queries over `yapstack.db` for processes other than the app (ADR 0009). Every call opens its own connection through `open_read_only`, with a 2 s busy timeout and a 3 s call budget, and drops it before returning. It refuses to open during the sync cutover swap.
-- `view.rs` — `View`: the kinds a client sees, whether pasted or copied dictations and raw dictation text are included, and hidden folders with their descendants. Applied as SQL predicates inside every query.
+- `view.rs` — `View`: the kinds a client sees, whether pasted or copied dictations and raw dictation text are included, and hidden folders with their descendants. While any folder is hidden, a note dictation whose session is gone is hidden too. Applied as SQL predicates inside every query.
 - `sessions.rs`, `search.rs`, `transcript.rs`, `notes.rs`, `dictations.rs`, `status.rs` — the bounded, paged queries. Search goes through the FTS5 tables; `EXPLAIN QUERY PLAN` tests pin index use.
 - `time.rs` — `Window`: `when` keywords and ISO bounds in local time, echoed back with each result.
 - `markdown.rs` — note HTML to Markdown; segment pills become `[seg:ID]`.
