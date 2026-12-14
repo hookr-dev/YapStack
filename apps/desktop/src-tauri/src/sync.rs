@@ -5718,6 +5718,7 @@ async fn http_get_roster(session: &Session) -> Result<RosterFetchResponse, Strin
     send_json(
         reqwest::Client::new()
             .get(&url)
+            .timeout(Duration::from_secs(30))
             .bearer_auth(&session.bearer),
     )
     .await

@@ -98,6 +98,7 @@ async fn post_decline(session: &Session, client_id: Uuid, request_id: Uuid) -> R
     let url = format!("{}/devices/decline", base_url(&session.server_url));
     let resp = reqwest::Client::new()
         .post(&url)
+        .timeout(Duration::from_secs(30))
         .bearer_auth(&session.bearer)
         .json(&serde_json::json!({ "client_id": client_id, "request_id": request_id }))
         .send()
@@ -132,7 +133,7 @@ pub(super) async fn decline_device(
     }
     if on_saved_list(&session, fingerprint)? {
         return Err(
-            "This device is on your signed device list, so it can't be declined. Remove it \
+            "That device is on your signed device list, so it can't be declined. Remove it \
              instead."
                 .to_string(),
         );
@@ -207,6 +208,16 @@ pub(super) fn clear_declined(server_url: &str, email: &str) -> Result<(), String
 }
 
 const DECLINED_PREFIX: &str = "declined-v1:";
+
+/// Forgetting an account on this device also forgets that it was declined there and which
+/// devices it noticed.
+pub(super) fn forget_notices(server_url: &str, email: &str) -> Result<(), String> {
+    clear_declined(server_url, email)?;
+    store_delete(
+        &account_entry(ADDED_PREFIX, server_url, email),
+        DELETE_REASON_OVERWRITE,
+    )
+}
 
 /// The relay refused a renewal. If it says the request was declined, and the signed list
 /// doesn't hold this device's own key, remember that.
@@ -306,6 +317,10 @@ pub(super) fn note_added(
 
 pub(super) fn dismiss_added(fingerprint: &str) -> Result<(), String> {
     let s = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    // Under the lock that saving a list takes, so a notice noted meanwhile isn't lost.
+    let _guard = session_store_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut added = added_devices(&s)?;
     added.retain(|a| a.fingerprint != fingerprint);
     store_added(&s, &added)
@@ -315,13 +330,26 @@ pub(super) fn dismiss_added(fingerprint: &str) -> Result<(), String> {
 /// device added elsewhere is noticed (§15.9). Pairing adds devices that never wait.
 pub(super) struct ListWatch {
     next: Option<Instant>,
+    in_flight: Option<tokio::task::JoinHandle<()>>,
 }
+
+/// A read that takes longer is dropped; the next one is due 15 minutes later.
+const LIST_READ_LIMIT: Duration = Duration::from_secs(60);
 
 pub(super) const LIST_WATCH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 impl ListWatch {
     pub(super) fn new() -> Self {
-        Self { next: None }
+        Self {
+            next: None,
+            in_flight: None,
+        }
+    }
+
+    /// Whether a read is running.
+    #[cfg(test)]
+    pub(super) fn reading(&self) -> bool {
+        self.in_flight.as_ref().is_some_and(|h| !h.is_finished())
     }
 
     /// Whether a read is due now, at the first tick and then every interval.
@@ -333,13 +361,22 @@ impl ListWatch {
         true
     }
 
+    /// Starts a read when one is due and none is running. Never waits on the network, so a
+    /// relay that stops answering can't hold up the sync loop, sign-out or turning sync off.
     pub(super) fn tick(&mut self, rt: &tokio::runtime::Runtime, now: Instant) {
+        if self.in_flight.as_ref().is_some_and(|h| !h.is_finished()) {
+            return;
+        }
         if !self.due(now) {
             return;
         }
-        if let Err(e) = rt.block_on(read_list()) {
-            tracing::warn!("sync: couldn't check the device list: {e}");
-        }
+        self.in_flight = Some(rt.spawn(async {
+            match tokio::time::timeout(LIST_READ_LIMIT, read_list()).await {
+                Ok(Err(e)) => tracing::warn!("sync: couldn't check the device list: {e}"),
+                Err(_) => tracing::warn!("sync: checking the device list took too long"),
+                Ok(Ok(())) => {}
+            }
+        }));
     }
 }
 
