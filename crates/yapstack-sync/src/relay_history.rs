@@ -36,7 +36,7 @@ const CHECK_INTERVAL_MS: i64 = 5 * 60_000;
 /// The sender's identity for one change: `(client_id, client_seq)`.
 type Identity = (Uuid, i64);
 
-fn ensure_tables(conn: &Connection) -> Result<(), SyncError> {
+pub(crate) fn ensure_tables(conn: &Connection) -> Result<(), SyncError> {
     // One checkpoint per hour, the hour's latest.
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS _yapstack_relay_checkpoints (\

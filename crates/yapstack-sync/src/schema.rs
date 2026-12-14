@@ -417,6 +417,8 @@ pub fn ensure_local_tables(conn: &Connection) -> Result<(), SyncError> {
     crate::outbox::ensure_outbox_table(conn)?;
     crate::outbox::ensure_crypto_quarantine_table(conn)?;
     crate::quarantine::ensure_pending_table(conn)?;
+    crate::held::ensure_table(conn)?;
+    crate::relay_history::ensure_tables(conn)?;
     crate::audio::ensure_queue_table(conn)
 }
 
