@@ -532,3 +532,299 @@ fn the_grant_uses_the_entry_on_the_accepted_list() {
     };
     assert!(accepted_from(&list, missing).is_err());
 }
+
+// ----- From the review of #347 -----
+
+fn fail_at(point: Option<&'static str>) {
+    *FAIL_AT.lock().unwrap() = point;
+}
+
+/// The app stops after publishing and before deleting the record: at the next start the
+/// confirmed record is only deleted, and the sign-in keeps working.
+#[tokio::test]
+async fn a_stop_after_publishing_keeps_the_session() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    fail_at(Some("before-delete"));
+    let yes = answer_yes().await;
+    fail_at(None);
+    assert_eq!(yes, Ok(()));
+    assert!(load_staged().unwrap().unwrap().confirmed);
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(
+        load_session().unwrap().unwrap().client_id,
+        Uuid::from_u128(N_ID)
+    );
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    finish();
+}
+
+/// The anchor write fails: nothing is published, and the next start drops the confirmed
+/// record and ends its sign-in.
+#[tokio::test]
+async fn a_failed_anchor_write_publishes_nothing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    fail_at(Some("anchor"));
+    let yes = answer_yes().await;
+    fail_at(None);
+    assert_eq!(yes, Err(YesStopped::PairAgain));
+    assert!(load_session().unwrap().is_none(), "not published");
+    // The confirmed record left behind doesn't block a new code: it is settled first.
+    let other = pc::TrustedWaiting::start(pc::RelayAddress::from_saved(&url).unwrap()).unwrap();
+    read_code(&other.code().to_text()).await.unwrap();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["t-refresh-2"]);
+    forget_pairings().await;
+    finish();
+}
+
+#[tokio::test]
+async fn yes_moves_the_anchor_forward() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    // The other computer, in this same process, saved the list too: start from nothing.
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    answer_yes().await.unwrap();
+    let anchor = saved_list::load_account_anchor(&url, EMAIL)
+        .unwrap()
+        .expect("anchor saved");
+    assert_eq!(anchor.roster_counter, 5);
+    let own = sha256_fingerprint(&public_key(&N_SEED));
+    assert!(anchor.members.unwrap().iter().any(|m| m.fingerprint == own));
+    drop(relay);
+    finish();
+}
+
+/// The record changes while Yes renews: the renewed sign-in isn't put into another record.
+#[tokio::test]
+async fn a_record_replaced_during_the_renewal_isnt_used() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    relay.lock().unwrap().hold = Some(("POST /auth/refresh", Duration::from_millis(1500)));
+    let yes = tokio::spawn(answer_yes());
+    for _ in 0..100 {
+        if relay.lock().unwrap().held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let mut other = load_staged().unwrap().unwrap();
+    other.session.refresh_token = Some("another-refresh".into());
+    write_staged(&other).unwrap();
+    assert_eq!(yes.await.unwrap(), Err(YesStopped::PairAgain));
+    settle().await;
+    assert!(load_session().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["t-refresh-2"]);
+    let left = load_staged().unwrap().unwrap();
+    assert_eq!(
+        left.session.refresh_token.as_deref(),
+        Some("another-refresh")
+    );
+    assert!(!left.confirmed);
+    finish();
+}
+
+/// A confirmed record isn't asked about again, and Yes doesn't renew it.
+#[tokio::test]
+async fn a_confirmed_record_is_not_asked_again() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    let mut r = load_staged().unwrap().unwrap();
+    r.confirmed = true;
+    write_staged(&r).unwrap();
+    assert!(staged_question().is_none());
+    assert_eq!(answer_yes().await, Err(YesStopped::PairAgain));
+    assert!(relay.lock().unwrap().renewals.is_empty());
+    finish();
+}
+
+/// A sign-in that takes the list the person accepted after a restore drops the record too.
+#[tokio::test]
+async fn the_restore_prompt_sign_in_drops_the_staged_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (_, t) = staged_at(&url).await;
+    let mut anchor = saved_list::load_account_anchor(&url, EMAIL)
+        .unwrap()
+        .unwrap();
+    anchor.roster_counter = 9;
+    saved_list::store_account_anchor(&url, EMAIL, &anchor).unwrap();
+    let list = relay.lock().unwrap().list.clone().unwrap().0;
+    assert!(saved_list::store_signed_in(&t, &list, false).is_err());
+    assert!(
+        load_staged().unwrap().is_some(),
+        "a refused sign-in keeps it"
+    );
+    saved_list::accept_refused_list(false).unwrap();
+    saved_list::store_signed_in(&t, &list, false).unwrap();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+    finish();
+}
+
+/// At start, the live session is the published one only with the same tenant, address and
+/// email as well as the same device id.
+#[tokio::test]
+async fn at_start_the_same_sign_in_means_the_same_account() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    let mut r = load_staged().unwrap().unwrap();
+    r.confirmed = true;
+    let staged = r.session.clone();
+    write_staged(&r).unwrap();
+    let mut live = staged.clone();
+    live.tenant_id = Uuid::from_u128(OTHER_TENANT);
+    store_session(&live).unwrap();
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none(), "another tenant");
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+
+    write_staged(&r).unwrap();
+    let mut live = staged.clone();
+    live.email = "someone-else@example.test".into();
+    store_session(&live).unwrap();
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none(), "another email");
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh", "n-refresh"]);
+
+    write_staged(&r).unwrap();
+    let mut live = staged;
+    live.server_url = "http://elsewhere.test".into();
+    store_session(&live).unwrap();
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none(), "another address");
+    assert_eq!(
+        relay.lock().unwrap().signed_out,
+        ["n-refresh", "n-refresh", "n-refresh"]
+    );
+    finish();
+}
+
+#[tokio::test]
+async fn at_start_an_unreadable_record_is_deleted() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    write_unreadable_staged();
+    assert!(load_staged().is_err());
+    assert!(has_staged(), "counts until it is settled");
+    apply_start_rules();
+    assert!(matches!(load_staged(), Ok(None)));
+    finish();
+}
+
+/// One pairing attempt through the real identity path, until N stops or stages.
+async fn attempt(url: &str) -> NewPairingDto {
+    let TrustedPairingDto::Showing { code, .. } =
+        start_trusted_at(pc::RelayAddress::from_saved(url).unwrap())
+            .await
+            .unwrap()
+    else {
+        panic!("no code")
+    };
+    let t = load_session().unwrap().unwrap();
+    clear_session().unwrap();
+    read_code(&code).await.unwrap();
+    accept_relay().await.unwrap();
+    let shown = wait_new(|s| {
+        matches!(
+            s,
+            NewPairingDto::Showing { .. } | NewPairingDto::Stopped { .. }
+        )
+    })
+    .await;
+    let number = match shown {
+        NewPairingDto::Showing { number, .. } => number,
+        NewPairingDto::Stopped { reason } => panic!("N stopped: {reason}"),
+        _ => unreachable!(),
+    };
+    store_session(&t).unwrap();
+    wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
+    compare_number(&number).await.unwrap();
+    let (sid, key, _) = awaiting_identity().await.unwrap();
+    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    wait_new(|s| {
+        matches!(
+            s,
+            NewPairingDto::Stopped { .. } | NewPairingDto::Joined { .. }
+        )
+    })
+    .await
+}
+
+/// A device with no id of its own: an attempt that stops after the other computer added it,
+/// then a retry. The retry uses the same id and key, so the list has one entry for it.
+#[tokio::test]
+async fn a_retry_reuses_the_id_made_for_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut r = relay_with_list();
+    r.finish_tenant = Some(OTHER_TENANT);
+    let (url, relay) = serve(r);
+    trusted_at(&url);
+    forget_identity();
+    forget_pairing_identity();
+    forget_pairings().await;
+    let first = attempt(&url).await;
+    assert!(matches!(first, NewPairingDto::Stopped { .. }), "{first:?}");
+    cancel_trusted().await;
+    // The fake relay keeps one set of slots; a new session starts with them empty.
+    {
+        let mut r = relay.lock().unwrap();
+        r.finish_tenant = None;
+        r.slots.clear();
+    }
+    forget_pairings().await;
+    let second = attempt(&url).await;
+    assert!(matches!(second, NewPairingDto::Joined { .. }), "{second:?}");
+    let staged = load_staged().unwrap().unwrap();
+    let list = relay.lock().unwrap().list.clone().unwrap().0;
+    let others: Vec<Uuid> = list
+        .devices
+        .iter()
+        .map(|d| d.client_id)
+        .filter(|id| *id != Uuid::from_u128(1))
+        .collect();
+    assert_eq!(others, [staged.session.client_id], "one entry, reused");
+    assert!(staged.new_identity);
+    // Yes copies it, and the saved pairing id goes.
+    clear_session().unwrap();
+    answer_yes().await.unwrap();
+    assert_eq!(identity_id(), Some(staged.session.client_id));
+    assert!(store_get("pairing-identity-v1").unwrap().is_none());
+    cancel_trusted().await;
+    forget_pairings().await;
+    finish();
+}
+
+/// "No" on a device that had no id drops the id made for pairing: the next attempt makes a
+/// new one.
+#[tokio::test]
+async fn no_drops_the_id_made_for_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(relay_with_list());
+    trusted_at(&url);
+    forget_identity();
+    forget_pairing_identity();
+    forget_pairings().await;
+    let staged = attempt(&url).await;
+    assert!(matches!(staged, NewPairingDto::Joined { .. }), "{staged:?}");
+    assert!(store_get("pairing-identity-v1").unwrap().is_some());
+    clear_session().unwrap();
+    answer_no().await;
+    assert!(store_get("pairing-identity-v1").unwrap().is_none());
+    cancel_trusted().await;
+    forget_pairings().await;
+    finish();
+}

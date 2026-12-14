@@ -613,7 +613,7 @@ pub(super) fn store_signed_in(
         store_session_and_cache_locked(session)?;
         replace_account_anchor(session, roster)?;
         note_added(session, before.as_deref(), &members_of(roster))?;
-        drop_staged_for_sign_in_locked();
+        drop_staged_for_sign_in();
         return clear_declined(&session.server_url, &session.email);
     }
     let anchors = load_anchors(&session.server_url, &session.email)?;
@@ -672,7 +672,7 @@ pub(super) fn store_signed_in(
     store_anchor(session, Some(roster))?;
     note_added(session, before.as_deref(), &members_of(roster))?;
     // A staged pairing doesn't survive a sign-in (CRYPTO_SPEC §15.4).
-    drop_staged_for_sign_in_locked();
+    drop_staged_for_sign_in();
     // A new sign-in is a new request to join (CRYPTO_SPEC §15.10).
     clear_declined(&session.server_url, &session.email)
 }

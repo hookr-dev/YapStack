@@ -340,7 +340,8 @@ const SESSION_ENC_FILENAME: &str = "sync-session.enc";
 // production build may ever remove or replace either session component are an explicit user
 // sign-out and a successful overwrite by a fresh sign-in — nothing on a read/boot path may
 // delete. These are the exhaustive production inventory; any third reason appearing in a log
-// is a regression.
+// is a regression. The staged pairing record (CRYPTO_SPEC §15.4) is not a session component
+// and has its own reason, `pairing_record`.
 
 /// Reason: the user explicitly signed out (`clear_session_wrapped`). Removes BOTH the sealed
 /// file and the wrapping-key entry.
@@ -349,6 +350,10 @@ const DELETE_REASON_SIGN_OUT: &str = "user_sign_out";
 /// Reason: a fresh sign-in overwrote an existing wrapped session (`store_session_wrapped`) —
 /// the sealed file is replaced via atomic rename and the wrapping-key entry via `set_key`.
 const DELETE_REASON_OVERWRITE: &str = "overwrite";
+
+/// Reason: a staged pairing record was answered, dropped or replaced (CRYPTO_SPEC §15.4). It
+/// is never the session itself.
+const DELETE_REASON_PAIRING_RECORD: &str = "pairing_record";
 
 /// Pure resolver for the encrypted at-rest session file path (T029), factored out of
 /// [`session_enc_path`] so the determinism invariant is unit-testable without touching the
@@ -947,8 +952,9 @@ fn set_owner_only(_path: &Path) -> Result<(), String> {
 }
 
 fn remove_session_blob(path: &Path, reason: &str) -> Result<(), String> {
-    // R10 fix 5: name WHY the sealed file is being removed. After fix 1 the only production
-    // caller is sign-out (`user_sign_out`); no read/boot path removes the file. No secrets.
+    // R10 fix 5: name WHY the sealed file is being removed. For the session the only production
+    // caller is sign-out (`user_sign_out`); no read/boot path removes it. The staged pairing
+    // record uses this too, with `pairing_record`. No secrets.
     tracing::info!(sealed_path = %path.display(), reason, "sync: sealed session file remove");
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -1213,7 +1219,7 @@ mod pairing;
 
 #[path = "sync_pairing_staged.rs"]
 mod pairing_staged;
-use pairing_staged::drop_staged_for_sign_in_locked;
+use pairing_staged::drop_staged_for_sign_in;
 
 // ----- In-memory credential cache (T020) -----
 //
@@ -7306,6 +7312,8 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     store_session(&session)?;
     // A new account: its anchor replaces any that this address and email had before.
     replace_account_anchor(&session, &roster)?;
+    // A staged pairing doesn't survive a new account (CRYPTO_SPEC §15.4).
+    drop_staged_for_sign_in();
 
     // The recovery code is displayed once and never persisted (§6.1). base32, ungrouped;
     // the UI groups it 8×4.

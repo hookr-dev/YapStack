@@ -141,8 +141,31 @@ pub(super) fn write_staged(record: &StagedRecord) -> Result<(), String> {
 }
 
 pub(super) fn delete_staged() -> Result<(), String> {
-    remove_session_blob(&staged_path()?, DELETE_REASON_SIGN_OUT)?;
-    store_delete(STAGED_KEY_ENTRY, DELETE_REASON_SIGN_OUT)
+    remove_session_blob(&staged_path()?, DELETE_REASON_PAIRING_RECORD)?;
+    store_delete(STAGED_KEY_ENTRY, DELETE_REASON_PAIRING_RECORD)
+}
+
+/// Test seam: a record that can't be opened.
+#[cfg(test)]
+pub(super) fn write_unreadable_staged() {
+    write_session_blob(&staged_path().unwrap(), b"not a sealed record").unwrap();
+    store_set(STAGED_KEY_ENTRY, &B64.encode([7u8; 32])).unwrap();
+}
+
+/// Test seam: where Yes stops as if the app ended or a write failed.
+#[cfg(test)]
+pub(super) static FAIL_AT: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+fn fails_at(point: &str) -> bool {
+    #[cfg(test)]
+    {
+        *FAIL_AT.lock().unwrap_or_else(|e| e.into_inner()) == Some(point)
+    }
+    #[cfg(not(test))]
+    {
+        let _ = point;
+        false
+    }
 }
 
 /// Whether a record is staged. A record that can't be read counts, so that it isn't
@@ -367,16 +390,26 @@ pub(super) async fn answer_yes() -> Result<(), YesStopped> {
                 client_id: r.session.client_id,
                 device_sk_b64: r.session.device_sk_b64.clone(),
             })?;
+            super::pairing::forget_pairing_identity();
+        }
+        if fails_at("anchor") {
+            return Err("stopped".to_string());
         }
         store_anchor(&r.session, Some(&r.roster))?;
-        store_session_and_cache_locked(&r.session)?;
-        delete_staged()
+        // Publishing is the last step.
+        store_session_and_cache_locked(&r.session)
     })();
     if published.is_err() {
-        // The start-up rules settle a confirmed record: published means it is deleted, and
-        // anything else ends the sign-in.
+        // The start-up rules settle a confirmed record that wasn't published: they drop it
+        // and end its sign-in.
         return Err(YesStopped::PairAgain);
     }
+    if fails_at("before-delete") {
+        return Ok(());
+    }
+    // Signed in now. A record that can't be deleted is deleted at the next start, because its
+    // session is the live one.
+    let _ = delete_staged();
     // A new device that joined is a new request, not a declined one (§15.10).
     let _ = clear_declined(&r.session.server_url, &r.session.email);
     Ok(())
@@ -399,6 +432,10 @@ pub(super) async fn answer_no() {
     let _guard = session_store_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // An id and key made for this pairing go with it; the next attempt makes new ones.
+    if load_staged().ok().flatten().is_some_and(|r| r.new_identity) {
+        super::pairing::forget_pairing_identity();
+    }
     let _ = delete_staged();
 }
 
@@ -443,9 +480,10 @@ pub(super) fn apply_start_rules() {
     }
 }
 
-/// A password sign-in or account recovery replaces a staged pairing: the record is dropped
-/// and its sign-in ended (§15.4). The caller holds `session_store_lock`.
-pub(super) fn drop_staged_for_sign_in_locked() {
+/// A sign-in with the password, a recovery or a new account replaces a staged pairing: the
+/// record is dropped and its sign-in ended (§15.4). Takes no lock, so it can be called with
+/// `session_store_lock` held.
+pub(super) fn drop_staged_for_sign_in() {
     if matches!(load_staged(), Ok(None)) {
         return;
     }

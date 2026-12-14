@@ -9,7 +9,7 @@
 #[cfg(test)]
 use super::pairing_staged::delete_staged;
 use super::pairing_staged::{
-    has_staged, stage, unix_now, StageRefused, StagedQuestionDto, StagedRecord,
+    apply_start_rules, has_staged, stage, unix_now, StageRefused, StagedQuestionDto, StagedRecord,
 };
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1177,6 +1177,8 @@ pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
     if load_session()?.is_some() {
         return Err("Sign out of sync on this device first, then read the code again.".to_string());
     }
+    // A record left by a stop is settled first, as at start.
+    apply_start_rules();
     if has_staged() {
         return Err("Answer the question about the last pairing on this device first.".to_string());
     }
@@ -1209,11 +1211,12 @@ pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
     Ok(dto)
 }
 
-/// The identity N pairs with: its own if it has one, or a new one held in memory.
+/// The identity N pairs with: its own if it has one, or one made for pairing and saved.
 fn pairing_identity() -> Result<PairingIdentity, String> {
     // A key that is there but can't be read is a fault to show, not a reason to become a new
     // device.
     if let Some(id) = load_identity()? {
+        forget_pairing_identity();
         let seed = id
             .seed()
             .map_err(|_| "This device's key couldn't be read.".to_string())?;
@@ -1223,13 +1226,46 @@ fn pairing_identity() -> Result<PairingIdentity, String> {
             existed: true,
         });
     }
+    // An id and key made for an earlier attempt are used again, so that the entry the other
+    // computer added then is reused (§15.4 step 6). They are saved before M3 and kept apart
+    // from the device's identity until Yes.
+    if let Some(json) = store_get(PAIRING_IDENTITY_ENTRY)? {
+        let id: DeviceIdentity = serde_json::from_str(&json)
+            .map_err(|_| "This device's pairing key couldn't be read.".to_string())?;
+        let seed = id
+            .seed()
+            .map_err(|_| "This device's pairing key couldn't be read.".to_string())?;
+        return Ok(PairingIdentity {
+            seed: Zeroizing::new(seed),
+            client_id: id.client_id,
+            existed: false,
+        });
+    }
     let mut seed = Zeroizing::new([0u8; 32]);
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, seed.as_mut());
+    let client_id = Uuid::new_v4();
+    let saved = DeviceIdentity {
+        client_id,
+        device_sk_b64: B64.encode(*seed),
+    };
+    store_set(
+        PAIRING_IDENTITY_ENTRY,
+        &serde_json::to_string(&saved).map_err(|e| e.to_string())?,
+    )?;
     Ok(PairingIdentity {
         seed,
-        client_id: Uuid::new_v4(),
+        client_id,
         existed: false,
     })
+}
+
+/// The id and key made for pairing a device that had none, until Yes copies them.
+const PAIRING_IDENTITY_ENTRY: &str = "pairing-identity-v1";
+
+/// Forget the id and key made for pairing: Yes copied them, No drops them, or the device has
+/// its own.
+pub(super) fn forget_pairing_identity() {
+    let _ = store_delete(PAIRING_IDENTITY_ENTRY, DELETE_REASON_PAIRING_RECORD);
 }
 
 /// Steps 4 to 13, once the person accepted the relay.
