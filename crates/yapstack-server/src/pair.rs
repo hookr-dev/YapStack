@@ -61,7 +61,6 @@ pub async fn open(
     ClientIp(ip): ClientIp,
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let id = session_id(&headers)?;
     if !st.ratelimit.check(auth.tenant_id, &ip) {
         return Err(AppError::RateLimited);
     }
@@ -74,7 +73,7 @@ pub async fn open(
     crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
     crate::auth::require_live_sign_in(&mut tx, &auth).await?;
     // Opened while the rows are still locked, so a password change can't end the sign-in first.
-    st.mailbox.open(id, opener)?;
+    st.mailbox.open(session_id(&headers)?, opener)?;
     tx.commit().await?;
     Ok(Json(serde_json::json!({ "status": "ok" })))
 }
