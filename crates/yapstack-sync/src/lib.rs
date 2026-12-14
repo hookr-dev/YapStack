@@ -25,6 +25,7 @@ pub mod held;
 pub mod outbox;
 pub mod quarantine;
 pub mod relay_history;
+mod relay_reply;
 pub mod schema;
 pub mod snapshot;
 pub mod state;
@@ -84,6 +85,9 @@ pub enum SyncError {
     /// token material (the bearer travels as an HTTP header, not in the error).
     #[error("relay unreachable: {0}")]
     Network(String),
+    /// A reply that doesn't match what was asked. Nothing from it was stored.
+    #[error("The sync server sent a wrong reply: {0}. Nothing from it was used.")]
+    BadReply(String),
     /// The relay answered 409 with its generic `conflict` code. On push that is the G3
     /// signal: the relay holds this `(client_id, client_seq)` under different ciphertext.
     /// Only this positively identified body may trigger the reseed that drops unacked

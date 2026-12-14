@@ -169,6 +169,7 @@ async fn change_at<T: SyncTransport + ?Sized>(
     seq: i64,
 ) -> Result<Option<Identity>, SyncError> {
     let page = transport.pull(seq - 1, 1).await?;
+    crate::relay_reply::check_page(seq - 1, &page)?;
     Ok(page
         .changes
         .first()

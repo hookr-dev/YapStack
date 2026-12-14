@@ -549,6 +549,11 @@ enforces the gate, then the floor. The proof is checked per batch, not per reque
 swapped at the same address without the client ever finding it unreachable is not caught
 until the next respawn. That residual window is accepted.
 
+A reply is checked before anything is stored from it (`relay_reply`): the acks must be exactly
+the changes sent, and a pulled page must run on from the cursor without a gap, end at
+`next_seq`, and not be empty while claiming more. Otherwise the batch or page is refused with
+`SyncError::BadReply`, shown as the connection problem, and asked for again next cycle.
+
 ### 6.4 Pull
 
 `pull_direction` pages `GET /sync/pull` (500 per page), merges **every** changeset,
