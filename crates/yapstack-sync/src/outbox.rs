@@ -1551,6 +1551,59 @@ mod tests {
         db
     }
 
+    /// The desktop's drain loop runs `drain_once` until a stop flag is set, and stopping joins
+    /// it. Against a relay that accepts and never answers, each cycle must give up, so the
+    /// loop sees the flag and stopping returns.
+    #[test]
+    fn a_drain_loop_against_a_silent_relay_stops_when_asked() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let quick = crate::transport::Timeouts {
+            connect: std::time::Duration::from_millis(500),
+            read: std::time::Duration::from_millis(400),
+            upload_idle: std::time::Duration::from_millis(400),
+        };
+        let url = format!("http://{}", crate::transport::timeout_tests::silent_relay());
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (done, finished) = std::sync::mpsc::channel();
+        let flag = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let db = post_cutover_db();
+            let cipher = f1_cipher();
+            let relay = crate::transport::HttpTransport::with_timeouts(url, "t", quick);
+            let (sv, ev) = (SYNC_SCHEMA_VERSION as i32, CRSQLITE_ENGINE_VERSION as i32);
+            let mut cycles = 0;
+            while !flag.load(Ordering::SeqCst) {
+                let report = runtime
+                    .block_on(drain_once(
+                        db.conn(),
+                        &cipher,
+                        &relay,
+                        Uuid::from_u128(1),
+                        sv,
+                        ev,
+                    ))
+                    .unwrap();
+                assert!(
+                    matches!(report.push_error, Some(SyncError::Network(_)))
+                        || matches!(report.pull_error, Some(SyncError::Network(_))),
+                    "{report:?}"
+                );
+                cycles += 1;
+            }
+            let _ = done.send(cycles);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        stop.store(true, Ordering::SeqCst);
+        let cycles = finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the loop never got back to its stop flag");
+        assert!(cycles >= 1);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn never_synced_device_holds_rows_of_a_post_cutover_table_until_the_floor_rises() {
         let db = post_cutover_db();
@@ -2467,7 +2520,7 @@ mod tests {
             use std::sync::atomic::Ordering;
             if self
                 .completeness_fail_remaining
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
                     if n > 0 {
                         Some(n - 1)
                     } else {

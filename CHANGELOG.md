@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- **Sync no longer hangs on a relay that stops answering**, for example after the computer sleeps mid-sync. It gives up after a minute without an answer and tries again later, and signing out or turning sync off no longer waits on it. Large audio uploads and downloads keep going as long as they keep moving.
+
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.
