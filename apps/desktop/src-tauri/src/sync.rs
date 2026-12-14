@@ -275,6 +275,19 @@ struct AccountAnchor {
     roster_counter: i64,
     #[serde(default)]
     roster_fingerprint: Option<String>,
+    /// The devices on that list. Missing in anchors saved by earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    members: Option<Vec<AnchorMember>>,
+    /// Devices that were on a list this install saved and left a later one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<AnchorMember>,
+}
+
+/// A device on a saved list: its key's fingerprint (§7.5.5) and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AnchorMember {
+    fingerprint: String,
+    label: String,
 }
 
 // ----- Credential storage backend (release = OS keychain; debug = local file) -----
@@ -6457,7 +6470,7 @@ pub async fn sync_remove_device(
             }
         })? {
             RosterPutOutcome::Ok(_) => {
-                save_uploaded_list(&mut session, new_counter, &roster_fp)?;
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
                 break;
             }
             RosterPutOutcome::Conflict if attempts < 2 => continue,
@@ -6510,11 +6523,20 @@ pub fn sync_forget_account(server_url: String, email: String) -> Result<(), Stri
 /// After a sign-in was refused because the server's device list is older than or different
 /// from the saved one, the person can say they restored the server from a backup. The next
 /// sign-in to that account then takes exactly that list and saves it as the account's only
-/// baseline. Any other list is still compared as before.
+/// baseline. Any other list is still compared as before. A list that brings back a device
+/// this install saw removed needs `bring_back_removed` (CRYPTO_SPEC §7.4 exception).
 #[tauri::command]
 #[specta::specta]
-pub fn sync_accept_device_list() -> Result<(), String> {
-    accept_refused_list()
+pub fn sync_accept_device_list(bring_back_removed: bool) -> Result<(), String> {
+    accept_refused_list(bring_back_removed)
+}
+
+/// The device list the last sign-in was refused for, compared with the one this device saved:
+/// which devices are new and which come back after they were removed. `None` if there is none.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_refused_device_list() -> Option<RefusedDeviceListDto> {
+    refused_device_list()
 }
 
 /// S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
@@ -7178,7 +7200,7 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     };
     store_session(&session)?;
     // A new account: its anchor replaces any that this address and email had before.
-    replace_account_anchor(&session)?;
+    replace_account_anchor(&session, &roster)?;
 
     // The recovery code is displayed once and never persisted (§6.1). base32, ungrouped;
     // the UI groups it 8×4.
@@ -7336,7 +7358,7 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
         roster_fingerprint: Some(roster_fp),
     };
     // Compared with what this install saved for the account, and saved with its anchor.
-    store_signed_in(&session, first_list)?;
+    store_signed_in(&session, &roster, first_list)?;
     Ok(build_status_dto(&session).await)
 }
 
@@ -7434,7 +7456,7 @@ pub async fn sync_recover(
     // self-admission below cannot complete (an older relay that enrols nothing, a
     // concurrent approval) the user is signed in and the honest state shows — pending
     // (wizard approval step) or "not enrolled" (`sync_enable`).
-    store_signed_in(&session, first_list)?;
+    store_signed_in(&session, &prev_roster, first_list)?;
 
     // A7 recovery re-bootstrap: if this device is not a roster member, admit it ourselves.
     // The verified membership is carried forward verbatim (no eviction), this device is
@@ -7496,7 +7518,7 @@ pub async fn sync_recover(
         .await;
         match put {
             Ok(RosterPutOutcome::Ok(_)) => {
-                save_uploaded_list(&mut session, new_counter, &roster_fp)?;
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
             }
             Ok(RosterPutOutcome::Conflict) => {
                 return Err(
@@ -7686,7 +7708,7 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
             RosterPutOutcome::Ok(_resp) => {
                 // Save the counter this device signed (verified_counter + 1), never the relay's
                 // echoed `resp.counter`, and never below what is saved by then.
-                save_uploaded_list(&mut session, new_counter, &roster_fp)?;
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
                 break;
             }
             // (e) A concurrent approval advanced the counter after our re-anchor. Retry
@@ -11588,6 +11610,8 @@ mod tests {
                     salt_enc_b64: Some(B64.encode(real_salt)),
                     roster_counter: 7,
                     roster_fingerprint: Some("fp".into()),
+                    members: None,
+                    removed: Vec::new(),
                 },
             )
             .unwrap();

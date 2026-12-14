@@ -230,6 +230,16 @@ describe("SyncSetupWizard — sign in", () => {
     let accepted = false;
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_refused_device_list")
+        return {
+          devices: [
+            { name: "Mac Studio", fingerprint: "A", mark: "known" },
+            { name: "Old phone", fingerprint: "B", mark: "new" },
+          ],
+          missing: ["Work Laptop"],
+          savedMembersKnown: true,
+          bringsBackRemoved: false,
+        };
       if (cmd === "sync_accept_device_list") {
         accepted = true;
         return null;
@@ -248,12 +258,79 @@ describe("SyncSetupWizard — sign in", () => {
     expect(
       await within(dialog()).findByText(/restored from a backup. If it wasn't, stop/),
     ).toBeInTheDocument();
+    expect(await within(dialog()).findByText("(not on this device's list)")).toBeInTheDocument();
+    expect(within(dialog()).getByText("Not on it any more: Work Laptop")).toBeInTheDocument();
     await userEvent.click(
       within(dialog()).getByRole("button", { name: "It was restored. Use this list" }),
     );
     await waitFor(() => expect(accepted).toBe(true));
+    expect(invokeMock).toHaveBeenCalledWith("sync_accept_device_list", {
+      bringBackRemoved: false,
+    });
     expect(await within(dialog()).findByText("Approve this device")).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith("sync_login_finish", { password: "hunter22" });
+  });
+
+  it("makes bringing back a removed device an explicit choice", async () => {
+    const { dialog } = atAccount();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_refused_device_list")
+        return {
+          devices: [{ name: "Stolen laptop", fingerprint: "C", mark: "removed" }],
+          missing: [],
+          savedMembersKnown: true,
+          bringsBackRemoved: true,
+        };
+      if (cmd === "sync_login_finish")
+        throw "The device list on your sync server is older than the one this device last checked.";
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
+    expect(await within(dialog()).findByText("(was removed)")).toBeInTheDocument();
+    const use = within(dialog()).getByRole("button", { name: "It was restored. Use this list" });
+    expect(use).toBeDisabled();
+    await userEvent.click(within(dialog()).getByRole("checkbox", { name: /brings back a device/ }));
+    expect(use).toBeEnabled();
+    await userEvent.click(use);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("sync_accept_device_list", {
+        bringBackRemoved: true,
+      }),
+    );
+  });
+
+  it("lets the person forget the account when the server was set up again", async () => {
+    const { dialog } = atAccount();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    let forgotten = false;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: !forgotten };
+      if (cmd === "sync_forget_account") {
+        forgotten = true;
+        return null;
+      }
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    expect(await within(dialog()).findByText("Stopped for your safety")).toBeInTheDocument();
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "The server was set up again" }),
+    );
+    expect(within(dialog()).getByText(/trusts what the server sends/)).toBeInTheDocument();
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "Forget this account on this device" }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("sync_forget_account", {
+      serverUrl: "https://relay.example.com",
+      email: "user@example.com",
+    });
+    expect(await within(dialog()).findByLabelText(/Password for/)).toBeInTheDocument();
   });
 
   it("does not offer it for other sign-in errors", async () => {

@@ -177,7 +177,7 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
 fn signed_in(url: &str, saved: &SignedRoster) {
     let session = session(url, EMAIL, saved);
     store_session(&session).unwrap();
-    persist_account_anchor(&session).unwrap();
+    saved_list::store_anchor(&session, Some(saved)).unwrap();
 }
 
 fn session(url: &str, email: &str, saved: &SignedRoster) -> Session {
@@ -264,6 +264,8 @@ fn anchor(tenant: u128, salt: [u8; 16], saved: &SignedRoster) -> AccountAnchor {
         salt_enc_b64: Some(B64.encode(salt)),
         roster_counter: saved.counter as i64,
         roster_fingerprint: Some(fingerprint_of(saved)),
+        members: None,
+        removed: Vec::new(),
     }
 }
 
@@ -387,7 +389,7 @@ async fn after_a_restore_the_person_can_take_the_servers_list() {
     assert!(load_session_from_store().unwrap().is_none());
 
     // Taken only for the list it was refused for.
-    sync_accept_device_list().unwrap();
+    sync_accept_device_list(false).unwrap();
     relay.lock().unwrap().list = Some(list(9, &[1, 2, 6]));
     assert!(sign_in(&url).await.is_err());
 
@@ -396,14 +398,14 @@ async fn after_a_restore_the_person_can_take_the_servers_list() {
         sign_in(&url).await.is_err(),
         "refused again until accepted again"
     );
-    sync_accept_device_list().unwrap();
+    sync_accept_device_list(false).unwrap();
     sign_in(&url).await.unwrap();
     assert_eq!(saved(&url), both(&list(9, &[1, 2, 4])));
     sync_approve_device(device_fingerprint(3)).await.unwrap();
     assert_eq!(saved(&url), both(&served(&relay)));
     clear_session().unwrap();
     assert!(
-        sync_accept_device_list().is_err(),
+        sync_accept_device_list(false).is_err(),
         "nothing to accept without a refused sign-in"
     );
 }
@@ -604,4 +606,70 @@ async fn a_token_renewed_meanwhile_is_kept() {
         assert_eq!(saved(&url), both(&served(&relay)), "{command}");
     }
     clear_session().unwrap();
+}
+
+/// Before the person takes a refused list, they see its devices: which are new, and which come
+/// back after this device saw them removed. Bringing one back is their explicit choice.
+#[tokio::test]
+async fn the_restore_prompt_shows_what_changes() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2, 3])),
+        ..Default::default()
+    });
+    signed_in(&url, &list(5, &[1, 2, 3]));
+    sync_remove_device(device_fingerprint(3), PASSWORD.into())
+        .await
+        .unwrap();
+    assert_eq!(served(&relay).counter, 6);
+
+    // Restored to before the removal, then changed: device 3 is back, 4 is new, 2 is gone.
+    relay.lock().unwrap().list = Some(list(6, &[1, 3, 4]));
+    clear_session().unwrap();
+    assert!(sign_in(&url).await.is_err());
+    let shown = sync_refused_device_list().expect("a refused list");
+    let marks: Vec<_> = shown
+        .devices
+        .iter()
+        .map(|d| (d.name.as_str(), d.mark))
+        .collect();
+    use saved_list::ServedDeviceMark::{Known, New, Removed};
+    assert_eq!(
+        marks,
+        [
+            ("Device 1", Known),
+            ("Device 3", Removed),
+            ("Device 4", New)
+        ]
+    );
+    assert_eq!(shown.missing, ["Device 2"]);
+    assert!(shown.saved_members_known && shown.brings_back_removed);
+
+    assert!(
+        sync_accept_device_list(false).is_err(),
+        "not without consent"
+    );
+    assert!(sign_in(&url).await.is_err(), "still refused");
+    sync_accept_device_list(true).unwrap();
+    sign_in(&url).await.unwrap();
+    let now = load_account_anchor(&url, EMAIL).unwrap().unwrap();
+    assert_eq!(now.roster_counter, 6);
+    // Device 3 came back by the person's choice; device 2 left this list.
+    let removed: Vec<_> = now.removed.iter().map(|d| d.label.as_str()).collect();
+    assert_eq!(removed, ["Device 2"]);
+    clear_session().unwrap();
+
+    // An anchor from an earlier version doesn't know the saved list's devices.
+    let (url, _relay) = serve(Relay {
+        list: Some(list(4, &[1, 2])),
+        ..Default::default()
+    });
+    store_under(
+        &saved_list::anchor_account_name(&url, EMAIL),
+        &anchor(77, SALT, &list(4, &[1])),
+    );
+    assert!(sign_in(&url).await.is_err());
+    let shown = sync_refused_device_list().unwrap();
+    assert!(!shown.saved_members_known && !shown.brings_back_removed);
+    assert!(shown.devices.iter().all(|d| d.mark == Known) && shown.missing.is_empty());
 }

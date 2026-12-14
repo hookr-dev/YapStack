@@ -245,6 +245,25 @@ export interface SignupResult {
   deviceFingerprint: string;
 }
 
+/** How a device on a refused list compares with the list this device saved. */
+export type ServedDeviceMark = "known" | "new" | "removed";
+
+export interface ServedDevice {
+  name: string;
+  fingerprint: string;
+  mark: ServedDeviceMark;
+}
+
+/** A device list a sign-in was refused for (`sync_refused_device_list`). */
+export interface RefusedDeviceList {
+  devices: ServedDevice[];
+  /** Names on the saved list that are not on this one. */
+  missing: string[];
+  /** False when the saved list's devices aren't known (saved by an earlier version). */
+  savedMembersKnown: boolean;
+  bringsBackRemoved: boolean;
+}
+
 export interface LoginBeginResult {
   /** True when the served `salt_enc` differs from this known device's cached
    *  baseline — a hostile-relay salt-substitution signal (§3.2 C3). The UI
@@ -314,7 +333,17 @@ export const syncCommands = {
 
   /** After a sign-in was refused for the server's device list, take that exact list on the
    *  next sign-in to the same account (a server restored from a backup). */
-  acceptDeviceList: (): Promise<void> => invoke("sync_accept_device_list"),
+  acceptDeviceList: (bringBackRemoved: boolean): Promise<void> =>
+    invoke("sync_accept_device_list", { bringBackRemoved }),
+
+  /** The device list the last sign-in was refused for, compared with the saved one. */
+  refusedDeviceList: (): Promise<RefusedDeviceList | null> =>
+    invoke("sync_refused_device_list"),
+
+  /** Forget what this device remembers about an account (salt, device list). The next
+   *  sign-in to it trusts what the server sends. */
+  forgetAccount: (serverUrl: string, email: string): Promise<void> =>
+    invoke("sync_forget_account", { serverUrl, email }),
 
   /** Change the account password (CRYPTO_SPEC §4.3 / A9, SYNC_SPEC §5.6). `currentPassword`
    *  is required unless this device signed in with the recovery code in the last 15

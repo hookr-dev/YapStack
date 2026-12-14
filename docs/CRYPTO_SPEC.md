@@ -753,6 +753,18 @@ it on bootstrap; it cannot forge it (no vault key).
   `wrapped_vault_key_*` whose embedded `epoch` (§4.2) is **lower** than the roster's
   `vault_key_epoch` — this is the **wrapped-vault-key freshness / anti-rollback**
   guard: a malicious server cannot serve a pre-rotation wrapped vault key.
+- **A different roster at the cached `counter` is rejected like an older one.** Two
+  rosters with one counter can't both be the history this device saw.
+
+> **Exception: a restore the user confirms.** A relay restored from a backup serves an
+> older roster, or a different one at the cached counter. A client that refuses a roster
+> at sign-in MAY let the user accept exactly that roster, once, after showing its devices
+> and marking those that are not on the cached roster and those this device saw removed.
+> A roster that brings back a removed device needs a separate, explicit confirmation. The
+> accepted roster replaces the cached baseline. **Cost:** for that one decision the
+> anti-rollback guarantee rests on the user's knowledge that the relay was restored. A
+> relay that lies about a restore, and a user who believes it, can re-admit a removed
+> device that still holds the vault key, which the relay could not do without the user.
 
 > **C2 — first-bootstrap has no baseline: TOFU (LOCKED, documented).** The client
 > rollback rejects above compare against a **locally-cached** highest

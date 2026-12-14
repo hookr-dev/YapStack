@@ -185,13 +185,65 @@ pub(super) fn clear_account_anchor(server_url: &str, email: &str) -> Result<(), 
     Ok(())
 }
 
-fn store_anchor(s: &Session) -> Result<(), String> {
+fn members_of(roster: &SignedRoster) -> Vec<AnchorMember> {
+    roster
+        .devices
+        .iter()
+        .map(|d| AnchorMember {
+            fingerprint: B64
+                .decode(d.ed25519_pub.as_bytes())
+                .map(|key| sha256_fingerprint(&key))
+                .unwrap_or_else(|_| d.ed25519_pub.clone()),
+            label: d.label.clone(),
+        })
+        .collect()
+}
+
+/// The members and removed devices of the furthest saved list of `tenant`, if they are known.
+fn saved_members(
+    server_url: &str,
+    email: &str,
+    tenant: Option<Uuid>,
+) -> Result<(Option<Vec<AnchorMember>>, Vec<AnchorMember>), String> {
+    let best = load_anchors(server_url, email)?
+        .into_iter()
+        .filter(|a| tenant.is_none_or(|t| a.tenant_id == t))
+        .max_by_key(|a| (a.roster_counter, a.members.is_some()));
+    Ok(best.map(|a| (a.members, a.removed)).unwrap_or_default())
+}
+
+fn without(list: Vec<AnchorMember>, members: &[AnchorMember]) -> Vec<AnchorMember> {
+    list.into_iter()
+        .filter(|d| !members.iter().any(|m| m.fingerprint == d.fingerprint))
+        .collect()
+}
+
+/// Write the canonical anchor from `s`. With the list it saves, the members are kept and a
+/// device that left them is remembered as removed. Without, both stay as they were.
+pub(super) fn store_anchor(s: &Session, roster: Option<&SignedRoster>) -> Result<(), String> {
+    let (old_members, old_removed) = saved_members(&s.server_url, &s.email, Some(s.tenant_id))?;
+    let (members, removed) = match roster {
+        Some(roster) => {
+            let members = members_of(roster);
+            let mut removed = old_removed;
+            for d in without(old_members.unwrap_or_default(), &members) {
+                if !removed.iter().any(|r| r.fingerprint == d.fingerprint) {
+                    removed.push(d);
+                }
+            }
+            let removed = without(removed, &members);
+            (Some(members), removed)
+        }
+        None => (old_members, old_removed),
+    };
     let anchor = AccountAnchor {
         tenant_id: s.tenant_id,
         epoch: s.epoch,
         salt_enc_b64: s.salt_enc_b64.clone(),
         roster_counter: s.roster_counter,
         roster_fingerprint: s.roster_fingerprint.clone(),
+        members,
+        removed,
     };
     let json = serde_json::to_string(&anchor).map_err(|e| e.to_string())?;
     store_set(&anchor_account_name(&s.server_url, &s.email), &json)
@@ -199,8 +251,8 @@ fn store_anchor(s: &Session) -> Result<(), String> {
 
 /// Save `s` as the only baseline of its account: a new account, or one whose list the person
 /// accepted after a restore.
-pub(super) fn replace_account_anchor(s: &Session) -> Result<(), String> {
-    store_anchor(s)?;
+pub(super) fn replace_account_anchor(s: &Session, roster: &SignedRoster) -> Result<(), String> {
+    store_anchor(s, Some(roster))?;
     for name in anchor_names(&s.server_url, &s.email).iter().skip(1) {
         store_delete(name, DELETE_REASON_OVERWRITE)?;
     }
@@ -288,10 +340,11 @@ pub(super) enum ListSource {
 /// as it is now, and why the list was refused if it was.
 pub(super) fn save_list(
     account: &Session,
-    counter: i64,
+    roster: &SignedRoster,
     fingerprint: &str,
     source: ListSource,
 ) -> Result<(Session, Result<(), ListRefused>), String> {
+    let counter = roster.counter as i64;
     let _guard = session_store_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -303,7 +356,7 @@ pub(super) fn save_list(
             s.roster_counter = counter;
             s.roster_fingerprint = Some(fingerprint.to_owned());
             store_session_and_cache_locked(&s)?;
-            store_anchor(&s)?;
+            store_anchor(&s, Some(roster))?;
             Ok((s, Ok(())))
         }
         // Another command has already saved a newer one.
@@ -330,7 +383,7 @@ pub(super) async fn reanchor_roster(
         )?;
         check_relay_counter_matches_signed(fetched.counter, roster.counter)?;
         let counter = roster.counter as i64;
-        let (now, result) = save_list(session, counter, &fingerprint, ListSource::Served)?;
+        let (now, result) = save_list(session, &roster, &fingerprint, ListSource::Served)?;
         *session = now;
         match result {
             Ok(()) => return Ok(roster),
@@ -344,10 +397,10 @@ pub(super) async fn reanchor_roster(
 /// Save the list this device signed, once the relay has accepted it.
 pub(super) fn save_uploaded_list(
     session: &mut Session,
-    counter: i64,
+    roster: &SignedRoster,
     fingerprint: &str,
 ) -> Result<(), String> {
-    let (now, result) = save_list(session, counter, fingerprint, ListSource::Uploaded)?;
+    let (now, result) = save_list(session, roster, fingerprint, ListSource::Uploaded)?;
     *session = now;
     result.map_err(ListRefused::while_signed_in)
 }
@@ -365,7 +418,7 @@ pub(super) fn persist_account_anchor(s: &Session) -> Result<(), String> {
     if fingerprints.next().is_some() {
         return Ok(()); // Two that contradict each other stay as they are.
     }
-    store_anchor(&s)
+    store_anchor(&s, None)
 }
 
 /// Before signing out: an anchor that exists only under an older spelling gets its current
@@ -380,20 +433,103 @@ pub(super) fn rename_account_anchor(s: &Session) -> Result<(), String> {
 
 // ----- Signing in -----
 
+/// How a device on a refused list compares with the list this install saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ServedDeviceMark {
+    /// On the saved list too.
+    Known,
+    /// Not on the saved list, and not known as removed.
+    New,
+    /// It left a list this install saved, and this list brings it back.
+    Removed,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ServedDevice {
+    pub name: String,
+    pub fingerprint: String,
+    pub mark: ServedDeviceMark,
+}
+
+/// The list a sign-in was refused for, compared with the saved one, for the person to decide.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedDeviceListDto {
+    pub devices: Vec<ServedDevice>,
+    /// Names on the saved list that are not on this one.
+    pub missing: Vec<String>,
+    /// False when the saved list's devices are not known (saved by an earlier version). Then
+    /// every device is marked `known` and nothing is `missing`.
+    pub saved_members_known: bool,
+    pub brings_back_removed: bool,
+}
+
 /// The list a sign-in was refused for. The person can accept exactly that one.
 struct RefusedList {
     account: String,
     fingerprint: String,
     accepted: bool,
+    shown: RefusedDeviceListDto,
 }
 
 static REFUSED_LIST: Mutex<Option<RefusedList>> = Mutex::new(None);
 
+pub(super) fn compare_with_saved(
+    roster: &SignedRoster,
+    saved: Option<Vec<AnchorMember>>,
+    removed: &[AnchorMember],
+) -> RefusedDeviceListDto {
+    let served = members_of(roster);
+    let known = saved.is_some();
+    let saved = saved.unwrap_or_default();
+    let has = |list: &[AnchorMember], d: &AnchorMember| {
+        list.iter().any(|m| m.fingerprint == d.fingerprint)
+    };
+    let devices: Vec<ServedDevice> = served
+        .iter()
+        .map(|d| ServedDevice {
+            name: d.label.clone(),
+            fingerprint: d.fingerprint.clone(),
+            mark: if has(removed, d) {
+                ServedDeviceMark::Removed
+            } else if !known || has(&saved, d) {
+                ServedDeviceMark::Known
+            } else {
+                ServedDeviceMark::New
+            },
+        })
+        .collect();
+    RefusedDeviceListDto {
+        brings_back_removed: devices.iter().any(|d| d.mark == ServedDeviceMark::Removed),
+        missing: without(saved, &served)
+            .into_iter()
+            .map(|d| d.label)
+            .collect(),
+        saved_members_known: known,
+        devices,
+    }
+}
+
+/// The list the last sign-in was refused for, if there is one.
+pub(super) fn refused_device_list() -> Option<RefusedDeviceListDto> {
+    REFUSED_LIST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|r| r.shown.clone())
+}
+
 /// The person says the relay was restored from a backup. The next sign-in takes the list the
-/// last one was refused for, and no other.
-pub(super) fn accept_refused_list() -> Result<(), String> {
+/// last one was refused for, and no other. A list that brings back a removed device needs
+/// `bring_back_removed`, so that is the person's own choice.
+pub(super) fn accept_refused_list(bring_back_removed: bool) -> Result<(), String> {
     let mut refused = REFUSED_LIST.lock().unwrap_or_else(|e| e.into_inner());
     let refused = refused.as_mut().ok_or("Sign in first.")?;
+    if refused.shown.brings_back_removed && !bring_back_removed {
+        return Err("This list brings back a removed device. Confirm that first.".to_string());
+    }
     refused.accepted = true;
     Ok(())
 }
@@ -403,7 +539,11 @@ pub(super) fn accept_refused_list() -> Result<(), String> {
 /// The caller has checked that the list is signed for `session.tenant_id`, so an anchor of an
 /// account that was on this address before the relay was set up again does not count. The
 /// first list of an account names no tenant (`first_list`), so then every anchor counts.
-pub(super) fn store_signed_in(session: &Session, first_list: bool) -> Result<(), String> {
+pub(super) fn store_signed_in(
+    session: &Session,
+    roster: &SignedRoster,
+    first_list: bool,
+) -> Result<(), String> {
     let account = anchor_account_name(&session.server_url, &session.email);
     let fingerprint = session.roster_fingerprint.clone().unwrap_or_default();
     let mut refused_list = REFUSED_LIST.lock().unwrap_or_else(|e| e.into_inner());
@@ -416,7 +556,7 @@ pub(super) fn store_signed_in(session: &Session, first_list: bool) -> Result<(),
         .unwrap_or_else(|e| e.into_inner());
     if accepted {
         store_session_and_cache_locked(session)?;
-        return replace_account_anchor(session);
+        return replace_account_anchor(session, roster);
     }
     let mut saved = SavedList::none();
     for a in load_anchors(&session.server_url, &session.email)? {
@@ -431,13 +571,16 @@ pub(super) fn store_signed_in(session: &Session, first_list: bool) -> Result<(),
         saved.include(s.roster_counter, s.roster_fingerprint.as_deref());
     }
     if let Err(refused) = saved.check(session.roster_counter, &fingerprint) {
+        let tenant = (!first_list).then_some(session.tenant_id);
+        let (members, removed) = saved_members(&session.server_url, &session.email, tenant)?;
         *refused_list = Some(RefusedList {
             account,
             fingerprint,
             accepted: false,
+            shown: compare_with_saved(roster, members, &removed),
         });
         return Err(refused.sentence().to_string());
     }
     store_session_and_cache_locked(session)?;
-    store_anchor(session)
+    store_anchor(session, Some(roster))
 }

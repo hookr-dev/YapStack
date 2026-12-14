@@ -35,6 +35,7 @@ import {
 } from "@/lib/sync";
 import { DevicesIllustration } from "./DevicesIllustration";
 import { DeviceListRefused } from "./DeviceListRefused";
+import { ForgetAccount } from "./ForgetAccount";
 
 type Step = "intro" | "server" | "account" | "approval" | "turn-on" | "done";
 
@@ -555,10 +556,17 @@ function AccountStep({
       setRecoveredStatus(status);
       setSignInPhase("set-password");
     });
-  // The person says the server was restored: take the list the sign-in was refused for.
-  const acceptDeviceList = () =>
+  // The server was set up again from nothing: forget what this device knew, then sign in.
+  const forgetAndBegin = () =>
     run(async () => {
-      await syncCommands.acceptDeviceList();
+      await syncCommands.forgetAccount(serverUrl, email);
+      const res = await syncCommands.loginBegin(serverUrl, email);
+      setSignInPhase(res.saltMismatch ? "salt-mismatch" : "password");
+    });
+  // The person says the server was restored: take the list the sign-in was refused for.
+  const acceptDeviceList = (bringBackRemoved: boolean) =>
+    run(async () => {
+      await syncCommands.acceptDeviceList(bringBackRemoved);
       if (signInPhase === "recovery") {
         const status = await syncCommands.recover(serverUrl, email, recoveryCode);
         setSyncStatus(status);
@@ -685,9 +693,13 @@ function AccountStep({
           misconfigured server. Don't enter your password — check the server
           address and contact whoever runs it.
         </StepHeading>
-        <Button variant="outline" className="w-full" onClick={() => setSignInPhase("email")}>
-          Back
-        </Button>
+        <div className="space-y-2">
+          <Button variant="outline" className="w-full" onClick={() => setSignInPhase("email")}>
+            Back
+          </Button>
+          <ForgetAccount busy={busy} onForget={forgetAndBegin} />
+          <ErrorLine error={error} />
+        </div>
       </div>
     );
   }
