@@ -198,7 +198,8 @@ pub(super) fn forget_account_anchor(server_url: &str, email: &str) -> Result<(),
             store_set(&name, &json)?;
         }
     }
-    Ok(())
+    // What this device noted about the account goes with it.
+    forget_notices(server_url, email)
 }
 
 /// Delete every anchor of the account, for tests that start from nothing.
@@ -605,9 +606,13 @@ pub(super) fn store_signed_in(
     let _guard = session_store_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // What the list this device saved last for this account held, before this one replaces it:
+    // a device added while it was signed out is noticed too (CRYPTO_SPEC §15.9).
+    let (before, _) = saved_members(&session.server_url, &session.email, Some(session.tenant_id))?;
     if accepted {
         store_session_and_cache_locked(session)?;
         replace_account_anchor(session, roster)?;
+        note_added(session, before.as_deref(), &members_of(roster))?;
         return clear_declined(&session.server_url, &session.email);
     }
     let anchors = load_anchors(&session.server_url, &session.email)?;
@@ -664,6 +669,7 @@ pub(super) fn store_signed_in(
     }
     store_session_and_cache_locked(session)?;
     store_anchor(session, Some(roster))?;
+    note_added(session, before.as_deref(), &members_of(roster))?;
     // A new sign-in is a new request to join (CRYPTO_SPEC §15.10).
     clear_declined(&session.server_url, &session.email)
 }

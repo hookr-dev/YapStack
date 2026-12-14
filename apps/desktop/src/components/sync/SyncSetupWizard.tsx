@@ -1119,7 +1119,7 @@ function ApprovalStep({
     return (
       <div className="flex flex-col">
         <StepIcon>
-          <Hourglass />
+          <ShieldAlert />
         </StepIcon>
         <StepHeading title="Your request was declined on another device" />
         <p role="alert" className="text-sm text-pretty text-muted-foreground">

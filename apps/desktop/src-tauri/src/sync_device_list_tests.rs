@@ -1275,3 +1275,77 @@ async fn approving_a_declined_request_says_so() {
     assert_eq!(relay.lock().unwrap().uploaded.len(), 1, "not retried");
     clear_session().unwrap();
 }
+
+/// A device added while this one was signed out is noticed at the next sign-in, as after a
+/// password change on another device. A first sign-in on this install shows nothing.
+#[tokio::test]
+async fn a_device_added_while_signed_out_is_noticed_at_sign_in() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2])),
+        ..Default::default()
+    });
+    start_clean(&url);
+    clear_session().unwrap();
+    sign_in(&url).await.unwrap();
+    let s = load_session().unwrap().unwrap();
+    assert!(
+        device_notices::added_devices(&s).unwrap().is_empty(),
+        "first sign-in"
+    );
+    device_notices::read_list().await.unwrap();
+
+    clear_session().unwrap();
+    relay.lock().unwrap().list = Some(list(6, &[1, 2, 3]));
+    sign_in(&url).await.unwrap();
+    let s = load_session().unwrap().unwrap();
+    let names: Vec<_> = device_notices::added_devices(&s)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    assert_eq!(names, ["Device 3"]);
+    clear_session().unwrap();
+}
+
+/// Forgetting the account forgets that it was declined and what it noticed.
+#[tokio::test]
+async fn forgetting_the_account_forgets_its_notices() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(Relay {
+        list: Some(list(6, &[1, 2, 3])),
+        ..Default::default()
+    });
+    start_clean(&url);
+    let s = signed_in_as_one(&url, &list(5, &[1, 2]));
+    device_notices::read_list().await.unwrap();
+    device_notices::mark_declined(&s).unwrap();
+    assert!(!device_notices::added_devices(&s).unwrap().is_empty());
+    saved_list::forget_account_anchor(&url, EMAIL).unwrap();
+    assert!(device_notices::added_devices(&s).unwrap().is_empty());
+    assert!(!device_notices::was_declined(&s).unwrap());
+    clear_session().unwrap();
+}
+
+/// A relay that stops answering doesn't hold up the sync loop: the read runs on its own, and
+/// a second one doesn't start while it does.
+#[test]
+fn the_list_read_never_holds_up_the_sync_loop() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _slot = rt.block_on(tests::SESSION_SLOT.lock());
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", silent.local_addr().unwrap());
+    signed_in_as_one(&url, &list(5, &[1, 2]));
+    let mut watch = device_notices::ListWatch::new();
+    let started = Instant::now();
+    watch.tick(&rt, started);
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert!(watch.reading());
+    // Due again, but the first read is still waiting.
+    watch.tick(&rt, started + device_notices::LIST_WATCH_INTERVAL);
+    assert!(watch.reading());
+    clear_session().unwrap();
+}
