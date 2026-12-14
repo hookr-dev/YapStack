@@ -69,9 +69,13 @@ pub async fn signup(
     headers: HeaderMap,
     Json(req): Json<SignupRequest>,
 ) -> Result<Json<TokenResponse>, AppError> {
-    // Per-IP throttle keyed on the trustworthy client IP (nil workspace), applied before
-    // any DB work so a signup flood can't churn the box.
-    if !st.signup_ratelimit.check(Uuid::nil(), &ip) {
+    // Per-network throttle keyed on the trustworthy client IP (nil workspace), applied before
+    // any DB work so a signup flood can't churn the box. An IPv6 client counts as its /64, so
+    // changing address within it doesn't give it a fresh budget.
+    if !st
+        .signup_ratelimit
+        .check(Uuid::nil(), &crate::ratelimit::network_of(&ip))
+    {
         return Err(AppError::RateLimited);
     }
     // Optional invite gate: when `YAPSTACK_SIGNUP_INVITE` is set, require a matching
@@ -369,8 +373,12 @@ pub async fn login_finish(
 ) -> Result<Json<LoginFinishResponse>, AppError> {
     // Per-IP throttle keyed on the trustworthy client IP (nil workspace), applied BEFORE
     // the user lookup so it is identical for known and unknown emails (no user-existence
-    // oracle) and caps online verifier-guessing.
-    if !st.login_ratelimit.check(Uuid::nil(), &ip) {
+    // oracle) and caps online verifier-guessing. An IPv6 client counts as its /64, so it
+    // can't get a fresh budget for more guesses by changing address.
+    if !st
+        .login_ratelimit
+        .check(Uuid::nil(), &crate::ratelimit::network_of(&ip))
+    {
         return Err(AppError::RateLimited);
     }
 
@@ -553,8 +561,12 @@ pub async fn recover(
     Json(req): Json<RecoverRequest>,
 ) -> Result<Json<RecoverResponse>, AppError> {
     // Defense-in-depth throttle on recovery attempts (recovery codes are 160-bit and not
-    // brute-forceable, but rate-limit anyway). A stable per-IP bucket (nil workspace).
-    if !st.ratelimit.check(Uuid::nil(), &ip) {
+    // brute-forceable, but rate-limit anyway). A stable per-network bucket (nil workspace),
+    // an IPv6 client counting as its /64.
+    if !st
+        .ratelimit
+        .check(Uuid::nil(), &crate::ratelimit::network_of(&ip))
+    {
         return Err(AppError::RateLimited);
     }
 
