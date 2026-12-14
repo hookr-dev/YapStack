@@ -624,6 +624,8 @@ async fn a_list_for_another_account_is_refused_at_sign_in() {
         list: Some(elsewhere),
         ..Default::default()
     });
+    // The dev store outlives a run, and a port can come back: start from nothing saved.
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
     let _ = clear_session();
     assert!(
         sign_in(&url).await.is_err(),
@@ -649,6 +651,7 @@ async fn a_list_for_another_account_is_refused_at_sign_in() {
         list: Some(list(3, &[1, 2])),
         ..Default::default()
     });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
     store_under(
         &saved_list::anchor_account_name(&url, EMAIL),
         &anchor(88, SALT, &list(3, &[1, 2])),

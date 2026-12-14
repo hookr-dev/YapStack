@@ -6,6 +6,11 @@
 //! N's staged record and the question in step 14 come in the next change. Until then N keeps
 //! what it receives in memory only, and nothing reaches the session, identity or anchors.
 
+#[cfg(test)]
+use super::pairing_staged::delete_staged;
+use super::pairing_staged::{
+    apply_start_rules, has_staged, stage, unix_now, StageRefused, StagedQuestionDto, StagedRecord,
+};
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -36,7 +41,7 @@ const SEND_TRIES: usize = 3;
 
 /// Pairing requests follow no redirect (§15.3): one could take a token to another address than
 /// the one shown.
-fn pair_http() -> Result<reqwest::Client, String> {
+pub(super) fn pair_http() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(READ_WAIT)
@@ -61,6 +66,18 @@ pub(super) fn now() -> Instant {
     }
 }
 
+/// How far tests moved the clock; nothing outside tests.
+pub(super) fn clock_skew() -> Duration {
+    #[cfg(test)]
+    {
+        Duration::from_secs(SKEW.load(std::sync::atomic::Ordering::SeqCst))
+    }
+    #[cfg(not(test))]
+    {
+        Duration::ZERO
+    }
+}
+
 #[cfg(test)]
 static SKEW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -71,10 +88,10 @@ pub(super) fn skew_clock(by: Duration) {
 }
 
 /// The longest answer read from `/sync/info`, a roster upload or `/auth/pair/finish`.
-const MAX_REPLY_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_REPLY_BYTES: usize = 1024 * 1024;
 
 /// A reply's body, refused past `max` bytes whether or not it says its length.
-async fn capped_body(mut resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+pub(super) async fn capped_body(mut resp: reqwest::Response, max: usize) -> Option<Vec<u8>> {
     if resp.content_length().is_some_and(|n| n > max as u64) {
         return None;
     }
@@ -423,6 +440,7 @@ impl std::fmt::Debug for NewPairingDto {
             Self::Connecting => "Connecting",
             Self::Showing { .. } => "Showing",
             Self::Joined { .. } => "Joined",
+            Self::KnowsAnotherAccount { .. } => "KnowsAnotherAccount",
             Self::OtherAccount => "OtherAccount",
             Self::Stopped { .. } => "Stopped",
         })
@@ -971,7 +989,7 @@ async fn enrol(
 }
 
 /// N's entry read from the accepted list itself, never copied from what N said.
-fn accepted_from(
+pub(super) fn accepted_from(
     roster: &SignedRoster,
     accepted: AcceptedRoster,
 ) -> Result<AcceptedRoster, PairStop> {
@@ -1106,12 +1124,19 @@ pub enum NewPairingDto {
         number: String,
         name: String,
     },
-    /// Signed in, checked, and set up; the question in step 14 comes next.
+    /// Signed in, checked, and staged; the question in step 14 comes next.
     Joined {
         number: String,
         name: String,
         email: String,
         relay: String,
+    },
+    /// A saved anchor at this address and email names another account (CRYPTO_SPEC §15.4).
+    /// Nothing was staged. The way out is "Forget this account on this device", then a new
+    /// code.
+    KnowsAnotherAccount {
+        relay: String,
+        email: String,
     },
     /// The other computer couldn't add this device: its id belongs to another account here.
     OtherAccount,
@@ -1125,31 +1150,24 @@ struct NewSession {
     code: Option<PairingCode>,
     started: Instant,
     shown: NewPairingDto,
-    /// Held only in memory until the staged record exists.
-    joined: Option<Joined>,
     /// Set when the person leaves, reads another code, or the five minutes end. The task then
-    /// stops before signing in and before M6, and ends any sign-in it already has.
+    /// stops before signing in and before staging, and ends any sign-in it already has. Once
+    /// the record is staged, leaving is "Not now".
     cancelled: Arc<AtomicBool>,
 }
 
 impl NewSession {
-    /// Ends this attempt. Returns a sign-in to end at the relay, if there is one.
-    fn end(mut self) -> Option<Joined> {
+    fn end(self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        self.joined.take()
     }
 }
 
-/// What N has after step 12. Erased on drop.
-pub(super) struct Joined {
-    pub grant: pc::Grant,
-    pub access_token: Zeroizing<String>,
-    pub refresh_token: Zeroizing<String>,
-    pub roster: SignedRoster,
-    pub roster_fingerprint: String,
+/// The identity N pairs with. Erased on drop.
+pub(super) struct PairingIdentity {
+    pub seed: Zeroizing<[u8; 32]>,
     pub client_id: Uuid,
-    pub signing_seed: Zeroizing<[u8; 32]>,
-    pub server_url: String,
+    /// N had this identity before; otherwise it was made for this pairing.
+    pub existed: bool,
 }
 
 static NEW: tokio::sync::Mutex<Option<NewSession>> = tokio::sync::Mutex::const_new(None);
@@ -1158,6 +1176,11 @@ static NEW: tokio::sync::Mutex<Option<NewSession>> = tokio::sync::Mutex::const_n
 pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
     if load_session()?.is_some() {
         return Err("Sign out of sync on this device first, then read the code again.".to_string());
+    }
+    // A record left by a stop is settled first, as at start.
+    apply_start_rules();
+    if has_staged() {
+        return Err("Answer the question about the last pairing on this device first.".to_string());
     }
     let code = PairingCode::parse(text.trim()).map_err(|e| match e {
         PairError::UnsupportedVersion => {
@@ -1180,28 +1203,69 @@ pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
         code: Some(code),
         started: now(),
         shown: dto.clone(),
-        joined: None,
         cancelled: Arc::new(AtomicBool::new(false)),
     });
-    if let Some(j) = old.and_then(NewSession::end) {
-        end_sign_in(&j.server_url, &j.refresh_token).await;
+    if let Some(old) = old {
+        old.end();
     }
     Ok(dto)
 }
 
-/// The identity N pairs with: its own if it has one, or a new one held in memory.
-fn pairing_identity() -> Result<(Zeroizing<[u8; 32]>, Uuid), String> {
+/// The identity N pairs with: its own if it has one, or one made for pairing and saved.
+fn pairing_identity() -> Result<PairingIdentity, String> {
     // A key that is there but can't be read is a fault to show, not a reason to become a new
     // device.
     if let Some(id) = load_identity()? {
+        forget_pairing_identity();
         let seed = id
             .seed()
             .map_err(|_| "This device's key couldn't be read.".to_string())?;
-        return Ok((Zeroizing::new(seed), id.client_id));
+        return Ok(PairingIdentity {
+            seed: Zeroizing::new(seed),
+            client_id: id.client_id,
+            existed: true,
+        });
+    }
+    // An id and key made for an earlier attempt are used again, so that the entry the other
+    // computer added then is reused (§15.4 step 6). They are saved before M3 and kept apart
+    // from the device's identity until Yes.
+    if let Some(json) = store_get(PAIRING_IDENTITY_ENTRY)? {
+        let id: DeviceIdentity = serde_json::from_str(&json)
+            .map_err(|_| "This device's pairing key couldn't be read.".to_string())?;
+        let seed = id
+            .seed()
+            .map_err(|_| "This device's pairing key couldn't be read.".to_string())?;
+        return Ok(PairingIdentity {
+            seed: Zeroizing::new(seed),
+            client_id: id.client_id,
+            existed: false,
+        });
     }
     let mut seed = Zeroizing::new([0u8; 32]);
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, seed.as_mut());
-    Ok((seed, Uuid::new_v4()))
+    let client_id = Uuid::new_v4();
+    let saved = DeviceIdentity {
+        client_id,
+        device_sk_b64: B64.encode(*seed),
+    };
+    store_set(
+        PAIRING_IDENTITY_ENTRY,
+        &serde_json::to_string(&saved).map_err(|e| e.to_string())?,
+    )?;
+    Ok(PairingIdentity {
+        seed,
+        client_id,
+        existed: false,
+    })
+}
+
+/// The id and key made for pairing a device that had none, until Yes copies them.
+const PAIRING_IDENTITY_ENTRY: &str = "pairing-identity-v1";
+
+/// Forget the id and key made for pairing: Yes copied them, No drops them, or the device has
+/// its own.
+pub(super) fn forget_pairing_identity() {
+    let _ = store_delete(PAIRING_IDENTITY_ENTRY, DELETE_REASON_PAIRING_RECORD);
 }
 
 /// Steps 4 to 13, once the person accepted the relay.
@@ -1241,24 +1305,29 @@ pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
             .as_mut()
             .filter(|n| n.session_id == session_id && !cancelled.load(Ordering::SeqCst));
         let Some(n) = current else {
-            // Nobody waits for this result any more. A sign-in in it is ended.
-            drop(slot);
-            if let Ok(Flow::Joined(j, ..)) = result {
-                end_sign_in(&j.server_url, &j.refresh_token).await;
-            }
+            // Nobody waits for this result any more. A staged record stays for the question
+            // at the next start, as after "Not now"; anything earlier ended its own sign-in.
             return;
         };
+        let relay = |url: &str| {
+            RelayAddress::from_saved(url)
+                .map(|a| a.shown().to_string())
+                .unwrap_or_default()
+        };
         match result {
-            Ok(Flow::Joined(joined, number, name)) => {
+            Ok(Flow::Staged(q)) => {
                 n.shown = NewPairingDto::Joined {
-                    number,
-                    name,
-                    email: joined.grant.email.clone(),
-                    relay: RelayAddress::from_saved(&joined.server_url)
-                        .map(|a| a.shown().to_string())
-                        .unwrap_or_default(),
+                    number: q.number,
+                    name: q.name,
+                    email: q.email,
+                    relay: q.relay,
                 };
-                n.joined = Some(*joined);
+            }
+            Ok(Flow::KnowsAnotherAccount { server_url, email }) => {
+                n.shown = NewPairingDto::KnowsAnotherAccount {
+                    relay: relay(&server_url),
+                    email,
+                }
             }
             Ok(Flow::OtherAccount) => n.shown = NewPairingDto::OtherAccount,
             Err(why) => n.shown = NewPairingDto::Stopped { reason: why.0 },
@@ -1268,8 +1337,12 @@ pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
 }
 
 pub(super) enum Flow {
-    Joined(Box<Joined>, String, String),
+    /// Staged; the question comes next.
+    Staged(StagedQuestionDto),
+    /// The other computer's relay refused: this id belongs to another account there.
     OtherAccount,
+    /// This device's saved anchors name another account at this address.
+    KnowsAnotherAccount { server_url: String, email: String },
 }
 
 pub(super) async fn new_flow(
@@ -1277,10 +1350,15 @@ pub(super) async fn new_flow(
     mailbox: &Mailbox,
     deadline: Instant,
     session_id: [u8; 16],
-    (seed, client_id): (Zeroizing<[u8; 32]>, Uuid),
+    identity: PairingIdentity,
     label: String,
     cancelled: Arc<AtomicBool>,
 ) -> Result<Flow, PairStop> {
+    let PairingIdentity {
+        seed,
+        client_id,
+        existed,
+    } = identity;
     let server_url = code.relay().as_str().to_string();
     let (m1, waiting) = pc::NewWaiting::start(code)?;
     mailbox.write(1, &m1).await?;
@@ -1339,26 +1417,60 @@ pub(super) async fn new_flow(
             return Err(e.into());
         }
     };
-    // Left meanwhile: the other computer must not hear that setup finished.
+    // Left meanwhile: nothing is staged, and the other computer must not hear that setup
+    // finished.
     if cancelled.load(Ordering::SeqCst) {
         end_sign_in(&server_url, &finished.refresh_token).await;
         return Err(PairStop::new(MAKE_A_NEW_CODE));
     }
-    let _ = mailbox.write(6, &m6).await;
-    Ok(Flow::Joined(
-        Box::new(Joined {
-            grant,
-            access_token: finished.access_token.clone(),
-            refresh_token: finished.refresh_token.clone(),
-            roster,
-            roster_fingerprint,
+    let email = grant.email.clone();
+    let record = StagedRecord {
+        session: Session {
+            server_url: server_url.clone(),
+            email: email.clone(),
+            vault_key_b64: B64.encode(*grant.vault_key),
+            epoch: grant.vault_key_epoch,
+            tenant_id: Uuid::from_bytes(grant.tenant_id),
+            bearer: finished.access_token.to_string(),
+            refresh_token: Some(finished.refresh_token.to_string()),
+            device_fingerprint: Some(sha256_fingerprint(&public_key)),
+            sync_enabled: false,
             client_id,
-            signing_seed: seed,
-            server_url,
-        }),
+            device_sk_b64: B64.encode(*seed),
+            salt_enc_b64: Some(B64.encode(grant.salt_enc)),
+            roster_counter: roster.counter as i64,
+            roster_fingerprint: Some(roster_fingerprint),
+        },
+        roster,
+        number: number.clone(),
+        name: name.clone(),
+        started_with: existed.then_some(client_id),
+        new_identity: !existed,
+        confirmed: false,
+        renewed_at: unix_now(),
+    };
+    // Step 12 ends with the staged record; M6 goes only after it (§15.4).
+    match stage(&record) {
+        Ok(()) => {}
+        Err(refused) => {
+            end_sign_in(&server_url, &finished.refresh_token).await;
+            return match refused {
+                StageRefused::KnowsAnotherAccount => {
+                    Ok(Flow::KnowsAnotherAccount { server_url, email })
+                }
+                StageRefused::Stop(why) => Err(PairStop(why)),
+            };
+        }
+    }
+    let _ = mailbox.write(6, &m6).await;
+    Ok(Flow::Staged(StagedQuestionDto {
         number,
         name,
-    ))
+        email,
+        relay: RelayAddress::from_saved(&server_url)
+            .map(|a| a.shown().to_string())
+            .unwrap_or_default(),
+    }))
 }
 
 /// The relay's answer to `POST /auth/pair/finish`.
@@ -1450,7 +1562,7 @@ pub(super) fn check_against_grant(
 }
 
 /// Every stop after `pair/finish` ends that sign-in at the relay.
-async fn end_sign_in(server_url: &str, refresh_token: &str) {
+pub(super) async fn end_sign_in(server_url: &str, refresh_token: &str) {
     let Ok(http) = pair_http() else { return };
     let _ = http
         .post(format!("{}/auth/sign-out", base_url(server_url)))
@@ -1477,11 +1589,12 @@ pub(super) async fn new_status() -> Option<NewPairingDto> {
     Some(n.shown.clone())
 }
 
-/// Leave the pairing screen. The task stops, and a sign-in N already received is ended.
+/// Leave the pairing screen. The task stops before signing in or staging, and ends any
+/// sign-in it already has. A record that is already staged stays, as after "Not now".
 pub(super) async fn cancel_new() {
     let taken = NEW.lock().await.take();
-    if let Some(j) = taken.and_then(NewSession::end) {
-        end_sign_in(&j.server_url, &j.refresh_token).await;
+    if let Some(n) = taken {
+        n.end();
     }
 }
 
@@ -1494,18 +1607,13 @@ pub(super) async fn begin_new(session_id: [u8; 16]) {
         code: None,
         started: now(),
         shown: NewPairingDto::Connecting,
-        joined: None,
         cancelled: Arc::new(AtomicBool::new(false)),
     });
-}
-
-#[cfg(test)]
-pub(super) async fn take_joined() -> Option<Joined> {
-    NEW.lock().await.as_mut()?.joined.take()
 }
 
 #[cfg(test)]
 pub(super) async fn forget_pairings() {
     *TRUSTED.lock().await = None;
     *NEW.lock().await = None;
+    let _ = delete_staged();
 }

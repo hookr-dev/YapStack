@@ -2,6 +2,7 @@
 //! pairing routes in memory and answers whatever a test tells it to.
 
 use super::pairing::*;
+use super::pairing_staged::{self, load_staged};
 use super::*;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -87,6 +88,12 @@ struct Relay {
     /// set when the request arrives.
     hold: Option<(&'static str, Duration)>,
     held: bool,
+    /// Refresh tokens presented to `/auth/refresh`.
+    renewals: Vec<String>,
+    /// `/auth/refresh` answers 401.
+    refuse_renewal: bool,
+    /// `/auth/refresh` closes the connection without an answer.
+    renewal_unreachable: bool,
 }
 
 fn signed(roster: &SignedRoster) -> (SignedRoster, String) {
@@ -117,7 +124,15 @@ impl Relay {
                 "counter": l.0.counter, "vault_key_epoch": 0,
             })
         };
-        if request.starts_with("GET /sync/info") {
+        if request.starts_with("POST /auth/signup") {
+            json(
+                200,
+                serde_json::json!({
+                    "access_token": "signup-access", "refresh_token": "signup-refresh",
+                    "tenant_id": Uuid::from_u128(79),
+                }),
+            )
+        } else if request.starts_with("GET /sync/info") {
             json(
                 200,
                 serde_json::json!({ "pairing": 1, "protocol_version": 2 }),
@@ -232,6 +247,19 @@ impl Relay {
                 }),
             )
         } else if request.starts_with("POST /auth/refresh") {
+            let sent: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            self.renewals.push(
+                sent["refresh_token"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+            if self.renewal_unreachable {
+                return None;
+            }
+            if self.refuse_renewal {
+                return json(401, serde_json::json!({ "code": "unauthorized" }));
+            }
             // T's token is renewed to the one T's slots accept.
             let access = self.t_bearer.clone().unwrap_or_else(|| "t-access".into());
             json(
@@ -342,8 +370,18 @@ fn trusted_at(url: &str) {
         roster_fingerprint: Some(sign_roster_for_upload(&list, &KEY).unwrap().2),
     };
     store_session(&s).unwrap();
+    let _ = pairing_staged::delete_staged();
     saved_list::clear_account_anchor(url, EMAIL).unwrap();
     saved_list::store_anchor(&s, Some(&list)).unwrap();
+}
+
+/// N pairs with an id and key made for this pairing.
+fn n_identity() -> PairingIdentity {
+    PairingIdentity {
+        seed: Zeroizing::new(N_SEED),
+        client_id: Uuid::from_u128(N_ID),
+        existed: false,
+    }
 }
 
 fn relay_with_list() -> Relay {
@@ -400,7 +438,7 @@ async fn until_number(
             &mailbox,
             Instant::now() + SESSION_LIMIT,
             session_id,
-            (Zeroizing::new(N_SEED), Uuid::from_u128(N_ID)),
+            n_identity(),
             "Kitchen\u{202E}PC".into(),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
@@ -448,13 +486,17 @@ async fn two_computers_pair() {
     let added = add_device(checked(session_id)).await.unwrap();
     assert!(matches!(&added, TrustedPairingDto::Added { name, .. } if name == "KitchenPC"));
 
-    let Ok(Flow::Joined(joined, shown_number, name)) = n.await.unwrap() else {
+    let Ok(Flow::Staged(q)) = n.await.unwrap() else {
         panic!("N didn't join")
     };
-    assert_eq!((shown_number, name.as_str()), (number.clone(), "KitchenPC"));
-    assert_eq!(joined.grant.email, EMAIL);
-    assert_eq!(*joined.access_token, "n-access");
-    assert!(joined
+    assert_eq!((q.number, q.name.as_str()), (number.clone(), "KitchenPC"));
+    // Staged, not published: a signed-out device to everything but the question.
+    let staged = load_staged().unwrap().expect("staged");
+    assert!(!staged.confirmed);
+    assert_eq!(staged.session.email, EMAIL);
+    assert_eq!(staged.session.bearer, "n-access");
+    assert_eq!(staged.number, number);
+    assert!(staged
         .roster
         .devices
         .iter()
@@ -573,7 +615,7 @@ async fn a_list_that_changed_is_read_again_once() {
         .devices
         .iter()
         .any(|d| d.client_id == Uuid::from_u128(9)));
-    assert!(matches!(n.await.unwrap(), Ok(Flow::Joined(..))));
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
 
     // Twice: it stops.
     let (url, relay) = serve(relay_with_list());
@@ -606,7 +648,7 @@ async fn a_lost_reply_is_checked_against_the_list() {
         1,
         "it worked, so no second upload"
     );
-    assert!(matches!(n.await.unwrap(), Ok(Flow::Joined(..))));
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
     clear_session().unwrap();
 }
 
@@ -723,6 +765,7 @@ async fn a_message_over_four_kib_is_not_read() {
 #[tokio::test]
 async fn a_code_is_used_once() {
     let _slot = tests::SESSION_SLOT.lock().await;
+    forget_pairings().await;
     clear_session().unwrap();
     let (url, _relay) = serve(relay_with_list());
     let waiting = pc::TrustedWaiting::start(pc::RelayAddress::from_saved(&url).unwrap()).unwrap();
@@ -790,7 +833,11 @@ async fn an_id_listed_with_another_key_stops_before_the_number() {
             &mailbox,
             Instant::now() + Duration::from_secs(5),
             session_id,
-            (Zeroizing::new(N_SEED), Uuid::from_u128(1)),
+            PairingIdentity {
+                seed: Zeroizing::new(N_SEED),
+                client_id: Uuid::from_u128(1),
+                existed: true,
+            },
             "Kitchen PC".into(),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
@@ -946,7 +993,7 @@ async fn an_access_token_renewed_during_the_session_is_used() {
     };
     assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
     assert!(listed && granted);
-    assert!(matches!(n.await.unwrap(), Ok(Flow::Joined(..))));
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
     clear_session().unwrap();
 }
 
@@ -1009,6 +1056,7 @@ async fn closing_add_device_stops_the_handshake() {
 #[tokio::test]
 async fn accepting_the_relay_uses_up_the_code() {
     let _slot = tests::SESSION_SLOT.lock().await;
+    forget_pairings().await;
     clear_session().unwrap();
     let (url, _relay) = serve(relay_with_list());
     let waiting = pc::TrustedWaiting::start(pc::RelayAddress::from_saved(&url).unwrap()).unwrap();
@@ -1158,36 +1206,19 @@ async fn a_refused_token_is_renewed_once() {
     let at = add_device(checked(session_id)).await.unwrap();
     assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
     assert_eq!(load_session().unwrap().unwrap().bearer, "t-access-2");
-    assert!(matches!(n.await.unwrap(), Ok(Flow::Joined(..))));
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
     clear_session().unwrap();
 }
 
-/// Leaving while M6 is on its way: the sign-in that came back is ended.
+/// Leaving once the record is staged is "Not now": M6 still goes, the sign-in stays, and
+/// the question is there at the next start.
 #[tokio::test]
-async fn leaving_while_setup_finishes_ends_the_sign_in() {
+async fn leaving_after_staging_keeps_the_question() {
     let _slot = tests::SESSION_SLOT.lock().await;
     let mut r = relay_with_list();
     r.hold = Some(("PUT /pair/message?slot=6 ", Duration::from_millis(1500)));
     let (url, relay) = serve(r);
-    trusted_at(&url);
-    forget_pairings().await;
-    let TrustedPairingDto::Showing { code, .. } =
-        start_trusted_at(pc::RelayAddress::from_saved(&url).unwrap())
-            .await
-            .unwrap()
-    else {
-        panic!("no code")
-    };
-    let t_session = load_session().unwrap().unwrap();
-    clear_session().unwrap();
-    read_code(&code).await.unwrap();
-    accept_relay().await.unwrap();
-    let NewPairingDto::Showing { number, .. } =
-        wait_new(|s| matches!(s, NewPairingDto::Showing { .. })).await
-    else {
-        unreachable!()
-    };
-    store_session(&t_session).unwrap();
+    let number = paired_up_to_the_number(&url).await;
     wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
     compare_number(&number).await.unwrap();
     let (sid, key, _) = awaiting_identity().await.unwrap();
@@ -1201,12 +1232,11 @@ async fn leaving_while_setup_finishes_ends_the_sign_in() {
     assert!(relay.lock().unwrap().held, "M6 was sent");
     cancel_new().await;
     tokio::time::sleep(Duration::from_millis(2500)).await;
-    assert_eq!(
-        relay.lock().unwrap().signed_out,
-        vec!["n-refresh".to_string()],
-        "N's sign-in is ended"
-    );
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    assert_eq!(pairing_staged::staged_question().unwrap().number, number);
+    wait_trusted(|s| matches!(s, TrustedPairingDto::Added { finished: true, .. })).await;
     cancel_trusted().await;
+    forget_pairings().await;
     clear_session().unwrap();
 }
 
@@ -1320,3 +1350,6 @@ async fn reading_another_code_stops_the_first_pairing() {
     })
     .await;
 }
+
+#[path = "sync_pairing_staged_tests.rs"]
+mod staged;
