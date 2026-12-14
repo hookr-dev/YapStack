@@ -115,7 +115,7 @@ const INVENTORY: {
   { control: "Insight min gap", page: "Live insights", find: "Min gap", item: "Acronyms" },
   { control: "Insight max wait", page: "Live insights", find: "Max wait", item: "Acronyms" },
   { control: "Add insight", page: "Live insights", find: "Add insight" },
-  { control: "Sync", page: "Sync", find: "Your notes on every device" },
+  { control: "Sync", page: "Sync", find: "Do you already use YapStack on another device?" },
   { control: "Speech details", page: "Advanced", find: "Speech details" },
   { control: "Languages", page: "Advanced", find: /European languages/ },
   { control: "Diagnostics", page: "Advanced", find: "Copy debug info" },

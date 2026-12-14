@@ -5,7 +5,7 @@
 - **Builds on**: ADR 0014 (Rust migrations own all local schema). The server's
   fixture, schema probe and read-only open policy come from
   `crates/yapstack-schema`.
-- **Plan**: [`docs/plans/local-agent-access.md`](../plans/local-agent-access.md)
+- **Plan**: `docs/plans/local-agent-access.md` (in PR #185)
 
 ## Context
 
@@ -117,7 +117,7 @@ The constraints that shape the design:
 
 ## References
 
-- [`docs/plans/local-agent-access.md`](../plans/local-agent-access.md): contracts, tools, views, gates and PR sequence (LA0–LA7).
+- `docs/plans/local-agent-access.md` (in PR #185): contracts, tools, views, gates and PR sequence (LA0–LA7).
 - [ADR 0014](0014-rust-migrations-own-local-schema.md): schema ownership and the shared schema crate.
 - `apps/desktop/src-tauri/src/db_service.rs`: WAL, writer classes, `close_for_swap`.
 - `docs/CRYPTO_SPEC.md`: what end-to-end encryption covers.

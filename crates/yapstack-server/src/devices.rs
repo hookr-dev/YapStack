@@ -26,14 +26,16 @@ use axum::extract::State;
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use serde::Serialize;
 use uuid::Uuid;
 use yapstack_common::auth::{
-    DeviceInfo, DevicesResponse, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse,
+    DeclineDeviceRequest, DeviceInfo, RosterFetchResponse, RosterUploadRequest,
+    RosterUploadResponse,
 };
 
 use crate::db;
 use crate::error::AppError;
-use crate::extract::AuthTenant;
+use crate::extract::{AuthTenant, ClientIp};
 use crate::state::AppState;
 
 /// Ed25519 detached signatures are exactly 64 bytes (RFC 8032).
@@ -49,6 +51,25 @@ struct DeviceRow {
     added_at: chrono::DateTime<chrono::Utc>,
     sync_capability: i32,
     capability_seen_at: Option<chrono::DateTime<chrono::Utc>>,
+    declined: bool,
+    request_id: Uuid,
+}
+
+/// One entry of `GET /devices`.
+#[derive(Serialize)]
+pub struct ListedDevice {
+    #[serde(flatten)]
+    device: DeviceInfo,
+    /// This `revoked` device was waiting, and its request was declined (CRYPTO_SPEC §15.10).
+    /// Not a status of its own: older apps treat a status they don't know as approved.
+    declined: bool,
+    /// The device's latest request to join, which a decline has to name.
+    request_id: Uuid,
+}
+
+#[derive(Serialize)]
+pub struct DeviceListResponse {
+    devices: Vec<ListedDevice>,
 }
 
 /// `GET /devices` — the account's device index (pending + active) for the approving
@@ -57,11 +78,12 @@ struct DeviceRow {
 pub async fn list(
     State(st): State<AppState>,
     auth: AuthTenant,
-) -> Result<Json<DevicesResponse>, AppError> {
+) -> Result<Json<DeviceListResponse>, AppError> {
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
     let rows: Vec<DeviceRow> = sqlx::query_as(
         "SELECT client_id, ed25519_pub, label, platform, status, added_at, \
-                sync_capability, capability_seen_at \
+                sync_capability, capability_seen_at, declined_at IS NOT NULL AS declined, \
+                request_id \
          FROM devices WHERE workspace_id = $1 ORDER BY added_at",
     )
     .bind(auth.tenant_id)
@@ -71,18 +93,22 @@ pub async fn list(
 
     let devices = rows
         .into_iter()
-        .map(|r| DeviceInfo {
-            client_id: r.client_id,
-            ed25519_pub: B64.encode(&r.ed25519_pub),
-            label: r.label,
-            platform: r.platform,
-            status: r.status,
-            added_at: r.added_at.to_rfc3339(),
-            sync_capability: r.sync_capability,
-            capability_seen_at: r.capability_seen_at.map(|t| t.to_rfc3339()),
+        .map(|r| ListedDevice {
+            declined: r.declined,
+            request_id: r.request_id,
+            device: DeviceInfo {
+                client_id: r.client_id,
+                ed25519_pub: B64.encode(&r.ed25519_pub),
+                label: r.label,
+                platform: r.platform,
+                status: r.status,
+                added_at: r.added_at.to_rfc3339(),
+                sync_capability: r.sync_capability,
+                capability_seen_at: r.capability_seen_at.map(|t| t.to_rfc3339()),
+            },
         })
         .collect();
-    Ok(Json(DevicesResponse { devices }))
+    Ok(Json(DeviceListResponse { devices }))
 }
 
 /// `GET /devices/roster` — the stored signed roster + its authoritative anti-rollback
@@ -120,17 +146,18 @@ pub async fn get_roster(
     }))
 }
 
-/// The relay's write-authorization gate (§7.5 defense-in-depth): the caller — identified
+/// The relay's active-device gate (§7.5 defense-in-depth): the caller — identified
 /// ONLY by the `client_id` bound into its access token — must have an `active` row in the
 /// tenant's device index. A PENDING (awaiting approval) device, an unknown device, or a
 /// token without a device identity (a login that carried no valid proof, A10) is refused.
 /// Applied to every route that writes on behalf of a device: `POST /sync/push`,
 /// `POST /audio/presign`, `POST /snapshot/presign` and `PUT /auth/password` (SYNC_SPEC
 /// §15.B, §5.6). `PUT /devices/roster` carries its own gate in `put_roster` (an active
-/// caller, or a pending caller holding a fresh recovery grant — CRYPTO_SPEC A7). Reads
-/// (`pull`, audio `GET`, the roster `GET`) are deliberately NOT gated — a pending device
-/// may still read (§7.5 step 3). The lookup runs inside the caller's tenant transaction so
-/// it is RLS-scoped.
+/// caller, or a pending caller holding a fresh recovery grant — CRYPTO_SPEC A7). Routes that
+/// reveal notes, recordings or how many there are use [`require_active_caller_locked`].
+/// `GET /devices` and `GET /devices/roster` stay open: a waiting device needs them to see
+/// that it was approved. The lookup runs inside the caller's tenant transaction so it is
+/// RLS-scoped.
 ///
 /// # Errors
 /// [`AppError::Forbidden`] when the caller is not an active device; a DB error otherwise.
@@ -153,10 +180,15 @@ pub async fn require_active_caller(
     }
 }
 
-/// [`require_active_caller`], but the caller's row stays locked `FOR SHARE` until commit, so
+/// [`require_active_caller`], but the caller's row stays locked until commit, so
 /// a concurrent revocation either commits first (and is seen, refusing the caller) or waits
 /// for this transaction. Used by the floor raise, which must not succeed for a caller that
-/// is revoked while it waits on the floor row.
+/// is revoked while it waits on the floor row, and by every content read: once a removal has
+/// been confirmed, no read for that device is still running in the database.
+///
+/// `FOR NO KEY UPDATE`, not `FOR SHARE`: new share locks overtake a waiting removal, so a
+/// device that keeps reading could hold off its own removal. This way they queue behind it.
+/// The price is that one device's reads run one after another in the database.
 ///
 /// # Errors
 /// [`AppError::Forbidden`] when the caller is not an active device; a DB error otherwise.
@@ -167,7 +199,8 @@ pub async fn require_active_caller_locked(
 ) -> Result<(), AppError> {
     let caller = client_id.ok_or(AppError::Forbidden)?;
     let status: Option<(String,)> = sqlx::query_as(
-        "SELECT status FROM devices WHERE workspace_id = $1 AND client_id = $2 FOR SHARE",
+        "SELECT status FROM devices WHERE workspace_id = $1 AND client_id = $2 \
+         FOR NO KEY UPDATE",
     )
     .bind(tenant_id)
     .bind(caller)
@@ -355,6 +388,20 @@ pub async fn put_roster(
         }
     }
 
+    // A request that another device declined can't be approved (§15.10). A decline takes the
+    // roster lock too, so whichever commits first wins, and the roster stays as it was.
+    let (declined,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM devices WHERE workspace_id = $1 \
+                        AND client_id = ANY($2) AND declined_at IS NOT NULL)",
+    )
+    .bind(auth.tenant_id)
+    .bind(&req.active_devices)
+    .fetch_one(&mut *tx)
+    .await?;
+    if declined {
+        return Err(AppError::DeviceDeclined);
+    }
+
     // Store the opaque roster + signature + the advanced watermarks verbatim.
     sqlx::query(
         "UPDATE device_roster \
@@ -386,8 +433,8 @@ pub async fn put_roster(
         .await?;
     }
     // Device removal (§15.D): mark the dropped members revoked (clearing any grants) and
-    // kill their refresh families. Their access tokens die at expiry; the write gate
-    // refuses them immediately.
+    // kill their refresh families. Their access tokens die at expiry; the active-device
+    // gate refuses them immediately.
     if !req.revoked_devices.is_empty() {
         sqlx::query(
             "UPDATE devices SET status = 'revoked', recovery_grant_at = NULL, recovered_at = NULL \
@@ -417,9 +464,87 @@ pub async fn put_roster(
     .execute(&mut *tx)
     .await?;
 
+    // Before the commit, not after: the rows above are locked, so a removed device that
+    // reconnects now waits and is refused, no later change can reach its open stream, and a
+    // caller that hangs up during the commit can't leave that stream open. If the commit
+    // fails, the device just reconnects.
+    if !req.revoked_devices.is_empty() {
+        st.sse.end_streams(auth.tenant_id, &req.revoked_devices);
+    }
     tx.commit().await?;
     Ok(Json(RosterUploadResponse {
         counter: req.counter,
         vault_key_epoch: req.vault_key_epoch,
     }))
+}
+
+/// `POST /devices/decline` — an active device turns down a waiting one (CRYPTO_SPEC §15.10).
+/// It needs no password, because it gives nobody access and the other device can ask again.
+///
+/// The row becomes `revoked` with `declined_at` set, and loses its sign-ins and any leftover
+/// of a recovery. The signed roster doesn't change, as a waiting device was never in it. Declining
+/// twice succeeds, so a lost reply can be retried. The decline names the request that the
+/// person saw: if the device has asked again since, it is refused with `request_changed`,
+/// because nobody has decided on the new request yet. An approved device is refused with
+/// `already_approved`, and one with a fresh recovery grant (A7) with `recovering`: whoever
+/// has the recovery code can approve it anyway, and someone at an unlocked device must not be
+/// able to keep them out. Anything else that isn't waiting in this account is a 404.
+pub async fn decline(
+    State(st): State<AppState>,
+    auth: AuthTenant,
+    ClientIp(ip): ClientIp,
+    Json(req): Json<DeclineDeviceRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if !st.ratelimit.check(auth.tenant_id, &ip) {
+        return Err(AppError::RateLimited);
+    }
+    let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+    // The lock an approval takes, and first, as there. Approvals and removals are the only
+    // ways in or out of `active`, so the caller's status below can't change any more.
+    sqlx::query("SELECT 1 FROM device_roster WHERE workspace_id = $1 FOR UPDATE")
+        .bind(auth.tenant_id)
+        .execute(&mut *tx)
+        .await?;
+    require_active_caller(&mut tx, auth.tenant_id, auth.client_id).await?;
+
+    // Locked, so a recovery sign-in running now has either set its grant or comes after.
+    let target: Option<(String, bool, Uuid, bool)> = sqlx::query_as(
+        "SELECT status, declined_at IS NOT NULL, request_id, \
+                (recovery_grant_at IS NOT NULL \
+                 AND recovery_grant_at > now() - interval '15 minutes') \
+         FROM devices WHERE workspace_id = $1 AND client_id = $2 FOR UPDATE",
+    )
+    .bind(auth.tenant_id)
+    .bind(req.client_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match target {
+        Some((s, ..)) if s == "active" => return Err(AppError::AlreadyApproved),
+        // Removed, and it hasn't asked again.
+        Some((s, false, ..)) if s != "pending" => return Err(AppError::NotFound),
+        None => return Err(AppError::NotFound),
+        Some((_, _, id, _)) if id != req.request_id => return Err(AppError::RequestChanged),
+        Some((_, true, ..)) => return Ok(Json(serde_json::json!({ "status": "ok" }))),
+        Some((.., true)) => return Err(AppError::Recovering),
+        Some(_) => {}
+    }
+    sqlx::query(
+        "UPDATE devices SET status = 'revoked', declined_at = now(), \
+                            recovery_grant_at = NULL, recovered_at = NULL \
+         WHERE workspace_id = $1 AND client_id = $2",
+    )
+    .bind(auth.tenant_id)
+    .bind(req.client_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE refresh_tokens SET revoked = true \
+         WHERE workspace_id = $1 AND client_id = $2 AND NOT revoked",
+    )
+    .bind(auth.tenant_id)
+    .bind(req.client_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "status": "ok" })))
 }

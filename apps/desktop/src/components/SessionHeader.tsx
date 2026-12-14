@@ -38,7 +38,7 @@ import { formatDuration, formatElapsed } from "@/lib/utils";
 import { log } from "@/lib/logger";
 import { ICON_MAP } from "@/lib/folder-constants";
 import type { FolderTreeNode } from "@/lib/folder-tree";
-import { revealAudioFile } from "@/lib/reveal-file";
+import { revealRecording } from "@/lib/reveal-file";
 
 function RecordingBadge() {
   const activeSessionStartTime = useAppStore((s) => s.activeSessionStartTime);
@@ -452,7 +452,7 @@ export function SessionHeader({
                 // Reveal the most recent part. The other parts live in the
                 // same directory, so this gets the user there either way.
                 const latest = viewSessionParts[viewSessionParts.length - 1];
-                if (latest) revealAudioFile(latest.file_path);
+                if (latest) revealRecording(latest.file_path);
               }}
             >
               <FolderOpen />

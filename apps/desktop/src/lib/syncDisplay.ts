@@ -33,10 +33,14 @@ const SYNC_MOTION_MS = 2000;
  *  `quarantined` added for the §11.3 crypto-quarantine honesty fix). */
 export type SyncDisplayState =
   | "off"
+  | "removed"
   | "waiting-approval"
   | "approval-needed"
+  | "starting"
+  | "update-needed"
   | "caught-up"
   | "quarantined"
+  | "too-big"
   | "syncing"
   | "catching-up"
   | "pending"
@@ -84,6 +88,14 @@ export interface SyncDisplayInput {
   syncingSince?: number;
 }
 
+const OFF: SyncDisplay = {
+  state: "off",
+  label: "Sync is off",
+  tone: "muted",
+  icon: "cloud",
+  motion: false,
+};
+
 /** Host for the "Can't reach <host>" tooltip; falls back to the raw URL. */
 function hostOf(url: string): string {
   try {
@@ -95,33 +107,26 @@ function hostOf(url: string): string {
 
 /**
  * Derive the one display object every sync surface renders. Precedence (binding,
- * plan §1b + R12 + §11.3 crypto-quarantine): off → waiting-approval → approval-needed →
- * unreachable → auth-expired → error →
- * syncing (push) → catching-up (pull behind) → pending → { caught-up | quarantined }.
- * Connection failure short-circuits BEFORE any sync phase, "catching up" outranks "up to
- * date" so a pull backlog can never masquerade as green, and — at the caught-up slot only —
- * a nonzero crypto-quarantine count turns the ONLY green state into an amber "Synced — N
- * unreadable" warning, so an unreadable/tampered peer changeset can never hide behind plain
- * green. It sits at the caught-up slot (not higher) deliberately: unreachable/auth/error are
- * more urgent and actionable; syncing/catching-up are active transitions whose spinner is
- * honest and settle back to THIS amber when they finish; pending is a distinct non-green idle
- * state that resolves and then reveals the warning. The count is durable, so deferring it
- * behind those transient/idle states never loses it — it only ever replaces the green.
+ * plan §1b + R12 + §11.3 crypto-quarantine): off → removed → waiting-approval → approval-needed →
+ * then everything in {@link deriveSyncHealth}.
  */
 export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
-  const { conn, status, signedIn, syncEnabled, syncingSince } = input;
-  const now = input.now ?? new Date();
-
-  const off: SyncDisplay = {
-    state: "off",
-    label: "Sync is off",
-    tone: "muted",
-    icon: "cloud",
-    motion: false,
-  };
+  const { status, signedIn } = input;
 
   // 1. Signed out — nothing to say.
-  if (!signedIn) return off;
+  if (!signedIn) return OFF;
+
+  // 1a. Another device removed this one. Nothing else is worth saying until it signs in again.
+  if (status?.removed) {
+    return {
+      state: "removed",
+      label: "Device removed",
+      tone: "attention",
+      icon: "device-alert",
+      motion: false,
+      tooltip: "This device was removed from your account",
+    };
+  }
 
   // 1b. The device-approval ceremony (§7.5) outranks every sync state, including "off":
   //     it is the one moment a person is standing at another machine waiting on this one.
@@ -156,8 +161,32 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     };
   }
 
-  // 1c. Signed in but sync not turned on — nothing to report.
-  if (!syncEnabled) return off;
+  return deriveSyncHealth(input);
+}
+
+/**
+ * Whether sync itself is working on this device, leaving out requests from other devices.
+ * The Sync page shows those in its device list, so a waiting request can't hide an
+ * unreachable Relay there. Precedence: off → unreachable → auth-expired → update-needed →
+ * error → syncing (push) → catching-up (pull behind) → pending → quarantined → starting →
+ * too-big → caught-up.
+ *
+ * Connection failure short-circuits BEFORE any sync phase, "catching up" outranks "up to
+ * date" so a pull backlog can never masquerade as green, and — at the caught-up slot only —
+ * a nonzero crypto-quarantine count turns the ONLY green state into an amber "Synced — N
+ * unreadable" warning, so an unreadable/tampered peer changeset can never hide behind plain
+ * green. It sits at the caught-up slot (not higher) deliberately: unreachable/auth/error are
+ * more urgent and actionable; syncing/catching-up are active transitions whose spinner is
+ * honest and settle back to THIS amber when they finish; pending is a distinct non-green idle
+ * state that resolves and then reveals the warning. The count is durable, so deferring it
+ * behind those transient/idle states never loses it — it only ever replaces the green.
+ */
+export function deriveSyncHealth(input: SyncDisplayInput): SyncDisplay {
+  const { conn, status, signedIn, syncEnabled, syncingSince } = input;
+  const now = input.now ?? new Date();
+
+  // 1. Signed in but sync not turned on — nothing to report.
+  if (!signedIn || !syncEnabled) return OFF;
 
   const serverUrl = status?.serverUrl ?? "";
   const phase = status?.phase ?? null;
@@ -203,6 +232,19 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     };
   }
 
+  // 3b. The relay refuses this version's pulls, so nothing arrives until it is updated. The
+  //     drain reports that only in the notice, never in `lastError`, so without this a
+  //     device that has stopped receiving changes would read "Up to date".
+  if (status?.capabilityNotice?.kind === "update-required") {
+    return {
+      state: "update-needed",
+      label: "Update YapStack to keep syncing",
+      tone: "attention",
+      icon: "cloud-alert",
+      motion: false,
+    };
+  }
+
   // 4. Hard error — a failed phase OR any set lastError. Beats syncing so a
   //    stale/failed push never masquerades as progress, and gates out
   //    "Up to date" (plan §1b: no up-to-date while lastError is set).
@@ -216,8 +258,12 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
     };
   }
 
-  // 5. Actively pushing.
-  if (phase === "syncing") {
+  // 5. Actively pushing. A held push (ADR 0006 §5.7) keeps phase "syncing" while its
+  //    entries wait for another device or the relay to update, so it reads as queued below.
+  const held =
+    status?.capabilityNotice?.kind === "waiting-for-devices" ||
+    status?.capabilityNotice?.kind === "relay-needs-update";
+  if (phase === "syncing" && !held) {
     const overN = pendingEntries > SMALL_N;
     const overTime =
       syncingSince != null && now.getTime() - syncingSince > SYNC_MOTION_MS;
@@ -275,6 +321,32 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
       tone: "attention",
       icon: "cloud-alert",
       motion: false,
+    };
+  }
+
+  // 8b. Nothing is queued because no cycle has finished since sync started: the first one
+  //     still has to ask the relay. Claiming "up to date" here would be a guess.
+  if (lastSuccess == null) {
+    return {
+      state: "starting",
+      label: "Starting sync",
+      tone: "muted",
+      icon: "refresh",
+      motion: false,
+    };
+  }
+
+  // 8c. Same slot: something here is too big to send, so this device isn't fully synced.
+  const tooBig = status?.tooBigToSync?.length ?? 0;
+  if (tooBig > 0) {
+    const label = `Synced — ${tooBig} ${tooBig === 1 ? "item" : "items"} too big`;
+    return {
+      state: "too-big",
+      label,
+      tone: "attention",
+      icon: "cloud-alert",
+      motion: false,
+      tooltip: label,
     };
   }
 

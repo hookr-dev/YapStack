@@ -114,5 +114,5 @@ race the same patch pass.
 - [ADR 0006](0006-synced-schema-evolution.md), synced schema evolution.
 - `apps/desktop/src/lib/db.ts` (`ensureRuntimeSchema`), and the desktop
   crate's `db::migrations()` and `db::ensure_runtime_schema`.
-- [`docs/plans/product-direction-2026-12.md`](../plans/product-direction-2026-12.md)
+- `docs/plans/product-direction-2026-12.md` (in PR #185)
   §6, the ledgers.

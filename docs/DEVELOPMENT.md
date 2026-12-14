@@ -138,7 +138,7 @@ Parakeet is the only engine (ADR 0005). A `--no-default-features` build has no e
 - **`YAPSTACK_PARAKEET_THREADS=N`** — overrides the Parakeet ORT intra-op thread count (for benching). Default: physical cores capped at 8 (`hw.physicalcpu` on macOS, `GetLogicalProcessorInformationEx` on Windows), 4 when unknown; 8 measured fastest on an 18-core M5 Pro. Intra- and inter-op spinning are off; inter-op threads are 1.
 - **`RUST_LOG`** — standard tracing override. Default sidecar filter is `info,yapstack_transcription_sidecar=debug`; default desktop filter is `info` with `yapstack_desktop`, `yapstack_transcription`, the frontend bridge and the sidecar at `debug` (so every sync trace line lands in the log file), `yapstack_audio` at `info`, and `warn` for noisy upstream deps (`tao`, `wry`, `hyper`, `reqwest`). Example: `RUST_LOG=debug,ort=warn npm run dev`.
 
-System audio capture is always compiled in via cpal loopback — no feature flag needed. Available on macOS (CoreAudio) and Windows (WASAPI). On Linux, `SystemAudioCapture::is_available()` returns false at runtime. On Windows, WASAPI loopback delivers zero packets during system silence (no audio playing) — this is normal and handled by the stream health watchdog.
+System audio capture is always compiled in via cpal loopback — no feature flag needed. Available on macOS (CoreAudio) and Windows (WASAPI). On Linux, `SystemAudioCapture::is_available()` returns false at runtime. On Windows, WASAPI loopback delivers zero packets during system silence (no audio playing) — this is normal, and the ring buffer counts that time as silence.
 
 ## Building the Sidecar
 
@@ -363,7 +363,7 @@ S3_ACCESS_KEY=minioadmin S3_SECRET_KEY=minioadmin \
   cargo test -p yapstack-server -- --include-ignored
 ```
 
-Without `S3_ENDPOINT`, the two object-store tests (`gc_deletes_object_and_row_live`, `audio_presign_reports_already_exists_only_when_object_present`) print `SKIP:` and pass without running; CI treats that as a failure. MinIO no longer publishes container images or binaries, so CI builds the last upstream release from source (`go install github.com/minio/minio@RELEASE.2025-10-15T17-29-55Z`).
+Without `S3_ENDPOINT`, the two object-store tests (`gc_deletes_object_and_row_live`, `audio_presign_reports_already_exists_only_when_object_present`) print `SKIP:` and pass without running; CI treats that as a failure. CI runs them against the storage image `deploy/docker-compose.yml` pins.
 
 ## Models Directory
 
@@ -390,6 +390,6 @@ For live transcription sessions, the file is streamed incrementally during recor
 
 Resuming a session opens a new `SessionWavWriter` at `part_index = N` (cumulative duration of prior parts becomes the segment offset base), so timestamps stay continuous across resumes. Files are not concatenated on disk; the FE concatenates parts at playback time via a parts-aware `seekTo`.
 
-`delete_session_wav` is the legacy session-glob cleanup path used by `clearAllSessions` and for sessions that pre-date `session_audio_parts`; per-part cleanup is `delete_audio_files(paths)`, which validates each path against `TrustedAudioDirs` and surfaces failures (the FE can warn or queue retries).
+`delete_session_wav` is the legacy session-glob cleanup path used by `clearAllSessions` and for sessions that pre-date `session_audio_parts`; per-part cleanup is `delete_audio_files(files)`, which deletes only recordings in a `TrustedAudioDirs` folder that are named after their owner, and surfaces failures (the FE can warn or queue retries).
 
-The `audio-stream://` custom URI scheme protocol (registered in `lib.rs`) serves these files to the frontend `<audio>` element with range request support for seeking. Allow-list is seeded at startup from `session_audio_parts.file_path` parents and `audio_save_locations`, then extended at finalize time.
+The `audio-stream://` custom URI scheme protocol (registered in `lib.rs`) serves these files to the frontend `<audio>` element with range request support for seeking. Allow-list is seeded at startup from the app's audio folder and `audio_save_locations`, then extended at finalize time.

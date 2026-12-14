@@ -33,7 +33,7 @@ The shared vocabulary for YapStack. Use these terms verbatim in code, docs, PRDs
 | **Audio export format** | The user's choice of persisted session-audio encoding: `wav` or `mp3`. Applied at part finalization (and to user-triggered re-saves).             | Output format, save format |
 | **MP3 bitrate**         | The user-configurable encode quality for the MP3 form (8–320 kbps).                                                                                  | Quality, kbps              |
 | **Audio save location** | The user-overridden filesystem path where session audio parts are written (default `$APP_DATA_DIR/audio/`). Tracked in `audio_save_locations` so reconciliation can recover orphans on next startup. | Export path                |
-| **Trusted audio dir**   | A directory in the runtime allow-list that the `audio-stream://` handler is willing to serve files from. Seeded at startup from `session_audio_parts.file_path` parents and `audio_save_locations`, then extended at finalize time. | Audio root                 |
+| **Trusted audio dir**   | A directory in the runtime allow-list that the `audio-stream://` handler is willing to serve files from. Seeded at startup from the app's audio folder and `audio_save_locations`, then extended when a recording starts. | Audio root                 |
 
 ## Transcription engines
 

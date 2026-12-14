@@ -116,19 +116,20 @@ async deleteSessionWav(sessionId: string, audioSaveLocation: string | null) : Pr
 }
 },
 /**
- * Deletes the listed absolute audio file paths after verifying each lives
- * in a directory the trusted-audio-dirs set knows about. Used by
- * `appStore.deleteSession` to clean up a session's parts — parts may live
- * in directories across the session's lifetime if the user changed
- * `audioSaveLocation` between recording runs, and every directory we've
- * ever written a part to is in the set.
+ * Deletes the listed recordings. Used by `appStore.deleteSession` to clean up
+ * a session's parts, which may live in several folders if the user changed
+ * `audioSaveLocation` between recording runs.
  *
- * Returns `Err(CommandError)` if any path could not be deleted, listing
- * every failed path so the caller can log/toast a useful diagnostic.
+ * Each is deleted only if it's in a folder this device records into and named
+ * after its owner.
+ *
+ * A path that leads to no recording here is skipped: the note was recorded
+ * elsewhere. Returns `Err(CommandError)` listing every recording that is
+ * still here, or may be on a disk that isn't connected, so the caller can say so.
  */
-async deleteAudioFiles(paths: string[]) : Promise<Result<null, CommandError>> {
+async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<null, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { paths }) };
+    return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { files }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -605,6 +606,17 @@ async dbSelect(query: string, values: JsonValue[]) : Promise<Result<(Partial<{ [
 }
 },
 /**
+ * Sessions and dictations that match any word of the query, best first.
+ */
+async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("search_library", { search }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Typed relay connection probe (T025). Returns a TYPED result the UI branches on:
  * `Unreachable` / `TlsError` / `NotARelay` are distinct classes, and a version gap is
  * advisory metadata on SUCCESS — never a failure. 5s request budget; the app version is
@@ -701,6 +713,18 @@ async syncChangePassword(currentPassword: string | null, newPassword: string) : 
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Ask before `sync_enable`: what the old account keeps if this device switches to the
+ * signed-in one. `None` when turning on sync isn't a switch.
+ */
+async syncAccountSwitch() : Promise<Result<AccountSwitchDto | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_account_switch") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async syncEnable() : Promise<Result<SyncStatusDto, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sync_enable") };
@@ -786,6 +810,27 @@ async syncForgetAccount(serverUrl: string, email: string) : Promise<Result<null,
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * After a sign-in was refused because the server's device list is older than or different
+ * from the saved one, the person can say they restored the server from a backup. The next
+ * sign-in to that account then takes exactly that list and saves it as the account's only
+ * baseline. Any other list is still compared as before.
+ */
+async syncAcceptDeviceList(bringBackRemoved: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_accept_device_list", { bringBackRemoved }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The device list the last sign-in was refused for, compared with the one this device saved:
+ * which devices are new and which come back after they were removed. `None` if there is none.
+ */
+async syncRefusedDeviceList() : Promise<RefusedDeviceListDto | null> {
+    return await TAURI_INVOKE("sync_refused_device_list");
 },
 /**
  * S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
@@ -1025,6 +1070,15 @@ async clearAgentActivity() : Promise<Result<null, CommandError>> {
 /** user-defined types **/
 
 /**
+ * What turning on sync would leave behind (see [`account_switch`]).
+ */
+export type AccountSwitchDto = { 
+/**
+ * Recordings in this library whose audio isn't on this device, so they stay with the old
+ * account. `None` when they can't be counted.
+ */
+recordingsLeft: number | null }
+/**
  * The switch and the views, as Settings → Agents shows them.
  */
 export type AgentAccess = { enabled: boolean; defaultView: AgentView;
@@ -1250,6 +1304,53 @@ export type HealthStatus = { status: string; version: string }
 export type InterruptedRecording = { session_id: string; saved_seconds: number }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
+ * One result. A session has at most one per kind: its best passage
+ * stands for its transcript.
+ */
+export type LibraryHit = { kind: SearchKind;
+/**
+ * Null for a dictation that isn't linked to a session.
+ */
+sessionId: string | null; title: string | null; dictationId: string | null; slotName: string | null;
+/**
+ * The speaker of a transcript hit: where it was heard, and who it was.
+ */
+source: string | null; speakerId: number | null; snippet: SnippetPart[];
+/**
+ * Whether the session, or the dictation, has every word of the query.
+ */
+allWords: boolean }
+export type LibraryResults = {
+/**
+ * Best first.
+ */
+hits: LibraryHit[];
+/**
+ * Whether every hit with all the words comes before any with only some. Not so
+ * for a longer query, whose hits are one list.
+ */
+allWordsFirst: boolean }
+/**
+ * What to search. Limiting the sessions in any way leaves dictations out.
+ */
+export type LibrarySearch = { query: string;
+/**
+ * Empty means every kind.
+ */
+kinds: SearchKind[];
+/**
+ * Only sessions in this folder or one below it.
+ */
+folderId: string | null; pinned: boolean | null;
+/**
+ * Only these sessions.
+ */
+sessionIds: string[] | null;
+/**
+ * At most 100.
+ */
+limit: number; snippetChars: number }
+/**
  * Routing identity of a live-transcription runtime. `Session` is the
  * long-running recording flow that writes session audio parts; `Dictation`
  * is the user-triggered, mic-only utterance flow whose segments must not
@@ -1439,8 +1540,25 @@ export type RecordingJournalEvent = { kind: "started"; source: CaptureSourceDto;
  */
 { kind: "interrupted" }
 /**
+ * A recording's file and the id of the session or dictation it belongs to.
+ */
+export type RecordingFile = { owner_id: string; path: string }
+/**
  * The workspace's sync capability levels as lane status shows them.
  */
+/**
+ * The list a sign-in was refused for, compared with the saved one, for the person to decide.
+ */
+export type RefusedDeviceListDto = { devices: ServedDevice[]; 
+/**
+ * Names on the saved list that are not on this one.
+ */
+missing: string[]; 
+/**
+ * False when the saved list's devices are not known (saved by an earlier version). Then
+ * every device is marked `known` and nothing is `missing`.
+ */
+savedMembersKnown: boolean; bringsBackRemoved: boolean }
 export type RelayCapabilityDto = {
 /**
  * The floor: the relay refuses a push of rows above this level.
@@ -1512,6 +1630,7 @@ bins: number[];
 seconds: number }
 export type RingBufferInfoDto = { capacity_samples: number; samples_written: number; available_samples: number; capacity_seconds: number; available_seconds: number; sample_rate: number; channels: number }
 export type ScreenCapturePermissionDto = "Granted" | "NotDetermined" | "Unavailable"
+export type SearchKind = "title" | "note" | "transcript" | "dictation"
 export type ShellPresence = {
 /**
  * Increases by one on every emitted change. A window keeps the value
@@ -1526,11 +1645,33 @@ kept: string; action: PresenceAction | null }
 /**
  * Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
  */
+export type ServedDevice = { name: string; fingerprint: string; mark: ServedDeviceMark }
+/**
+ * How a device on a refused list compares with the list this install saved.
+ */
+export type ServedDeviceMark = 
+/**
+ * On the saved list too.
+ */
+"known" | 
+/**
+ * Not on the saved list, and not known as removed.
+ */
+"new" | 
+/**
+ * It left a list this install saved, and this list brings it back.
+ */
+"removed"
 export type SignupArgs = { serverUrl: string; email: string; password: string }
 /**
  * One-time `sync_signup` result (mirrors `SignupResult` in `lib/sync.ts`).
  */
 export type SignupResultDto = { recoveryCode: string; deviceFingerprint: string }
+export type SnippetPart = { text: string;
+/**
+ * Whether this part is a word that matched.
+ */
+matched: boolean }
 export type SortformerModelInfoDto = { variant: SortformerVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 export type SortformerVariantDto = "V2_1"
 export type StopReason = "requested" | "device_lost" | "engine_failed"
@@ -1589,6 +1730,10 @@ pullBehind: number;
  * tamper/corruption signal — never auto-dismissed.
  */
 cryptoQuarantined: number;
+/**
+ * Names of what stays on this device because it is over the 5 MB a relay accepts.
+ */
+tooBigToSync: string[];
 /**
  * S2 — audio upload lane (DISTINCT from changeset sync). Blobs (recordings) still to
  * seal+upload to the relay across both priorities (0 == every local recording is backed
