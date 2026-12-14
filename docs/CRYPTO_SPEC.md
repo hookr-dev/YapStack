@@ -1531,6 +1531,10 @@ that is signed out, exactly as before.
   current device id is the starting or the staged one and no other session is signed in. If
   anything else is there, for example after "Not now" the user signed in with the password,
   N drops the record and ends its sign-in at the relay as for "No".
+- **An id and key made for pairing** are saved before M3, apart from the identity and from
+  any session, so that an attempt that stops after T's upload and a retry use the same ones
+  and T's entry is reused. Yes copies them into the identity; No drops them, so the next
+  attempt makes new ones.
 - **One record at a time.** While a record is staged, N doesn't read another code: the user
   answers the question first, and "No" is the way to drop it. A new record never replaces one
   that is there.
@@ -1554,7 +1558,9 @@ that is signed out, exactly as before.
 - **Yes** first renews the sign-in. If the relay refuses it (a password change, a removal),
   N drops the record and shows the ordinary "Sign in again" state. If the relay can't be
   reached, nothing changes: the question stays, with "Couldn't reach your sync server. Try
-  again when you're online."
+  again when you're online." If the renewal reached the relay but its reply was lost, the
+  relay has already replaced the refresh token, so the next Yes presents a spent one. The
+  relay refuses it, and N drops the record and shows "Sign in again" as above.
 - Renewal replaces the refresh token, so N saves the new tokens into the staged record and
   marks it confirmed in the same write. That is the point of no return. Saving the tokens
   first matters: if N stopped after renewing with only the old refresh token saved, the
