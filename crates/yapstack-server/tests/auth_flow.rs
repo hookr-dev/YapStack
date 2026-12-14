@@ -2170,6 +2170,51 @@ async fn finding1_no_get_roster_route_to_reanchor_counter() {
     );
 }
 
+/// Signing in must never hold one database connection while asking the pool for another:
+/// enough devices doing that at once leave every one of them waiting.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn signing_in_and_recovering_need_only_one_connection() {
+    let mut st = setup().await;
+    st.pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let app = build_router(st);
+    let email = format!("kat-{}@example.com", uuid::Uuid::new_v4());
+    let salt_enc = [0x2cu8; 16];
+    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
+    let device = uuid::Uuid::new_v4();
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body_with_client(&email, &salt_enc, &auth_key, device),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    for (path, secret) in [
+        ("/auth/login/finish", json!({ "auth_key": auth_key })),
+        (
+            "/auth/recover",
+            json!({ "recovery_auth_key": client_recovery_auth_key(&RECOVERY_BYTES) }),
+        ),
+    ] {
+        let (nonce, proof) = pop(&app, &email, device).await;
+        let mut body = json!({
+            "email": email, "client_id": device, "ed25519_pub": dev_pub_b64(device),
+            "nonce": nonce, "proof": proof
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(secret.as_object().unwrap().clone());
+        let resp = post(&app, path, body).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+    }
+}
+
 /// FINDING #2 — the ONLY membership source `sync_approve_device` consults is
 /// `GET /devices` (sync.rs:5517), and it folds EVERY row whose relay-supplied
 /// `status == "active"` into the vault-signed roster (sync.rs:5536-5548, :5574),
@@ -2265,6 +2310,77 @@ async fn finding2_get_devices_status_is_relay_mutable_unsigned_membership_source
         "GET /devices — the client's only membership source — reports relay-chosen, \
          cryptographically-unbound membership; an honest approver folds it into a \
          vault-signed roster (finding #2)"
+    );
+}
+
+/// A renewal takes the user row before its token row, so that a password change, which holds
+/// the user row and then revokes tokens, can't deadlock with it.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_renewal_waits_for_the_user_row_before_it_holds_its_token() {
+    let st = setup().await;
+    let pool = st.pool.clone();
+    let app = build_router(st);
+    let email = format!("renew-{}@example.com", uuid::Uuid::new_v4());
+    let salt_enc = [0x22u8; 16];
+    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body(&email, &salt_enc, &auth_key),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let refresh = body_json(resp).await["refresh_token"].clone();
+
+    // As a password change does: the user row, held.
+    let mut held = pool.begin().await.unwrap();
+    let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(&mut *held)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE email = $1 FOR UPDATE")
+        .bind(&email)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let renew = post(&app, "/auth/refresh", json!({ "refresh_token": refresh }));
+    let check = async {
+        let mut queued = false;
+        for _ in 0..500 {
+            let (n,): (i64,) = sqlx::query_as(
+                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if n > 0 {
+                queued = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(queued, "the renewal didn't wait for the user row");
+        // Then a password change could take the token row next.
+        let mut tx = pool.begin().await.unwrap();
+        let free = sqlx::query(
+            "SELECT 1 FROM refresh_tokens t JOIN users u ON u.id = t.user_id \
+             WHERE u.email = $1 FOR UPDATE OF t NOWAIT",
+        )
+        .bind(&email)
+        .execute(&mut *tx)
+        .await
+        .is_ok();
+        tx.rollback().await.unwrap();
+        held.commit().await.unwrap();
+        free
+    };
+    let (resp, free) = tokio::join!(renew, check);
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        free,
+        "the renewal held its token row while it waited for the user row"
     );
 }
 
