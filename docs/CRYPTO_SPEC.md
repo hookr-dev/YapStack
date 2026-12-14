@@ -1540,9 +1540,11 @@ that is signed out, exactly as before.
   after "Not now". If a check fails, N drops the record and ends its sign-in. A saved anchor
   for another tenant also stops it: "This device knows another account at this address." It
   offers the same way out as the password sign-in after a relay was set up again: "The server
-  was set up again" explains what it means, and "Forget this account on this device" clears
-  the anchors but keeps the forgotten tenant and its device fingerprints, so that a relay
-  that only pretended to be set up again is still caught (SYNC_SPEC §5.3, #333). Then the user pairs again.
+  was set up again" explains what it means, and "Forget this account on this device" marks
+  the anchors forgotten (SYNC_SPEC §5.3, #333). Then the user pairs again. A forgotten anchor
+  of another tenant with another salt no longer stops a pairing. One with the same tenant or
+  salt is checked like any other, so a relay that only pretended to be set up again is still
+  caught.
 - **Yes** first renews the sign-in. If the relay refuses it (a password change, a removal),
   N drops the record and shows the ordinary "Sign in again" state. If the relay can't be
   reached, nothing changes: the question stays, with "Couldn't reach your sync server. Try
