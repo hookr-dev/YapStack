@@ -68,6 +68,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/password", put(auth::change_password))
         // --- device pairing (§15.8): the mailbox ---
         .route("/pair/session", post(pair::open).delete(pair::cancel))
+        .route("/pair/password", post(pair::password))
+        .route("/auth/pair/finish", post(pair::finish))
         .route(
             "/pair/message",
             get(pair::read)
@@ -118,6 +120,7 @@ pub fn build_router(state: AppState) -> Router {
     // arms it. Integration tests that mount the router without storage never spawn it, and
     // the ones that do exit long before the post-boot initial delay elapses.
     gc::spawn(&state);
+    pair::spawn_sweep(&state);
 
     // Share the trusted-proxy allowlist into request extensions so the generic `ClientIp`
     // extractor can read it without a state bound. `ConnectInfo<SocketAddr>` (the wire

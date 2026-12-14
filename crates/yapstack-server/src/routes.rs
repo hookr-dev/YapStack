@@ -45,6 +45,9 @@ pub struct SyncInfoResponse {
     pub engine_version: String,
     /// This relay has `POST /auth/sign-out`. Absent on older relays.
     pub sign_out: u32,
+    /// This relay has everything device pairing needs (CRYPTO_SPEC §15.8). Absent on older
+    /// relays, and then the app offers only password sign-in.
+    pub pairing: u32,
     /// Present only if deployment config set it (hosted advertises the control plane;
     /// self-host omits it and the client shows no upgrade UI).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,6 +62,7 @@ pub async fn sync_info(State(st): State<AppState>) -> Json<SyncInfoResponse> {
         min_client_version: s.min_client_version.clone(),
         engine_version: s.engine_version.clone(),
         sign_out: 1,
+        pairing: 1,
         billing_url: s.billing_url.clone(),
     })
 }

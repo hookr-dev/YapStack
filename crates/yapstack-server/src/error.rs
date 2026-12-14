@@ -22,6 +22,22 @@ pub enum AppError {
     /// `already_written`.
     #[error("already written")]
     AlreadyWritten,
+    /// A pairing upload names a device id that belongs to another account: HTTP 409
+    /// `device_other_account`.
+    #[error("device of another account")]
+    DeviceOtherAccount,
+    /// A pairing upload names one of this account's devices with another key: HTTP 409
+    /// `device_key_mismatch`.
+    #[error("device key mismatch")]
+    DeviceKeyMismatch,
+    /// A pairing upload has no open permission for the caller's sign-in: HTTP 409
+    /// `pair_session_ended`.
+    #[error("pairing session ended")]
+    PairSessionEnded,
+    /// A pairing upload would make active a device that was removed after the pairing
+    /// started: HTTP 409 `pair_device_removed`.
+    #[error("paired device removed")]
+    PairDeviceRemoved,
     #[error("not found")]
     NotFound,
     /// The single-choke-point quota breach (HTTP 429). Carries the machine-readable
@@ -98,6 +114,26 @@ impl IntoResponse for AppError {
             ),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "forbidden".into()),
             AppError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone()),
+            AppError::DeviceOtherAccount => (
+                StatusCode::CONFLICT,
+                "device_other_account",
+                "this device belongs to another account".into(),
+            ),
+            AppError::DeviceKeyMismatch => (
+                StatusCode::CONFLICT,
+                "device_key_mismatch",
+                "this device is registered with another key".into(),
+            ),
+            AppError::PairSessionEnded => (
+                StatusCode::CONFLICT,
+                "pair_session_ended",
+                "this pairing has ended".into(),
+            ),
+            AppError::PairDeviceRemoved => (
+                StatusCode::CONFLICT,
+                "pair_device_removed",
+                "this device was removed after the pairing started".into(),
+            ),
             AppError::AlreadyWritten => (
                 StatusCode::CONFLICT,
                 "already_written",
