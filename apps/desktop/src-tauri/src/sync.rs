@@ -10791,8 +10791,20 @@ mod tests {
 
         fn start(url: String) -> Device {
             let (dir, path, svc) = cutover_fixture();
-            let wav = dir.path().join("part.wav");
+            // In a folder it records into, named after its session, so it is this device's own.
+            let folder = dir.path().canonicalize().unwrap();
+            let wav = folder.join("22222222222222222222222222222222.0.wav");
             std::fs::write(&wav, [0; 64]).unwrap();
+            svc.execute(
+                "CREATE TABLE IF NOT EXISTS audio_save_locations (dir TEXT PRIMARY KEY, registered_at TEXT)",
+                &[],
+            )
+            .unwrap();
+            svc.execute(
+                "INSERT INTO audio_save_locations (dir) VALUES (?1)",
+                &[serde_json::json!(folder)],
+            )
+            .unwrap();
             svc.execute(
                 "INSERT INTO sessions (id, title, source) \
                  VALUES ('22222222222222222222222222222222', 'Recorded', 'Mic')",
