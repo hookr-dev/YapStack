@@ -157,3 +157,59 @@ async fn changing_address_within_a_64_does_not_get_more_pairing_password_checks(
     assert_eq!(check("2001:db8:1:2::3").await, refused);
     assert_ne!(check("2001:db8:1:3::1").await, refused);
 }
+
+/// The paired sign-in and the password sign-in spend one budget per network, in either order:
+/// neither gives a client more guesses at the other.
+#[tokio::test]
+async fn the_paired_sign_in_and_the_password_sign_in_share_one_budget() {
+    let login = json!({ "email": "someone@example.com", "auth_key": "" });
+    let paired = json!({
+        "email": "someone@example.com", "session_id": "00".repeat(16),
+        "client_id": Uuid::nil(), "proof": ""
+    });
+    let refused = StatusCode::TOO_MANY_REQUESTS;
+
+    let app = build_router(relay());
+    assert_ne!(
+        post_from(&app, "/auth/login/finish", &login, "2001:db8:1:2::1").await,
+        refused
+    );
+    assert_ne!(
+        post_from(&app, "/auth/login/finish", &login, "2001:db8:1:2::2").await,
+        refused
+    );
+    let finish = pair_post_from(&app, "/auth/pair/finish", &paired, "2001:db8:1:2::3", None);
+    assert_eq!(finish.await, refused);
+
+    let app = build_router(relay());
+    for ip in ["2001:db8:1:2::1", "2001:db8:1:2::2"] {
+        let finish = pair_post_from(&app, "/auth/pair/finish", &paired, ip, None);
+        assert_ne!(finish.await, refused);
+    }
+    assert_eq!(
+        post_from(&app, "/auth/login/finish", &login, "2001:db8:1:2::3").await,
+        refused
+    );
+}
+
+/// The pairing password check counts a request before it reads the key, so before any hashing:
+/// a key that isn't even base64 is refused for the limit once the budget is spent.
+#[tokio::test]
+async fn the_pairing_password_limit_comes_before_the_key_is_read() {
+    let st = relay();
+    let token = st
+        .jwt
+        .issue_access(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Some(Uuid::new_v4()),
+            Uuid::new_v4(),
+        )
+        .unwrap();
+    let app = build_router(st);
+    let body = json!({ "auth_key": "not base64 at all!" });
+    let check = || pair_post_from(&app, "/pair/password", &body, "198.51.100.7", Some(&token));
+    assert_eq!(check().await, StatusCode::BAD_REQUEST);
+    assert_eq!(check().await, StatusCode::BAD_REQUEST);
+    assert_eq!(check().await, StatusCode::TOO_MANY_REQUESTS);
+}
