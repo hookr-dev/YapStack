@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! In-process rolling-window rate limiter per `(workspace_id, ip)` for push
-//! (SYNC_SPEC §9.4). Single-process only; horizontal scale needs a shared store
-//! (Redis) — noted, not a v1 blocker. This gates INGESTION only, never reads.
+//! In-process rolling-window rate limiter per `(workspace_id, network)`: a client's network
+//! is its IPv4 address, or the /64 of its IPv6 one ([`network_of`]). Used for push
+//! (SYNC_SPEC §9.4), sign-up, sign-in and the other routes that write. Single-process only;
+//! horizontal scale needs a shared store (Redis) — noted, not a v1 blocker. This gates
+//! INGESTION only, never reads.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
@@ -44,9 +46,13 @@ struct Buckets {
     map: HashMap<(Uuid, String), Bucket>,
     swept_at: Option<Instant>,
     sweeps: usize,
+    /// When the log last said the map was full.
+    full_warned_at: Option<Instant>,
 }
 
 pub struct RateLimiter {
+    /// Which limiter this is, for the log.
+    name: &'static str,
     per_minute: u32,
     max_keys: usize,
     buckets: Mutex<Buckets>,
@@ -58,14 +64,23 @@ impl RateLimiter {
         Self::with_max_keys(per_minute, MAX_KEYS)
     }
 
+    /// The name the log gives this limiter.
+    #[must_use]
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
     fn with_max_keys(per_minute: u32, max_keys: usize) -> Self {
         Self {
+            name: "rate limit",
             per_minute,
             max_keys,
             buckets: Mutex::new(Buckets {
                 map: HashMap::new(),
                 swept_at: None,
                 sweeps: 0,
+                full_warned_at: None,
             }),
         }
     }
@@ -110,6 +125,18 @@ impl RateLimiter {
             buckets.sweeps += 1;
         }
         if buckets.map.len() >= self.max_keys {
+            // Once in each sweep window, so a stream of new clients doesn't flood the log.
+            let warn = buckets
+                .full_warned_at
+                .is_none_or(|t| now.duration_since(t) >= SWEEP_EVERY);
+            if warn {
+                buckets.full_warned_at = Some(now);
+                tracing::warn!(
+                    limiter = self.name,
+                    keys = self.max_keys,
+                    "rate limit full: new clients wait until older entries expire"
+                );
+            }
             return false;
         }
         buckets.map.insert(
@@ -201,6 +228,28 @@ mod tests {
     }
 
     /// A map of the largest size is swept quickly enough to hold the lock for it.
+    /// While the map is full the log says so, naming the limiter, once in each sweep window.
+    #[test]
+    fn a_full_map_is_logged_once_per_sweep_window() {
+        crate::test_log::read_log();
+        let rl = RateLimiter::with_max_keys(5, 2).named("a test limiter");
+        let ws = Uuid::nil();
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert!(rl.check_at(at(0), ws, "198.51.100.1"));
+        assert!(rl.check_at(at(0), ws, "198.51.100.2"));
+        let full = "limiter=\"a test limiter\"";
+        assert_eq!(crate::test_log::warnings(full), 0);
+        for n in 0..50 {
+            assert!(!rl.check_at(at(1), ws, &format!("203.0.113.{n}")));
+        }
+        assert_eq!(crate::test_log::warnings(full), 1);
+        assert!(!rl.check_at(at(5), ws, "203.0.113.99"));
+        assert_eq!(crate::test_log::warnings(full), 1);
+        assert!(!rl.check_at(at(11), ws, "203.0.113.99"));
+        assert_eq!(crate::test_log::warnings(full), 2);
+    }
+
     #[test]
     fn many_new_clients_cost_one_sweep_per_ten_seconds() {
         let rl = RateLimiter::new(5);

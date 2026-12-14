@@ -114,3 +114,42 @@ async fn changing_address_within_a_64_does_not_start_more_sign_ins() {
     assert_ne!(begin("2001:db8:1:3::1").await, refused);
     assert_ne!(begin("198.51.100.7").await, refused);
 }
+
+/// Starting a sign-in and recovery have their own limiter. While its list of clients is full,
+/// new callers of those routes wait, but a signed-in device of a new account still pushes.
+#[tokio::test]
+async fn a_full_list_of_sign_in_starts_does_not_hold_up_signed_in_devices() {
+    let st = relay();
+    for n in 0..yapstack_server::ratelimit::MAX_KEYS {
+        let ip = format!("10.{}.{}.{}", n >> 16, (n >> 8) & 255, n & 255);
+        let _ = st.anonymous_ratelimit.check(Uuid::nil(), &ip);
+    }
+    let token = st
+        .jwt
+        .issue_access(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Some(Uuid::new_v4()),
+            Uuid::new_v4(),
+        )
+        .unwrap();
+    let app = build_router(st);
+    let refused = StatusCode::TOO_MANY_REQUESTS;
+    let begin = json!({ "email": "someone@example.com" });
+    assert_eq!(
+        post_from(&app, "/auth/login/begin", &begin, "198.51.100.7").await,
+        refused
+    );
+
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/sync/push")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(json!({ "changes": [] }).to_string()))
+        .unwrap();
+    let peer: SocketAddr = SocketAddr::new("198.51.100.8".parse().unwrap(), 40000);
+    request.extensions_mut().insert(ConnectInfo(peer));
+    let pushed = app.clone().oneshot(request).await.unwrap().status();
+    assert_ne!(pushed, refused);
+}
