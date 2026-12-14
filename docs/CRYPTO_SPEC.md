@@ -1541,12 +1541,16 @@ that is signed out, exactly as before.
   for another tenant also stops it: "This device knows another account at this address." It
   offers the same way out as the password sign-in after a relay was set up again: "The server
   was set up again" explains what it means, and "Forget this account on this device" clears
-  the anchors (SYNC_SPEC §5.3, #333). Then the user pairs again.
+  the anchors but keeps the forgotten tenant and its device fingerprints, so that a relay
+  that only pretended to be set up again is still caught (SYNC_SPEC §5.3, #333). Then the user pairs again.
 - **Yes** first renews the sign-in. If the relay refuses it (a password change, a removal),
   N drops the record and shows the ordinary "Sign in again" state. If the relay can't be
   reached, nothing changes: the question stays, with "Couldn't reach your sync server. Try
   again when you're online."
-- Then N marks the record as confirmed, in one write. That is the point of no return. Under
+- Renewal replaces the refresh token, so N saves the new tokens into the staged record and
+  marks it confirmed in the same write. That is the point of no return. Saving the tokens
+  first matters: if N stopped after renewing with only the old refresh token saved, the
+  relay's reuse check would refuse that token and end the sign-in. Under
   the lock it checks the anchor (above), copies the identity and moves the anchor forward.
   **Publishing the session is the last step,** in the same locked step as deleting the record.
 - **At start, a confirmed record** is handled by what is signed in:
