@@ -8984,38 +8984,86 @@ mod tests {
         );
     }
 
-    /// Once the app can save again, nothing sync does as it starts may change the table list:
-    /// a save that meets such a change while it loads a search table fails.
+    /// Once the app can save again, nothing sync does may change the table list: a save that
+    /// meets such a change while it loads a search table fails. So the list right after the
+    /// app opens a synced library must be the one after a full sync, whatever tables a later
+    /// change adds. A new table of sync's own belongs in `schema::ensure_local_tables`.
     #[test]
-    fn sync_creates_no_tables_once_the_app_can_save() {
+    fn syncing_changes_no_tables_once_the_app_can_save() {
         let (_dir, path, svc) = migration_chain_fixture(false);
         perform_cutover(&path, &svc).unwrap();
-        let changes =
-            || svc.select("PRAGMA schema_version", &[]).unwrap()[0]["schema_version"].clone();
-        let mut seen = changes();
-        let mut changed_by = Vec::new();
-        let mut check = |step: &'static str| {
-            let now = changes();
-            if now != seen {
-                changed_by.push(step);
-                seen = now;
-            }
+        let tables = || {
+            svc.select(
+                "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+                &[],
+            )
+            .unwrap()
         };
+        let opened = tables();
 
-        reconcile_account_binding(&path, Uuid::from_u128(7)).unwrap();
-        check("binding the account");
+        let tenant = Uuid::from_u128(7);
+        reconcile_account_binding(&path, tenant).unwrap();
         let db = CrsqlDb::open(&path).unwrap();
         let conn = db.conn();
-        check("opening the drain's connection");
         prepare_drain_connection(conn, &crate::db_service::SyncTableSetupFailures::new()).unwrap();
-        check("readying the drain");
+        svc.execute(
+            "INSERT INTO sessions (id, title, source) VALUES ('after', 'saved after', 'Mic')",
+            &[],
+        )
+        .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7; 32],
+            0,
+            tenant,
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        let relay = yapstack_sync::transport::MockRelay::new();
+        let client = state::client_id(conn).unwrap();
+        let rt = current_thread_rt("test").unwrap();
+        for _ in 0..2 {
+            let cycle = rt.block_on(outbox::drain_once(
+                conn,
+                &cipher,
+                &relay,
+                client,
+                SYNC_SCHEMA_VERSION as i32,
+                CRSQLITE_ENGINE_VERSION as i32,
+            ));
+            let cycle = cycle.unwrap();
+            assert!(
+                cycle.push_error.is_none() && cycle.pull_error.is_none(),
+                "{:?} {:?}",
+                cycle.push_error,
+                cycle.pull_error
+            );
+        }
         outbox::crypto_quarantine_pending(conn).unwrap();
-        check("reading the quarantine");
         yapstack_sync::quarantine::pending_count(conn).unwrap();
-        check("reading the waiting changes");
         yapstack_sync::audio::ensure_queue_table(conn).unwrap();
-        check("starting the audio uploader");
-        assert_eq!(changed_by, Vec::<&str>::new());
+        yapstack_sync::audio::reset_in_flight(conn).unwrap();
+        yapstack_sync::audio::backfill_walk(conn, |_: &str| false).unwrap();
+        yapstack_sync::audio::lane_status(conn).unwrap();
+
+        let name = |row: &crate::db_service::DbRow| {
+            format!(
+                "{} {}",
+                row["type"].as_str().unwrap_or("?"),
+                row["name"].as_str().unwrap_or("?")
+            )
+        };
+        let after = tables();
+        let changed: Vec<String> = after
+            .iter()
+            .filter(|row| !opened.contains(row))
+            .chain(opened.iter().filter(|row| !after.contains(row)))
+            .map(name)
+            .collect();
+        assert_eq!(
+            changed,
+            Vec::<String>::new(),
+            "created or changed after the app opened"
+        );
     }
 
     /// R8 Mac-shaped divergence: a dev DB whose schema DIFFERS from the fresh chain by
