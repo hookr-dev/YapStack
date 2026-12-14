@@ -33,6 +33,28 @@ describe("db-backend DB_SWAP_IN_PROGRESS retry (F6)", () => {
     expect(invokeMock).toHaveBeenCalledTimes(3);
   });
 
+  it("retries a search through the swap too", async () => {
+    invokeMock
+      .mockRejectedValueOnce("DB_SWAP_IN_PROGRESS: briefly unavailable; retry shortly")
+      .mockResolvedValueOnce({ hits: [], allWordsFirst: true });
+    const search = {
+      query: "budget",
+      kinds: [],
+      folderId: null,
+      pinned: null,
+      sessionIds: null,
+      limit: 10,
+      snippetChars: 100,
+    };
+
+    const conn = await dbBackend.load("sqlite:yapstack.db");
+    const pending = conn.search(search);
+    await vi.advanceTimersByTimeAsync(250);
+
+    await expect(pending).resolves.toEqual({ hits: [], allWordsFirst: true });
+    expect(invokeMock).toHaveBeenLastCalledWith("search_library", { search });
+  });
+
   it("rejects a non-swap error immediately without retrying", async () => {
     invokeMock.mockRejectedValueOnce("UNIQUE constraint failed");
 

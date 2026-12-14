@@ -1,0 +1,264 @@
+import { useState, type ReactNode } from "react";
+import { AlertTriangle, Plus } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
+import {
+  formatDeviceLastSeen,
+  formatFingerprint,
+  isLoopbackUrl,
+  type DeviceRosterEntry,
+  type SyncStatus,
+} from "@/lib/sync";
+import { ConfirmAction } from "./ConfirmAction";
+import { DeviceApprovalDialog } from "./DeviceApprovalDialog";
+import { SETUP_QUESTION } from "./SetupChoices";
+import { platformName } from "./sync-page";
+
+const deviceName = (device: DeviceRosterEntry) => device.label ?? "Unnamed device";
+
+/// The account's devices: this one, then any asking to join, then the rest.
+/// `onRemove` is absent on a device that isn't approved itself, which can
+/// neither approve nor remove others.
+export function SyncDevices({
+  roster,
+  status,
+  emptyText,
+  onRemove,
+}: {
+  roster: DeviceRosterEntry[];
+  status: SyncStatus;
+  /** Why the list is empty. */
+  emptyText: string;
+  onRemove?: (device: DeviceRosterEntry, password: string) => Promise<void>;
+}) {
+  const self = roster.filter((d) => d.isSelf);
+  const asking = roster.filter((d) => d.pending && !d.isSelf);
+  const others = roster.filter((d) => !d.pending && !d.isSelf);
+
+  return (
+    <SettingsSection
+      title="Devices"
+      footer={onRemove && <AddDevice email={status.email ?? ""} serverUrl={status.serverUrl} />}
+    >
+      {roster.length === 0 && <p className="py-3 text-muted-foreground">{emptyText}</p>}
+      {self.map((d) => (
+        <DeviceRow key={d.fingerprint} device={d} facts={["This device", platformName(d.platform)]} />
+      ))}
+      {asking.map((d) => (
+        <DeviceRow
+          key={d.fingerprint}
+          device={d}
+          facts={["Wants to join", platformName(d.platform)]}
+          highlight
+          control={
+            onRemove && (
+              <DeviceApprovalDialog
+                device={d}
+                rosterFingerprint={status.rosterFingerprint}
+                vaultKeyEpoch={status.vaultKeyEpoch}
+              />
+            )
+          }
+        />
+      ))}
+      {others.map((d) => (
+        <DeviceRow
+          key={d.fingerprint}
+          device={d}
+          facts={[platformName(d.platform), formatDeviceLastSeen(d.lastSeen)]}
+          control={<DeviceDetails device={d} onRemove={onRemove} />}
+        />
+      ))}
+    </SettingsSection>
+  );
+}
+
+function DeviceRow({
+  device,
+  facts,
+  highlight,
+  control,
+}: {
+  device: DeviceRosterEntry;
+  facts: (string | null)[];
+  highlight?: boolean;
+  control?: ReactNode;
+}) {
+  const text = facts.filter(Boolean).join(" · ");
+  return (
+    <SettingRow
+      label={<span className="min-w-0 break-words">{deviceName(device)}</span>}
+      description={text && (highlight ? <span className="text-foreground">{text}</span> : text)}
+      control={control}
+    />
+  );
+}
+
+/// What's known about another device, and its removal.
+function DeviceDetails({
+  device,
+  onRemove,
+}: {
+  device: DeviceRosterEntry;
+  onRemove?: (device: DeviceRosterEntry, password: string) => Promise<void>;
+}) {
+  const facts: [string, ReactNode][] = [
+    ["System", platformName(device.platform) ?? "Unknown"],
+    ["Last seen", formatDeviceLastSeen(device.lastSeen)?.replace(/^(Last seen|Seen) /, "") ?? "Unknown"],
+    ["Device code", <span className="font-mono select-text">{formatFingerprint(device.fingerprint)}</span>],
+  ];
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button size="compact" variant="secondary" aria-label={`Details for ${deviceName(device)}`}>
+          Details
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader className="min-w-0 pr-6">
+          <DialogTitle className="leading-snug break-words">{deviceName(device)}</DialogTitle>
+          <DialogDescription className="sr-only">About this device</DialogDescription>
+        </DialogHeader>
+        <dl className="divide-y rounded-lg border bg-card px-4 text-sm">
+          {facts.map(([term, value]) => (
+            <div key={term} className="flex justify-between gap-6 py-2.5">
+              <dt className="text-muted-foreground">{term}</dt>
+              <dd className="text-right first-letter:uppercase">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {onRemove && (
+          <div className="flex">
+            <RemoveDevice device={device} onRemove={onRemove} />
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/// Removes another device from the account, which the relay allows only with
+/// the account's password.
+export function RemoveDevice({
+  device,
+  onRemove,
+}: {
+  device: DeviceRosterEntry;
+  onRemove: (device: DeviceRosterEntry, password: string) => Promise<void>;
+}) {
+  const [password, setPassword] = useState("");
+  const name = deviceName(device);
+  const inputId = `remove-pw-${device.fingerprint}`;
+  return (
+    <ConfirmAction
+      trigger={
+        <Button size="compact" variant="secondary" aria-label={`Remove ${name}`}>
+          Remove device
+        </Button>
+      }
+      title={`Remove ${name}?`}
+      description="It's signed out and can't send changes, but keeps what it already has. If someone else has it and knows your password, change your password too."
+      confirmLabel="Remove device"
+      failure="Couldn't remove it"
+      destructive
+      disabled={password.length === 0}
+      onConfirm={() => onRemove(device, password)}
+      onClosed={() => setPassword("")}
+    >
+      <div className="space-y-1.5">
+        <Label htmlFor={inputId} className="text-xs text-muted-foreground">
+          Your password
+        </Label>
+        <Input
+          id={inputId}
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </div>
+    </ConfirmAction>
+  );
+}
+
+/// How another device joins: it signs in there and is approved here.
+function AddDevice({ email, serverUrl }: { email: string; serverUrl: string }) {
+  return (
+    <Sheet>
+      <SheetTrigger asChild>
+        <Button size="compact" variant="secondary">
+          <Plus aria-hidden />
+          Add device
+        </Button>
+      </SheetTrigger>
+      <SheetContent className="overflow-y-auto motion-reduce:data-[state=closed]:animate-none motion-reduce:data-[state=open]:animate-none sm:max-w-md">
+        <SheetHeader className="p-0">
+          <SheetTitle>Add device</SheetTitle>
+          <p className="text-sm text-muted-foreground">
+            Do the first two steps on the other device.
+          </p>
+        </SheetHeader>
+        <ol className="mt-4 space-y-5 text-sm">
+          <GuideStep n={1} title="Install YapStack">
+            It runs on Mac and Windows.
+          </GuideStep>
+          <GuideStep n={2} title="Open Settings > Sync and sign in">
+            To “{SETUP_QUESTION}”, answer yes. Then enter:
+            <dl className="mt-2 space-y-1.5 rounded-md bg-muted/50 p-2.5 select-text">
+              <Detail term="Relay" value={serverUrl} />
+              <Detail term="Email" value={email} />
+              <Detail term="Password" value="The one for this account" plain />
+            </dl>
+            {isLoopbackUrl(serverUrl) && (
+              <p className="mt-2 flex gap-1.5 text-foreground">
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+                This address only works on this computer. Use one the other device can reach, such
+                as this computer's address on your network.
+              </p>
+            )}
+          </GuideStep>
+          <GuideStep n={3} title="Approve it here">
+            It shows up under Devices. Choose Review and compare the codes.
+          </GuideStep>
+        </ol>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function Detail({ term, value, plain }: { term: string; value: string; plain?: boolean }) {
+  return (
+    <div className="flex gap-3">
+      <dt className="w-16 shrink-0">{term}</dt>
+      <dd className={plain ? "min-w-0" : "min-w-0 font-mono break-all text-foreground"}>{value}</dd>
+    </div>
+  );
+}
+
+function GuideStep({ n, title, children }: { n: number; title: string; children: ReactNode }) {
+  return (
+    <li className="flex gap-3">
+      <span
+        aria-hidden
+        className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-2xs font-semibold text-primary"
+      >
+        {n}
+      </span>
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <p className="font-medium">{title}</p>
+        <div className="text-xs/4 text-muted-foreground">{children}</div>
+      </div>
+    </li>
+  );
+}

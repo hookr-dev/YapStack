@@ -199,6 +199,133 @@ async fn push_rejects_seq_regression_but_allows_identical_retry() {
     assert_eq!(v["count"], 1);
 }
 
+/// Forward one port to the test Postgres, counting every byte it sends back.
+async fn counting_db_proxy() -> (
+    sqlx::postgres::PgConnectOptions,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let opts: sqlx::postgres::PgConnectOptions = url.parse().unwrap();
+    let upstream = (opts.get_host().to_string(), opts.get_port());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let received = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = received.clone();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let db = tokio::net::TcpStream::connect(upstream.clone())
+                .await
+                .unwrap();
+            let (mut client_rx, mut client_tx) = client.into_split();
+            let (mut db_rx, mut db_tx) = db.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut client_rx, &mut db_tx).await });
+            let counter = counter.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                while let Ok(n @ 1..) = db_rx.read(&mut buf).await {
+                    counter.fetch_add(n, Ordering::SeqCst);
+                    if client_tx.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    (opts.host("127.0.0.1").port(port), received)
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn large_changes_are_paged_and_rechecked_without_loading_them_all() {
+    use std::sync::atomic::Ordering;
+    use yapstack_common::sync::MAX_PULL_BYTES;
+
+    const MIB: usize = 1024 * 1024;
+    let mut st = setup(false).await;
+    let (db, received) = counting_db_proxy().await;
+    st.pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_with(db)
+        .await
+        .unwrap();
+    let app = build_router(st);
+    let (tok, _tenant) = signup(&app).await;
+    let dev = Uuid::new_v4();
+
+    // Five changes of 3 MiB: 15 MiB in all, against an 8 MiB page.
+    let payloads: Vec<Vec<u8>> = (1..=5u8).map(|i| vec![i; 3 * MIB]).collect();
+    for (i, payload) in payloads.iter().enumerate() {
+        let batch = json!({ "changes": [change(dev, i as i64 + 1, payload)] });
+        let resp = post(&app, "/sync/push", Some(&tok), batch).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    // Follow the cursor as an app does: until has_more is false, trusting next_seq.
+    let mut since = 0;
+    let mut pages = Vec::new();
+    let mut seen = Vec::new();
+    loop {
+        let before = received.load(Ordering::SeqCst);
+        let uri = format!("/sync/pull?since={since}&limit=500");
+        let page = body_json(get(&app, &uri, &tok).await).await;
+        let loaded = received.load(Ordering::SeqCst) - before;
+        assert!(
+            loaded < MAX_PULL_BYTES + MIB,
+            "one page read {loaded} bytes from the database"
+        );
+        let changes = page["changes"].as_array().unwrap();
+        pages.push(changes.len());
+        for c in changes {
+            seen.push(c["changeset_seq"].as_i64().unwrap());
+            let i = seen.len() - 1;
+            assert_eq!(c["ciphertext"], B64.encode(&payloads[i]));
+        }
+        since = page["next_seq"].as_i64().unwrap();
+        assert_eq!(Some(&since), seen.last());
+        if !page["has_more"].as_bool().unwrap() {
+            break;
+        }
+    }
+    assert_eq!(pages, [2, 2, 1]);
+    assert_eq!(seen, [1, 2, 3, 4, 5], "every change once, in order");
+
+    // Small changes reusing all five identities are refused without reading what's stored.
+    let before = received.load(Ordering::SeqCst);
+    let reused: Vec<Value> = (1..=5).map(|s| change(dev, s, b"x")).collect();
+    let resp = post(&app, "/sync/push", Some(&tok), json!({ "changes": reused })).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    // Same length, different bytes: still refused. Same bytes: still a plain retry.
+    let other = json!({ "changes": [change(dev, 1, &vec![9u8; 3 * MIB])] });
+    let resp = post(&app, "/sync/push", Some(&tok), other).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let retry = json!({ "changes": [change(dev, 1, &payloads[0])] });
+    let v = body_json(post(&app, "/sync/push", Some(&tok), retry).await).await;
+    assert_eq!(v["acks"][0]["deduplicated"], true);
+    assert_eq!(v["acks"][0]["changeset_seq"], 1);
+    let loaded = received.load(Ordering::SeqCst) - before;
+    assert!(loaded < MIB, "the duplicate checks read {loaded} bytes");
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_change_repeated_within_one_push_is_stored_once() {
+    let app = build_router(setup(false).await);
+    let (tok, _t) = signup(&app).await;
+    let dev = Uuid::new_v4();
+
+    let same = json!({ "changes": [change(dev, 1, b"a"), change(dev, 1, b"a")] });
+    let v = body_json(post(&app, "/sync/push", Some(&tok), same).await).await;
+    assert_eq!(v["acks"][1]["changeset_seq"], 1);
+    assert_eq!(v["acks"][1]["deduplicated"], true);
+    assert_eq!(v["max_changeset_seq"], 1);
+
+    let differing = json!({ "changes": [change(dev, 2, b"b"), change(dev, 2, b"c")] });
+    let resp = post(&app, "/sync/push", Some(&tok), differing).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
 async fn concurrent_pushes_are_gap_free_and_monotonic() {
