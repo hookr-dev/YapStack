@@ -173,6 +173,7 @@ app-layer passes reinstate what was stripped after each converged merge:
 | `_yapstack_sync_meta` | `client_id` (unused in production; the keychain identity wins), `pull_watermark`, `push_watermark`, `client_seq`, `seq_reconciled`, `bound_tenant_id` |
 | `_yapstack_sync_prep` | `schema_version` marker that the live DB has been CRR-prepared |
 | `_yapstack_outbox` | encrypted, chunked local changesets awaiting ack |
+| `_yapstack_held_rows` | keys of local rows with a value too big to push (§6.3) |
 | `_yapstack_pending_changes` | schema-gap quarantine (decrypted rows for tables that aren't a CRR here yet, or for unknown columns; clock intact) |
 | `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), keyed by `changeset_seq` plus the author's `(client_id, client_seq)` |
 | `_yapstack_relay_checkpoints` | one per hour: a `changeset_seq`, the change found there, and the local `db_version` through which the relay then held everything (§6.4.1) |
@@ -527,8 +528,11 @@ versions), and stages it in the outbox. A chunk also ends wherever the rows' syn
 capability level changes, so each entry carries one level (§9.3). That cut can fall inside
 one local transaction, so its level-0 half can ship while its gated half is held.
 `push_outbox` ships batches under a 1.5 MB
-wire budget; an entry that can never fit surfaces once as `Blocked` rather than
-hot-looping. `(client_id, client_seq)` is the idempotency key; the relay returns dense
+wire budget; a bigger entry goes alone, up to the 5 MiB the relay accepts. A row with a
+value over that is held back whole (`held.rs`): peers keep its last version that fitted,
+everything else flows, the Sync page names it, and it goes out once it is small enough or
+deleted. An entry over the limit left by an older build is taken out of the outbox and its
+row held the same way. `(client_id, client_seq)` is the idempotency key; the relay returns dense
 commit-ordered `changeset_seq`s and rejects a reused `client_seq` with **different**
 content (counter regression after a restore) with 409, on which the client reseeds its
 counter from the relay's per-client tail. A batch above level 0 goes through the
@@ -1199,7 +1203,7 @@ bump. The AAD binding is not relaxed.
 | Failure surfacing threshold | 2 consecutive cycles | `sync.rs` |
 | Status poll (glyph) / approval poll | 5 s (2 s active) / 3 s | `SyncStatusGlyph.tsx`, `SyncSetupWizard.tsx` |
 | Outbox chunk | 5 000 rows or 512 KiB plaintext, row-atomic | `outbox.rs` |
-| Push wire budget / relay max batch | 1.5 MB / 1 000 changes, 5 MiB raw | `outbox.rs`, `yapstack-common` |
+| Push wire budget (several entries) / relay max batch | 1.5 MB / 1 000 changes, 5 MiB raw | `outbox.rs`, `yapstack-common` |
 | Pull page | 500 (relay default 500, max 2 000) | `outbox.rs`, `pull.rs` |
 | Access / refresh token TTL | 15 min / 30 days | `jwt.rs` |
 | Presigned URL TTL | 15 min | `config.rs` |

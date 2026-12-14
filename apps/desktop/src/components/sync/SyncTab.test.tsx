@@ -1168,3 +1168,19 @@ describe("SyncTab — downloaded-audio row (S3.5)", () => {
     expect(row).toBeTruthy();
   });
 });
+
+describe("SyncTab — something too big to sync", () => {
+  it("names each item, and shows nothing once they fit", () => {
+    setup({ status: makeStatus({ tooBigToSync: ["“Planning”", "A dictation"] }) });
+    const { unmount } = render(<SyncTab />);
+    expect(screen.getByText("Too big to sync")).toBeInTheDocument();
+    expect(screen.queryByText("Up to date")).not.toBeInTheDocument();
+    expect(screen.getByText("“Planning”")).toBeInTheDocument();
+    expect(screen.getByText("A dictation")).toBeInTheDocument();
+    unmount();
+
+    setup({ status: makeStatus({ tooBigToSync: [] }) });
+    render(<SyncTab />);
+    expect(screen.queryByText("Too big to sync")).not.toBeInTheDocument();
+  });
+});

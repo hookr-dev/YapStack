@@ -39,6 +39,7 @@ export type SyncDisplayState =
   | "update-needed"
   | "caught-up"
   | "quarantined"
+  | "too-big"
   | "syncing"
   | "catching-up"
   | "pending"
@@ -155,7 +156,7 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
  * The Sync page shows those in its device list, so a waiting request can't hide an
  * unreachable Relay there. Precedence: off → unreachable → auth-expired → update-needed →
  * error → syncing (push) → catching-up (pull behind) → pending → quarantined → starting →
- * caught-up.
+ * too-big → caught-up.
  *
  * Connection failure short-circuits BEFORE any sync phase, "catching up" outranks "up to
  * date" so a pull backlog can never masquerade as green, and — at the caught-up slot only —
@@ -319,6 +320,20 @@ export function deriveSyncHealth(input: SyncDisplayInput): SyncDisplay {
       tone: "muted",
       icon: "refresh",
       motion: false,
+    };
+  }
+
+  // 8c. Same slot: something here is too big to send, so this device isn't fully synced.
+  const tooBig = status?.tooBigToSync?.length ?? 0;
+  if (tooBig > 0) {
+    const label = `Synced — ${tooBig} ${tooBig === 1 ? "item" : "items"} too big`;
+    return {
+      state: "too-big",
+      label,
+      tone: "attention",
+      icon: "cloud-alert",
+      motion: false,
+      tooltip: label,
     };
   }
 

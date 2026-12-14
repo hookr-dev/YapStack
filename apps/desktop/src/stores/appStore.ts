@@ -1082,6 +1082,7 @@ const EMPTY_SYNC_STATUS: SyncStatus = {
   lastSuccess: null,
   pullBehind: 0,
   cryptoQuarantined: 0,
+  tooBigToSync: [],
   audioUploadOutstanding: 0,
   audioBackfillOutstanding: 0,
   audioUploadFailed: 0,

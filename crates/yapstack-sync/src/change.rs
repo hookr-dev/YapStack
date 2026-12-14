@@ -213,6 +213,20 @@ pub(crate) fn read_settled_changes_since(
     .rows)
 }
 
+/// This device's changes to one row.
+pub(crate) fn read_own_row(
+    conn: &Connection,
+    table: &str,
+    pk: &[u8],
+) -> Result<Vec<ChangeRow>, SyncError> {
+    Ok(read_changes(
+        conn,
+        "site_id = crsql_site_id() AND \"table\" = ?1 AND pk = ?2",
+        rusqlite::params![table, pk],
+    )?
+    .rows)
+}
+
 fn read_changes(
     conn: &Connection,
     filter: &str,

@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Signing out or turning sync off while it's still being set up now sticks.** Setup carried on in the background, turned sync on anyway and could bring back the account you had just signed out of.
 - **Waiting for approval, or leaving sync off, no longer ends your sign-in.** After 15 minutes the Sync page couldn't check sync any more, and turning sync on failed.
 - **Restoring your sync server from a backup no longer loses changes.** Your devices used to say they were up to date while the changes made since the backup stayed missing from the server, and they could skip new ones. Now each device notices, catches up again and sends back what the server lost, including changes first made on a device you no longer have. Update every device: older versions don't notice. The first sync after this update downloads everything once to check, which can take a few minutes for a large library.
+- **A very long note no longer stops everything else from syncing.** Anything over about 1 MB used to block every later change from that device. Now up to 5 MB syncs, and the Sync page names anything bigger while the rest carries on. Shorten it and it syncs.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 

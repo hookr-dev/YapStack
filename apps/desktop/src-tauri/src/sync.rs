@@ -1573,7 +1573,7 @@ fn reset_cache_for_test() {
 /// so status → disconnected.
 fn clear_session() -> Result<(), String> {
     clear_session_from_store()?;
-    // A signed-out state has no drain; clear any lingering auth-expired/blocked health and
+    // A signed-out state has no drain; clear any lingering auth-expired/failing health and
     // push-progress so a subsequent sign-in does not inherit a stale status or backlog.
     reset_published_lane_state(None);
     let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
@@ -1655,6 +1655,8 @@ pub struct SyncStatusDto {
     /// up-to-date state: a caught-up device can still carry unreadable changesets. A potential
     /// tamper/corruption signal — never auto-dismissed.
     crypto_quarantined: u64,
+    /// Names of what stays on this device because it is over the 5 MB a relay accepts.
+    too_big_to_sync: Vec<String>,
     /// S2 — audio upload lane (DISTINCT from changeset sync). Blobs (recordings) still to
     /// seal+upload to the relay across both priorities (0 == every local recording is backed
     /// up). Surfaced under the "audio-upload" label in the panel; never merged with the
@@ -3692,7 +3694,7 @@ impl<T: Clone + Default + PartialEq> PubCell<T> {
 // The drain runs on its own thread; `sync_status` runs on the command thread. This
 // process-global cell is the one-way channel between them: the drain writes its latest
 // health, and `build_status_dto` reads it to surface an auth-expired phase or a
-// distinct oversized/blocked `last_error` — the "existing sync status mechanism" the
+// distinct failing `last_error` — the "existing sync status mechanism" the
 // frontend already renders (phase string + last_error). Never carries token material.
 
 /// The drain's latest self-reported health.
@@ -3705,10 +3707,6 @@ enum DrainHealth {
     /// token) or also rejected — the owner must sign in again. The drain has STOPPED
     /// (it never hot-loops on a dead token).
     AuthExpired,
-    /// A queued entry cannot be pushed (e.g. an unrepairable oversized poison entry).
-    /// Carries a human message for `last_error`. The drain keeps pulling but this entry
-    /// stays put — surfaced ONCE, never a 5s 413 hot-loop.
-    Blocked(String),
     /// [`DRAIN_FAIL_SURFACE_THRESHOLD`] CONSECUTIVE drain cycles hit a (non-fatal) transport
     /// error in push OR pull (F2). Surfaces the VERBATIM latest error as `last_error` so the
     /// frontend's `deriveSyncDisplay` renders the distinct "Sync error" state — before F2 the
@@ -3744,7 +3742,7 @@ enum FailSurface {
 /// whether to surface a failing state, stay quiet, or clear (F2). Pure — extracted so the
 /// "1 blip stays quiet, 2-in-a-row surfaces, a later success clears" contract is unit-tested
 /// without spinning up the drain thread. `cycle_failed` is true for any non-fatal transport
-/// error or a cycle-fatal local fault; the sticky Oversized state manages its own reset.
+/// error or a cycle-fatal local fault.
 fn fail_surface_step(consecutive_errors: &mut u32, cycle_failed: bool) -> FailSurface {
     if cycle_failed {
         *consecutive_errors = consecutive_errors.saturating_add(1);
@@ -3762,7 +3760,7 @@ fn fail_surface_step(consecutive_errors: &mut u32, cycle_failed: bool) -> FailSu
 // ----- Drain progress (T024 push-progress surfacing) -----
 //
 // A second one-way channel from the drain thread to the polled `sync_status`, alongside
-// `DrainHealth`. Where health carries the exceptional states (auth-expired / blocked),
+// `DrainHealth`. Where health carries the exceptional states (auth-expired / failing),
 // this carries the NORMAL push progress the owner had no way to see: how many entries /
 // bytes are still queued, how many have been acked this drain session, whether a push is
 // in flight, and when the outbox was last fully drained. Read straight from the cheap
@@ -3800,6 +3798,8 @@ struct DrainProgress {
     /// the up-to-date state: a device is honestly caught up (watermark at the tip) yet still
     /// flags "N unreadable". Cleared only when a manual retry recovers every changeset.
     crypto_quarantined: u64,
+    /// What this device keeps back because it is too big to push, named for the user.
+    too_big_to_sync: Vec<String>,
 }
 
 /// The drain rebuilds the WHOLE snapshot each cycle; `reset()` is "nothing pending,
@@ -4521,7 +4521,7 @@ fn spawn_drain(
     client_id: Uuid,
 ) -> Result<DrainHandle, String> {
     // A fresh drain starts from a clean health slate (clears any lingering auth-expired
-    // / blocked state from a previously stopped drain, e.g. after a re-login) and a clean
+    // / failing state from a previously stopped drain, e.g. after a re-login) and a clean
     // progress slate (session ack count resets; no stale backlog shown, T024). The relay
     // levels start from what this workspace persisted (ADR 0006 §5.6).
     reset_published_lane_state(persisted_relay_capability(&sync_db, tenant_id));
@@ -4708,6 +4708,7 @@ fn spawn_drain(
                         catching_up: p.entries == 0 && initial_behind > 0,
                         pull_behind: initial_behind,
                         crypto_quarantined: outbox::crypto_quarantine_pending(conn).unwrap_or(0),
+                        too_big_to_sync: too_big_to_sync(conn),
                     });
                     p.entries > 0
                 }
@@ -4719,7 +4720,7 @@ fn spawn_drain(
             let mut acked_session: u64 = 0;
             // F2: consecutive cycles that hit a (non-fatal) transport error in either
             // direction. Flips the panel to a distinct failing state past the threshold; any
-            // clean cycle (or a sticky Oversized) resets it.
+            // clean cycle resets it.
             let mut consecutive_errors: u32 = 0;
 
             // Set whenever a cycle merged work; consumed by the next CLEAN (fully-drained) cycle
@@ -4942,20 +4943,7 @@ fn spawn_drain(
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
                 match reportable_error(&report) {
-                    // Bug B4: a guaranteed-413 entry too large to push as a single request. Its
-                    // own sticky Blocked state (not a transient flap), surfaced ONCE — the push
-                    // guard already blocked the HTTP call, so no 5s hot-loop.
-                    Some(yapstack_sync::SyncError::Oversized { client_seq, size }) => {
-                        consecutive_errors = 0;
-                        let msg = format!(
-                            "A queued change (#{client_seq}, ~{} MiB on the wire) is too large to sync and was held back.",
-                            size / (1024 * 1024)
-                        );
-                        if DRAIN_HEALTH.set_if_changed(DrainHealth::Blocked(msg.clone())) {
-                            tracing::warn!("sync drain: {msg}");
-                        }
-                    }
-                    // Any other transient relay error (push OR pull): count it, and after a
+                    // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
                     // R3: a transport-layer CONNECTIVITY failure (typed
                     // `SyncError::Network`, classified in the transport — never by string
@@ -4976,7 +4964,7 @@ fn spawn_drain(
                             );
                         }
                     }
-                    // A fully clean cycle — clear the run and any prior failing/blocked state.
+                    // A fully clean cycle — clear the run and any prior failing state.
                     // A clean relay cycle still isn't healthy while stashed peer changes keep
                     // failing to apply (FP1): that is a possible corruption signal, distinct from
                     // rows merely waiting for an app update, which stay Ok.
@@ -5071,6 +5059,7 @@ fn spawn_drain(
                             // "N unreadable" warning, refreshed every cycle from the table.
                             crypto_quarantined: outbox::crypto_quarantine_pending(conn)
                                 .unwrap_or(0),
+                            too_big_to_sync: too_big_to_sync(conn),
                         });
                     }
                     Err(e) => tracing::warn!("sync: backlog read failed: {e}"),
@@ -5557,6 +5546,53 @@ fn sign_roster_for_upload(
     Ok((device_list_value, B64.encode(signature), roster_fp))
 }
 
+/// Plain names for the rows too big to push. Shown to the user, never logged.
+fn too_big_to_sync(conn: &Connection) -> Vec<String> {
+    let held = yapstack_sync::held::held_rows(conn).unwrap_or_else(|e| {
+        tracing::warn!("sync: couldn't read what is too big to sync: {e}");
+        Vec::new()
+    });
+    held.iter()
+        .map(|(table, id)| {
+            let (sql, prefix, unnamed) = match table.as_str() {
+                "sessions" => ("SELECT title FROM sessions WHERE id=?1", "", "A note"),
+                "notes" => (
+                    "SELECT s.title FROM notes x JOIN sessions s ON s.id=x.session_id WHERE x.id=?1",
+                    "",
+                    "A note",
+                ),
+                "note_versions" => (
+                    "SELECT s.title FROM note_versions x JOIN notes n ON n.id=x.note_id \
+                     JOIN sessions s ON s.id=n.session_id WHERE x.id=?1",
+                    "An earlier version of ",
+                    "An earlier version of a note",
+                ),
+                "segments" => (
+                    "SELECT s.title FROM segments x JOIN sessions s ON s.id=x.session_id WHERE x.id=?1",
+                    "The transcript of ",
+                    "A transcript",
+                ),
+                "chat_messages" => (
+                    "SELECT s.title FROM chat_messages x JOIN sessions s ON s.id=x.session_id \
+                     WHERE x.id=?1",
+                    "A chat message in ",
+                    "A chat message",
+                ),
+                "dictation_history" => return "A dictation".to_string(),
+                _ => return "Something in your library".to_string(),
+            };
+            let title = conn
+                .query_row(sql, [id], |r| r.get::<_, String>(0))
+                .unwrap_or_default();
+            // The title can be the part that is too big.
+            match title.trim().chars().take(60).collect::<String>() {
+                t if t.is_empty() => unnamed.to_string(),
+                t => format!("{prefix}“{t}”"),
+            }
+        })
+        .collect()
+}
+
 /// Drain health for a cycle with no relay error, given the stashed rows that failed to apply
 /// (or are held behind one) in this cycle's replay.
 fn replay_health(replay_failed: usize) -> DrainHealth {
@@ -5994,7 +6030,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     };
     // T024: read the drain's push-progress snapshot and, when the drain is healthy and a
     // backlog remains, surface a distinct `syncing` phase (the owner had no way to tell a
-    // push was in flight). auth_expired / blocked keep their T023 treatment (they take
+    // push was in flight). auth_expired / failing keep their T023 treatment (they take
     // precedence over syncing — an expired session is not "syncing").
     let progress = DRAIN_PROGRESS.get();
     let (phase, last_error) = match DRAIN_HEALTH.get() {
@@ -6005,7 +6041,6 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
             "auth_expired".to_string(),
             Some("Your session expired. Sign in again to resume sync.".to_string()),
         ),
-        DrainHealth::Blocked(msg) => (connected_phase, Some(msg)),
         // R3: a mid-session relay that became UNREACHABLE (typed transport `Network` error,
         // classified at the transport — no string parsing) surfaces as a distinct
         // `unreachable` phase. `deriveSyncDisplay` maps it to the amber "Can't reach relay"
@@ -6046,6 +6081,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
         last_success: progress.last_success,
         pull_behind: progress.pull_behind,
         crypto_quarantined: progress.crypto_quarantined,
+        too_big_to_sync: progress.too_big_to_sync,
         audio_upload_outstanding: audio.outstanding,
         audio_backfill_outstanding: audio.backfill_outstanding,
         audio_upload_failed: audio.failed,
@@ -6405,6 +6441,7 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
             last_success: None,
             pull_behind: 0,
             crypto_quarantined: 0,
+            too_big_to_sync: vec![],
             audio_upload_outstanding: 0,
             audio_backfill_outstanding: 0,
             audio_upload_failed: 0,
@@ -9605,6 +9642,36 @@ mod tests {
                 "the old account's relay history says nothing about the new one's"
             );
         }
+    }
+
+    #[test]
+    fn what_is_too_big_to_sync_is_named() {
+        let (_dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).expect("cutover → CRR live DB");
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        conn.execute_batch(
+            "INSERT INTO notes (id, session_id, content) VALUES ('n2', 's2', ''); \
+             INSERT INTO note_versions (id, note_id, content) VALUES ('v2', 'n2', ''); \
+             INSERT INTO sessions (id, title, source) VALUES ('s3', '', 'Mic'); \
+             UPDATE notes SET content = hex(zeroblob(3000000)) WHERE id = 'n2'; \
+             UPDATE note_versions SET content = hex(zeroblob(3000000)) WHERE id = 'v2'; \
+             INSERT INTO notes (id, session_id, content) \
+             VALUES ('n3', 's3', hex(zeroblob(3000000)));",
+        )
+        .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7u8; 32],
+            1,
+            Uuid::nil(),
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        outbox::enqueue_local(conn, &cipher, Uuid::nil(), 1, 1).unwrap();
+        assert_eq!(
+            too_big_to_sync(conn),
+            ["An earlier version of “Second”", "“Second”", "A note"]
+        );
     }
 
     /// A cycle that sends this device back to the start reports the distance from there at

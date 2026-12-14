@@ -21,6 +21,7 @@ pub mod cascade;
 pub mod change;
 pub mod crsqlite;
 pub mod crypto;
+pub mod held;
 pub mod outbox;
 pub mod quarantine;
 pub mod relay_history;
@@ -75,12 +76,6 @@ pub enum SyncError {
     /// hot-looping on a dead token (Bug A). Carries no token material.
     #[error("relay rejected the access token (401 unauthorized)")]
     Unauthorized,
-    /// A single unacked outbox entry is larger than the per-request wire budget and
-    /// can never be pushed as-is (Bug B). Distinct from a transient network error so
-    /// the drain surfaces it ONCE instead of retrying a guaranteed 413 every cycle.
-    /// `size` is the base64 wire size (what the relay body limit measures).
-    #[error("outbox entry client_seq={client_seq} is {size} base64 bytes on the wire, exceeding the per-request push budget")]
-    Oversized { client_seq: i64, size: usize },
     /// The relay could not be reached at the transport layer — a connection failure or a
     /// timeout (reqwest `is_connect()` / `is_timeout()`), NOT an HTTP-status error. Kept
     /// distinct from [`SyncError::Http`] so the drain surfaces the amber "can't reach relay"
