@@ -6,6 +6,7 @@
 //! N's staged record and the question in step 14 come in the next change. Until then N keeps
 //! what it receives in memory only, and nothing reaches the session, identity or anchors.
 
+pub(super) use super::pairing_check::IdentityChecked;
 #[cfg(test)]
 use super::pairing_staged::delete_staged;
 use super::pairing_staged::{
@@ -103,6 +104,13 @@ pub(super) async fn capped_body(mut resp: reqwest::Response, max: usize) -> Opti
         body.extend_from_slice(&chunk);
     }
     Some(body)
+}
+
+/// The relay's answer to the account password.
+pub(super) enum PasswordAnswer {
+    Wrap(Vec<u8>),
+    Wrong,
+    Stop(String),
 }
 
 /// What ended a pairing, in words for the screen.
@@ -208,6 +216,61 @@ impl Mailbox {
                 relay_said(status, &body)
             )),
         })
+    }
+
+    /// `POST /pair/password`: the relay checks the account password typed on T and returns
+    /// the password wrap (§15.8). A wrong password is 403 `wrong_password`; a 401 is T's
+    /// access token, renewed once like every other request T makes.
+    pub(super) async fn password_wrap(&self, auth_key_b64: &str) -> PasswordAnswer {
+        let body = serde_json::json!({ "auth_key": auth_key_b64 });
+        let sent = self
+            .send_renewing(|| {
+                self.request(reqwest::Method::POST, "/pair/password")
+                    .json(&body)
+            })
+            .await;
+        let Ok(resp) = sent else {
+            return PasswordAnswer::Stop(UNREACHABLE.to_string());
+        };
+        match resp.status().as_u16() {
+            200 => {}
+            401 => return PasswordAnswer::Stop(SIGN_IN_EXPIRED.to_string()),
+            403 => {
+                let status = resp.status();
+                let said = capped_body(resp, MAX_REPLY_BYTES)
+                    .await
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                let code = serde_json::from_str::<serde_json::Value>(&said)
+                    .ok()
+                    .and_then(|v| v["code"].as_str().map(str::to_string));
+                if code.as_deref() == Some("wrong_password") {
+                    return PasswordAnswer::Wrong;
+                }
+                return PasswordAnswer::Stop(format!(
+                    "Your sync server refused the password check ({}).",
+                    relay_said(status, &said)
+                ));
+            }
+            429 => {
+                return PasswordAnswer::Stop(
+                    "Too many tries. Wait a few minutes and try again.".to_string(),
+                )
+            }
+            404 => return PasswordAnswer::Stop(MAKE_A_NEW_CODE.to_string()),
+            _ => return PasswordAnswer::Stop(UNREACHABLE.to_string()),
+        }
+        let wrap = capped_body(resp, MAX_REPLY_BYTES)
+            .await
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| {
+                B64.decode(v["wrapped_vault_key_password"].as_str()?.as_bytes())
+                    .ok()
+            });
+        match wrap {
+            Some(wrap) => PasswordAnswer::Wrap(wrap),
+            None => PasswordAnswer::Stop(UNREACHABLE.to_string()),
+        }
     }
 
     /// `DELETE /pair/session`. Nothing to do if it fails: the relay ends it at its own limit.
@@ -459,23 +522,6 @@ enum TrustedState {
     Over,
 }
 
-/// Proof that the identity check passed for this session and this device's key (PD1). Only
-/// the identity check makes one.
-pub(super) struct IdentityChecked {
-    session_id: [u8; 16],
-    device_key: [u8; 32],
-}
-
-impl IdentityChecked {
-    /// Called by the identity check, and only once it passed.
-    pub(super) fn passed(session_id: [u8; 16], device_key: [u8; 32]) -> Self {
-        Self {
-            session_id,
-            device_key,
-        }
-    }
-}
-
 struct TrustedSession {
     session_id: [u8; 16],
     mailbox: Mailbox,
@@ -721,6 +767,14 @@ pub(super) async fn awaiting_identity() -> Option<([u8; 16], [u8; 32], String)> 
     }
 }
 
+/// The mailbox of the session waiting for the identity check, if it is still that session.
+pub(super) async fn trusted_mailbox(session_id: &[u8; 16]) -> Option<Mailbox> {
+    let slot = TRUSTED.lock().await;
+    slot.as_ref()
+        .filter(|t| &t.session_id == session_id)
+        .map(|t| t.mailbox.clone())
+}
+
 /// Step 10 and 11: add the device, then send the grant or the refusal.
 pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairingDto, String> {
     let (mut matched, number, mailbox, session_id, name, started) = {
@@ -729,7 +783,9 @@ pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairin
         let TrustedState::Matched { matched, .. } = &t.state else {
             return Err(MAKE_A_NEW_CODE.to_string());
         };
-        if checked.session_id != t.session_id || checked.device_key != matched.device().public_key {
+        if *checked.session_id() != t.session_id
+            || *checked.device_key() != matched.device().public_key
+        {
             return Err(MAKE_A_NEW_CODE.to_string());
         }
         let TrustedState::Matched { matched, number } =

@@ -94,6 +94,13 @@ struct Relay {
     refuse_renewal: bool,
     /// `/auth/refresh` closes the connection without an answer.
     renewal_unreachable: bool,
+    /// The `auth_key` that `/pair/password` accepts, and the wrap it returns.
+    password: Option<(String, Vec<u8>)>,
+    /// `/pair/password` returns the wrap for any `auth_key`, as a dishonest relay could.
+    any_password: bool,
+    /// `/pair/password` always answers this status and code.
+    password_reply: Option<(u16, &'static str)>,
+    password_tries: usize,
 }
 
 fn signed(roster: &SignedRoster) -> (SignedRoster, String) {
@@ -245,6 +252,31 @@ impl Relay {
                     "salt_enc": B64.encode(self.finish_salt.unwrap_or(SALT)),
                     "device_list": list, "signature": signature,
                 }),
+            )
+        } else if request.starts_with("POST /pair/password") {
+            self.password_tries += 1;
+            if let Some((status, code)) = self.password_reply {
+                return json(status, serde_json::json!({ "code": code }));
+            }
+            if !self.open {
+                return json(404, serde_json::json!({}));
+            }
+            // As the relay does: the token first, then the password.
+            if let Some(want) = &self.t_bearer {
+                if bearer != Some(want.as_str()) {
+                    return json(401, serde_json::json!({ "code": "unauthorized" }));
+                }
+            }
+            let sent: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let Some((auth_key, wrap)) = &self.password else {
+                return json(403, serde_json::json!({ "code": "wrong_password" }));
+            };
+            if !self.any_password && sent["auth_key"].as_str() != Some(auth_key.as_str()) {
+                return json(403, serde_json::json!({ "code": "wrong_password" }));
+            }
+            json(
+                200,
+                serde_json::json!({ "wrapped_vault_key_password": B64.encode(wrap) }),
             )
         } else if request.starts_with("POST /auth/refresh") {
             let sent: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -454,7 +486,7 @@ async fn until_number(
 }
 
 fn checked(session_id: [u8; 16]) -> IdentityChecked {
-    IdentityChecked::passed(session_id, public_key(&N_SEED))
+    IdentityChecked::for_test(session_id, public_key(&N_SEED))
 }
 
 #[tokio::test]
@@ -478,7 +510,7 @@ async fn two_computers_pair() {
     );
 
     // The identity check is for this session and this device's key only.
-    assert!(add_device(IdentityChecked::passed(session_id, [7; 32]))
+    assert!(add_device(IdentityChecked::for_test(session_id, [7; 32]))
         .await
         .is_err());
     assert!(relay.lock().unwrap().uploads.is_empty());
@@ -545,12 +577,10 @@ async fn two_computers_pair() {
     // T saved the list it uploaded and the number beside the device.
     let s = load_session().unwrap().unwrap();
     assert_eq!(s.roster_counter, 5);
+    let fingerprint = sha256_fingerprint(&public_key(&N_SEED));
     let numbers = paired_numbers(&s);
-    assert_eq!(numbers[0].number, number);
-    assert_eq!(
-        numbers[0].fingerprint,
-        sha256_fingerprint(&public_key(&N_SEED))
-    );
+    let saved = numbers.iter().find(|n| n.fingerprint == fingerprint);
+    assert_eq!(saved.map(|n| n.number.as_str()), Some(number.as_str()));
     clear_session().unwrap();
 }
 
@@ -918,7 +948,9 @@ async fn leaving_on_the_new_device_stops_it() {
     wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
     compare_number(&number).await.unwrap();
     let (sid, key, _) = awaiting_identity().await.unwrap();
-    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    add_device(IdentityChecked::for_test(sid, key))
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
     {
         let r = relay.lock().unwrap();
@@ -1077,7 +1109,7 @@ async fn an_identity_check_for_another_session_adds_nothing() {
     let (number, _, _n) = until_number(&url).await;
     compare_number(&number).await.unwrap();
     assert!(
-        add_device(IdentityChecked::passed([0; 16], public_key(&N_SEED)))
+        add_device(IdentityChecked::for_test([0; 16], public_key(&N_SEED)))
             .await
             .is_err()
     );
@@ -1222,7 +1254,9 @@ async fn leaving_after_staging_keeps_the_question() {
     wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
     compare_number(&number).await.unwrap();
     let (sid, key, _) = awaiting_identity().await.unwrap();
-    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    add_device(IdentityChecked::for_test(sid, key))
+        .await
+        .unwrap();
     for _ in 0..100 {
         if relay.lock().unwrap().held {
             break;
@@ -1252,7 +1286,9 @@ async fn leaving_during_the_sign_in_sends_no_m6() {
     wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
     compare_number(&number).await.unwrap();
     let (sid, key, _) = awaiting_identity().await.unwrap();
-    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    add_device(IdentityChecked::for_test(sid, key))
+        .await
+        .unwrap();
     for _ in 0..100 {
         if relay.lock().unwrap().held {
             break;
@@ -1314,7 +1350,9 @@ async fn n_stopped_does_nothing_more(stop: impl std::future::Future<Output = ()>
     wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
     compare_number(&number).await.unwrap();
     let (sid, key, _) = awaiting_identity().await.unwrap();
-    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    add_device(IdentityChecked::for_test(sid, key))
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
     {
         let r = relay.lock().unwrap();
@@ -1353,3 +1391,6 @@ async fn reading_another_code_stops_the_first_pairing() {
 
 #[path = "sync_pairing_staged_tests.rs"]
 mod staged;
+
+#[path = "sync_pairing_check_tests.rs"]
+mod check;

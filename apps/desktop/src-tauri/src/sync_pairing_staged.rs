@@ -415,6 +415,8 @@ pub(super) async fn answer_yes() -> Result<(), YesStopped> {
     let _ = delete_staged();
     // A new device that joined is a new request, not a declined one (§15.10).
     let _ = clear_declined(&r.session.server_url, &r.session.email);
+    // A paired device that is confirmed saves the enrolled set (PD1).
+    super::pairing_check::save_enrolled_set();
     Ok(())
 }
 
