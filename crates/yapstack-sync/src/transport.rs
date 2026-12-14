@@ -321,6 +321,17 @@ impl Default for Timeouts {
     }
 }
 
+/// A client with `timeouts`' connect and read limits, for requests and streams whose server
+/// answers and keeps sending within [`Timeouts::read`]. Not for uploads.
+#[must_use]
+pub fn client_with_limits(timeouts: Timeouts) -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(timeouts.connect)
+        .read_timeout(timeouts.read)
+        .build()
+        .unwrap_or_default()
+}
+
 /// When an upload last moved: a piece of its body was taken, or it started.
 struct UploadProgress {
     start: Instant,
@@ -406,11 +417,7 @@ impl HttpTransport {
         bearer: impl Into<String>,
         timeouts: Timeouts,
     ) -> Self {
-        let client = reqwest::Client::builder()
-            .connect_timeout(timeouts.connect)
-            .read_timeout(timeouts.read)
-            .build()
-            .unwrap_or_default();
+        let client = client_with_limits(timeouts);
         let upload_client = reqwest::Client::builder()
             .connect_timeout(timeouts.connect)
             .build()

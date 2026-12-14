@@ -3172,7 +3172,11 @@ fn spawn_sse_subscriber(
             let Some(rt) = current_thread_rt("sync sse") else {
                 return;
             };
-            let client = reqwest::Client::new();
+            // The transport's limits: a stream gone silent (no keep-alive within the read
+            // limit) ends and reconnects instead of holding this lane.
+            let client = yapstack_sync::transport::client_with_limits(
+                yapstack_sync::transport::Timeouts::default(),
+            );
             let mut current_bearer = bearer;
             let mut backoff = SSE_BACKOFF_INITIAL;
             // Log only on transitions so a flapping relay does not spam the log (mirrors the
@@ -3882,20 +3886,10 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
         RefreshFailure::Rejected("no refresh token on this session — sign in again".to_string())
     })?;
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
-    let resp = reqwest::Client::new()
-        .post(&url)
-        .json(&RefreshRequest { refresh_token })
-        .send()
-        .await
-        // A connect/timeout failure means the relay is unreachable — NOT that the token is
-        // bad; the classification mirrors the T025 probe / transport layer (no string parse).
-        .map_err(|e| {
-            if e.is_connect() || e.is_timeout() {
-                RefreshFailure::Network(e.to_string())
-            } else {
-                RefreshFailure::Transient(e.to_string())
-            }
-        })?;
+    // The transport's limits, so a relay that stops answering doesn't hold the drain here.
+    let client =
+        yapstack_sync::transport::client_with_limits(yapstack_sync::transport::Timeouts::default());
+    let resp = post_refresh(&client, &url, refresh_token).await?;
     match classify_refresh_status(resp.status()) {
         // Clean status — decode the rotated pair and persist it before handing back the access
         // token (persist-before-use: rotation already spent the presented refresh token).
@@ -3911,6 +3905,28 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
         }
         Some(fail) => Err(fail),
     }
+}
+
+/// Send `POST /auth/refresh` with `client`.
+async fn post_refresh(
+    client: &reqwest::Client,
+    url: &str,
+    refresh_token: String,
+) -> Result<reqwest::Response, RefreshFailure> {
+    client
+        .post(url)
+        .json(&RefreshRequest { refresh_token })
+        .send()
+        .await
+        // A connect/timeout failure means the relay is unreachable — NOT that the token is
+        // bad; the classification mirrors the T025 probe / transport layer (no string parse).
+        .map_err(|e| {
+            if e.is_connect() || e.is_timeout() {
+                RefreshFailure::Network(e.to_string())
+            } else {
+                RefreshFailure::Transient(e.to_string())
+            }
+        })
 }
 
 /// Classify a refresh response STATUS into the terminal-vs-transient decision (pure, so the
@@ -8034,6 +8050,39 @@ mod tests {
         assert_eq!(stripped.device_sk_b64, B64.encode([7u8; 32]));
         assert!(stripped.sync_enabled);
         assert_eq!(stripped.vault_key_b64, B64.encode([1u8; 32]));
+    }
+
+    /// A relay that accepts and never answers during a token refresh gives up as unreachable
+    /// (retry next cycle, never sign out) instead of holding the drain.
+    #[test]
+    fn a_refresh_against_a_silent_relay_gives_up_as_unreachable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/auth/refresh", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
+        let limits = yapstack_sync::transport::Timeouts {
+            connect: Duration::from_millis(500),
+            read: Duration::from_millis(400),
+            upload_idle: Duration::from_millis(400),
+        };
+        let client = yapstack_sync::transport::client_with_limits(limits);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let result = rt.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                post_refresh(&client, &url, "a-refresh-token".into()),
+            )
+            .await
+        });
+        let result = result.expect("the refresh waited without a limit");
+        assert!(matches!(result, Err(RefreshFailure::Network(_))));
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
