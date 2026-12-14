@@ -140,6 +140,10 @@ async fn send(
     if let Some(t) = token {
         b = b.header("authorization", format!("Bearer {t}"));
     }
+    if path.starts_with("/pair/") {
+        // A session nobody opened: the routes still answer by who is asking.
+        b = b.header(yapstack_common::auth::PAIR_SESSION_HEADER, "00".repeat(16));
+    }
     let body = body.map_or_else(Body::empty, |v| Body::from(v.to_string()));
     app.clone().oneshot(b.body(body).unwrap()).await.unwrap()
 }
@@ -246,6 +250,10 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/auth/sign-out", NoDevice),
     ("POST", "/auth/recover", NoDevice),
     ("PUT", "/auth/password", ActiveOnly),
+    ("POST", "/pair/session", ActiveOnly),
+    ("DELETE", "/pair/session", AnySignIn),
+    ("GET", "/pair/message", NoDevice),
+    ("PUT", "/pair/message", NoDevice),
     ("GET", "/devices", AnySignIn),
     ("GET", "/devices/roster", AnySignIn),
     ("PUT", "/devices/roster", ActiveOnly),

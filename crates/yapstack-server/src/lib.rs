@@ -23,6 +23,8 @@ pub mod error;
 pub mod extract;
 pub mod gc;
 pub mod jwt;
+pub mod mailbox;
+pub mod pair;
 pub mod ratelimit;
 pub mod routes;
 pub mod snapshot;
@@ -64,6 +66,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/sign-out", post(auth::sign_out))
         .route("/auth/recover", post(auth::recover))
         .route("/auth/password", put(auth::change_password))
+        // --- device pairing (§15.8): the mailbox ---
+        .route("/pair/session", post(pair::open).delete(pair::cancel))
+        .route(
+            "/pair/message",
+            get(pair::read)
+                .put(pair::write)
+                .layer(DefaultBodyLimit::max(mailbox::MAX_MESSAGE)),
+        )
         // --- device authorization (§7.3/§7.4/§7.5) ---
         .route("/devices", get(devices::list))
         .route("/devices/decline", post(devices::decline))
