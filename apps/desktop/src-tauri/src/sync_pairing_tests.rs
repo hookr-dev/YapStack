@@ -129,7 +129,15 @@ impl Relay {
                 "counter": l.0.counter, "vault_key_epoch": 0,
             })
         };
-        if request.starts_with("GET /sync/info") {
+        if request.starts_with("POST /auth/signup") {
+            json(
+                200,
+                serde_json::json!({
+                    "access_token": "signup-access", "refresh_token": "signup-refresh",
+                    "tenant_id": Uuid::from_u128(79),
+                }),
+            )
+        } else if request.starts_with("GET /sync/info") {
             json(
                 200,
                 serde_json::json!({ "pairing": 1, "protocol_version": 2 }),

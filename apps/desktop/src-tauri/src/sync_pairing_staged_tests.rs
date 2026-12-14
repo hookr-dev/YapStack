@@ -238,11 +238,13 @@ async fn at_start_a_confirmed_record_without_a_session_is_dropped() {
     let mut r = load_staged().unwrap().unwrap();
     r.confirmed = true;
     write_staged(&r).unwrap();
+    store_set("pairing-identity-v1", "{}").unwrap();
     apply_start_rules();
     settle().await;
     assert!(load_staged().unwrap().is_none());
     assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
     assert!(load_session().unwrap().is_none());
+    assert!(store_get("pairing-identity-v1").unwrap().is_none());
     finish();
 }
 
@@ -828,5 +830,135 @@ async fn no_drops_the_id_made_for_pairing() {
     assert!(store_get("pairing-identity-v1").unwrap().is_none());
     cancel_trusted().await;
     forget_pairings().await;
+    finish();
+}
+
+// ----- What drops the id made for pairing -----
+
+const PAIRING_ID: &str = "pairing-identity-v1";
+
+fn has_pairing_id() -> bool {
+    store_get(PAIRING_ID).unwrap().is_some()
+}
+
+/// A new account on this device drops a staged pairing, ends its sign-in and drops the id
+/// made for pairing.
+#[tokio::test]
+async fn a_new_account_drops_the_staged_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    store_set(PAIRING_ID, "{}").unwrap();
+    sync_signup(SignupArgs {
+        server_url: url.clone(),
+        email: "new@example.com".into(),
+        password: "a long new password".into(),
+    })
+    .await
+    .unwrap();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+    assert!(!has_pairing_id());
+    finish();
+}
+
+/// A device that has its own id drops one made for an earlier attempt, and pairs as itself.
+#[tokio::test]
+async fn the_own_id_drops_one_made_for_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(relay_with_list());
+    trusted_at(&url);
+    forget_identity();
+    let (_, own) = load_or_create_device_identity().unwrap();
+    store_set(PAIRING_ID, "{}").unwrap();
+    forget_pairings().await;
+    let staged = attempt(&url).await;
+    assert!(matches!(staged, NewPairingDto::Joined { .. }), "{staged:?}");
+    assert!(!has_pairing_id());
+    let r = load_staged().unwrap().unwrap();
+    assert!(!r.new_identity);
+    assert_eq!(r.session.client_id, own);
+    cancel_trusted().await;
+    forget_pairings().await;
+    finish();
+}
+
+/// A password sign-in drops the id made for pairing, with or without a staged record.
+#[tokio::test]
+async fn a_sign_in_drops_the_id_made_for_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (_, t) = staged_at(&url).await;
+    store_set(PAIRING_ID, "{}").unwrap();
+    let list = relay.lock().unwrap().list.clone().unwrap().0;
+    saved_list::store_signed_in(&t, &list, false).unwrap();
+    settle().await;
+    assert!(!has_pairing_id());
+    // Nothing staged now: a later sign-in still drops one.
+    store_set(PAIRING_ID, "{}").unwrap();
+    saved_list::store_signed_in(&t, &list, false).unwrap();
+    assert!(!has_pairing_id());
+    finish();
+}
+
+/// At start, a waiting record keeps the id made for pairing; a record dropped after 30 days
+/// takes it with it.
+#[tokio::test]
+async fn at_start_a_dropped_record_drops_the_id_made_for_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    store_set(PAIRING_ID, "{}").unwrap();
+    apply_start_rules();
+    assert!(load_staged().unwrap().is_some());
+    assert!(has_pairing_id(), "kept while the question waits");
+    let mut r = load_staged().unwrap().unwrap();
+    r.renewed_at -= 31 * 24 * 60 * 60;
+    write_staged(&r).unwrap();
+    apply_start_rules();
+    assert!(load_staged().unwrap().is_none());
+    assert!(!has_pairing_id());
+    finish();
+}
+
+/// At start, an unreadable record goes, and so does the id made for pairing.
+#[tokio::test]
+async fn at_start_an_unreadable_record_drops_the_id_made_for_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    write_unreadable_staged();
+    store_set(PAIRING_ID, "{}").unwrap();
+    apply_start_rules();
+    assert!(!has_pairing_id());
+    finish();
+}
+
+/// With no record, start keeps the id made for an attempt that stopped before staging.
+#[tokio::test]
+async fn at_start_no_record_keeps_the_id_made_for_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let _ = delete_staged();
+    store_set(PAIRING_ID, "{}").unwrap();
+    apply_start_rules();
+    assert!(has_pairing_id());
+    forget_pairing_identity();
+    finish();
+}
+
+/// Yes moves the anchor before it publishes: stopped in between, the anchor is forward and
+/// nothing is published.
+#[tokio::test]
+async fn yes_moves_the_anchor_before_publishing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    fail_at(Some("publish"));
+    let yes = answer_yes().await;
+    fail_at(None);
+    assert_eq!(yes, Err(YesStopped::PairAgain));
+    assert!(load_session().unwrap().is_none(), "not published");
+    let anchor = saved_list::load_account_anchor(&url, EMAIL).unwrap();
+    assert_eq!(anchor.map(|a| a.roster_counter), Some(5));
     finish();
 }
