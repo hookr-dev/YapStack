@@ -67,7 +67,8 @@
 | Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, tile "Remove" |
 | Regenerate the recovery code; rotate the vault key | **Not built** | — |
 | Add a device by scanning a code or pasting a one-time link | **Not built**; design draft under review | CRYPTO_SPEC §15 (A11) |
-| Decline a join request (today it can only be ignored) | **Not built**; design draft under review | CRYPTO_SPEC §15.10 (A11) |
+| Decline a join request (today it can only be ignored) | **Not merged**; desktop draft #341, relay draft #323 | CRYPTO_SPEC §15.10 (A11) |
+| Notice on other devices that a device was added | **Not merged**; desktop draft #341 | CRYPTO_SPEC §15.9 (A11) |
 | Sync settings or AI connection keys across devices | **Not built**; not planned (§4.5, §15.H) | — |
 | Share a note by private link | **Not built**; tables only | — |
 | Bootstrap a large library from a snapshot instead of replaying history | **Not available in the app**; server routes + engine seam exist (§14 D10), design proposed (§15.F) | — |

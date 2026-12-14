@@ -2200,7 +2200,8 @@ Each step is its own pull request and is reviewed before the next one that depen
    Draft: #324. It reproduces the §15.14 vectors.
 6. Relay: pairing (§15.8).
 7. Desktop: Decline and the "a device was added" notice (§15.9, §15.10). The same release must
-   contain #321.
+   contain #321. Draft: #341, on top of #340, which joins the release branch with #321, #333
+   and #324 only for building against.
 8. Desktop: pairing, on Mac and Windows together, with the `http` warning from #316. #298 merges before
    this, so that the sync setup tests run on Windows.
 
