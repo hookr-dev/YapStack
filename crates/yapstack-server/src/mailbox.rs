@@ -31,6 +31,14 @@ pub const MAX_SESSIONS_PER_ACCOUNT: usize = 4;
 /// Sessions opened from one address at the same time, so that a few addresses can't hold the
 /// whole relay. An IPv6 address counts as its /64, which one customer often gets whole.
 pub const MAX_SESSIONS_PER_ADDRESS: usize = 4;
+/// IPv6 sessions from one /56 and from one /48 at the same time, on top of the /64 limit.
+///
+/// A home connection usually gets a /56 (256 /64s) and a business a /48, so the /64 limit
+/// alone lets one customer hold 1024 sessions or more. 8 per /56 keeps a household at twice
+/// what one /64 may hold. 16 per /48 keeps one site to 1.6% of the relay, so it takes 63
+/// separate /48s to fill it, while a provider that puts many customers in one /48 still lets
+/// 16 of them pair at once, each for a few minutes.
+pub const MAX_SESSIONS_PER_PREFIX: [(u32, usize); 2] = [(56, 8), (48, 16)];
 /// Reads waiting on one session at the same time. Two devices need two.
 pub const MAX_WAITING: usize = 8;
 
@@ -60,6 +68,13 @@ impl Address {
             Some(v4) => Address(u128::from(v4.to_ipv6_mapped())),
             None => Address(u128::from(v6) & (u128::MAX << 64)),
         }
+    }
+
+    /// The first `bits` bits are the same, and both are IPv6. An IPv4 address is one address
+    /// and has no wider prefix here.
+    fn same_prefix(self, other: Address, bits: u32) -> bool {
+        let v6 = |a: Address| (a.0 >> 32) != 0xffff;
+        v6(self) && v6(other) && (self.0 ^ other.0) >> (128 - bits) == 0
     }
 }
 
@@ -161,6 +176,15 @@ impl Mailbox {
         let of_address = sessions.values().filter(|s| s.address == address).count();
         if of_address >= MAX_SESSIONS_PER_ADDRESS {
             return Err(MailboxError::AddressFull);
+        }
+        for (bits, max) in MAX_SESSIONS_PER_PREFIX {
+            let of_prefix = sessions
+                .values()
+                .filter(|s| s.address.same_prefix(address, bits))
+                .count();
+            if of_prefix >= max {
+                return Err(MailboxError::AddressFull);
+            }
         }
         if full {
             return Err(MailboxError::Full);
@@ -581,5 +605,52 @@ mod tests {
             Address::of("198.51.100.7")
         );
         assert_ne!(Address::of("198.51.100.7"), Address::of("198.51.100.8"));
+    }
+
+    /// One home connection's /56 holds at most 8 sessions, across all its /64s, and one /48 at
+    /// most 16. A /64 in another prefix, and an IPv4 address, still get in.
+    #[tokio::test(start_paused = true)]
+    async fn a_whole_ipv6_prefix_holds_only_its_share() {
+        let mailbox = Arc::new(Mailbox::default());
+        let id = |n: usize| (n as u128).to_be_bytes();
+        let mut opened = 0;
+        // Every /64 of 2001:db8:1:100::/56, each of them as full as it may be.
+        for net in 0..256 {
+            for host in 0..MAX_SESSIONS_PER_ADDRESS {
+                let address = Address::of(&format!("2001:db8:1:1{net:02x}::{host}"));
+                if mailbox
+                    .open(id(1_000_000 + net * 16 + host), someone(), address)
+                    .is_ok()
+                {
+                    opened += 1;
+                }
+            }
+        }
+        assert_eq!(opened, 8);
+        assert_eq!(
+            mailbox.open(id(1), someone(), Address::of("2001:db8:1:1ff::1")),
+            Err(MailboxError::AddressFull)
+        );
+        // Other /56s of the same /48 make it up to 16.
+        for n in 0..8 {
+            let address = Address::of(&format!("2001:db8:1:{:x}00::1", n + 2));
+            mailbox.open(id(20 + n), someone(), address).unwrap();
+        }
+        assert_eq!(
+            mailbox.open(id(40), someone(), Address::of("2001:db8:1:f00::1")),
+            Err(MailboxError::AddressFull)
+        );
+        assert_eq!(held(&mailbox), 16);
+        // Someone unrelated.
+        mailbox
+            .open(id(41), someone(), Address::of("2001:db8:2::1"))
+            .unwrap();
+        mailbox
+            .open(id(42), someone(), Address::of("198.51.100.7"))
+            .unwrap();
+        // IPv4 addresses aren't grouped: they all share the IPv4 range in IPv6 form.
+        for n in 0..20 {
+            mailbox.open(id(100 + n), someone(), at(n)).unwrap();
+        }
     }
 }
