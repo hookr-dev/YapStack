@@ -286,8 +286,11 @@ pub struct BackfillReport {
     pub examined: u64,
     /// Newly enqueued (not already queued/done).
     pub enqueued: u64,
-    /// Parts skipped because their file is missing on this device.
+    /// Parts skipped because this device doesn't have their recording.
     pub missing_file: u64,
+    /// Parts whose file is here but not in a folder this device records into. They aren't
+    /// uploaded, so the walk isn't complete.
+    pub not_own: u64,
     /// Parts whose enqueue FAILED (a still-locked DB after the retry budget, or a sqlite
     /// fault) and were stepped over so one part could not abort the pass. A non-zero count
     /// means the walk is NOT marked complete, so the next start retries exactly these.
@@ -299,18 +302,40 @@ impl BackfillReport {
     /// earned the durable "walk completed" marker.
     #[must_use]
     pub const fn is_complete(&self) -> bool {
-        self.skipped == 0
+        self.skipped == 0 && self.not_own == 0
+    }
+}
+
+/// What the backfill walk's caller found at a part's path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// A recording of this device's: it's uploaded.
+    Own,
+    /// Nothing, as for a recording made on another device.
+    Missing,
+    /// A file, but not in a folder this device records into.
+    NotOwn,
+}
+
+impl From<bool> for Found {
+    fn from(own: bool) -> Self {
+        if own {
+            Found::Own
+        } else {
+            Found::Missing
+        }
     }
 }
 
 /// Re-runnable idempotent backfill walk (D9). Reads `session_audio_parts` and, for each row
-/// whose file exists on THIS device (per `file_exists`), enqueues it at LOW priority
+/// whose file is a recording of THIS device (per `is_own`), enqueues it at LOW priority
 /// (INSERT-OR-IGNORE by `part_id`). Records walk completion. Safe to re-run: a restart
 /// mid-walk simply re-examines rows and skips already-queued ones. The completeness
 /// invariant means this runs on EVERY device, not just the historical back-catalog device.
 ///
-/// `file_exists` is injected so the walk stays engine-testable without a real filesystem
-/// (the desktop passes a real `Path::exists` check against this device's audio dir).
+/// `is_own(path, owner_id)` is the caller's, because only it knows the folders this device
+/// records into: it uploads only recordings there. `owner_id` is the part's session, or the
+/// dictation itself.
 ///
 /// ## Per-part fault tolerance (lock-contention fix)
 /// The walk runs at boot, alongside the changeset drain's merges and the app's own writes.
@@ -326,9 +351,10 @@ impl BackfillReport {
 /// # Errors
 /// Propagates a sqlite error from the walk's SETUP (queue table, reading the part lists).
 /// Per-part failures are never fatal — they surface as `skipped`.
-pub fn backfill_walk<F>(conn: &Connection, mut file_exists: F) -> Result<BackfillReport, SyncError>
+pub fn backfill_walk<F, R>(conn: &Connection, mut is_own: F) -> Result<BackfillReport, SyncError>
 where
-    F: FnMut(&str) -> bool,
+    F: FnMut(&str, &str) -> R,
+    R: Into<Found>,
 {
     // Hoisted out of the per-row path: one `CREATE TABLE IF NOT EXISTS` write per pass, not
     // one per part.
@@ -340,7 +366,7 @@ where
         "SELECT id, session_id, file_path FROM session_audio_parts \
          WHERE file_path IS NOT NULL AND file_path <> ''",
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        &mut file_exists,
+        &mut is_own,
         &mut report,
     )?;
 
@@ -364,7 +390,7 @@ where
                 let dict_id: String = r.get(0)?;
                 Ok((dict_id.clone(), dict_id, r.get(1)?))
             },
-            &mut file_exists,
+            &mut is_own,
             &mut report,
         )?;
     }
@@ -388,22 +414,23 @@ where
     Ok(report)
 }
 
-/// Walk one audio source table, enqueueing every row whose file exists on THIS device at
+/// Walk one audio source table, enqueueing every recording THIS device has at
 /// [`PRIORITY_BACKFILL`]. `row` maps a source row to `(part_id, session_id, file_path)` — the
 /// AAD identity binding stays in Rust at the call site, never folded into the SQL projection.
 ///
 /// # Errors
 /// Propagates a sqlite error from preparing/reading the source list. Per-part enqueue
 /// failures are never fatal — they surface as [`BackfillReport::skipped`].
-fn walk_source<F, M>(
+fn walk_source<F, R, M>(
     conn: &Connection,
     sql: &str,
     row: M,
-    file_exists: &mut F,
+    is_own: &mut F,
     report: &mut BackfillReport,
 ) -> Result<(), SyncError>
 where
-    F: FnMut(&str) -> bool,
+    F: FnMut(&str, &str) -> R,
+    R: Into<Found>,
     M: Fn(&rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String)>,
 {
     let mut stmt = conn.prepare(sql)?;
@@ -417,9 +444,16 @@ where
     drop(stmt);
     for (part_id, session_id, file_path) in parts {
         report.examined += 1;
-        if !file_exists(&file_path) {
-            report.missing_file += 1;
-            continue;
+        match is_own(&file_path, &session_id).into() {
+            Found::Own => {}
+            Found::Missing => {
+                report.missing_file += 1;
+                continue;
+            }
+            Found::NotOwn => {
+                report.not_own += 1;
+                continue;
+            }
         }
         enqueue_or_skip(
             conn,
@@ -803,12 +837,18 @@ fn part_source_exists(conn: &Connection, part_id: &str) -> Result<bool, SyncErro
     Ok(false)
 }
 
+/// Opens a queued recording by path and owner id; see [`drain_one`].
+pub type OpenRecording<'a> = dyn Fn(&str, &str) -> std::io::Result<std::fs::File> + 'a;
+
 /// Process ONE queued blob (the one-in-flight throttle): pick the next entry, seal its
 /// source to an encrypted temp file (content-addressed in the same pass), presign
 /// (existence-checked, D8), and stream-upload it if the relay doesn't already have it. A
 /// deleted part is dropped silently; any failure marks the entry `failed` (surfaced via
 /// [`lane_status`]) and returns [`DrainStep::Failed`] WITHOUT propagating — the lane is
 /// best-effort and must never wedge.
+///
+/// `open_recording(path, owner_id)` opens the source if it's a recording this device uploads
+/// (see [`backfill_walk`]), and otherwise refuses; the entry is then marked failed.
 ///
 /// The caller loops until [`DrainStep::Idle`] to drain the lane, one blob at a time. Runs
 /// on a current-thread runtime (the `&Connection` is held across `.await`, same pattern as
@@ -822,6 +862,7 @@ pub async fn drain_one<T: SyncTransport + ?Sized>(
     transport: &T,
     ctx: &AudioSealContext,
     temp_dir: &Path,
+    open_recording: &OpenRecording<'_>,
 ) -> Result<DrainStep, SyncError> {
     let Some(entry) = next_ready(conn)? else {
         return recheck_one(conn, transport).await;
@@ -836,7 +877,7 @@ pub async fn drain_one<T: SyncTransport + ?Sized>(
         });
     }
 
-    match upload_entry(conn, transport, ctx, temp_dir, &entry).await {
+    match upload_entry(conn, transport, ctx, temp_dir, open_recording, &entry).await {
         Ok(already_exists) => {
             set_state(conn, &entry.part_id, UploadState::Done)?;
             Ok(DrainStep::Uploaded {
@@ -862,6 +903,7 @@ async fn upload_entry<T: SyncTransport + ?Sized>(
     transport: &T,
     ctx: &AudioSealContext,
     temp_dir: &Path,
+    open_recording: &OpenRecording<'_>,
     entry: &QueueEntry,
 ) -> Result<bool, SyncError> {
     set_state(conn, &entry.part_id, UploadState::Sealing)?;
@@ -884,7 +926,7 @@ async fn upload_entry<T: SyncTransport + ?Sized>(
         .prefix(SEAL_TEMP_PREFIX)
         .tempfile_in(temp_dir)
         .map_err(|e| SyncError::Transport(format!("audio temp file: {e}")))?;
-    let src = std::fs::File::open(&entry.source_path)
+    let src = open_recording(&entry.source_path, &entry.session_id)
         .map_err(|e| SyncError::Transport(format!("open audio source: {e}")))?;
 
     let (sha_hex, size) = {

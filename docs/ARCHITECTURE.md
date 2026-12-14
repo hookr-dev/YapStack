@@ -1076,7 +1076,7 @@ audio-stream://localhost/{filename}
 ```
 
 ### Why a custom protocol?
-The `convertFileSrc()` asset protocol URL (`asset://localhost/...`) works for `<audio>` elements in production builds but fails cross-origin in dev mode (`localhost:5173` vs `asset.localhost`). The custom `audio-stream` protocol is registered in `lib.rs` and serves audio files from any directory listed in `TrustedAudioDirs`. The trust list is seeded on startup from `session_audio_parts.file_path` parents and the `audio_save_locations` table, then extended at recording finalize time.
+The `convertFileSrc()` asset protocol URL (`asset://localhost/...`) works for `<audio>` elements in production builds but fails cross-origin in dev mode (`localhost:5173` vs `asset.localhost`). The custom `audio-stream` protocol is registered in `lib.rs` and serves audio files from any directory listed in `TrustedAudioDirs`. The trust list is seeded on startup from the app's audio folder and the `audio_save_locations` table, then extended when a recording starts. `own_audio.rs` holds the checks every use of a recording's path goes through.
 
 ### Range request support
 The protocol supports HTTP `Range` headers for audio seeking. Returns `206 Partial Content` for range requests with `Content-Range` header, or `200` with full file for non-range requests. Content type is set per extension (`audio/wav` for `.wav`, `audio/mpeg` for `.mp3`). Security: only files inside a trusted dir are served, and path traversal is rejected.

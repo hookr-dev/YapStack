@@ -574,13 +574,13 @@ Every `check_*` reads status without prompting; only `request_screen_capture_per
 | Command | Args | Returns |
 |---------|------|---------|
 | `delete_session_wav` | `session_id, audio_save_location?` | `()` |
-| `delete_audio_files` | `paths: Vec<String>` | `()` (or `Err(CommandError)` whose message lists every path that failed) |
+| `delete_audio_files` | `files: Vec<RecordingFile>` (`{ owner_id, path }`) | `()` (or `Err(CommandError)` whose message lists every path that failed) |
 
 `delete_session_wav` is the legacy session-glob cleanup path used by `clearAllSessions` and for sessions that pre-date the v15 `session_audio_parts` migration. Real per-part cleanup goes through `delete_audio_files`.
 
 The session lifecycle (start, finalize, export) is owned by `start_live_transcription` / `stop_live_transcription` — there is no separate "instant capture" or `start_session` / `end_session` Tauri surface anymore. Audio finalization is driven by the live loop's streaming `SessionWavWriter` and the `session-part-ready` event; `session_audio_parts` is the durable source of truth.
 
-`delete_audio_files` validates each path against the `TrustedAudioDirs` allow-list before unlinking. Failures are surfaced (not swallowed) so the FE can warn or queue retries; the error message lists every path that did not delete.
+`delete_audio_files` deletes a file only if it is directly in a `TrustedAudioDirs` folder and named after `owner_id`, the session or dictation it belongs to. A path that leads to no recording here is skipped, because the note was recorded elsewhere. The error lists every recording left behind, and the app says so.
 
 ### Transcription Commands (`commands/transcription.rs`)
 | Command | Args | Returns |
@@ -767,7 +767,7 @@ Domain types (yapstack-common, yapstack-audio, yapstack-transcription) do not de
 
 Registered in `lib.rs` via `register_uri_scheme_protocol`. Serves session audio
 files (`.wav` or `.mp3`) from any directory in the `TrustedAudioDirs` allow-list
-— seeded at startup from `session_audio_parts` rows + `audio_save_locations`,
+— seeded at startup from the app's audio folder and `audio_save_locations`,
 and grown each time Rust finalizes a part. Two URL forms:
 
 ```

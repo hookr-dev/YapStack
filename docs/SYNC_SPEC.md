@@ -711,10 +711,17 @@ Every device treats audio that exists locally but not on the relay as outstandin
 upload debt; the relay should hold the full history. Enforced by finalize-enqueue plus
 the backfill walk on every device that ever recorded. No periodic audit yet.
 
+A device only uploads, plays, shows or deletes recordings in folders it records into: the
+app's audio folder, or a folder in `audio_save_locations`, which doesn't sync. A recording
+must be directly in one, after links and `..` are resolved, and named after its session or
+dictation. The check runs when the part is queued and again on the opened file
+(`own_audio.rs`). A recording outside those folders is kept, just not uploaded, and the
+backfill walk counts it, so the library isn't shown as fully backed up.
+
 ### 7.4 Fetch on demand
 
 Resolution order per part: local fetch cache (beside the DB, keyed by part id) → the
-synced `file_path` **only** if it resolves under this device's audio directory → fetch.
+synced `file_path` **only** if it resolves into a folder this device records into → fetch.
 `audio_prepare_part` is polled by the player: it coalesces onto a single in-flight
 download per part, admits at most 2 concurrent downloads (FIFO, session views jump the
 queue at HIGH), prechecks disk space (256 MiB headroom), streams to a temp file,

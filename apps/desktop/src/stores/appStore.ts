@@ -70,6 +70,7 @@ import type {
   Result,
   PolishStyleDto,
   InterruptedRecording,
+  RecordingFile,
 } from "@/lib/tauri";
 import {
   createSession as dbCreateSession,
@@ -97,7 +98,7 @@ import {
   updateFolderParent as dbUpdateFolderParent,
   listFolders,
   listSessionAudioParts,
-  listAllAudioPartPaths,
+  listAllAudioPartFiles,
   addSessionToFolder as dbAddSessionToFolder,
   removeSessionFromFolder as dbRemoveSessionFromFolder,
   removeSessionFromAllFolders as dbRemoveSessionFromAllFolders,
@@ -996,6 +997,12 @@ function reportSessionStartFailure(error: unknown): void {
   });
 }
 
+/** Throws if a recording is left behind, so each caller can say so. */
+async function deleteRecordings(files: RecordingFile[]): Promise<void> {
+  const result = await commands.deleteAudioFiles(files);
+  if (result.status === "error") throw result.error;
+}
+
 /**
  * Cleans up audio files given a pre-fetched list of part paths. Caller
  * must read the paths *before* dropping the session row, since the
@@ -1013,7 +1020,7 @@ async function deleteSessionAudio(
 ): Promise<void> {
   try {
     if (paths.length > 0) {
-      await commands.deleteAudioFiles(paths);
+      await deleteRecordings(paths.map((path) => ({ owner_id: sessionId, path })));
     } else {
       await commands.deleteSessionWav(sessionId, audioSaveLocation);
     }
@@ -2854,18 +2861,18 @@ function createAppStore() {
           // unknown locations. Sessions with zero parts (manual notes,
           // legacy single-file dictations) still need the glob cleanup.
           const audioSaveLocation = get().settings.audioSaveLocation;
-          let allPaths: string[] = [];
+          let allFiles: RecordingFile[] = [];
           try {
-            allPaths = await listAllAudioPartPaths();
+            allFiles = await listAllAudioPartFiles();
           } catch (e) {
             console.error("Failed to list audio parts before clear:", e);
           }
           // Capture session ids while the table still has them.
           const sessionIds = get().sessions.map((s) => s.id);
           await deleteAllSessions();
-          if (allPaths.length > 0) {
+          if (allFiles.length > 0) {
             try {
-              await commands.deleteAudioFiles(allPaths);
+              await deleteRecordings(allFiles);
             } catch (e) {
               console.error("Failed to delete bulk audio files:", e);
               toast.error("Some audio files were not deleted");
@@ -3394,7 +3401,7 @@ function createAppStore() {
             // before the DB row goes away — otherwise the path is gone and
             // we have no recovery handle.
             try {
-              await commands.deleteAudioFiles([entry.wav_file_path]);
+              await deleteRecordings([{ owner_id: id, path: entry.wav_file_path }]);
             } catch (cleanupErr) {
               console.error(
                 `Failed to delete dictation audio for ${id}:`,
@@ -3424,14 +3431,14 @@ function createAppStore() {
           // delete above; one Tauri call for the whole sweep. Awaited so a
           // failure surfaces before the DB rows are dropped (otherwise the
           // paths are gone and any orphans are silent).
-          const paths = get()
-            .dictationHistory.map((e) => e.wav_file_path)
-            .filter((p): p is string => !!p);
-          if (paths.length > 0) {
+          const files = get().dictationHistory.flatMap((e) =>
+            e.wav_file_path ? [{ owner_id: e.id, path: e.wav_file_path }] : [],
+          );
+          if (files.length > 0) {
             try {
-              await commands.deleteAudioFiles(paths);
+              await deleteRecordings(files);
             } catch (cleanupErr) {
-              console.error("Failed to delete dictation audio batch:", cleanupErr, paths);
+              console.error("Failed to delete dictation audio batch:", cleanupErr, files);
               toast.error("Some dictation audio files were not deleted", {
                 id: "dictation-audio-cleanup-batch",
               });

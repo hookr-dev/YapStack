@@ -6,6 +6,7 @@ mod db;
 mod db_service;
 mod device_broker;
 mod logging;
+mod own_audio;
 mod quit_guard;
 mod recording_journal;
 mod system_volume;
@@ -218,10 +219,9 @@ type ShutdownSignal = Arc<watch::Sender<bool>>;
 
 /// Set of canonicalized directories the `audio-stream://` protocol handler
 /// and `delete_audio_files` will operate on. Seeded at startup from
-/// `$APP_DATA_DIR/audio` plus every distinct directory referenced by
-/// `session_audio_parts.file_path`, then appended whenever Rust finalizes a
-/// new part. Held in a sync `Mutex` because the protocol handler runs on a
-/// non-async thread.
+/// `$APP_DATA_DIR/audio` plus `audio_save_locations`, then appended whenever
+/// Rust records into a folder. Held in a
+/// sync `Mutex` because the protocol handler runs on a non-async thread.
 pub type TrustedAudioDirs = Arc<StdMutex<HashSet<PathBuf>>>;
 
 /// Path to the SQLite DB tauri-plugin-sql owns. Stored as state so commands
@@ -260,49 +260,28 @@ async fn sync_tray(
     }
 }
 
-pub(crate) fn is_allowed_audio_path(audio_base_dir: &Path, abs_path: &Path) -> bool {
-    let resolved = match std::fs::canonicalize(abs_path) {
-        Ok(p) => p,
-        Err(_) => return false,
+/// The file the player may serve for `requested`: a full path, or a file name in the app's
+/// audio folder. Either way it must be a recording in a folder this device records into.
+fn playable(dirs: &[PathBuf], app_audio_dir: &Path, requested: &str) -> Result<PathBuf, u16> {
+    let path = Path::new(requested);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else if requested.contains(['/', '\\', ':']) || requested.contains("..") {
+        return Err(400);
+    } else {
+        app_audio_dir.join(requested)
     };
-    let canonical_base = match std::fs::canonicalize(audio_base_dir) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-    resolved.starts_with(canonical_base)
+    match own_audio::locate(dirs, &path) {
+        own_audio::Place::Own(real) => Ok(real),
+        own_audio::Place::Elsewhere => Err(403),
+        own_audio::Place::Missing => Err(404),
+    }
 }
 
-/// True if `abs_path` resolves under any of the directories registered in
-/// `TrustedAudioDirs`. The set is seeded from `session_audio_parts` at
-/// startup and grown whenever Rust finalizes a part, so it tracks every
-/// location the user has actually saved audio to — not just the current
-/// `audioSaveLocation` setting.
-pub(crate) fn audio_path_trusted(app: &AppHandle, abs_path: &Path) -> bool {
-    let Some(state) = app.try_state::<TrustedAudioDirs>() else {
-        return false;
-    };
-    let Ok(guard) = state.lock() else {
-        return false;
-    };
-    guard.iter().any(|dir| is_allowed_audio_path(dir, abs_path))
-}
-
-/// True if `dir` (canonicalized) is registered in `TrustedAudioDirs`. Useful
-/// when authorizing operations on a path whose target file may not exist —
-/// e.g. an idempotent delete where the row points at an already-removed file
-/// — because canonicalizing a missing file fails closed in
-/// `is_allowed_audio_path`.
-pub(crate) fn audio_dir_trusted(app: &AppHandle, dir: &Path) -> bool {
-    let Some(state) = app.try_state::<TrustedAudioDirs>() else {
-        return false;
-    };
-    let Ok(guard) = state.lock() else {
-        return false;
-    };
-    let Ok(canonical) = std::fs::canonicalize(dir) else {
-        return false;
-    };
-    guard.iter().any(|trusted| canonical.starts_with(trusted))
+pub(crate) fn trusted_audio_dirs(app: &AppHandle) -> Vec<PathBuf> {
+    app.try_state::<TrustedAudioDirs>()
+        .and_then(|state| Some(state.lock().ok()?.iter().cloned().collect()))
+        .unwrap_or_default()
 }
 
 /// Adds `dir`'s canonical form to the trusted set. Called from the
@@ -604,39 +583,27 @@ pub fn run() {
                     .unwrap();
             }
 
-            // If the decoded path is absolute, use it directly (custom save location)
-            // after verifying it resolves within the app data audio directory.
-            // Otherwise, resolve relative to the default audio directory.
-            let file_path = if std::path::Path::new(decoded_path.as_ref()).is_absolute() {
-                let abs_path = std::path::PathBuf::from(decoded_path.as_ref());
-                if !audio_path_trusted(ctx.app_handle(), &abs_path) {
+            let app_audio_dir = match ctx.app_handle().path().app_data_dir() {
+                Ok(d) => d.join("audio"),
+                Err(_) => {
                     return tauri::http::Response::builder()
-                        .status(403)
+                        .status(500)
                         .body(Vec::new())
-                        .unwrap();
+                        .unwrap()
                 }
-                abs_path
-            } else {
-                // No path traversal in relative filenames
-                if decoded_path.contains('/')
-                    || decoded_path.contains('\\')
-                    || decoded_path.contains("..")
-                {
+            };
+            let file_path = match playable(
+                &trusted_audio_dirs(ctx.app_handle()),
+                &app_audio_dir,
+                decoded_path.as_ref(),
+            ) {
+                Ok(path) => path,
+                Err(status) => {
                     return tauri::http::Response::builder()
-                        .status(400)
+                        .status(status)
                         .body(Vec::new())
-                        .unwrap();
+                        .unwrap()
                 }
-                let app_data_dir = match ctx.app_handle().path().app_data_dir() {
-                    Ok(d) => d,
-                    Err(_) => {
-                        return tauri::http::Response::builder()
-                            .status(500)
-                            .body(Vec::new())
-                            .unwrap()
-                    }
-                };
-                app_data_dir.join("audio").join(decoded_path.as_ref())
             };
             let content_type = if file_path.extension().is_some_and(|e| e == "mp3") {
                 "audio/mpeg"
@@ -958,15 +925,12 @@ pub fn run() {
                 *inbox = interrupted;
             }
 
-            // Seed the trusted-audio-dirs set from existing parts rows + the
-            // default audio dir, then sweep those dirs for orphan files left
-            // by a crash between WAV finalize and the prior FE-driven INSERT.
+            // Seed the trusted-audio-dirs set from the folders this device has
+            // recorded into, then sweep those dirs for orphan files left by a
+            // crash between WAV finalize and the prior FE-driven INSERT.
             let app_audio_dir = app_data_dir.join("audio");
             let trusted_dirs = db::list_audio_part_directories(&db_path, &app_audio_dir);
             db::reconcile_audio_parts(&db_path, &trusted_dirs);
-            // Re-list after reconciliation so newly-recovered parts'
-            // directories land in the trusted set.
-            let trusted_dirs = db::list_audio_part_directories(&db_path, &app_audio_dir);
             if let Some(state) = app.try_state::<TrustedAudioDirs>() {
                 if let Ok(mut guard) = state.lock() {
                     guard.extend(trusted_dirs);
@@ -1238,6 +1202,33 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_player_serves_only_recordings_in_the_recording_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let (audio, saved, other) = (base.join("audio"), base.join("saved"), base.join("other"));
+        for dir in [&audio, &saved, &other] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("s.0.wav"), b"audio").unwrap();
+        }
+        let dirs = [audio.clone(), saved.clone()];
+        let full = |dir: &Path| dir.join("s.0.wav").to_string_lossy().into_owned();
+        assert_eq!(
+            playable(&dirs, &audio, "s.0.wav"),
+            Ok(audio.join("s.0.wav"))
+        );
+        assert_eq!(
+            playable(&dirs, &audio, &full(&saved)),
+            Ok(saved.join("s.0.wav"))
+        );
+        assert_eq!(playable(&dirs, &audio, &full(&other)), Err(403));
+        assert_eq!(playable(&[saved], &audio, "s.0.wav"), Err(403));
+        assert_eq!(playable(&dirs, &audio, "gone.0.wav"), Err(404));
+        for name in ["../other/s.0.wav", "C:s.0.wav", r"other\s.0.wav", ".."] {
+            assert_eq!(playable(&dirs, &audio, name), Err(400), "{name}");
+        }
+    }
     use std::path::PathBuf;
 
     /// Regenerates `src/lib/types.ts` without launching the app:
@@ -1273,41 +1264,6 @@ mod tests {
         let dir = std::env::temp_dir().join(unique);
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
-    }
-
-    #[test]
-    fn allowed_audio_path_rejects_outside_base() {
-        let dir = test_temp_dir();
-        let base = dir.join("audio");
-        std::fs::create_dir_all(&base).expect("create base");
-
-        let outside = dir.join("outside.wav");
-        std::fs::write(&outside, b"wav").expect("write outside");
-        assert!(!is_allowed_audio_path(&base, &outside));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn allowed_audio_path_accepts_inside_base() {
-        let dir = test_temp_dir();
-        let base = dir.join("audio");
-        std::fs::create_dir_all(&base).expect("create base");
-
-        let inside = base.join("clip.wav");
-        std::fs::write(&inside, b"wav").expect("write inside");
-        assert!(is_allowed_audio_path(&base, &inside));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn allowed_audio_path_fails_closed_when_base_missing() {
-        let dir = test_temp_dir();
-        let base = dir.join("audio");
-        let outside = dir.join("outside.wav");
-        std::fs::write(&outside, b"wav").expect("write outside");
-
-        assert!(!is_allowed_audio_path(&base, &outside));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// R7 fresh-install boot regression: run the setup-equivalent boot sequence
