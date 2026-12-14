@@ -720,8 +720,9 @@ of the account); when T or N is removed; and 10 minutes after it opened, or afte
 enrolment. Expired rows are deleted whenever a row of the account is made or used, and
 every 5 minutes for every account by `yapstack_sweep_pair_permissions()`, a security-definer
 function the serving role may call, so none stays more than 15 minutes. Sign-out, reuse
-detection and a password change revoke tokens before they delete permissions, and take the
-caller's device row before both. The pairing upload takes every device row of its list before
+detection and a password change revoke tokens before they delete permissions. Before that,
+sign-out takes the user row `FOR SHARE` and the caller's device row; a password change takes
+the user row `FOR UPDATE`; reuse detection takes only the token row it was given. The pairing upload takes every device row of its list before
 the permission; after that it only reads the caller's token row, without locking it. A paired sign-in holds the permission and then only inserts its new tokens, which waits
 for no existing token row. So no two of them wait for each other.
 
