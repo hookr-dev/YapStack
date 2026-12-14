@@ -8350,15 +8350,19 @@ name = "yapstack-crypto"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "base64 0.22.1",
  "chacha20poly1305",
  "ed25519-dalek",
  "hex",
  "hmac 0.13.0",
  "rand_core 0.6.4",
+ "serde",
+ "serde_json",
  "sha2 0.11.1",
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
+ "uuid",
  "zeroize",
 ]
 
