@@ -61,7 +61,7 @@
 | See and retry **unreadable** (undecryptable) peer changes | Shipped | `UnreadableChangesWarning`, `sync_retry_crypto_quarantine` |
 | Clear downloaded (fetched) audio | Shipped | `audio_cache_clear` |
 | Sign out (keeps the account anchor so re-sign-in is not TOFU); change server (= sign out) | Shipped | `sync_sign_out` |
-| Forget an account on this device (clears the anchor, so the next sign-in is trust-on-first-use again) | Command only, no UI (nothing in the app invokes it) | `sync_forget_account` |
+| Forget an account on this device (the saved salt no longer stops a sign-in; the anchor stays, marked forgotten, for a sign-in to the same tenant or salt) | Shipped, on the "Stopped for your safety" screen, behind "The server was set up again" and an explanation | `sync_forget_account` |
 | Turn sync **off** while staying signed in (and back on, resuming in place) | Shipped | `sync_disable`, Sync page "Turn off" |
 | Change password (from Account, or offered right after a recovery sign-in) | Shipped | `sync_change_password`, CRYPTO_SPEC §4.3 + A9 |
 | Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, device Details |
@@ -295,7 +295,7 @@ Three logical entries under keychain service `dev.yapstack.app.sync`:
 | Entry | Survives sign-out | Contents |
 |---|---|---|
 | `identity-v1` | yes | `client_id` (UUIDv4 minted once per install) + Ed25519 signing seed |
-| `account-anchor-v1:<sha256(server_url,email)>` | yes (cleared only by `sync_forget_account`) | tenant id, epoch, first-seen `salt_enc`, highest verified roster counter, roster fingerprint |
+| `account-anchor-v1:<sha256(address,email)>` | yes (`sync_forget_account` marks it forgotten; nothing deletes it) | tenant id, epoch, first-seen `salt_enc`, highest verified roster counter, roster fingerprint, that roster's devices and the devices that left a saved roster (fingerprint and name). The address is the relay URL with scheme and host in lower case, the host in ASCII form, no final dot, default port or final slash; the email is in Unicode lower case. Anchors saved by earlier versions under another spelling of the same address or email are found and used, and moved to the current name at sign-out |
 | session | no | server URL, email, vault key, epoch, tenant, access + refresh tokens, device fingerprint, `sync_enabled`, roster counter/fingerprint |
 
 **Release builds** seal the session JSON under a random 32-byte wrapping key held in the
@@ -331,7 +331,22 @@ refresh token the drain rotated meanwhile.
 
 Two rounds. `sync_login_begin(server_url, email)` fetches `salt_enc`; a known device
 (anchor or session baseline present) compares it and reports `saltMismatch`, on which
-the wizard **stops** ("Stopped for your safety") and never collects the password. A
+the wizard **stops** ("Stopped for your safety") and never collects the password. The
+same screen is the way past a relay that was set up again from nothing: "The server was
+set up again" explains what forgetting means, and "Forget this account on this device"
+marks the account's anchors forgotten and starts the sign-in again. A forgotten anchor no
+longer stops a sign-in at the salt check, but it keeps its tenant, salt, list and removed
+devices. The list a sign-in or recovery returns is compared with a forgotten anchor when it
+is an account's first list (it names no tenant), when it is the forgotten tenant's, or, for
+a password sign-in, when the salt is the forgotten one (an old list's vault key only unwraps
+with the old salt). A recovery code unwraps the vault key without the salt, so there the relay
+can choose both. Whatever the path, a list with a device that any anchor for this address and
+email saw removed, forgotten or not, gets the restore prompt below and needs its separate
+confirmation. That includes a newer list after the device was approved again from another
+device: a removed device keeps the vault key until rotation (CRYPTO_SPEC §4.4) and can sign
+such a list itself, so the two look the same. The prompt then says the device was removed
+earlier and is on the list again, without mentioning a backup. This is what stops a relay that shows the salt screen on purpose and then serves
+an old list. A
 first-time device accepts the served salt (TOFU, residual §3.3).
 
 `sync_login_finish(password)` derives `auth_key`, sends this device's `client_id`,
@@ -381,7 +396,24 @@ session is stored before the upload, so a 409 (a concurrent approval moved the c
 leaves the user signed in and pending with an explicit message. A recovering device
 that holds an anchor for the account refuses a served roster whose fingerprint differs
 from the anchored one at the same counter; a brand-new install is TOFU-grade here
-(CRYPTO_SPEC A7 step 3). The forgotten password stays in force until password change
+(CRYPTO_SPEC A7 step 3).
+
+**The saved device list only moves forward (CRYPTO_SPEC §7.4).** Every command that reads
+or uploads a signed list (sign-in, recovery, approve, remove) compares it with what is saved
+in the session and the account's anchors at that moment, under the session lock, and saves
+it in the same step. A list older than the saved one, or a different one with the same
+counter, is refused with its own message and nothing is saved or uploaded. For a signed-in
+device the message adds "If you restored the server from a backup, sign out and sign in
+again." A sign-in refused this way shows the server's devices (`sync_refused_device_list`), marking
+those not on the saved list and those this device saw removed, and offers "It was restored.
+Use this list" (`sync_accept_device_list`). A list that brings back a removed device needs a
+separate confirmation. The next sign-in then takes exactly that list and replaces the
+account's anchors (the CRYPTO_SPEC §7.4 exception). The anchor keeps the saved list's
+devices and the ones that left it, for this comparison. Anchors of another tenant at the same address do not count for the list, but their salt
+still stops a sign-in at the salt check, so a relay set up again needs "Forget this account
+on this device" (above). The list must be signed for the tenant the relay signs the device
+in to, except the first list of
+an account (counter 0, nil tenant), which every saved anchor is compared with. The forgotten password stays in force until password change
 ships (§15.C). Against an older relay that does not enrol on recovery, the client skips
 the upload and `sync_enable` refuses the unenrolled session with an explicit message.
 
@@ -457,7 +489,7 @@ lane never refreshes; it reloads the persisted bearer.
   the identity and the account anchor, leaves the database CRR-prepared and its
   watermarks in place (bound to the tenant).
 - **Change server** is sign-out with a warning.
-- **Forget account**: clears the anchor; the next sign-in is TOFU again. No UI.
+- **Forget account**: marks the anchors forgotten (§5.3). A later list of another tenant is then trust-on-first-use unless it brings back a removed device; a first list, or one of the same tenant (or salt, with a password), is still compared with the saved list.
 
 ---
 

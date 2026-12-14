@@ -257,6 +257,25 @@ export interface SignupResult {
   deviceFingerprint: string;
 }
 
+/** How a device on a refused list compares with the list this device saved. */
+export type ServedDeviceMark = "known" | "new" | "removed";
+
+export interface ServedDevice {
+  name: string;
+  fingerprint: string;
+  mark: ServedDeviceMark;
+}
+
+/** A device list a sign-in was refused for (`sync_refused_device_list`). */
+export interface RefusedDeviceList {
+  devices: ServedDevice[];
+  /** Names on the saved list that are not on this one. */
+  missing: string[];
+  /** False when the saved list's devices aren't known (saved by an earlier version). */
+  savedMembersKnown: boolean;
+  bringsBackRemoved: boolean;
+}
+
 export interface LoginBeginResult {
   /** True when the served `salt_enc` differs from this known device's cached
    *  baseline — a hostile-relay salt-substitution signal (§3.2 C3). The UI
@@ -323,6 +342,21 @@ export const syncCommands = {
     recoveryCode: string,
   ): Promise<SyncStatus> =>
     invoke("sync_recover", { serverUrl, email, recoveryCode }),
+
+  /** After a sign-in was refused for the server's device list, take that exact list on the
+   *  next sign-in to the same account (a server restored from a backup). */
+  acceptDeviceList: (bringBackRemoved: boolean): Promise<void> =>
+    invoke("sync_accept_device_list", { bringBackRemoved }),
+
+  /** The device list the last sign-in was refused for, compared with the saved one. */
+  refusedDeviceList: (): Promise<RefusedDeviceList | null> =>
+    invoke("sync_refused_device_list"),
+
+  /** Stop checking the salt this device remembers for an account. A new account on the server
+   *  is then trusted, but a list that brings back a removed device still needs the restore
+   *  prompt, and the same account is still compared with the saved device list. */
+  forgetAccount: (serverUrl: string, email: string): Promise<void> =>
+    invoke("sync_forget_account", { serverUrl, email }),
 
   /** Change the account password (CRYPTO_SPEC §4.3 / A9, SYNC_SPEC §5.6). `currentPassword`
    *  is required unless this device signed in with the recovery code in the last 15

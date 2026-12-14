@@ -44,6 +44,8 @@ import { SETUP_QUESTION, SetupChoices, type SetupPath } from "./SetupChoices";
 import { SelfHostingLink } from "./SelfHostingLink";
 import { approvalInstruction, errorText } from "./sync-page";
 import { useKnownDevices, type KnownDevices } from "./useKnownDevices";
+import { DeviceListRefused } from "./DeviceListRefused";
+import { ForgetAccount } from "./ForgetAccount";
 
 type Step = "question" | "server" | "account" | "approval" | "turn-on" | "done";
 
@@ -661,6 +663,29 @@ function AccountStep({
       await onRecovered(status);
       setSignInPhase("set-password");
     }, "The email or recovery code is wrong.");
+  // The server was set up again from nothing: forget what this device knew, then sign in.
+  const forgetAndBegin = () =>
+    run("Couldn't start signing in", async () => {
+      await syncCommands.forgetAccount(serverUrl, email);
+      const res = await syncCommands.loginBegin(serverUrl, email);
+      setSignInPhase(res.saltMismatch ? "salt-mismatch" : "password");
+    });
+  // The person says the server was restored: take the list the sign-in was refused for.
+  const acceptDeviceList = (bringBackRemoved: boolean) =>
+    run("Couldn't sign in", async () => {
+      await syncCommands.acceptDeviceList(bringBackRemoved);
+      if (signInPhase === "recovery") {
+        const status = await syncCommands.recover(serverUrl, email, recoveryCode);
+        setSyncStatus(status);
+        setRecoveredStatus(status);
+        await onRecovered(status);
+        setSignInPhase("set-password");
+      } else {
+        const status = await syncCommands.loginFinish(password);
+        setSyncStatus(status);
+        await onSignedIn(status);
+      }
+    });
   const newPwValid = newPw.length >= 8 && newPw === newPw2;
   const setNewPassword = () =>
     run("Couldn't change your password", async () => {
@@ -775,9 +800,13 @@ function AccountStep({
           misconfigured Relay. Don't enter your password — check the Relay
           address and contact whoever runs it.
         </StepHeading>
-        <Button variant="outline" className="w-full" onClick={() => setSignInPhase("email")}>
-          Back
-        </Button>
+        <div className="space-y-2">
+          <Button variant="outline" className="w-full" onClick={() => setSignInPhase("email")}>
+            Back
+          </Button>
+          <ForgetAccount busy={busy} onForget={forgetAndBegin} />
+          <ActionError title={error?.title ?? ""} reason={error?.reason ?? null} />
+        </div>
       </div>
     );
   }
@@ -942,6 +971,11 @@ function AccountStep({
             title={error?.title ?? ""}
             reason={error?.reason ?? null}
             refused={error?.refused}
+          />
+          <DeviceListRefused
+            error={error?.reason ?? null}
+            busy={busy}
+            onAccept={acceptDeviceList}
           />
         </div>
       ) : (

@@ -275,6 +275,24 @@ struct AccountAnchor {
     roster_counter: i64,
     #[serde(default)]
     roster_fingerprint: Option<String>,
+    /// The devices on that list. Missing in anchors saved by earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    members: Option<Vec<AnchorMember>>,
+    /// Devices that were on a list this install saved and left a later one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<AnchorMember>,
+    /// The person chose "Forget this account on this device". The anchor no longer flags a
+    /// different salt, but it still counts for a sign-in that returns the same tenant or salt,
+    /// because a relay that was really set up again has neither.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    forgotten: bool,
+}
+
+/// A device on a saved list: its key's fingerprint (§7.5.5) and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AnchorMember {
+    fingerprint: String,
+    label: String,
 }
 
 // ----- Credential storage backend (release = OS keychain; debug = local file) -----
@@ -1182,70 +1200,9 @@ fn store_identity_to_store(id: &DeviceIdentity) -> Result<(), String> {
 
 // ----- Per-account anchor store (item 1) -----
 
-/// Keychain account name for the per-account anchor entry (item 1). Keyed by
-/// (server_url, email) via a SHA-256 digest so the (potentially long / punctuation-heavy)
-/// server URL + email map to a stable, fixed-width, credential-name-safe key that supports
-/// MULTIPLE accounts on one install. Both the server URL (via `base_url`) and the email are
-/// canonicalized first so a case/slash-variant sign-in resolves to the SAME anchor.
-fn anchor_account_name(server_url: &str, email: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    // Canonicalize the URL (lowercase scheme+host, strip trailing slash) so casing/slash variants
-    // of the same relay map to ONE anchor. The email is lowercased for the same reason.
-    h.update(base_url(server_url).as_bytes());
-    h.update([0u8]); // domain separator between the two fields
-    h.update(email.to_ascii_lowercase().as_bytes());
-    let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    format!("{KEYCHAIN_ACCOUNT_ANCHOR_PREFIX}{digest}")
-}
-
-/// Read the per-account anchor (survives sign-out). `None` when this account has never been
-/// anchored on this install (a fresh account, or a pre-item-1 install).
-fn load_account_anchor(server_url: &str, email: &str) -> Result<Option<AccountAnchor>, String> {
-    match store_get(&anchor_account_name(server_url, email))? {
-        Some(json) => serde_json::from_str(&json)
-            .map(Some)
-            .map_err(|e| e.to_string()),
-        None => Ok(None),
-    }
-}
-
-/// Write/update the per-account anchor. Called at signup / login / recover / cutover so the
-/// anti-substitution baselines and tenant binding persist across sign-out.
-fn store_account_anchor(
-    server_url: &str,
-    email: &str,
-    anchor: &AccountAnchor,
-) -> Result<(), String> {
-    let json = serde_json::to_string(anchor).map_err(|e| e.to_string())?;
-    store_set(&anchor_account_name(server_url, email), &json)
-}
-
-/// Explicitly forget one account's anchor (the `sync_forget_account` command). This is the
-/// ONLY path that removes an anchor — routine sign-out (`clear_session`) MUST NOT.
-fn clear_account_anchor(server_url: &str, email: &str) -> Result<(), String> {
-    store_delete(
-        &anchor_account_name(server_url, email),
-        DELETE_REASON_SIGN_OUT,
-    )
-}
-
-/// Write/update the per-account anchor from a freshly-stored session (item 1). Called at
-/// signup / login / recover / enable so the tenant binding + §3.2-C3 / §7.4 baselines persist
-/// across sign-out.
-fn persist_account_anchor(s: &Session) -> Result<(), String> {
-    store_account_anchor(
-        &s.server_url,
-        &s.email,
-        &AccountAnchor {
-            tenant_id: s.tenant_id,
-            epoch: s.epoch,
-            salt_enc_b64: s.salt_enc_b64.clone(),
-            roster_counter: s.roster_counter,
-            roster_fingerprint: s.roster_fingerprint.clone(),
-        },
-    )
-}
+#[path = "sync_saved_list.rs"]
+mod saved_list;
+use saved_list::*;
 
 // ----- In-memory credential cache (T020) -----
 //
@@ -1572,6 +1529,10 @@ fn reset_cache_for_test() {
 /// re-enrolled as a phantom PENDING one (§7.5). The cache's session is cleared in lock-step
 /// so status → disconnected.
 fn clear_session() -> Result<(), String> {
+    // Best effort: a failure here must not keep anyone signed in.
+    if let Ok(Some(s)) = load_session() {
+        let _ = rename_account_anchor(&s);
+    }
     clear_session_from_store()?;
     // A signed-out state has no drain; clear any lingering auth-expired/failing health and
     // push-progress so a subsequent sign-in does not inherit a stale status or backlog.
@@ -5628,33 +5589,16 @@ fn roster_verifying_pub(vault_key: &[u8; 32]) -> [u8; 32] {
         .to_bytes()
 }
 
-/// Verify a served roster (§7.5 step 2) and report `(epoch, counter, this_device_active,
-/// roster_fingerprint)`. Verification is the client's job: derive the roster public key
-/// from the locally-unwrapped vault key, check the Ed25519 signature over the canonical
-/// bytes, and enforce §7.4 client anti-rollback against the cached counter (fresh device
-/// = TOFU). The relay only checked structural signature presence (§7.5); the crypto is here.
-fn verify_and_inspect_roster(
-    device_list: Option<&serde_json::Value>,
-    signature_b64: Option<&str>,
-    vault_key: &[u8; 32],
-    this_client_id: Uuid,
-    cached_counter: i64,
-) -> Result<(u32, u64, bool, String), String> {
-    let (roster, fp) = verify_roster_signed(device_list, signature_b64, vault_key, cached_counter)?;
-    let active = roster.devices.iter().any(|d| d.client_id == this_client_id);
-    Ok((roster.vault_key_epoch, roster.counter, active, fp))
-}
-
-/// The verification core (§7.5 step 2 + §7.4 client anti-rollback), returning the FULLY
-/// PARSED verified roster and its fingerprint. `verify_and_inspect_roster` is the
-/// self-membership summary over this; the approval path needs the whole verified
+/// The verification core (§7.5 step 2), returning the FULLY
+/// PARSED verified roster and its fingerprint. The approval path needs the whole verified
 /// membership so it can carry it forward (never re-deriving membership from the untrusted
-/// `GET /devices` index).
+/// `GET /devices` index). Derive the roster public key from the locally unwrapped vault key and
+/// check the Ed25519 signature over the canonical bytes. The §7.4 comparison with the saved
+/// list is `saved_list::save_list` and `saved_list::store_signed_in`.
 fn verify_roster_signed(
     device_list: Option<&serde_json::Value>,
     signature_b64: Option<&str>,
     vault_key: &[u8; 32],
-    cached_counter: i64,
 ) -> Result<(SignedRoster, String), String> {
     let (Some(value), Some(sig_b64)) = (device_list, signature_b64) else {
         return Err("relay served no signed roster for this account".into());
@@ -5673,15 +5617,25 @@ fn verify_roster_signed(
     yapstack_crypto::sign::verify_roster(&pubk, &canonical, &sig).map_err(|_| {
         "roster signature verification FAILED — refusing hostile/forged roster".to_string()
     })?;
-    // §7.4 client anti-rollback: never accept a roster older than one already verified.
-    if (roster.counter as i64) < cached_counter {
-        return Err(format!(
-            "roster counter {} is older than the last verified counter {cached_counter} — rollback rejected",
-            roster.counter
-        ));
-    }
+    // Whether it is older than or different from the saved one is checked where it is saved
+    // (`saved_list`), against what is saved at that moment.
     let fp = sha256_fingerprint(&canonical);
     Ok((roster, fp))
+}
+
+/// The signed list must be for the account the relay signed this device in to. The saved list
+/// is looked up by that account, so a relay must not be able to name another one.
+/// The first list of an account is signed before the relay assigns the tenant, so it names
+/// the nil tenant (signup, below). Returns whether the list is that one.
+fn check_roster_names_account(roster: &SignedRoster, tenant_id: Uuid) -> Result<bool, String> {
+    let first = roster.counter == 0 && roster.tenant_id.is_nil();
+    if roster.tenant_id != tenant_id && !first {
+        return Err(
+            "The device list on your sync server belongs to another account. Nothing was saved."
+                .to_string(),
+        );
+    }
+    Ok(first)
 }
 
 /// Tamper check on a fetched roster (§5.4): the relay's plaintext `counter` column must
@@ -5697,39 +5651,6 @@ fn check_relay_counter_matches_signed(plaintext: i64, verified: u64) -> Result<(
         );
     }
     Ok(())
-}
-
-/// Re-anchor on the AUTHORITATIVE signed roster before authoring a new one (§5.4 approval,
-/// §5.7 removal; CRYPTO_SPEC §7.5 step 2 + §7.4 anti-rollback): GET + verify the current
-/// roster, hard-fail if the relay's plaintext counter disagrees with the signed one, then
-/// ratchet the anti-rollback floor forward to the verified counter and PERSIST it (session
-/// cache + per-account keychain anchor) BEFORE any mutation. Even if the caller aborts
-/// afterwards (target gone, PUT lost to a concurrent write) the floor has advanced, so a
-/// validly-signed OLDER roster can never be replayed against us. `verify_roster_signed`
-/// already proved the counter is >= our floor, so this only moves forward; `update_session`
-/// merges just the two roster fields under the lock (never clobbering a token the drain
-/// rotated during the round-trip). Returns the verified roster; its `counter` is the
-/// signature-bound value the caller bases `counter + 1` on — never the relay's plaintext.
-async fn reanchor_roster(
-    session: &mut Session,
-    vault_key: &[u8; 32],
-) -> Result<SignedRoster, String> {
-    let fetched = http_get_roster(session).await?;
-    let (prev_roster, prev_fp) = verify_roster_signed(
-        Some(&fetched.device_list),
-        Some(&fetched.signature),
-        vault_key,
-        session.roster_counter,
-    )?;
-    check_relay_counter_matches_signed(fetched.counter, prev_roster.counter)?;
-    let ratchet_counter = prev_roster.counter as i64;
-    let ratchet_fp = prev_fp;
-    *session = update_session(move |s| {
-        s.roster_counter = ratchet_counter;
-        s.roster_fingerprint = Some(ratchet_fp);
-    })?;
-    persist_account_anchor(session)?;
-    Ok(prev_roster)
 }
 
 /// Canonicalise and sign a roster with the vault-derived key (CRYPTO_SPEC §7.2), returning
@@ -6950,12 +6871,7 @@ pub async fn sync_remove_device(
             }
         })? {
             RosterPutOutcome::Ok(_) => {
-                let (c, fp) = (new_counter, roster_fp);
-                session = update_session(move |s| {
-                    s.roster_counter = c;
-                    s.roster_fingerprint = Some(fp);
-                })?;
-                persist_account_anchor(&session)?;
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
                 break;
             }
             RosterPutOutcome::Conflict if attempts < 2 => continue,
@@ -6994,15 +6910,35 @@ pub async fn sync_disable(runtime: State<'_, SyncRuntimeState>) -> Result<SyncSt
     Ok(build_status_dto(&session).await)
 }
 
-/// Explicitly forget an account (item 1): clears its per-account anchor — the tenant binding
-/// and §3.2-C3 / §7.4 anti-substitution baselines that routine sign-out preserves. After this,
-/// the next sign-in for this account is treated as a first-time (TOFU) device. Distinct from
-/// `sync_sign_out`, which keeps the anchor. UI wiring (a "Forget this account" action) is out
-/// of prototype scope; the command + logic are implemented here and registered in lib.rs.
+/// "Forget this account on this device", after the relay seems to have been set up again: the
+/// salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten: a
+/// first list, or one of the same tenant (or salt, with a password), is still compared with
+/// the saved list, and a list that brings back a removed device always needs the restore
+/// prompt (`saved_list::store_signed_in`). Distinct from `sync_sign_out`, which keeps the
+/// anchor as it is.
 #[tauri::command]
 #[specta::specta]
 pub fn sync_forget_account(server_url: String, email: String) -> Result<(), String> {
-    clear_account_anchor(&base_url(&server_url), &email)
+    forget_account_anchor(&server_url, &email)
+}
+
+/// After a sign-in was refused because the server's device list is older than or different
+/// from the saved one, the person can say they restored the server from a backup. The next
+/// sign-in to that account then takes exactly that list and saves it as the account's only
+/// baseline. Any other list is still compared as before. A list that brings back a device
+/// this install saw removed needs `bring_back_removed` (CRYPTO_SPEC §7.4 exception).
+#[tauri::command]
+#[specta::specta]
+pub fn sync_accept_device_list(bring_back_removed: bool) -> Result<(), String> {
+    accept_refused_list(bring_back_removed)
+}
+
+/// The device list the last sign-in was refused for, compared with the one this device saved:
+/// which devices are new and which come back after they were removed. `None` if there is none.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_refused_device_list() -> Option<RefusedDeviceListDto> {
+    refused_device_list()
 }
 
 /// S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
@@ -7665,8 +7601,8 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
         roster_fingerprint: Some(roster_fp),
     };
     store_session(&session)?;
-    // Item 1: anchor this account (survives sign-out) so a later sign-in stays a known device.
-    persist_account_anchor(&session)?;
+    // A new account: its anchor replaces any that this address and email had before.
+    replace_account_anchor(&session, &roster)?;
 
     // The recovery code is displayed once and never persisted (§6.1). base32, ungrouped;
     // the UI groups it 8×4.
@@ -7699,22 +7635,7 @@ pub async fn sync_login_begin(
     // §3.2-C3: on a known device, a changed salt is a tamper/downgrade signal. Item 1: read the
     // baseline salt from the PER-ACCOUNT ANCHOR (survives sign-out) first, falling back to the
     // live session — so a routine sign-out no longer reverts a known device to silent TOFU.
-    let baseline_salt_b64 = load_account_anchor(&server_url, &email)?
-        .and_then(|a| a.salt_enc_b64)
-        .or_else(|| {
-            load_session()
-                .ok()
-                .flatten()
-                .filter(|s| s.server_url == server_url && s.email.eq_ignore_ascii_case(&email))
-                .and_then(|s| s.salt_enc_b64)
-        });
-    let salt_mismatch = match baseline_salt_b64 {
-        Some(cached_b64) => B64
-            .decode(cached_b64.as_bytes())
-            .map(|cached| cached != served_salt)
-            .unwrap_or(false),
-        None => false, // first-time device: TOFU-accept the served salt (§3.2).
-    };
+    let salt_mismatch = salt_is_unexpected(&server_url, &email, &served_salt)?;
 
     // A10: the relay MUST issue a nonce. Fail closed — a relay (or a relay-in-the-middle)
     // that omits it would otherwise silently downgrade this sign-in to a device-less token
@@ -7755,19 +7676,6 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
 
     let (dev_seed, client_id) = load_or_create_device_identity()?;
     let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
-
-    // Item 1: the §7.4 anti-rollback floor comes from the PER-ACCOUNT ANCHOR (survives sign-out)
-    // first, falling back to the live session — so sign-out no longer resets a known device's
-    // counter baseline to -1 (which would silently accept a rolled-back roster).
-    let cached_counter = load_account_anchor(&pending.server_url, &pending.email)?
-        .map(|a| a.roster_counter)
-        .or_else(|| {
-            load_session().ok().flatten().and_then(|s| {
-                (s.server_url == pending.server_url && s.email.eq_ignore_ascii_case(&pending.email))
-                    .then_some(s.roster_counter)
-            })
-        })
-        .unwrap_or(-1);
 
     // A10 proof of possession over the login/begin nonce (device key, never the vault key).
     // A nonce older than ~4 min (the user paused on the password field) is refreshed
@@ -7822,13 +7730,13 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
     let vault_key = unwrap_vault_key(&master_key, &wrapped_pw, WRAP_VAULT_PW_DOMAIN)?;
 
     // §7.5 step 2: verify the roster with the vault-derived key we just unwrapped.
-    let (epoch, counter, this_active, roster_fp) = verify_and_inspect_roster(
+    let (roster, roster_fp) = verify_roster_signed(
         resp.device_list.as_ref(),
         resp.signature.as_deref(),
         &vault_key,
-        client_id,
-        cached_counter,
     )?;
+    let first_list = check_roster_names_account(&roster, resp.tenant_id)?;
+    let (epoch, counter) = (roster.vault_key_epoch, roster.counter);
 
     let served_salt = B64
         .decode(resp.salt_enc.as_bytes())
@@ -7857,9 +7765,8 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
         roster_counter: counter as i64,
         roster_fingerprint: Some(roster_fp),
     };
-    store_session(&session)?;
-    // Item 1: anchor this account so its §3.2-C3 salt + §7.4 counter baselines survive sign-out.
-    persist_account_anchor(&session)?;
+    // Compared with what this install saved for the account, and saved with its anchor.
+    store_signed_in(&session, &roster, first_list)?;
     Ok(build_status_dto(&session).await)
 }
 
@@ -7925,44 +7832,12 @@ pub async fn sync_recover(
         .decode(resp.wrapped_vault_key_recovery.as_bytes())
         .map_err(|_| "wrapped_vault_key_recovery: invalid base64".to_string())?;
     let vault_key = unwrap_vault_key(&recovery_key, &wrapped_rec, WRAP_VAULT_REC_DOMAIN)?;
-    // §7.4 anti-rollback floor from the per-account anchor (survives sign-out) first,
-    // falling back to the live session.
-    let anchor = load_account_anchor(&server_url, &email)?;
-    let cached_counter = anchor
-        .as_ref()
-        .map(|a| a.roster_counter)
-        .or_else(|| {
-            load_session().ok().flatten().and_then(|s| {
-                (s.server_url == server_url && s.email.eq_ignore_ascii_case(&email))
-                    .then_some(s.roster_counter)
-            })
-        })
-        .unwrap_or(-1);
-
     let (prev_roster, prev_fp) = verify_roster_signed(
         resp.device_list.as_ref(),
         resp.signature.as_deref(),
         &vault_key,
-        cached_counter,
     )?;
-    // A7 honesty: a recovering device that has never seen this account is TOFU-grade —
-    // it cannot tell a stale-but-validly-signed roster from the live one (§7.4 C2). When
-    // this install DOES hold an anchor for the account, a served roster at the SAME counter
-    // with a DIFFERENT fingerprint is a substitution, not a refresh: refuse to sign on it.
-    if let Some(anchor) = anchor.as_ref() {
-        if anchor.roster_counter == prev_roster.counter as i64 {
-            if let Some(known_fp) = anchor.roster_fingerprint.as_deref() {
-                if known_fp != prev_fp {
-                    return Err(
-                        "The device list the relay served does not match the one this \
-                         device last verified at the same version — refusing to continue \
-                         (possible tamper)."
-                            .to_string(),
-                    );
-                }
-            }
-        }
-    }
+    let first_list = check_roster_names_account(&prev_roster, resp.tenant_id)?;
     let epoch = prev_roster.vault_key_epoch;
     let already_member = prev_roster.devices.iter().any(|d| d.client_id == client_id);
 
@@ -7995,8 +7870,7 @@ pub async fn sync_recover(
     // self-admission below cannot complete (an older relay that enrols nothing, a
     // concurrent approval) the user is signed in and the honest state shows — pending
     // (wizard approval step) or "not enrolled" (`sync_enable`).
-    store_session(&session)?;
-    persist_account_anchor(&session)?;
+    store_signed_in(&session, &prev_roster, first_list)?;
 
     // A7 recovery re-bootstrap: if this device is not a roster member, admit it ourselves.
     // The verified membership is carried forward verbatim (no eviction), this device is
@@ -8058,12 +7932,7 @@ pub async fn sync_recover(
         .await;
         match put {
             Ok(RosterPutOutcome::Ok(_)) => {
-                let (c, fp) = (new_counter, roster_fp.clone());
-                session = update_session(move |s| {
-                    s.roster_counter = c;
-                    s.roster_fingerprint = Some(fp);
-                })?;
-                persist_account_anchor(&session)?;
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
             }
             Ok(RosterPutOutcome::Conflict) => {
                 return Err(
@@ -8253,11 +8122,9 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
 
         match outcome {
             RosterPutOutcome::Ok(_resp) => {
-                // Persist the LOCALLY-SIGNED counter we just authored (verified_counter + 1) — never
-                // the relay's echoed `resp.counter`. A relay that returns 200 with a bogus (lower)
-                // counter must not be able to lower our anti-rollback floor.
-                session.roster_counter = new_counter;
-                session.roster_fingerprint = Some(roster_fp);
+                // Save the counter this device signed (verified_counter + 1), never the relay's
+                // echoed `resp.counter`, and never below what is saved by then.
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
                 break;
             }
             // (e) A concurrent approval advanced the counter after our re-anchor. Retry
@@ -8271,25 +8138,12 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
         }
     }
 
-    // Item 4: field-merge write. `sync_approve_device` OWNS only {roster_counter,
-    // roster_fingerprint}; it captured `session` at entry and then did two network round-trips,
-    // during which the drain may have rotated {bearer, refresh_token} and persisted them. A
-    // whole-record `store_session(&session)` would clobber those rotated tokens (→ next drain
-    // presents a spent refresh token → family revoked → AuthExpired). `update_session` re-reads
-    // the current session under the lock and merges only our two fields — the approved counter
-    // and fingerprint the loop already parked on the captured `session`.
-    let approved_counter = session.roster_counter;
-    let approved_fp = session.roster_fingerprint.clone();
-    let session = update_session(move |s| {
-        s.roster_counter = approved_counter;
-        s.roster_fingerprint = approved_fp;
-    })?;
-    // Refresh the per-account keychain anchor so the §7.4 counter floor advances with the
-    // approval; otherwise a later account-switch reset would revive the stale pre-approval
-    // counter as the anti-rollback floor.
-    persist_account_anchor(&session)?;
     Ok(build_status_dto(&session).await)
 }
+
+#[cfg(test)]
+#[path = "sync_device_list_tests.rs"]
+mod device_list_tests;
 
 #[cfg(test)]
 mod tests {
@@ -8318,6 +8172,10 @@ mod tests {
     }
 
     use super::*;
+
+    /// The signed-in session is one slot for the whole process, and so are the lanes. Tests
+    /// that fill the slot or run the lanes hold this.
+    pub(super) static SESSION_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn applied_event_emitted_only_when_peer_rows_merged() {
@@ -8637,8 +8495,12 @@ mod tests {
     #[test]
     fn an_sse_wake_alone_requests_no_capability_reset() {
         // O3 as amended: only the relay's levels, the roster and a local removal reset the
-        // backoff. Nothing in the tests requests a reset of the process-wide flags, so any
-        // pending flag here came from the wakes.
+        // backoff. Removing a device does, and the command tests that remove one hold the
+        // session slot, so with it held and the flag cleared any pending flag came from the wakes.
+        let _slot = SESSION_SLOT.blocking_lock();
+        CAPABILITY_RESETS
+            .raise_backoff
+            .store(false, Ordering::SeqCst);
         for seq in [i64::MAX, 0, 1] {
             on_sse_wake(seq);
         }
@@ -8942,36 +8804,16 @@ mod tests {
         let sig = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
         let value = serde_json::to_value(&roster).unwrap();
 
-        let (epoch, counter, active, _fp) = verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &vault_key,
-            Uuid::from_u128(1),
-            -1,
-        )
-        .unwrap();
-        assert_eq!((epoch, counter, active), (0, 0, true));
+        let (verified, _fp) =
+            verify_roster_signed(Some(&value), Some(&B64.encode(sig)), &vault_key).unwrap();
+        assert_eq!((verified.vault_key_epoch, verified.counter), (0, 0));
+        assert!(verified
+            .devices
+            .iter()
+            .any(|d| d.client_id == Uuid::from_u128(1)));
 
         // Wrong vault key → verification fails.
-        assert!(verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &[4u8; 32],
-            Uuid::from_u128(1),
-            -1,
-        )
-        .is_err());
-
-        // A device not in the roster is reported inactive (pending).
-        let (_, _, active2, _) = verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &vault_key,
-            Uuid::from_u128(999),
-            -1,
-        )
-        .unwrap();
-        assert!(!active2);
+        assert!(verify_roster_signed(Some(&value), Some(&B64.encode(sig)), &[4u8; 32]).is_err());
     }
 
     #[test]
@@ -10432,12 +10274,6 @@ mod tests {
         );
     }
 
-    /// A device waiting for approval past its access token's life, against a relay that
-    /// spends a refresh token on use and ends the session when a spent one comes back.
-    /// Held by tests that run the lanes or use the signed-in session: both are shared by the
-    /// whole process.
-    static LANES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     /// Where those tests keep the signed-in session, instead of the owner's.
     fn use_test_store() {
         static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
@@ -10558,7 +10394,7 @@ mod tests {
         /// One test, because the signed-in session is shared by the whole process.
         #[tokio::test]
         async fn the_sign_in_is_renewed_so_approval_is_noticed_and_sync_can_start() {
-            let _lanes = LANES.lock().await;
+            let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let me = Uuid::from_u128(7);
             let sign_in = |url: String| {
@@ -10895,7 +10731,7 @@ mod tests {
 
         #[tokio::test(flavor = "multi_thread")]
         async fn a_removed_device_stops_asking_until_the_list_says_otherwise() {
-            let _lanes = LANES.lock().await;
+            let _slot = SESSION_SLOT.lock().await;
             use_test_store();
 
             // A relay that refuses reads too. The drain finds out by itself.
@@ -10962,7 +10798,7 @@ mod tests {
 
         #[tokio::test(flavor = "multi_thread")]
         async fn a_refusal_for_another_reason_is_an_error_and_is_retried() {
-            let _lanes = LANES.lock().await;
+            let _slot = SESSION_SLOT.lock().await;
             use_test_store();
             let (url, relay) = serve(Relay {
                 refuses_reads: true,
@@ -10986,7 +10822,7 @@ mod tests {
     /// never runs on a stopped drain's (or another workspace's) floor.
     #[test]
     fn resetting_lane_state_clears_the_relay_capability() {
-        let _lanes = LANES.blocking_lock();
+        let _slot = SESSION_SLOT.blocking_lock();
         RELAY_CAPABILITY.set(Some(yapstack_common::sync::SyncCapabilityLevels {
             required_sync_capability: 1,
             requested_sync_capability: 2,
@@ -12325,27 +12161,24 @@ mod tests {
     }
 
     #[test]
-    fn anti_rollback_rejects_stale_counter() {
-        let vault_key = [5u8; 32];
-        let roster = SignedRoster {
-            version: 1,
-            tenant_id: Uuid::nil(),
-            vault_key_epoch: 0,
-            counter: 2,
-            devices: vec![],
-        };
-        let canonical = roster_canonical_bytes(&roster).unwrap();
-        let sig = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
-        let value = serde_json::to_value(&roster).unwrap();
-        // cached_counter 5 > roster counter 2 → rollback rejected.
-        assert!(verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &vault_key,
-            Uuid::nil(),
-            5,
-        )
-        .is_err());
+    fn a_saved_list_only_moves_forward() {
+        use saved_list::{ListRefused, SavedList};
+        let mut saved = SavedList::none();
+        assert_eq!(
+            saved.check(0, "a"),
+            Ok(()),
+            "nothing saved: the first list is taken"
+        );
+        saved.include(5, Some("a"));
+        saved.include(3, Some("b"));
+        assert_eq!(saved.check(4, "c"), Err(ListRefused::Older));
+        assert_eq!(saved.check(5, "a"), Ok(()));
+        assert_eq!(saved.check(5, "b"), Err(ListRefused::Different));
+        assert_eq!(saved.check(6, "b"), Ok(()));
+        // Two saved lists with one counter can't both be right: neither is taken again.
+        saved.include(5, Some("b"));
+        assert_eq!(saved.check(5, "a"), Err(ListRefused::Different));
+        assert_eq!(saved.check(6, "a"), Ok(()));
     }
 
     // ----- Key-wrapped session store (T029) -----
@@ -13053,6 +12886,7 @@ mod tests {
         /// (server, email) so its keychain/dev-file entry cannot collide with other tests.
         #[test]
         fn account_anchor_survives_signout_keeping_c3_and_counter_baselines() {
+            let _slot = super::SESSION_SLOT.blocking_lock();
             let ks = FakeKeyStore::default();
             let path = temp_enc_path();
             let server = "https://anchor-survive-test.invalid";
@@ -13069,6 +12903,9 @@ mod tests {
                     salt_enc_b64: Some(B64.encode(real_salt)),
                     roster_counter: 7,
                     roster_fingerprint: Some("fp".into()),
+                    members: None,
+                    removed: Vec::new(),
+                    forgotten: false,
                 },
             )
             .unwrap();
@@ -13087,7 +12924,7 @@ mod tests {
             // The anchor survives with baselines intact → a known device on next sign-in.
             let anchor = load_account_anchor(server, email)
                 .unwrap()
-                .expect("anchor survives sign-out (only sync_forget_account clears it)");
+                .expect("anchor survives sign-out");
             assert_eq!(
                 anchor.roster_counter, 7,
                 "§7.4 anti-rollback floor preserved"
@@ -13102,12 +12939,14 @@ mod tests {
                 "a substituted salt would now be FLAGGED (C3), not silently TOFU-accepted"
             );
 
-            // `sync_forget_account` is the explicit clear.
-            clear_account_anchor(server, email).unwrap();
+            // `sync_forget_account` stops the salt check but keeps the anchor, marked.
+            forget_account_anchor(server, email).unwrap();
             assert!(
-                load_account_anchor(server, email).unwrap().is_none(),
-                "sync_forget_account clears the anchor"
+                !salt_is_unexpected(server, email, &hostile).unwrap(),
+                "a forgotten anchor flags no salt"
             );
+            let forgotten = load_account_anchor(server, email).unwrap().unwrap();
+            assert!(forgotten.forgotten && forgotten.roster_counter == 7);
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -13474,7 +13313,7 @@ mod tests {
         #[test]
         fn stale_debouncer_shutdown_disarms_the_live_debouncer() {
             use std::sync::atomic::Ordering;
-            let _serial = super::LANES.blocking_lock();
+            let _serial = super::SESSION_SLOT.blocking_lock();
             KICK_ARMED.store(false, Ordering::SeqCst);
 
             // The OLD drain's debouncer — still alive in SyncRuntimeState (e.g. after a
@@ -13528,7 +13367,7 @@ mod tests {
         /// it must never panic or set a stray deadline that a later drain would over-fire on.
         #[test]
         fn note_local_write_is_noop_when_unarmed() {
-            let _serial = super::LANES.blocking_lock();
+            let _serial = super::SESSION_SLOT.blocking_lock();
             // KICK_ARMED starts false in a unit-test process (no debouncer thread).
             KICK_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
             *kick_channel()
@@ -13546,7 +13385,7 @@ mod tests {
 
     #[test]
     fn backfill_walk_waits_for_the_first_drain_cycle_then_falls_open() {
-        let _lanes = LANES.blocking_lock();
+        let _slot = SESSION_SLOT.blocking_lock();
         // Boot stagger: the audio lane's backfill walk holds off until the changeset drain has
         // completed ONE cycle, so it is not competing for the write lock during the boot burst
         // (catch-up merge + capture + self-heal). It is a POLITENESS gate, never a dependency:

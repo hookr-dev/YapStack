@@ -801,6 +801,27 @@ async syncForgetAccount(serverUrl: string, email: string) : Promise<Result<null,
 }
 },
 /**
+ * After a sign-in was refused because the server's device list is older than or different
+ * from the saved one, the person can say they restored the server from a backup. The next
+ * sign-in to that account then takes exactly that list and saves it as the account's only
+ * baseline. Any other list is still compared as before.
+ */
+async syncAcceptDeviceList(bringBackRemoved: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_accept_device_list", { bringBackRemoved }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The device list the last sign-in was refused for, compared with the one this device saved:
+ * which devices are new and which come back after they were removed. `None` if there is none.
+ */
+async syncRefusedDeviceList() : Promise<RefusedDeviceListDto | null> {
+    return await TAURI_INVOKE("sync_refused_device_list");
+},
+/**
  * S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
  * upload queue at NORMAL priority (jumps ahead of the LOW-priority backfill). Called
  * FIRE-AND-FORGET from the frontend on session finalize — recording is never blocked by
@@ -1467,6 +1488,19 @@ export type RecordingFile = { owner_id: string; path: string }
 /**
  * The workspace's sync capability levels as lane status shows them.
  */
+/**
+ * The list a sign-in was refused for, compared with the saved one, for the person to decide.
+ */
+export type RefusedDeviceListDto = { devices: ServedDevice[]; 
+/**
+ * Names on the saved list that are not on this one.
+ */
+missing: string[]; 
+/**
+ * False when the saved list's devices are not known (saved by an earlier version). Then
+ * every device is marked `known` and nothing is `missing`.
+ */
+savedMembersKnown: boolean; bringsBackRemoved: boolean }
 export type RelayCapabilityDto = {
 /**
  * The floor: the relay refuses a push of rows above this level.
@@ -1552,6 +1586,23 @@ kept: string; action: PresenceAction | null }
 /**
  * Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
  */
+export type ServedDevice = { name: string; fingerprint: string; mark: ServedDeviceMark }
+/**
+ * How a device on a refused list compares with the list this install saved.
+ */
+export type ServedDeviceMark = 
+/**
+ * On the saved list too.
+ */
+"known" | 
+/**
+ * Not on the saved list, and not known as removed.
+ */
+"new" | 
+/**
+ * It left a list this install saved, and this list brings it back.
+ */
+"removed"
 export type SignupArgs = { serverUrl: string; email: string; password: string }
 /**
  * One-time `sync_signup` result (mirrors `SignupResult` in `lib/sync.ts`).
