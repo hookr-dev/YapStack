@@ -166,6 +166,12 @@ the client connect from to `X-Forwarded-For`, as Caddy does by default and nginx
 with `$proxy_add_x_forwarded_for`. It must not pass on the header the client sent in its
 place: the relay takes the rightmost address that isn't a trusted proxy.
 
+**Pairing sessions.** The relay holds at most 4,096 pairing sessions at once. The log
+warns when more than 80% are open (at most every 10 minutes), and on each pairing refused
+because the relay is full. Ordinary use stays far below this; filling it takes about 1,024
+accounts on more than 256 separate networks. If you see these warnings, look for many
+sign-ups from a few networks.
+
 **Optional signup gate.** To keep a private relay from accepting open sign-ups, set
 `YAPSTACK_SIGNUP_INVITE` to a shared secret. When set, `POST /auth/signup` requires a
 matching `X-YapStack-Invite` header (constant-time compared); unset leaves signup open
