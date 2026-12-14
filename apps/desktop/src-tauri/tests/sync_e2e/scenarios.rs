@@ -140,22 +140,62 @@ fn has_body(w: &mut World, dev: Dev, session: &str, title: &str, body: &str) -> 
     })
 }
 
-/// What is written in the first moments after turning sync on is saved. Eight new libraries,
-/// because the app prepares each one only once.
+/// What is written or searched in the first moments after turning sync on works. A new
+/// library each time, because the app prepares each one only once: eight, or as many as
+/// `YAPSTACK_E2E_LIBRARIES` says.
 fn first_writes(w: &mut World, r: &mut Report) -> Result<(), String> {
+    let libraries = match std::env::var("YAPSTACK_E2E_LIBRARIES") {
+        Ok(n) => n
+            .parse()
+            .map_err(|_| format!("YAPSTACK_E2E_LIBRARIES={n}"))?,
+        Err(_) => 8,
+    };
     let url = w.own()?.url.clone();
-    for round in 1..=8 {
-        if round == 5 {
+    for library in 1..=libraries {
+        if library % 5 == 0 {
             // Forgets its count of sign-ups, which it limits to five a minute.
             w.own()?.kill("server")?;
             w.own()?.start("server")?;
         }
         let mut account = w.account(&url);
         let dev = w.device("first")?;
+        let session = w.write_note(dev, "before")?;
         w.sign_up(dev, &mut account)?;
         w.on(dev).call("sync_enable", json!({}))?;
-        let saved = w.write_note(dev, "written at once").map(|_| ());
-        r.check(saved, &format!("library {round} saves a note"));
+        let id = uuid::Uuid::new_v4().to_string();
+        let device = w.on(dev);
+        let (kind, done) = match library % 5 {
+            0 => ("saves a note", w.write_note(dev, "written at once").map(|_| ())),
+            1 => (
+                "renames a note",
+                w.rename(dev, &session, "renamed at once"),
+            ),
+            2 => (
+                "saves a transcript line",
+                device.execute(
+                    "INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, chunk_duration_seconds) VALUES ($1, $2, 'Mic', 'said at once', 0, 1)",
+                    json!([id, session]),
+                ),
+            ),
+            3 => (
+                "saves a dictation",
+                device.execute(
+                    "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, ai_enabled, output_action) VALUES ($1, 's', 's', 'said', 'written', 0, 'paste')",
+                    json!([id]),
+                ),
+            ),
+            _ => (
+                "searches",
+                device
+                    .select(
+                        "SELECT session_id FROM sessions_fts WHERE sessions_fts MATCH $1",
+                        json!(["before"]),
+                    )
+                    .map(|_| ()),
+            ),
+        };
+        r.check(done, &format!("library {library} {kind}"));
+        w.on(dev).kill();
     }
     Ok(())
 }

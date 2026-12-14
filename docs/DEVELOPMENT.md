@@ -311,7 +311,7 @@ Without `S3_ENDPOINT`, the two object-store tests (`gc_deletes_object_and_row_li
 YAPSTACK_E2E_RELAY=http://localhost:8080 cargo test -p yapstack-desktop --features sync-e2e --test sync_e2e
 ```
 
-Add `-- recording` to run only the scenarios with that word in their name; they are listed at the top of `scenarios.rs`. Without the variable the test does nothing.
+Add `-- recording` to run only the scenarios with that word in their name; they are listed at the top of `scenarios.rs`. Without the variable the test does nothing. `first-writes` sets up eight new libraries; set `YAPSTACK_E2E_LIBRARIES` for more, since a problem that hits one library in three needs about 40 to show reliably.
 
 - **Your relay** gets a few throwaway `@example.com` accounts, and is never stopped or changed. Scenarios that stop, wipe, restore or change the clock of a relay start their own from the same images, on free ports of this machine, and remove it with its volumes. If the test itself is killed, remove what is left with `docker compose -p <project> down -v`; its projects are named `yapstack-e2e-*`.
 - **Your library is out of reach.** Each device is a process in its own temporary folder, with a file instead of the keychain. macOS kills it if it reads the real home folder or another device's folder, or writes anywhere but its own. The run starts by proving that, and stops if a forbidden path can be opened.
