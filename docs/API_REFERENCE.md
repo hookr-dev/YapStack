@@ -574,13 +574,13 @@ Every `check_*` reads status without prompting; only `request_screen_capture_per
 | Command | Args | Returns |
 |---------|------|---------|
 | `delete_session_wav` | `session_id, audio_save_location?` | `()` |
-| `delete_audio_files` | `paths: Vec<String>` | `()` (or `Err(CommandError)` whose message lists every path that failed) |
+| `delete_audio_files` | `files: Vec<RecordingFile>` (`{ owner_id, path }`) | `()` (or `Err(CommandError)` whose message lists every path that failed) |
 
 `delete_session_wav` is the legacy session-glob cleanup path used by `clearAllSessions` and for sessions that pre-date the v15 `session_audio_parts` migration. Real per-part cleanup goes through `delete_audio_files`.
 
 The session lifecycle (start, finalize, export) is owned by `start_live_transcription` / `stop_live_transcription` — there is no separate "instant capture" or `start_session` / `end_session` Tauri surface anymore. Audio finalization is driven by the live loop's streaming `SessionWavWriter` and the `session-part-ready` event; `session_audio_parts` is the durable source of truth.
 
-`delete_audio_files` validates each path against the `TrustedAudioDirs` allow-list before unlinking. Failures are surfaced (not swallowed) so the FE can warn or queue retries; the error message lists every path that did not delete.
+`delete_audio_files` deletes a file only if it is directly in a `TrustedAudioDirs` folder and named after `owner_id`, the session or dictation it belongs to. A path that leads to no recording here is skipped, because the note was recorded elsewhere. The error lists every recording left behind, and the app says so.
 
 ### Transcription Commands (`commands/transcription.rs`)
 | Command | Args | Returns |
@@ -767,7 +767,7 @@ Domain types (yapstack-common, yapstack-audio, yapstack-transcription) do not de
 
 Registered in `lib.rs` via `register_uri_scheme_protocol`. Serves session audio
 files (`.wav` or `.mp3`) from any directory in the `TrustedAudioDirs` allow-list
-— seeded at startup from `session_audio_parts` rows + `audio_save_locations`,
+— seeded at startup from the app's audio folder and `audio_save_locations`,
 and grown each time Rust finalizes a part. Two URL forms:
 
 ```
@@ -1046,6 +1046,8 @@ Indexes: `idx_dictation_history_created(created_at)`, `idx_dictation_history_slo
 | 18 | Restores the synced-table secondary indexes lost at sync cutover (`SyncIndex`). |
 | 31 | `segments.speaker_id INTEGER` (diarization). Earlier builds added it from the renderer; on those databases the runner records v31 without re-running it. v19–v30 are reserved. |
 | 32 | `chat_context_settings.model_ref TEXT` (ADR 0012): the per-chat override as a JSON model reference `{kind,label,model}`; `NULL` follows the defaults. The renderer backfills it once from `profile_id` after persist v35, then nulls `profile_id`. |
+| 33 | `segments_fts` rows are numbered by session (`segments_fts_blocks`) and hold visible segments only ([ADR 0015](adr/0015-number-the-transcript-index-by-session.md)). `SyncTrigger`; both tables are local-only. Existing rows move in the background after launch. |
+| 34 | `notes_fts`, `sessions_fts` and `dictations_fts` change only when their searchable text or session does, and find a row through an index on the ids in their `_content` tables, so a change no longer reads the whole index. `SyncTrigger`. |
 
 **Runtime schema patches** (in `db::ensure_runtime_schema()`, applied at startup before the command backend serves queries):
 
@@ -1198,8 +1200,8 @@ Modular tool registry. Each tool is self-contained with schema, executor, undo h
 | `tag_session` | `{ add: string[], remove?: string[] }` | `getTagByName()` → `createTag()` → `addSessionTag()` / `removeSessionTag()` | `["organization"]` |
 | `search_folders` | `{ query?: string }` | `listFolders()` → optional substring filter against folder names + descriptions | `[]` (read-only) |
 | `add_session_to_folder` | `{ folder_id: string }` | `findBranchConflicts()` → `dbAddSessionToFolder()` → `getFolderPath()` (returns hierarchical description chain in `result`) | `["organization"]` |
-| `search_sessions` | `{ query: string, filters: { folder_id: string \| null, pinned: boolean \| null } \| null, limit?: number }` | FTS5 search across session titles, notes, and segment text. `filters` may be `null` for an unfiltered search; pass an object to restrict by folder and/or pin state. | `[]` (read-only) |
-| `search_dictations` | `{ query: string, limit?: number }` | FTS5 search across `dictation_history` | `[]` (read-only) |
+| `search_sessions` | `{ query: string, filters: { folder_id: string \| null, pinned: boolean \| null } \| null, limit?: number }` | Any-word search across session titles, notes, and segment text, best first, one result per session (`searchLibrary`, the shared search in `yapstack-library`). `filters` may be `null` for an unfiltered search; pass an object to restrict by folder and/or pin state. | `[]` (read-only) |
+| `search_dictations` | `{ query: string, limit?: number }` | Any-word search across `dictation_history`, best first | `[]` (read-only) |
 | `get_session_context` | `{ session_ids: string[], scope: "segments" \| "notes" \| "summary" \| "all" }` | For each id (max 5 per call): `getSession()` + scope-conditional `getSessionSegments()` / `getNote()`. `scope="summary"` is currently always null pending a future summarization step. Errors out-of-scope ids when the chat context carries `allowedSessionIds`. | `[]` (read-only) |
 | `replace_in_transcript` | `{ find: string, replace: string, case_sensitive: boolean }` | Iterate `ctx.segments`, build per-segment `EditPlan` (skip deleted/hidden, escape regex, default case-insensitive). Capped at 50 affected segments per call — narrow `find` if you exceed it. Persists via `updateSegmentText()`, preserving each segment's `original_text` snapshot. | `["transcript"]` (refresh transcript views) |
 

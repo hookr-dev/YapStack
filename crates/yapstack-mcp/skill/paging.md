@@ -29,10 +29,19 @@ is over 100,000 characters.
 
 ## Search
 
-Every word must match. When that finds fewer than 5 hits, the search widens
-to any word, and those hits say `matched: "any word"`; weigh them lower.
-`search_library` returns at most one transcript hit per session per page,
-with `more_in_session` counting the rest.
+Any word can match, so a full question works as well as keywords. Results
+come best first, and one passage with every word always leads. For up to three
+words, sessions with every word somewhere come next. Hits say `matched: "all
+words"` when the session has every word, spread out or not, and `"any word"`
+otherwise. A session with only the very common words of a query, such as "the",
+is left out unless the query has no others. Longer queries ignore those words.
+
+Put an exact phrase in double quotes to rank it first. The last word also
+matches longer words it starts, as does any word of four letters or more in a
+query of up to three words.
+
+`search_library` returns at most one transcript hit per session, its best
+passage. `more_in_session` counts further passages with as many of the words.
 
 ## Resources
 

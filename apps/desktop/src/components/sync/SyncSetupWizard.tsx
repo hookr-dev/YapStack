@@ -27,13 +27,16 @@ import {
   isSelfApproved,
   isSelfPending,
   isValidRecoveryCode,
+  isUnencryptedServerUrl,
   isValidServerUrl,
   normalizeCode,
+  recordingsLeftNotice,
+  SWITCH_UNKNOWN_NOTICE,
   syncCommands,
   type SignupResult,
   type SyncStatus,
 } from "@/lib/sync";
-import { RawDetails } from "@/components/Notice";
+import { Notice, RawDetails } from "@/components/Notice";
 import { describeSyncError } from "@/lib/syncErrors";
 import { ActionError } from "./ConfirmAction";
 import { DevicesIllustration } from "./DevicesIllustration";
@@ -154,11 +157,18 @@ export function SyncSetupWizard({
   // Signing in again resumes sync only where it was on: someone who had turned it off is
   // asked first.
   const resumes = () => path === "sign-in" && wasOn.current;
-  // Signing in doesn't start sync. Throws if it can't start.
-  const resumeSync = async () => {
-    if (resumed.current) return;
+  // Signing in doesn't start sync. False when turning it on would leave recordings with
+  // another account, which the turn-on step says first. Throws if it can't start.
+  const resumeSync = async (): Promise<boolean> => {
+    if (resumed.current) return true;
+    const asksFirst = await syncCommands.accountSwitch().then(
+      (change) => recordingsLeftNotice(change) !== null,
+      () => true,
+    );
+    if (asksFirst) return false;
     setSyncStatus(await syncCommands.enable());
     resumed.current = true;
+    return true;
   };
   // The new-password step after a recovery can be closed, so sync starts before it.
   const afterRecovery = async (status: SyncStatus) => {
@@ -185,8 +195,7 @@ export function SyncSetupWizard({
       return;
     }
     try {
-      await resumeSync();
-      go("done");
+      go((await resumeSync()) ? "done" : "turn-on");
     } catch (e) {
       setResumeError(errorText(e));
       go("turn-on");
@@ -430,6 +439,8 @@ function ServerStep({
     relayConn.kind === "not-a-relay";
   // A saved, unedited address that has not been probed this visit is still good to go.
   const ready = valid && !testing && (ok || usedAnyway || (!dirty && !failed));
+  // Not while typing: every address starts out looking like another computer's.
+  const unencrypted = (!dirty || ok || failed) && isUnencryptedServerUrl(url);
 
   const probedThisEdit = useRef(false);
   const pendingPaste = useRef(false);
@@ -540,6 +551,13 @@ function ServerStep({
             </div>
           )}
         </div>
+        {unencrypted && (
+          <p className="flex items-start gap-1.5 text-2xs text-foreground">
+            <ShieldAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+            Others on the network can read your sign-in details over http://, so use https:// if
+            you can.
+          </p>
+        )}
       </div>
 
       <BackNext onBack={onBack} onNext={next} nextDisabled={!valid} busy={testing} />
@@ -1226,6 +1244,24 @@ function TurnOnStep({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
 
+  // Turning on sync is what switches accounts, so it waits until this is known.
+  const [checking, setChecking] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    syncCommands
+      .accountSwitch()
+      .then((change) => current && setNotice(recordingsLeftNotice(change)))
+      .catch((e) => {
+        console.warn("[sync] couldn't check for an account switch", e);
+        if (current) setNotice(SWITCH_UNKNOWN_NOTICE);
+      })
+      .finally(() => current && setChecking(false));
+    return () => {
+      current = false;
+    };
+  }, []);
+
   const hasPeers = devices.roster.some((d) => !d.isSelf && !d.pending);
 
   const enable = async () => {
@@ -1253,6 +1289,7 @@ function TurnOnStep({
           : "This library is uploaded to your Relay."}{" "}
         A full backup of your library is kept first.
       </StepHeading>
+      {notice && <Notice tone="neutral" title={notice} />}
       <ActionError title="Couldn't turn on sync" reason={error} />
       <div className="mt-auto space-y-2 pt-4">
         {error && !busy && needsSignIn(error) && (
@@ -1260,7 +1297,7 @@ function TurnOnStep({
             Sign in again
           </Button>
         )}
-        <Button className="w-full" onClick={enable} disabled={busy}>
+        <Button className="w-full" onClick={enable} disabled={busy || checking}>
           {busy ? (
             <>
               <Loader2 className="mr-1.5 h-4 w-4 animate-spin motion-reduce:animate-none" />

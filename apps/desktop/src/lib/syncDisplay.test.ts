@@ -48,6 +48,21 @@ function derive(partial: Partial<SyncDisplayInput>): ReturnType<typeof deriveSyn
   });
 }
 
+describe("deriveSyncDisplay — a device removed from the account (§5.7)", () => {
+  const peer = { fingerprint: "PEER", isSelf: false, pending: true, label: "Laptop", platform: null };
+
+  it("says only that, whatever else the status or the probe reports", () => {
+    for (const partial of [
+      { status: status({ removed: true }) },
+      { status: status({ removed: true, roster: [peer] }) },
+      { status: status({ removed: true, phase: "auth_expired", lastError: "403" }) },
+      { status: status({ removed: true }), conn: { kind: "not-a-relay" } as RelayConnState },
+    ]) {
+      expect(derive(partial)).toMatchObject({ state: "removed", tone: "attention" });
+    }
+  });
+});
+
 describe("deriveSyncDisplay — device approval ceremony (§7.5)", () => {
   const self = { fingerprint: "SELF", isSelf: true, pending: false, label: null, platform: null };
   const peer = { fingerprint: "PEER", isSelf: false, pending: true, label: "Laptop", platform: null };
@@ -277,6 +292,26 @@ describe("deriveSyncDisplay — syncing + motion gate", () => {
 });
 
 describe("deriveSyncDisplay — catching up (R12, pull behind)", () => {
+  it("counts down while an up-to-date device pulls everything again", () => {
+    const lastSuccess = new Date().toISOString();
+    const labels = [1200, 700, 200, 0].map(
+      (pullBehind) =>
+        derive({
+          status: status({
+            phase: pullBehind > 0 ? "catching_up" : "connected",
+            pullBehind,
+            lastSuccess,
+          }),
+        }).label,
+    );
+    expect(labels.slice(0, 3)).toEqual([
+      "Syncing — catching up (1200 changes to go)",
+      "Syncing — catching up (700 changes to go)",
+      "Syncing — catching up (200 changes to go)",
+    ]);
+    expect(labels[3]).toMatch(/^Up to date/);
+  });
+
   it("phase catching_up maps to the active syncing visual with (N to go) copy", () => {
     const d = derive({
       status: status({
@@ -540,5 +575,14 @@ describe("deriveSyncDisplay — caught-up gating", () => {
 describe("deriveSyncDisplay — null status guard", () => {
   it("doesn't claim 'Up to date' before the first status arrives", () => {
     expect(derive({ status: null }).state).toBe("starting");
+  });
+});
+
+describe("deriveSyncDisplay — something too big to sync", () => {
+  it("doesn't say everything is up to date", () => {
+    const d = derive({ status: status({ phase: "connected", tooBigToSync: ["“Planning”"] }) });
+    expect(d.state).toBe("too-big");
+    expect(d.tone).toBe("attention");
+    expect(d.label).toBe("Synced — 1 item too big");
   });
 });

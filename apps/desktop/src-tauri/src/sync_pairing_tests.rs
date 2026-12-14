@@ -560,7 +560,7 @@ async fn two_computers_pair() {
         .unwrap()
         .try_into()
         .unwrap();
-    let canonical = roster_canonical_bytes(&stored).unwrap();
+    let canonical = roster::canonical_bytes(&stored).unwrap();
     let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&canonical).into();
     let claim = pc::EnrolClaim {
         session_id: &session_id,

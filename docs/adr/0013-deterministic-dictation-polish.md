@@ -2,7 +2,7 @@
 
 - **Status**: Proposed
 - **Date**: 2026-12-03
-- **Plan**: [`docs/plans/dictation-polish.md`](../plans/dictation-polish.md) (PL0–PL7)
+- **Plan**: `docs/plans/dictation-polish.md` (in PR #185) (PL0–PL7)
 - **Builds on**: ADR 0005 (Parakeet only). Relates to ADR 0012 (the slot's AI
   choice) and ADR 0006 (how slots may later sync).
 
