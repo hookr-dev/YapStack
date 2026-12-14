@@ -2,9 +2,9 @@ import Database, { type DbConnection } from "./db-backend";
 import { log } from "./logger";
 import { commands } from "./tauri";
 import type { RecordingFile } from "./types";
-import { stripHtml } from "./utils";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
+import type { LibraryResults, LibrarySearch } from "./types";
 
 // --- Types ---
 
@@ -794,136 +794,25 @@ export async function getNoteVersions(
 
 // --- Search ---
 
-export interface SearchResult {
-  type: "segment" | "note" | "session";
-  sessionId: string;
-  sessionTitle: string;
-  snippet: string;
-  /**
-   * Audio source for `type === "segment"` hits. `Mic` = the user, anything
-   * else came from system audio. Lets the caller render speaker
-   * attribution in the snippet so the model doesn't have to assume.
-   */
-  source?: "Mic" | "System";
-  /** Diarised speaker id for `type === "segment"` hits when present. */
-  speakerId?: number | null;
-}
-
-export interface DictationSearchResult {
-  dictationId: string;
-  slotName: string;
-  snippet: string;
-  sessionId: string | null;
-}
-
 /**
- * Build a safe FTS5 MATCH expression from a free-form user query.
- * Tokenises on whitespace, drops FTS5 special characters from each token,
- * appends `*` for prefix matching, and joins tokens with implicit AND.
- * Returns null if no usable token survives — callers should short-circuit.
- * `crates/yapstack-library` applies the same rule; its
- * `vectors/fts_match.json` is the contract both test against.
+ * Sessions and dictations that match any word of `query`, best first.
+ * For a short query those with every word all come first (`allWordsFirst`).
  */
-export function toFts5Match(query: string): string | null {
-  const tokens = query
-    .trim()
-    .split(/\s+/)
-    .map((t) => t.replace(/["()*^+\-:,]/g, "").trim())
-    .filter((t) => t.length > 0)
-    .map((t) => `"${t}"*`);
-  return tokens.length > 0 ? tokens.join(" ") : null;
-}
-
-export async function searchSegments(
+export async function searchLibrary(
   query: string,
-): Promise<SearchResult[]> {
-  const match = toFts5Match(query);
-  if (!match) return [];
+  options: Partial<Omit<LibrarySearch, "query">> = {},
+): Promise<LibraryResults> {
   const db = await getReadyDb();
-  const rows = await db.select<
-    {
-      session_id: string;
-      text: string;
-      title: string;
-      source: "Mic" | "System";
-      speaker_id: number | null;
-    }[]
-  >(
-    // `hidden = 0` matches the visibility filter used by
-    // assembleTranscriptContext and get_session_context, so the AI
-    // retrieval loop never surfaces a segment the user has explicitly
-    // hidden from their own transcript view. `IS 0 OR IS NULL` covers
-    // legacy rows where `hidden` may have been NULL before the column
-    // got a default.
-    `SELECT seg.session_id AS session_id, seg.text AS text, s.title AS title,
-            seg.source AS source, seg.speaker_id AS speaker_id
-     FROM segments_fts
-     JOIN segments seg ON seg.id = segments_fts.segment_id
-     JOIN sessions s ON seg.session_id = s.id
-     WHERE segments_fts MATCH $1
-       AND seg.deleted_at IS NULL
-       AND (seg.hidden = 0 OR seg.hidden IS NULL)
-     ORDER BY bm25(segments_fts)
-     LIMIT 50`,
-    [match],
-  );
-  return rows.map((r) => ({
-    type: "segment",
-    sessionId: r.session_id,
-    sessionTitle: r.title || "Untitled",
-    snippet: r.text,
-    source: r.source,
-    speakerId: r.speaker_id,
-  }));
-}
-
-export async function searchNotes(
-  query: string,
-): Promise<SearchResult[]> {
-  const match = toFts5Match(query);
-  if (!match) return [];
-  const db = await getReadyDb();
-  const rows = await db.select<
-    { session_id: string; content: string; title: string }[]
-  >(
-    `SELECT n.session_id AS session_id, n.content AS content, s.title AS title
-     FROM notes_fts
-     JOIN notes n ON n.id = notes_fts.note_id
-     JOIN sessions s ON n.session_id = s.id
-     WHERE notes_fts MATCH $1
-     ORDER BY bm25(notes_fts)
-     LIMIT 50`,
-    [match],
-  );
-  return rows.map((r) => ({
-    type: "note",
-    sessionId: r.session_id,
-    sessionTitle: r.title || "Untitled",
-    snippet: stripHtml(r.content),
-  }));
-}
-
-export async function searchSessionsByTitle(
-  query: string,
-): Promise<SearchResult[]> {
-  const match = toFts5Match(query);
-  if (!match) return [];
-  const db = await getReadyDb();
-  const rows = await db.select<{ id: string; title: string }[]>(
-    `SELECT s.id AS id, s.title AS title
-     FROM sessions_fts
-     JOIN sessions s ON s.id = sessions_fts.session_id
-     WHERE sessions_fts MATCH $1
-     ORDER BY bm25(sessions_fts)
-     LIMIT 20`,
-    [match],
-  );
-  return rows.map((r) => ({
-    type: "session",
-    sessionId: r.id,
-    sessionTitle: r.title || "Untitled",
-    snippet: "",
-  }));
+  return await db.search({
+    query,
+    kinds: [],
+    folderId: null,
+    pinned: null,
+    sessionIds: null,
+    limit: 50,
+    snippetChars: 110,
+    ...options,
+  });
 }
 
 export async function searchFolders(
@@ -937,46 +826,6 @@ export async function searchFolders(
     `SELECT id, name FROM folders WHERE name LIKE $1 ORDER BY name ASC LIMIT 20`,
     [pattern],
   );
-}
-
-export async function searchDictations(
-  query: string,
-): Promise<DictationSearchResult[]> {
-  const match = toFts5Match(query);
-  if (!match) return [];
-  const db = await getReadyDb();
-  const rows = await db.select<
-    {
-      id: string;
-      slot_name: string;
-      input_text: string;
-      output_text: string;
-      session_id: string | null;
-    }[]
-  >(
-    `SELECT d.id AS id, d.slot_name AS slot_name, d.input_text AS input_text,
-            d.output_text AS output_text, d.session_id AS session_id
-     FROM dictations_fts
-     JOIN dictation_history d ON d.id = dictations_fts.dictation_id
-     WHERE dictations_fts MATCH $1
-     ORDER BY bm25(dictations_fts)
-     LIMIT 50`,
-    [match],
-  );
-  const q = query.toLowerCase();
-  return rows.map((r) => {
-    // Prefer the output_text snippet if the match lives there, else fall
-    // back to input_text so the user sees which field actually hit.
-    const source = r.output_text.toLowerCase().includes(q)
-      ? r.output_text
-      : r.input_text;
-    return {
-      dictationId: r.id,
-      slotName: r.slot_name,
-      snippet: source,
-      sessionId: r.session_id,
-    };
-  });
 }
 
 // --- Sort order ---

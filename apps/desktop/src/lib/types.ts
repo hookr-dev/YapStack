@@ -606,6 +606,17 @@ async dbSelect(query: string, values: JsonValue[]) : Promise<Result<(Partial<{ [
 }
 },
 /**
+ * Sessions and dictations that match any word of the query, best first.
+ */
+async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("search_library", { search }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Typed relay connection probe (T025). Returns a TYPED result the UI branches on:
  * `Unreachable` / `TlsError` / `NotARelay` are distinct classes, and a version gap is
  * advisory metadata on SUCCESS — never a failure. 5s request budget; the app version is
@@ -1293,6 +1304,53 @@ export type HealthStatus = { status: string; version: string }
 export type InterruptedRecording = { session_id: string; saved_seconds: number }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
+ * One result. A session has at most one per kind: its best passage
+ * stands for its transcript.
+ */
+export type LibraryHit = { kind: SearchKind;
+/**
+ * Null for a dictation that isn't linked to a session.
+ */
+sessionId: string | null; title: string | null; dictationId: string | null; slotName: string | null;
+/**
+ * The speaker of a transcript hit: where it was heard, and who it was.
+ */
+source: string | null; speakerId: number | null; snippet: SnippetPart[];
+/**
+ * Whether the session, or the dictation, has every word of the query.
+ */
+allWords: boolean }
+export type LibraryResults = {
+/**
+ * Best first.
+ */
+hits: LibraryHit[];
+/**
+ * Whether every hit with all the words comes before any with only some. Not so
+ * for a longer query, whose hits are one list.
+ */
+allWordsFirst: boolean }
+/**
+ * What to search. Limiting the sessions in any way leaves dictations out.
+ */
+export type LibrarySearch = { query: string;
+/**
+ * Empty means every kind.
+ */
+kinds: SearchKind[];
+/**
+ * Only sessions in this folder or one below it.
+ */
+folderId: string | null; pinned: boolean | null;
+/**
+ * Only these sessions.
+ */
+sessionIds: string[] | null;
+/**
+ * At most 100.
+ */
+limit: number; snippetChars: number }
+/**
  * Routing identity of a live-transcription runtime. `Session` is the
  * long-running recording flow that writes session audio parts; `Dictation`
  * is the user-triggered, mic-only utterance flow whose segments must not
@@ -1572,6 +1630,7 @@ bins: number[];
 seconds: number }
 export type RingBufferInfoDto = { capacity_samples: number; samples_written: number; available_samples: number; capacity_seconds: number; available_seconds: number; sample_rate: number; channels: number }
 export type ScreenCapturePermissionDto = "Granted" | "NotDetermined" | "Unavailable"
+export type SearchKind = "title" | "note" | "transcript" | "dictation"
 export type ShellPresence = {
 /**
  * Increases by one on every emitted change. A window keeps the value
@@ -1608,6 +1667,11 @@ export type SignupArgs = { serverUrl: string; email: string; password: string }
  * One-time `sync_signup` result (mirrors `SignupResult` in `lib/sync.ts`).
  */
 export type SignupResultDto = { recoveryCode: string; deviceFingerprint: string }
+export type SnippetPart = { text: string;
+/**
+ * Whether this part is a word that matched.
+ */
+matched: boolean }
 export type SortformerModelInfoDto = { variant: SortformerVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 export type SortformerVariantDto = "V2_1"
 export type StopReason = "requested" | "device_lost" | "engine_failed"

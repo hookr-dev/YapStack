@@ -106,8 +106,28 @@ pub struct SearchQuery {
     pub window: Option<Window>,
     /// Limits the search to sessions in this folder; dictations aren't filed.
     pub folder: Option<String>,
+    /// Limits the search to pinned (or unpinned) sessions.
+    pub pinned: Option<bool>,
+    /// Limits the search to these sessions.
+    pub sessions: Option<Vec<String>>,
     pub limit: Option<u32>,
     pub cursor: Option<String>,
+    /// About how long a snippet to cut, in characters. Defaults to 240.
+    pub snippet_chars: Option<usize>,
+}
+
+impl SearchQuery {
+    /// Whether every session with all the words comes before any without. Only
+    /// for a short query: a longer one's results are one list, best first.
+    pub fn every_word_first(&self) -> bool {
+        Query::parse(&self.query).is_some_and(|q| q.every_unit_first())
+    }
+
+    /// Whether only some sessions are searched, which leaves dictations out:
+    /// they aren't filed.
+    fn limits_sessions(&self) -> bool {
+        self.folder.is_some() || self.pinned.is_some() || self.sessions.is_some()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -138,6 +158,11 @@ pub struct SearchHit {
     /// Byte ranges of the matched words in `snippet`.
     #[serde(skip)]
     pub marks: Vec<Range<usize>>,
+    /// What `speaker` is worked out from, for a caller with its own names.
+    #[serde(skip)]
+    pub source: Option<String>,
+    #[serde(skip)]
+    pub speaker_id: Option<i64>,
 }
 
 impl Library {
@@ -165,8 +190,7 @@ pub fn search(conn: &Connection, view: &View, q: &SearchQuery) -> Result<Page<Se
     let kinds: Vec<HitKind> = HitKind::ALL
         .into_iter()
         .filter(|k| k.visible(view) && (q.kinds.is_empty() || q.kinds.contains(k)))
-        // Dictations aren't filed.
-        .filter(|k| q.folder.is_none() || *k != HitKind::Dictation)
+        .filter(|k| !q.limits_sessions() || *k != HitKind::Dictation)
         .collect();
 
     // One snapshot for every statement below.
@@ -176,8 +200,9 @@ pub fn search(conn: &Connection, view: &View, q: &SearchQuery) -> Result<Page<Se
         conn: &tx,
         scope: &scope,
         window: q.window.as_ref(),
-        sessions: Sessions::load(&tx, &scope, q.window.as_ref(), q.folder.as_deref())?,
+        sessions: Sessions::load(&tx, &scope, q)?,
         query,
+        snippet_chars: q.snippet_chars.unwrap_or(SNIPPET_CHARS),
     };
     let mut items = Vec::new();
     for found in ctx
@@ -203,18 +228,22 @@ struct Sessions {
 }
 
 impl Sessions {
-    fn load(
-        conn: &Connection,
-        scope: &Scope,
-        window: Option<&Window>,
-        folder: Option<&str>,
-    ) -> Result<Self> {
+    fn load(conn: &Connection, scope: &Scope, q: &SearchQuery) -> Result<Self> {
         let mut sql = Sql::new(
             "SELECT s.id, b.block, COALESCE(s.duration_seconds, 0), \
              COALESCE(julianday(s.created_at), 0) FROM sessions s \
              LEFT JOIN segments_fts_blocks b ON b.session_id = s.id WHERE 1",
         );
-        session_filters(&mut sql, scope, "s", window, folder)?;
+        session_filters(&mut sql, scope, "s", q.window.as_ref(), q.folder.as_deref())?;
+        if let Some(pinned) = q.pinned {
+            sql.bind(" AND (s.is_pinned = 1) = ?", pinned);
+        }
+        if let Some(ids) = &q.sessions {
+            sql.bind(
+                " AND s.id IN (SELECT value FROM json_each(?))",
+                serde_json::Value::from(ids.clone()).to_string(),
+            );
+        }
         let rows: Vec<(String, Option<i64>, f64, f64)> =
             sql.rows(conn, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         let mut out = Sessions {
@@ -304,6 +333,7 @@ struct Ctx<'a> {
     window: Option<&'a Window>,
     sessions: Sessions,
     query: Query,
+    snippet_chars: usize,
 }
 
 /// BM25's inverse document frequency, kept above zero.
@@ -660,6 +690,8 @@ impl Ctx<'_> {
                     segment_id: None,
                     at: None,
                     speaker: None,
+                    source: None,
+                    speaker_id: None,
                     when: local_time(&r.get::<_, String>(2)?),
                     snippet: String::new(),
                     matched: *matched,
@@ -670,7 +702,10 @@ impl Ctx<'_> {
                     HitKind::Transcript => {
                         hit.segment_id = Some(r.get(4)?);
                         hit.at = Some(format_offset(r.get(5)?));
-                        hit.speaker = Some(speaker_label(&r.get::<_, String>(6)?, r.get(7)?));
+                        let source: String = r.get(6)?;
+                        hit.speaker_id = r.get(7)?;
+                        hit.speaker = Some(speaker_label(&source, hit.speaker_id));
+                        hit.source = Some(source);
                         text
                     }
                     HitKind::Note => note_to_markdown(&excerpt::unmark_tags(&text)),
@@ -686,7 +721,7 @@ impl Ctx<'_> {
                         }
                     }
                 };
-                let Snippet { text, marks } = excerpt::around(&text, SNIPPET_CHARS);
+                let Snippet { text, marks } = excerpt::around(&text, self.snippet_chars);
                 (hit.snippet, hit.marks) = (text, marks);
                 Ok(hit)
             })
@@ -1513,7 +1548,16 @@ mod tests {
             conn: &conn,
             scope: &scope,
             window: Some(&window),
-            sessions: Sessions::load(&conn, &scope, Some(&window), None).unwrap(),
+            sessions: Sessions::load(
+                &conn,
+                &scope,
+                &SearchQuery {
+                    window: Some(window.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+            snippet_chars: SNIPPET_CHARS,
             query: Query::parse("export").unwrap(),
         };
         for kind in [HitKind::Note, HitKind::Title, HitKind::Dictation] {

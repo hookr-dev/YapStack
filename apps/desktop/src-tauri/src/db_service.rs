@@ -201,10 +201,18 @@ impl Pool {
         })
     }
 
-    fn select(&self, query: &str, values: &[JsonValue]) -> rusqlite::Result<Vec<DbRow>> {
+    /// Run `f` on the next reader connection (round-robin).
+    fn read<T>(&self, f: impl FnOnce(&Connection) -> T) -> T {
         let idx = self.next_reader.fetch_add(1, Ordering::Relaxed) % self.readers.len();
         let guard = self.readers[idx].lock().unwrap_or_else(|e| e.into_inner());
-        let conn = guard.conn();
+        f(guard.conn())
+    }
+
+    fn select(
+        conn: &Connection,
+        query: &str,
+        values: &[JsonValue],
+    ) -> rusqlite::Result<Vec<DbRow>> {
         let mut stmt = conn.prepare(query)?;
         let col_names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
         let col_count = col_names.len();
@@ -366,12 +374,17 @@ impl DbService {
 
     /// Run a read on the next reader connection (round-robin).
     pub fn select(&self, query: &str, values: &[JsonValue]) -> rusqlite::Result<Vec<DbRow>> {
+        self.read(|conn| Pool::select(conn, query, values))?
+    }
+
+    /// Run `f` on the next reader connection. `f` must only read.
+    pub fn read<T>(&self, f: impl FnOnce(&Connection) -> T) -> rusqlite::Result<T> {
         if self.swapping.load(Ordering::Acquire) {
             return Err(swap_in_progress_err());
         }
         let guard = self.pool.read().unwrap_or_else(|e| e.into_inner());
         match guard.as_ref() {
-            Some(pool) => pool.select(query, values),
+            Some(pool) => Ok(pool.read(f)),
             None => Err(swap_in_progress_err()),
         }
     }
