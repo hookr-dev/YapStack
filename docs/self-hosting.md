@@ -223,14 +223,21 @@ is only for you, so it listens on the host alone: open it there or through an SS
 (`ssh -L 9001:127.0.0.1:9001 your-host`), or set `MINIO_CONSOLE_BIND` to another of the host's
 addresses.
 
-**Rate limiting behind the proxy.** The relay throttles `login`, `signup`, and `push`
-per client IP. Behind TLS termination it only sees the proxy's address, so it trusts the
+**Rate limiting behind the proxy.** The relay throttles `login`, `signup`, `push` and
+device pairing per client IP. Behind TLS termination it only sees the proxy's address, so it trusts the
 `X-Forwarded-For` header **only** when the connecting peer is a configured trusted proxy
 — otherwise it fails **closed** (ignores XFF and keys on the peer, so a spoofed header
 can't rotate into fresh buckets). Set `YAPSTACK_TRUSTED_PROXIES` in `.env` to the source
 IP the relay sees your proxy connect from (with the compose stack, that's the Docker
 bridge gateway, typically `172.x.0.1` — `docker network inspect` shows it). Leave it
 unset only if the relay is exposed directly with no proxy in front.
+
+Without `YAPSTACK_TRUSTED_PROXIES` behind a proxy, every client shares the proxy's
+address. All clients then share one rate-limit bucket, and device pairing stops at 4
+sessions at once across the whole relay. The proxy must **append** the address it sees
+the client connect from to `X-Forwarded-For`, as Caddy does by default and nginx does
+with `$proxy_add_x_forwarded_for`. It must not pass on the header the client sent in its
+place: the relay takes the rightmost address that isn't a trusted proxy.
 
 **Optional signup gate.** To keep a private relay from accepting open sign-ups, set
 `YAPSTACK_SIGNUP_INVITE` to a shared secret. When set, `POST /auth/signup` requires a

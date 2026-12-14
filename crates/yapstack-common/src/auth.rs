@@ -324,6 +324,10 @@ pub struct RosterFetchResponse {
     pub vault_key_epoch: i64,
 }
 
+/// Carries the pairing session id, as 32 hexadecimal digits, on every `/pair/` request
+/// (CRYPTO_SPEC §15.8). A header, so that proxy access logs don't collect it.
+pub const PAIR_SESSION_HEADER: &str = "x-yapstack-pair-session";
+
 #[cfg(test)]
 mod tests {
     use super::*;
