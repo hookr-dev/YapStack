@@ -1,0 +1,378 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link2, Loader2, MonitorCheck } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { useAppStore } from "@/stores/appStore";
+import { syncCommands, type NewPairing, type PairedQuestion } from "@/lib/sync";
+import { ActionError } from "./ConfirmAction";
+import { errorText } from "./sync-page";
+import { StepHeading, StepIcon } from "./wizard-parts";
+import { PAIRING_POLL_MS, PairingNumber, PairingRelay } from "./pairing-parts";
+import { notesSentence } from "./pairing-text";
+
+/** The phases in which this computer is talking to the other one. */
+const ACTIVE: NewPairing["phase"][] = ["read", "connecting", "showing"];
+
+/**
+ * The new computer's side of pairing (CRYPTO_SPEC §15.4): paste the code, accept the Relay it
+ * names, show the number to type on the other computer, then ask the question in step 14.
+ * Nothing syncs until the answer is yes. Yes signs this computer in and `onSignedIn` turns
+ * sync on; "Not now" closes and the question comes back next time.
+ */
+export function PairThisComputer({
+  onSignedIn,
+  onNotNow,
+}: {
+  onSignedIn: () => Promise<void>;
+  onNotNow: () => void;
+}) {
+  const [state, setState] = useState<NewPairing | null>(null);
+  const [question, setQuestion] = useState<PairedQuestion | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const loadQuestion = useCallback(async () => {
+    const q = await syncCommands.pairedQuestion().catch(() => null);
+    setQuestion(q);
+    return q;
+  }, []);
+
+  // A question left waiting comes first; otherwise a pairing still open.
+  useEffect(() => {
+    void (async () => {
+      if (!(await loadQuestion())) {
+        setState(await syncCommands.pairNewStatus().catch(() => null));
+      }
+      setLoaded(true);
+    })();
+  }, [loadQuestion]);
+
+  // Ask where the pairing is while it talks to the other computer.
+  const phase = state?.phase;
+  useEffect(() => {
+    if (phase !== "connecting" && phase !== "showing") return;
+    const id = window.setInterval(() => {
+      void syncCommands
+        .pairNewStatus()
+        .then((next) => {
+          if (next) setState(next);
+        })
+        .catch(() => {});
+    }, PAIRING_POLL_MS);
+    return () => window.clearInterval(id);
+  }, [phase]);
+
+  // Staged: the question comes next.
+  useEffect(() => {
+    if (phase === "joined") void loadQuestion();
+  }, [phase, loadQuestion]);
+
+  // Closing while it talks to the other computer stops the pairing. Once staged, closing is
+  // "Not now".
+  useEffect(
+    () => () => {
+      const last = stateRef.current;
+      if (last && ACTIVE.includes(last.phase)) void syncCommands.pairNewCancel();
+    },
+    [],
+  );
+
+  const run = async (action: () => Promise<NewPairing>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setState(await action());
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const startOver = async () => {
+    if (state && ACTIVE.includes(state.phase)) await syncCommands.pairNewCancel();
+    setState(null);
+    setQuestion(null);
+    setError(null);
+  };
+
+  if (!loaded) return null;
+
+  if (question) {
+    return (
+      <Question
+        question={question}
+        onSignedIn={onSignedIn}
+        onNotNow={onNotNow}
+        onCleared={() => void startOver()}
+      />
+    );
+  }
+
+  switch (state?.phase) {
+    case undefined:
+    case "stopped":
+    case "otherAccount":
+      return (
+        <PasteCode
+          busy={busy}
+          error={error}
+          stopped={
+            state?.phase === "stopped"
+              ? state.reason
+              : state?.phase === "otherAccount"
+                ? "Your other computer couldn't add this one: it's known to another account on that Relay."
+                : null
+          }
+          onSubmit={(text) => void run(() => syncCommands.pairReadCode(text))}
+        />
+      );
+    case "read":
+      return (
+        <div className="flex flex-col">
+          <StepIcon>
+            <Link2 />
+          </StepIcon>
+          <StepHeading title="Is this your Relay?">
+            Continue only if it's the one your other computer uses.
+          </StepHeading>
+          <PairingRelay relay={state.relay} plainHttp={state.plainHttp} />
+          <ActionError title="Couldn't connect" reason={error} />
+          <div className="mt-6 flex gap-2">
+            <Button variant="outline" className="flex-1" disabled={busy} onClick={() => void startOver()}>
+              Back
+            </Button>
+            <Button className="flex-1" disabled={busy} onClick={() => void run(syncCommands.pairAccept)}>
+              {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
+              Use this Relay
+            </Button>
+          </div>
+        </div>
+      );
+    case "connecting":
+      return (
+        <div className="flex flex-col">
+          <StepIcon>
+            <Loader2 className="animate-spin motion-reduce:animate-none" />
+          </StepIcon>
+          <StepHeading title="Connecting to your other computer" />
+        </div>
+      );
+    case "showing":
+      return (
+        <div className="flex flex-col">
+          <StepHeading title="Type this number on your other computer" />
+          <PairingNumber number={state.number} label="Number" />
+          <p className="mt-3 text-xs/4 text-pretty text-muted-foreground">
+            This computer shows there as{" "}
+            <span className="font-medium break-words text-foreground">{state.name}</span>.
+          </p>
+          <Button variant="outline" className="mt-6 w-full" onClick={() => void startOver()}>
+            Cancel
+          </Button>
+        </div>
+      );
+    case "joined":
+      // The question loads.
+      return null;
+    case "knowsAnotherAccount":
+      return (
+        <KnowsAnotherAccount
+          serverUrl={state.serverUrl}
+          email={state.email}
+          onForgotten={() => void startOver()}
+        />
+      );
+  }
+}
+
+function PasteCode({
+  busy,
+  error,
+  stopped,
+  onSubmit,
+}: {
+  busy: boolean;
+  error: string | null;
+  stopped: string | null;
+  onSubmit: (text: string) => void;
+}) {
+  const [text, setText] = useState("");
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    if (text.trim()) onSubmit(text);
+  };
+  return (
+    <form className="flex flex-col" onSubmit={submit}>
+      <StepIcon>
+        <Link2 />
+      </StepIcon>
+      <StepHeading title="Paste the code">
+        On your other computer, open Settings &gt; Sync, choose Add device and copy the code.
+      </StepHeading>
+      {stopped && <p className="mb-4 text-sm text-pretty">{stopped}</p>}
+      <div className="space-y-1.5">
+        <Label htmlFor="pair-code">Code</Label>
+        <Textarea
+          id="pair-code"
+          autoFocus
+          spellCheck={false}
+          autoComplete="off"
+          rows={3}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          className="font-mono text-xs break-all"
+        />
+      </div>
+      <ActionError title="Couldn't read the code" reason={error} />
+      <Button type="submit" className="mt-6 w-full" disabled={busy || !text.trim()}>
+        {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
+        Continue
+      </Button>
+    </form>
+  );
+}
+
+function Question({
+  question,
+  onSignedIn,
+  onNotNow,
+  onCleared,
+}: {
+  question: PairedQuestion;
+  onSignedIn: () => Promise<void>;
+  onNotNow: () => void;
+  onCleared: () => void;
+}) {
+  const notes = useAppStore((s) => s.sessions.length);
+  const [busy, setBusy] = useState<"yes" | "no" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [gone, setGone] = useState(false);
+
+  const yes = async () => {
+    setBusy("yes");
+    setError(null);
+    try {
+      await syncCommands.pairedYes();
+    } catch (e) {
+      setError(errorText(e));
+      // Offline leaves the question; any other answer took it away.
+      setGone(!(await syncCommands.pairedQuestion().catch(() => null)));
+      setBusy(null);
+      return;
+    }
+    try {
+      await onSignedIn();
+    } finally {
+      setBusy(null);
+    }
+  };
+  const no = async () => {
+    setBusy("no");
+    await syncCommands.pairedNo().catch(() => {});
+    setBusy(null);
+    onCleared();
+  };
+
+  if (gone) {
+    return (
+      <div className="flex flex-col">
+        <StepHeading title="This computer wasn't added" />
+        <ActionError title="Couldn't finish" reason={error} />
+        <Button className="mt-6 w-full" onClick={onCleared}>
+          Use a new code
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col">
+      <StepIcon>
+        <MonitorCheck />
+      </StepIcon>
+      <h2 className="mb-4 text-lg font-semibold text-pretty" tabIndex={-1}>
+        Open YapStack on your other computer. Does its device list show{" "}
+        <span className="break-words">{question.name}</span> with the number{" "}
+        <span className="tabular-nums">{question.number}</span>?
+      </h2>
+      <PairingNumber number={question.number} label={question.name} />
+      <dl className="mt-4 space-y-1 text-xs/4">
+        <div className="flex gap-3">
+          <dt className="w-14 shrink-0 text-muted-foreground">Relay</dt>
+          <dd className="min-w-0 font-mono break-all">{question.relay}</dd>
+        </div>
+        <div className="flex gap-3">
+          <dt className="w-14 shrink-0 text-muted-foreground">Account</dt>
+          <dd className="min-w-0 break-all">{question.email}</dd>
+        </div>
+      </dl>
+      <p className="mt-3 text-xs/4 text-pretty text-muted-foreground">{notesSentence(notes)}</p>
+      <ActionError title="Couldn't finish" reason={error} />
+      <div className="mt-6 space-y-2">
+        <Button className="w-full" disabled={busy !== null} onClick={() => void yes()}>
+          {busy === "yes" && (
+            <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />
+          )}
+          Yes, it does
+        </Button>
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            className="flex-1"
+            disabled={busy !== null}
+            onClick={() => void no()}
+          >
+            No
+          </Button>
+          <Button variant="ghost" className="flex-1" disabled={busy !== null} onClick={onNotNow}>
+            Not now
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function KnowsAnotherAccount({
+  serverUrl,
+  email,
+  onForgotten,
+}: {
+  serverUrl: string;
+  email: string;
+  onForgotten: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const forget = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await syncCommands.forgetAccount(serverUrl, email);
+      onForgotten();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col">
+      <StepHeading title="This computer knows another account">
+        It was signed in to a different account for {email} on this Relay, so it wasn't added.
+      </StepHeading>
+      <p className="mb-4 text-xs/4 text-pretty text-muted-foreground">
+        Forgetting it here changes nothing on the Relay, and your notes stay. Then make a new
+        code on your other computer.
+      </p>
+      <ActionError title="Couldn't forget it" reason={error} />
+      <Button variant="destructive" className="mt-2 w-full" disabled={busy} onClick={() => void forget()}>
+        Forget that account on this computer
+      </Button>
+    </div>
+  );
+}

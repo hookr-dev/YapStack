@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AlertTriangle, MonitorSmartphone, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,6 +14,7 @@ import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { SettingRow, SettingsSection } from "@/components/settings/SettingRow";
 import {
+  syncCommands,
   formatDeviceLastSeen,
   formatFingerprint,
   isLoopbackUrl,
@@ -22,6 +23,7 @@ import {
 } from "@/lib/sync";
 import { ConfirmAction } from "./ConfirmAction";
 import { DeviceApprovalDialog } from "./DeviceApprovalDialog";
+import { PairDevice } from "./PairDevice";
 import { SETUP_QUESTION } from "./SetupChoices";
 import { platformName } from "./sync-page";
 
@@ -155,10 +157,25 @@ function DeviceRow({
   const text = facts.filter(Boolean).join(" · ");
   return (
     <SettingRow
-      label={<span className="min-w-0 break-words">{deviceName(device)}</span>}
+      label={
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span className="min-w-0 break-words">{deviceName(device)}</span>
+          {device.pairedNumber && <PairedNumber number={device.pairedNumber} />}
+        </span>
+      }
       description={text && (highlight ? <span className="text-foreground">{text}</span> : text)}
       control={control}
     />
+  );
+}
+
+/// The number a device was paired with here, in its own labelled place: the new computer asks
+/// whether this list shows it (CRYPTO_SPEC §15.4 step 14).
+function PairedNumber({ number }: { number: string }) {
+  return (
+    <span className="shrink-0 text-xs text-muted-foreground" data-paired-number="">
+      Number <span className="font-mono font-semibold text-foreground tabular-nums">{number}</span>
+    </span>
   );
 }
 
@@ -183,6 +200,12 @@ function DeviceDetails({
       "Device code",
       <span className="font-mono select-text">{formatFingerprint(device.fingerprint)}</span>,
     ],
+    ...(device.pairedNumber
+      ? ([["Paired with number", <span className="font-mono tabular-nums">{device.pairedNumber}</span>]] as [
+          string,
+          ReactNode,
+        ][])
+      : []),
   ];
   return (
     <Dialog>
@@ -262,10 +285,12 @@ export function RemoveDevice({
   );
 }
 
-/// How another device joins: it signs in there and is approved here.
+/// How another device joins: with a code made here, when the Relay offers it, or by signing in
+/// there and being approved here.
 function AddDevice({ email, serverUrl }: { email: string; serverUrl: string }) {
+  const [open, setOpen] = useState(false);
   return (
-    <Sheet>
+    <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild>
         <Button size="compact" variant="secondary">
           <Plus aria-hidden />
@@ -275,16 +300,56 @@ function AddDevice({ email, serverUrl }: { email: string; serverUrl: string }) {
       <SheetContent className="overflow-y-auto motion-reduce:data-[state=closed]:animate-none motion-reduce:data-[state=open]:animate-none sm:max-w-md">
         <SheetHeader className="p-0">
           <SheetTitle>Add device</SheetTitle>
-          <p className="text-sm text-muted-foreground">
-            Do the first two steps on the other device.
-          </p>
         </SheetHeader>
+        {open && <AddDeviceBody email={email} serverUrl={serverUrl} />}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function AddDeviceBody({ email, serverUrl }: { email: string; serverUrl: string }) {
+  // Pairing with a code where the Relay offers it; otherwise, or when asked, the password.
+  const [offered, setOffered] = useState<boolean | null>(null);
+  const [password, setPassword] = useState(false);
+  useEffect(() => {
+    let live = true;
+    syncCommands
+      .pairingOffered()
+      .then((yes) => live && setOffered(!!yes))
+      .catch(() => live && setOffered(false));
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (offered === null) return null;
+  if (offered && !password) {
+    return (
+      <div className="mt-4 space-y-6">
+        <PairDevice />
+        <button
+          type="button"
+          className="text-xs text-muted-foreground underline-offset-2 hover:underline"
+          onClick={() => setPassword(true)}
+        >
+          Sign in with the password on the other device instead
+        </button>
+      </div>
+    );
+  }
+  return <PasswordGuide email={email} serverUrl={serverUrl} />;
+}
+
+/// Signing in on the other device, then approving it here.
+function PasswordGuide({ email, serverUrl }: { email: string; serverUrl: string }) {
+  return (
+    <>
+      <p className="text-sm text-muted-foreground">Do the first two steps on the other device.</p>
         <ol className="mt-4 space-y-5 text-sm">
           <GuideStep n={1} title="Install YapStack">
             It runs on Mac and Windows.
           </GuideStep>
           <GuideStep n={2} title="Open Settings > Sync and sign in">
-            To “{SETUP_QUESTION}”, answer yes. Then enter:
+            To “{SETUP_QUESTION}”, choose “Yes, with the password”. Then enter:
             <dl className="mt-2 space-y-1.5 rounded-md bg-muted/50 p-2.5 select-text">
               <Detail term="Relay" value={serverUrl} />
               <Detail term="Email" value={email} />
@@ -302,8 +367,7 @@ function AddDevice({ email, serverUrl }: { email: string; serverUrl: string }) {
             It shows up under Devices. Choose Review and compare the codes.
           </GuideStep>
         </ol>
-      </SheetContent>
-    </Sheet>
+    </>
   );
 }
 

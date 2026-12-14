@@ -180,6 +180,24 @@ impl Relay {
                 Some(m) => Some((200, m.clone())),
                 None => Some((204, Vec::new())),
             }
+        } else if request.starts_with("GET /devices ") {
+            // The device index, from the signed list: every member active.
+            let devices: Vec<serde_json::Value> = self
+                .list
+                .as_ref()
+                .map(|l| {
+                    l.0.devices
+                        .iter()
+                        .map(|d| {
+                            serde_json::json!({
+                                "client_id": d.client_id, "ed25519_pub": d.ed25519_pub,
+                                "label": d.label, "status": "active", "added_at": d.added_at,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            json(200, serde_json::json!({ "devices": devices }))
         } else if request.starts_with("GET /devices/roster") {
             json(200, list_json(self.list.as_ref().unwrap()))
         } else if request.starts_with("PUT /devices/roster") {
@@ -568,6 +586,18 @@ async fn two_computers_pair() {
     let numbers = paired_numbers(&s);
     let saved = numbers.iter().find(|n| n.fingerprint == fingerprint);
     assert_eq!(saved.map(|n| n.number.as_str()), Some(number.as_str()));
+    // The device list shows the number beside that device, and beside no other.
+    let status = sync_status().await.unwrap();
+    let listed: Vec<_> = status
+        .roster
+        .iter()
+        .map(|d| (d.fingerprint.clone(), d.paired_number.clone()))
+        .collect();
+    assert!(listed.len() >= 2);
+    for (fp, paired) in listed {
+        let want = (fp == fingerprint).then(|| number.clone());
+        assert_eq!(paired, want);
+    }
     clear_session().unwrap();
 }
 

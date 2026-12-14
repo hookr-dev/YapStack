@@ -1192,6 +1192,8 @@ pub enum NewPairingDto {
     /// code.
     KnowsAnotherAccount {
         relay: String,
+        /// The saved address the account is known under, for "Forget this account".
+        server_url: String,
         email: String,
     },
     /// The other computer couldn't add this device: its id belongs to another account here.
@@ -1382,6 +1384,7 @@ pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
             Ok(Flow::KnowsAnotherAccount { server_url, email }) => {
                 n.shown = NewPairingDto::KnowsAnotherAccount {
                     relay: relay(&server_url),
+                    server_url,
                     email,
                 }
             }

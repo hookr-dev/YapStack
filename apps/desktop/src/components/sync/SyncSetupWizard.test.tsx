@@ -131,11 +131,11 @@ describe("SyncSetupWizard — resume point", () => {
   it("yes leads to signing in, and Back returns to the question", async () => {
     setup({ serverUrl: "https://relay.example.com", relayConn: OK_CONN("https://relay.example.com") });
     const { dialog } = renderWizard();
-    await userEvent.click(within(dialog()).getByRole("button", { name: /^Yes/ }));
+    await userEvent.click(within(dialog()).getByRole("button", { name: /^Yes, with the password/ }));
     expect(within(dialog()).getByText(/On your other device/)).toBeInTheDocument();
     await userEvent.click(within(dialog()).getByRole("button", { name: "Back" }));
     expect(within(dialog()).getByText(SETUP_QUESTION)).toBeInTheDocument();
-    await userEvent.click(within(dialog()).getByRole("button", { name: /^Yes/ }));
+    await userEvent.click(within(dialog()).getByRole("button", { name: /^Yes, with the password/ }));
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     expect(within(dialog()).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
   });
@@ -155,7 +155,7 @@ describe("SyncSetupWizard — resume point", () => {
   it("moves focus into each new step", async () => {
     setup();
     const { dialog } = renderWizard();
-    await userEvent.click(within(dialog()).getByRole("button", { name: /^Yes/ }));
+    await userEvent.click(within(dialog()).getByRole("button", { name: /^Yes, with the password/ }));
     expect(within(dialog()).getByLabelText("Relay address")).toHaveFocus();
   });
 

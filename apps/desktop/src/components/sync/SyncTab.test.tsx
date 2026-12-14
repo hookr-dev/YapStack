@@ -199,7 +199,7 @@ describe("SyncTab — not set up", () => {
   it("yes goes to the Relay of the other device, then to signing in", async () => {
     setup({ serverUrl: "https://relay.example.com", relayConn: RELAY_OK });
     render(<SyncTab />);
-    await userEvent.click(screen.getByRole("button", { name: /^Yes, add this computer/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Yes, with the password/ }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/On your other device, open Settings > Sync/)).toBeInTheDocument();
     // Answered on the page, so it isn't asked again.
@@ -207,6 +207,23 @@ describe("SyncTab — not set up", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: /Continue/ }));
     expect(within(dialog).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
     expect(within(dialog).queryByLabelText("Confirm password")).not.toBeInTheDocument();
+  });
+
+  it("a paired computer waiting for its answer says so, and Continue opens the question", async () => {
+    setup({ serverUrl: "https://relay.example.com", relayConn: RELAY_OK });
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "sync_paired_question"
+        ? { number: "1735", name: "Studio Mac", email: "user@example.com", relay: "relay.example.com" }
+        : null,
+    );
+    render(<SyncTab />);
+    expect(await screen.findByText("Finish adding this computer")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      await within(dialog).findByRole("heading", { name: /Does its device list show Studio Mac/ }),
+    ).toBeInTheDocument();
   });
 
   it("no explains what a Relay is, then creates an account", async () => {
