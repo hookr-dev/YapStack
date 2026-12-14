@@ -186,6 +186,10 @@ matching MinIO objects (or vice-versa) is inconsistent.
 3. **Restore drill (do this monthly):** restore both into a scratch stack and confirm a
    client can log in, pull, and decrypt. A backup you have never restored is a guess.
 
+After a real restore, open YapStack on every device. Each one notices, and sends back the
+changes and recordings made since the backup. A password change, or a device added or removed
+since then, has to be done again.
+
 All backups are **already encrypted** at the content layer, but still store them
 securely: they contain the wrapped vault keys and auth verifiers.
 

@@ -191,14 +191,39 @@ pub fn read_local_changes_since(
     conn: &Connection,
     since_db_version: i64,
 ) -> Result<Changeset, SyncError> {
-    let mut stmt = conn.prepare(
+    read_changes(
+        conn,
+        "site_id = crsql_site_id() AND db_version > ?1",
+        [since_db_version],
+    )
+}
+
+/// Read every author's changes newer than `since_db_version`, except local writes above
+/// `captured_through`, which the outbox hasn't captured yet.
+pub(crate) fn read_settled_changes_since(
+    conn: &Connection,
+    since_db_version: i64,
+    captured_through: i64,
+) -> Result<Vec<ChangeRow>, SyncError> {
+    Ok(read_changes(
+        conn,
+        "db_version > ?1 AND (site_id <> crsql_site_id() OR db_version <= ?2)",
+        [since_db_version, captured_through],
+    )?
+    .rows)
+}
+
+fn read_changes(
+    conn: &Connection,
+    filter: &str,
+    params: impl rusqlite::Params,
+) -> Result<Changeset, SyncError> {
+    let mut stmt = conn.prepare(&format!(
         "SELECT \"table\", pk, cid, val, col_version, db_version, site_id, cl, seq \
-         FROM crsql_changes \
-         WHERE site_id = crsql_site_id() AND db_version > ?1 \
-         ORDER BY db_version, seq",
-    )?;
+         FROM crsql_changes WHERE {filter} ORDER BY db_version, seq"
+    ))?;
     let rows = stmt
-        .query_map([since_db_version], |r| {
+        .query_map(params, |r| {
             Ok(ChangeRow {
                 table: r.get(0)?,
                 pk: r.get(1)?,

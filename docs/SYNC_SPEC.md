@@ -174,7 +174,10 @@ app-layer passes reinstate what was stripped after each converged merge:
 | `_yapstack_sync_prep` | `schema_version` marker that the live DB has been CRR-prepared |
 | `_yapstack_outbox` | encrypted, chunked local changesets awaiting ack |
 | `_yapstack_pending_changes` | schema-gap quarantine (decrypted rows for tables that aren't a CRR here yet, or for unknown columns; clock intact) |
-| `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable) |
+| `_yapstack_crypto_quarantine` | undecryptable pulled changesets (ciphertext, durable, retryable), keyed by `changeset_seq` plus the author's `(client_id, client_seq)` |
+| `_yapstack_relay_checkpoints` | one per hour: a `changeset_seq`, the change found there, and the local `db_version` through which the relay then held everything (§6.4.1) |
+| `_yapstack_unreturned_acks` | this device's acknowledged changes the pull hasn't returned yet |
+| `_yapstack_relay_seen` | hashes of the rows the relay delivered during a recovery; empty otherwise |
 | `_yapstack_audio_upload_queue` | audio upload state machine per part |
 
 ### 4.3 Schema evolution on a CRR database
@@ -564,6 +567,37 @@ waiting count yet. `crr_migrate`, `cascade_gc` and `enforce_uniqueness` skip a s
 this device doesn't have, or hasn't converted, yet, and report how many passes they skipped
 (ADR 0006 §4).
 
+#### 6.4.1 A relay restored from a backup
+
+A restored relay keeps a prefix of the history and hands out the numbers after it again, so a
+cursor says nothing about it once the relay has grown past the old tip. The client detects it
+itself (`relay_history.rs`); the relay takes no part.
+
+- **Detection.** With the cursor it stores the **anchor**: the `(client_id, client_seq)` of the
+  change it found there. It asks the relay for that change again before applying each page, on
+  the first cycle of a connection and after the relay was out of reach. Every 5 minutes while
+  idle it compares the tip and the author's tail from `GET /sync/completeness` first, and
+  downloads the change only if those don't settle it. Its own acknowledged changes must also be
+  back once the pull has drained.
+- **Libraries from an older build** have no anchor, and may have synced across a restore.
+  Nothing local can rule that out: the acknowledged numbers in the outbox say nothing about
+  changes the device only pulled. So the first sync after the update runs one recovery from the
+  start. If the relay lost nothing, nothing is sent.
+- **Recovery.** Binary-search the checkpoints for the newest one the relay still has (else the
+  start), move the cursor there and pull. Rows that arrive are merged as usual and their hashes
+  noted. At the tip, every row changed here since that checkpoint that did not arrive, **from any
+  author**, is staged for push; so are rows waiting for an app update. Progress is on disk, so a
+  cut-short recovery continues. Nothing that the relay still has is sent again, except by two
+  devices that recover at the same moment.
+- **Why the anchor is exact.** What is sent back always gets a new `client_seq`, so an old
+  identity can't reappear at its old number with different changes before it.
+- **Audio.** Uploaded parts go to `recheck`: a presign for the hash they were uploaded under
+  restores the relay's record, and only a blob missing from storage is uploaded again.
+- **Limits.** A changeset in the crypto quarantine that the relay lost can't be sent back: this
+  device can't read it. A change is gone if no device that pulled it ever syncs again. Devices
+  on older builds don't detect a restore. Account and device records restored with the relay
+  (a password change, a device added or removed) aren't repaired.
+
 ### 6.5 Maintenance
 
 `cascade_gc` and `enforce_uniqueness` run only on a cycle that merged something **and**
@@ -583,7 +617,8 @@ Two one-way cells feed `sync_status`:
   (`SyncError::Network`), never string-matched.
 - `DrainProgress`: pending entries/bytes, acked this session, `syncing`,
   `catching_up` + `pull_behind` (from the last-known relay tip, seeded by one
-  completeness call at spawn), `last_success`, `crypto_quarantined` (durable count).
+  completeness call at spawn and replaced by the cursor after a clean pull; updated after each page, and when a recovery
+  moves the cursor back, §6.4.1), `last_success`, `crypto_quarantined` (durable count).
 
 After a cycle that applied peer rows the drain emits `sync://applied`; the store
 debounces and refreshes lists and the open session (§8), skipping while a segment or
@@ -997,6 +1032,7 @@ onboarding completes.
 | I29 | A row of a post-cutover table never reaches a relay whose floor is below its level: an unlisted table is level 1, capture and push never mix levels, nothing above 0 is sent before this connection has proof the relay enforces the gate, and a cached refusal only withholds (§9.3) | `schema::a_table_outside_the_cutover_set_needs_at_least_table_readiness`, `outbox::never_synced_device_holds_rows_of_a_post_cutover_table_until_the_floor_rises`, `an_accepted_raise_that_leaves_the_floor_below_proves_nothing`, `an_unreachable_relay_forgets_the_gate_proof`, `captured_levels_cut_batches_and_the_ungated_prefix_acks`, `a_relay_without_the_capability_gate_never_receives_a_gated_batch`, `the_gate_proof_is_per_connection_so_a_respawn_proves_it_again`, `a_blocked_raise_backs_off_until_the_relay_or_the_roster_changes`, `the_backoff_runs_from_when_the_refusal_arrived`, `a_pull_showing_the_floor_raised_ends_the_backoff`, `a_persisted_floor_never_authorizes_a_gated_push`, `restored_outbox_keeps_entry_levels_and_stays_held`, `restored_relay_below_the_old_floor_refuses_again`, `sync.rs` `account_switch_recaptures_gated_rows_at_their_level_and_starts_the_floor_from_nothing` |
 | I30 | A `CreateSyncTable` migration is recorded once it applies, or after a failure once its table and each of its indexes are present (on a CRR DB the table a CRR with current triggers); a run cut short reruns, one that isn't recorded is reported in lane status until that same check passes, the drain heal converts a table a run created but didn't convert, and converting never leaves `foreign_keys` changed (§4.3) | `db_service` tests `create_sync_table_*` (incl. `…refuses_an_index_name_another_table_has`), `a_failed_create_sync_table_*`, `every_create_sync_table_migration_is_crr_compatible`; `schema::ensure_crr_*`, `ensure_sync_tables_crr_*`; `sync.rs` `drain_heal_*`, `drain_connection_prep_converts_unconverted_sync_tables`; `SyncTab.test.tsx` ("a synced table whose setup didn't finish…"). Run in CI by "Rust sync feature (macos-latest)" |
 | I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch`, `the_swap_waits_for_another_program_to_let_go`, `a_restore_that_fails_at_launch_is_tried_again_at_the_next`, `a_backup_that_cannot_be_moved_aside_is_never_replaced`, `a_second_cutover_waits_for_the_first_and_finds_it_done`, `an_edit_undone_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up` |
+| I32 | A relay restored from a backup loses no change that a syncing device still has, and no device skips a change stored at a reused number (§6.4.1) | `relay_restore::*`, `audio_queue::uploads_are_checked_again_after_a_relay_restore` |
 | I34 | Signing out or turning sync off wins over an enable that is still running: no lane starts and the old session isn't written again (§6.1) | `sync.rs` `stopping_sync_*`, `turning_sync_on_again_ends_the_old_drain_first` |
 
 ---

@@ -14,6 +14,7 @@ use rusqlite::Connection;
 use crate::change::{read_local_changes_since, ChangeRow, Changeset};
 use crate::crypto::ChangesetCipher;
 use crate::quarantine::{merge_changeset, replay_pending};
+use crate::relay_history;
 use crate::state;
 use crate::transport::SyncTransport;
 use crate::SyncError;
@@ -222,7 +223,7 @@ pub fn ensure_outbox_table(conn: &Connection) -> Result<(), SyncError> {
 /// Create the durable crypto-quarantine table (Item 1). A pulled changeset this device
 /// CANNOT decrypt or decode (corruption, tampering, or — the recoverable case — a key-epoch
 /// mismatch where the right key has not yet arrived) is stashed here VERBATIM, keyed by its
-/// commit-ordered `changeset_seq`, so the pull can ADVANCE past it instead of wedging the
+/// place on the relay and its author's own number, so the pull can ADVANCE past it instead of wedging the
 /// whole backlog behind one unreadable changeset. Prefixed `_yapstack_` and never CRRified,
 /// so it never syncs. Rows are NEVER dropped automatically — only a successful
 /// [`retry_crypto_quarantine`] (the key became right) removes one; a genuinely
@@ -241,15 +242,44 @@ fn ensure_crypto_quarantine_table(conn: &Connection) -> Result<(), SyncError> {
     // the not-yet-implemented hint-vs-AAD mismatch check — never read as AAD inputs.
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS _yapstack_crypto_quarantine (\
-            changeset_seq INTEGER PRIMARY KEY, \
+            id INTEGER PRIMARY KEY, \
+            changeset_seq INTEGER NOT NULL, \
             author_client_id TEXT NOT NULL, \
             client_seq INTEGER NOT NULL, \
             ciphertext TEXT NOT NULL, \
             schema_version INTEGER NOT NULL, \
             engine_version INTEGER NOT NULL, \
             detail TEXT NOT NULL, \
-            created_at TEXT NOT NULL DEFAULT (datetime('now')));",
+            created_at TEXT NOT NULL DEFAULT (datetime('now')), \
+            UNIQUE (changeset_seq, author_client_id, client_seq));",
     )?;
+    // Older builds keyed the table by `changeset_seq` alone, which a relay restored from a
+    // backup hands out again.
+    let has_id: bool = conn.query_row(
+        "SELECT count(*) > 0 FROM pragma_table_info('_yapstack_crypto_quarantine') \
+         WHERE name = 'id'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_id {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "ALTER TABLE _yapstack_crypto_quarantine \
+             RENAME TO _yapstack_crypto_quarantine_by_seq;",
+        )?;
+        ensure_crypto_quarantine_table(&tx)?;
+        tx.execute_batch(
+            "INSERT INTO _yapstack_crypto_quarantine \
+                 (changeset_seq, author_client_id, client_seq, ciphertext, schema_version, \
+                  engine_version, detail, created_at) \
+             SELECT changeset_seq, author_client_id, client_seq, ciphertext, schema_version, \
+                  engine_version, detail, created_at \
+             FROM _yapstack_crypto_quarantine_by_seq; \
+             DROP TABLE _yapstack_crypto_quarantine_by_seq;",
+        )?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -267,8 +297,8 @@ pub fn crypto_quarantine_pending(conn: &Connection) -> Result<u64, SyncError> {
 }
 
 /// Durably stash one undecryptable pulled changeset (Item 1). `INSERT OR IGNORE` on the
-/// `changeset_seq` PK makes it idempotent: re-pulling (or a retry that still fails) the same
-/// seq never double-inserts and never overwrites the original capture. Stores ONLY the
+/// UNIQUE key makes it idempotent: re-pulling (or a retry that still fails) the same
+/// changeset never double-inserts and never overwrites the original capture. Stores ONLY the
 /// verbatim envelope + AAD inputs + a non-sensitive stage label (see
 /// [`ensure_crypto_quarantine_table`]).
 fn quarantine_undecryptable(
@@ -317,9 +347,9 @@ pub fn retry_crypto_quarantine(
     cipher: &ChangesetCipher,
 ) -> Result<QuarantineRetryReport, SyncError> {
     ensure_crypto_quarantine_table(conn)?;
-    let rows: Vec<(i64, String, i64, String, i32, i32)> = {
+    let rows: Vec<(i64, i64, String, i64, String, i32, i32)> = {
         let mut stmt = conn.prepare(
-            "SELECT changeset_seq, author_client_id, client_seq, ciphertext, schema_version, engine_version \
+            "SELECT id, changeset_seq, author_client_id, client_seq, ciphertext, schema_version, engine_version \
              FROM _yapstack_crypto_quarantine ORDER BY changeset_seq",
         )?;
         let v = stmt
@@ -331,6 +361,7 @@ pub fn retry_crypto_quarantine(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -338,7 +369,7 @@ pub fn retry_crypto_quarantine(
     };
 
     let mut report = QuarantineRetryReport::default();
-    for (seq, author, client_seq, ciphertext, schema_version, engine_version) in rows {
+    for (id, seq, author, client_seq, ciphertext, schema_version, engine_version) in rows {
         // Reconstruct the wire shape and re-run the exact decode path. A malformed stored
         // author UUID is itself a permanent decode failure (kept, never a hard error).
         let Ok(author_client_id) = uuid::Uuid::parse_str(&author) else {
@@ -356,10 +387,7 @@ pub fn retry_crypto_quarantine(
         match decode_pulled_changeset(cipher, &pc) {
             Ok(cs) => {
                 merge_changeset(conn, &cs)?;
-                conn.execute(
-                    "DELETE FROM _yapstack_crypto_quarantine WHERE changeset_seq=?1",
-                    [seq],
-                )?;
+                conn.execute("DELETE FROM _yapstack_crypto_quarantine WHERE id=?1", [id])?;
                 report.recovered += 1;
             }
             Err(_) => report.still_failing += 1,
@@ -747,6 +775,7 @@ async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
                 "UPDATE _yapstack_outbox SET acked=1, changeset_seq=?1 WHERE client_seq=?2",
                 rusqlite::params![ack.changeset_seq, ack.client_seq],
             )?;
+            relay_history::note_ack(conn, ack.client_seq, ack.changeset_seq, false)?;
             applied += 1;
         }
 
@@ -787,6 +816,7 @@ async fn push_outbox_with_clock<T: SyncTransport + ?Sized>(
                     "UPDATE _yapstack_outbox SET acked=1, changeset_seq=?1 WHERE client_seq=?2",
                     rusqlite::params![ack.changeset_seq, ack.client_seq],
                 )?;
+                relay_history::note_ack(conn, ack.client_seq, ack.changeset_seq, true)?;
                 applied += 1;
             }
         }
@@ -922,14 +952,22 @@ pub async fn drain_once<T: SyncTransport + ?Sized>(
     .await
 }
 
+/// What [`drain_once_with_progress`] reports while a cycle runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// After each merged changeset: the RUNNING count of rows applied this cycle.
+    Applied(u64),
+    /// More to pull: the cursor, when a recovery moves it back and after each page. `tip` is
+    /// the relay's newest change as seen when a recovery began this cycle.
+    Pulling { cursor: i64, tip: Option<i64> },
+}
+
 /// [`drain_once`] with a mid-cycle progress reporter.
 ///
-/// `on_applied` is called after each merged changeset with the RUNNING count of rows applied
-/// so far this cycle. A catch-up drains the whole relay backlog inside ONE cycle, so a caller
-/// that only observes the returned [`DrainReport`] cannot show progress until the entire
-/// backlog has landed (minutes). This callback lets it report progressively; it is invoked on
-/// the drain's own thread between merge transactions, so it must be cheap and must never touch
-/// the sync connection.
+/// A catch-up drains the whole relay backlog inside ONE cycle, so a caller that only observes
+/// the returned [`DrainReport`] cannot show progress until the entire backlog has landed
+/// (minutes). `on_progress` lets it report progressively; it is invoked on the drain's own
+/// thread between merge transactions, so it must be cheap.
 // One extra parameter beyond `drain_once`'s already-long session tuple; a struct would not aid
 // clarity here.
 #[allow(clippy::too_many_arguments)]
@@ -940,7 +978,7 @@ pub async fn drain_once_with_progress<T: SyncTransport + ?Sized>(
     client_id: uuid::Uuid,
     schema_version: i32,
     engine_version: i32,
-    on_applied: &mut dyn FnMut(u64),
+    on_progress: &mut dyn FnMut(Progress),
 ) -> Result<DrainReport, SyncError> {
     let mut report = DrainReport::default();
 
@@ -965,8 +1003,21 @@ pub async fn drain_once_with_progress<T: SyncTransport + ?Sized>(
 
     // PULL direction: always attempted, even when push failed. A transport/pull error rides
     // on `pull_error`; whatever it managed to apply before failing is retained (F1).
-    if let Err(e) = pull_direction(conn, cipher, transport, &mut report, on_applied).await {
-        report.pull_error = Some(e);
+    match pull_direction(
+        conn,
+        cipher,
+        transport,
+        (client_id, schema_version, engine_version),
+        &mut report,
+        on_progress,
+    )
+    .await
+    {
+        Err(e) => report.pull_error = Some(e),
+        Ok(()) if report.push_error.is_none() => {
+            relay_history::save_checkpoint(conn, unix_now_ms())?;
+        }
+        Ok(()) => {}
     }
     // O2/O3: a 426 proves the relay enforces the capability gate; an unreachable relay may
     // come back as a different one at the same address, so the proof is dropped; and the
@@ -980,6 +1031,7 @@ pub async fn drain_once_with_progress<T: SyncTransport + ?Sized>(
         .any(SyncError::is_network)
     {
         state::forget_capability_gate(conn)?;
+        relay_history::forget_check(conn)?;
     }
     if let Some(levels) = report.relay_capability {
         state::note_relay_capability(conn, levels)?;
@@ -1174,10 +1226,12 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
     conn: &Connection,
     cipher: &ChangesetCipher,
     transport: &T,
+    (client_id, schema_version, engine_version): (uuid::Uuid, i32, i32),
     report: &mut DrainReport,
-    on_applied: &mut dyn FnMut(u64),
+    on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), SyncError> {
     let mut merged_since_pause = 0usize;
+    let mut recovery_tip = None;
     loop {
         let since = state::pull_watermark(conn)?;
         let resp = transport.pull(since, PULL_LIMIT).await?;
@@ -1185,9 +1239,21 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
             required_sync_capability: resp.required_sync_capability,
             requested_sync_capability: resp.requested_sync_capability,
         });
-        if resp.changes.is_empty() {
-            break;
+        // Checked AFTER fetching the page, so a relay restored in between can't slip a page of
+        // its new history past the check.
+        let now = unix_now_ms();
+        let matches = match relay_history::check_due(conn, now)? {
+            relay_history::Check::NotDue if resp.changes.is_empty() => true,
+            relay_history::Check::Idle if resp.changes.is_empty() => {
+                relay_history::idle_relay_matches(conn, transport, now).await?
+            }
+            _ => relay_history::relay_matches(conn, transport, now).await?,
+        };
+        if !matches {
+            recovery_tip = Some(start_recovery(conn, transport, on_progress).await?);
+            continue;
         }
+        let recovering = relay_history::recovering(conn)?;
         for pc in &resp.changes {
             // Own-authored changesets are merged like any other. cr-sqlite merge is
             // idempotent, so re-applying a change already present locally is a no-op (no
@@ -1234,9 +1300,12 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
             // longer halts here — it is quarantined and advanced past — so this merge path only
             // ever sees changesets it CAN apply.
             let (a, q) = merge_changeset(conn, &cs)?;
+            if recovering {
+                relay_history::note_delivered(conn, &cs)?;
+            }
             report.applied += a;
             report.quarantined += q;
-            on_applied(report.applied as u64);
+            on_progress(Progress::Applied(report.applied as u64));
             // Cooperative yield point between batches. On the drain's single-thread runtime
             // this hands the executor a scheduling point between write transactions rather
             // than monopolising it across a long backlog page.
@@ -1252,20 +1321,82 @@ async fn pull_direction<T: SyncTransport + ?Sized>(
                 tokio::time::sleep(PULL_PACE_SLEEP).await;
             }
         }
-        // Whole page consumed — advance the DURABLE watermark ONCE, to the relay's reported
-        // next_seq (>= the last seq in the page, so it also covers a trailing run with no merge
-        // to move it, e.g. quarantined seqs). Batching this per PAGE rather than per CHANGESET
+        // Whole page consumed — advance the DURABLE watermark ONCE, to the page's last
+        // seq (which also covers a trailing run with no merge to move it, e.g. quarantined seqs). Batching this per PAGE rather than per CHANGESET
         // halves the write-lock acquisitions of a catch-up (the watermark write is its own
         // autocommit transaction). Safe because a crash mid-page only costs a RE-PULL of that
         // page: cr-sqlite merges are idempotent (re-applying a landed change is a no-op) and
         // re-quarantining is `INSERT OR IGNORE`, so replaying a partial page converges to the
         // same state.
-        state::set_pull_watermark(conn, resp.next_seq)?;
-        if !resp.has_more {
-            break;
+        if !resp.changes.is_empty() {
+            relay_history::page_consumed(conn, client_id, &resp.changes)?;
+            if resp.has_more {
+                on_progress(Progress::Pulling {
+                    cursor: state::pull_watermark(conn)?,
+                    tip: recovery_tip,
+                });
+                continue;
+            }
         }
+        // Drained to the relay's tip.
+        if recovering {
+            resend_missing(conn, cipher, client_id, schema_version, engine_version)?;
+        } else if relay_history::own_change_missing(conn)? {
+            recovery_tip = Some(start_recovery(conn, transport, on_progress).await?);
+            continue;
+        }
+        return Ok(());
     }
-    Ok(())
+}
+
+/// Begin a recovery ([`relay_history`]) and report how far back it goes. Returns the relay's
+/// newest change, which can be older than the last one this device saw.
+async fn start_recovery<T: SyncTransport + ?Sized>(
+    conn: &Connection,
+    transport: &T,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<i64, SyncError> {
+    let tip = transport.completeness().await?.max_changeset_seq;
+    relay_history::begin_recovery(conn, transport).await?;
+    on_progress(Progress::Pulling {
+        cursor: state::pull_watermark(conn)?,
+        tip: Some(tip),
+    });
+    Ok(tip)
+}
+
+/// Finish a recovery ([`relay_history`]): stage what the pull from the checkpoint didn't
+/// deliver. One transaction per chunk, like [`enqueue_local`]; cut short, the next cycle
+/// finishes it, and by then the staged chunks count as delivered or go out twice, harmlessly.
+fn resend_missing(
+    conn: &Connection,
+    cipher: &ChangesetCipher,
+    client_id: uuid::Uuid,
+    schema_version: i32,
+    engine_version: i32,
+) -> Result<(), SyncError> {
+    ensure_outbox_table(conn)?;
+    let rows = relay_history::rows_to_resend(conn)?;
+    tracing::info!(
+        target: "yapstack::sync",
+        rows = rows.len(),
+        "relay recovery: sending back the changes the relay was missing"
+    );
+    for chunk in plan_capture_chunks(rows) {
+        let _turn = WriteTurnstile::process().acquire();
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        insert_chunk(
+            &tx,
+            cipher,
+            client_id,
+            schema_version,
+            engine_version,
+            chunk,
+        )?;
+        tx.commit()?;
+    }
+    relay_history::finish_recovery(conn)
 }
 
 /// Base64-decode, decrypt, and decode one pulled changeset. On failure returns a SHORT,
@@ -2919,27 +3050,24 @@ mod tests {
         );
         assert!(!has("k2"), "the quarantined seq is still not applied");
 
-        // (b) NO-CLOBBER pin: directly re-stash seq=2 with DIFFERENT bytes (models the relay
-        // serving a mutated envelope for the same seq). INSERT OR IGNORE keeps the ORIGINAL —
-        // no second row, no overwrite.
-        let mutated = yapstack_common::sync::PulledChange {
+        // (b) NO-CLOBBER pin: re-stash the same change with DIFFERENT bytes (a relay serving a
+        // mutated envelope). INSERT OR IGNORE keeps the ORIGINAL: no second row, no overwrite.
+        let mut mutated = yapstack_common::sync::PulledChange {
             changeset_seq: 2,
             client_id: ca,
-            client_seq: 999,
+            client_seq: 2,
             ciphertext: "DIFFERENT-BYTES-FOR-SAME-SEQ".to_string(),
             schema_version: sv,
             engine_version: ev,
         };
         quarantine_undecryptable(b.conn(), &mutated, "test re-stash").unwrap();
-        let (count2, ct_after) = read_seq2();
-        assert_eq!(
-            count2, 1,
-            "still exactly one row for the seq (no duplicate)"
-        );
-        assert_eq!(
-            ct_after, original_ct,
-            "the original captured envelope is preserved, never clobbered"
-        );
+        assert_eq!(read_seq2(), (1, original_ct));
+
+        // (c) A DIFFERENT change at the same number (a relay restored from a backup reuses
+        // them) is kept beside it.
+        mutated.client_seq = 999;
+        quarantine_undecryptable(b.conn(), &mutated, "test re-stash").unwrap();
+        assert_eq!(read_seq2().0, 2);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -3312,8 +3440,10 @@ mod tests {
             inner: relay.clone(),
             page: 2,
         };
-        let report = drain_once_with_progress(b.conn(), &cipher, &paged, cb, sv, ev, &mut |n| {
-            seen.push((n, state::pull_watermark(&probe).unwrap()))
+        let report = drain_once_with_progress(b.conn(), &cipher, &paged, cb, sv, ev, &mut |p| {
+            if let Progress::Applied(n) = p {
+                seen.push((n, state::pull_watermark(&probe).unwrap()))
+            }
         })
         .await
         .unwrap();

@@ -481,3 +481,58 @@ fn backfill_walk_skips_an_unqueueable_part_and_stays_incomplete() {
     assert!(audio::backfill_walk_completed(&conn).unwrap());
     assert_eq!(audio::lane_status(&conn).unwrap().pending, 2);
 }
+
+/// The relay's database was restored from a backup, so it forgot which recordings it has.
+#[tokio::test]
+async fn uploads_are_checked_again_after_a_relay_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = db();
+    let relay = MockRelay::new();
+    let ctx = ctx();
+    for (part, name) in [(PART_1, "one.wav"), (PART_2, "two.wav")] {
+        let src = write_part_file(dir.path(), name, name.repeat(500).as_bytes());
+        insert_part(&conn, part, SESSION_A, &src);
+        audio::enqueue_on_save(&conn, part, &src, SESSION_A).unwrap();
+    }
+    drain_all(&conn, &relay, &ctx, dir.path()).await;
+    let lost: String = conn
+        .query_row(
+            "SELECT sha256 FROM _yapstack_audio_upload_queue WHERE part_id=?1",
+            [PART_2],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    relay.restore_to(0);
+    relay.lose_audio_object(&lost);
+    audio::recheck_uploaded(&conn).unwrap();
+    assert_eq!(audio::lane_status(&conn).unwrap().outstanding(), 2);
+
+    let steps = drain_all(&conn, &relay, &ctx, dir.path()).await;
+    assert_eq!(
+        steps,
+        [
+            DrainStep::Rechecked {
+                part_id: PART_1.into(),
+                present: true
+            },
+            DrainStep::Rechecked {
+                part_id: PART_2.into(),
+                present: false
+            },
+            DrainStep::Uploaded {
+                part_id: PART_2.into(),
+                already_exists: false
+            },
+        ],
+        "only the lost recording is uploaded again"
+    );
+    for part in [PART_1, PART_2] {
+        let to = dir.path().join(part);
+        assert!(relay
+            .get_audio_streaming(part, &to, &audio::FetchProgress::default())
+            .await
+            .unwrap());
+    }
+    assert_eq!(audio::lane_status(&conn).unwrap().done, 2);
+}
