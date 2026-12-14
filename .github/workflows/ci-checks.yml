@@ -302,6 +302,50 @@ jobs:
           # Gives test binaries the manifest they need to load. See the script.
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -File ${{ github.workspace }}\scripts\windows-test-runner.ps1
 
+  rust-sync-windows:
+    name: Rust sync setup (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    # The Windows release ships the `sync` feature. This runs the part that swaps database
+    # files, where Windows differs: a file that is still open can't be renamed.
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@4be9e76fd7c4901c61fb841f559994984270fce7 # stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install pinned nightly for the vendored cr-sqlite bundle
+        # See the Rust sync feature (macos-latest) job.
+        run: rustup toolchain install nightly-2023-10-05 --profile minimal
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-windows-latest-sync
+          cache-directories: ~/AppData/Local/ort.pyke.io
+
+      - name: Create sidecar + DLL placeholders
+        # See the Rust (windows-latest) job.
+        shell: bash
+        run: |
+          mkdir -p apps/desktop/src-tauri/binaries
+          touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-x86_64-pc-windows-msvc.exe
+          touch apps/desktop/src-tauri/binaries/webgpu_dawn.dll
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp.exe apps/desktop/src-tauri/binaries/yapstack-mcp-x86_64-pc-windows-msvc.exe
+
+      - name: Run the cutover, swap and recovery tests (desktop, sync)
+        # /FORCE:MULTIPLE: see the Rust (windows-latest) job.
+        run: cargo test -p yapstack-desktop --features sync --lib -- cutover swap recover rollback a_copy_that another_program
+        env:
+          RUSTFLAGS: "-Clink-arg=/FORCE:MULTIPLE"
+          # Gives test binaries the manifest they need to load. See the script.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -File ${{ github.workspace }}\scripts\windows-test-runner.ps1
+
   frontend:
     name: Frontend
     needs: changes
@@ -312,7 +356,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # 24: db-runtime-schema.test.ts imports node:sqlite, which Node 22's
           # Vite can't resolve as a built-in.
@@ -351,7 +395,7 @@ jobs:
     # The one check branch protection requires: every job passed or was
     # skipped by the path filter.
     if: always()
-    needs: [changes, rust-fmt, rust, rust-sync, rust-fluidaudio, rust-windows, frontend]
+    needs: [changes, rust-fmt, rust, rust-sync, rust-fluidaudio, rust-windows, rust-sync-windows, frontend]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

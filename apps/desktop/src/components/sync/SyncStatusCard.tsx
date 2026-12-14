@@ -213,11 +213,15 @@ export function SyncStatusCard({
   const checkError =
     (stage === "paused" || stage === "waiting") && status?.lastError ? status.lastError : null;
   const unreadableLeads = !stopped && health.state === "quarantined";
+  const tooBig = status?.tooBigToSync ?? [];
+  const tooBigLeads = !stopped && health.state === "too-big";
 
   return (
     <SettingsSection id="sync">
       {unreadableLeads ? (
         <UnreadableChanges count={unreadable} syncing heading />
+      ) : tooBigLeads ? (
+        <TooBigToSync names={tooBig} heading />
       ) : (
         <StatusRow
           heading
@@ -253,6 +257,7 @@ export function SyncStatusCard({
       {!unreadableLeads && unreadable > 0 && (
         <UnreadableChanges count={unreadable} syncing={stage === "on"} />
       )}
+      {!tooBigLeads && tooBig.length > 0 && <TooBigToSync names={tooBig} />}
       {status && stage !== "removed" && (
         <UpdateNotices
           status={status}
@@ -409,6 +414,25 @@ function UnreadableChanges({
           {one ? "It still can't be read." : "They still can't be read."}
         </p>
       )}
+    </StatusRow>
+  );
+}
+
+/// What is on this device only, because the Relay would turn it down.
+function TooBigToSync({ names, heading }: { names: string[]; heading?: boolean }) {
+  return (
+    <StatusRow
+      heading={heading}
+      alert={!heading}
+      icon={<ProblemIcon />}
+      title="Too big to sync"
+      detail="Over 5 MB, so the latest version is only on this device. Shorten it to sync it."
+    >
+      <ul className="mt-2 space-y-0.5 text-xs/4 break-words">
+        {names.map((name, i) => (
+          <li key={i}>{name}</li>
+        ))}
+      </ul>
     </StatusRow>
   );
 }
