@@ -9260,7 +9260,9 @@ mod tests {
                 .unwrap()
                 .execute_batch(
                     "DROP TABLE _yapstack_outbox; DROP TABLE _yapstack_crypto_quarantine; \
-                     DROP TABLE _yapstack_pending_changes; DROP TABLE _yapstack_audio_upload_queue;",
+                     DROP TABLE _yapstack_pending_changes; DROP TABLE _yapstack_audio_upload_queue; \
+                     DROP TABLE IF EXISTS _yapstack_held_rows; DROP TABLE IF EXISTS _yapstack_relay_checkpoints; \
+                     DROP TABLE IF EXISTS _yapstack_unreturned_acks; DROP TABLE IF EXISTS _yapstack_relay_seen;",
                 )
                 .unwrap();
             svc.reopen().unwrap();
