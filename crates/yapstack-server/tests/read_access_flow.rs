@@ -119,7 +119,10 @@ async fn add_device(st: &AppState, a: &Account, status: &str) -> Device {
     .execute(&st.pool)
     .await
     .unwrap();
-    let token = st.jwt.issue_access(a.user, a.tenant, Some(id)).unwrap();
+    let token = st
+        .jwt
+        .issue_access(a.user, a.tenant, Some(id), Uuid::new_v4())
+        .unwrap();
     Device { id, token }
 }
 
@@ -329,7 +332,10 @@ async fn every_route_is_classified_and_content_needs_an_active_device() {
     push(&app, &a.owner, 1).await;
     let waiting = add_device(&st, &a, "pending").await;
     let removed = add_device(&st, &a, "revoked").await;
-    let no_device = st.jwt.issue_access(a.user, a.tenant, None).unwrap();
+    let no_device = st
+        .jwt
+        .issue_access(a.user, a.tenant, None, Uuid::new_v4())
+        .unwrap();
 
     // A floor above what these requests report: the levels must not be told to a caller that
     // isn't active, so the 403 has to come first.
@@ -597,6 +603,7 @@ async fn a_removal_waits_for_a_read_in_progress() {
         user_id: a.user,
         tenant_id: a.tenant,
         client_id: Some(d.id),
+        sign_in: None,
     };
     // Stamp first, so the held read below doesn't lock the row by stamping it.
     let resp = get(&app, "/sync/pull?since=0", &d.token).await;

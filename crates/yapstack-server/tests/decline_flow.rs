@@ -323,7 +323,11 @@ async fn only_an_active_device_declines_and_only_a_waiting_one() {
         .await
         .unwrap();
     let device_less = Device {
-        access: a.st.jwt.issue_access(user, a.tenant, None).unwrap(),
+        access: a
+            .st
+            .jwt
+            .issue_access(user, a.tenant, None, Uuid::new_v4())
+            .unwrap(),
         ..a.owner.clone()
     };
 
