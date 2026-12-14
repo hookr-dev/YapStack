@@ -70,6 +70,12 @@ impl Address {
         }
     }
 
+    /// A rate-limit key for this address, so that an IPv6 client counts as its /64 there too.
+    #[must_use]
+    pub fn as_key(self) -> String {
+        format!("{:032x}", self.0)
+    }
+
     /// The first `bits` bits are the same, and both are IPv6. An IPv4 address is one address
     /// and has no wider prefix here.
     fn same_prefix(self, other: Address, bits: u32) -> bool {

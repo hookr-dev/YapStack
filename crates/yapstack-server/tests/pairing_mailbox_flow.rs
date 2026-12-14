@@ -665,3 +665,35 @@ async fn one_address_holds_only_its_share_of_sessions() {
         StatusCode::OK
     );
 }
+
+/// The message limit counts an IPv6 client as its /64: changing address within it doesn't
+/// give a fresh allowance.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn the_message_limit_counts_a_64_once() {
+    let a = Account::with("pair_per_minute = 2\n").await;
+    let session = new_session();
+    assert_eq!(
+        open(&a.app, &session, access(&a.tokens)).await,
+        StatusCode::OK
+    );
+    let put_from = |address: &'static str| {
+        let peer: std::net::SocketAddr = format!("[{address}]:4000").parse().unwrap();
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/pair/message?slot=1")
+            .header(PAIR_SESSION_HEADER, session.clone())
+            .extension(axum::extract::ConnectInfo(peer))
+            .body(Body::from("m1"))
+            .unwrap();
+        let app = a.app.clone();
+        async move { app.oneshot(request).await.unwrap().status() }
+    };
+    assert_eq!(put_from("2001:db8:1:2::1").await, StatusCode::OK);
+    assert_eq!(put_from("2001:db8:1:2::2").await, StatusCode::OK);
+    assert_eq!(
+        put_from("2001:db8:1:2::3").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(put_from("2001:db8:1:3::1").await, StatusCode::OK);
+}

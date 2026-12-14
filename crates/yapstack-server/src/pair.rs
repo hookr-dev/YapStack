@@ -367,7 +367,11 @@ fn known_session(st: &AppState, headers: &HeaderMap, ip: &str) -> Result<Session
     if !st.mailbox.is_open(&id) {
         return Err(AppError::NotFound);
     }
-    if !st.pair_ratelimit.check(Uuid::nil(), ip) {
+    // By address, an IPv6 client as its /64, so that changing address doesn't reset it.
+    if !st
+        .pair_ratelimit
+        .check(Uuid::nil(), &Address::of(ip).as_key())
+    {
         return Err(AppError::RateLimited);
     }
     Ok(id)
