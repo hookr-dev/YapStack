@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Changed
+- **A new device can't download anything until you approve it.** Signing in with your password used to be enough to fetch the account's encrypted notes while waiting. A removed device now stops receiving changes at once, instead of within 15 minutes. This takes effect when you update your sync relay.
+
 ### Fixed
 - **If you host a relay: a device catching up on large changes no longer uses memory without limit.** The relay now sends at most 8 MiB of encrypted changes at a time (more only when a single change is larger), and checks re-sent changes without loading the stored copies. Apps need no update.
 - **If you host a relay: it can now check and clean up its own audio storage.** With the standard Docker setup the relay looked for MinIO at the address meant for your devices, which it couldn't reach, so audio that had been replaced was never deleted. It now uses the internal address. The first cleanup runs a minute after the upgrade and may free space that built up.

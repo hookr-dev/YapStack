@@ -848,11 +848,15 @@ subsequent device joins via the ceremony below.
    current `vault_key_epoch`)**, re-signs, and uploads. The approving device holds the
    *live* epoch, so this **re-anchors the new device to the current epoch and
    self-heals** any stale roster the server fed it in step 1. Until approved, the new
-   device may pull/read but is flagged pending; other devices surface "New device
+   device is flagged pending and the relay sends it no content, sizes or counts (owner
+   decision PD2, 2026-12-13; before that it could pull). It can read only the device list
+   and the signed roster. Other devices surface "New device
    requesting access: <fingerprint>". This makes a password thief's silent new device
-   **visible and excludable** rather than invisible. (Only when it signs in as a device.
-   A sign-in that names none, §3.2 A10 item 4, shows up nowhere and can still read the
-   ciphertext, so a known password must be changed, not just watched for.)
+   **visible and excludable** rather than invisible. It is a rule the relay follows, not
+   protection from the relay itself: the sign-in already unlocked the vault key. (Only when
+   it signs in as a device. A sign-in that names none, §3.2 A10 item 4, shows up nowhere.
+   The relay sends it no content either, but it has unlocked the vault key too, so a known
+   password must be changed, not just watched for.)
    > **Server-side write gate (defense-in-depth).** The relay additionally rejects a
    > `PUT /devices/roster` unless the **caller's own device is `active`** (identified by
    > the `client_id` bound into its access token, never request-supplied). Membership is

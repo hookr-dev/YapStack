@@ -61,8 +61,7 @@ pub async fn presign(
     let content_level =
         capability::header_level(&headers, yapstack_common::sync::SNAPSHOT_CAPABILITY_HEADER)?;
     {
-        let (mut gate, levels) = capability::begin_gated_read(&st.pool, &auth, &headers).await?;
-        crate::devices::require_active_caller(&mut gate, auth.tenant_id, auth.client_id).await?;
+        let (gate, levels) = capability::begin_gated_read(&st.pool, &auth, &headers).await?;
         capability::admit_publication(levels, content_level)?;
         gate.commit().await?;
     }
@@ -100,6 +99,12 @@ pub async fn presign(
         let existing_key =
             storage::snapshot_object_key(auth.tenant_id, &hex::encode(&existing_hash));
         let existing_present = storage::object_exists(cfg, &existing_key).await;
+
+        // Storage can take a while to answer, and the device may have been removed in between.
+        let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+        crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id)
+            .await?;
+        tx.commit().await?;
 
         let existing_size = existing_size.max(0) as u64;
 
@@ -217,8 +222,8 @@ pub struct SnapshotHeadResponse {
 
 /// `GET /snapshot` — return the latest snapshot's metadata + a presigned GET. A READ:
 /// never gated by entitlements (a bootstrapping device must never be locked out of its own
-/// data), but gated by sync capability like pull (ADR 0006 §5.5): the snapshot holds the
-/// same content, so a client below the floor is refused with 426 before anything else.
+/// data), but gated like pull: only an active device, and by sync capability (ADR 0006
+/// §5.5), as the snapshot holds the same content.
 pub async fn head(
     State(st): State<AppState>,
     auth: AuthTenant,
@@ -250,7 +255,13 @@ pub async fn head(
     // direct PUT died would otherwise hand a joining device a download_url that 404s,
     // failing bootstrap hard; report present:false so the client degrades to changeset
     // replay. Uncertainty (a HEAD error) errs toward absent for the same reason.
-    if !storage::object_exists(cfg, &key).await.unwrap_or_default() {
+    let present = storage::object_exists(cfg, &key).await.unwrap_or_default();
+
+    // Storage can take a while to answer, and the device may have been removed in between.
+    let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+    crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
+    tx.commit().await?;
+    if !present {
         return Ok(Json(SnapshotHeadResponse {
             present: false,
             generation: 0,

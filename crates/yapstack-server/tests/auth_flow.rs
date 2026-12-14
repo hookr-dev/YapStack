@@ -726,7 +726,7 @@ async fn pending_caller_put_roster_forbidden_active_accepted() {
 /// SYNC_SPEC §15.B: the write gate covers every device-authored write, not only the
 /// roster. A PENDING device's token is refused on `POST /sync/push` and
 /// `POST /audio/presign` (403), while the ACTIVE signup device pushes normally. Reads are
-/// not gated (a pending device may still pull). The presign check runs BEFORE the
+/// covered in `read_access_flow.rs`. The presign check runs BEFORE the
 /// object-store lookup, so this holds on a relay with no storage configured (as here).
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
@@ -787,10 +787,6 @@ async fn pending_caller_cannot_push_or_presign_active_can() {
         StatusCode::FORBIDDEN,
         "pending device must not presign"
     );
-
-    // PENDING may still READ.
-    let resp = get_auth(&app, "/sync/pull?since=0", &pending_access).await;
-    assert_eq!(resp.status(), StatusCode::OK, "pending device may pull");
 
     // ACTIVE: push accepted.
     let resp = post_auth(&app, "/sync/push", &active_access, push_body(first_client)).await;
@@ -1483,7 +1479,7 @@ async fn device_removal_revokes_access_and_requires_reapproval() {
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // Index shows it revoked; its writes are refused; reads still work on the live token.
+    // Index shows it revoked; its writes and reads are refused on the live token.
     let resp = get_auth(&app, "/devices", &active_access).await;
     let devices = body_json(resp).await;
     let row = devices["devices"]
@@ -1510,8 +1506,8 @@ async fn device_removal_revokes_access_and_requires_reapproval() {
     let resp = get_auth(&app, "/sync/pull?since=0", &second_access).await;
     assert_eq!(
         resp.status(),
-        StatusCode::OK,
-        "reads run out with the access token"
+        StatusCode::FORBIDDEN,
+        "removed device cannot read"
     );
     // Its refresh family is dead: a fresh login as that device re-enrols it PENDING.
     let (_, _) = login_finish_as(&app, &email, &auth_key, second).await;
