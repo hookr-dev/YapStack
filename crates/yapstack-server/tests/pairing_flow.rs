@@ -662,12 +662,11 @@ async fn the_relay_trusts_no_detached_field() {
     other["device_list"] = serde_json::to_value(&twice).unwrap();
     other["active_devices"] = json!([a.t, n, n]);
     assert_eq!(a.put(&a.tokens, other).await.0, bad_request);
-    let mut without_t = upload.list.clone();
-    without_t.devices.retain(|d| d.client_id != a.t);
-    let mut other = upload.body(proof);
-    other["device_list"] = serde_json::to_value(&without_t).unwrap();
-    other["active_devices"] = json!([n]);
-    assert_eq!(a.put(&a.tokens, other).await.0, StatusCode::FORBIDDEN);
+    // Signed properly, so that only the missing signer refuses it.
+    let mut without_t = a.upload_for(a.t, n, p).await;
+    without_t.list.devices.retain(|d| d.client_id != a.t);
+    let signed = without_t.body(without_t.proof(a.t, a.tenant));
+    assert_eq!(a.put(&a.tokens, signed).await.0, StatusCode::FORBIDDEN);
     // A field missing.
     let mut other = upload.body(proof);
     other.as_object_mut().unwrap().remove("pair_handshake");
@@ -780,10 +779,9 @@ async fn the_paired_device_is_the_only_one_an_upload_makes_active() {
     assert_eq!(r.status(waiting).await.as_deref(), Some("pending"));
     assert_eq!(r.status(n).await, None);
     // Nor itself, which already has a sign-in.
-    let upload = a.upload_for(a.t, a.t, p).await;
-    let mut body = upload.body(upload.proof(a.t, a.tenant));
-    body["device_list"] = serde_json::to_value(a.next_list(&[]).await).unwrap();
-    body["active_devices"] = json!([a.t]);
+    let mut upload = a.upload_for(a.t, a.t, p).await;
+    upload.list = a.next_list(&[]).await;
+    let body = upload.body(upload.proof(a.t, a.tenant));
     assert_eq!(a.put(&a.tokens, body).await.0, StatusCode::FORBIDDEN);
 }
 
@@ -808,7 +806,7 @@ async fn pairing_comes_neither_with_a_removal_nor_from_a_recovering_device() {
 
     // A device on the recovery path (A7) with a permission. Only a hand-made row can hold
     // both: recovery deletes the account's permissions, and only an approved device opens
-    // one. So this checks the refusal itself.
+    // one. Its gate lets it make no device active but itself, which refuses this.
     sqlx::query(
         "UPDATE devices SET status = 'pending', recovery_grant_at = now() WHERE client_id = $1",
     )
@@ -1039,6 +1037,24 @@ async fn the_password_check_has_the_sign_in_limit() {
             .await;
         statuses.push(status);
     }
+    // The one sign-in is limited per address like a password sign-in.
+    let finish = json!({
+        "email": a.email, "session_id": hex::encode(p.session),
+        "client_id": Uuid::new_v4(), "proof": B64.encode([0u8; 64])
+    });
+    let mut finishes = Vec::new();
+    for _ in 0..3 {
+        finishes.push(
+            r.call("POST", "/auth/pair/finish", None, None, finish.clone())
+                .await
+                .0,
+        );
+    }
+    assert_eq!(
+        finishes.last(),
+        Some(&StatusCode::TOO_MANY_REQUESTS),
+        "{finishes:?}"
+    );
     assert_eq!(
         statuses.last(),
         Some(&StatusCode::TOO_MANY_REQUESTS),
@@ -1237,6 +1253,17 @@ async fn pairing_carries_on_after_a_relay_restart() {
         ..a
     };
     assert_eq!(a.finish(n, &p).await.0, StatusCode::OK);
+
+    // An id another account opened before the restart is still refused, though the mailbox
+    // forgot it.
+    let b = r.signup().await;
+    let held = Pairing::new();
+    assert_eq!(b.open(&b.tokens, &held).await, StatusCode::OK);
+    let a = Account {
+        relay: a.r().restarted(),
+        ..a
+    };
+    assert_eq!(a.open(&a.tokens, &held).await, StatusCode::CONFLICT);
 }
 
 /// Each reply can be lost: the device asks again and ends up paired or told why not.

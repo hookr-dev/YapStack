@@ -137,17 +137,16 @@ pub async fn password(
         B64.decode(&req.auth_key)
             .map_err(|_| AppError::BadRequest("auth_key: invalid base64".into()))?,
     );
-    let caller = auth.client_id.ok_or(AppError::Forbidden)?;
+    auth.client_id.ok_or(AppError::Forbidden)?;
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
     let (open,): (bool,) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM pair_permissions \
                         WHERE session_id = $1 AND workspace_id = $2 AND state = 'open' \
-                          AND opener_client_id = $3 AND owner_family = $4 \
+                          AND owner_family = $3 \
                           AND opened_at > now() - interval '10 minutes')",
     )
     .bind(id.as_slice())
     .bind(auth.tenant_id)
-    .bind(caller)
     .bind(auth.sign_in)
     .fetch_one(&mut *tx)
     .await?;
@@ -213,13 +212,16 @@ pub async fn finish(
     .bind(req.client_id)
     .fetch_optional(&mut *tx)
     .await?;
+    // Removing N also deletes its permission, so this is a second check, kept on the sign-in
+    // path in case a later way of ending a device leaves its permission behind.
     let key: [u8; 32] = match device {
         Some((key, status)) if status == "active" => key.try_into().map_err(|_| refused())?,
         _ => return Err(refused()),
     };
     let handshake: Option<(Vec<u8>,)> = sqlx::query_as(
+        // Only an enrolled row names a paired device.
         "SELECT handshake_hash FROM pair_permissions \
-         WHERE session_id = $1 AND workspace_id = $2 AND state = 'enrolled' \
+         WHERE session_id = $1 AND workspace_id = $2 \
            AND paired_client_id = $3 AND enrolled_at > now() - interval '10 minutes' \
          FOR UPDATE",
     )

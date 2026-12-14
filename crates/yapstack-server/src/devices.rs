@@ -386,17 +386,17 @@ impl Enrolment {
             .await?;
         }
 
-        // The caller's open permission, for the sign-in its token names.
+        // The caller's open permission, for the sign-in its token names. A sign-in belongs to
+        // one device, so that is also the device that opened it.
         let opened_at: Option<(chrono::DateTime<chrono::Utc>,)> = sqlx::query_as(
             "SELECT opened_at FROM pair_permissions \
              WHERE session_id = $1 AND workspace_id = $2 AND state = 'open' \
-               AND opener_client_id = $3 AND owner_family = $4 \
+               AND owner_family = $3 \
                AND opened_at > now() - interval '10 minutes' \
              FOR UPDATE",
         )
         .bind(self.session_id.as_slice())
         .bind(auth.tenant_id)
-        .bind(caller)
         .bind(auth.sign_in)
         .fetch_optional(&mut **tx)
         .await?;
@@ -523,8 +523,9 @@ pub async fn put_roster(
         Some((_, true)) => true,
         _ => return Err(AppError::Forbidden),
     };
-    // Pairing adds a device for an approved caller only, and never together with a removal.
-    if enrolment.is_some() && (recovery_bootstrap || !req.revoked_devices.is_empty()) {
+    // Pairing never comes together with a removal. A caller on the recovery path can't pair
+    // either: its gate below lets it make no device active but itself.
+    if enrolment.is_some() && !req.revoked_devices.is_empty() {
         return Err(AppError::Forbidden);
     }
     // Device removal (§15.D) is an ACTIVE caller's action only, never self-directed, a
