@@ -1,0 +1,64 @@
+{
+  "providers": [
+    { "id": "dev-1-openai", "kind": "openai", "label": "OpenAI", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-personal", "enabled": true },
+    { "id": "dev-1-openai-work", "kind": "openai", "label": "OpenAI (work)", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-work", "enabled": true },
+    { "id": "dev-1-ollama", "kind": "custom", "label": "Ollama", "baseUrl": "http://127.0.0.1:11434/v1", "apiKey": "", "enabled": true },
+    { "id": "dev-1-router-off", "kind": "openrouter", "label": "OpenRouter", "baseUrl": "https://openrouter.ai/api/v1", "apiKey": "sk-router", "enabled": false }
+  ],
+  "refs": {
+    "chat": { "kind": "openai", "label": "OpenAI", "model": "gpt-chat" },
+    "actions": { "kind": "openai", "label": "OpenAI", "model": "gpt-actions" },
+    "work": { "kind": "openai", "label": "OpenAI (work)", "model": "gpt-work" },
+    "picked": { "kind": "custom", "label": "Ollama", "model": "llama-picked" },
+    "gone": { "kind": "openai", "label": "OpenAI (personal)", "model": "gpt-gone" },
+    "otherKind": { "kind": "openrouter", "label": "OpenAI", "model": "router-model" },
+    "routerOff": { "kind": "openrouter", "label": "OpenRouter", "model": "router-off" }
+  },
+  "configs": {
+    "both": { "defaultModel": "chat", "usageDefaults": { "actions": "actions", "dictation": "inherit", "insights": "inherit" } },
+    "mainOnly": { "defaultModel": "chat", "usageDefaults": { "actions": "inherit", "dictation": "inherit", "insights": "inherit" } },
+    "none": { "defaultModel": null, "usageDefaults": { "actions": "inherit", "dictation": "inherit", "insights": "inherit" } },
+    "defaultGone": { "defaultModel": "gone", "usageDefaults": { "actions": "inherit", "dictation": "inherit", "insights": "inherit" } },
+    "usageExplicit": { "defaultModel": "chat", "usageDefaults": { "actions": "inherit", "dictation": "work", "insights": "picked" } },
+    "usageGone": { "defaultModel": "chat", "usageDefaults": { "actions": "gone", "dictation": "gone", "insights": "gone" } },
+    "defaultOff": { "defaultModel": "routerOff", "usageDefaults": { "actions": "inherit", "dictation": "inherit", "insights": "inherit" } },
+    "usageOff": { "defaultModel": "chat", "usageDefaults": { "actions": "routerOff", "dictation": "routerOff", "insights": "routerOff" } }
+  },
+  "cases": [
+    { "name": "chat, no override, uses the main default", "config": "both", "request": { "usage": "chat", "override": null }, "expected": { "status": "ready", "source": "main-default", "providerId": "dev-1-openai", "model": "gpt-chat" } },
+    { "name": "chat, an override wins", "config": "both", "request": { "usage": "chat", "override": "picked" }, "expected": { "status": "ready", "source": "override", "providerId": "dev-1-ollama", "model": "llama-picked" } },
+    { "name": "chat, an override with no provider on this device is unavailable, not skipped", "config": "both", "request": { "usage": "chat", "override": "gone" }, "expected": { "status": "unavailable", "source": "override", "reason": "no-provider", "message": "gpt-gone is unavailable: no OpenAI provider named \"OpenAI (personal)\" is set up on this computer. Open Settings → AI to pick a model." } },
+    { "name": "chat, a matching label of another kind does not resolve", "config": "both", "request": { "usage": "chat", "override": "otherKind" }, "expected": { "status": "unavailable", "source": "override", "reason": "no-provider", "message": "router-model is unavailable: no OpenRouter provider named \"OpenAI\" is set up on this computer. Open Settings → AI to pick a model." } },
+    { "name": "chat, an override works with no defaults", "config": "none", "request": { "usage": "chat", "override": "picked" }, "expected": { "status": "ready", "source": "override", "providerId": "dev-1-ollama", "model": "llama-picked" } },
+    { "name": "chat, no override and no default is not set up", "config": "none", "request": { "usage": "chat", "override": null }, "expected": { "status": "unavailable", "source": null, "reason": "not-set-up", "message": "No AI model is set up. Open Settings → AI to choose a default model." } },
+    { "name": "chat, a main default with no provider is unavailable", "config": "defaultGone", "request": { "usage": "chat", "override": null }, "expected": { "status": "unavailable", "source": "main-default", "reason": "no-provider", "message": "gpt-gone is unavailable: no OpenAI provider named \"OpenAI (personal)\" is set up on this computer. Open Settings → AI to pick a model." } },
+
+    { "name": "actions, no override, uses the actions default", "config": "both", "request": { "usage": "actions", "override": null }, "expected": { "status": "ready", "source": "usage-default", "providerId": "dev-1-openai", "model": "gpt-actions" } },
+    { "name": "actions, Use default follows the main default", "config": "mainOnly", "request": { "usage": "actions", "override": null }, "expected": { "status": "ready", "source": "main-default", "providerId": "dev-1-openai", "model": "gpt-chat" } },
+    { "name": "actions, an override wins over the actions default", "config": "both", "request": { "usage": "actions", "override": "picked" }, "expected": { "status": "ready", "source": "override", "providerId": "dev-1-ollama", "model": "llama-picked" } },
+    { "name": "actions, nothing set is not set up", "config": "none", "request": { "usage": "actions", "override": null }, "expected": { "status": "unavailable", "source": null, "reason": "not-set-up", "message": "No AI model is set up. Open Settings → AI to choose a default model." } },
+    { "name": "actions, an unavailable actions default never falls to the main default", "config": "usageGone", "request": { "usage": "actions", "override": null }, "expected": { "status": "unavailable", "source": "usage-default", "reason": "no-provider", "message": "gpt-gone is unavailable: no OpenAI provider named \"OpenAI (personal)\" is set up on this computer. Open Settings → AI to pick a model." } },
+    { "name": "actions, Use default with an unavailable main default is unavailable", "config": "defaultGone", "request": { "usage": "actions", "override": null }, "expected": { "status": "unavailable", "source": "main-default", "reason": "no-provider", "message": "gpt-gone is unavailable: no OpenAI provider named \"OpenAI (personal)\" is set up on this computer. Open Settings → AI to pick a model." } },
+    { "name": "actions, an actions default whose provider is off never falls to the main default", "config": "usageOff", "request": { "usage": "actions", "override": null }, "expected": { "status": "unavailable", "source": "usage-default", "reason": "provider-off", "message": "router-off is unavailable: OpenRouter is turned off. Turn it on in Settings → AI, or pick another model." } },
+
+    { "name": "dictation, a slot that is off sends nothing, even with defaults set", "config": "both", "request": { "usage": "dictation", "choice": "off" }, "expected": { "status": "off" } },
+    { "name": "dictation, a slot that is off sends nothing with no defaults", "config": "none", "request": { "usage": "dictation", "choice": "off" }, "expected": { "status": "off" } },
+    { "name": "dictation, a slot with a model uses it", "config": "both", "request": { "usage": "dictation", "choice": "picked" }, "expected": { "status": "ready", "source": "item", "providerId": "dev-1-ollama", "model": "llama-picked" } },
+    { "name": "dictation, a second account of the same kind resolves by its label", "config": "both", "request": { "usage": "dictation", "choice": "work" }, "expected": { "status": "ready", "source": "item", "providerId": "dev-1-openai-work", "model": "gpt-work" } },
+    { "name": "dictation, Use default follows the dictation default", "config": "usageExplicit", "request": { "usage": "dictation", "choice": "inherit" }, "expected": { "status": "ready", "source": "usage-default", "providerId": "dev-1-openai-work", "model": "gpt-work" } },
+    { "name": "dictation, Use default follows the main default when the dictation default does", "config": "mainOnly", "request": { "usage": "dictation", "choice": "inherit" }, "expected": { "status": "ready", "source": "main-default", "providerId": "dev-1-openai", "model": "gpt-chat" } },
+    { "name": "dictation, Use default with nothing set is not set up", "config": "none", "request": { "usage": "dictation", "choice": "inherit" }, "expected": { "status": "unavailable", "source": null, "reason": "not-set-up", "message": "No AI model is set up. Open Settings → AI to choose a default model." } },
+    { "name": "dictation, a slot model with no provider is unavailable", "config": "both", "request": { "usage": "dictation", "choice": "gone" }, "expected": { "status": "unavailable", "source": "item", "reason": "no-provider", "message": "gpt-gone is unavailable: no OpenAI provider named \"OpenAI (personal)\" is set up on this computer. Open Settings → AI to pick a model." } },
+    { "name": "dictation, a slot model whose provider is off is unavailable while other providers are on", "config": "both", "request": { "usage": "dictation", "choice": "routerOff" }, "expected": { "status": "unavailable", "source": "item", "reason": "provider-off", "message": "router-off is unavailable: OpenRouter is turned off. Turn it on in Settings → AI, or pick another model." } },
+    { "name": "dictation, a dictation default whose provider is off never falls to the main default", "config": "usageOff", "request": { "usage": "dictation", "choice": "inherit" }, "expected": { "status": "unavailable", "source": "usage-default", "reason": "provider-off", "message": "router-off is unavailable: OpenRouter is turned off. Turn it on in Settings → AI, or pick another model." } },
+    { "name": "dictation, an unavailable dictation default never falls to the main default", "config": "usageGone", "request": { "usage": "dictation", "choice": "inherit" }, "expected": { "status": "unavailable", "source": "usage-default", "reason": "no-provider", "message": "gpt-gone is unavailable: no OpenAI provider named \"OpenAI (personal)\" is set up on this computer. Open Settings → AI to pick a model." } },
+
+    { "name": "insights, an Insight with a model uses it", "config": "both", "request": { "usage": "insights", "choice": "picked" }, "expected": { "status": "ready", "source": "item", "providerId": "dev-1-ollama", "model": "llama-picked" } },
+    { "name": "insights, Use default follows the insights default", "config": "usageExplicit", "request": { "usage": "insights", "choice": "inherit" }, "expected": { "status": "ready", "source": "usage-default", "providerId": "dev-1-ollama", "model": "llama-picked" } },
+    { "name": "insights, Use default follows the main default", "config": "mainOnly", "request": { "usage": "insights", "choice": "inherit" }, "expected": { "status": "ready", "source": "main-default", "providerId": "dev-1-openai", "model": "gpt-chat" } },
+    { "name": "insights, Use default with nothing set is not set up", "config": "none", "request": { "usage": "insights", "choice": "inherit" }, "expected": { "status": "unavailable", "source": null, "reason": "not-set-up", "message": "No AI model is set up. Open Settings → AI to choose a default model." } },
+    { "name": "insights, an Insight model with no provider is unavailable", "config": "both", "request": { "usage": "insights", "choice": "gone" }, "expected": { "status": "unavailable", "source": "item", "reason": "no-provider", "message": "gpt-gone is unavailable: no OpenAI provider named \"OpenAI (personal)\" is set up on this computer. Open Settings → AI to pick a model." } },
+    { "name": "insights, an insights default whose provider is off never falls to the main default", "config": "usageOff", "request": { "usage": "insights", "choice": "inherit" }, "expected": { "status": "unavailable", "source": "usage-default", "reason": "provider-off", "message": "router-off is unavailable: OpenRouter is turned off. Turn it on in Settings → AI, or pick another model." } },
+    { "name": "insights, an unavailable insights default never falls to the main default", "config": "usageGone", "request": { "usage": "insights", "choice": "inherit" }, "expected": { "status": "unavailable", "source": "usage-default", "reason": "no-provider", "message": "gpt-gone is unavailable: no OpenAI provider named \"OpenAI (personal)\" is set up on this computer. Open Settings → AI to pick a model." } }
+  ]
+}

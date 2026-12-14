@@ -95,7 +95,7 @@ export function DictationHistoryList() {
       <button
         className="rounded-md p-1 text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
         onClick={() => setListFilter({ type: "all" })}
-        aria-label="Back to All Notes"
+        aria-label="Back"
       >
         <ArrowLeft className="h-4 w-4" />
       </button>
@@ -125,7 +125,7 @@ export function DictationHistoryList() {
             No dictation history yet
           </p>
           <p className="text-center text-xs text-muted-foreground/60">
-            Use a dictation keybind to start recording
+            Press a dictation shortcut to start.
           </p>
         </div>
       </div>
@@ -138,7 +138,7 @@ export function DictationHistoryList() {
         <AlertDialogHeader>
           <AlertDialogTitle>Clear dictation history?</AlertDialogTitle>
           <AlertDialogDescription>
-            This will permanently delete all dictation history entries. This action cannot be undone.
+            This can't be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

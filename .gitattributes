@@ -1,3 +1,5 @@
+# Built into yapstack-mcp and served as is, so Windows builds must not get CRLF.
+crates/yapstack-mcp/skill/*.md text eol=lf
 # Relays compare the bytes of a migration with the ones they applied, and a container runs the
 # scripts, so both stay the same on a Windows checkout.
 *.sql text eol=lf

@@ -95,18 +95,16 @@ pub async fn presign(
         tx.commit().await?;
 
         // HEAD object storage to tell a genuinely-published snapshot apart from a row whose
-        // direct PUT died. Uncertainty (a HEAD error) errs toward absent → re-upload, never
-        // a phantom `done`.
+        // direct PUT died. A HEAD error leaves that unknown: re-uploading the same bytes is
+        // harmless, but replacing a snapshot that may be there is not.
         let existing_key =
             storage::snapshot_object_key(auth.tenant_id, &hex::encode(&existing_hash));
-        let existing_present = storage::object_exists(cfg, &existing_key)
-            .await
-            .unwrap_or_default();
+        let existing_present = storage::object_exists(cfg, &existing_key).await;
 
         let existing_size = existing_size.max(0) as u64;
 
         if existing_hash == hash {
-            if existing_present {
+            if matches!(existing_present, Ok(true)) {
                 // Idempotent: the exact generation+hash is already published.
                 return Ok(Json(SnapshotPresignResponse {
                     already_exists: true,
@@ -128,7 +126,7 @@ pub async fn presign(
         }
 
         // Hash CHANGE for the same generation.
-        if existing_present {
+        if existing_present? {
             // A genuinely-published snapshot already occupies this generation.
             return Err(AppError::Conflict(
                 "snapshot generation already published with a different hash".into(),

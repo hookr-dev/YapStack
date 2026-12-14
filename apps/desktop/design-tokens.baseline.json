@@ -1,0 +1,266 @@
+{
+  "$comment": "Frozen: every token and its values as main shipped them at the design-system lock (80f6a6d). design-tokens.test.ts lets a manifest entry omit why and decision only when it matches this list exactly. Never edit this file; a changed or new token carries a why and a decision in the manifest instead.",
+  "tokens": {
+    "--radius-sm": {
+      "@theme inline": "calc(var(--radius) - 4px)"
+    },
+    "--radius-md": {
+      "@theme inline": "calc(var(--radius) - 2px)"
+    },
+    "--radius-lg": {
+      "@theme inline": "var(--radius)"
+    },
+    "--radius-xl": {
+      "@theme inline": "calc(var(--radius) + 4px)"
+    },
+    "--radius-2xl": {
+      "@theme inline": "calc(var(--radius) + 8px)"
+    },
+    "--radius-3xl": {
+      "@theme inline": "calc(var(--radius) + 12px)"
+    },
+    "--radius-4xl": {
+      "@theme inline": "calc(var(--radius) + 16px)"
+    },
+    "--color-background": {
+      "@theme inline": "var(--background)"
+    },
+    "--color-foreground": {
+      "@theme inline": "var(--foreground)"
+    },
+    "--color-card": {
+      "@theme inline": "var(--card)"
+    },
+    "--color-card-foreground": {
+      "@theme inline": "var(--card-foreground)"
+    },
+    "--color-popover": {
+      "@theme inline": "var(--popover)"
+    },
+    "--color-popover-foreground": {
+      "@theme inline": "var(--popover-foreground)"
+    },
+    "--color-primary": {
+      "@theme inline": "var(--primary)"
+    },
+    "--color-primary-foreground": {
+      "@theme inline": "var(--primary-foreground)"
+    },
+    "--color-secondary": {
+      "@theme inline": "var(--secondary)"
+    },
+    "--color-secondary-foreground": {
+      "@theme inline": "var(--secondary-foreground)"
+    },
+    "--color-muted": {
+      "@theme inline": "var(--muted)"
+    },
+    "--color-muted-foreground": {
+      "@theme inline": "var(--muted-foreground)"
+    },
+    "--color-accent": {
+      "@theme inline": "var(--accent)"
+    },
+    "--color-accent-foreground": {
+      "@theme inline": "var(--accent-foreground)"
+    },
+    "--color-destructive": {
+      "@theme inline": "var(--destructive)"
+    },
+    "--color-border": {
+      "@theme inline": "var(--border)"
+    },
+    "--color-input": {
+      "@theme inline": "var(--input)"
+    },
+    "--color-ring": {
+      "@theme inline": "var(--ring)"
+    },
+    "--color-chart-1": {
+      "@theme inline": "var(--chart-1)"
+    },
+    "--color-chart-2": {
+      "@theme inline": "var(--chart-2)"
+    },
+    "--color-chart-3": {
+      "@theme inline": "var(--chart-3)"
+    },
+    "--color-chart-4": {
+      "@theme inline": "var(--chart-4)"
+    },
+    "--color-chart-5": {
+      "@theme inline": "var(--chart-5)"
+    },
+    "--color-sidebar": {
+      "@theme inline": "var(--sidebar)"
+    },
+    "--color-sidebar-foreground": {
+      "@theme inline": "var(--sidebar-foreground)"
+    },
+    "--color-sidebar-primary": {
+      "@theme inline": "var(--sidebar-primary)"
+    },
+    "--color-sidebar-primary-foreground": {
+      "@theme inline": "var(--sidebar-primary-foreground)"
+    },
+    "--color-sidebar-accent": {
+      "@theme inline": "var(--sidebar-accent)"
+    },
+    "--color-sidebar-accent-foreground": {
+      "@theme inline": "var(--sidebar-accent-foreground)"
+    },
+    "--color-sidebar-border": {
+      "@theme inline": "var(--sidebar-border)"
+    },
+    "--color-sidebar-ring": {
+      "@theme inline": "var(--sidebar-ring)"
+    },
+    "--radius": {
+      ":root": "0.625rem"
+    },
+    "--background": {
+      ":root": "oklch(0.97 0.008 65)",
+      ".dark": "oklch(0.16 0.003 60)"
+    },
+    "--foreground": {
+      ":root": "oklch(0.22 0.010 65)",
+      ".dark": "oklch(0.96 0.003 60)"
+    },
+    "--card": {
+      ":root": "oklch(0.985 0.006 65)",
+      ".dark": "oklch(0.20 0.003 60)"
+    },
+    "--card-foreground": {
+      ":root": "oklch(0.22 0.010 65)",
+      ".dark": "oklch(0.96 0.003 60)"
+    },
+    "--popover": {
+      ":root": "oklch(0.985 0.006 65)",
+      ".dark": "oklch(0.20 0.003 60)"
+    },
+    "--popover-foreground": {
+      ":root": "oklch(0.22 0.010 65)",
+      ".dark": "oklch(0.96 0.003 60)"
+    },
+    "--primary": {
+      ":root": "oklch(0.22 0.010 65)",
+      ".dark": "oklch(0.78 0.14 65)"
+    },
+    "--primary-foreground": {
+      ":root": "oklch(0.98 0.006 65)",
+      ".dark": "oklch(0.18 0.003 60)"
+    },
+    "--secondary": {
+      ":root": "oklch(0.93 0.012 65)",
+      ".dark": "oklch(0.24 0.003 60)"
+    },
+    "--secondary-foreground": {
+      ":root": "oklch(0.22 0.010 65)",
+      ".dark": "oklch(0.96 0.003 60)"
+    },
+    "--muted": {
+      ":root": "oklch(0.94 0.010 65)",
+      ".dark": "oklch(0.24 0.003 60)"
+    },
+    "--muted-foreground": {
+      ":root": "oklch(0.50 0.012 65)",
+      ".dark": "oklch(0.68 0.004 60)"
+    },
+    "--accent": {
+      ":root": "oklch(0.91 0.014 65)",
+      ".dark": "oklch(0.26 0.004 60)"
+    },
+    "--accent-foreground": {
+      ":root": "oklch(0.22 0.010 65)",
+      ".dark": "oklch(0.96 0.003 60)"
+    },
+    "--destructive": {
+      ":root": "oklch(0.577 0.245 27.325)",
+      ".dark": "oklch(0.704 0.191 22.216)"
+    },
+    "--border": {
+      ":root": "oklch(0.87 0.012 65)",
+      ".dark": "oklch(0.30 0.004 60 / 60%)"
+    },
+    "--input": {
+      ":root": "oklch(0.88 0.010 65)",
+      ".dark": "oklch(0.30 0.004 60 / 70%)"
+    },
+    "--ring": {
+      ":root": "oklch(0.68 0.15 65)",
+      ".dark": "oklch(0.78 0.14 65)"
+    },
+    "--chart-1": {
+      ":root": "oklch(0.68 0.15 65)",
+      ".dark": "oklch(0.78 0.14 65)"
+    },
+    "--chart-2": {
+      ":root": "oklch(0.62 0.10 200)",
+      ".dark": "oklch(0.70 0.10 200)"
+    },
+    "--chart-3": {
+      ":root": "oklch(0.60 0.13 20)",
+      ".dark": "oklch(0.68 0.13 20)"
+    },
+    "--chart-4": {
+      ":root": "oklch(0.62 0.08 150)",
+      ".dark": "oklch(0.68 0.08 150)"
+    },
+    "--chart-5": {
+      ":root": "oklch(0.50 0.012 65)",
+      ".dark": "oklch(0.68 0.004 60)"
+    },
+    "--sidebar": {
+      ":root": "oklch(0.945 0.012 65)",
+      ".dark": "oklch(0.18 0.003 60)"
+    },
+    "--sidebar-foreground": {
+      ":root": "oklch(0.22 0.010 65)",
+      ".dark": "oklch(0.96 0.003 60)"
+    },
+    "--sidebar-primary": {
+      ":root": "oklch(0.22 0.010 65)",
+      ".dark": "oklch(0.78 0.14 65)"
+    },
+    "--sidebar-primary-foreground": {
+      ":root": "oklch(0.98 0.006 65)",
+      ".dark": "oklch(0.18 0.003 60)"
+    },
+    "--sidebar-accent": {
+      ":root": "oklch(0.91 0.014 65)",
+      ".dark": "oklch(0.26 0.004 60)"
+    },
+    "--sidebar-accent-foreground": {
+      ":root": "oklch(0.22 0.010 65)",
+      ".dark": "oklch(0.96 0.003 60)"
+    },
+    "--sidebar-border": {
+      ":root": "oklch(0.87 0.012 65)",
+      ".dark": "oklch(0.30 0.004 60 / 60%)"
+    },
+    "--sidebar-ring": {
+      ":root": "oklch(0.68 0.15 65)",
+      ".dark": "oklch(0.78 0.14 65)"
+    },
+    "--tt-color-highlight-yellow": {
+      ":root": "#fef3a3",
+      ".dark": "#6b5a1c"
+    },
+    "--tt-color-highlight-green": {
+      ":root": "#d4f5dd",
+      ".dark": "#1f5536"
+    },
+    "--tt-color-highlight-blue": {
+      ":root": "#d4ebff",
+      ".dark": "#1f3f66"
+    },
+    "--tt-color-highlight-purple": {
+      ":root": "#ecd9ff",
+      ".dark": "#4a2a6e"
+    },
+    "--tt-color-highlight-red": {
+      ":root": "#ffd6d4",
+      ".dark": "#6b2a26"
+    }
+  }
+}

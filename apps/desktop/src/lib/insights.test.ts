@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   buildInsight,
-  shouldShowInsightOverlay,
+  shouldShowInsight,
   resolveTriggerConfig,
   evaluateTrigger,
   describeTrigger,
@@ -25,12 +25,12 @@ function config(overrides: Partial<TriggerConfig> = {}): TriggerConfig {
   return { ...TRIGGER_PRESETS.balanced, ...overrides };
 }
 
-describe("shouldShowInsightOverlay", () => {
+describe("shouldShowInsight", () => {
   const slot = insight({ id: "a" });
 
   it("shows when feature on, session live, and the Current Insight exists", () => {
     expect(
-      shouldShowInsightOverlay({
+      shouldShowInsight({
         enabled: true,
         liveTranscriptionActive: true,
         currentInsightId: "a",
@@ -41,7 +41,7 @@ describe("shouldShowInsightOverlay", () => {
 
   it("hides when the feature is off", () => {
     expect(
-      shouldShowInsightOverlay({
+      shouldShowInsight({
         enabled: false,
         liveTranscriptionActive: true,
         currentInsightId: "a",
@@ -52,7 +52,7 @@ describe("shouldShowInsightOverlay", () => {
 
   it("hides when no session is live", () => {
     expect(
-      shouldShowInsightOverlay({
+      shouldShowInsight({
         enabled: true,
         liveTranscriptionActive: false,
         currentInsightId: "a",
@@ -63,7 +63,7 @@ describe("shouldShowInsightOverlay", () => {
 
   it("hides when there is no Current Insight", () => {
     expect(
-      shouldShowInsightOverlay({
+      shouldShowInsight({
         enabled: true,
         liveTranscriptionActive: true,
         currentInsightId: null,
@@ -76,7 +76,7 @@ describe("shouldShowInsightOverlay", () => {
   // currentInsightId; the gate must hide rather than keep a stale overlay.
   it("hides when the Current Insight no longer exists in slots", () => {
     expect(
-      shouldShowInsightOverlay({
+      shouldShowInsight({
         enabled: true,
         liveTranscriptionActive: true,
         currentInsightId: "gone",

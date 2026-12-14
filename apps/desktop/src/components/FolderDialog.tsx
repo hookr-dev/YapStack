@@ -2,7 +2,6 @@ import { useState, useEffect } from "react";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -84,16 +83,11 @@ export function FolderDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>
             {mode === "create" ? "New Folder" : "Edit Folder"}
           </DialogTitle>
-          <DialogDescription className="sr-only">
-            {mode === "create"
-              ? "Create a new folder with a name, optional icon, color, and description."
-              : "Edit this folder's name, icon, color, and description."}
-          </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
@@ -238,7 +232,7 @@ export function FolderDialog({
               <span className="text-muted-foreground/60">(optional)</span>
             </label>
             <Textarea
-              placeholder="Add context for AI chat..."
+              placeholder="e.g. Weekly product syncs with the design team"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={5}
