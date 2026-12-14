@@ -154,4 +154,10 @@ impl SyncError {
     pub fn is_network(&self) -> bool {
         matches!(self, SyncError::Network(_))
     }
+
+    /// True when the relay answered 403.
+    #[must_use]
+    pub fn is_forbidden(&self) -> bool {
+        matches!(self, SyncError::Http(e) if e.status() == Some(reqwest::StatusCode::FORBIDDEN))
+    }
 }

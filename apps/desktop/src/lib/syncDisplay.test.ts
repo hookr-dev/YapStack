@@ -48,6 +48,21 @@ function derive(partial: Partial<SyncDisplayInput>): ReturnType<typeof deriveSyn
   });
 }
 
+describe("deriveSyncDisplay — a device removed from the account (§5.7)", () => {
+  const peer = { fingerprint: "PEER", isSelf: false, pending: true, label: "Laptop", platform: null };
+
+  it("says only that, whatever else the status or the probe reports", () => {
+    for (const partial of [
+      { status: status({ removed: true }) },
+      { status: status({ removed: true, roster: [peer] }) },
+      { status: status({ removed: true, phase: "auth_expired", lastError: "403" }) },
+      { status: status({ removed: true }), conn: { kind: "not-a-relay" } as RelayConnState },
+    ]) {
+      expect(derive(partial)).toMatchObject({ state: "removed", tone: "attention" });
+    }
+  });
+});
+
 describe("deriveSyncDisplay — device approval ceremony (§7.5)", () => {
   const self = { fingerprint: "SELF", isSelf: true, pending: false, label: null, platform: null };
   const peer = { fingerprint: "PEER", isSelf: false, pending: true, label: "Laptop", platform: null };

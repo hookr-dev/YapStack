@@ -3460,7 +3460,11 @@ fn spawn_sse_subscriber(
             // drain-health surface discipline). `connected` tracks the last emitted state.
             let mut connected = false;
 
-            while !stop.load(Ordering::SeqCst) {
+            loop {
+                rt.block_on(hold_while_removed(&stop));
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 // Reload the freshest persisted bearer before each (re)connect: the drain
                 // rotates + persists the access token on refresh, and a long-lived stream
                 // established under an old token must reconnect under the new one. Never
@@ -3474,7 +3478,8 @@ fn spawn_sse_subscriber(
                 // Race the (long-lived) stream against the shutdown flag so teardown is prompt:
                 // on stop, the select drops the `stream_wakeups` future, which drops the reqwest
                 // stream and closes the connection — otherwise `join()` would block until the
-                // relay closed a keep-alive stream (possibly never). `None` = shutdown requested.
+                // relay closed a keep-alive stream (possibly never). `None` = shutdown requested, or
+                // this device was removed.
                 let result = rt.block_on(async {
                     tokio::select! {
                         r = yapstack_sync::transport::stream_wakeups(
@@ -3484,7 +3489,7 @@ fn spawn_sse_subscriber(
                             on_sse_wake,
                         ) => Some(r),
                         () = async {
-                            while !stop.load(Ordering::SeqCst) {
+                            while !stop.load(Ordering::SeqCst) && !REMOVED.get() {
                                 tokio::time::sleep(Duration::from_millis(250)).await;
                             }
                         } => None,
@@ -3493,7 +3498,7 @@ fn spawn_sse_subscriber(
 
                 let result = match result {
                     Some(r) => r,
-                    None => break, // shutdown requested mid-stream
+                    None => continue,
                 };
                 if stop.load(Ordering::SeqCst) {
                     break;
@@ -3896,6 +3901,65 @@ static VERSION_ADVISORY: PubCell<Option<VersionAdvisory>> = PubCell::new();
 static RELAY_CAPABILITY: PubCell<Option<yapstack_common::sync::SyncCapabilityLevels>> =
     PubCell::new();
 
+/// Whether the relay's latest device list says another device removed this one. The lanes hold
+/// still while it does. Never saved: a wrong list lasts until the next one, or a restart.
+static REMOVED: PubCell<bool> = PubCell::new();
+
+/// How often a held drain asks for the device list again.
+const REMOVED_RECHECK: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
+/// Take what a fresh device list says about this device, and hold or resume the lanes.
+fn note_if_removed(devices: &[DeviceInfo], client_id: Uuid) -> bool {
+    let removed = devices
+        .iter()
+        .any(|d| d.client_id == client_id && d.status == "revoked");
+    if REMOVED.set_if_changed(removed) {
+        tracing::info!(
+            removed,
+            "sync: the relay's device list changed for this device"
+        );
+        drain_wake().notify_one();
+    }
+    removed
+}
+
+/// Ask the relay whether this device was removed.
+async fn check_if_removed() -> Result<bool, String> {
+    let Some(session) = load_session()? else {
+        return Ok(false);
+    };
+    let list = devices_renewing(&session).await?;
+    Ok(note_if_removed(&list.devices, session.client_id))
+}
+
+/// Keep the SSE lane still while this device is removed, or until it must stop. Waits on the
+/// lane's runtime, which also closes the stream it just dropped.
+async fn hold_while_removed(stop: &AtomicBool) {
+    while REMOVED.get() && !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Keep the drain still while this device is removed, asking for the device list now and then
+/// in case that was wrong. `Err` when the sign-in can't be renewed either.
+async fn hold_drain_while_removed(stop: &AtomicBool) -> Result<(), String> {
+    let mut recheck = tokio::time::Instant::now() + REMOVED_RECHECK;
+    while REMOVED.get() && !stop.load(Ordering::SeqCst) {
+        tokio::select! {
+            () = drain_wake().notified() => {}
+            () = tokio::time::sleep_until(recheck) => {
+                match check_if_removed().await {
+                    Err(e) if e == SIGN_IN_EXPIRED => return Err(e),
+                    Err(e) => tracing::debug!("sync drain: device list: {e}"),
+                    Ok(_) => {}
+                }
+                recheck = tokio::time::Instant::now() + REMOVED_RECHECK;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Clear every lane's published state, so a status poll never shows what a stopped drain,
 /// uploader or cleared session last published. The relay levels are replaced by
 /// `relay_capability` in the same step: a starting drain passes the floor persisted for its
@@ -3910,6 +3974,7 @@ fn reset_published_lane_state(
     RELAY_CAPABILITY.set(relay_capability);
     VERSION_ADVISORY.reset();
     AUDIO_LANE.reset();
+    REMOVED.reset();
 }
 
 /// The levels persisted for `workspace` in the DB at `path`, or `None` when there are none
@@ -4375,20 +4440,26 @@ const APPLIED_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// [`APPLIED_PROGRESS_INTERVAL`] (the store debounces on top). `quarantined`/`replayed` are 0
 /// because neither is known until the cycle ends; the end-of-cycle emit carries the real
 /// totals. Runs on the drain thread between merge transactions, so it must stay cheap.
-fn applied_progress_emitter(app: &tauri::AppHandle) -> impl FnMut(u64) + '_ {
+fn applied_progress_emitter(announce: &impl Fn(SyncAppliedEvent)) -> impl FnMut(u64) + '_ {
     let mut last = Instant::now();
     move |applied| {
         if last.elapsed() < APPLIED_PROGRESS_INTERVAL {
             return;
         }
         last = Instant::now();
-        let ev = SyncAppliedEvent {
+        announce(SyncAppliedEvent {
             applied: applied as usize,
             quarantined: 0,
             replayed: 0,
-        };
+        });
+    }
+}
+
+/// How a running drain tells the frontend that a merge landed.
+fn applied_announcer(app: tauri::AppHandle) -> impl Fn(SyncAppliedEvent) + Send + 'static {
+    move |ev| {
         if let Err(e) = app.emit(SYNC_APPLIED_EVENT, ev) {
-            tracing::warn!("sync drain: progress emit {SYNC_APPLIED_EVENT} failed: {e}");
+            tracing::warn!("sync drain: emit {SYNC_APPLIED_EVENT} failed: {e}");
         }
     }
 }
@@ -4485,7 +4556,7 @@ pub fn start_drain_if_enabled(
         return;
     }
     match spawn_drain(
-        app.clone(),
+        applied_announcer(app.clone()),
         live_db.to_path_buf(),
         session.server_url,
         session.bearer,
@@ -4511,7 +4582,7 @@ pub fn start_drain_if_enabled(
 // `sync://applied` on; grouping these into a struct would not aid clarity here.
 #[allow(clippy::too_many_arguments)]
 fn spawn_drain(
-    app: tauri::AppHandle,
+    announce: impl Fn(SyncAppliedEvent) + Send + 'static,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
@@ -4739,6 +4810,15 @@ fn spawn_drain(
             }
 
             while !stop.load(Ordering::SeqCst) {
+                if let Err(e) = rt.block_on(hold_drain_while_removed(&stop)) {
+                    expire_session_terminally();
+                    tracing::warn!("sync drain: this device was removed; stopping drain ({e})");
+                    break;
+                }
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+
                 // R12: BEFORE the (possibly long, multi-page) drain, publish the catching-up
                 // state if the last-known tip already says we are behind on the PULL. Without
                 // this, a big catch-up pull would leave the UI on the PRIOR state (e.g. a stale
@@ -4772,7 +4852,7 @@ fn spawn_drain(
                     &DRAIN_PROGRESS,
                     last_server_max,
                     &mut recovery_tip,
-                    applied_progress_emitter(&app),
+                    applied_progress_emitter(&announce),
                 );
                 let mut report =
                     match rt.block_on(outbox::drain_once_with_progress(
@@ -4904,9 +4984,7 @@ fn spawn_drain(
                 // Best-effort emit — a missing webview (not yet mounted) must never wedge the
                 // drain, exactly like `device_broker`'s `devices-changed`.
                 if let Some(ev) = applied_event_for(&report) {
-                    if let Err(e) = app.emit(SYNC_APPLIED_EVENT, ev) {
-                        tracing::warn!("sync drain: emit {SYNC_APPLIED_EVENT} failed: {e}");
-                    }
+                    announce(ev);
                 }
 
                 // ADR 0006 §5: the capability notice for lane status (update required, held
@@ -4942,10 +5020,18 @@ fn spawn_drain(
                     last_min_client_version.as_deref(),
                 ));
 
+                // A refusal can mean this device was removed. Only the device list can tell.
+                let removed = report.is_forbidden()
+                    && rt.block_on(check_if_removed()).unwrap_or_else(|e| {
+                        tracing::debug!("sync drain: device list: {e}");
+                        false
+                    });
+
                 // F2: surface the tolerated push/pull transport errors via the existing
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
                 match reportable_error(&report) {
+                    _ if removed => consecutive_errors = 0,
                     // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
                     // R3: a transport-layer CONNECTIVITY failure (typed
@@ -5256,7 +5342,7 @@ fn spawn_audio_uploader(
                 // poll or the changeset lane). Between blobs, reload the shared bearer only
                 // when it is near expiry — never refresh (rotate) it here.
                 loop {
-                    if stop.load(Ordering::SeqCst) {
+                    if stop.load(Ordering::SeqCst) || REMOVED.get() {
                         break;
                     }
                     if access_token_stale(&current_bearer, 60) {
@@ -5869,8 +5955,17 @@ const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 /// [`http_get_devices`], first renewing an expired sign-in if sync is off. Once sync is on its
 /// drain does that, but a device can wait for approval much longer than an access token lasts.
 async fn devices_for_status(session: &Session) -> Result<DevicesResponse, String> {
+    if session.sync_enabled {
+        http_get_devices(session).await
+    } else {
+        devices_renewing(session).await
+    }
+}
+
+/// [`http_get_devices`], renewing the sign-in if it expired.
+async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
     match http_get_devices(session).await {
-        Err(e) if !session.sync_enabled && e.starts_with("relay error 401") => {
+        Err(e) if e.starts_with("relay error 401") => {
             let bearer = refresh_access_token().await.map_err(|e| match e {
                 RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
                 RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
@@ -5997,7 +6092,6 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     let audio = AUDIO_LANE.get();
     let mut roster = Vec::new();
     let mut last_error = None;
-    let mut removed = false;
     let mut fingerprints: std::collections::HashMap<Uuid, String> =
         std::collections::HashMap::new();
     match devices_for_status(session).await {
@@ -6008,13 +6102,11 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                 CAPABILITY_RESETS.request_raise_backoff_reset();
                 drain_wake().notify_one();
             }
+            note_if_removed(&devs.devices, session.client_id);
             for d in devs.devices {
                 // A REVOKED row (§15.D) is not a device tile: removed peers vanish from
                 // the list; a removed SELF is surfaced as a distinct flag instead.
                 if d.status == "revoked" {
-                    if d.client_id == session.client_id {
-                        removed = true;
-                    }
                     continue;
                 }
                 let pk = B64.decode(d.ed25519_pub.as_bytes()).unwrap_or_default();
@@ -6053,7 +6145,10 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     // push was in flight). auth_expired / failing keep their T023 treatment (they take
     // precedence over syncing — an expired session is not "syncing").
     let progress = DRAIN_PROGRESS.get();
+    let removed = REMOVED.get();
     let (phase, last_error) = match DRAIN_HEALTH.get() {
+        // Being removed explains everything else that fails.
+        _ if removed => (connected_phase, None),
         _ if last_error.as_deref() == Some(SIGN_IN_EXPIRED) => {
             ("auth_expired".to_string(), last_error)
         }
@@ -6605,7 +6700,7 @@ pub async fn sync_enable(
                 .ok_or_else(|| STOPPED_MEANWHILE.to_string())?;
             reconcile_account_binding(&db_path, current.tenant_id)?;
             let mut drain = spawn_drain(
-                app,
+                applied_announcer(app),
                 db_path,
                 current.server_url.clone(),
                 current.bearer.clone(),
@@ -10231,9 +10326,51 @@ mod tests {
 
     /// A device waiting for approval past its access token's life, against a relay that
     /// spends a refresh token on use and ends the session when a spent one comes back.
+    /// Held by tests that run the lanes or use the signed-in session: both are shared by the
+    /// whole process.
+    static LANES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Where those tests keep the signed-in session, instead of the owner's.
+    fn use_test_store() {
+        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+        let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+        DEV_STORE_DIR.get_or_init(|| dir.path().to_path_buf());
+        assert_eq!(DEV_STORE_DIR.get().unwrap(), dir.path());
+    }
+
+    /// One request: its head in lower case, and its body.
+    fn read_request(sock: &mut std::io::BufReader<std::net::TcpStream>) -> (String, String) {
+        use std::io::{BufRead, Read};
+        let (mut head, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            if sock.read_line(&mut line).unwrap() <= 2 {
+                break;
+            }
+            let line = line.to_lowercase();
+            if let Some(n) = line.strip_prefix("content-length:") {
+                length = n.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+        }
+        let mut body = vec![0; length];
+        sock.read_exact(&mut body).unwrap();
+        (head, String::from_utf8(body).unwrap())
+    }
+
+    fn write_reply(sock: &mut std::net::TcpStream, status: &str, body: &str) {
+        use std::io::Write;
+        let _ = write!(
+            sock,
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
     mod waiting_for_approval {
-        use super::super::*;
-        use std::io::{BufRead, BufReader, Read, Write};
+        use super::*;
+        use std::io::BufReader;
         use std::net::TcpListener;
 
         #[derive(Default)]
@@ -10260,21 +10397,7 @@ mod tests {
                 let mut unanswered = Vec::new();
                 for sock in listener.incoming() {
                     let mut sock = BufReader::new(sock.unwrap());
-                    let (mut head, mut length) = (String::new(), 0);
-                    loop {
-                        let mut line = String::new();
-                        if sock.read_line(&mut line).unwrap() <= 2 {
-                            break;
-                        }
-                        let line = line.to_lowercase();
-                        if let Some(n) = line.strip_prefix("content-length:") {
-                            length = n.trim().parse().unwrap();
-                        }
-                        head.push_str(&line);
-                    }
-                    let mut body = vec![0; length];
-                    sock.read_exact(&mut body).unwrap();
-                    let body = String::from_utf8(body).unwrap();
+                    let (head, body) = read_request(&mut sock);
                     let mut relay = shared.lock().unwrap();
                     let renewing = head.starts_with("post /auth/refresh");
                     if renewing && relay.silent {
@@ -10318,12 +10441,7 @@ mod tests {
                         Some(json) => ("200 OK", json.to_string()),
                         None => ("401 Unauthorized", "{}".to_string()),
                     };
-                    let _ = write!(
-                        sock.get_mut(),
-                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
-                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
+                    write_reply(sock.get_mut(), status, &body);
                 }
             });
             (url, relay)
@@ -10332,8 +10450,8 @@ mod tests {
         /// One test, because the signed-in session is shared by the whole process.
         #[tokio::test]
         async fn the_sign_in_is_renewed_so_approval_is_noticed_and_sync_can_start() {
-            let dir = tempfile::tempdir().unwrap();
-            DEV_STORE_DIR.set(dir.path().to_path_buf()).unwrap();
+            let _lanes = LANES.lock().await;
+            use_test_store();
             let me = Uuid::from_u128(7);
             let sign_in = |url: String| {
                 let session = Session {
@@ -10447,10 +10565,307 @@ mod tests {
         }
     }
 
+    mod removed_device {
+        use super::*;
+        use std::io::{BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        /// What the relay does with this device.
+        struct Relay {
+            status: &'static str,
+            refuses_reads: bool,
+            refuses_writes: bool,
+            signed_out: bool,
+            changes: Vec<serde_json::Value>,
+            asked: Vec<String>,
+            open_streams: usize,
+        }
+
+        type Shared = Arc<Mutex<Relay>>;
+
+        impl Relay {
+            fn reply(&mut self, path: &str, body: &str) -> (&'static str, serde_json::Value) {
+                use serde_json::json;
+                let refused = match path {
+                    "/sync/pull" | "/sync/completeness" | "/sync/stream" => self.refuses_reads,
+                    "/sync/push" | "/audio/presign" => self.refuses_writes,
+                    _ => false,
+                };
+                if self.signed_out {
+                    return ("401 Unauthorized", json!({}));
+                }
+                if refused {
+                    return ("403 Forbidden", json!({ "code": "forbidden" }));
+                }
+                let max = self.changes.len();
+                let body = match path {
+                    "/auth/refresh" => json!({
+                        "access_token": "access",
+                        "refresh_token": "refresh",
+                        "tenant_id": Uuid::nil(),
+                    }),
+                    "/devices" => json!({ "devices": [{
+                        "client_id": Uuid::from_u128(7),
+                        "ed25519_pub": "",
+                        "label": "This Mac",
+                        "status": self.status,
+                        "added_at": "",
+                    }]}),
+                    "/sync/push" => {
+                        let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+                        let mut acks = Vec::new();
+                        for change in sent["changes"].as_array().unwrap() {
+                            let mut ack = change.clone();
+                            ack["changeset_seq"] = json!(self.changes.len() + 1);
+                            ack["deduplicated"] = json!(false);
+                            ack["committed_at"] = json!("");
+                            self.changes.push(ack.clone());
+                            acks.push(ack);
+                        }
+                        json!({ "acks": acks, "max_changeset_seq": self.changes.len() })
+                    }
+                    "/sync/pull" => json!({
+                        "changes": self.changes,
+                        "next_seq": max,
+                        "has_more": false,
+                    }),
+                    "/sync/completeness" => json!({
+                        "max_changeset_seq": max,
+                        "count": max,
+                        "contiguous": true,
+                        "per_client": [],
+                    }),
+                    _ => return ("404 Not Found", json!({})),
+                };
+                ("200 OK", body)
+            }
+        }
+
+        fn serve(relay: Relay) -> (String, Shared) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let relay = Arc::new(Mutex::new(relay));
+            let shared = relay.clone();
+            std::thread::spawn(move || {
+                for sock in listener.incoming() {
+                    let mut sock = BufReader::new(sock.unwrap());
+                    let (head, body) = read_request(&mut sock);
+                    let path = head.split([' ', '?']).nth(1).unwrap().to_string();
+                    let mut relay = shared.lock().unwrap();
+                    relay.asked.push(path.clone());
+                    if path == "/sync/stream" && !relay.refuses_reads && !relay.signed_out {
+                        // Stays open until the app hangs up.
+                        relay.open_streams += 1;
+                        let shared = shared.clone();
+                        std::thread::spawn(move || {
+                            let _ = sock.get_mut().write_all(
+                                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n",
+                            );
+                            let _ = sock.read(&mut [0; 1]);
+                            shared.lock().unwrap().open_streams -= 1;
+                        });
+                        continue;
+                    }
+                    let (status, body) = relay.reply(&path, &body);
+                    drop(relay);
+                    write_reply(sock.get_mut(), status, &body.to_string());
+                }
+            });
+            (url, relay)
+        }
+
+        /// This device with sync on, and a recording it hasn't sent yet.
+        struct Device {
+            session: Session,
+            drain: DrainHandle,
+            _dir: tempfile::TempDir,
+        }
+
+        fn start(url: String) -> Device {
+            let (dir, path, svc) = cutover_fixture();
+            let wav = dir.path().join("part.wav");
+            std::fs::write(&wav, [0; 64]).unwrap();
+            svc.execute(
+                "INSERT INTO sessions (id, title, source) \
+                 VALUES ('22222222222222222222222222222222', 'Recorded', 'Mic')",
+                &[],
+            )
+            .unwrap();
+            svc.execute(
+                "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, format, \
+                 duration_seconds, sample_rate, created_at) \
+                 VALUES ('11111111111111111111111111111111', \
+                 '22222222222222222222222222222222', 0, ?1, 'wav', 1, 16000, '')",
+                &[serde_json::json!(wav)],
+            )
+            .unwrap();
+            perform_cutover(&path, &svc).unwrap();
+            let session = Session {
+                server_url: url,
+                email: "removed@example.com".into(),
+                vault_key_b64: B64.encode([1u8; 32]),
+                epoch: 0,
+                tenant_id: Uuid::nil(),
+                bearer: "access".into(),
+                refresh_token: Some("refresh".into()),
+                device_fingerprint: None,
+                sync_enabled: true,
+                client_id: Uuid::from_u128(7),
+                device_sk_b64: B64.encode([7u8; 32]),
+                salt_enc_b64: None,
+                roster_counter: 0,
+                roster_fingerprint: None,
+            };
+            store_session(&session).unwrap();
+            let drain = spawn_drain(
+                |_| {},
+                path,
+                session.server_url.clone(),
+                session.bearer.clone(),
+                [1; 32],
+                0,
+                session.tenant_id,
+                session.client_id,
+            )
+            .unwrap();
+            Device {
+                session,
+                drain,
+                _dir: dir,
+            }
+        }
+
+        /// Run cycles back to back until `done`.
+        async fn cycle_until(relay: &Shared, what: &str, done: impl Fn(&Relay) -> bool) {
+            let started = Instant::now();
+            while !done(&relay.lock().unwrap()) {
+                assert!(started.elapsed() < Duration::from_secs(30), "never {what}");
+                drain_wake().notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        /// Everything asked for, besides the device list, while cycles are wanted.
+        async fn asked_in_three_seconds(relay: &Shared) -> Vec<String> {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            relay.lock().unwrap().asked.clear();
+            for _ in 0..150 {
+                drain_wake().notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let mut asked = relay.lock().unwrap().asked.clone();
+            asked.retain(|path| path.starts_with("/sync/") || path.starts_with("/audio/"));
+            asked
+        }
+
+        const NOTHING: [String; 0] = [];
+
+        fn relay() -> Relay {
+            Relay {
+                status: "active",
+                refuses_reads: false,
+                refuses_writes: false,
+                signed_out: false,
+                changes: Vec::new(),
+                asked: Vec::new(),
+                open_streams: 0,
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_removed_device_stops_asking_until_the_list_says_otherwise() {
+            let _lanes = LANES.lock().await;
+            use_test_store();
+
+            // A relay that refuses reads too. The drain finds out by itself.
+            let (url, relay) = serve(Relay {
+                status: "revoked",
+                refuses_reads: true,
+                refuses_writes: true,
+                ..relay()
+            });
+            let mut this = start(url);
+            cycle_until(&relay, "refused", |r| {
+                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 0
+            })
+            .await;
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+            let status = build_status_dto(&this.session).await;
+            assert!(status.removed);
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+            assert!(load_session().unwrap().unwrap().sync_enabled);
+
+            // The list was wrong: everything resumes, with nobody looking at the status.
+            {
+                let mut relay = relay.lock().unwrap();
+                (relay.status, relay.refuses_reads, relay.refuses_writes) =
+                    ("active", false, false);
+                relay.asked.clear();
+            }
+            cycle_until(&relay, "resumed", |r| {
+                !r.changes.is_empty()
+                    && r.open_streams == 1
+                    && r.asked.iter().any(|p| p == "/audio/presign")
+            })
+            .await;
+            assert!(!build_status_dto(&this.session).await.removed);
+
+            // Today's relay lets a removed device read for a while, so only the list tells.
+            relay.lock().unwrap().status = "revoked";
+            relay.lock().unwrap().refuses_writes = true;
+            assert!(build_status_dto(&this.session).await.removed);
+            cycle_until(&relay, "hung up", |r| r.open_streams == 0).await;
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+
+            // Its sign-in running out isn't a second problem.
+            relay.lock().unwrap().signed_out = true;
+            cycle_until(&relay, "signed out", |_| {
+                load_session().unwrap().unwrap().refresh_token.is_none()
+            })
+            .await;
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+            let status = build_status_dto(&load_session().unwrap().unwrap()).await;
+            assert!(status.removed);
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+
+            this.drain.stop();
+            clear_session().unwrap();
+            assert!(!REMOVED.get(), "the next sign-in starts afresh");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_refusal_for_another_reason_is_an_error_and_is_retried() {
+            let _lanes = LANES.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                refuses_reads: true,
+                refuses_writes: true,
+                ..relay()
+            });
+            let mut this = start(url);
+            cycle_until(&relay, "retried", |r| {
+                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 3
+            })
+            .await;
+            let status = build_status_dto(&this.session).await;
+            assert!(!status.removed);
+            assert!(status.last_error.unwrap().contains("403"));
+            this.drain.stop();
+            clear_session().unwrap();
+        }
+    }
+
     /// Sign-out and turning sync off clear the published relay levels, so the feature gate
     /// never runs on a stopped drain's (or another workspace's) floor.
     #[test]
     fn resetting_lane_state_clears_the_relay_capability() {
+        let _lanes = LANES.blocking_lock();
         RELAY_CAPABILITY.set(Some(yapstack_common::sync::SyncCapabilityLevels {
             required_sync_capability: 1,
             requested_sync_capability: 2,
@@ -12909,10 +13324,6 @@ mod tests {
             );
         }
 
-        /// Serializes the two tests that mutate the process-global `KICK_ARMED`/kick channel
-        /// so they never race under cargo's in-binary parallel test execution.
-        static KICK_TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
         /// Spawn a debouncer and return once it has claimed `KICK_GEN` (and so armed: both
         /// happen in one critical section). Waiting on `KICK_ARMED` instead is vacuous when an
         /// earlier debouncer already set it, which let the test race the new thread's start.
@@ -12942,7 +13353,7 @@ mod tests {
         #[test]
         fn stale_debouncer_shutdown_disarms_the_live_debouncer() {
             use std::sync::atomic::Ordering;
-            let _serial = KICK_TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = super::LANES.blocking_lock();
             KICK_ARMED.store(false, Ordering::SeqCst);
 
             // The OLD drain's debouncer — still alive in SyncRuntimeState (e.g. after a
@@ -12996,7 +13407,7 @@ mod tests {
         /// it must never panic or set a stray deadline that a later drain would over-fire on.
         #[test]
         fn note_local_write_is_noop_when_unarmed() {
-            let _serial = KICK_TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = super::LANES.blocking_lock();
             // KICK_ARMED starts false in a unit-test process (no debouncer thread).
             KICK_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
             *kick_channel()
@@ -13014,6 +13425,7 @@ mod tests {
 
     #[test]
     fn backfill_walk_waits_for_the_first_drain_cycle_then_falls_open() {
+        let _lanes = LANES.blocking_lock();
         // Boot stagger: the audio lane's backfill walk holds off until the changeset drain has
         // completed ONE cycle, so it is not competing for the write lock during the boot burst
         // (catch-up merge + capture + self-heal). It is a POLITENESS gate, never a dependency:
