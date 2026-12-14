@@ -4233,7 +4233,7 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
         RefreshFailure::Rejected("no refresh token on this session — sign in again".to_string())
     })?;
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
-    let resp = post_refresh(&url, refresh_token, TIMEOUT).await?;
+    let resp = post_refresh(&url, refresh_token.clone(), TIMEOUT).await?;
     match classify_refresh_status(resp.status()) {
         // Clean status — decode the rotated pair and persist it before handing back the access
         // token (persist-before-use: rotation already spent the presented refresh token).
@@ -7773,6 +7773,7 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
     )?;
     let first_list = check_roster_names_account(&roster, resp.tenant_id)?;
     let (epoch, counter) = (roster.vault_key_epoch, roster.counter);
+    let this_active = roster.devices.iter().any(|d| d.client_id == client_id);
 
     let served_salt = B64
         .decode(resp.salt_enc.as_bytes())
@@ -8757,9 +8758,12 @@ mod tests {
         let started = std::time::Instant::now();
         rt.block_on(async {
             let url = format!("{base}/auth/refresh");
-            let refresh = tokio::time::timeout(limit, post_refresh(&url, "a-refresh-token".into(), Duration::from_secs(60)))
-                .await
-                .expect("the refresh waited without a limit");
+            let refresh = tokio::time::timeout(
+                limit,
+                post_refresh(&url, "a-refresh-token".into(), Duration::from_secs(60)),
+            )
+            .await
+            .expect("the refresh waited without a limit");
             assert!(matches!(refresh, Err(RefreshFailure::Network(_))));
 
             let session = Session {
