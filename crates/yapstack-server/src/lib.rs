@@ -78,6 +78,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         // --- device authorization (§7.3/§7.4/§7.5) ---
         .route("/devices", get(devices::list))
+        .route("/devices/decline", post(devices::decline))
         .route(
             "/devices/roster",
             get(devices::get_roster).put(devices::put_roster),

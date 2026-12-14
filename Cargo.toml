@@ -9,6 +9,12 @@ members = [
     "crates/yapstack-entitlements",
     "crates/yapstack-server",
     "crates/yapstack-sync",
+    "crates/yapstack-schema",
+    "crates/yapstack-library",
+    "crates/yapstack-mcp",
+    "crates/yapstack-polish",
+    "crates/yapstack-mobile-ffi",
+    "tools/polish-eval",
     "apps/desktop/src-tauri",
 ]
 

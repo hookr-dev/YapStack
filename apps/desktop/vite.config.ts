@@ -9,6 +9,13 @@ export default defineConfig(async () => ({
   plugins: [react(), tailwindcss()],
   build: {
     sourcemap: false,
+    rollupOptions: {
+      input: {
+        main: path.resolve(__dirname, "index.html"),
+        "tray-panel": path.resolve(__dirname, "tray-panel.html"),
+        ambient: path.resolve(__dirname, "ambient.html"),
+      },
+    },
   },
   esbuild: {
     drop: process.env.TAURI_ENV_DEBUG ? [] : ["console", "debugger"],

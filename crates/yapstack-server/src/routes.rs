@@ -43,6 +43,8 @@ pub struct SyncInfoResponse {
     pub protocol_version: u32,
     pub min_client_version: String,
     pub engine_version: String,
+    /// This relay has `POST /devices/decline`. Absent on older relays.
+    pub decline: u32,
     /// This relay has `POST /auth/sign-out`. Absent on older relays.
     pub sign_out: u32,
     /// Present only if deployment config set it (hosted advertises the control plane;
@@ -58,6 +60,7 @@ pub async fn sync_info(State(st): State<AppState>) -> Json<SyncInfoResponse> {
         protocol_version: s.protocol_version,
         min_client_version: s.min_client_version.clone(),
         engine_version: s.engine_version.clone(),
+        decline: 1,
         sign_out: 1,
         billing_url: s.billing_url.clone(),
     })
