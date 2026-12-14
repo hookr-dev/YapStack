@@ -1,0 +1,534 @@
+//! N's staged pairing: the anchor checks, the question's three answers, the start-up rules,
+//! and a password sign-in over a staged record (CRYPTO_SPEC §15.4, §15.7).
+
+use super::super::pairing_staged::*;
+use super::*;
+
+const OTHER_TENANT: u128 = 78;
+
+/// Runs a pairing until N has staged its record, then signs T out, so that this process is
+/// the new device: signed out, with no device id of its own. Returns the number and T's
+/// session.
+async fn staged_at(url: &str) -> (String, Session) {
+    trusted_at(url);
+    forget_identity();
+    let (number, session_id, n) = until_number(url).await;
+    compare_number(&number).await.unwrap();
+    add_device(checked(session_id)).await.unwrap();
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Staged(..))));
+    let t = load_session().unwrap().unwrap();
+    clear_session().unwrap();
+    (number, t)
+}
+
+fn forget_identity() {
+    store_delete(KEYCHAIN_ACCOUNT_IDENTITY, DELETE_REASON_SIGN_OUT).unwrap();
+    reset_cache_for_test();
+}
+
+fn identity_id() -> Option<Uuid> {
+    load_identity_from_store().unwrap().map(|id| id.client_id)
+}
+
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(600)).await;
+}
+
+fn finish() {
+    let _ = delete_staged();
+    forget_identity();
+    let _ = clear_session();
+}
+
+// ----- Yes -----
+
+#[tokio::test]
+async fn yes_publishes_the_session_and_moves_the_anchor() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    assert!(load_session().unwrap().is_none(), "signed out until Yes");
+    assert_eq!(identity_id(), None, "no id until Yes");
+    let staged = load_staged().unwrap().unwrap().session;
+    mark_declined(&staged).unwrap();
+
+    answer_yes().await.unwrap();
+
+    let s = load_session().unwrap().expect("published");
+    assert_eq!(s.client_id, Uuid::from_u128(N_ID));
+    assert_eq!(s.tenant_id, Uuid::from_u128(TENANT));
+    // The renewed tokens, not the ones from pair/finish.
+    assert_eq!(s.bearer, "t-access");
+    assert_eq!(s.refresh_token.as_deref(), Some("t-refresh-2"));
+    assert_eq!(relay.lock().unwrap().renewals, ["n-refresh"]);
+    assert_eq!(identity_id(), Some(Uuid::from_u128(N_ID)), "id copied");
+    let anchor = saved_list::load_account_anchor(&url, EMAIL)
+        .unwrap()
+        .unwrap();
+    assert_eq!(anchor.roster_counter, 5);
+    assert!(load_staged().unwrap().is_none(), "record deleted");
+    assert!(
+        !was_declined(&staged).unwrap(),
+        "pairing clears the declined flag"
+    );
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    finish();
+}
+
+#[tokio::test]
+async fn yes_while_offline_keeps_the_question() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (number, _) = staged_at(&url).await;
+    relay.lock().unwrap().renewal_unreachable = true;
+    assert_eq!(answer_yes().await, Err(YesStopped::Offline));
+    assert_eq!(staged_question().unwrap().number, number);
+    assert!(load_session().unwrap().is_none());
+    finish();
+}
+
+#[tokio::test]
+async fn yes_refused_by_the_relay_drops_the_record() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    relay.lock().unwrap().refuse_renewal = true;
+    assert_eq!(answer_yes().await, Err(YesStopped::SignInAgain));
+    assert!(load_staged().unwrap().is_none());
+    assert!(load_session().unwrap().is_none());
+    finish();
+}
+
+/// "Not now", then a sign-in with the password, then Yes: the record isn't used.
+#[tokio::test]
+async fn yes_after_another_sign_in_drops_the_record() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (_, t) = staged_at(&url).await;
+    store_session(&t).unwrap();
+    assert_eq!(answer_yes().await, Err(YesStopped::PairAgain));
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert!(relay.lock().unwrap().renewals.is_empty(), "no renewal");
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+    assert_eq!(load_session().unwrap().unwrap().client_id, t.client_id);
+    finish();
+}
+
+/// A sign-in that happens while Yes renews: the check under the lock stops it.
+#[tokio::test]
+async fn yes_checks_the_starting_point_again_after_renewing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (_, t) = staged_at(&url).await;
+    relay.lock().unwrap().hold = Some(("POST /auth/refresh", Duration::from_millis(1500)));
+    let yes = tokio::spawn(answer_yes());
+    for _ in 0..100 {
+        if relay.lock().unwrap().held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    store_session(&t).unwrap();
+    assert_eq!(yes.await.unwrap(), Err(YesStopped::PairAgain));
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["t-refresh-2"]);
+    assert_eq!(load_session().unwrap().unwrap().client_id, t.client_id);
+    assert_eq!(identity_id(), None, "nothing copied");
+    finish();
+}
+
+#[tokio::test]
+async fn yes_with_another_device_id_drops_the_record() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    store_identity(&DeviceIdentity {
+        client_id: Uuid::from_u128(55),
+        device_sk_b64: B64.encode([5u8; 32]),
+    })
+    .unwrap();
+    assert_eq!(answer_yes().await, Err(YesStopped::PairAgain));
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+    assert_eq!(identity_id(), Some(Uuid::from_u128(55)), "left alone");
+    finish();
+}
+
+/// An older app signed in and out after "Not now" and moved the anchor forward. Yes checks
+/// the anchor again before it copies or publishes anything.
+#[tokio::test]
+async fn yes_checks_the_anchor_again() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    let mut anchor = saved_list::load_account_anchor(&url, EMAIL)
+        .unwrap()
+        .unwrap();
+    anchor.roster_counter = 9;
+    saved_list::store_account_anchor(&url, EMAIL, &anchor).unwrap();
+    assert_eq!(answer_yes().await, Err(YesStopped::PairAgain));
+    settle().await;
+    assert!(load_session().unwrap().is_none());
+    assert_eq!(identity_id(), None, "nothing copied");
+    assert!(load_staged().unwrap().is_none());
+    // The renewed sign-in is ended.
+    assert_eq!(relay.lock().unwrap().signed_out, ["t-refresh-2"]);
+    finish();
+}
+
+#[tokio::test]
+async fn yes_after_thirty_days_drops_the_record() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    let mut r = load_staged().unwrap().unwrap();
+    r.renewed_at -= 30 * 24 * 60 * 60;
+    write_staged(&r).unwrap();
+    assert_eq!(answer_yes().await, Err(YesStopped::PairAgain));
+    assert!(load_staged().unwrap().is_none());
+    assert!(relay.lock().unwrap().renewals.is_empty());
+    finish();
+}
+
+// ----- No -----
+
+#[tokio::test]
+async fn no_ends_the_sign_in_and_drops_everything() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    answer_no().await;
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+    assert!(load_staged().unwrap().is_none());
+    assert!(load_session().unwrap().is_none());
+    assert_eq!(identity_id(), None);
+    finish();
+}
+
+// ----- At start -----
+
+#[tokio::test]
+async fn at_start_a_record_published_already_is_only_deleted() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    // Stopped after publishing, before deleting the record.
+    let mut r = load_staged().unwrap().unwrap();
+    r.confirmed = true;
+    write_staged(&r).unwrap();
+    store_session(&r.session).unwrap();
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    assert!(load_session().unwrap().is_some(), "still signed in");
+    finish();
+}
+
+/// Confirmed and nothing signed in: a stop before publishing looks like a sign-out with an
+/// older app, so the sign-in never comes back.
+#[tokio::test]
+async fn at_start_a_confirmed_record_without_a_session_is_dropped() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    let mut r = load_staged().unwrap().unwrap();
+    r.confirmed = true;
+    write_staged(&r).unwrap();
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+    assert!(load_session().unwrap().is_none());
+    finish();
+}
+
+#[tokio::test]
+async fn at_start_another_session_drops_the_record() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    let r = load_staged().unwrap().unwrap();
+    let mut t = load_staged().unwrap().unwrap().session;
+    t.client_id = Uuid::from_u128(1);
+    store_session(&t).unwrap();
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+    // Confirmed, with another device signed in at the same account: dropped too.
+    write_staged(&StagedRecord {
+        confirmed: true,
+        ..r
+    })
+    .unwrap();
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh", "n-refresh"]);
+    finish();
+}
+
+#[tokio::test]
+async fn at_start_a_waiting_question_stays() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (number, _) = staged_at(&url).await;
+    apply_start_rules();
+    settle().await;
+    assert_eq!(staged_question().unwrap().number, number);
+    assert!(relay.lock().unwrap().signed_out.is_empty());
+    // After thirty days it goes.
+    let mut r = load_staged().unwrap().unwrap();
+    r.renewed_at -= 30 * 24 * 60 * 60;
+    write_staged(&r).unwrap();
+    apply_start_rules();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    finish();
+}
+
+// ----- Other ways in -----
+
+/// "Not now", then a sign-in with the password in the same app: the record goes at once,
+/// with its sign-in.
+#[tokio::test]
+async fn a_password_sign_in_drops_the_staged_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    let (_, t) = staged_at(&url).await;
+    saved_list::store_signed_in(&t, &first_list(), false).unwrap();
+    settle().await;
+    assert!(load_staged().unwrap().is_none());
+    assert_eq!(relay.lock().unwrap().signed_out, ["n-refresh"]);
+    finish();
+}
+
+#[tokio::test]
+async fn reading_a_code_waits_for_the_question() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(relay_with_list());
+    staged_at(&url).await;
+    let other = pc::TrustedWaiting::start(pc::RelayAddress::from_saved(&url).unwrap()).unwrap();
+    let refused = read_code(&other.code().to_text()).await.unwrap_err();
+    assert!(refused.contains("Answer the question"), "{refused}");
+    assert!(load_staged().unwrap().is_some());
+    // Staging never replaces a record that is there.
+    let staged = load_staged().unwrap().unwrap();
+    let mut other = load_staged().unwrap().unwrap();
+    other.number = "0000".into();
+    assert!(stage(&other).is_err());
+    assert_eq!(load_staged().unwrap().unwrap().number, staged.number);
+    finish();
+}
+
+/// A refusal at staging: nothing is staged, the sign-in is ended, and the other computer
+/// gets no M6, so it never shows the setup as finished.
+#[tokio::test]
+async fn a_refusal_at_staging_sends_no_m6() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut r = relay_with_list();
+    r.hold = Some(("POST /auth/pair/finish", Duration::from_millis(1500)));
+    let (url, relay) = serve(r);
+    trusted_at(&url);
+    forget_identity();
+    let (number, session_id, n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    add_device(checked(session_id)).await.unwrap();
+    // While N signs in, an anchor of another account appears at this address.
+    let mut other = saved_list::load_account_anchor(&url, EMAIL)
+        .unwrap()
+        .unwrap();
+    other.tenant_id = Uuid::from_u128(OTHER_TENANT);
+    saved_list::store_account_anchor(&url, EMAIL, &other).unwrap();
+    assert!(matches!(
+        n.await.unwrap(),
+        Ok(Flow::KnowsAnotherAccount { .. })
+    ));
+    assert!(load_staged().unwrap().is_none());
+    let r = relay.lock().unwrap();
+    assert!(!r.slots.contains_key(&6), "no M6");
+    assert_eq!(r.signed_out, ["n-refresh"]);
+    drop(r);
+    finish();
+}
+
+// ----- The anchor rules (§15.4, §15.7) -----
+
+const ANCHORS: &str = "http://anchors.test";
+
+fn paired_session() -> (Session, SignedRoster) {
+    let mut list = first_list();
+    list.counter = 5;
+    list.devices.push(entry(N_ID, &N_SEED));
+    let fingerprint = sign_roster_for_upload(&list, &KEY).unwrap().2;
+    let s = Session {
+        server_url: ANCHORS.into(),
+        email: EMAIL.into(),
+        vault_key_b64: B64.encode(KEY),
+        epoch: 1,
+        tenant_id: Uuid::from_u128(TENANT),
+        bearer: String::new(),
+        refresh_token: None,
+        device_fingerprint: Some(sha256_fingerprint(&public_key(&N_SEED))),
+        sync_enabled: false,
+        client_id: Uuid::from_u128(N_ID),
+        device_sk_b64: B64.encode(N_SEED),
+        salt_enc_b64: Some(B64.encode(SALT)),
+        roster_counter: 5,
+        roster_fingerprint: Some(fingerprint),
+    };
+    (s, list)
+}
+
+fn anchor(tenant: u128, counter: i64, fingerprint: Option<&str>) -> AccountAnchor {
+    AccountAnchor {
+        tenant_id: Uuid::from_u128(tenant),
+        epoch: 1,
+        salt_enc_b64: Some(B64.encode(SALT)),
+        roster_counter: counter,
+        roster_fingerprint: fingerprint.map(str::to_owned),
+        members: None,
+        removed: Vec::new(),
+        forgotten: false,
+    }
+}
+
+fn check_with(a: Option<AccountAnchor>) -> Result<(), saved_list::PairedAccountRefused> {
+    let (s, list) = paired_session();
+    saved_list::clear_account_anchor(ANCHORS, EMAIL).unwrap();
+    if let Some(a) = a {
+        saved_list::store_account_anchor(ANCHORS, EMAIL, &a).unwrap();
+    }
+    let result = saved_list::check_paired_account_locked(&s, &list);
+    saved_list::clear_account_anchor(ANCHORS, EMAIL).unwrap();
+    result
+}
+
+#[tokio::test]
+async fn the_anchor_rules_for_a_paired_account() {
+    use saved_list::PairedAccountRefused as R;
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (s, _) = paired_session();
+    let same = s.roster_fingerprint.clone().unwrap();
+    let t_fingerprint = sha256_fingerprint(&public_key(&T_SEED));
+    let own_fingerprint = s.device_fingerprint.clone().unwrap();
+    let member = |fingerprint: &str| AnchorMember {
+        fingerprint: fingerprint.into(),
+        label: "Gone".into(),
+    };
+    let cases: Vec<(&str, Option<AccountAnchor>, Result<(), R>)> = vec![
+        ("nothing saved", None, Ok(())),
+        (
+            "the same list",
+            Some(anchor(TENANT, 5, Some(&same))),
+            Ok(()),
+        ),
+        (
+            "an older saved list",
+            Some(anchor(TENANT, 4, Some("x"))),
+            Ok(()),
+        ),
+        (
+            "another account",
+            Some(anchor(OTHER_TENANT, 0, None)),
+            Err(R::OtherAccount),
+        ),
+        (
+            "another account, forgotten",
+            Some(AccountAnchor {
+                forgotten: true,
+                ..anchor(OTHER_TENANT, 9, None)
+            }),
+            Ok(()),
+        ),
+        (
+            "another salt",
+            Some(AccountAnchor {
+                salt_enc_b64: Some(B64.encode([4u8; 16])),
+                ..anchor(TENANT, 5, Some(&same))
+            }),
+            Err(R::Mismatch),
+        ),
+        (
+            "a higher epoch saved",
+            Some(AccountAnchor {
+                epoch: 2,
+                ..anchor(TENANT, 5, Some(&same))
+            }),
+            Err(R::Mismatch),
+        ),
+        (
+            "a lower epoch saved",
+            Some(AccountAnchor {
+                epoch: 0,
+                ..anchor(TENANT, 4, Some("x"))
+            }),
+            Ok(()),
+        ),
+        (
+            "a newer saved list",
+            Some(anchor(TENANT, 6, Some("x"))),
+            Err(R::List(ListRefused::Older)),
+        ),
+        (
+            "another list at the same counter",
+            Some(anchor(TENANT, 5, Some("x"))),
+            Err(R::List(ListRefused::Different)),
+        ),
+        (
+            "a newer list saved by a forgotten anchor of this account",
+            Some(AccountAnchor {
+                forgotten: true,
+                ..anchor(TENANT, 6, Some("x"))
+            }),
+            Err(R::List(ListRefused::Older)),
+        ),
+        (
+            "a device a forgotten anchor saw removed",
+            Some(AccountAnchor {
+                forgotten: true,
+                removed: vec![member(&t_fingerprint)],
+                ..anchor(OTHER_TENANT, 0, None)
+            }),
+            Err(R::List(ListRefused::BringsBackRemoved)),
+        ),
+        (
+            "this device's own key, removed once",
+            Some(AccountAnchor {
+                removed: vec![member(&own_fingerprint)],
+                ..anchor(TENANT, 4, Some("x"))
+            }),
+            Ok(()),
+        ),
+    ];
+    for (name, a, want) in cases {
+        assert_eq!(check_with(a), want, "{name}");
+    }
+}
+
+// ----- T reads N's entry back from the accepted list -----
+
+#[test]
+fn the_grant_uses_the_entry_on_the_accepted_list() {
+    let mut list = first_list();
+    list.devices.push(entry(N_ID, &[8; 32]));
+    let claimed = pc::AcceptedRoster {
+        client_id: *Uuid::from_u128(N_ID).as_bytes(),
+        public_key: public_key(&N_SEED),
+        roster_signature: [0; 64],
+    };
+    // The key on the list, not the one claimed: the grant then refuses a key that differs.
+    let read = accepted_from(&list, claimed).unwrap();
+    assert_eq!(read.public_key, public_key(&[8; 32]));
+    // Missing from the list: no grant.
+    let missing = pc::AcceptedRoster {
+        client_id: *Uuid::from_u128(40).as_bytes(),
+        public_key: public_key(&N_SEED),
+        roster_signature: [0; 64],
+    };
+    assert!(accepted_from(&list, missing).is_err());
+}

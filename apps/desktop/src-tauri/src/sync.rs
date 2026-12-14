@@ -1211,6 +1211,10 @@ use device_notices::*;
 #[path = "sync_pairing.rs"]
 mod pairing;
 
+#[path = "sync_pairing_staged.rs"]
+mod pairing_staged;
+use pairing_staged::drop_staged_for_sign_in_locked;
+
 // ----- In-memory credential cache (T020) -----
 //
 // The backing store is read ONCE (at boot, and re-populated on each sign-in) into this
@@ -1425,6 +1429,8 @@ pub fn init_credential_store(config_dir: &Path) {
         let _ = DEV_STORE_DIR.set(config_dir.to_path_buf());
     }
     ensure_cache_loaded();
+    // A pairing staged before the app stopped (CRYPTO_SPEC §15.4).
+    pairing_staged::apply_start_rules();
 }
 
 /// Signed-in session, served from the in-memory cache (loaded from the store on first use).

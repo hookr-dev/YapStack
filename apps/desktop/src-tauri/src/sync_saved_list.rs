@@ -330,7 +330,7 @@ fn is_account(s: &Session, server_url: &str, email: &str) -> bool {
     anchor_account_name(&s.server_url, &s.email) == anchor_account_name(server_url, email)
 }
 
-fn store_session_and_cache_locked(s: &Session) -> Result<(), String> {
+pub(super) fn store_session_and_cache_locked(s: &Session) -> Result<(), String> {
     store_session_to_store_locked(s)?;
     let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
     g.session = Some(s.clone());
@@ -613,6 +613,7 @@ pub(super) fn store_signed_in(
         store_session_and_cache_locked(session)?;
         replace_account_anchor(session, roster)?;
         note_added(session, before.as_deref(), &members_of(roster))?;
+        drop_staged_for_sign_in_locked();
         return clear_declined(&session.server_url, &session.email);
     }
     let anchors = load_anchors(&session.server_url, &session.email)?;
@@ -670,6 +671,71 @@ pub(super) fn store_signed_in(
     store_session_and_cache_locked(session)?;
     store_anchor(session, Some(roster))?;
     note_added(session, before.as_deref(), &members_of(roster))?;
+    // A staged pairing doesn't survive a sign-in (CRYPTO_SPEC §15.4).
+    drop_staged_for_sign_in_locked();
     // A new sign-in is a new request to join (CRYPTO_SPEC §15.10).
     clear_declined(&session.server_url, &session.email)
+}
+
+// ----- Pairing -----
+
+/// Why an account handed over by pairing doesn't fit what this install saved for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PairedAccountRefused {
+    /// A saved anchor at this address and email names another account (CRYPTO_SPEC §15.4).
+    OtherAccount,
+    /// The salt or the epoch isn't the saved one.
+    Mismatch,
+    List(ListRefused),
+}
+
+/// CRYPTO_SPEC §15.4 and §15.7: a paired session and its list against the anchors saved for
+/// its address and email, as they are now. The caller holds `session_store_lock`, so this
+/// compares with the anchor as it was before the caller writes anything.
+///
+/// - An anchor that isn't forgotten counts. If it names another tenant, pairing stops.
+/// - A forgotten anchor counts only for its own tenant (the list from a grant always names
+///   the real tenant, so the first-list case doesn't arise).
+/// - For an anchor that counts: the salt is the same, the epoch isn't lower, and the list
+///   isn't older or different at the same counter.
+/// - A device that any anchor saw removed, forgotten or not, may not come back. This
+///   device's own key is a recovery, not a threat.
+pub(super) fn check_paired_account_locked(
+    session: &Session,
+    roster: &SignedRoster,
+) -> Result<(), PairedAccountRefused> {
+    let anchors = load_anchors(&session.server_url, &session.email)
+        .map_err(|_| PairedAccountRefused::Mismatch)?;
+    if anchors
+        .iter()
+        .any(|a| !a.forgotten && a.tenant_id != session.tenant_id)
+    {
+        return Err(PairedAccountRefused::OtherAccount);
+    }
+    let salt = |b64: &Option<String>| b64.as_deref().and_then(|v| B64.decode(v).ok());
+    let mut saved = SavedList::none();
+    for a in anchors.iter().filter(|a| a.tenant_id == session.tenant_id) {
+        let salt_differs =
+            a.salt_enc_b64.is_some() && salt(&a.salt_enc_b64) != salt(&session.salt_enc_b64);
+        if salt_differs || a.epoch > session.epoch {
+            return Err(PairedAccountRefused::Mismatch);
+        }
+        saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
+    }
+    let fingerprint = session.roster_fingerprint.as_deref().unwrap_or_default();
+    saved
+        .check(session.roster_counter, fingerprint)
+        .map_err(PairedAccountRefused::List)?;
+    let own = session.device_fingerprint.as_deref();
+    let brings_back = members_of(roster).iter().any(|d| {
+        own != Some(d.fingerprint.as_str())
+            && anchors
+                .iter()
+                .flat_map(|a| a.removed.iter())
+                .any(|r| r.fingerprint == d.fingerprint)
+    });
+    if brings_back {
+        return Err(PairedAccountRefused::List(ListRefused::BringsBackRemoved));
+    }
+    Ok(())
 }
