@@ -527,7 +527,7 @@ async fn add_waiting_device(
 
 /// The one definition of the roster read. Borrows the CALLER's tenant transaction — login
 /// and recover each already open one, so the roster costs no extra pool checkout.
-async fn fetch_roster(
+pub(crate) async fn fetch_roster(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     workspace_id: Uuid,
 ) -> Result<Option<(Value, Vec<u8>)>, AppError> {
@@ -616,9 +616,11 @@ pub async fn recover(
     .await?;
 
     let mut tx = db::begin_tenant_tx(&st.pool, row.workspace_id).await?;
-    // First, as at sign-in. Adding the sign-in below needs this row as well, and by then the
-    // device row is locked, which a password change on this device may be waiting for.
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
+    // First, as at sign-in, and FOR UPDATE: recovery deletes the account's pairing permissions,
+    // and an enrolment or a paired sign-in that holds this row FOR SHARE must finish first or
+    // see them gone (CRYPTO_SPEC §15.8). Adding the sign-in below needs this row as well, and by
+    // then the device row is locked, which a password change on this device may be waiting for.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
         .bind(row.id)
         .execute(&mut *tx)
         .await?;
@@ -675,6 +677,7 @@ pub async fn recover(
         }
     }
 
+    crate::pair::end_all(&mut tx, row.workspace_id).await?;
     let tokens = issue_pair(&st, &mut tx, row.id, row.workspace_id, bound_client).await?;
     tx.commit().await?;
 
@@ -818,6 +821,9 @@ pub async fn change_password(
     .bind(auth.sign_in)
     .execute(&mut *tx)
     .await?;
+    // Every pairing permission of the account ends with them, so an enrolment sent before the
+    // change is refused after it. After the tokens, the order sign-out and reuse detection use.
+    crate::pair::end_all(&mut tx, auth.tenant_id).await?;
     sqlx::query(
         "UPDATE devices SET recovered_at = NULL \
          WHERE workspace_id = $1 AND client_id = $2 AND recovered_at IS NOT NULL",
@@ -895,6 +901,7 @@ pub async fn refresh(
             .bind(family_id)
             .execute(&mut *tx)
             .await?;
+        crate::pair::end_open_of_ended_sign_ins(&mut tx, claims.tenant).await?;
         tx.commit().await?;
         return Err(AppError::Unauthorized);
     }
@@ -997,6 +1004,7 @@ pub async fn sign_out(
     .bind(issued_at)
     .execute(&mut *tx)
     .await?;
+    crate::pair::end_open_of_ended_sign_ins(&mut tx, claims.tenant).await?;
     tx.commit().await?;
     Ok(done)
 }
@@ -1030,7 +1038,7 @@ pub async fn require_live_sign_in(
 }
 
 /// Issue an access+refresh pair and persist the refresh row (new family per login).
-async fn issue_pair(
+pub(crate) async fn issue_pair(
     st: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     user_id: Uuid,
