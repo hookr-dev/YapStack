@@ -16,10 +16,17 @@ const SIGNIN_DOMAIN: &[u8] = b"yapstack.pair.signin.v1";
 #[derive(Clone, Copy)]
 pub struct EnrolClaim<'a> {
     pub session_id: &'a [u8; 16],
+    /// Of the Noise handshake that T and the new device made. It names this exchange even if a
+    /// session id is ever used twice.
+    pub handshake_hash: &'a [u8; 32],
     pub tenant_id: &'a [u8; 16],
     pub approver_client_id: &'a [u8; 16],
     pub client_id: &'a [u8; 16],
     pub public_key: &'a [u8; 32],
+    /// SHA-256 of the roster's canonical bytes (§7.2) in the same upload. The relay can't check
+    /// the roster's signature, so it checks this, and takes the counter, epoch and members from
+    /// that same roster.
+    pub roster_digest: &'a [u8; 32],
     /// Signature on the roster in the same upload (§7.2). It names exactly one roster, and it
     /// covers the roster's counter.
     pub roster_signature: &'a [u8; 64],
@@ -34,10 +41,12 @@ impl EnrolClaim<'_> {
         lp(&[
             ENROL_DOMAIN,
             self.session_id,
+            self.handshake_hash,
             self.tenant_id,
             self.approver_client_id,
             self.client_id,
             self.public_key,
+            self.roster_digest,
             self.roster_signature,
         ])
     }
@@ -48,6 +57,8 @@ impl EnrolClaim<'_> {
 #[derive(Clone, Copy)]
 pub struct SigninClaim<'a> {
     pub session_id: &'a [u8; 16],
+    /// The one the relay stored from T's enrolment.
+    pub handshake_hash: &'a [u8; 32],
     pub tenant_id: &'a [u8; 16],
     pub client_id: &'a [u8; 16],
 }
@@ -61,6 +72,7 @@ impl SigninClaim<'_> {
         lp(&[
             SIGNIN_DOMAIN,
             self.session_id,
+            self.handshake_hash,
             self.tenant_id,
             self.client_id,
         ])

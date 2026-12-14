@@ -8,6 +8,9 @@ use super::PairError;
 use crate::aead::lp;
 
 pub(super) const MAX_LABEL_BYTES: usize = 64;
+/// The largest pairing message after the handshake, the relay's mailbox limit (§15.8). A
+/// reader of the relay's reply should stop at this size too.
+pub const MAX_MESSAGE_BYTES: usize = 4096;
 const UNNAMED_DEVICE: &str = "Unnamed device";
 const MAX_PLATFORM_BYTES: usize = 32;
 const MAX_EMAIL_BYTES: usize = 254;

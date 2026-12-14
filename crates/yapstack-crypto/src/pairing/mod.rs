@@ -136,7 +136,7 @@ pub use flow::{
     TrustedMatched, TrustedReceived, TrustedWaiting, TypedDigits,
 };
 pub use proofs::{verify_enrol_proof, verify_signin_proof, EnrolClaim, SigninClaim};
-pub use wire::{Grant, Refusal};
+pub use wire::{Grant, Refusal, MAX_MESSAGE_BYTES};
 
 /// Why a pairing step failed. No variant carries data, so an error can be logged (§15.12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

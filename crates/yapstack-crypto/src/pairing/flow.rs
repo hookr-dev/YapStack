@@ -16,7 +16,7 @@ use super::dh;
 use super::proofs::{self, EnrolClaim, SigninClaim};
 use super::wire::{
     decode_done, decode_reveal, encode_done, encode_reveal, is_platform, lp_secret, shown_name,
-    wire_label, DeviceMessage, Grant, GrantMessage, Refusal,
+    wire_label, DeviceMessage, Grant, GrantMessage, Refusal, MAX_MESSAGE_BYTES,
 };
 use super::PairError;
 use crate::hkdf;
@@ -97,6 +97,9 @@ impl Channel {
     }
 
     fn open(&mut self, message: &[u8]) -> Result<Zeroizing<Vec<u8>>, PairError> {
+        if message.len() > MAX_MESSAGE_BYTES {
+            return Err(PairError::BadMessage);
+        }
         let mut out = Zeroizing::new(vec![0u8; message.len()]);
         let len = self
             .transport
@@ -375,18 +378,28 @@ impl TrustedMatched {
         approver_seed: &[u8; 32],
         approver_client_id: &[u8; 16],
         tenant_id: &[u8; 16],
+        roster_digest: &[u8; 32],
         roster_signature: &[u8; 64],
     ) -> [u8; 64] {
         self.signed = Some((*tenant_id, *roster_signature));
         EnrolClaim {
             session_id: &self.channel.session_id,
+            handshake_hash: &self.channel.handshake_hash,
             tenant_id,
             approver_client_id,
             client_id: &self.device.client_id,
             public_key: &self.device.public_key,
+            roster_digest,
             roster_signature,
         }
         .sign(&SigningKey::from_bytes(approver_seed))
+    }
+
+    /// Sent with the roster upload, beside the proof. The relay keeps it with the enrolment
+    /// and checks the new device's sign-in against it.
+    #[must_use]
+    pub fn handshake_hash(&self) -> &[u8; 32] {
+        &self.channel.handshake_hash
     }
 
     /// Hand over the account. Returns M5.
@@ -661,6 +674,7 @@ impl NewGranted {
     pub fn signin_proof(&self) -> [u8; 64] {
         SigninClaim {
             session_id: &self.channel.session_id,
+            handshake_hash: &self.channel.handshake_hash,
             tenant_id: &self.grant.tenant_id,
             client_id: &self.client_id,
         }
@@ -674,5 +688,41 @@ impl NewGranted {
     pub fn finish(mut self) -> Result<(Vec<u8>, Grant), PairError> {
         let m6 = self.channel.seal(&encode_done())?;
         Ok((m6, self.grant))
+    }
+}
+
+#[cfg(test)]
+mod limit {
+    use super::*;
+
+    /// Two ends of a finished handshake. Any pattern does: only the transport is used.
+    fn channels() -> (Channel, Channel) {
+        let pattern = "Noise_NN_25519_ChaChaPoly_SHA256";
+        let mut a = Builder::new(pattern.parse().unwrap())
+            .build_initiator()
+            .unwrap();
+        let mut b = Builder::new(pattern.parse().unwrap())
+            .build_responder()
+            .unwrap();
+        let mut buf = [0u8; 128];
+        let len = a.write_message(&[], &mut buf).unwrap();
+        b.read_message(&buf[..len], &mut []).unwrap();
+        let len = b.write_message(&[], &mut buf).unwrap();
+        a.read_message(&buf[..len], &mut []).unwrap();
+        (
+            Channel::new(a, [0; 16]).unwrap(),
+            Channel::new(b, [0; 16]).unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_message_over_the_limit_is_refused_before_it_is_read() {
+        let (mut a, mut b) = channels();
+        let at_limit = a.seal(&vec![7; MAX_MESSAGE_BYTES - 16]).unwrap();
+        assert_eq!(at_limit.len(), MAX_MESSAGE_BYTES);
+        assert_eq!(b.open(&at_limit).unwrap().len(), MAX_MESSAGE_BYTES - 16);
+        let over = a.seal(&vec![7; MAX_MESSAGE_BYTES - 15]).unwrap();
+        assert_eq!(over.len(), MAX_MESSAGE_BYTES + 1);
+        assert_eq!(b.open(&over).err(), Some(PairError::BadMessage));
     }
 }

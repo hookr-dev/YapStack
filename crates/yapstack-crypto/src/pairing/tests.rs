@@ -88,6 +88,10 @@ fn roster_signature() -> [u8; 64] {
     seq(0xd0)
 }
 
+fn roster_digest() -> [u8; 32] {
+    seq(0xe0)
+}
+
 /// A device list on the relay.
 struct List {
     signature: [u8; 64],
@@ -127,7 +131,13 @@ fn send_grant(
     email: &str,
     edit: impl FnOnce(&mut AcceptedRoster),
 ) -> Result<(Vec<u8>, TrustedGranted), PairError> {
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &roster_signature());
+    let _ = t.enrol_proof(
+        &seq(0x50),
+        &[0x33; 16],
+        &[0x11; 16],
+        &roster_digest(),
+        &roster_signature(),
+    );
     let mut roster = accepted(t.device());
     edit(&mut roster);
     t.grant(&roster, &account(email, &seq(0x10)))
@@ -361,10 +371,16 @@ fn spec_vectors() {
     assert_eq!(t.device().name, "Test phone");
 
     let enrol = hx(
-        "b7ad6453a4de0a5e37422a2074954a485f188edf8294447cfd1a07811964194579980fee
-         4c78483ae6864ac0e9f6bb15f73f19efcde226ac0b266ff9d1fdec02",
+        "31a34546250aaf04ce28a874c2865c7980649443a1981d4ae5ff5aed169e8302798ca457
+         a908f8dcfe14ef6346d891fd56857e6c5578e99241f2169c40701103",
     );
-    let proof = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &roster_signature());
+    let proof = t.enrol_proof(
+        &seq(0x50),
+        &[0x33; 16],
+        &[0x11; 16],
+        &roster_digest(),
+        &roster_signature(),
+    );
     assert_eq!(proof.to_vec(), enrol);
 
     let roster = accepted(t.device());
@@ -384,8 +400,8 @@ fn spec_vectors() {
         panic!("a grant was sent");
     };
     let signin = hx(
-        "99ef24b880261a635cdab03353ab04b845e6ee3e3de9438c56b8b0ce84c614a62114db5a
-         7c4781375c4c1b2026569177f379025e3792ef95b0a925a7dc89bd09",
+        "330fe2e85592cd1d4718d4cb0ab8442fb8cb6cbcd96f446762f7bf591d4a9f6cd33feea3
+         4f716e40ddf6bb5742cc59af17d7f97bf43315b3f4f107d55d5dcc07",
     );
     assert_eq!(n.signin_proof().to_vec(), signin);
     let (m6, _) = n.finish().ok().unwrap();
@@ -1245,7 +1261,13 @@ fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
     // The reply was lost, and another device's list won the same counter without N in it. The
     // list has no entry to build from, and an entry taken from the channel is refused too.
     let (mut t, _) = matched(&mut rng);
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &roster_signature());
+    let _ = t.enrol_proof(
+        &seq(0x50),
+        &[0x33; 16],
+        &[0x11; 16],
+        &roster_digest(),
+        &roster_signature(),
+    );
     let other = List {
         signature: [0xee; 64],
         members: vec![([0x33; 16], [0x44; 32]), ([0x55; 16], [0x66; 32])],
@@ -1259,7 +1281,13 @@ fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
 
     // A retry is signed again, and the grant follows the last one.
     let (mut t, n) = matched(&mut rng);
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &[0xee; 64]);
+    let _ = t.enrol_proof(
+        &seq(0x50),
+        &[0x33; 16],
+        &[0x11; 16],
+        &roster_digest(),
+        &[0xee; 64],
+    );
     let (m5, _) = send_grant(t, "User@Example.COM", |_| ()).ok().unwrap();
     let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
         panic!("a grant was sent");
@@ -1408,10 +1436,12 @@ fn proofs_are_bound_to_every_field() {
     let approver = seq::<32>(0x50);
     let enrol = EnrolClaim {
         session_id: &[6; 16],
+        handshake_hash: &[7; 32],
         tenant_id: &[1; 16],
         approver_client_id: &[2; 16],
         client_id: &[3; 16],
         public_key: &[4; 32],
+        roster_digest: &[8; 32],
         roster_signature: &[5; 64],
     };
     let proof = enrol.sign(&SigningKey::from_bytes(&approver));
@@ -1441,11 +1471,20 @@ fn proofs_are_bound_to_every_field() {
         roster_signature: &[9; 64],
         ..enrol
     }));
+    assert!(!ok(&EnrolClaim {
+        handshake_hash: &[9; 32],
+        ..enrol
+    }));
+    assert!(!ok(&EnrolClaim {
+        roster_digest: &[9; 32],
+        ..enrol
+    }));
     assert!(verify_enrol_proof(&public(&seq(0x51)), &enrol, &proof).is_err());
 
     let device = seq::<32>(0x20);
     let signin = SigninClaim {
         session_id: &[5; 16],
+        handshake_hash: &[7; 32],
         tenant_id: &[1; 16],
         client_id: &[3; 16],
     };
@@ -1464,62 +1503,100 @@ fn proofs_are_bound_to_every_field() {
         client_id: &[9; 16],
         ..signin
     }));
+    assert!(!ok(&SigninClaim {
+        handshake_hash: &[9; 32],
+        ..signin
+    }));
     assert!(verify_signin_proof(&public(&seq(0x21)), &signin, &proof).is_err());
 }
 
-/// PC10 for the same devices, keys, account and list: two sessions give proofs that can't
-/// stand in for each other.
+/// One pairing up to the grant, with T's key and session id fixed. Returns the session id, the
+/// handshake hash, T's enrolment proof and N's sign-in proof.
+fn paired_with(
+    rng: &mut StdRng,
+    t_private: [u8; 32],
+    session_id: [u8; 16],
+) -> ([u8; 16], [u8; 32], [u8; 64], [u8; 64]) {
+    let mut t = TrustedWaiting::with(
+        relay(),
+        session_id,
+        x25519_public(&t_private),
+        Zeroizing::new(t_private),
+        Zeroizing::new(rnd(rng)),
+        Zeroizing::new(rnd(rng)),
+    );
+    t.ephemeral = Some(rnd(rng));
+    let (m1, n) = new_device(t.code(), rng);
+    let (m2, t) = t.read_hello(&m1).ok().unwrap();
+    let (m3, n) = n.read_commitment(&m2, &identity("A")).ok().unwrap();
+    let (m4, t) = t.read_device(&m3).ok().unwrap().reveal().ok().unwrap();
+    let n = n.read_reveal(&m4).ok().unwrap();
+    let shown = n.digits().to_owned();
+    let mut t = t
+        .compare(&TypedDigits::parse(&shown).unwrap())
+        .ok()
+        .unwrap();
+    let hash = *t.handshake_hash();
+    let enrol = t.enrol_proof(
+        &seq(0x50),
+        &[0x33; 16],
+        &[0x11; 16],
+        &roster_digest(),
+        &roster_signature(),
+    );
+    let (m5, _) = send_grant(t, EMAIL, |_| ()).ok().unwrap();
+    let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
+        panic!("a grant was sent");
+    };
+    assert_eq!(n.digits(), shown);
+    (session_id, hash, enrol, n.signin_proof())
+}
+
+/// PC10: with the same devices, keys, account and list, proofs from one exchange can't stand in
+/// for another's. First with two session ids, then with **the same session id**, so that only
+/// the handshake differs.
 #[test]
-fn pc10_proofs_name_their_own_session() {
+fn pc10_proofs_name_their_own_exchange() {
     use ed25519_dalek::SigningKey;
     let public = |seed: &[u8; 32]| SigningKey::from_bytes(seed).verifying_key().to_bytes();
-    let mut rng = StdRng::seed_from_u64(23);
-    let mut session = || {
-        let t = trusted(&mut rng);
-        let id = *t.code().session_id();
-        let (m1, n) = new_device(t.code(), &mut rng);
-        let (m2, t) = t.read_hello(&m1).ok().unwrap();
-        let (m3, n) = n.read_commitment(&m2, &identity("A")).ok().unwrap();
-        let (m4, t) = t.read_device(&m3).ok().unwrap().reveal().ok().unwrap();
-        let n = n.read_reveal(&m4).ok().unwrap();
-        let shown = n.digits().to_owned();
-        let mut t = t
-            .compare(&TypedDigits::parse(&shown).unwrap())
-            .ok()
-            .unwrap();
-        let enrol = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &roster_signature());
-        let (m5, _) = send_grant(t, EMAIL, |_| ()).ok().unwrap();
-        let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
-            panic!("a grant was sent");
-        };
-        assert_eq!(n.digits(), shown);
-        (id, enrol, n.signin_proof())
-    };
-    let (first, second) = (session(), session());
     let device = identity("A");
     let (approver_key, device_key) = (public(&seq(0x50)), public(device.signing_seed));
-    let enrols = |id: &[u8; 16], proof: &[u8; 64]| {
+    let enrols = |id: &[u8; 16], hash: &[u8; 32], proof: &[u8; 64]| {
         let claim = EnrolClaim {
             session_id: id,
+            handshake_hash: hash,
             tenant_id: &[0x11; 16],
             approver_client_id: &[0x33; 16],
             client_id: &device.client_id,
             public_key: &device_key,
+            roster_digest: &roster_digest(),
             roster_signature: &roster_signature(),
         };
         verify_enrol_proof(&approver_key, &claim, proof).is_ok()
     };
-    let signs_in = |id: &[u8; 16], proof: &[u8; 64]| {
+    let signs_in = |id: &[u8; 16], hash: &[u8; 32], proof: &[u8; 64]| {
         let claim = SigninClaim {
             session_id: id,
+            handshake_hash: hash,
             tenant_id: &[0x11; 16],
             client_id: &device.client_id,
         };
         verify_signin_proof(&device_key, &claim, proof).is_ok()
     };
-    assert!(enrols(&first.0, &first.1) && signs_in(&first.0, &first.2));
-    assert!(enrols(&second.0, &second.1) && signs_in(&second.0, &second.2));
-    assert!(!enrols(&second.0, &first.1) && !signs_in(&second.0, &first.2));
+    let mut rng = StdRng::seed_from_u64(23);
+    let t_private = rnd(&mut rng);
+    let other_id = rnd(&mut rng);
+    for second_id in [other_id, [0x42; 16]] {
+        let first = paired_with(&mut rng, t_private, [0x42; 16]);
+        let second = paired_with(&mut rng, t_private, second_id);
+        assert_ne!(first.1, second.1, "a new handshake every time");
+        for (id, hash, enrol, signin) in [first, second] {
+            assert!(enrols(&id, &hash, &enrol) && signs_in(&id, &hash, &signin));
+        }
+        // The relay holds the second exchange's id and hash. The first one's proofs fail there.
+        assert!(!enrols(&second.0, &second.1, &first.2));
+        assert!(!signs_in(&second.0, &second.1, &first.3));
+    }
 }
 
 // ------------------------------------------------------------ all-zero key agreement
