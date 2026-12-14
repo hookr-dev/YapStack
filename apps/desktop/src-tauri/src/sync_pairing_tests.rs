@@ -83,9 +83,10 @@ struct Relay {
     finish_email: Option<&'static str>,
     /// The relay ignores `DELETE /pair/session`, as a dishonest one could.
     keep_open: bool,
-    /// The reply to the M6 upload is held back this long; `m6_arrived` is set first.
-    hold_m6: Option<Duration>,
-    m6_arrived: bool,
+    /// The reply to the request starting with this line is held back this long; `held` is
+    /// set when the request arrives.
+    hold: Option<(&'static str, Duration)>,
+    held: bool,
 }
 
 fn signed(roster: &SignedRoster) -> (SignedRoster, String) {
@@ -139,9 +140,6 @@ impl Relay {
             json(200, serde_json::json!({ "status": "ok" }))
         } else if request.starts_with("PUT /pair/message") {
             let slot = slot.unwrap();
-            if slot == 6 && self.hold_m6.is_some() {
-                self.m6_arrived = true;
-            }
             if let Some(want) = &self.t_bearer {
                 if matches!(slot, 2 | 4 | 5) && bearer != Some(want.as_str()) {
                     return json(401, serde_json::json!({ "code": "unauthorized" }));
@@ -290,8 +288,14 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                 let (reply, hold) = {
                     let mut relay = shared.lock().unwrap();
                     let reply = relay.answer_as(&request, &body, bearer.as_deref());
-                    let m6 = request.starts_with("PUT /pair/message?slot=6 ");
-                    (reply, relay.hold_m6.filter(|_| m6))
+                    let hold = relay
+                        .hold
+                        .filter(|(line, _)| request.starts_with(line))
+                        .map(|(_, d)| d);
+                    if hold.is_some() {
+                        relay.held = true;
+                    }
+                    (reply, hold)
                 };
                 if let Some(hold) = hold {
                     std::thread::sleep(hold);
@@ -1163,7 +1167,7 @@ async fn a_refused_token_is_renewed_once() {
 async fn leaving_while_setup_finishes_ends_the_sign_in() {
     let _slot = tests::SESSION_SLOT.lock().await;
     let mut r = relay_with_list();
-    r.hold_m6 = Some(Duration::from_millis(1500));
+    r.hold = Some(("PUT /pair/message?slot=6 ", Duration::from_millis(1500)));
     let (url, relay) = serve(r);
     trusted_at(&url);
     forget_pairings().await;
@@ -1189,12 +1193,12 @@ async fn leaving_while_setup_finishes_ends_the_sign_in() {
     let (sid, key, _) = awaiting_identity().await.unwrap();
     add_device(IdentityChecked::passed(sid, key)).await.unwrap();
     for _ in 0..100 {
-        if relay.lock().unwrap().m6_arrived {
+        if relay.lock().unwrap().held {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(relay.lock().unwrap().m6_arrived, "M6 was sent");
+    assert!(relay.lock().unwrap().held, "M6 was sent");
     cancel_new().await;
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(
@@ -1204,4 +1208,115 @@ async fn leaving_while_setup_finishes_ends_the_sign_in() {
     );
     cancel_trusted().await;
     clear_session().unwrap();
+}
+
+/// Leaving while `pair/finish` is on its way: N sends no M6, so T never shows the setup as
+/// finished, and the sign-in that comes back is ended.
+#[tokio::test]
+async fn leaving_during_the_sign_in_sends_no_m6() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut r = relay_with_list();
+    r.hold = Some(("POST /auth/pair/finish", Duration::from_millis(1500)));
+    let (url, relay) = serve(r);
+    let number = paired_up_to_the_number(&url).await;
+    wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
+    compare_number(&number).await.unwrap();
+    let (sid, key, _) = awaiting_identity().await.unwrap();
+    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    for _ in 0..100 {
+        if relay.lock().unwrap().held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(relay.lock().unwrap().held, "N asked to sign in");
+    cancel_new().await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    {
+        let r = relay.lock().unwrap();
+        assert!(!r.slots.contains_key(&6), "no M6");
+        assert_eq!(r.signed_out, vec!["n-refresh".to_string()], "sign-in ended");
+    }
+    assert!(matches!(
+        trusted_status().await,
+        Some(TrustedPairingDto::Added {
+            finished: false,
+            ..
+        })
+    ));
+    cancel_trusted().await;
+    clear_session().unwrap();
+}
+
+/// T shows a code at `url`, and N reads it and accepts the relay. Returns the number N
+/// shows, with T's session stored again.
+async fn paired_up_to_the_number(url: &str) -> String {
+    trusted_at(url);
+    forget_pairings().await;
+    let TrustedPairingDto::Showing { code, .. } =
+        start_trusted_at(pc::RelayAddress::from_saved(url).unwrap())
+            .await
+            .unwrap()
+    else {
+        panic!("no code")
+    };
+    let t_session = load_session().unwrap().unwrap();
+    clear_session().unwrap();
+    read_code(&code).await.unwrap();
+    accept_relay().await.unwrap();
+    let NewPairingDto::Showing { number, .. } =
+        wait_new(|s| matches!(s, NewPairingDto::Showing { .. })).await
+    else {
+        unreachable!()
+    };
+    store_session(&t_session).unwrap();
+    number
+}
+
+/// N stops, then T goes on: N neither signs in nor sends M6.
+async fn n_stopped_does_nothing_more(stop: impl std::future::Future<Output = ()>) {
+    let (url, relay) = serve(relay_with_list());
+    let number = paired_up_to_the_number(&url).await;
+    let t_session = load_session().unwrap().unwrap();
+    clear_session().unwrap();
+    stop.await;
+    store_session(&t_session).unwrap();
+    wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
+    compare_number(&number).await.unwrap();
+    let (sid, key, _) = awaiting_identity().await.unwrap();
+    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    {
+        let r = relay.lock().unwrap();
+        assert_eq!(r.finishes, 0, "N didn't sign in");
+        assert!(!r.slots.contains_key(&6), "no M6");
+    }
+    forget_pairings().await;
+    clear_session().unwrap();
+}
+
+/// N's five minutes end while it shows the number (from the review).
+#[tokio::test]
+async fn the_new_device_stops_when_its_time_runs_out() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    n_stopped_does_nothing_more(async {
+        skew_clock(SESSION_LIMIT);
+        let shown = new_status().await;
+        skew_clock(Duration::ZERO);
+        assert!(matches!(shown, Some(NewPairingDto::Stopped { .. })));
+    })
+    .await;
+}
+
+/// Another code read on N ends the first pairing (from the review).
+#[tokio::test]
+async fn reading_another_code_stops_the_first_pairing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (other_url, _other) = serve(relay_with_list());
+    n_stopped_does_nothing_more(async {
+        let other =
+            pc::TrustedWaiting::start(pc::RelayAddress::from_saved(&other_url).unwrap()).unwrap();
+        read_code(&other.code().to_text()).await.unwrap();
+    })
+    .await;
 }
