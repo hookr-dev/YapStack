@@ -67,6 +67,7 @@ use yapstack_common::auth::{
     RosterEnvelope, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse, SignupRequest,
     TokenResponse,
 };
+use yapstack_crypto::roster::{self, RosterDeviceEntry, SignedRoster};
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::SyncTransport;
 use yapstack_sync::{
@@ -5616,54 +5617,8 @@ fn device_label() -> String {
         .unwrap_or_else(|| format!("{} device", std::env::consts::OS))
 }
 
-// ----- Signed device roster (§7.3) — one canonical encoder, shared by sign & verify --
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RosterDeviceEntry {
-    client_id: Uuid,
-    /// base64 of the device's 32-byte Ed25519 public key.
-    ed25519_pub: String,
-    label: String,
-    added_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SignedRoster {
-    version: u8,
-    tenant_id: Uuid,
-    vault_key_epoch: u32,
-    counter: u64,
-    devices: Vec<RosterDeviceEntry>,
-}
-
-/// Canonical roster bytes (§7.3): `LP(§5)` over version, tenant_id, vault_key_epoch(u32be),
-/// counter(u64be), device count(u32be), then each device's {client_id, ed25519_pub(raw),
-/// label, added_at}. Deterministic and unambiguous (LP), so the signer and any verifier
-/// reconstructing the roster from its stored JSON produce identical bytes.
-fn roster_canonical_bytes(r: &SignedRoster) -> Result<Vec<u8>, String> {
-    let mut owned: Vec<Vec<u8>> = Vec::with_capacity(5 + r.devices.len() * 4);
-    owned.push(vec![r.version]);
-    owned.push(r.tenant_id.as_bytes().to_vec());
-    owned.push(r.vault_key_epoch.to_be_bytes().to_vec());
-    owned.push(r.counter.to_be_bytes().to_vec());
-    owned.push(
-        u32::try_from(r.devices.len())
-            .map_err(|_| "roster too large".to_string())?
-            .to_be_bytes()
-            .to_vec(),
-    );
-    for d in &r.devices {
-        owned.push(d.client_id.as_bytes().to_vec());
-        let pk = B64
-            .decode(d.ed25519_pub.as_bytes())
-            .map_err(|_| "roster: invalid ed25519_pub base64".to_string())?;
-        owned.push(pk);
-        owned.push(d.label.as_bytes().to_vec());
-        owned.push(d.added_at.as_bytes().to_vec());
-    }
-    let refs: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
-    Ok(yapstack_crypto::aead::lp(&refs))
-}
+// ----- Signed device roster (§7.3). The types and canonical encoder are shared with the
+// relay in `yapstack_crypto::roster`.
 
 /// The public half of the vault-derived Ed25519 roster signing key (§7.2). This is the
 /// key a bootstrapping device derives from the vault key it just unwrapped and verifies
@@ -5690,7 +5645,7 @@ fn verify_roster_signed(
     };
     let roster: SignedRoster =
         serde_json::from_value(value.clone()).map_err(|e| format!("malformed roster JSON: {e}"))?;
-    let canonical = roster_canonical_bytes(&roster)?;
+    let canonical = roster::canonical_bytes(&roster)?;
     let sig_bytes = B64
         .decode(sig_b64.as_bytes())
         .map_err(|_| "roster signature: invalid base64".to_string())?;
@@ -5745,7 +5700,7 @@ fn sign_roster_for_upload(
     roster: &SignedRoster,
     vault_key: &[u8; 32],
 ) -> Result<(serde_json::Value, String, String), String> {
-    let canonical = roster_canonical_bytes(roster)?;
+    let canonical = roster::canonical_bytes(roster)?;
     let signature = yapstack_crypto::sign::sign_roster(vault_key, &canonical);
     let roster_fp = sha256_fingerprint(&canonical);
     let device_list_value =
@@ -9122,6 +9077,19 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_list_fingerprint_is_unchanged() {
+        // The fingerprint a saved anchor holds for this list, as the app's own encoder made it
+        // before the encoder moved to `yapstack_crypto::roster`. If it changed, every saved
+        // anchor would stop matching the list it was saved from.
+        let json = r#"{"counter":7,"devices":[{"added_at":"2026-12-01T09:30:00.123456+00:00","client_id":"6f1c2a4e-8b3d-4c5e-9f70-1a2b3c4d5e6f","ed25519_pub":"ERERERERERERERERERERERERERERERERERERERERERE=","label":"Studio Mac"},{"added_at":"2026-12-13T18:05:42+01:00","client_id":"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d","ed25519_pub":"IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=","label":"Büro-PC ✓"},{"added_at":"","client_id":"00000000-0000-4000-8000-000000000001","ed25519_pub":"MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=","label":""}],"tenant_id":"0b9d6c1e-2f3a-4b5c-8d7e-9f0a1b2c3d4e","vault_key_epoch":1,"version":1}"#;
+        let roster: SignedRoster = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            sha256_fingerprint(&roster::canonical_bytes(&roster).unwrap()),
+            "OSSJKSW6QKWXXIX3"
+        );
+    }
+
+    #[test]
     fn roster_roundtrip_signs_and_verifies() {
         // A roster authored under a vault key verifies against that vault's roster pubkey,
         // and a different vault key's pubkey rejects it (§7.5 step 2).
@@ -9141,7 +9109,7 @@ mod tests {
                 added_at: "2026-01-01T00:00:00Z".into(),
             }],
         };
-        let canonical = roster_canonical_bytes(&roster).unwrap();
+        let canonical = roster::canonical_bytes(&roster).unwrap();
         let sig = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
         let value = serde_json::to_value(&roster).unwrap();
 

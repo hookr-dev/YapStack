@@ -245,11 +245,21 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/auth/refresh", NoDevice),
     ("POST", "/auth/sign-out", NoDevice),
     ("POST", "/auth/recover", NoDevice),
+    // The new device's one sign-in, with its own proof.
+    ("POST", "/auth/pair/finish", NoDevice),
     ("PUT", "/auth/password", ActiveOnly),
     ("GET", "/devices", AnySignIn),
     ("GET", "/devices/roster", AnySignIn),
     ("PUT", "/devices/roster", ActiveOnly),
     ("POST", "/devices/decline", ActiveOnly),
+    ("POST", "/pair/session", ActiveOnly),
+    // Only for the sign-in that holds an open permission, which only an active device can
+    // open, and which a removal deletes.
+    ("POST", "/pair/password", NoDevice),
+    ("DELETE", "/pair/session", NoDevice),
+    // Whoever has the session id; the opener's slots also need its token.
+    ("GET", "/pair/message", NoDevice),
+    ("PUT", "/pair/message", NoDevice),
     ("POST", "/sync/push", ActiveOnly),
     ("GET", "/sync/pull", ActiveOnly),
     ("PUT", "/sync/capability", ActiveOnly),
