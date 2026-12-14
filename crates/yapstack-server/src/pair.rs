@@ -52,8 +52,8 @@ fn opener(auth: &AuthTenant) -> Option<Opener> {
 
 /// `POST /pair/session` — an approved device opens the session it shows a code for.
 ///
-/// Its sign-in must not have been ended: a password change ends every other device's sign-in,
-/// but their access tokens work for up to 15 minutes more. Checked after the user row is
+/// The sign-in its token names must not have ended: signing out or a password change leaves
+/// the access token working for up to 15 minutes more, for what a token alone allows. Checked after the user row is
 /// locked, the order the sign-in routes use, so a password change can't come in between.
 pub async fn open(
     State(st): State<AppState>,
@@ -72,18 +72,7 @@ pub async fn open(
         .execute(&mut *tx)
         .await?;
     crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
-    let (signed_in,): (bool,) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM refresh_tokens \
-                        WHERE workspace_id = $1 AND client_id = $2 AND NOT revoked \
-                          AND rotated_at IS NULL AND expires_at > now())",
-    )
-    .bind(auth.tenant_id)
-    .bind(opener.client_id)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !signed_in {
-        return Err(AppError::Unauthorized);
-    }
+    crate::auth::require_live_sign_in(&mut tx, &auth).await?;
     // Opened while the rows are still locked, so a password change can't end the sign-in first.
     st.mailbox.open(id, opener)?;
     tx.commit().await?;

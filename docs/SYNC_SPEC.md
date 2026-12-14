@@ -653,7 +653,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
 | `POST /auth/refresh` | refresh JWT | rotation + reuse detection |
 | `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9) |
-| `POST /pair/session` | access JWT of an **active** device whose sign-in hasn't been ended; per-(tenant, IP) 120/min | opens the pairing session in `X-YapStack-Pair-Session` (32 hex digits) and ends the device's previous one; the user row is locked first, as at sign-in; an id in use, also by this device, is 409 `already_written`; 429 over the account's limit, 503 when the relay is full |
+| `POST /pair/session` | access JWT of an **active** device whose sign-in (`sid`) hasn't ended; per-(tenant, IP) 120/min | opens the pairing session in `X-YapStack-Pair-Session` (32 hex digits) and ends the device's previous one; the user row is locked first, as at sign-in; an id in use, also by this device, is 409 `already_written`; 429 over the account's limit, 503 when the relay is full |
 | `PUT /pair/message?slot=1…6` | the session id; slots 2, 4 and 5 also the access JWT of the device that opened it; per-IP 60/min, counted only for open sessions | the body is the message, 1 byte to 4 KiB (413); the same bytes again succeed and change nothing, others get 409 `already_written`; 404 for no such session |
 | `GET /pair/message?slot=1…6` | the session id; same limit | the message, after up to 25 s; 204 when none came, 404 once the session is over |
 | `DELETE /pair/session` | access JWT | ends the caller's own session; the same answer for any other id |
@@ -676,7 +676,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 An access token names its sign-in in `sid`, the refresh family that issued it, so two sign-ins
 of one device in the same second still differ. `auth::require_live_sign_in` refuses a token
 whose sign-in was signed out, ended by a password change or has expired, and one from an
-older relay without `sid`. No route calls it yet; pairing will. Every other route accepts
+older relay without `sid`. `POST /pair/session` calls it. Every other route accepts
 such a token until it expires, as before.
 
 Every device-authored write is gated on the caller's device row: push, audio presign,

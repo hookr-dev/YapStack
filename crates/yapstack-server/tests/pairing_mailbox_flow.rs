@@ -128,6 +128,12 @@ impl Account {
         let body = json!({ "refresh_token": tokens["refresh_token"] });
         send(&self.app, "/auth/refresh", None, body).await
     }
+
+    async fn sign_out(&self, refresh_token: &Value) {
+        let body = json!({ "refresh_token": refresh_token });
+        let answer = send(&self.app, "/auth/sign-out", None, body).await;
+        assert_eq!(answer, (StatusCode::OK, json!({ "status": "ok" })));
+    }
 }
 
 /// A `/pair/` request.
@@ -212,43 +218,41 @@ impl Account {
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
 async fn only_an_approved_device_that_is_still_signed_in_opens_a_session() {
-    let a = Account::new().await;
+    let a = Account::with("push_per_minute = 8\n").await;
     let waiting = a.sign_in(Uuid::new_v4()).await;
     let removed = a.second_device().await;
-    let signed_out = a.second_device().await;
-    let (user, tenant): (Uuid, Uuid) =
-        sqlx::query_as("SELECT user_id, workspace_id FROM devices WHERE client_id = $1")
-            .bind(a.device)
-            .fetch_one(&a.owner)
-            .await
+    let other = a.second_device().await;
+    // The same device signed in again: only the sign-in that a token names counts.
+    let newer = a.sign_in(a.device).await;
+    let claims = |t: &Value| a.st.jwt.verify_access(access(t)).unwrap();
+    sqlx::query("UPDATE devices SET status = 'revoked' WHERE client_id = $1")
+        .bind(claims(&removed).client_id)
+        .execute(&a.owner)
+        .await
+        .unwrap();
+    a.sign_out(&a.tokens["refresh_token"]).await;
+    let me = claims(&newer);
+    let device_less =
+        a.st.jwt
+            .issue_access(me.sub, me.tenant, None, Uuid::new_v4())
             .unwrap();
-    for (tokens, sql) in [
-        (
-            &removed,
-            "UPDATE devices SET status = 'revoked' WHERE client_id = $1",
-        ),
-        // As a password change on another device leaves it.
-        (
-            &signed_out,
-            "UPDATE refresh_tokens SET revoked = true WHERE client_id = $1",
-        ),
-    ] {
-        let id: Uuid = tokens["refresh_token"]
-            .as_str()
-            .map(|_| ())
-            .map_or(Uuid::nil(), |()| {
-                let claims = a.st.jwt.verify_access(access(tokens)).unwrap();
-                claims.client_id.unwrap()
-            });
-        sqlx::query(sql).bind(id).execute(&a.owner).await.unwrap();
-    }
-    let device_less = a.st.jwt.issue_access(user, tenant, None).unwrap();
+    // From a relay that didn't name the sign-in yet.
+    let unnamed = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub": me.sub, "tenant": me.tenant, "client_id": me.client_id,
+            "typ": "access", "iat": me.iat, "exp": me.exp
+        }),
+        &jsonwebtoken::EncodingKey::from_secret(b"test-secret"),
+    )
+    .unwrap();
     let session = new_session();
     for (who, token, expected) in [
         ("waiting", access(&waiting), StatusCode::FORBIDDEN),
         ("removed", access(&removed), StatusCode::FORBIDDEN),
         ("device-less", &device_less, StatusCode::FORBIDDEN),
-        ("signed out", access(&signed_out), StatusCode::UNAUTHORIZED),
+        ("signed out", access(&a.tokens), StatusCode::UNAUTHORIZED),
+        ("unnamed sign-in", &unnamed, StatusCode::UNAUTHORIZED),
     ] {
         assert_eq!(open(&a.app, &session, token).await, expected, "{who}");
     }
@@ -259,15 +263,21 @@ async fn only_an_approved_device_that_is_still_signed_in_opens_a_session() {
         "no session was opened"
     );
 
-    assert_eq!(
-        open(&a.app, &session, access(&a.tokens)).await,
-        StatusCode::OK
-    );
+    assert_eq!(open(&a.app, &session, access(&newer)).await, StatusCode::OK);
     assert_eq!(put().await.0, StatusCode::OK);
     // A session id is used once, also by the device that opened it.
     assert_eq!(
-        open(&a.app, &session, access(&a.tokens)).await,
+        open(&a.app, &session, access(&newer)).await,
         StatusCode::CONFLICT
+    );
+    // Opening is limited per account and address, like other writes.
+    assert_eq!(
+        open(&a.app, &new_session(), access(&other)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        open(&a.app, &new_session(), access(&other)).await,
+        StatusCode::TOO_MANY_REQUESTS
     );
 }
 
