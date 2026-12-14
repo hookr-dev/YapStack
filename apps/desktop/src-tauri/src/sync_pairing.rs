@@ -126,6 +126,8 @@ impl PairStop {
 const MAKE_A_NEW_CODE: &str = "Pairing stopped. Make a new code on your other computer.";
 const TIMED_OUT: &str = "Pairing took too long. Make a new code on your other computer.";
 const UNREACHABLE: &str = "Couldn't reach your sync server. Check your connection and try again.";
+const ACCOUNT_UNREADABLE: &str =
+    "This device's account details couldn't be read. Sign out of sync and sign in again.";
 
 impl From<PairError> for PairStop {
     fn from(e: PairError) -> Self {
@@ -211,10 +213,13 @@ impl Mailbox {
         Err(match status.as_u16() {
             401 => PairStop::new(SIGN_IN_EXPIRED),
             429 => PairStop::new("Too many pairing attempts. Wait a few minutes and try again."),
-            _ => PairStop(format!(
-                "Your sync server refused to start pairing ({}).",
-                relay_said(status, &body)
-            )),
+            _ => {
+                tracing::warn!(
+                    code = %relay_said(status, &body),
+                    "pairing: the relay refused to open the session"
+                );
+                PairStop::new("Your sync server refused to start pairing. Try again later.")
+            }
         })
     }
 
@@ -247,10 +252,13 @@ impl Mailbox {
                 if code.as_deref() == Some("wrong_password") {
                     return PasswordAnswer::Wrong;
                 }
-                return PasswordAnswer::Stop(format!(
-                    "Your sync server refused the password check ({}).",
-                    relay_said(status, &said)
-                ));
+                tracing::warn!(
+                    code = %relay_said(status, &said),
+                    "pairing: the relay refused the password check"
+                );
+                return PasswordAnswer::Stop(
+                    "Your sync server refused the password check. Try again later.".to_string(),
+                );
             }
             429 => {
                 return PasswordAnswer::Stop(
@@ -570,6 +578,9 @@ struct TrustedSession {
     shown: TrustedPairingDto,
     /// Steps 4 to 7, stopped when Add device closes or a new one starts.
     handshake: Option<tauri::async_runtime::JoinHandle<()>>,
+    /// Add device closed while the device was being added: nothing is uploaded after this,
+    /// and T ends once the add is over (§15.4).
+    closed: Arc<AtomicBool>,
 }
 
 static TRUSTED: tokio::sync::Mutex<Option<TrustedSession>> = tokio::sync::Mutex::const_new(None);
@@ -631,6 +642,19 @@ fn own_public_key(s: &Session) -> Result<[u8; 32], String> {
     Ok(SigningKey::from_bytes(&seed).verifying_key().to_bytes())
 }
 
+/// The vault key and the account salt that T sends in M5. Checked when Add device opens, so
+/// that nothing is uploaded for a device T then can't finish.
+fn shared_secrets(s: &Session) -> Result<(Zeroizing<[u8; 32]>, [u8; 16]), String> {
+    let vault_key = Zeroizing::new(s.vault_key().map_err(|_| ACCOUNT_UNREADABLE.to_string())?);
+    let salt = s
+        .salt_enc_b64
+        .as_deref()
+        .and_then(|b| B64.decode(b).ok())
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| ACCOUNT_UNREADABLE.to_string())?;
+    Ok((vault_key, salt))
+}
+
 /// The list T builds on lists T's own id with T's own key (§15.4 steps 1 and 10).
 fn lists_self(roster: &SignedRoster, s: &Session) -> Result<bool, String> {
     let own = B64.encode(own_public_key(s)?);
@@ -660,7 +684,7 @@ pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPai
                 .to_string(),
         );
     }
-    let vault_key = Zeroizing::new(session.vault_key()?);
+    let (vault_key, _) = shared_secrets(&session)?;
     let roster = reanchor_roster(&mut session, &vault_key).await?;
     if !lists_self(&roster, &session)? {
         return Err(
@@ -694,6 +718,7 @@ pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPai
             seconds_left: 0,
         },
         handshake: None,
+        closed: Arc::new(AtomicBool::new(false)),
     };
     let dto = pairing.dto();
     *slot = Some(pairing);
@@ -814,7 +839,7 @@ pub(super) async fn trusted_mailbox(session_id: &[u8; 16]) -> Option<Mailbox> {
 
 /// Step 10 and 11: add the device, then send the grant or the refusal.
 pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairingDto, String> {
-    let (mut matched, number, mailbox, session_id, name, started) = {
+    let (mut matched, number, mailbox, session_id, name, started, closed) = {
         let mut slot = TRUSTED.lock().await;
         let t = slot.as_mut().ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
         let TrustedState::Matched { matched, .. } = &t.state else {
@@ -839,10 +864,35 @@ pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairin
             t.session_id,
             name,
             t.started,
+            t.closed.clone(),
         )
     };
 
-    let outcome = enrol(&mut matched, &session_id, started + SESSION_LIMIT).await;
+    let outcome = enrol(&mut matched, &session_id, started + SESSION_LIMIT, &closed).await;
+    let shown = send_outcome(outcome, matched, number, mailbox, session_id, name, &closed).await;
+    if closed.load(Ordering::SeqCst) {
+        // Add device closed meanwhile: T ends now that the add is over.
+        let mut slot = TRUSTED.lock().await;
+        if slot.as_ref().is_some_and(|t| t.session_id == session_id) {
+            if let Some(t) = slot.take() {
+                t.end();
+            }
+        }
+    }
+    shown
+}
+
+/// Step 11: the grant once the relay has the new list, or the refusal. Every way out leaves T
+/// added or stopped, never adding.
+async fn send_outcome(
+    outcome: Result<Enrolled, PairStop>,
+    matched: TrustedMatched,
+    number: Zeroizing<String>,
+    mailbox: Mailbox,
+    session_id: [u8; 16],
+    name: String,
+    closed: &AtomicBool,
+) -> Result<TrustedPairingDto, String> {
     let mut slot = TRUSTED.lock().await;
     let Some(t) = slot.as_mut().filter(|t| t.session_id == session_id) else {
         return Err(MAKE_A_NEW_CODE.to_string());
@@ -850,15 +900,19 @@ pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairin
     match outcome {
         Ok(Enrolled::Accepted(found)) => {
             let (accepted, session) = *found;
-            remember_paired_number(&session, &accepted, &number)?;
+            // The number is only shown beside the device: a store that can't keep it doesn't
+            // stop the grant.
+            if let Err(e) = remember_paired_number(&session, &accepted, &number) {
+                tracing::warn!(error = %e, "pairing: the number for the added device wasn't kept");
+            }
             let fingerprint = sha256_fingerprint(&accepted.public_key);
-            let vault_key = Zeroizing::new(session.vault_key()?);
-            let salt: [u8; 16] = session
-                .salt_enc_b64
-                .as_deref()
-                .and_then(|s| B64.decode(s).ok())
-                .and_then(|b| b.try_into().ok())
-                .ok_or_else(|| "This device's account details couldn't be read.".to_string())?;
+            let (vault_key, salt) = match shared_secrets(&session) {
+                Ok(secrets) => secrets,
+                Err(why) => {
+                    t.stop(PairStop(why));
+                    return Ok(t.dto());
+                }
+            };
             let account = AccountToShare {
                 email: &session.email,
                 vault_key: &vault_key,
@@ -892,7 +946,10 @@ pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairin
             };
             let dto = t.dto();
             drop(slot);
-            tauri::async_runtime::spawn(wait_for_done(granted, mailbox, session_id));
+            // A closed Add device doesn't wait for M6: T's keys go now.
+            if !closed.load(Ordering::SeqCst) {
+                tauri::async_runtime::spawn(wait_for_done(granted, mailbox, session_id));
+            }
             Ok(dto)
         }
         Ok(Enrolled::OtherAccount) => {
@@ -934,15 +991,16 @@ async fn wait_for_done(granted: TrustedGranted, mailbox: Mailbox, session_id: [u
     }
 }
 
-/// Close Add device: T erases its keys, and the relay ends the session. While the device is
-/// being added the pairing goes on: once the relay has the new list, the new device needs M5
-/// to finish, and the add ends on its own either way.
+/// Close Add device: T erases its keys, and the relay ends the session (§15.4). While the
+/// device is being added, nothing more is uploaded; if the relay already has the new list,
+/// T still sends M5 so the device isn't listed without its keys, and then ends.
 pub(super) async fn cancel_trusted() {
     let mut slot = TRUSTED.lock().await;
-    if slot
+    if let Some(t) = slot
         .as_ref()
-        .is_some_and(|t| matches!(t.state, TrustedState::Adding))
+        .filter(|t| matches!(t.state, TrustedState::Adding))
     {
+        t.closed.store(true, Ordering::SeqCst);
         return;
     }
     if let Some(t) = slot.take() {
@@ -964,6 +1022,7 @@ async fn enrol(
     matched: &mut TrustedMatched,
     session_id: &[u8; 16],
     deadline: Instant,
+    closed: &AtomicBool,
 ) -> Result<Enrolled, PairStop> {
     let mut session = load_session()
         .map_err(PairStop)?
@@ -1066,6 +1125,10 @@ async fn enrol(
         if now() >= deadline {
             return Err(PairStop::new(TIMED_OUT));
         }
+        // Nor one for an Add device that was closed.
+        if closed.load(Ordering::SeqCst) {
+            return Err(PairStop::new(MAKE_A_NEW_CODE));
+        }
         match put_paired_roster(&session, &body).await {
             Ok(()) => {
                 save_uploaded_list(&mut session, &roster, &fingerprint).map_err(PairStop)?;
@@ -1165,9 +1228,12 @@ async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Resul
         (409, "device_key_mismatch") => Upload::Refused(PairStop::new(MAKE_A_NEW_CODE)),
         (409, _) => Upload::Changed,
         (401, _) => Upload::Refused(PairStop::new(SIGN_IN_EXPIRED)),
-        _ => Upload::Refused(PairStop(format!(
-            "Your sync server refused to add the device ({code})."
-        ))),
+        _ => {
+            tracing::warn!(code = %code, "pairing: the relay refused the new device list");
+            Upload::Refused(PairStop::new(
+                "Your sync server refused to add the device. Try again later.",
+            ))
+        }
     })
 }
 
@@ -1210,10 +1276,21 @@ fn remember_paired_number(
         fingerprint,
         number: number.to_string(),
     });
-    store_set(
-        &paired_numbers_entry(s),
-        &serde_json::to_string(&numbers).map_err(|e| e.to_string())?,
-    )
+    store_set(&paired_numbers_entry(s), &paired_numbers_json(numbers)?)
+}
+
+/// A Windows credential holds at most 2,560 bytes, and the store writes UTF-16.
+const PAIRED_NUMBERS_MAX_BYTES: usize = 2560;
+
+/// The numbers as saved: the most recent ones that fit in one credential, the oldest dropped.
+pub(super) fn paired_numbers_json(mut numbers: Vec<PairedNumber>) -> Result<String, String> {
+    loop {
+        let json = serde_json::to_string(&numbers).map_err(|e| e.to_string())?;
+        if numbers.is_empty() || json.encode_utf16().count() * 2 <= PAIRED_NUMBERS_MAX_BYTES {
+            return Ok(json);
+        }
+        numbers.remove(0);
+    }
 }
 
 // ----- N: the device that reads the code -----
@@ -1295,15 +1372,50 @@ pub(super) struct PairingIdentity {
     pub started_with: Option<Uuid>,
 }
 
-/// Set by "Start again as a new device": the next pairing uses an id made for it in place of
-/// the device's own, which Yes then replaces. Cleared with the id made for pairing.
-static AS_NEW_DEVICE: AtomicBool = AtomicBool::new(false);
+/// The id and key made for pairing, as saved until Yes copies them.
+#[derive(Serialize, Deserialize)]
+struct SavedPairingIdentity {
+    #[serde(flatten)]
+    identity: DeviceIdentity,
+    /// Saved by "Start again as a new device": pairing uses this id in place of the device's
+    /// own, which Yes then replaces. Kept across restarts, and forgotten with the id.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    as_new_device: bool,
+}
+
+fn saved_pairing_identity() -> Result<Option<SavedPairingIdentity>, String> {
+    store_get(PAIRING_IDENTITY_ENTRY)?
+        .map(|json| {
+            serde_json::from_str(&json)
+                .map_err(|_| "This device's pairing key couldn't be read.".to_string())
+        })
+        .transpose()
+}
+
+/// Makes and saves a new id and key for pairing.
+fn new_pairing_identity(as_new_device: bool) -> Result<DeviceIdentity, String> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, seed.as_mut());
+    let saved = SavedPairingIdentity {
+        identity: DeviceIdentity {
+            client_id: Uuid::new_v4(),
+            device_sk_b64: B64.encode(*seed),
+        },
+        as_new_device,
+    };
+    store_set(
+        PAIRING_IDENTITY_ENTRY,
+        &serde_json::to_string(&saved).map_err(|e| e.to_string())?,
+    )?;
+    Ok(saved.identity)
+}
 
 /// "Start again as a new device" (PC15), after the other computer said this device's own id
-/// belongs to another account. A fresh id is made for the next pairing.
-pub(super) fn start_as_new_device() {
+/// belongs to another account. A fresh id is made and saved for the next pairing, so the
+/// choice holds across a restart.
+pub(super) fn start_as_new_device() -> Result<(), String> {
     forget_pairing_identity();
-    AS_NEW_DEVICE.store(true, Ordering::SeqCst);
+    new_pairing_identity(true).map(|_| ())
 }
 
 static NEW: tokio::sync::Mutex<Option<NewSession>> = tokio::sync::Mutex::const_new(None);
@@ -1353,7 +1465,13 @@ fn pairing_identity() -> Result<PairingIdentity, String> {
     // device.
     let own = load_identity()?;
     let started_with = own.as_ref().map(|id| id.client_id);
-    if let Some(id) = own.filter(|_| !AS_NEW_DEVICE.load(Ordering::SeqCst)) {
+    // With an id of its own, a pairing entry that can't be read is dropped below, not shown.
+    let saved = match own {
+        Some(_) => saved_pairing_identity().ok().flatten(),
+        None => saved_pairing_identity()?,
+    };
+    let as_new_device = saved.as_ref().is_some_and(|s| s.as_new_device);
+    if let Some(id) = own.filter(|_| !as_new_device) {
         forget_pairing_identity();
         let seed = id
             .seed()
@@ -1368,33 +1486,16 @@ fn pairing_identity() -> Result<PairingIdentity, String> {
     // An id and key made for an earlier attempt are used again, so that the entry the other
     // computer added then is reused (§15.4 step 6). They are saved before M3 and kept apart
     // from the device's identity until Yes.
-    if let Some(json) = store_get(PAIRING_IDENTITY_ENTRY)? {
-        let id: DeviceIdentity = serde_json::from_str(&json)
-            .map_err(|_| "This device's pairing key couldn't be read.".to_string())?;
-        let seed = id
-            .seed()
-            .map_err(|_| "This device's pairing key couldn't be read.".to_string())?;
-        return Ok(PairingIdentity {
-            seed: Zeroizing::new(seed),
-            client_id: id.client_id,
-            existed: false,
-            started_with,
-        });
-    }
-    let mut seed = Zeroizing::new([0u8; 32]);
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, seed.as_mut());
-    let client_id = Uuid::new_v4();
-    let saved = DeviceIdentity {
-        client_id,
-        device_sk_b64: B64.encode(*seed),
+    let id = match saved {
+        Some(saved) => saved.identity,
+        None => new_pairing_identity(false)?,
     };
-    store_set(
-        PAIRING_IDENTITY_ENTRY,
-        &serde_json::to_string(&saved).map_err(|e| e.to_string())?,
-    )?;
+    let seed = id
+        .seed()
+        .map_err(|_| "This device's pairing key couldn't be read.".to_string())?;
     Ok(PairingIdentity {
-        seed,
-        client_id,
+        seed: Zeroizing::new(seed),
+        client_id: id.client_id,
         existed: false,
         started_with,
     })
@@ -1404,9 +1505,12 @@ fn pairing_identity() -> Result<PairingIdentity, String> {
 const PAIRING_IDENTITY_ENTRY: &str = "pairing-identity-v1";
 
 /// Forget the id and key made for pairing: Yes copied them, No drops them, or the device has
-/// its own.
+/// its own. Deleted only when there is one: every sign-in comes here, and a credential delete
+/// is logged.
 pub(super) fn forget_pairing_identity() {
-    AS_NEW_DEVICE.store(false, Ordering::SeqCst);
+    if matches!(store_get(PAIRING_IDENTITY_ENTRY), Ok(None)) {
+        return;
+    }
     let _ = store_delete(PAIRING_IDENTITY_ENTRY, DELETE_REASON_PAIRING_RECORD);
 }
 
@@ -1622,6 +1726,7 @@ pub(super) async fn new_flow(
         relay: RelayAddress::from_saved(&server_url)
             .map(|a| a.shown().to_string())
             .unwrap_or_default(),
+        server_url,
     }))
 }
 

@@ -149,6 +149,15 @@ export interface PairedQuestion {
   name: string;
   email: string;
   relay: string;
+  /** The address the account is saved under, for "Forget that account". */
+  serverUrl: string;
+}
+
+/** Why Yes was refused. `forgetFirst`: this computer knows another account at that address,
+ *  and forgetting it here is the way on. */
+export interface PairedYesRefused {
+  reason: string;
+  forgetFirst: boolean;
 }
 
 /** A device that appeared on a checked device list since the one before (§15.9). */
@@ -480,7 +489,8 @@ export const syncCommands = {
   /** New computer: the question that waits for an answer before anything syncs. */
   pairedQuestion: (): Promise<PairedQuestion | null> => invoke("sync_paired_question"),
 
-  /** New computer: Yes. Signs this computer in; sync is then turned on. */
+  /** New computer: Yes. Signs this computer in; sync is then turned on. Rejects with a
+   *  {@link PairedYesRefused}. */
   pairedYes: (): Promise<void> => invoke("sync_paired_yes"),
 
   /** New computer: No. Ends the sign-in and clears what was set up. */

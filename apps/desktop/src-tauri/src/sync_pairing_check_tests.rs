@@ -198,11 +198,12 @@ async fn only_wrong_password_is_a_wrong_password() {
     let said = add_with_password(PASSWORD.into()).await.unwrap_err();
     assert_eq!(said, super::super::SIGN_IN_EXPIRED);
     assert_eq!(relay.lock().unwrap().renewals.len(), 1, "renewed once");
-    // Another 403 is the relay's refusal, in its words.
+    // Another 403 is the relay's refusal, in plain words; its code goes to the log only.
     relay.lock().unwrap().password_reply = Some((403, "pair_not_open"));
     let said = add_with_password(PASSWORD.into()).await.unwrap_err();
     assert_ne!(said, WRONG_PASSWORD);
-    assert!(said.contains("pair_not_open"), "{said}");
+    assert!(said.contains("refused the password check"), "{said}");
+    assert!(!said.contains("pair_not_open"), "{said}");
     // Too many tries.
     relay.lock().unwrap().password_reply = Some((429, "rate_limited"));
     let said = add_with_password(PASSWORD.into()).await.unwrap_err();

@@ -944,8 +944,13 @@ async syncPairNewCancel() : Promise<void> {
  * N: "Start again as a new device", after the other computer said this device's own id
  * belongs to another account. The next code pairs it under a new id, which Yes keeps.
  */
-async syncPairStartAsNewDevice() : Promise<void> {
-    await TAURI_INVOKE("sync_pair_start_as_new_device");
+async syncPairStartAsNewDevice() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_start_as_new_device") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 },
 /**
  * N: the question in step 14, while a paired session waits for it.
@@ -956,7 +961,7 @@ async syncPairedQuestion() : Promise<StagedQuestionDto | null> {
 /**
  * N: Yes. The session is published; sync is then turned on as after a sign-in.
  */
-async syncPairedYes() : Promise<Result<null, string>> {
+async syncPairedYes() : Promise<Result<null, PairedYesRefusedDto>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sync_paired_yes") };
 } catch (e) {
@@ -1637,6 +1642,15 @@ export type NewPairingDto =
  */
 { phase: "otherAccount"; ownId: boolean } | { phase: "stopped"; reason: string }
 /**
+ * A Yes that was refused, for the screen.
+ */
+export type PairedYesRefusedDto = { reason: string;
+/**
+ * This device knows another account at this address: forgetting it here is the way on,
+ * because a new code would stop at the same place.
+ */
+forgetFirst: boolean }
+/**
  * Whether a relay offers pairing, for the "Add device" screen (§15.11).
  */
 export type PairingOfferDto = "offered" |
@@ -1834,7 +1848,11 @@ export type SortformerVariantDto = "V2_1"
 /**
  * The question in step 14, for the screen.
  */
-export type StagedQuestionDto = { number: string; name: string; email: string; relay: string }
+export type StagedQuestionDto = { number: string; name: string; email: string; relay: string;
+/**
+ * The address the account is saved under, for "Forget that account".
+ */
+serverUrl: string }
 export type StopReason = "requested" | "device_lost" | "engine_failed"
 /**
  * A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.

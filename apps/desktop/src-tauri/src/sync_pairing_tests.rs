@@ -1134,8 +1134,8 @@ async fn the_time_limit_holds_for_the_number_and_the_upload() {
     clear_session().unwrap();
 }
 
-/// Closing Add device while the device is being added doesn't stop it: the relay takes the
-/// new list, and the new device still gets M5.
+/// Closing Add device once the upload is on its way: the relay takes the new list, the new
+/// device still gets M5, and then T ends.
 #[tokio::test]
 async fn closing_while_adding_lets_the_add_finish() {
     let _slot = tests::SESSION_SLOT.lock().await;
@@ -1157,9 +1157,80 @@ async fn closing_while_adding_lets_the_add_finish() {
     let at = add.await.unwrap().unwrap();
     assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
     assert!(relay.lock().unwrap().slots.contains_key(&5), "M5 went");
+    assert!(trusted_status().await.is_none(), "T ended after M5");
     cancel_trusted().await;
     forget_pairings().await;
     clear_session().unwrap();
+}
+
+/// Closing Add device before the upload: nothing is uploaded, and T ends (§15.4).
+#[tokio::test]
+async fn closing_before_the_upload_stops_the_add() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    let (number, session_id, _n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    relay.lock().unwrap().hold = Some(("GET /devices/roster", Duration::from_millis(1000)));
+    let add = tokio::spawn(add_device(checked(session_id)));
+    for _ in 0..100 {
+        if relay.lock().unwrap().held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        relay.lock().unwrap().held,
+        "T reads the list before it uploads"
+    );
+    cancel_trusted().await;
+    let at = add.await.unwrap().unwrap();
+    assert!(matches!(at, TrustedPairingDto::Stopped { .. }), "{at:?}");
+    assert!(relay.lock().unwrap().uploads.is_empty(), "nothing uploaded");
+    assert!(!relay.lock().unwrap().slots.contains_key(&5), "no M5");
+    assert!(trusted_status().await.is_none(), "T ended");
+    forget_pairings().await;
+    clear_session().unwrap();
+}
+
+/// T without its account salt says so when Add device opens, before anything is uploaded.
+#[tokio::test]
+async fn trusted_without_its_salt_stops_before_the_code() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    let mut s = load_session().unwrap().unwrap();
+    s.salt_enc_b64 = None;
+    store_session(&s).unwrap();
+    forget_pairings().await;
+    let err = start_trusted_at(pc::RelayAddress::from_saved(&url).unwrap())
+        .await
+        .expect_err("no code without the salt");
+    assert!(err.contains("Sign out of sync and sign in again"), "{err}");
+    assert!(!relay.lock().unwrap().open, "no session opened");
+    clear_session().unwrap();
+}
+
+/// The numbers kept beside paired devices fit in one Windows credential however many devices
+/// were paired; the most recent stay.
+#[test]
+fn many_paired_numbers_still_fit() {
+    let numbers: Vec<PairedNumber> = (0..200)
+        .map(|i| PairedNumber {
+            fingerprint: sha256_fingerprint(&[i as u8, (i >> 8) as u8]),
+            number: format!("{:04}", i % 10_000),
+        })
+        .collect();
+    let json = paired_numbers_json(numbers.clone()).unwrap();
+    assert!(
+        json.encode_utf16().count() * 2 <= 2560,
+        "{} bytes",
+        json.len() * 2
+    );
+    let kept: Vec<PairedNumber> = serde_json::from_str(&json).unwrap();
+    assert!(kept.len() >= 20, "kept {}", kept.len());
+    assert_eq!(kept.last(), numbers.last(), "the newest is kept");
+    assert_eq!(&numbers[numbers.len() - kept.len()..], &kept[..]);
 }
 
 /// Closing Add device stops T: it answers no message that comes later.

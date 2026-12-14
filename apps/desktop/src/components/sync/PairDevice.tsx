@@ -152,8 +152,7 @@ export function PairDevice({
       return (
         <div className="space-y-4">
           <p className="text-sm text-pretty" role="status">
-            <bdi className="font-semibold break-words">{state.name}</bdi> was added with the
-            number <span className="font-semibold tabular-nums">{state.number}</span>.
+            <bdi className="font-semibold break-words">{state.name}</bdi> was added.
           </p>
           <PairingNumber
             number={state.number}

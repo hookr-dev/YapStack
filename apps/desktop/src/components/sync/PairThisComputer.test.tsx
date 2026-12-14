@@ -32,6 +32,7 @@ const QUESTION: PairedQuestion = {
   name: "Studio Mac",
   email: "user@example.com",
   relay: "relay.example.com",
+  serverUrl: "https://relay.example.com",
 };
 const SIGNED_IN = { phase: "connected", email: "user@example.com" } as SyncStatus;
 
@@ -96,7 +97,7 @@ describe("pairing this computer", () => {
     question = QUESTION;
     state = { phase: "joined", ...QUESTION };
     expect(
-      await screen.findByRole("heading", { name: /Does its device list show Studio Mac with the number 1735\?/ }, { timeout: 3000 }),
+      await screen.findByRole("heading", { name: /Does its device list show Studio Mac with this number\?/ }, { timeout: 3000 }),
     ).toBeInTheDocument();
     expect(screen.getByText("relay.example.com")).toBeInTheDocument();
     expect(screen.getByText("user@example.com")).toBeInTheDocument();
@@ -147,13 +148,35 @@ describe("pairing this computer", () => {
       sync_paired_question: () => question,
       sync_paired_yes: () => {
         question = null;
-        throw "Sign in again.";
+        throw { reason: "Sign in again.", forgetFirst: false };
       },
     });
     renderWizard();
     await userEvent.click(await screen.findByRole("button", { name: "Yes, start sync" }));
-    expect(await screen.findByText("This computer wasn't added")).toBeInTheDocument();
+    expect(await screen.findByText("Sync isn't set up here")).toBeInTheDocument();
+    expect(screen.getByText("Sign in again.")).toBeInTheDocument();
     expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
+  });
+
+  it("a Yes refused for another account known here leads to forgetting it", async () => {
+    let question: PairedQuestion | null = QUESTION;
+    commands({
+      sync_paired_question: () => question,
+      sync_paired_yes: () => {
+        question = null;
+        throw { reason: "This device knows another account at this address.", forgetFirst: true };
+      },
+    });
+    renderWizard();
+    await userEvent.click(await screen.findByRole("button", { name: "Yes, start sync" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Forget that account on this computer" }),
+    );
+    expect(invokeMock).toHaveBeenCalledWith("sync_forget_account", {
+      serverUrl: "https://relay.example.com",
+      email: "user@example.com",
+    });
+    expect(await screen.findByLabelText("Code")).toBeInTheDocument();
   });
 
   it("an offline Yes keeps the question", async () => {
@@ -210,7 +233,7 @@ describe("pairing this computer", () => {
     await screen.findByLabelText("1 7 3 5");
     state = { phase: "otherAccount", ownId: false };
     expect(
-      await screen.findByText(/This computer now uses a new id/, {}, { timeout: 3000 }),
+      await screen.findByText(/already linked to another account on that Relay. It now uses a new id/, {}, { timeout: 3000 }),
     ).toBeInTheDocument();
     expect(screen.getByLabelText("Code")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start again as a new device" })).not.toBeInTheDocument();

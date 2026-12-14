@@ -890,7 +890,11 @@ async fn an_own_id_known_elsewhere_can_start_again_as_a_new_device() {
     cancel_trusted().await;
     relay.lock().unwrap().slots.clear();
     forget_pairings().await;
-    start_as_new_device();
+    start_as_new_device().unwrap();
+    // Saved with the id, so the choice holds across a restart.
+    let saved: serde_json::Value =
+        serde_json::from_str(&store_get("pairing-identity-v1").unwrap().unwrap()).unwrap();
+    assert_eq!(saved["as_new_device"], true);
     let second = attempt(&url).await;
     assert!(matches!(second, NewPairingDto::Joined { .. }), "{second:?}");
     let staged = load_staged().unwrap().unwrap();

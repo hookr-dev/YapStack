@@ -4,7 +4,13 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useAppStore } from "@/stores/appStore";
-import { pairingIsOver, syncCommands, type NewPairing, type PairedQuestion } from "@/lib/sync";
+import {
+  pairingIsOver,
+  syncCommands,
+  type NewPairing,
+  type PairedQuestion,
+  type PairedYesRefused,
+} from "@/lib/sync";
 import { ActionError } from "./ConfirmAction";
 import { errorText } from "./sync-page";
 import { StepHeading, StepIcon } from "./wizard-parts";
@@ -130,7 +136,7 @@ export function PairThisComputer({
         <PasteCode
           busy={busy}
           error={error}
-          stopped="Your other computer couldn't add this one: its id is known to another account on that Relay. This computer now uses a new id, so make a new code and paste it here."
+          stopped="Your other computer couldn't add this one: this computer is already linked to another account on that Relay. It now uses a new id, so make a new code and paste it here."
           onSubmit={(text) => void run(() => syncCommands.pairReadCode(text))}
           onBack={onBack}
           onUsePassword={onUsePassword}
@@ -287,6 +293,7 @@ function Question({
   const [busy, setBusy] = useState<"yes" | "no" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gone, setGone] = useState(false);
+  const [forgetFirst, setForgetFirst] = useState(false);
 
   const yes = async () => {
     setBusy("yes");
@@ -294,7 +301,9 @@ function Question({
     try {
       await syncCommands.pairedYes();
     } catch (e) {
-      setError(errorText(e));
+      const refused = yesRefusal(e);
+      setError(refused.reason);
+      setForgetFirst(refused.forgetFirst);
       // Offline leaves the question; any other answer took it away.
       setGone(!(await syncCommands.pairedQuestion().catch(() => null)));
       setBusy(null);
@@ -313,10 +322,20 @@ function Question({
     onCleared();
   };
 
+  if (gone && forgetFirst) {
+    // A new code would stop here too: the account this computer knows goes first.
+    return (
+      <KnowsAnotherAccount
+        serverUrl={question.serverUrl}
+        email={question.email}
+        onForgotten={onCleared}
+      />
+    );
+  }
   if (gone) {
     return (
       <div className="flex flex-col">
-        <StepHeading title="This computer wasn't added" />
+        <StepHeading title="Sync isn't set up here" />
         <ActionError title="Couldn't finish" reason={error} />
         <Button className="mt-6 w-full" onClick={onCleared}>
           Use a new code
@@ -332,8 +351,7 @@ function Question({
       </StepIcon>
       <h2 className="mb-4 text-lg font-semibold text-pretty" tabIndex={-1}>
         Open YapStack on your other computer. Does its device list show{" "}
-        <bdi className="break-words">{question.name}</bdi> with the number{" "}
-        <span className="tabular-nums">{question.number}</span>?
+        <bdi className="break-words">{question.name}</bdi> with this number?
       </h2>
       <PairingNumber number={question.number} label={<bdi>{question.name}</bdi>} />
       <dl className="mt-4 space-y-1 text-xs/4">
@@ -373,6 +391,12 @@ function Question({
   );
 }
 
+/** A refused Yes as the backend sends it, or any other error as a plain reason. */
+function yesRefusal(e: unknown): PairedYesRefused {
+  if (typeof e === "object" && e !== null && "reason" in e) return e as PairedYesRefused;
+  return { reason: errorText(e), forgetFirst: false };
+}
+
 function StartAsNewDevice({ onStarted }: { onStarted: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -391,9 +415,9 @@ function StartAsNewDevice({ onStarted }: { onStarted: () => void }) {
   return (
     <div className="flex flex-col">
       <StepHeading title="This computer is known to another account">
-        Your other computer couldn't add it, because its id belongs to another account on that
-        Relay. Start again as a new device to join this account under a new id. The old id
-        stays in the other account's device list.
+        Your other computer couldn't add it, because it's already linked to another account on
+        that Relay. Start again as a new device to join this account. It also stays on the
+        other account's device list.
       </StepHeading>
       <ActionError title="Couldn't start again" reason={error} />
       <Button className="mt-2 w-full" disabled={busy} onClick={() => void start()}>
@@ -430,7 +454,8 @@ function KnowsAnotherAccount({
   return (
     <div className="flex flex-col">
       <StepHeading title="This computer knows another account">
-        It was signed in to a different account for {email} on this Relay, so it wasn't added.
+        It was signed in to a different account for {email} on this Relay, so this one isn't
+        set up here.
       </StepHeading>
       <p className="mb-4 text-xs/4 text-pretty text-muted-foreground">
         Forgetting it here changes nothing on the Relay, and your notes stay. Then make a new

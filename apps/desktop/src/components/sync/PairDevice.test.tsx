@@ -163,7 +163,7 @@ describe("adding a device with a code", () => {
     await userEvent.click(within(sheet).getByRole("button", { name: "Add device" }));
     expect(invokeMock).toHaveBeenCalledWith("sync_pair_add_with_password", { password: "secret" });
     const added = await within(sheet).findByRole("status");
-    expect(added).toHaveTextContent("Work Laptop was added with the number 1735.");
+    expect(added).toHaveTextContent("Work Laptop was added.");
     // The device's name is isolated, so its direction can't reorder the sentence.
     expect(added.querySelector("bdi")).toHaveTextContent("Work Laptop");
     expect(within(sheet).getByText(/Finish on the new computer/)).toBeInTheDocument();

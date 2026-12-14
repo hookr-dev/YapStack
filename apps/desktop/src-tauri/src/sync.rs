@@ -6752,7 +6752,7 @@ pub async fn sync_pair_new_status() -> Option<pairing::NewPairingDto> {
 /// belongs to another account. The next code pairs it under a new id, which Yes keeps.
 #[tauri::command]
 #[specta::specta]
-pub fn sync_pair_start_as_new_device() {
+pub fn sync_pair_start_as_new_device() -> Result<(), String> {
     pairing::start_as_new_device()
 }
 
@@ -6773,10 +6773,10 @@ pub fn sync_paired_question() -> Option<pairing_staged::StagedQuestionDto> {
 /// N: Yes. The session is published; sync is then turned on as after a sign-in.
 #[tauri::command]
 #[specta::specta]
-pub async fn sync_paired_yes() -> Result<(), String> {
+pub async fn sync_paired_yes() -> Result<(), pairing_staged::PairedYesRefusedDto> {
     pairing_staged::answer_yes()
         .await
-        .map_err(|why| why.sentence().to_string())
+        .map_err(|why| why.refused())
 }
 
 /// N: No. Ends the sign-in at the relay and clears what was staged, also when it can't be
