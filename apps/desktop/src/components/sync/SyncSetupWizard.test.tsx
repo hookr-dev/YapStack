@@ -220,6 +220,38 @@ describe("SyncSetupWizard — server step", () => {
   });
 });
 
+describe("SyncSetupWizard — a server without https", () => {
+  const warning = /Others on the network can read your sign-in details/;
+  async function enter(address: string) {
+    setup({ serverUrl: "" });
+    const { dialog } = renderWizard("join");
+    await userEvent.type(within(dialog()).getByLabelText("Relay address"), address);
+    expect(within(dialog()).queryByText(warning)).not.toBeInTheDocument();
+    act(() => {
+      useAppStore.setState({
+        relayConn: OK_CONN(address),
+        syncConfig: { ...useAppStore.getState().syncConfig, serverUrl: address },
+      });
+    });
+    return dialog;
+  }
+
+  it("warns once the address is checked, and still lets you continue", async () => {
+    const dialog = await enter("http://192.168.1.20:8080");
+    expect(within(dialog()).getAllByText(warning)).toHaveLength(1);
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    expect(within(dialog()).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  });
+
+  it("says nothing for https or this computer", async () => {
+    for (const address of ["https://relay.example.com", "http://localhost:8080"]) {
+      const dialog = await enter(address);
+      expect(within(dialog()).queryByText(warning)).not.toBeInTheDocument();
+      cleanup();
+    }
+  });
+});
+
 describe("SyncSetupWizard — sign in", () => {
   function atAccount() {
     setup({ serverUrl: "https://relay.example.com", relayConn: OK_CONN("https://relay.example.com") });
@@ -507,6 +539,47 @@ describe("SyncSetupWizard — sign in", () => {
     expect(within(dialog()).getByText(/keeps in step with your other device/)).toBeInTheDocument();
   });
 
+  it("says which recordings stay behind before an account switch can be confirmed", async () => {
+    setup({ email: "new@example.com", status: makeStatus() });
+    let answer!: (change: { recordingsLeft: number | null }) => void;
+    invokeMock.mockImplementation((cmd: string) =>
+      cmd === "sync_account_switch"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : Promise.resolve(null),
+    );
+    const { dialog } = renderWizard();
+    const turnOn = within(dialog()).getByRole("button", { name: "Turn on sync" });
+    expect(turnOn).toBeDisabled();
+    await act(async () => answer({ recordingsLeft: 3 }));
+    expect(
+      within(dialog()).getByText(
+        "3 recordings aren't on this device, so they stay with the old account.",
+      ),
+    ).toBeInTheDocument();
+    expect(turnOn).toBeEnabled();
+    expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
+  });
+
+  it("can still turn on sync when that can't be checked, without showing the raw error", async () => {
+    setup({ email: "new@example.com", status: makeStatus() });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_account_switch") throw new Error("database is locked");
+      return null;
+    });
+    const { dialog } = renderWizard();
+    expect(
+      await within(dialog()).findByText(/couldn't check which recordings are on this device/),
+    ).toBeInTheDocument();
+    expect(within(dialog()).queryByText(/database is locked/)).toBeNull();
+    const turnOn = within(dialog()).getByRole("button", { name: "Turn on sync" });
+    expect(turnOn).toBeEnabled();
+    await userEvent.click(turnOn);
+    expect(invokeMock).toHaveBeenCalledWith("sync_enable");
+  });
+
   it("surfaces a turn-on failure and stays on the step", async () => {
     setup({ email: "user@example.com", status: makeStatus() });
     const { dialog } = renderWizard();
@@ -740,6 +813,21 @@ describe("SyncSetupWizard — expired session re-login", () => {
     await signInAgain(dialog);
     expect(await within(dialog()).findByText("You're signed in")).toBeInTheDocument();
     expect(invokeMock).toHaveBeenCalledWith("sync_enable");
+  });
+
+  it("says what another account keeps before sync starts again", async () => {
+    setup({ serverUrl: "https://relay.example.com", email: "user@example.com", status: makeStatus({ phase: "auth_expired", syncEnabled: true }) });
+    const { dialog } = renderWizard("sign-in");
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_login_finish") return makeStatus({ phase: "auth_expired", syncEnabled: true });
+      if (cmd === "sync_account_switch") return { recordingsLeft: 1 };
+      return null;
+    });
+    await signInAgain(dialog);
+    expect(await within(dialog()).findByText(/1 recording isn't on this device/)).toBeInTheDocument();
+    expect(within(dialog()).getByRole("button", { name: "Turn on sync" })).toBeEnabled();
+    expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
   });
 
   it("offers Turn on sync, with the reason, when sync doesn't start again", async () => {

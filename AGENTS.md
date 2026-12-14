@@ -209,6 +209,7 @@ CI (`.github/workflows/ci-checks.yml`) runs more than `pnpm check` does on one m
 | Rust sync feature (macos-latest) | macOS, plus `nightly-2023-10-05` | `cargo clippy -p yapstack-desktop --features sync --all-targets -- -D warnings`, `cargo test -p yapstack-desktop --features sync` |
 | Rust fluidaudio feature (macos-26) | macOS, Xcode 26.6 pinned | `cargo clippy -p yapstack-transcription-sidecar --features webgpu,fluidaudio --all-targets -- -D warnings`, `cargo test` with the same features, a `minos 14.0` check on the sidecar |
 | Rust (windows-latest) | Windows | `cargo clippy --all -- -D warnings`, clippy on the sidecar with `--features webgpu`, `cargo test --all` |
+| Rust sync setup (windows-latest) | Windows, plus `nightly-2023-10-05` | `cargo test -p yapstack-desktop --features sync --lib`, only the tests for the library swap when sync is turned on, its rollback and its recovery |
 | ci-ok | Ubuntu | passes when every job above succeeded or was skipped by the path filter |
 
 - **Windows-only code compiles only in CI.** Anything behind `#[cfg(windows)]` / `cfg(target_os = "windows")` is never built on a Mac. Review those paths by reading them, keep them small, and expect the Windows leg to be the first to catch mistakes.

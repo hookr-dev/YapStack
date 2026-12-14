@@ -223,6 +223,8 @@ export interface SyncStatus {
    *  legacy status snapshot (or a synthesized error-fallback state) reads as 0 via `?? 0`
    *  rather than forcing every SyncStatus producer to set it. */
   cryptoQuarantined?: number;
+  /** Names of what stays on this device because it is over the 5 MB a relay accepts. */
+  tooBigToSync?: string[];
   /** S2 — audio-upload lane, DISTINCT from changeset sync. Recordings still to
    *  seal+upload across both priorities (0 == every local recording is backed up). */
   audioUploadOutstanding: number;
@@ -428,6 +430,10 @@ export const syncCommands = {
    *  then start the drain. Long-running on first enable. */
   enable: (): Promise<SyncStatus> => invoke("sync_enable"),
 
+  /** Ask before `enable`: what stays with the old account if turning on sync switches this
+   *  library to another one. Null when it doesn't. */
+  accountSwitch: (): Promise<AccountSwitch | null> => invoke("sync_account_switch"),
+
   /** Approve a pending device by fingerprint: bump the roster counter, re-assert
    *  the live `vault_key_epoch`, re-sign, upload (§7.5.3). */
   approveDevice: (fingerprint: string): Promise<SyncStatus> =>
@@ -551,6 +557,27 @@ export const syncCommands = {
    *  remaining footprint. */
   audioCacheClear: (): Promise<AudioCacheStats> => invoke("audio_cache_clear"),
 };
+
+export interface AccountSwitch {
+  /** Recordings whose audio isn't on this device; null when they couldn't be counted. */
+  recordingsLeft: number | null;
+}
+
+/** What to say before someone confirms an account switch, or null when nothing stays behind. */
+export function recordingsLeftNotice(change: AccountSwitch | null): string | null {
+  if (!change || change.recordingsLeft === 0) return null;
+  const left = change.recordingsLeft;
+  if (left === null) {
+    return "Recordings that aren't on this device stay with the old account. YapStack couldn't count them.";
+  }
+  return left === 1
+    ? "1 recording isn't on this device, so it stays with the old account."
+    : `${left} recordings aren't on this device, so they stay with the old account.`;
+}
+
+/** For when even that can't be checked. It doesn't stop anyone from turning on sync. */
+export const SWITCH_UNKNOWN_NOTICE =
+  "YapStack couldn't check which recordings are on this device. If you're moving from another sync account, the ones that aren't here stay with it.";
 
 /** Fetched-audio cache footprint as reported by `audio_cache_stats` / `audio_cache_clear`. */
 export interface AudioCacheStats {
@@ -919,6 +946,13 @@ export function isValidServerUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** True when signing in at this address would cross the network unencrypted. */
+export function isUnencryptedServerUrl(url: string): boolean {
+  if (!isValidServerUrl(url)) return false;
+  const { protocol, hostname } = new URL(url.trim());
+  return protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(hostname);
 }
 
 /**

@@ -845,7 +845,7 @@ export function useDictation() {
         // console — this is the only diagnostic for cancel cleanup.
         const path = wavInfoRef.current.path;
         try {
-          await commands.deleteAudioFiles([path]);
+          await commands.deleteAudioFiles([{ owner_id: dictationIdRef.current, path }]);
         } catch (err) {
           console.warn("dictation cancel: failed to delete part", path, err);
         }
