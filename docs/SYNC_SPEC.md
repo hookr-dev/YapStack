@@ -848,6 +848,10 @@ device status. Pull and the snapshot routes are gated by sync capability instead
 access token outlives a revocation by at most its 15-minute TTL (reads only; writes are
 refused immediately).
 
+Routes that start or end sign-ins lock the rows they need in one order: user, device, refresh
+tokens. A password change checks its caller once it has the user row, and keeps that device
+row locked, so a removal either waits for the change or is seen by it.
+
 ### 9.2 Schema (migrations 0001–0015)
 
 `workspaces`, `users` (verifier, salts, both wraps, recovery verifier), `workspace_members`,
