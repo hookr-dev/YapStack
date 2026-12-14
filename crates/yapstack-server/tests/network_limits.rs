@@ -140,6 +140,11 @@ async fn a_full_list_of_sign_in_starts_does_not_hold_up_signed_in_devices() {
         post_from(&app, "/auth/login/begin", &begin, "198.51.100.7").await,
         refused
     );
+    let recover = json!({ "email": "someone@example.com", "recovery_auth_key": "" });
+    assert_eq!(
+        post_from(&app, "/auth/recover", &recover, "198.51.100.9").await,
+        refused
+    );
 
     let mut request = Request::builder()
         .method("POST")
