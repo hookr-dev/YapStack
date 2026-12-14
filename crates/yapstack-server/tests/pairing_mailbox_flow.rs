@@ -69,7 +69,7 @@ impl Account {
             .await
             .unwrap();
         let config = format!(
-            "database_url = \"{url}\"\njwt_secret = \"test-secret\"\nserver_pepper = \"p\"\n\
+            "database_url = \"{url}\"\njwt_secret = \"a-test-secret-of-a-realistic-length\"\nserver_pepper = \"a-test-pepper-of-a-realistic-length\"\n\
              [ratelimit]\nlogin_per_minute = 200\n{extra}"
         );
         let st = AppState::new(pool, Config::from_toml_str(&config).unwrap());
@@ -243,7 +243,7 @@ async fn only_an_approved_device_that_is_still_signed_in_opens_a_session() {
             "sub": me.sub, "tenant": me.tenant, "client_id": me.client_id,
             "typ": "access", "iat": me.iat, "exp": me.exp
         }),
-        &jsonwebtoken::EncodingKey::from_secret(b"test-secret"),
+        &jsonwebtoken::EncodingKey::from_secret(b"a-test-secret-of-a-realistic-length"),
     )
     .unwrap();
     let session = new_session();
@@ -454,7 +454,7 @@ impl Relay {
             format!(
                 "bind_addr = \"127.0.0.1:{port}\"\n\
                  database_url = \"{url}?options=-c%20role%3Dyapstack_app\"\n\
-                 jwt_secret = \"test-secret\"\nserver_pepper = \"p\"\n"
+                 jwt_secret = \"a-test-secret-of-a-realistic-length\"\nserver_pepper = \"a-test-pepper-of-a-realistic-length\"\n"
             ),
         )
         .unwrap();
