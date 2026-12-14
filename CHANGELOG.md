@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Fixed
-- **If you host a relay:** the sign-up limit counts an IPv6 client as its /64, so changing address within it no longer gets around the limit.
+- **If you host a relay:** the sign-up, sign-in and recovery limits count an IPv6 client as its /64, so changing address within it no longer gets around them. Before, each address had its own budget, which allowed unlimited password guesses against an account.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 
