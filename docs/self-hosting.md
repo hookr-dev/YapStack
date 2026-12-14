@@ -49,7 +49,8 @@ tells you if it is unreachable, not a YapStack relay, or newer than this app.
   **client ↔ MinIO** directly via presigned URLs; they never pass through the relay,
   which only computes the signatures (pure local HMAC).
 - Email + auth verifier + KDF salts + wrapped vault keys → yes, but the wrapped keys are
-  inert without the user's password/recovery code. **Lost password + lost recovery code
+  inert without the user's password/recovery code. Anyone who gets a copy of the relay's
+  database can try passwords against it, so each account needs a strong, unique one. **Lost password + lost recovery code
   = unrecoverable data** — there is no server-side reset (true E2E).
 
 ## The `yapstack_app` (non-owner) role — RLS note
@@ -192,7 +193,41 @@ changes and recordings made since the backup. A password change, or a device add
 since then, has to be done again.
 
 All backups are **already encrypted** at the content layer, but still store them
-securely: they contain the wrapped vault keys and auth verifiers.
+securely: they contain the wrapped vault keys and auth verifiers, which is enough to try
+to guess a weak password.
+
+### What restoring a backup does to connected devices
+
+Stop the relay, restore **both** the database and the storage, and only then start it again.
+Devices check their recordings as soon as it's back, and would upload everything that isn't
+there yet.
+
+Restoring takes the relay back to the moment of the backup. What happens next depends on the
+app version on each device.
+
+**Apps that recover from a restore** (the changelog entry is "Restoring your sync server from
+a backup no longer loses changes") notice it by themselves. They catch up again and send back
+the changes and recordings the relay lost. Open YapStack on every device after a restore, and
+leave it open until sync has caught up. A change is lost only if no updated device that has it
+ever syncs again.
+
+**Older apps don't notice:**
+
+- They **never send again** what the backup lost. It stays in their own library, and reaches
+  the relay only if an updated device has it too.
+- The relay gives new changes the numbers of the lost ones, so an older app can **skip other
+  devices' new changes**.
+- Sync shows **no error** and can say everything is up to date.
+
+So update the app on every device, ideally before restoring. Keep the library of any device
+that can't be updated: it may hold the only copy of a change.
+
+With any version:
+
+- Password changes, and devices added or removed since the backup, have to be done again.
+- Some devices may be asked to sign in again.
+- Use the newest backup you have. With PITR, recover to the last moment before the failure.
+- Run drills on a separate stack, as above, not over a relay in use.
 
 ## Two-device onboarding
 
