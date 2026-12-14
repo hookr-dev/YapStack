@@ -98,6 +98,8 @@ struct Relay {
     password: Option<(String, Vec<u8>)>,
     /// `/pair/password` returns the wrap for any `auth_key`, as a dishonest relay could.
     any_password: bool,
+    /// `/pair/password` always answers this status and code.
+    password_reply: Option<(u16, &'static str)>,
     password_tries: usize,
 }
 
@@ -253,6 +255,9 @@ impl Relay {
             )
         } else if request.starts_with("POST /pair/password") {
             self.password_tries += 1;
+            if let Some((status, code)) = self.password_reply {
+                return json(status, serde_json::json!({ "code": code }));
+            }
             if !self.open {
                 return json(404, serde_json::json!({}));
             }

@@ -42,11 +42,19 @@ Both must hold. If either fails, Windows keeps the account password.
    lockout, and after cancelling the first prompt.
 4. Try to pass it with the login password, the same ways.
 5. Add a finger (or re-enrol the face) and check whether the app can tell.
-6. Remove all fingers and faces and check what the app is told.
+6. Replace a finger in the same slot: remove one and enrol a different finger in its place,
+   so the number of enrolled fingers stays the same. Check whether the app can tell.
+7. Remove all fingers and faces and check what the app is told.
+8. Try to pass the check without the built-in sensor or camera: with a companion device
+   (a phone or band through Windows Hello companion devices), a FIDO2 security key, and
+   over Remote Desktop, both with the remote computer's own reader and with a reader
+   redirected from the client.
 
 ## Result
 
-- **Passes** only if, on every machine, steps 3 and 4 never pass and step 5 is detected.
+- **Passes** only if, on every machine, steps 3, 4 and 8 never pass, steps 5 and 6 are
+  detected, and after step 7 the app is told no finger or face can be used (so it asks for
+  the account password).
   Then write a CRYPTO_SPEC amendment for Windows and build it as its own pull request.
 - **Fails** otherwise. Record which step failed on which machine, and Windows keeps the
   account password. The test doesn't need to run again unless Windows adds a

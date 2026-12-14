@@ -86,6 +86,9 @@ pub(super) fn save_enrolled_set() {
         Some(set) => {
             let _ = store_set(SAVED_SET_ENTRY, &set);
         }
+        // Deleted only when there is one: every sign-in comes here, and a credential delete
+        // is logged, which would bury the entries the Windows logs are read for.
+        None if matches!(store_get(SAVED_SET_ENTRY), Ok(None)) => {}
         None => {
             let _ = store_delete(SAVED_SET_ENTRY, DELETE_REASON_OVERWRITE);
         }
@@ -219,7 +222,12 @@ mod platform {
             let tx = std::sync::Mutex::new(Some(tx));
             let ctx = context();
             // A context that is released is invalidated, which would cancel the prompt. The
-            // reply holds it until the answer arrives; the system releases the reply after.
+            // reply holds it until the answer arrives. This is not a lasting cycle: our own
+            // `ctx` and `reply` go at the end of this block, the context keeps the reply only
+            // until it has called it (once, for a match, a cancel, an error or an
+            // invalidation), and releasing the reply then releases the context. Releasing the
+            // context from inside the reply instead would free it while the framework may
+            // still be using it.
             let keep = ctx.clone();
             let reason = NSString::from_str(reason);
             let reply = block2::RcBlock::new(move |ok: Bool, _error: *mut NSError| {

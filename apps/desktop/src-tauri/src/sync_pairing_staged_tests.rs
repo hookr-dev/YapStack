@@ -962,3 +962,87 @@ async fn yes_moves_the_anchor_before_publishing() {
     assert_eq!(anchor.map(|a| a.roster_counter), Some(5));
     finish();
 }
+
+// ----- Where the enrolled set is saved (PD1) -----
+
+mod enrolled_set {
+    use super::super::super::pairing_check::platform::{FakeReader, READER};
+    use super::*;
+
+    const SET: &[u8] = b"enrolled at sign-in";
+    const ENTRY: &str = "biometric-set-v1";
+
+    fn reader_with_set() {
+        *READER.lock().unwrap() = Some(FakeReader {
+            set: Some(SET.to_vec()),
+            matches: true,
+            ..Default::default()
+        });
+    }
+
+    fn clear() {
+        *READER.lock().unwrap() = None;
+        let _ = store_delete(ENTRY, DELETE_REASON_SIGN_OUT);
+    }
+
+    /// Yes on a paired device saves the set enrolled then.
+    #[tokio::test]
+    async fn yes_saves_the_enrolled_set() {
+        let _slot = tests::SESSION_SLOT.lock().await;
+        let (url, _relay) = serve(relay_with_list());
+        staged_at(&url).await;
+        clear();
+        reader_with_set();
+        answer_yes().await.unwrap();
+        assert!(store_get(ENTRY).unwrap().is_some());
+        clear();
+        forget_pairings().await;
+        finish();
+    }
+
+    /// A new account saves the set: its password was typed here.
+    #[tokio::test]
+    async fn a_new_account_saves_the_enrolled_set() {
+        let _slot = tests::SESSION_SLOT.lock().await;
+        let (url, _relay) = serve(relay_with_list());
+        clear();
+        reader_with_set();
+        sync_signup(SignupArgs {
+            server_url: url.clone(),
+            email: "new@example.com".into(),
+            password: "a long new password".into(),
+        })
+        .await
+        .unwrap();
+        assert!(store_get(ENTRY).unwrap().is_some());
+        clear();
+        finish();
+    }
+
+    /// A sign-in that takes a list the person accepted saves the set too.
+    #[tokio::test]
+    async fn an_accepted_list_sign_in_saves_the_enrolled_set() {
+        let _slot = tests::SESSION_SLOT.lock().await;
+        let (url, relay) = serve(relay_with_list());
+        let (_, t) = staged_at(&url).await;
+        let mut anchor = saved_list::load_account_anchor(&url, EMAIL)
+            .unwrap()
+            .unwrap();
+        anchor.roster_counter = 9;
+        saved_list::store_account_anchor(&url, EMAIL, &anchor).unwrap();
+        let list = relay.lock().unwrap().list.clone().unwrap().0;
+        clear();
+        reader_with_set();
+        assert!(saved_list::store_signed_in(&t, &list, false).is_err());
+        assert!(
+            store_get(ENTRY).unwrap().is_none(),
+            "a refused sign-in saves nothing"
+        );
+        saved_list::accept_refused_list(false).unwrap();
+        saved_list::store_signed_in(&t, &list, false).unwrap();
+        assert!(store_get(ENTRY).unwrap().is_some());
+        clear();
+        settle().await;
+        finish();
+    }
+}
