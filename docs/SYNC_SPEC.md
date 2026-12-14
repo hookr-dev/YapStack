@@ -658,7 +658,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `GET /pair/message?slot=1…6` | the session id; same limit | the message, after up to 25 s; 204 when none came, 404 once the session is over |
 | `DELETE /pair/session` | access JWT | ends the caller's own session; the same answer for any other id |
 | `POST /auth/sign-out` | refresh JWT in the body | ends that sign-in and the same device's older ones; the device row and the signed roster stay; always the same 200, also for a token that is unknown, used or expired |
-| `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9); ends every sign-in but the caller's (all of the caller's device for a token without `sid`) |
+| `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9); ends every sign-in but the caller's (all of the caller's device for a token without `sid`); 401 when the token's sign-in has ended |
 | `POST /auth/recover` | none; per-IP | recovery verifier check; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a revoked row); recovery wrap + roster; tokens bound to the device |
 | `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at) |
 | `GET /devices/roster` | access JWT (pending allowed) | stored signed roster + watermarks |

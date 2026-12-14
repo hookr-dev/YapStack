@@ -117,6 +117,16 @@ impl Account {
         v
     }
 
+    /// Sign in as an older app does, without naming a device.
+    async fn sign_in_without_device(&self) -> Value {
+        let body = json!({ "email": self.email });
+        let (_, v) = send(&self.app, "/auth/login/begin", None, body).await;
+        let body = json!({ "email": self.email, "auth_key": self.auth_key, "nonce": v["nonce"] });
+        let (status, v) = send(&self.app, "/auth/login/finish", None, body).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        v
+    }
+
     async fn renew(&self, tokens: &Value) -> (StatusCode, Value) {
         let body = json!({ "refresh_token": tokens["refresh_token"] });
         send(&self.app, "/auth/refresh", None, body).await
@@ -221,15 +231,25 @@ async fn every_answer_is_the_same_and_a_foreign_token_ends_nothing() {
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
 async fn signing_out_against_a_renewal() {
-    for renewal_first in [true, false] {
-        let a = Account::new().await;
+    // An older app's sign-in has no device, so no device row to wait on either.
+    for (device_less, renewal_first) in [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let mut a = Account::new().await;
+        if device_less {
+            a.tokens = a.sign_in_without_device().await;
+        }
+        let jti =
+            a.st.jwt
+                .verify_refresh(a.tokens["refresh_token"].as_str().unwrap())
+                .unwrap()
+                .jti;
         let mut tx = a.owner.begin().await.unwrap();
         let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
             .fetch_one(&mut *tx)
             .await
             .unwrap();
-        sqlx::query("SELECT 1 FROM refresh_tokens WHERE client_id = $1 FOR UPDATE")
-            .bind(a.device)
+        sqlx::query("SELECT 1 FROM refresh_tokens WHERE id = $1 FOR UPDATE")
+            .bind(jti)
             .execute(&mut *tx)
             .await
             .unwrap();
@@ -247,11 +267,16 @@ async fn signing_out_against_a_renewal() {
             tx.commit().await.unwrap();
         };
         let ((status, renewed), (), ()) = tokio::join!(renewal, sign_out, release);
+        let case = format!("device-less {device_less}, renewal first {renewal_first}");
         if renewal_first {
-            assert_eq!(status, StatusCode::OK);
-            assert_eq!(a.renew(&renewed).await.0, StatusCode::UNAUTHORIZED);
+            assert_eq!(status, StatusCode::OK, "{case}");
+            assert_eq!(
+                a.renew(&renewed).await.0,
+                StatusCode::UNAUTHORIZED,
+                "{case}"
+            );
         } else {
-            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{case}");
         }
     }
 }
@@ -400,4 +425,32 @@ async fn an_access_token_names_its_sign_in() {
     let (status, _) = send(&a.app, "/sync/pull?since=0", Some(&old), Value::Null).await;
     assert_eq!(status, StatusCode::OK);
     assert!(!sign_in_is_live(&a, &old).await);
+}
+
+/// A password change sent with the access token of a sign-in that has ended changes nothing.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_sign_in_that_has_ended_cannot_change_the_password() {
+    let a = Account::new().await;
+    a.sign_out(&a.tokens["refresh_token"]).await;
+    let newer = a.sign_in(a.device).await;
+    let other = a.sign_in(Uuid::new_v4()).await;
+    let body = json!({
+        "current_auth_key": a.auth_key, "auth_key": B64.encode([8u8; 32]),
+        "wrapped_vault_key_password": B64.encode([2u8; 105])
+    });
+    let request = Request::builder()
+        .method("PUT")
+        .uri("/auth/password")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", access(&a.tokens)))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = a.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    for t in [&newer, &other] {
+        assert_eq!(a.renew(t).await.0, StatusCode::OK);
+    }
+    // The password is the same as before.
+    a.sign_in(a.device).await;
 }

@@ -686,6 +686,11 @@ pub async fn change_password(
     let Some((verifier, server_salt)) = row else {
         return Err(AppError::Unauthorized);
     };
+    // A token whose sign-in has ended must not end everyone else's, a newer one included.
+    // One from an older relay names no sign-in and is let through, as before.
+    if auth.sign_in.is_some() {
+        require_live_sign_in(&mut tx, &auth).await?;
+    }
 
     match current {
         // Re-authentication: the presented current key must verify (constant time).
