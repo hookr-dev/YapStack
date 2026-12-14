@@ -10,6 +10,7 @@
 //! stored is bounded by the constants below (about 24 MiB when full).
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -27,6 +28,9 @@ pub const READ_WAIT: Duration = Duration::from_secs(25);
 pub const MAX_SESSIONS: usize = 1000;
 /// Sessions of one account at the same time, one for each device that shows a code.
 pub const MAX_SESSIONS_PER_ACCOUNT: usize = 4;
+/// Sessions opened from one address at the same time, so that a few addresses can't hold the
+/// whole relay. An IPv6 address counts as its /64, which one customer often gets whole.
+pub const MAX_SESSIONS_PER_ADDRESS: usize = 4;
 /// Reads waiting on one session at the same time. Two devices need two.
 pub const MAX_WAITING: usize = 8;
 
@@ -37,6 +41,26 @@ pub type SessionId = [u8; 16];
 pub struct Opener {
     pub tenant_id: Uuid,
     pub client_id: Uuid,
+}
+
+/// Where a session was opened from: an IPv4 address, or the /64 of an IPv6 one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Address(u128);
+
+impl Address {
+    /// From the client address the rate limiter uses. Anything that doesn't parse shares one.
+    #[must_use]
+    pub fn of(ip: &str) -> Self {
+        let v6 = match ip.parse::<IpAddr>() {
+            Ok(IpAddr::V4(v4)) => return Address(u128::from(v4.to_ipv6_mapped())),
+            Ok(IpAddr::V6(v6)) => v6,
+            Err(_) => return Address(0),
+        };
+        match v6.to_ipv4_mapped() {
+            Some(v4) => Address(u128::from(v4.to_ipv6_mapped())),
+            None => Address(u128::from(v6) & (u128::MAX << 64)),
+        }
+    }
 }
 
 /// M1 to M6. N, the new device, writes M1, M3 and M6. T, which opened the session, writes the
@@ -66,6 +90,8 @@ pub enum MailboxError {
     Taken,
     /// This account already has as many sessions as it may.
     AccountFull,
+    /// As many sessions as one address may have are open from this one.
+    AddressFull,
     /// The relay already holds as many sessions as it may.
     Full,
     /// Too many reads are waiting on this session.
@@ -83,6 +109,7 @@ enum End {
 
 struct Session {
     opener: Opener,
+    address: Address,
     expires_at: Instant,
     messages: [Option<Arc<[u8]>>; 6],
     /// Dropping it, with the session, wakes every waiting read.
@@ -99,16 +126,24 @@ impl Mailbox {
         self.sessions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Open `id` for `opener`, ending the session that device had before.
+    /// Open `id` for `opener`, from `address`, ending the session that device had before.
     ///
     /// # Errors
     /// [`MailboxError::Taken`] if the id is in use, also by this device: a session is never
     /// overwritten, and after a lost reply the device makes a new code. Or one of the limits.
-    pub fn open(self: &Arc<Self>, id: SessionId, opener: Opener) -> Result<(), MailboxError> {
+    /// When the relay is full, a device that opens a new session loses its old one and gets
+    /// none, so nobody can keep a place by opening again and again.
+    pub fn open(
+        self: &Arc<Self>,
+        id: SessionId,
+        opener: Opener,
+        address: Address,
+    ) -> Result<(), MailboxError> {
         let mut sessions = self.lock();
         if sessions.contains_key(&id) {
             return Err(MailboxError::Taken);
         }
+        let full = sessions.len() >= MAX_SESSIONS;
         let previous = sessions
             .iter()
             .find(|(_, s)| s.opener == opener)
@@ -123,7 +158,11 @@ impl Mailbox {
         if of_account >= MAX_SESSIONS_PER_ACCOUNT {
             return Err(MailboxError::AccountFull);
         }
-        if sessions.len() >= MAX_SESSIONS {
+        let of_address = sessions.values().filter(|s| s.address == address).count();
+        if of_address >= MAX_SESSIONS_PER_ADDRESS {
+            return Err(MailboxError::AddressFull);
+        }
+        if full {
             return Err(MailboxError::Full);
         }
         let expires_at = Instant::now() + SESSION_LIFE;
@@ -131,6 +170,7 @@ impl Mailbox {
             id,
             Session {
                 opener,
+                address,
                 expires_at,
                 messages: Default::default(),
                 changed: watch::Sender::new(()),
@@ -272,6 +312,12 @@ mod tests {
     use super::*;
 
     const ID: SessionId = [7; 16];
+    const HERE: Address = Address(1);
+
+    /// Address number `n`, each a different one.
+    fn at(n: usize) -> Address {
+        Address::of(&format!("10.{}.{}.{}", n >> 16, (n >> 8) & 255, n & 255))
+    }
 
     fn someone() -> Opener {
         Opener {
@@ -290,7 +336,7 @@ mod tests {
 
     fn opened() -> (Arc<Mailbox>, Opener) {
         let (mailbox, t) = (Arc::new(Mailbox::default()), someone());
-        mailbox.open(ID, t).unwrap();
+        mailbox.open(ID, t, HERE).unwrap();
         (mailbox, t)
     }
 
@@ -305,7 +351,7 @@ mod tests {
         tokio::time::sleep(SESSION_LIFE - Duration::from_secs(1)).await;
         // Neither a message nor opening it again makes it last longer.
         mailbox.write(&ID, slot(1), None, b"m1").unwrap();
-        assert_eq!(mailbox.open(ID, t), Err(MailboxError::Taken));
+        assert_eq!(mailbox.open(ID, t, HERE), Err(MailboxError::Taken));
         let reader = {
             let mailbox = mailbox.clone();
             tokio::spawn(async move { mailbox.read(&ID, slot(2)).await })
@@ -346,7 +392,7 @@ mod tests {
         let (mailbox, t) = opened();
         tokio::time::sleep(SESSION_LIFE / 2).await;
         mailbox.cancel(&ID, t);
-        mailbox.open(ID, t).unwrap();
+        mailbox.open(ID, t, HERE).unwrap();
         tokio::time::sleep(SESSION_LIFE / 2).await;
         settle().await;
         assert!(mailbox.is_open(&ID));
@@ -395,7 +441,7 @@ mod tests {
         }
         // Nor can anyone else take the session over or end it.
         for other in [same_account, same_device_id] {
-            assert_eq!(mailbox.open(ID, other), Err(MailboxError::Taken));
+            assert_eq!(mailbox.open(ID, other, HERE), Err(MailboxError::Taken));
         }
         mailbox.cancel(&ID, same_account);
         assert!(mailbox.is_open(&ID));
@@ -449,33 +495,91 @@ mod tests {
         let id = |n: usize| (n as u128).to_be_bytes();
         let t = someone();
         // One device: a new session replaces the one before.
-        mailbox.open(id(1), t).unwrap();
-        mailbox.open(id(2), t).unwrap();
+        mailbox.open(id(1), t, at(1)).unwrap();
+        mailbox.open(id(2), t, at(1)).unwrap();
         assert!(!mailbox.is_open(&id(1)));
         assert_eq!(held(&mailbox), 1);
-        // One account.
+        // One account, also from different addresses.
         let another_device = || Opener {
             client_id: Uuid::new_v4(),
             ..t
         };
         for n in 1..MAX_SESSIONS_PER_ACCOUNT {
-            mailbox.open(id(n + 2), another_device()).unwrap();
+            mailbox
+                .open(id(n + 2), another_device(), at(n + 1))
+                .unwrap();
         }
         assert_eq!(
-            mailbox.open(id(99), another_device()),
+            mailbox.open(id(99), another_device(), at(99)),
             Err(MailboxError::AccountFull)
         );
-        // Everybody. A device that already has a session can still replace it.
+        // Everybody.
         for n in held(&mailbox)..MAX_SESSIONS {
-            mailbox.open(id(n + 100), someone()).unwrap();
+            mailbox.open(id(n + 100), someone(), at(n + 100)).unwrap();
         }
-        assert_eq!(mailbox.open(id(99), someone()), Err(MailboxError::Full));
-        mailbox.open(id(98), t).unwrap();
-        assert_eq!(held(&mailbox), MAX_SESSIONS);
+        assert_eq!(
+            mailbox.open(id(99), someone(), at(99)),
+            Err(MailboxError::Full)
+        );
         // At worst this lasts until they expire.
         tokio::time::sleep(SESSION_LIFE).await;
         settle().await;
         assert_eq!(held(&mailbox), 0);
-        mailbox.open(id(1), someone()).unwrap();
+        mailbox.open(id(1), someone(), at(1)).unwrap();
+    }
+
+    /// Opening again and again keeps no place on a full relay.
+    #[tokio::test(start_paused = true)]
+    async fn a_device_that_opens_again_on_a_full_relay_gives_up_its_place() {
+        let mailbox = Arc::new(Mailbox::default());
+        let id = |n: usize| (n as u128).to_be_bytes();
+        let holder = someone();
+        mailbox.open(id(0), holder, at(0)).unwrap();
+        for n in 1..MAX_SESSIONS {
+            mailbox.open(id(n), someone(), at(n)).unwrap();
+        }
+        assert_eq!(
+            mailbox.open(id(MAX_SESSIONS), holder, at(0)),
+            Err(MailboxError::Full)
+        );
+        assert!(!mailbox.is_open(&id(0)));
+        // The place it left is somebody else's now.
+        mailbox
+            .open(id(MAX_SESSIONS + 1), someone(), at(MAX_SESSIONS + 1))
+            .unwrap();
+        assert_eq!(held(&mailbox), MAX_SESSIONS);
+    }
+
+    /// Many accounts behind one address hold only that address's share, and someone else can
+    /// still pair.
+    #[tokio::test(start_paused = true)]
+    async fn one_address_holds_only_its_share() {
+        let mailbox = Arc::new(Mailbox::default());
+        let id = |n: usize| (n as u128).to_be_bytes();
+        let attacker = Address::of("2001:db8:1:2::1");
+        for n in 0..MAX_SESSIONS_PER_ADDRESS {
+            mailbox.open(id(n), someone(), attacker).unwrap();
+        }
+        // Another address in the same /64 is the same.
+        let same_64 = Address::of("2001:db8:1:2:ffff::9");
+        assert_eq!(same_64, attacker);
+        assert_eq!(
+            mailbox.open(id(50), someone(), same_64),
+            Err(MailboxError::AddressFull)
+        );
+        assert_eq!(held(&mailbox), MAX_SESSIONS_PER_ADDRESS);
+        // An ordinary user elsewhere opens a session.
+        mailbox
+            .open(id(60), someone(), Address::of("2001:db8:1:3::1"))
+            .unwrap();
+        mailbox
+            .open(id(61), someone(), Address::of("198.51.100.7"))
+            .unwrap();
+        // An IPv4 address seen as IPv6 is the same address.
+        assert_eq!(
+            Address::of("::ffff:198.51.100.7"),
+            Address::of("198.51.100.7")
+        );
+        assert_ne!(Address::of("198.51.100.7"), Address::of("198.51.100.8"));
     }
 }

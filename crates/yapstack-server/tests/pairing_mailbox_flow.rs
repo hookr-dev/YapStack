@@ -168,6 +168,20 @@ async fn open(app: &Router, session: &str, token: &str) -> StatusCode {
         .0
 }
 
+/// Open a session as a client at `address`.
+async fn open_from(app: &Router, address: &str, token: &str) -> StatusCode {
+    let peer: std::net::SocketAddr = format!("{address}:4000").parse().unwrap();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/pair/session")
+        .header(PAIR_SESSION_HEADER, new_session())
+        .header("authorization", format!("Bearer {token}"))
+        .extension(axum::extract::ConnectInfo(peer))
+        .body(Body::empty())
+        .unwrap();
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
 fn new_session() -> String {
     Uuid::new_v4().simple().to_string()
 }
@@ -621,4 +635,33 @@ async fn wait_for_queue(pool: &PgPool, pid: i32, n: i64) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("expected {n} requests to be waiting");
+}
+
+/// Accounts made by one client hold only that address's share of the relay. Someone at another
+/// address can still pair.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn one_address_holds_only_its_share_of_sessions() {
+    let first = Account::new().await;
+    let mut tokens = vec![first.tokens.clone(), first.second_device().await];
+    let mut second = Account::new().await;
+    // Both accounts on one relay.
+    second.st = first.st.clone();
+    second.app = first.app.clone();
+    let (more, again) = (second.second_device().await, second.second_device().await);
+    tokens.extend([second.tokens.clone(), more]);
+    for t in &tokens {
+        assert_eq!(
+            open_from(&first.app, "203.0.113.5", access(t)).await,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        open_from(&first.app, "203.0.113.5", access(&again)).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        open_from(&first.app, "198.51.100.9", access(&again)).await,
+        StatusCode::OK
+    );
 }

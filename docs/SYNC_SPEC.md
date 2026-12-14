@@ -653,7 +653,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
 | `POST /auth/refresh` | refresh JWT | rotation + reuse detection |
 | `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9) |
-| `POST /pair/session` | access JWT of an **active** device whose sign-in (`sid`) hasn't ended; per-(tenant, IP) 120/min | opens the pairing session in `X-YapStack-Pair-Session` (32 hex digits) and ends the device's previous one; the user row is locked first, as at sign-in; an id in use, also by this device, is 409 `already_written`; 429 over the account's limit, 503 when the relay is full |
+| `POST /pair/session` | access JWT of an **active** device whose sign-in (`sid`) hasn't ended; per-(tenant, IP) 120/min | opens the pairing session in `X-YapStack-Pair-Session` (32 hex digits) and ends the device's previous one; the user row is locked first, as at sign-in; an id in use, also by this device, is 409 `already_written`; 429 over the account's or the address's limit, 503 when the relay is full, and then a device's previous session ends too |
 | `PUT /pair/message?slot=1…6` | the session id; slots 2, 4 and 5 also the access JWT of the device that opened it; per-IP 60/min, counted only for open sessions | the body is the message, 1 byte to 4 KiB (413); the same bytes again succeed and change nothing, others get 409 `already_written`; 404 for no such session |
 | `GET /pair/message?slot=1…6` | the session id; same limit | the message, after up to 25 s; 204 when none came, 404 once the session is over |
 | `DELETE /pair/session` | access JWT | ends the caller's own session; the same answer for any other id |
@@ -1124,7 +1124,7 @@ bump. The AAD binding is not relaxed.
 | Presigned URL TTL | 15 min | `config.rs` |
 | GC interval / grace | 24 h / 7 days | `config.rs` |
 | Rate limits per minute | push 120 per (tenant, IP); login 10; signup 5; pairing messages 60 per IP | `config.rs` |
-| Pairing mailbox | 6 messages of 4 KiB; 5 min, or 1 min after the last message; 1 session per device, 4 per account, 1 000 per relay; 8 waiting reads per session, 25 s each | `mailbox.rs` |
+| Pairing mailbox | 6 messages of 4 KiB; 5 min, or 1 min after the last message; 1 session per device, 4 per account, 4 per client address (an IPv6 /64 counts as one), 1 000 per relay; 8 waiting reads per session, 25 s each | `mailbox.rs` |
 | Fetch concurrency / disk headroom / on-device re-probe | 2 / 256 MiB / 30 s | `audio.rs`, `lib/sync.ts` |
 | Remote-live heartbeat threshold | 3 min | `NoteDetailView.tsx` |
 | Argon2id client / server | m=65536 t=3 p=4 / m=19456 t=2 p=1 | CRYPTO_SPEC §12 |
