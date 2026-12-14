@@ -61,7 +61,7 @@
 | See and retry **unreadable** (undecryptable) peer changes | Shipped | `UnreadableChangesWarning`, `sync_retry_crypto_quarantine` |
 | Clear downloaded (fetched) audio | Shipped | `audio_cache_clear` |
 | Sign out (keeps the account anchor so re-sign-in is not TOFU); change server (= sign out) | Shipped | `sync_sign_out` |
-| Forget an account on this device (clears the anchor, so the next sign-in is trust-on-first-use again) | Command only, no UI (nothing in the app invokes it) | `sync_forget_account` |
+| Forget an account on this device (the saved salt no longer stops a sign-in; the anchor stays, marked forgotten, for a sign-in to the same tenant or salt) | Shipped, on the "Stopped for your safety" screen, behind "The server was set up again" and an explanation | `sync_forget_account` |
 | Turn sync **off** while staying signed in (and back on, resuming in place) | Shipped | `sync_disable`, Sync page "Turn off" |
 | Change password (from Account, or offered right after a recovery sign-in) | Shipped | `sync_change_password`, CRYPTO_SPEC §4.3 + A9 |
 | Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, device Details |
@@ -287,7 +287,7 @@ Three logical entries under keychain service `dev.yapstack.app.sync`:
 | Entry | Survives sign-out | Contents |
 |---|---|---|
 | `identity-v1` | yes | `client_id` (UUIDv4 minted once per install) + Ed25519 signing seed |
-| `account-anchor-v1:<sha256(server_url,email)>` | yes (cleared only by `sync_forget_account`) | tenant id, epoch, first-seen `salt_enc`, highest verified roster counter, roster fingerprint |
+| `account-anchor-v1:<sha256(address,email)>` | yes (`sync_forget_account` marks it forgotten; nothing deletes it) | tenant id, epoch, first-seen `salt_enc`, highest verified roster counter, roster fingerprint, that roster's devices and the devices that left a saved roster (fingerprint and name). The address is the relay URL with scheme and host in lower case, the host in ASCII form, no final dot, default port or final slash; the email is in Unicode lower case. Anchors saved by earlier versions under another spelling of the same address or email are found and used, and moved to the current name at sign-out |
 | session | no | server URL, email, vault key, epoch, tenant, access + refresh tokens, device fingerprint, `sync_enabled`, roster counter/fingerprint |
 
 **Release builds** seal the session JSON under a random 32-byte wrapping key held in the
@@ -323,7 +323,22 @@ refresh token the drain rotated meanwhile.
 
 Two rounds. `sync_login_begin(server_url, email)` fetches `salt_enc`; a known device
 (anchor or session baseline present) compares it and reports `saltMismatch`, on which
-the wizard **stops** ("Stopped for your safety") and never collects the password. A
+the wizard **stops** ("Stopped for your safety") and never collects the password. The
+same screen is the way past a relay that was set up again from nothing: "The server was
+set up again" explains what forgetting means, and "Forget this account on this device"
+marks the account's anchors forgotten and starts the sign-in again. A forgotten anchor no
+longer stops a sign-in at the salt check, but it keeps its tenant, salt, list and removed
+devices. The list a sign-in or recovery returns is compared with a forgotten anchor when it
+is an account's first list (it names no tenant), when it is the forgotten tenant's, or, for
+a password sign-in, when the salt is the forgotten one (an old list's vault key only unwraps
+with the old salt). A recovery code unwraps the vault key without the salt, so there the relay
+can choose both. Whatever the path, a list with a device that any anchor for this address and
+email saw removed, forgotten or not, gets the restore prompt below and needs its separate
+confirmation. That includes a newer list after the device was approved again from another
+device: a removed device keeps the vault key until rotation (CRYPTO_SPEC §4.4) and can sign
+such a list itself, so the two look the same. The prompt then says the device was removed
+earlier and is on the list again, without mentioning a backup. This is what stops a relay that shows the salt screen on purpose and then serves
+an old list. A
 first-time device accepts the served salt (TOFU, residual §3.3).
 
 `sync_login_finish(password)` derives `auth_key`, sends this device's `client_id`,
@@ -341,6 +356,8 @@ transparently (re-checking the salt), and retries a 401 once before reporting
 
 ### 5.4 Approval ceremony
 
+- While sync is off no drain renews the access token, so the status and the approval check
+  do, one renewal at a time. If the relay refuses, the phase is `auth_expired`.
 - The waiting device polls status every 3 s and shows its own fingerprint plus
   "Security code XXXX-XXXX-XXXX-XXXX · key vN" (roster fingerprint + epoch, §7.5.4).
 - Every other signed-in device sees an "Approve new device" state, a persistent
@@ -371,7 +388,24 @@ session is stored before the upload, so a 409 (a concurrent approval moved the c
 leaves the user signed in and pending with an explicit message. A recovering device
 that holds an anchor for the account refuses a served roster whose fingerprint differs
 from the anchored one at the same counter; a brand-new install is TOFU-grade here
-(CRYPTO_SPEC A7 step 3). The forgotten password stays in force until password change
+(CRYPTO_SPEC A7 step 3).
+
+**The saved device list only moves forward (CRYPTO_SPEC §7.4).** Every command that reads
+or uploads a signed list (sign-in, recovery, approve, remove) compares it with what is saved
+in the session and the account's anchors at that moment, under the session lock, and saves
+it in the same step. A list older than the saved one, or a different one with the same
+counter, is refused with its own message and nothing is saved or uploaded. For a signed-in
+device the message adds "If you restored the server from a backup, sign out and sign in
+again." A sign-in refused this way shows the server's devices (`sync_refused_device_list`), marking
+those not on the saved list and those this device saw removed, and offers "It was restored.
+Use this list" (`sync_accept_device_list`). A list that brings back a removed device needs a
+separate confirmation. The next sign-in then takes exactly that list and replaces the
+account's anchors (the CRYPTO_SPEC §7.4 exception). The anchor keeps the saved list's
+devices and the ones that left it, for this comparison. Anchors of another tenant at the same address do not count for the list, but their salt
+still stops a sign-in at the salt check, so a relay set up again needs "Forget this account
+on this device" (above). The list must be signed for the tenant the relay signs the device
+in to, except the first list of
+an account (counter 0, nil tenant), which every saved anchor is compared with. The forgotten password stays in force until password change
 ships (§15.C). Against an older relay that does not enrol on recovery, the client skips
 the upload and `sync_enable` refuses the unenrolled session with an explicit message.
 
@@ -439,7 +473,7 @@ lane never refreshes; it reloads the persisted bearer.
   the identity and the account anchor, leaves the database CRR-prepared and its
   watermarks in place (bound to the tenant).
 - **Change server** is sign-out with a warning.
-- **Forget account**: clears the anchor; the next sign-in is TOFU again. No UI.
+- **Forget account**: marks the anchors forgotten (§5.3). A later list of another tenant is then trust-on-first-use unless it brings back a removed device; a first list, or one of the same tenant (or salt, with a password), is still compared with the saved list.
 
 ---
 
@@ -458,7 +492,10 @@ lane never refreshes; it reloads the persisted bearer.
    `recover_interrupted_cutover` at boot completes or reverts a crashed swap before the
    database is opened. If a failed swap can't put any file back at the live path, the
    journal is kept and the database stays closed until that recovery runs at the next
-   launch.
+   launch. If that restore fails too, the app doesn't open a library at all, since that
+   would create an empty one; it keeps the journal and tries again at the launch after.
+   An earlier backup is moved aside before the swap; if it can't be moved, the cutover
+   stops.
 
    **Writes during the cutover.** Converting a large library takes minutes, and the app
    keeps saving to the live file meanwhile (a recording's transcript, dictation, notes).
@@ -486,8 +523,13 @@ lane never refreshes; it reloads the persisted bearer.
 3. **Account binding** (`reconcile_account_binding`): if `bound_tenant_id` differs
    from the session tenant, zero both watermarks and empty the outbox, then record the
    binding. Runs outside the cutover idempotency gate at enable and at boot.
-4. Spawn the drain, then stop any previous drain on a blocking task.
-5. Persist `sync_enabled = true` and refresh the anchor.
+4. Stop any previous drain, spawn the new one, and persist `sync_enabled = true`.
+5. Refresh the anchor.
+
+Steps 3 and 4 run under the `SyncRuntime` lock, and only if sync hasn't been stopped and the
+account hasn't changed since the request (`start_unless_stopped`). Signing out and turning
+sync off take the same lock, stop the lanes, then write the session (`stop_sync`), so they win
+over an enable that is still preparing the library.
 
 There is no reverse path: once prepared, a database stays CRR-prepared. Turning sync
 off (`sync_disable`) stops the lanes and clears `sync_enabled`; it does not touch the
@@ -986,7 +1028,8 @@ onboarding completes.
 | I-NT2 | The full secondary-index set of a freshly migrated non-CRR DB equals the set after cutover plus migrations; a `SyncIndex` migration never stales CRR triggers and refuses every UNIQUE index (§4.3) | `r3_migration::crr_migration_preserves_secondary_indexes`, `db_service` tests `cutover_keeps_the_fresh_index_set`, `v18_restores_the_fresh_index_set_on_a_db_cut_over_without_indexes`, `sync_index_*` |
 | I29 | A row of a post-cutover table never reaches a relay whose floor is below its level: an unlisted table is level 1, capture and push never mix levels, nothing above 0 is sent before this connection has proof the relay enforces the gate, and a cached refusal only withholds (§9.3) | `schema::a_table_outside_the_cutover_set_needs_at_least_table_readiness`, `outbox::never_synced_device_holds_rows_of_a_post_cutover_table_until_the_floor_rises`, `an_accepted_raise_that_leaves_the_floor_below_proves_nothing`, `an_unreachable_relay_forgets_the_gate_proof`, `captured_levels_cut_batches_and_the_ungated_prefix_acks`, `a_relay_without_the_capability_gate_never_receives_a_gated_batch`, `the_gate_proof_is_per_connection_so_a_respawn_proves_it_again`, `a_blocked_raise_backs_off_until_the_relay_or_the_roster_changes`, `the_backoff_runs_from_when_the_refusal_arrived`, `a_pull_showing_the_floor_raised_ends_the_backoff`, `a_persisted_floor_never_authorizes_a_gated_push`, `restored_outbox_keeps_entry_levels_and_stays_held`, `restored_relay_below_the_old_floor_refuses_again`, `sync.rs` `account_switch_recaptures_gated_rows_at_their_level_and_starts_the_floor_from_nothing` |
 | I30 | A `CreateSyncTable` migration is recorded once it applies, or after a failure once its table and each of its indexes are present (on a CRR DB the table a CRR with current triggers); a run cut short reruns, one that isn't recorded is reported in lane status until that same check passes, the drain heal converts a table a run created but didn't convert, and converting never leaves `foreign_keys` changed (§4.3) | `db_service` tests `create_sync_table_*` (incl. `…refuses_an_index_name_another_table_has`), `a_failed_create_sync_table_*`, `every_create_sync_table_migration_is_crr_compatible`; `schema::ensure_crr_*`, `ensure_sync_tables_crr_*`; `sync.rs` `drain_heal_*`, `drain_connection_prep_converts_unconverted_sync_tables`; `SyncTab.test.tsx` ("a synced table whose setup didn't finish…"). Run in CI by "Rust sync feature (macos-latest)" |
-| I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch`, `the_swap_waits_for_another_program_to_let_go`, `a_second_cutover_waits_for_the_first_and_finds_it_done`, `an_edit_undone_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up` |
+| I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch`, `the_swap_waits_for_another_program_to_let_go`, `a_restore_that_fails_at_launch_is_tried_again_at_the_next`, `a_backup_that_cannot_be_moved_aside_is_never_replaced`, `a_second_cutover_waits_for_the_first_and_finds_it_done`, `an_edit_undone_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up` |
+| I34 | Signing out or turning sync off wins over an enable that is still running: no lane starts and the old session isn't written again (§6.1) | `sync.rs` `stopping_sync_*`, `turning_sync_on_again_ends_the_old_drain_first` |
 
 ---
 

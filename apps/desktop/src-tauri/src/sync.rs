@@ -275,6 +275,24 @@ struct AccountAnchor {
     roster_counter: i64,
     #[serde(default)]
     roster_fingerprint: Option<String>,
+    /// The devices on that list. Missing in anchors saved by earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    members: Option<Vec<AnchorMember>>,
+    /// Devices that were on a list this install saved and left a later one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<AnchorMember>,
+    /// The person chose "Forget this account on this device". The anchor no longer flags a
+    /// different salt, but it still counts for a sign-in that returns the same tenant or salt,
+    /// because a relay that was really set up again has neither.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    forgotten: bool,
+}
+
+/// A device on a saved list: its key's fingerprint (§7.5.5) and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AnchorMember {
+    fingerprint: String,
+    label: String,
 }
 
 // ----- Credential storage backend (release = OS keychain; debug = local file) -----
@@ -1182,70 +1200,9 @@ fn store_identity_to_store(id: &DeviceIdentity) -> Result<(), String> {
 
 // ----- Per-account anchor store (item 1) -----
 
-/// Keychain account name for the per-account anchor entry (item 1). Keyed by
-/// (server_url, email) via a SHA-256 digest so the (potentially long / punctuation-heavy)
-/// server URL + email map to a stable, fixed-width, credential-name-safe key that supports
-/// MULTIPLE accounts on one install. Both the server URL (via `base_url`) and the email are
-/// canonicalized first so a case/slash-variant sign-in resolves to the SAME anchor.
-fn anchor_account_name(server_url: &str, email: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    // Canonicalize the URL (lowercase scheme+host, strip trailing slash) so casing/slash variants
-    // of the same relay map to ONE anchor. The email is lowercased for the same reason.
-    h.update(base_url(server_url).as_bytes());
-    h.update([0u8]); // domain separator between the two fields
-    h.update(email.to_ascii_lowercase().as_bytes());
-    let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    format!("{KEYCHAIN_ACCOUNT_ANCHOR_PREFIX}{digest}")
-}
-
-/// Read the per-account anchor (survives sign-out). `None` when this account has never been
-/// anchored on this install (a fresh account, or a pre-item-1 install).
-fn load_account_anchor(server_url: &str, email: &str) -> Result<Option<AccountAnchor>, String> {
-    match store_get(&anchor_account_name(server_url, email))? {
-        Some(json) => serde_json::from_str(&json)
-            .map(Some)
-            .map_err(|e| e.to_string()),
-        None => Ok(None),
-    }
-}
-
-/// Write/update the per-account anchor. Called at signup / login / recover / cutover so the
-/// anti-substitution baselines and tenant binding persist across sign-out.
-fn store_account_anchor(
-    server_url: &str,
-    email: &str,
-    anchor: &AccountAnchor,
-) -> Result<(), String> {
-    let json = serde_json::to_string(anchor).map_err(|e| e.to_string())?;
-    store_set(&anchor_account_name(server_url, email), &json)
-}
-
-/// Explicitly forget one account's anchor (the `sync_forget_account` command). This is the
-/// ONLY path that removes an anchor — routine sign-out (`clear_session`) MUST NOT.
-fn clear_account_anchor(server_url: &str, email: &str) -> Result<(), String> {
-    store_delete(
-        &anchor_account_name(server_url, email),
-        DELETE_REASON_SIGN_OUT,
-    )
-}
-
-/// Write/update the per-account anchor from a freshly-stored session (item 1). Called at
-/// signup / login / recover / enable so the tenant binding + §3.2-C3 / §7.4 baselines persist
-/// across sign-out.
-fn persist_account_anchor(s: &Session) -> Result<(), String> {
-    store_account_anchor(
-        &s.server_url,
-        &s.email,
-        &AccountAnchor {
-            tenant_id: s.tenant_id,
-            epoch: s.epoch,
-            salt_enc_b64: s.salt_enc_b64.clone(),
-            roster_counter: s.roster_counter,
-            roster_fingerprint: s.roster_fingerprint.clone(),
-        },
-    )
-}
+#[path = "sync_saved_list.rs"]
+mod saved_list;
+use saved_list::*;
 
 // ----- In-memory credential cache (T020) -----
 //
@@ -1572,6 +1529,10 @@ fn reset_cache_for_test() {
 /// re-enrolled as a phantom PENDING one (§7.5). The cache's session is cleared in lock-step
 /// so status → disconnected.
 fn clear_session() -> Result<(), String> {
+    // Best effort: a failure here must not keep anyone signed in.
+    if let Ok(Some(s)) = load_session() {
+        let _ = rename_account_anchor(&s);
+    }
     clear_session_from_store()?;
     // A signed-out state has no drain; clear any lingering auth-expired/blocked health and
     // push-progress so a subsequent sign-in does not inherit a stale status or backlog.
@@ -2077,8 +2038,8 @@ fn remove_journal(live_db: &Path) {
 }
 
 /// Move a DB file (and any `-wal`/`-shm` sidecars) aside, NEVER deleting it (F1.3).
-fn move_db_aside(from: &Path, to: &Path) {
-    let _ = std::fs::rename(from, to);
+fn move_db_aside(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_when_free(from, to, &|| {})?;
     for ext in ["-wal", "-shm"] {
         let mut f = from.as_os_str().to_owned();
         f.push(ext);
@@ -2089,6 +2050,7 @@ fn move_db_aside(from: &Path, to: &Path) {
             let _ = std::fs::rename(&fp, &tp);
         }
     }
+    Ok(())
 }
 
 /// A monotonic-ish suffix (seconds since epoch) for a moved-aside backup filename.
@@ -2115,7 +2077,7 @@ fn copy_into_live(src: &Path, live: &Path) -> std::io::Result<()> {
     // Clear it on the temp copy before the fsync + rename.
     clear_readonly(&tmp)?;
     fsync_file(&tmp)?;
-    std::fs::rename(&tmp, live)?;
+    rename_when_free(&tmp, live, &|| {})?;
     fsync_live_dir(live);
     Ok(())
 }
@@ -2146,7 +2108,7 @@ fn clear_readonly(path: &Path) -> std::io::Result<()> {
 /// Move `src` (a scratch staging file, safe to consume) INTO the live path atomically.
 fn rename_into_live(src: &Path, live: &Path) -> std::io::Result<()> {
     remove_sidecars(live);
-    std::fs::rename(src, live)?;
+    rename_when_free(src, live, &|| {})?;
     fsync_live_dir(live);
     Ok(())
 }
@@ -2237,12 +2199,15 @@ fn live_has_no_user_rows(live_db: &Path) -> bool {
 ///   live missing, staging valid         -> complete: rename staging->live.
 /// ```
 ///
-/// In every branch the journal is removed at the end (the only thing deleted).
+/// In every branch the journal is removed at the end (the only thing deleted), unless a
+/// restore failed: the live DB is then still missing while a copy of it exists. That is an
+/// `Err` with what to tell the user. The caller must not open the DB, which would create an
+/// empty one, and the journal is kept for the next launch to try again.
 ///
 /// One state is outside the table: the live path cannot be PROBED at all (a metadata
 /// error). That is indeterminate, not missing, so recovery does nothing whatsoever —
 /// including leaving the journal in place for the next boot.
-pub fn recover_interrupted_cutover(live_db: &Path) {
+pub fn recover_interrupted_cutover(live_db: &Path) -> Result<(), String> {
     let backup = backup_db_path(live_db);
     let staging = cutover_staging_path(live_db);
 
@@ -2254,7 +2219,7 @@ pub fn recover_interrupted_cutover(live_db: &Path) {
              for the next boot",
             live_db.display()
         );
-        return;
+        return Ok(());
     }
 
     match read_journal(live_db) {
@@ -2266,8 +2231,6 @@ pub fn recover_interrupted_cutover(live_db: &Path) {
                 &journal,
                 live == Presence::Present,
             );
-            // The interrupted cutover is resolved: the journal is the ONLY thing deleted.
-            remove_journal(live_db);
         }
         None => {
             // No journal. The only dangerous no-journal state is a MISSING live while a
@@ -2283,6 +2246,19 @@ pub fn recover_interrupted_cutover(live_db: &Path) {
             }
         }
     }
+
+    if !definitely_present(live_db) && (definitely_present(&backup) || definitely_present(&staging))
+    {
+        return Err(format!(
+            "Turning on sync was interrupted, and YapStack couldn't put your library back. \
+             Nothing is lost: it's in {}.\n\nCheck that the disk isn't full and no other program \
+             is using that folder, then open YapStack again.",
+            live_db.parent().unwrap_or(live_db).display()
+        ));
+    }
+    // The interrupted cutover is resolved: the journal is the ONLY thing deleted.
+    remove_journal(live_db);
+    Ok(())
 }
 
 /// The journal-driven half of [`recover_interrupted_cutover`]. See its decision table.
@@ -2871,7 +2847,15 @@ fn cutover_with_steps(
             "sync: pre-existing backup found — moving it aside to {} (never deleted)",
             aside.display()
         );
-        move_db_aside(&backup, &aside);
+        if let Err(e) = move_db_aside(&backup, &aside) {
+            // Going on would rename the live DB over that backup.
+            let _ = db_service.reopen();
+            remove_db_files(&staging);
+            return Err(swap_error(
+                &e,
+                format!("cutover could not move the earlier backup aside (live DB in place): {e}"),
+            ));
+        }
     }
 
     // Step 5c: DURABLE CUTOVER JOURNAL (F1.1). Written + fsynced BEFORE the first rename.
@@ -2922,10 +2906,8 @@ fn cutover_with_steps(
         // live→backup happened but staging→live failed: restore the original from backup.
         let _ = rename_when_free(&backup, live_db, &|| {});
         if !resume_on_live(live_db, db_service) {
-            return Err(format!(
-                "cutover rename staging→live failed ({e}) and the original couldn't be put \
-                 back. Nothing is lost: restart YapStack to open your library again."
-            ));
+            tracing::error!("sync: cutover rename staging→live failed: {e}");
+            return Err(RESTART_TO_RECOVER.to_string());
         }
         remove_db_files(&staging);
         return Err(swap_error(
@@ -2938,33 +2920,24 @@ fn cutover_with_steps(
     let _ = write_journal(live_db, &journal);
 
     // Step 7: reopen on the now-CRR live DB.
+    let undo = |why: String| Err(rollback_to_backup(live_db, &backup, db_service, why));
     if let Err(e) = db_service.reopen() {
-        rollback_to_backup(live_db, &backup, db_service);
-        return Err(format!(
-            "cutover reopen failed; rolled back to pre-sync DB: {e}"
-        ));
+        return undo(format!("cutover reopen failed: {e}"));
     }
 
     if let Err(e) = at_step(CutoverStep::AfterRename) {
-        rollback_to_backup(live_db, &backup, db_service);
-        return Err(e);
+        return undo(e);
     }
 
     // Step 8: verify EVERY user table's row count survived exactly (F5).
     match all_user_table_row_counts(live_db) {
         Ok(post) if post == pre_counts => {}
         Ok(post) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(format!(
-                "cutover row-count mismatch (pre {pre_counts:?} != post {post:?}); rolled back"
-            ));
+            return undo(format!(
+                "cutover row-count mismatch (pre {pre_counts:?} != post {post:?})"
+            ))
         }
-        Err(e) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(format!(
-                "cutover post-swap count read failed; rolled back: {e}"
-            ));
-        }
+        Err(e) => return undo(format!("cutover post-swap count read failed: {e}")),
     }
 
     // Step 8b: verify nothing reached the old file after the last catch-up, not even an
@@ -2972,16 +2945,12 @@ fn cutover_with_steps(
     match Connection::open(&backup).and_then(|old| row_hashes(&old, "main")) {
         Ok(left_behind) if left_behind == saved => {}
         Ok(_) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(
-                "cutover missed a change to the database during the swap; rolled back".to_string(),
-            );
+            return undo("cutover missed a change to the database during the swap".to_string())
         }
         Err(e) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(format!(
-                "cutover post-swap read of the old file failed; rolled back: {e}"
-            ));
+            return undo(format!(
+                "cutover post-swap read of the old file failed: {e}"
+            ))
         }
     }
 
@@ -3034,11 +3003,14 @@ fn swap_error(e: &std::io::Error, detail: String) -> String {
 
 /// Restore the original live DB from its backup after a post-rename failure, then
 /// reopen the pool. Best-effort: the backup is the source of truth for recovery.
+///
+/// Returns what to tell the user: `why` the swap is undone, and how that ended.
 fn rollback_to_backup(
     live_db: &Path,
     backup: &Path,
     db_service: &crate::db_service::DbServiceState,
-) {
+    why: String,
+) -> String {
     // Drop any live pool BEFORE renaming: this helper is reached after a SUCCESSFUL
     // `reopen()` (post-rename fault / row-count mismatch), so the pool holds open
     // handles on `live_db`. On Windows a `rename`/`remove_file` over a file SQLite
@@ -3052,7 +3024,9 @@ fn rollback_to_backup(
     remove_db_files(&failed);
     let moved_aside = rename_when_free(live_db, &failed, &|| {}).is_ok();
     remove_sidecars(live_db);
-    match rename_when_free(backup, live_db, &|| {}) {
+    let restored = rename_when_free(backup, live_db, &|| {});
+    let rolled_back = restored.is_ok();
+    match restored {
         // Only NOW is the scratch copy redundant: the pre-sync original is back at the
         // live path. Deleting it before this point would delete the only current copy.
         Ok(()) => remove_db_files(&failed),
@@ -3088,8 +3062,23 @@ fn rollback_to_backup(
             }
         }
     }
-    resume_on_live(live_db, db_service);
+    if !resume_on_live(live_db, db_service) {
+        tracing::error!("sync: {why}");
+        return RESTART_TO_RECOVER.to_string();
+    }
+    if rolled_back {
+        format!("{why}; rolled back")
+    } else {
+        format!(
+            "{why}. The library from before couldn't be put back; it's kept at {}",
+            backup.display()
+        )
+    }
 }
+
+/// Shown when a swap could be neither finished nor undone (see [`resume_on_live`]).
+const RESTART_TO_RECOVER: &str = "Turning on sync didn't finish, and YapStack can't open your \
+    library right now. Nothing is lost: restart YapStack to open it again.";
 
 /// Go back to using the live DB after a swap that was undone, and drop the journal so the
 /// next boot doesn't recover a state already restored. If no file could be put back at the
@@ -3538,8 +3527,52 @@ impl DrainHandle {
     }
 }
 
-/// Managed Tauri state holding the live drain handle (None until sync enabled).
-pub type SyncRuntimeState = Arc<Mutex<Option<DrainHandle>>>;
+/// The live drain, and how often sync was told to stop.
+#[derive(Default)]
+pub struct SyncRuntime {
+    drain: Option<DrainHandle>,
+    stops: u64,
+}
+
+/// Managed Tauri state. Whoever starts or stops sync holds the lock until the session says the
+/// same, so the two can't cross.
+pub type SyncRuntimeState = Arc<Mutex<SyncRuntime>>;
+
+/// Stop every lane, then record it (`record` writes the session) before anything can start
+/// again. Blocks while the lanes wind down.
+fn stop_sync<T>(
+    runtime: &SyncRuntimeState,
+    record: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
+    rt.stops += 1;
+    if let Some(mut drain) = rt.drain.take() {
+        drain.stop();
+    }
+    record()
+}
+
+/// Replace the drain with the one `start` returns, unless sync was stopped since the caller
+/// saw `stops_seen`. Turning sync on can take minutes, and stopping it meanwhile must win.
+fn start_unless_stopped<T>(
+    runtime: &SyncRuntimeState,
+    stops_seen: u64,
+    start: impl FnOnce() -> Result<(DrainHandle, T), String>,
+) -> Result<T, String> {
+    let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
+    if rt.stops != stops_seen {
+        return Err(STOPPED_MEANWHILE.to_string());
+    }
+    if let Some(mut previous) = rt.drain.take() {
+        previous.stop();
+    }
+    let (drain, started) = start()?;
+    rt.drain = Some(drain);
+    Ok(started)
+}
+
+const STOPPED_MEANWHILE: &str =
+    "Sync stays off: you signed out, switched account or turned it off in the meantime.";
 
 /// A process-global publish/read cell: a lane thread overwrites the whole snapshot, the
 /// command thread clones it out. Reads and writes are POISON-TOLERANT (`into_inner`) —
@@ -4103,7 +4136,12 @@ enum RefreshFailure {
 /// distinguishes a REJECTED token (sign out) from an UNREACHABLE relay (retry). NEVER logs
 /// any token.
 async fn refresh_access_token() -> Result<String, RefreshFailure> {
-    let mut session = load_session()
+    // Everyone who needs a fresh token waits behind the one request.
+    const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+    // One at a time: a spent refresh token that comes back makes the relay end the session.
+    static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = RENEWING.lock().await;
+    let session = load_session()
         .map_err(RefreshFailure::Transient)?
         .ok_or_else(|| RefreshFailure::Rejected("not signed in".to_string()))?;
     let refresh_token = session.refresh_token.clone().ok_or_else(|| {
@@ -4112,7 +4150,10 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
     let resp = reqwest::Client::new()
         .post(&url)
-        .json(&RefreshRequest { refresh_token })
+        .timeout(TIMEOUT)
+        .json(&RefreshRequest {
+            refresh_token: refresh_token.clone(),
+        })
         .send()
         .await
         // A connect/timeout failure means the relay is unreachable — NOT that the token is
@@ -4132,10 +4173,21 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
                 .json()
                 .await
                 .map_err(|e| RefreshFailure::Transient(e.to_string()))?;
-            session.bearer = tokens.access_token.clone();
-            session.refresh_token = Some(tokens.refresh_token);
-            store_session(&session).map_err(RefreshFailure::Transient)?;
-            Ok(tokens.access_token)
+            let access = tokens.access_token.clone();
+            // Merged, so that signing out or in again meanwhile isn't undone.
+            let stored = update_session(|s| {
+                if s.refresh_token == Some(refresh_token) {
+                    s.bearer = tokens.access_token;
+                    s.refresh_token = Some(tokens.refresh_token);
+                }
+            })
+            .map_err(RefreshFailure::Transient)?;
+            if stored.bearer != access {
+                return Err(RefreshFailure::Transient(
+                    "the sign-in changed meanwhile".to_string(),
+                ));
+            }
+            Ok(access)
         }
         Some(fail) => Err(fail),
     }
@@ -4348,9 +4400,7 @@ pub fn start_drain_if_enabled(
         session.client_id,
     ) {
         Ok(handle) => {
-            if let Ok(mut g) = runtime.lock() {
-                *g = Some(handle);
-            }
+            runtime.lock().unwrap_or_else(|e| e.into_inner()).drain = Some(handle);
         }
         Err(e) => tracing::error!("sync: drain spawn failed at boot: {e}"),
     }
@@ -5280,33 +5330,16 @@ fn roster_verifying_pub(vault_key: &[u8; 32]) -> [u8; 32] {
         .to_bytes()
 }
 
-/// Verify a served roster (§7.5 step 2) and report `(epoch, counter, this_device_active,
-/// roster_fingerprint)`. Verification is the client's job: derive the roster public key
-/// from the locally-unwrapped vault key, check the Ed25519 signature over the canonical
-/// bytes, and enforce §7.4 client anti-rollback against the cached counter (fresh device
-/// = TOFU). The relay only checked structural signature presence (§7.5); the crypto is here.
-fn verify_and_inspect_roster(
-    device_list: Option<&serde_json::Value>,
-    signature_b64: Option<&str>,
-    vault_key: &[u8; 32],
-    this_client_id: Uuid,
-    cached_counter: i64,
-) -> Result<(u32, u64, bool, String), String> {
-    let (roster, fp) = verify_roster_signed(device_list, signature_b64, vault_key, cached_counter)?;
-    let active = roster.devices.iter().any(|d| d.client_id == this_client_id);
-    Ok((roster.vault_key_epoch, roster.counter, active, fp))
-}
-
-/// The verification core (§7.5 step 2 + §7.4 client anti-rollback), returning the FULLY
-/// PARSED verified roster and its fingerprint. `verify_and_inspect_roster` is the
-/// self-membership summary over this; the approval path needs the whole verified
+/// The verification core (§7.5 step 2), returning the FULLY
+/// PARSED verified roster and its fingerprint. The approval path needs the whole verified
 /// membership so it can carry it forward (never re-deriving membership from the untrusted
-/// `GET /devices` index).
+/// `GET /devices` index). Derive the roster public key from the locally unwrapped vault key and
+/// check the Ed25519 signature over the canonical bytes. The §7.4 comparison with the saved
+/// list is `saved_list::save_list` and `saved_list::store_signed_in`.
 fn verify_roster_signed(
     device_list: Option<&serde_json::Value>,
     signature_b64: Option<&str>,
     vault_key: &[u8; 32],
-    cached_counter: i64,
 ) -> Result<(SignedRoster, String), String> {
     let (Some(value), Some(sig_b64)) = (device_list, signature_b64) else {
         return Err("relay served no signed roster for this account".into());
@@ -5325,15 +5358,25 @@ fn verify_roster_signed(
     yapstack_crypto::sign::verify_roster(&pubk, &canonical, &sig).map_err(|_| {
         "roster signature verification FAILED — refusing hostile/forged roster".to_string()
     })?;
-    // §7.4 client anti-rollback: never accept a roster older than one already verified.
-    if (roster.counter as i64) < cached_counter {
-        return Err(format!(
-            "roster counter {} is older than the last verified counter {cached_counter} — rollback rejected",
-            roster.counter
-        ));
-    }
+    // Whether it is older than or different from the saved one is checked where it is saved
+    // (`saved_list`), against what is saved at that moment.
     let fp = sha256_fingerprint(&canonical);
     Ok((roster, fp))
+}
+
+/// The signed list must be for the account the relay signed this device in to. The saved list
+/// is looked up by that account, so a relay must not be able to name another one.
+/// The first list of an account is signed before the relay assigns the tenant, so it names
+/// the nil tenant (signup, below). Returns whether the list is that one.
+fn check_roster_names_account(roster: &SignedRoster, tenant_id: Uuid) -> Result<bool, String> {
+    let first = roster.counter == 0 && roster.tenant_id.is_nil();
+    if roster.tenant_id != tenant_id && !first {
+        return Err(
+            "The device list on your sync server belongs to another account. Nothing was saved."
+                .to_string(),
+        );
+    }
+    Ok(first)
 }
 
 /// Tamper check on a fetched roster (§5.4): the relay's plaintext `counter` column must
@@ -5349,39 +5392,6 @@ fn check_relay_counter_matches_signed(plaintext: i64, verified: u64) -> Result<(
         );
     }
     Ok(())
-}
-
-/// Re-anchor on the AUTHORITATIVE signed roster before authoring a new one (§5.4 approval,
-/// §5.7 removal; CRYPTO_SPEC §7.5 step 2 + §7.4 anti-rollback): GET + verify the current
-/// roster, hard-fail if the relay's plaintext counter disagrees with the signed one, then
-/// ratchet the anti-rollback floor forward to the verified counter and PERSIST it (session
-/// cache + per-account keychain anchor) BEFORE any mutation. Even if the caller aborts
-/// afterwards (target gone, PUT lost to a concurrent write) the floor has advanced, so a
-/// validly-signed OLDER roster can never be replayed against us. `verify_roster_signed`
-/// already proved the counter is >= our floor, so this only moves forward; `update_session`
-/// merges just the two roster fields under the lock (never clobbering a token the drain
-/// rotated during the round-trip). Returns the verified roster; its `counter` is the
-/// signature-bound value the caller bases `counter + 1` on — never the relay's plaintext.
-async fn reanchor_roster(
-    session: &mut Session,
-    vault_key: &[u8; 32],
-) -> Result<SignedRoster, String> {
-    let fetched = http_get_roster(session).await?;
-    let (prev_roster, prev_fp) = verify_roster_signed(
-        Some(&fetched.device_list),
-        Some(&fetched.signature),
-        vault_key,
-        session.roster_counter,
-    )?;
-    check_relay_counter_matches_signed(fetched.counter, prev_roster.counter)?;
-    let ratchet_counter = prev_roster.counter as i64;
-    let ratchet_fp = prev_fp;
-    *session = update_session(move |s| {
-        s.roster_counter = ratchet_counter;
-        s.roster_fingerprint = Some(ratchet_fp);
-    })?;
-    persist_account_anchor(session)?;
-    Ok(prev_roster)
 }
 
 /// Canonicalise and sign a roster with the vault-derived key (CRYPTO_SPEC §7.2), returning
@@ -5649,6 +5659,35 @@ async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> 
     .await
 }
 
+/// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
+const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
+
+/// [`http_get_devices`], first renewing an expired sign-in if sync is off. Once sync is on its
+/// drain does that, but a device can wait for approval much longer than an access token lasts.
+async fn devices_for_status(session: &Session) -> Result<DevicesResponse, String> {
+    match http_get_devices(session).await {
+        Err(e) if !session.sync_enabled && e.starts_with("relay error 401") => {
+            let bearer = refresh_access_token().await.map_err(|e| match e {
+                RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
+                RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
+            })?;
+            // Someone may have signed in elsewhere while this waited. That token is only for
+            // the relay it came from.
+            let stayed =
+                |s: Session| same_account(&s, session) && s.server_url == session.server_url;
+            if !load_session()?.is_some_and(stayed) {
+                return Err("the sign-in changed meanwhile".to_string());
+            }
+            http_get_devices(&Session {
+                bearer,
+                ..session.clone()
+            })
+            .await
+        }
+        devices => devices,
+    }
+}
+
 /// `GET /devices/roster` with the session bearer (§7.5) — the authoritative signed roster
 /// and its anti-rollback watermarks, used to re-anchor the counter before an approval.
 async fn http_get_roster(session: &Session) -> Result<RosterFetchResponse, String> {
@@ -5757,7 +5796,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     let mut removed = false;
     let mut fingerprints: std::collections::HashMap<Uuid, String> =
         std::collections::HashMap::new();
-    match http_get_devices(session).await {
+    match devices_for_status(session).await {
         Ok(devs) => {
             // O3: once every device a refused raise named has updated or left, ask again now
             // rather than at the end of the backoff.
@@ -5811,6 +5850,9 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     // precedence over syncing — an expired session is not "syncing").
     let progress = DRAIN_PROGRESS.get();
     let (phase, last_error) = match DRAIN_HEALTH.get() {
+        _ if last_error.as_deref() == Some(SIGN_IN_EXPIRED) => {
+            ("auth_expired".to_string(), last_error)
+        }
         DrainHealth::AuthExpired => (
             "auth_expired".to_string(),
             Some("Your session expired. Sign in again to resume sync.".to_string()),
@@ -6231,54 +6273,61 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
     }
 }
 
+/// A device still PENDING approval (§7.5) does not turn on sync: the drain would push
+/// as an unapproved member, which is exactly what the ceremony exists to prevent. The
+/// Sync page reads the same device index and shows the waiting state instead of the
+/// control; this is the decision at the command boundary.
+async fn require_approved(session: &Session) -> Result<(), String> {
+    let devices = devices_for_status(session).await?;
+    let me = devices
+        .devices
+        .iter()
+        .find(|d| d.client_id == session.client_id);
+    match me {
+        Some(d) if d.status == "pending" => {
+            return Err(
+                "This device is still waiting for approval from one of your other devices."
+                    .to_string(),
+            );
+        }
+        Some(d) if d.status == "revoked" => {
+            return Err(
+                "This device was removed from the account on another device. Sign out, \
+                 then sign in again to request approval."
+                    .to_string(),
+            );
+        }
+        Some(_) => {}
+        // Not in the device index at all. Since A7 a recovery sign-in enrols the device
+        // and since A10 a sign-in without a valid proof binds no device at all, so the
+        // only ways here are a relay older than this app (it ignored the identity
+        // fields) or a device row that vanished. The relay refuses pushes and audio
+        // uploads from an unenrolled device, so turning sync on would only surface a
+        // permanent error; say so instead.
+        None => {
+            return Err(
+                "The relay doesn't list this device, so it can't sync yet. This usually \
+                 means the app or the relay needs updating; sign out and sign in again \
+                 once both are current."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_enable(
     app: tauri::AppHandle,
     runtime: State<'_, SyncRuntimeState>,
 ) -> Result<SyncStatusDto, String> {
-    let mut session = load_session()?.ok_or_else(|| "Sign in before enabling sync.".to_string())?;
+    let runtime = runtime.inner().clone();
+    let stops_seen = runtime.lock().unwrap_or_else(|e| e.into_inner()).stops;
+    let session = load_session()?.ok_or_else(|| "Sign in before enabling sync.".to_string())?;
 
-    // A device still PENDING approval (§7.5) does not turn on sync: the drain would push
-    // as an unapproved member, which is exactly what the ceremony exists to prevent. The
-    // Sync page reads the same device index and shows the waiting state instead of the
-    // control; this is the decision at the command boundary.
     if !session.sync_enabled {
-        let devices = http_get_devices(&session).await?;
-        let me = devices
-            .devices
-            .iter()
-            .find(|d| d.client_id == session.client_id);
-        match me {
-            Some(d) if d.status == "pending" => {
-                return Err(
-                    "This device is still waiting for approval from one of your other devices."
-                        .to_string(),
-                );
-            }
-            Some(d) if d.status == "revoked" => {
-                return Err(
-                    "This device was removed from the account on another device. Sign out, \
-                     then sign in again to request approval."
-                        .to_string(),
-                );
-            }
-            Some(_) => {}
-            // Not in the device index at all. Since A7 a recovery sign-in enrols the device
-            // and since A10 a sign-in without a valid proof binds no device at all, so the
-            // only ways here are a relay older than this app (it ignored the identity
-            // fields) or a device row that vanished. The relay refuses pushes and audio
-            // uploads from an unenrolled device, so turning sync on would only surface a
-            // permanent error; say so instead.
-            None => {
-                return Err(
-                    "The relay doesn't list this device, so it can't sync yet. This usually \
-                     means the app or the relay needs updating; sign out and sign in again \
-                     once both are current."
-                        .to_string(),
-                );
-            }
-        }
+        require_approved(&session).await?;
     }
 
     let db_path = live_db_path(&app)?;
@@ -6290,55 +6339,48 @@ pub async fn sync_enable(
 
     // A3 cutover: turn the LIVE yapstack.db INTO the CRR database (backup kept), so the
     // drain captures every UI write. Runs on a blocking thread (VACUUM/checkpoint/rename).
-    // Item 1: reconcile the DB's account binding on the SAME blocking task, OUTSIDE the
-    // `live_is_crr_prepared` idempotency gate — an account SWITCH (or first bind) resets the
-    // watermarks + outbox before the drain starts; a same-account re-enable is a no-op.
-    {
-        let live = db_path.clone();
-        let tenant = session.tenant_id;
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            perform_cutover(&live, &db_service)?;
-            reconcile_account_binding(&live, tenant)?;
-            Ok(())
+    //
+    // Then, unless sync was stopped or the account changed meanwhile, bind the library to the
+    // account (a SWITCH or first bind resets the watermarks + outbox before the drain starts; a
+    // same-account re-enable is a no-op), start the drain on its own thread and record it.
+    let session = tokio::task::spawn_blocking(move || -> Result<Session, String> {
+        perform_cutover(&db_path, &db_service)?;
+        start_unless_stopped(&runtime, stops_seen, || {
+            // Read again: the tokens may have been renewed since.
+            let current = load_session()?
+                .filter(|s| same_account(s, &session))
+                .ok_or_else(|| STOPPED_MEANWHILE.to_string())?;
+            reconcile_account_binding(&db_path, current.tenant_id)?;
+            let mut drain = spawn_drain(
+                app,
+                db_path,
+                current.server_url.clone(),
+                current.bearer.clone(),
+                current.vault_key()?,
+                current.epoch,
+                current.tenant_id,
+                current.client_id,
+            )?;
+            match update_session(|s| s.sync_enabled = true) {
+                Ok(session) => Ok((drain, session)),
+                Err(e) => {
+                    drain.stop();
+                    Err(e)
+                }
+            }
         })
-        .await
-        .map_err(|e| e.to_string())??;
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
-    // Deliverable A: start the drain on its dedicated thread — now on the LIVE CRR DB.
-    let vault_key = session.vault_key()?;
-    let handle = spawn_drain(
-        app.clone(),
-        db_path.clone(),
-        session.server_url.clone(),
-        session.bearer.clone(),
-        vault_key,
-        session.epoch,
-        session.tenant_id,
-        session.client_id,
-    )?;
-    // Install the new drain, then stop the previous one OFF the async task (item 3):
-    // `DrainHandle::stop()` JOINS background lanes, which must never block the Tauri event loop.
-    let prev = {
-        let mut guard = runtime
-            .lock()
-            .map_err(|_| "runtime lock poisoned".to_string())?;
-        let prev = guard.take();
-        *guard = Some(handle);
-        prev
-    };
-    if let Some(mut prev) = prev {
-        tokio::task::spawn_blocking(move || prev.stop())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    session.sync_enabled = true;
-    store_session(&session)?;
     // Item 1: refresh the per-account anchor (survives sign-out) with this account's current
     // tenant binding + anti-substitution baselines.
     persist_account_anchor(&session)?;
     Ok(build_status_dto(&session).await)
+}
+
+fn same_account(a: &Session, b: &Session) -> bool {
+    a.tenant_id == b.tenant_id && a.client_id == b.client_id
 }
 
 /// Sign out. ASYNC (item 3) so `DrainHandle::stop()` — which JOINS the audio/SSE/kick lanes —
@@ -6350,13 +6392,10 @@ pub async fn sync_enable(
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_sign_out(runtime: State<'_, SyncRuntimeState>) -> Result<(), String> {
-    let handle = runtime.lock().ok().and_then(|mut g| g.take());
-    if let Some(mut handle) = handle {
-        tokio::task::spawn_blocking(move || handle.stop())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    clear_session()
+    let runtime = runtime.inner().clone();
+    tokio::task::spawn_blocking(move || stop_sync(&runtime, clear_session))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Remove another device from the account (SYNC_SPEC §15.D). The human chose the device by
@@ -6449,12 +6488,7 @@ pub async fn sync_remove_device(
             }
         })? {
             RosterPutOutcome::Ok(_) => {
-                let (c, fp) = (new_counter, roster_fp);
-                session = update_session(move |s| {
-                    s.roster_counter = c;
-                    s.roster_fingerprint = Some(fp);
-                })?;
-                persist_account_anchor(&session)?;
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
                 break;
             }
             RosterPutOutcome::Conflict if attempts < 2 => continue,
@@ -6479,28 +6513,49 @@ pub async fn sync_remove_device(
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_disable(runtime: State<'_, SyncRuntimeState>) -> Result<SyncStatusDto, String> {
-    let handle = runtime.lock().ok().and_then(|mut g| g.take());
-    if let Some(mut handle) = handle {
-        tokio::task::spawn_blocking(move || handle.stop())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    // Clear the lanes' published state so the next status poll does not show a stale
-    // backlog or health from the drain that just stopped.
-    reset_published_lane_state(None);
-    let session = update_session(|s| s.sync_enabled = false)?;
+    let runtime = runtime.inner().clone();
+    let session = tokio::task::spawn_blocking(move || {
+        stop_sync(&runtime, || {
+            // Clear the lanes' published state so the next status poll does not show a stale
+            // backlog or health from the drain that just stopped.
+            reset_published_lane_state(None);
+            update_session(|s| s.sync_enabled = false)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(build_status_dto(&session).await)
 }
 
-/// Explicitly forget an account (item 1): clears its per-account anchor — the tenant binding
-/// and §3.2-C3 / §7.4 anti-substitution baselines that routine sign-out preserves. After this,
-/// the next sign-in for this account is treated as a first-time (TOFU) device. Distinct from
-/// `sync_sign_out`, which keeps the anchor. UI wiring (a "Forget this account" action) is out
-/// of prototype scope; the command + logic are implemented here and registered in lib.rs.
+/// "Forget this account on this device", after the relay seems to have been set up again: the
+/// salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten: a
+/// first list, or one of the same tenant (or salt, with a password), is still compared with
+/// the saved list, and a list that brings back a removed device always needs the restore
+/// prompt (`saved_list::store_signed_in`). Distinct from `sync_sign_out`, which keeps the
+/// anchor as it is.
 #[tauri::command]
 #[specta::specta]
 pub fn sync_forget_account(server_url: String, email: String) -> Result<(), String> {
-    clear_account_anchor(&base_url(&server_url), &email)
+    forget_account_anchor(&server_url, &email)
+}
+
+/// After a sign-in was refused because the server's device list is older than or different
+/// from the saved one, the person can say they restored the server from a backup. The next
+/// sign-in to that account then takes exactly that list and saves it as the account's only
+/// baseline. Any other list is still compared as before. A list that brings back a device
+/// this install saw removed needs `bring_back_removed` (CRYPTO_SPEC §7.4 exception).
+#[tauri::command]
+#[specta::specta]
+pub fn sync_accept_device_list(bring_back_removed: bool) -> Result<(), String> {
+    accept_refused_list(bring_back_removed)
+}
+
+/// The device list the last sign-in was refused for, compared with the one this device saved:
+/// which devices are new and which come back after they were removed. `None` if there is none.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_refused_device_list() -> Option<RefusedDeviceListDto> {
+    refused_device_list()
 }
 
 /// S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
@@ -7163,8 +7218,8 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
         roster_fingerprint: Some(roster_fp),
     };
     store_session(&session)?;
-    // Item 1: anchor this account (survives sign-out) so a later sign-in stays a known device.
-    persist_account_anchor(&session)?;
+    // A new account: its anchor replaces any that this address and email had before.
+    replace_account_anchor(&session, &roster)?;
 
     // The recovery code is displayed once and never persisted (§6.1). base32, ungrouped;
     // the UI groups it 8×4.
@@ -7197,22 +7252,7 @@ pub async fn sync_login_begin(
     // §3.2-C3: on a known device, a changed salt is a tamper/downgrade signal. Item 1: read the
     // baseline salt from the PER-ACCOUNT ANCHOR (survives sign-out) first, falling back to the
     // live session — so a routine sign-out no longer reverts a known device to silent TOFU.
-    let baseline_salt_b64 = load_account_anchor(&server_url, &email)?
-        .and_then(|a| a.salt_enc_b64)
-        .or_else(|| {
-            load_session()
-                .ok()
-                .flatten()
-                .filter(|s| s.server_url == server_url && s.email.eq_ignore_ascii_case(&email))
-                .and_then(|s| s.salt_enc_b64)
-        });
-    let salt_mismatch = match baseline_salt_b64 {
-        Some(cached_b64) => B64
-            .decode(cached_b64.as_bytes())
-            .map(|cached| cached != served_salt)
-            .unwrap_or(false),
-        None => false, // first-time device: TOFU-accept the served salt (§3.2).
-    };
+    let salt_mismatch = salt_is_unexpected(&server_url, &email, &served_salt)?;
 
     // A10: the relay MUST issue a nonce. Fail closed — a relay (or a relay-in-the-middle)
     // that omits it would otherwise silently downgrade this sign-in to a device-less token
@@ -7253,19 +7293,6 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
 
     let (dev_seed, client_id) = load_or_create_device_identity()?;
     let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
-
-    // Item 1: the §7.4 anti-rollback floor comes from the PER-ACCOUNT ANCHOR (survives sign-out)
-    // first, falling back to the live session — so sign-out no longer resets a known device's
-    // counter baseline to -1 (which would silently accept a rolled-back roster).
-    let cached_counter = load_account_anchor(&pending.server_url, &pending.email)?
-        .map(|a| a.roster_counter)
-        .or_else(|| {
-            load_session().ok().flatten().and_then(|s| {
-                (s.server_url == pending.server_url && s.email.eq_ignore_ascii_case(&pending.email))
-                    .then_some(s.roster_counter)
-            })
-        })
-        .unwrap_or(-1);
 
     // A10 proof of possession over the login/begin nonce (device key, never the vault key).
     // A nonce older than ~4 min (the user paused on the password field) is refreshed
@@ -7319,13 +7346,14 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
     let vault_key = unwrap_vault_key(&master_key, &wrapped_pw, WRAP_VAULT_PW_DOMAIN)?;
 
     // §7.5 step 2: verify the roster with the vault-derived key we just unwrapped.
-    let (epoch, counter, this_active, roster_fp) = verify_and_inspect_roster(
+    let (roster, roster_fp) = verify_roster_signed(
         resp.device_list.as_ref(),
         resp.signature.as_deref(),
         &vault_key,
-        client_id,
-        cached_counter,
     )?;
+    let first_list = check_roster_names_account(&roster, resp.tenant_id)?;
+    let (epoch, counter) = (roster.vault_key_epoch, roster.counter);
+    let this_active = roster.devices.iter().any(|d| d.client_id == client_id);
 
     let served_salt = B64
         .decode(resp.salt_enc.as_bytes())
@@ -7354,9 +7382,8 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
         roster_counter: counter as i64,
         roster_fingerprint: Some(roster_fp),
     };
-    store_session(&session)?;
-    // Item 1: anchor this account so its §3.2-C3 salt + §7.4 counter baselines survive sign-out.
-    persist_account_anchor(&session)?;
+    // Compared with what this install saved for the account, and saved with its anchor.
+    store_signed_in(&session, &roster, first_list)?;
     Ok(build_status_dto(&session).await)
 }
 
@@ -7421,44 +7448,12 @@ pub async fn sync_recover(
         .decode(resp.wrapped_vault_key_recovery.as_bytes())
         .map_err(|_| "wrapped_vault_key_recovery: invalid base64".to_string())?;
     let vault_key = unwrap_vault_key(&recovery_key, &wrapped_rec, WRAP_VAULT_REC_DOMAIN)?;
-    // §7.4 anti-rollback floor from the per-account anchor (survives sign-out) first,
-    // falling back to the live session.
-    let anchor = load_account_anchor(&server_url, &email)?;
-    let cached_counter = anchor
-        .as_ref()
-        .map(|a| a.roster_counter)
-        .or_else(|| {
-            load_session().ok().flatten().and_then(|s| {
-                (s.server_url == server_url && s.email.eq_ignore_ascii_case(&email))
-                    .then_some(s.roster_counter)
-            })
-        })
-        .unwrap_or(-1);
-
     let (prev_roster, prev_fp) = verify_roster_signed(
         resp.device_list.as_ref(),
         resp.signature.as_deref(),
         &vault_key,
-        cached_counter,
     )?;
-    // A7 honesty: a recovering device that has never seen this account is TOFU-grade —
-    // it cannot tell a stale-but-validly-signed roster from the live one (§7.4 C2). When
-    // this install DOES hold an anchor for the account, a served roster at the SAME counter
-    // with a DIFFERENT fingerprint is a substitution, not a refresh: refuse to sign on it.
-    if let Some(anchor) = anchor.as_ref() {
-        if anchor.roster_counter == prev_roster.counter as i64 {
-            if let Some(known_fp) = anchor.roster_fingerprint.as_deref() {
-                if known_fp != prev_fp {
-                    return Err(
-                        "The device list the relay served does not match the one this \
-                         device last verified at the same version — refusing to continue \
-                         (possible tamper)."
-                            .to_string(),
-                    );
-                }
-            }
-        }
-    }
+    let first_list = check_roster_names_account(&prev_roster, resp.tenant_id)?;
     let epoch = prev_roster.vault_key_epoch;
     let already_member = prev_roster.devices.iter().any(|d| d.client_id == client_id);
 
@@ -7491,8 +7486,7 @@ pub async fn sync_recover(
     // self-admission below cannot complete (an older relay that enrols nothing, a
     // concurrent approval) the user is signed in and the honest state shows — pending
     // (wizard approval step) or "not enrolled" (`sync_enable`).
-    store_session(&session)?;
-    persist_account_anchor(&session)?;
+    store_signed_in(&session, &prev_roster, first_list)?;
 
     // A7 recovery re-bootstrap: if this device is not a roster member, admit it ourselves.
     // The verified membership is carried forward verbatim (no eviction), this device is
@@ -7554,12 +7548,7 @@ pub async fn sync_recover(
         .await;
         match put {
             Ok(RosterPutOutcome::Ok(_)) => {
-                let (c, fp) = (new_counter, roster_fp.clone());
-                session = update_session(move |s| {
-                    s.roster_counter = c;
-                    s.roster_fingerprint = Some(fp);
-                })?;
-                persist_account_anchor(&session)?;
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
             }
             Ok(RosterPutOutcome::Conflict) => {
                 return Err(
@@ -7749,11 +7738,9 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
 
         match outcome {
             RosterPutOutcome::Ok(_resp) => {
-                // Persist the LOCALLY-SIGNED counter we just authored (verified_counter + 1) — never
-                // the relay's echoed `resp.counter`. A relay that returns 200 with a bogus (lower)
-                // counter must not be able to lower our anti-rollback floor.
-                session.roster_counter = new_counter;
-                session.roster_fingerprint = Some(roster_fp);
+                // Save the counter this device signed (verified_counter + 1), never the relay's
+                // echoed `resp.counter`, and never below what is saved by then.
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
                 break;
             }
             // (e) A concurrent approval advanced the counter after our re-anchor. Retry
@@ -7767,25 +7754,12 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
         }
     }
 
-    // Item 4: field-merge write. `sync_approve_device` OWNS only {roster_counter,
-    // roster_fingerprint}; it captured `session` at entry and then did two network round-trips,
-    // during which the drain may have rotated {bearer, refresh_token} and persisted them. A
-    // whole-record `store_session(&session)` would clobber those rotated tokens (→ next drain
-    // presents a spent refresh token → family revoked → AuthExpired). `update_session` re-reads
-    // the current session under the lock and merges only our two fields — the approved counter
-    // and fingerprint the loop already parked on the captured `session`.
-    let approved_counter = session.roster_counter;
-    let approved_fp = session.roster_fingerprint.clone();
-    let session = update_session(move |s| {
-        s.roster_counter = approved_counter;
-        s.roster_fingerprint = approved_fp;
-    })?;
-    // Refresh the per-account keychain anchor so the §7.4 counter floor advances with the
-    // approval; otherwise a later account-switch reset would revive the stale pre-approval
-    // counter as the anti-rollback floor.
-    persist_account_anchor(&session)?;
     Ok(build_status_dto(&session).await)
 }
+
+#[cfg(test)]
+#[path = "sync_device_list_tests.rs"]
+mod device_list_tests;
 
 #[cfg(test)]
 mod tests {
@@ -7814,6 +7788,9 @@ mod tests {
     }
 
     use super::*;
+
+    /// The signed-in session is one slot for the whole process. Tests that fill it hold this.
+    pub(super) static SESSION_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn applied_event_emitted_only_when_peer_rows_merged() {
@@ -8133,8 +8110,12 @@ mod tests {
     #[test]
     fn an_sse_wake_alone_requests_no_capability_reset() {
         // O3 as amended: only the relay's levels, the roster and a local removal reset the
-        // backoff. Nothing in the tests requests a reset of the process-wide flags, so any
-        // pending flag here came from the wakes.
+        // backoff. Removing a device does, and the command tests that remove one hold the
+        // session slot, so with it held and the flag cleared any pending flag came from the wakes.
+        let _slot = SESSION_SLOT.blocking_lock();
+        CAPABILITY_RESETS
+            .raise_backoff
+            .store(false, Ordering::SeqCst);
         for seq in [i64::MAX, 0, 1] {
             on_sse_wake(seq);
         }
@@ -8414,36 +8395,16 @@ mod tests {
         let sig = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
         let value = serde_json::to_value(&roster).unwrap();
 
-        let (epoch, counter, active, _fp) = verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &vault_key,
-            Uuid::from_u128(1),
-            -1,
-        )
-        .unwrap();
-        assert_eq!((epoch, counter, active), (0, 0, true));
+        let (verified, _fp) =
+            verify_roster_signed(Some(&value), Some(&B64.encode(sig)), &vault_key).unwrap();
+        assert_eq!((verified.vault_key_epoch, verified.counter), (0, 0));
+        assert!(verified
+            .devices
+            .iter()
+            .any(|d| d.client_id == Uuid::from_u128(1)));
 
         // Wrong vault key → verification fails.
-        assert!(verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &[4u8; 32],
-            Uuid::from_u128(1),
-            -1,
-        )
-        .is_err());
-
-        // A device not in the roster is reported inactive (pending).
-        let (_, _, active2, _) = verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &vault_key,
-            Uuid::from_u128(999),
-            -1,
-        )
-        .unwrap();
-        assert!(!active2);
+        assert!(verify_roster_signed(Some(&value), Some(&B64.encode(sig)), &[4u8; 32]).is_err());
     }
 
     #[test]
@@ -9453,6 +9414,225 @@ mod tests {
         );
     }
 
+    /// A device waiting for approval past its access token's life, against a relay that
+    /// spends a refresh token on use and ends the session when a spent one comes back.
+    mod waiting_for_approval {
+        use super::super::*;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        #[derive(Default)]
+        struct Relay {
+            /// How many times the sign-in was renewed; tokens are numbered by it.
+            renewals: u32,
+            ended: bool,
+            approved: bool,
+            /// Runs while a renewal is being answered.
+            meanwhile: Option<Box<dyn Fn() + Send>>,
+            /// Runs while the device list is being answered.
+            while_listing: Option<Box<dyn Fn() + Send>>,
+            listed: u32,
+            /// Takes renewals and never answers them.
+            silent: bool,
+        }
+
+        fn serve(me: Uuid) -> (String, Arc<Mutex<Relay>>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let relay = Arc::new(Mutex::new(Relay::default()));
+            let shared = relay.clone();
+            std::thread::spawn(move || {
+                let mut unanswered = Vec::new();
+                for sock in listener.incoming() {
+                    let mut sock = BufReader::new(sock.unwrap());
+                    let (mut head, mut length) = (String::new(), 0);
+                    loop {
+                        let mut line = String::new();
+                        if sock.read_line(&mut line).unwrap() <= 2 {
+                            break;
+                        }
+                        let line = line.to_lowercase();
+                        if let Some(n) = line.strip_prefix("content-length:") {
+                            length = n.trim().parse().unwrap();
+                        }
+                        head.push_str(&line);
+                    }
+                    let mut body = vec![0; length];
+                    sock.read_exact(&mut body).unwrap();
+                    let body = String::from_utf8(body).unwrap();
+                    let mut relay = shared.lock().unwrap();
+                    let renewing = head.starts_with("post /auth/refresh");
+                    if renewing && relay.silent {
+                        unanswered.push(sock);
+                        continue;
+                    }
+                    let reply = if renewing {
+                        if !body.contains(&format!("\"refresh-{}", relay.renewals)) {
+                            relay.ended = true;
+                        }
+                        if let Some(f) = &relay.meanwhile {
+                            f();
+                        }
+                        (!relay.ended).then(|| {
+                            relay.renewals += 1;
+                            serde_json::json!({
+                                "access_token": format!("access-{}", relay.renewals),
+                                "refresh_token": format!("refresh-{}", relay.renewals),
+                                "tenant_id": Uuid::nil(),
+                            })
+                        })
+                    } else {
+                        relay.listed += 1;
+                        if let Some(f) = &relay.while_listing {
+                            f();
+                        }
+                        let valid =
+                            head.contains("bearer access-") && !head.contains("bearer access-0\r");
+                        valid.then(|| {
+                            serde_json::json!({ "devices": [{
+                                "client_id": me,
+                                "ed25519_pub": "",
+                                "label": "This Mac",
+                                "status": if relay.approved { "active" } else { "pending" },
+                                "added_at": "",
+                            }]})
+                        })
+                    };
+                    drop(relay);
+                    let (status, body) = match reply {
+                        Some(json) => ("200 OK", json.to_string()),
+                        None => ("401 Unauthorized", "{}".to_string()),
+                    };
+                    let _ = write!(
+                        sock.get_mut(),
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            (url, relay)
+        }
+
+        /// One test, because the signed-in session is shared by the whole process.
+        #[tokio::test]
+        async fn the_sign_in_is_renewed_so_approval_is_noticed_and_sync_can_start() {
+            let _slot = super::SESSION_SLOT.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            DEV_STORE_DIR.set(dir.path().to_path_buf()).unwrap();
+            let me = Uuid::from_u128(7);
+            let sign_in = |url: String| {
+                let session = Session {
+                    server_url: url,
+                    email: "waiting@example.com".into(),
+                    vault_key_b64: B64.encode([1u8; 32]),
+                    epoch: 0,
+                    tenant_id: Uuid::nil(),
+                    bearer: "access-0".into(),
+                    refresh_token: Some("refresh-0".into()),
+                    device_fingerprint: None,
+                    sync_enabled: false,
+                    client_id: me,
+                    device_sk_b64: B64.encode([7u8; 32]),
+                    salt_enc_b64: None,
+                    roster_counter: 0,
+                    roster_fingerprint: None,
+                };
+                store_session(&session).unwrap();
+                session
+            };
+
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            // The wizard polls every 3 s and the Sync page has its own poll.
+            let (a, b) = tokio::join!(build_status_dto(&expired), build_status_dto(&expired));
+            for status in [a, b] {
+                assert_eq!(status.last_error, None);
+                assert_eq!(status.roster.len(), 1);
+                assert!(status.roster[0].is_self && status.roster[0].pending);
+            }
+            assert!(!relay.lock().unwrap().ended);
+
+            // Approved, with sync still off: neither the Sync page nor turning it on fails.
+            relay.lock().unwrap().approved = true;
+            let status = build_status_dto(&expired).await;
+            assert_eq!(status.last_error, None);
+            assert!(status.roster[0].is_self && !status.roster[0].pending);
+            require_approved(&expired).await.unwrap();
+            assert!(!relay.lock().unwrap().ended);
+
+            // A relay that won't renew it is a state of its own, until the next sign-in.
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().ended = true;
+            let status = build_status_dto(&expired).await;
+            assert_eq!(status.phase, "auth_expired");
+            assert_eq!(status.last_error.as_deref(), Some(SIGN_IN_EXPIRED));
+            assert_eq!(
+                require_approved(&expired).await,
+                Err(SIGN_IN_EXPIRED.to_string())
+            );
+            let status = build_status_dto(&sign_in(serve(me).0)).await;
+            assert_eq!(status.phase, "connecting");
+
+            // Signing out while a renewal is on its way stays signed out.
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().meanwhile = Some(Box::new(|| clear_session().unwrap()));
+            assert!(build_status_dto(&expired).await.last_error.is_some());
+            assert!(load_session().unwrap().is_none());
+
+            // Signing in on another server meanwhile: neither the renewal that was on its way
+            // nor the one that uses the new sign-in mixes the two up.
+            let (new_url, new_relay) = serve(me);
+            let newer = Session {
+                server_url: new_url,
+                tenant_id: Uuid::from_u128(1),
+                bearer: "newer".into(),
+                refresh_token: Some("refresh-0-newer".into()),
+                ..sign_in(String::new())
+            };
+            let sign_in_there = || -> Option<Box<dyn Fn() + Send>> {
+                let newer = newer.clone();
+                Some(Box::new(move || store_session(&newer).unwrap()))
+            };
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().while_listing = sign_in_there();
+            assert!(build_status_dto(&expired).await.last_error.is_some());
+            assert_eq!(new_relay.lock().unwrap().renewals, 1);
+            assert_eq!(
+                relay.lock().unwrap().listed,
+                1,
+                "the new token never reaches the old server"
+            );
+
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().meanwhile = sign_in_there();
+            assert!(build_status_dto(&expired).await.last_error.is_some());
+            assert_eq!(relay.lock().unwrap().renewals, 1);
+            let kept = load_session().unwrap().unwrap();
+            assert_eq!(
+                (kept.bearer, kept.refresh_token),
+                (newer.bearer, newer.refresh_token)
+            );
+
+            // A server that takes the renewal and never answers doesn't hold everyone up.
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().silent = true;
+            let both =
+                async { tokio::join!(build_status_dto(&expired), require_approved(&expired)) };
+            let (status, enable) = tokio::time::timeout(Duration::from_secs(30), both)
+                .await
+                .expect("both give up");
+            assert!(status.last_error.is_some() && enable.is_err());
+            assert!(load_session().unwrap().unwrap().refresh_token.is_some());
+            clear_session().unwrap();
+        }
+    }
+
     /// Sign-out and turning sync off clear the published relay levels, so the feature gate
     /// never runs on a stopped drain's (or another workspace's) floor.
     #[test]
@@ -9849,7 +10029,7 @@ mod tests {
                 CutoverStep::BetweenRenames => cutover_staging_path(&path),
                 _ => path.clone(),
             };
-            cutover_with_steps(&path, &svc, &|step| {
+            let err = cutover_with_steps(&path, &svc, &|step| {
                 if step != during {
                     return Ok(());
                 }
@@ -9863,6 +10043,7 @@ mod tests {
                 Err("injected".to_string())
             })
             .expect_err("the swap fails");
+            assert_eq!(err, RESTART_TO_RECOVER);
 
             svc.execute("UPDATE sessions SET title = 'late'", &[])
                 .expect_err("a write is refused, not saved to an empty library");
@@ -9873,7 +10054,7 @@ mod tests {
             if during == CutoverStep::BetweenRenames {
                 std::fs::rename(held(&other), &other).unwrap();
             }
-            recover_interrupted_cutover(&path);
+            recover_interrupted_cutover(&path).unwrap();
             let svc = crate::db_service::DbService::open(&path)
                 .map(Arc::new)
                 .unwrap();
@@ -9974,6 +10155,93 @@ mod tests {
         perform_cutover(&path, &svc).expect("trying again works");
         let title = library_value(&svc, "SELECT title FROM sessions WHERE id = 's1'");
         assert_eq!(title, "after");
+    }
+
+    /// The same at the next launch: the copy can't be put back yet (a full disk, or here a
+    /// folder in the way). The app must not go on to create an empty library, however often
+    /// it's opened, and gets the real one back once it can.
+    #[test]
+    fn a_restore_that_fails_at_launch_is_tried_again_at_the_next() {
+        for journal in [true, false] {
+            let (_dir, path, svc) = cutover_fixture();
+            let counts = all_user_table_row_counts(&path).unwrap();
+            svc.close_for_swap().unwrap();
+            std::fs::rename(&path, backup_db_path(&path)).unwrap();
+            if journal {
+                test_journal(&path, CutoverPhase::BackupMoved, counts.clone());
+            }
+            let in_the_way = PathBuf::from(format!("{}.recover-tmp", path.display()));
+            std::fs::create_dir(&in_the_way).unwrap();
+
+            for _launch in 0..2 {
+                let told = recover_interrupted_cutover(&path).expect_err("nothing to open");
+                assert!(told.contains("Nothing is lost"), "{told}");
+                assert!(!path.exists());
+                assert_eq!(cutover_journal_path(&path).exists(), journal);
+            }
+
+            std::fs::remove_dir(&in_the_way).unwrap();
+            recover_interrupted_cutover(&path).unwrap();
+            assert_eq!(all_user_table_row_counts(&path).unwrap(), counts);
+            assert!(!cutover_journal_path(&path).exists());
+        }
+    }
+
+    /// Another program has the finished copy open while the launch after a crash puts it in
+    /// place.
+    #[test]
+    fn a_restore_at_launch_waits_for_another_program_to_let_go() {
+        let (_dir, path, svc) = cutover_fixture();
+        cutover_with_fault(&path, &svc, CutoverStep::BetweenRenames).unwrap_err();
+        let conn = hold_open(&cutover_staging_path(&path));
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(conn);
+        });
+        recover_interrupted_cutover(&path).unwrap();
+        holder.join().unwrap();
+        assert!(crr_prepared(&path));
+    }
+
+    /// The library from before can't be put back, so the converted one stays in use. The
+    /// message must not claim otherwise.
+    #[test]
+    fn a_rollback_that_fails_does_not_say_rolled_back() {
+        let (_dir, path, svc) = cutover_fixture();
+        let backup = backup_db_path(&path);
+        let held = path.with_extension("held");
+        let err = cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::AfterRename {
+                std::fs::rename(&backup, &held).unwrap();
+                return Err("injected".to_string());
+            }
+            Ok(())
+        })
+        .expect_err("the swap fails");
+        assert!(crr_prepared(&path), "the converted library is still in use");
+        assert!(!err.contains("rolled back"), "{err}");
+        assert!(err.contains(&backup.display().to_string()), "{err}");
+    }
+
+    /// An earlier backup that can't be moved aside must not be replaced by a new one.
+    #[test]
+    fn a_backup_that_cannot_be_moved_aside_is_never_replaced() {
+        let (_dir, path, svc) = cutover_fixture();
+        let backup = backup_db_path(&path);
+        std::fs::write(&backup, b"an earlier library").unwrap();
+        // A folder in the way of every name the backup could be moved to.
+        let now = timestamp_suffix();
+        for second in now..now + 300 {
+            std::fs::create_dir(PathBuf::from(format!("{}.{second}", backup.display()))).unwrap();
+        }
+
+        perform_cutover(&path, &svc).expect_err("the cutover stops");
+
+        assert_eq!(std::fs::read(&backup).unwrap(), b"an earlier library");
+        assert!(!crr_prepared(&path));
+        assert!(!cutover_staging_path(&path).exists());
+        svc.execute("UPDATE sessions SET title = 'after'", &[])
+            .expect("the app can still save");
     }
 
     /// The check after the swap looks at what the rows hold, not just how many there are. A
@@ -10283,7 +10551,7 @@ mod tests {
         assert!(cutover_staging_path(&path).exists(), "staging present");
         assert!(cutover_journal_path(&path).exists(), "journal present");
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "live restored");
         assert!(!cutover_journal_path(&path).exists(), "journal cleaned");
@@ -10333,7 +10601,7 @@ mod tests {
         std::fs::rename(&path, &backup).unwrap(); // live→backup done
         test_journal(&path, CutoverPhase::BackupMoved, counts.clone());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "staging→live completed");
         assert!(!staging.exists(), "valid staging consumed");
@@ -10352,7 +10620,7 @@ mod tests {
         std::fs::rename(&path, &backup).unwrap();
         assert!(!path.exists());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "restored from backup");
         assert!(backup.exists(), "backup kept (copied, not consumed)");
@@ -10370,7 +10638,7 @@ mod tests {
         std::fs::rename(&path, &staging).unwrap(); // staging is the only copy
         assert!(!path.exists());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "restored from staging");
         assert!(!staging.exists(), "staging consumed (it was the only copy)");
@@ -10390,7 +10658,7 @@ mod tests {
         std::fs::write(&staging, b"not a sqlite database").unwrap(); // corrupt staging
         test_journal(&path, CutoverPhase::BackupMoved, counts.clone());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "restored from backup (staging was corrupt)");
         assert!(backup.exists(), "backup kept");
@@ -10423,7 +10691,7 @@ mod tests {
         assert!(!backup.exists(), "no backup: the restore rename MUST fail");
         let failed = path.with_file_name("yapstack.db.crr-cutover-failed");
 
-        rollback_to_backup(&path, &backup, &svc);
+        rollback_to_backup(&path, &backup, &svc, "injected".to_string());
 
         assert!(path.exists(), "the only copy of the data still exists");
         assert_eq!(
@@ -10456,7 +10724,7 @@ mod tests {
         let failed = path.with_file_name("yapstack.db.crr-cutover-failed");
         std::fs::create_dir(&failed).unwrap(); // rename(file → dir) fails everywhere
 
-        rollback_to_backup(&path, &backup, &svc);
+        rollback_to_backup(&path, &backup, &svc, "injected".to_string());
 
         assert!(path.exists(), "live DB left in place");
         assert_eq!(std::fs::read(&path).unwrap(), before, "and left verbatim");
@@ -10480,7 +10748,7 @@ mod tests {
         std::fs::write(&backup, b"STALE-BACKUP").unwrap();
         test_journal(&path, CutoverPhase::BackupMoved, Vec::new());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(
             std::fs::symlink_metadata(&path).unwrap().is_symlink(),
@@ -10558,6 +10826,87 @@ mod tests {
         assert!(crr_prepared(&path), "cutover still completed");
     }
 
+    /// A drain whose only lane runs until it is told to stop, then sets `ended`.
+    fn fake_drain(ended: &Arc<AtomicBool>) -> DrainHandle {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (stop, ended) = (shutdown.clone(), ended.clone());
+        DrainHandle {
+            shutdown,
+            join: Some(std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                ended.store(true, Ordering::SeqCst);
+            })),
+            audio_shutdown: Arc::default(),
+            audio_join: None,
+            sse_shutdown: None,
+            sse_join: None,
+            kick_shutdown: None,
+            kick_join: None,
+        }
+    }
+
+    #[test]
+    fn stopping_sync_while_it_is_being_turned_on_wins() {
+        let runtime = SyncRuntimeState::default();
+        let stops_seen = runtime.lock().unwrap().stops;
+        stop_sync(&runtime, || Ok(())).unwrap();
+        let told =
+            start_unless_stopped::<()>(&runtime, stops_seen, || panic!("sync must not start"))
+                .unwrap_err();
+        assert_eq!(told, STOPPED_MEANWHILE);
+        assert!(runtime.lock().unwrap().drain.is_none());
+
+        // Turning it on afterwards works.
+        let ended = Arc::default();
+        let stops_seen = runtime.lock().unwrap().stops;
+        start_unless_stopped(&runtime, stops_seen, || Ok((fake_drain(&ended), ()))).unwrap();
+        stop_sync(&runtime, || Ok(())).unwrap();
+        assert!(ended.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn stopping_sync_as_it_starts_waits_then_stops_it_before_recording() {
+        let runtime = SyncRuntimeState::default();
+        let ended = Arc::<AtomicBool>::default();
+        let (starting, started) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            let (runtime, ended) = (&runtime, &ended);
+            s.spawn(move || {
+                start_unless_stopped(runtime, 0, || {
+                    starting.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Ok((fake_drain(ended), ()))
+                })
+                .unwrap();
+            });
+            started.recv().unwrap();
+            let stopping = s.spawn(|| stop_sync(runtime, || Ok(ended.load(Ordering::SeqCst))));
+            go.send(()).unwrap();
+            assert!(
+                stopping.join().unwrap().unwrap(),
+                "the session is written once nothing can write it again"
+            );
+        });
+        assert!(runtime.lock().unwrap().drain.is_none());
+    }
+
+    #[test]
+    fn turning_sync_on_again_ends_the_old_drain_first() {
+        let runtime = SyncRuntimeState::default();
+        let ended = Arc::<AtomicBool>::default();
+        start_unless_stopped(&runtime, 0, || Ok((fake_drain(&ended), ()))).unwrap();
+        let second = Arc::default();
+        start_unless_stopped(&runtime, 0, || {
+            assert!(ended.load(Ordering::SeqCst));
+            Ok((fake_drain(&second), ()))
+        })
+        .unwrap();
+        stop_sync(&runtime, || Ok(())).unwrap();
+    }
+
     /// End-to-end identity lifecycle against the REAL backing store (OS keychain in release,
     /// the dev file store in debug): migration out of a session-only install, survival across
     /// sign-out, and a stable id on re-login. Gated `#[ignore]` because store access is
@@ -10626,27 +10975,24 @@ mod tests {
     }
 
     #[test]
-    fn anti_rollback_rejects_stale_counter() {
-        let vault_key = [5u8; 32];
-        let roster = SignedRoster {
-            version: 1,
-            tenant_id: Uuid::nil(),
-            vault_key_epoch: 0,
-            counter: 2,
-            devices: vec![],
-        };
-        let canonical = roster_canonical_bytes(&roster).unwrap();
-        let sig = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
-        let value = serde_json::to_value(&roster).unwrap();
-        // cached_counter 5 > roster counter 2 → rollback rejected.
-        assert!(verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &vault_key,
-            Uuid::nil(),
-            5,
-        )
-        .is_err());
+    fn a_saved_list_only_moves_forward() {
+        use saved_list::{ListRefused, SavedList};
+        let mut saved = SavedList::none();
+        assert_eq!(
+            saved.check(0, "a"),
+            Ok(()),
+            "nothing saved: the first list is taken"
+        );
+        saved.include(5, Some("a"));
+        saved.include(3, Some("b"));
+        assert_eq!(saved.check(4, "c"), Err(ListRefused::Older));
+        assert_eq!(saved.check(5, "a"), Ok(()));
+        assert_eq!(saved.check(5, "b"), Err(ListRefused::Different));
+        assert_eq!(saved.check(6, "b"), Ok(()));
+        // Two saved lists with one counter can't both be right: neither is taken again.
+        saved.include(5, Some("b"));
+        assert_eq!(saved.check(5, "a"), Err(ListRefused::Different));
+        assert_eq!(saved.check(6, "a"), Ok(()));
     }
 
     // ----- Key-wrapped session store (T029) -----
@@ -11354,6 +11700,7 @@ mod tests {
         /// (server, email) so its keychain/dev-file entry cannot collide with other tests.
         #[test]
         fn account_anchor_survives_signout_keeping_c3_and_counter_baselines() {
+            let _slot = super::SESSION_SLOT.blocking_lock();
             let ks = FakeKeyStore::default();
             let path = temp_enc_path();
             let server = "https://anchor-survive-test.invalid";
@@ -11370,6 +11717,9 @@ mod tests {
                     salt_enc_b64: Some(B64.encode(real_salt)),
                     roster_counter: 7,
                     roster_fingerprint: Some("fp".into()),
+                    members: None,
+                    removed: Vec::new(),
+                    forgotten: false,
                 },
             )
             .unwrap();
@@ -11388,7 +11738,7 @@ mod tests {
             // The anchor survives with baselines intact → a known device on next sign-in.
             let anchor = load_account_anchor(server, email)
                 .unwrap()
-                .expect("anchor survives sign-out (only sync_forget_account clears it)");
+                .expect("anchor survives sign-out");
             assert_eq!(
                 anchor.roster_counter, 7,
                 "§7.4 anti-rollback floor preserved"
@@ -11403,12 +11753,14 @@ mod tests {
                 "a substituted salt would now be FLAGGED (C3), not silently TOFU-accepted"
             );
 
-            // `sync_forget_account` is the explicit clear.
-            clear_account_anchor(server, email).unwrap();
+            // `sync_forget_account` stops the salt check but keeps the anchor, marked.
+            forget_account_anchor(server, email).unwrap();
             assert!(
-                load_account_anchor(server, email).unwrap().is_none(),
-                "sync_forget_account clears the anchor"
+                !salt_is_unexpected(server, email, &hostile).unwrap(),
+                "a forgotten anchor flags no salt"
             );
+            let forgotten = load_account_anchor(server, email).unwrap().unwrap();
+            assert!(forgotten.forgotten && forgotten.roster_counter == 7);
             let _ = std::fs::remove_file(&path);
         }
     }
