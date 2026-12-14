@@ -426,3 +426,31 @@ async fn an_access_token_names_its_sign_in() {
     assert_eq!(status, StatusCode::OK);
     assert!(!sign_in_is_live(&a, &old).await);
 }
+
+/// A password change sent with the access token of a sign-in that has ended changes nothing.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_sign_in_that_has_ended_cannot_change_the_password() {
+    let a = Account::new().await;
+    a.sign_out(&a.tokens["refresh_token"]).await;
+    let newer = a.sign_in(a.device).await;
+    let other = a.sign_in(Uuid::new_v4()).await;
+    let body = json!({
+        "current_auth_key": a.auth_key, "auth_key": B64.encode([8u8; 32]),
+        "wrapped_vault_key_password": B64.encode([2u8; 105])
+    });
+    let request = Request::builder()
+        .method("PUT")
+        .uri("/auth/password")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", access(&a.tokens)))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = a.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    for t in [&newer, &other] {
+        assert_eq!(a.renew(t).await.0, StatusCode::OK);
+    }
+    // The password is the same as before.
+    a.sign_in(a.device).await;
+}
