@@ -154,6 +154,63 @@ async fn a_relay_that_accepts_any_password_still_needs_the_right_one() {
     done(n).await;
 }
 
+/// A wrong password, and a dishonest relay's wrap, leave the saved enrolled set as it was:
+/// only a password that opens T's key saves the set enrolled now.
+#[tokio::test]
+async fn a_failed_password_keeps_the_saved_set() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    reader(with_set(SET, true));
+    save_enrolled_set();
+    let before = store_get("biometric-set-v1").unwrap();
+    assert!(before.is_some());
+    reader(with_set(b"a finger added since", true));
+    let (_, relay, n) = at_the_check().await;
+    assert_eq!(
+        add_with_password("not it".into()).await.unwrap_err(),
+        WRONG_PASSWORD
+    );
+    assert_eq!(
+        store_get("biometric-set-v1").unwrap(),
+        before,
+        "a wrong password"
+    );
+    relay.lock().unwrap().any_password = true;
+    assert_eq!(
+        add_with_password("not it".into()).await.unwrap_err(),
+        WRONG_PASSWORD
+    );
+    assert_eq!(
+        store_get("biometric-set-v1").unwrap(),
+        before,
+        "a dishonest relay"
+    );
+    done(n).await;
+}
+
+/// What the relay answers to the password, and what T makes of it.
+#[tokio::test]
+async fn only_wrong_password_is_a_wrong_password() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    reader(None);
+    let (_, relay, n) = at_the_check().await;
+    // A token refused again after renewal is an expired sign-in.
+    relay.lock().unwrap().password_reply = Some((401, "unauthorized"));
+    let said = add_with_password(PASSWORD.into()).await.unwrap_err();
+    assert_eq!(said, super::super::SIGN_IN_EXPIRED);
+    assert_eq!(relay.lock().unwrap().renewals.len(), 1, "renewed once");
+    // Another 403 is the relay's refusal, in its words.
+    relay.lock().unwrap().password_reply = Some((403, "pair_not_open"));
+    let said = add_with_password(PASSWORD.into()).await.unwrap_err();
+    assert_ne!(said, WRONG_PASSWORD);
+    assert!(said.contains("pair_not_open"), "{said}");
+    // Too many tries.
+    relay.lock().unwrap().password_reply = Some((429, "rate_limited"));
+    let said = add_with_password(PASSWORD.into()).await.unwrap_err();
+    assert!(said.starts_with("Too many tries"), "{said}");
+    assert_eq!(uploads(&relay), 0);
+    done(n).await;
+}
+
 // ----- A fingerprint -----
 
 #[tokio::test]
