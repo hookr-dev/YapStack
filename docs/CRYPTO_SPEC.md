@@ -766,10 +766,21 @@ it on bootstrap; it cannot forge it (no vault key).
 > relay that lies about a restore, and a user who believes it, can re-admit a removed
 > device that still holds the vault key, which the relay could not do without the user.
 > The same holds for "Forget this account on this device" (SYNC_SPEC §5.3), the way past a
-> relay that was set up again: forgetting MUST NOT drop the cached roster for a sign-in that
-> returns the forgotten tenant or salt, so that a relay cannot use a pretended reset to skip
-> this prompt. Only another tenant with another salt, which a relay cannot produce for an
-> existing account's vault key, starts again from trust on first use.
+> relay that was set up again: forgetting MUST NOT let a relay use a pretended reset to skip
+> this prompt. Two rules hold at every sign-in (password, recovery code, pairing):
+>
+> - A roster with a device that any roster this install cached for the address and email
+>   no longer had, in any tenant and whether forgotten or not, always gets this prompt and
+>   its separate confirmation. The device's own key is the one exception.
+> - A forgotten cache still counts for the first roster of an account (counter 0, nil
+>   tenant), which cannot show its account, and for a roster of the forgotten tenant. With
+>   a password it also counts when the salt is the forgotten one, because a relay that serves
+>   an old roster must serve the salt that unwraps its vault key. A recovery code unwraps the
+>   vault key without the salt, so there the relay can choose tenant and salt freely, and
+>   only the first rule protects a removed device.
+>
+> A server that was really set up again and has moved past its first roster starts again
+> from trust on first use. One still on its first roster gets the prompt.
 
 > **C2 — first-bootstrap has no baseline: TOFU (LOCKED, documented).** The client
 > rollback rejects above compare against a **locally-cached** highest

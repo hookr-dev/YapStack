@@ -9,6 +9,7 @@ const KEY: [u8; 32] = [9; 32];
 const EMAIL: &str = "device-list@example.test";
 const PASSWORD: &str = "correct horse";
 const SALT: [u8; 16] = [3; 16];
+const RECOVERY: [u8; 20] = [6; 20];
 
 type Hook = Box<dyn FnMut() + Send>;
 
@@ -114,6 +115,19 @@ impl Relay {
             ok(serde_json::json!({
                 "salt_enc": B64.encode(salt), "nonce": B64.encode([1u8; 32]),
             }))
+        } else if request.starts_with("POST /auth/recover") {
+            let (recovery_key, _) = recovery_key_and_auth(&RECOVERY);
+            let wrap = wrap_vault_key(&recovery_key, &KEY, WRAP_VAULT_REC_DOMAIN).unwrap();
+            let mut json = signed(self.list.as_ref().unwrap());
+            let more = serde_json::json!({
+                "access_token": "a", "refresh_token": "r",
+                "tenant_id": Uuid::from_u128(self.tenant.unwrap_or(77)),
+                "wrapped_vault_key_recovery": B64.encode(wrap), "salt_enc": B64.encode(salt),
+            });
+            json.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            ok(json)
         } else if request.starts_with("POST /auth/login/finish") {
             let stretch = yapstack_crypto::kdf::client_stretch(PASSWORD.as_bytes(), &salt).unwrap();
             let (_, master) = yapstack_crypto::kdf::split_keys(&stretch);
@@ -681,9 +695,10 @@ async fn the_restore_prompt_shows_what_changes() {
 }
 
 /// A relay can show the "set up again" screen whenever it likes, by serving another salt. If the
-/// person then forgets the account and signs in, and the relay serves the real account with an
-/// old list, the list is still compared with the saved one and its removed devices. A relay that
-/// was really set up again has another tenant and salt, and its list is taken.
+/// person then forgets the account and signs in with the password, and the relay serves the
+/// real account with an old list, the list is still compared with the saved one and its
+/// removed devices. A relay that was really set up again has another tenant and salt, and a
+/// list past its first is taken.
 #[tokio::test]
 async fn forgetting_after_a_fake_salt_keeps_the_saved_list() {
     let _slot = tests::SESSION_SLOT.lock().await;
@@ -755,5 +770,109 @@ async fn forgetting_after_a_fake_salt_keeps_the_saved_list() {
         (Uuid::from_u128(78), 1)
     );
     assert!(!now.forgotten && now.removed.is_empty());
+    clear_session().unwrap();
+}
+
+async fn recover(url: &str) -> Result<SyncStatusDto, String> {
+    let code = data_encoding::BASE32_NOPAD.encode(&RECOVERY);
+    sync_recover(url.into(), EMAIL.into(), code).await
+}
+
+/// A recovery code unwraps the vault key without the salt, so a relay can answer it with any
+/// tenant and salt. After a fake salt and Forget, it still can't bring back a removed device
+/// without the restore prompt, with an unnamed first list or a list it names for another
+/// tenant. A relay that was really set up again is still taken.
+#[tokio::test]
+async fn recovery_after_forget_does_not_bring_back_a_removed_device() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2, 3])),
+        ..Default::default()
+    });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    signed_in(&url, &list(5, &[1, 2, 3]));
+    sync_remove_device(device_fingerprint(3), PASSWORD.into())
+        .await
+        .unwrap();
+    clear_session().unwrap();
+    relay.lock().unwrap().salt = Some([8; 16]);
+    assert!(
+        sync_login_begin(url.clone(), EMAIL.into())
+            .await
+            .unwrap()
+            .salt_mismatch
+    );
+    sync_forget_account(url.clone(), EMAIL.into()).unwrap();
+
+    use saved_list::ServedDeviceMark::Removed;
+    let first = SignedRoster {
+        tenant_id: Uuid::nil(),
+        ..list(0, &[1, 3])
+    };
+    let named = SignedRoster {
+        tenant_id: Uuid::from_u128(99),
+        ..list(9, &[1, 3])
+    };
+    for (name, served) in [("first list", first), ("list of tenant 99", named)] {
+        {
+            let mut relay = relay.lock().unwrap();
+            relay.tenant = Some(99);
+            relay.list = Some(served);
+        }
+        assert!(recover(&url).await.is_err(), "{name}");
+        let shown = sync_refused_device_list().expect("the restore prompt");
+        let device_3 = shown.devices.iter().find(|d| d.name == "Device 3").unwrap();
+        assert_eq!(device_3.mark, Removed, "{name}");
+        assert!(sync_accept_device_list(false).is_err(), "{name}");
+        assert!(load_session_from_store().unwrap().is_none(), "{name}");
+    }
+
+    // Really set up again: another tenant and salt, and the removed device is not on it.
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.tenant = Some(78);
+        relay.list = Some(SignedRoster {
+            tenant_id: Uuid::from_u128(78),
+            ..list(1, &[1, 4])
+        });
+    }
+    recover(&url).await.unwrap();
+    let s = load_session_from_store().unwrap().unwrap();
+    assert_eq!(s.tenant_id, Uuid::from_u128(78));
+    clear_session().unwrap();
+}
+
+/// A server set up again whose account still has its first list: that list can't show its
+/// account, so it is compared with the forgotten one and refused, and the person can take it.
+#[tokio::test]
+async fn a_new_account_still_on_its_first_list_needs_the_prompt() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2])),
+        ..Default::default()
+    });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    signed_in(&url, &list(5, &[1, 2]));
+    clear_session().unwrap();
+    sync_forget_account(url.clone(), EMAIL.into()).unwrap();
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.salt = Some([8; 16]);
+        relay.tenant = Some(78);
+        relay.list = Some(SignedRoster {
+            tenant_id: Uuid::nil(),
+            ..list(0, &[1])
+        });
+    }
+    assert!(sign_in(&url).await.is_err());
+    let shown = sync_refused_device_list().unwrap();
+    assert!(!shown.brings_back_removed);
+    sync_accept_device_list(false).unwrap();
+    sign_in(&url).await.unwrap();
+    let now = load_account_anchor(&url, EMAIL).unwrap().unwrap();
+    assert_eq!(
+        (now.tenant_id, now.roster_counter),
+        (Uuid::from_u128(78), 0)
+    );
     clear_session().unwrap();
 }

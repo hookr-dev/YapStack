@@ -328,11 +328,14 @@ same screen is the way past a relay that was set up again from nothing: "The ser
 set up again" explains what forgetting means, and "Forget this account on this device"
 marks the account's anchors forgotten and starts the sign-in again. A forgotten anchor no
 longer stops a sign-in at the salt check, but it keeps its tenant, salt, list and removed
-devices. If the next sign-in returns the same tenant or the same salt, the relay was not set
-up again (a new account has a new tenant and salt, and an old list can only be unwrapped
-with the old salt), so the list is compared with the forgotten anchor as with any other and
-the restore prompt below applies. This is what stops a relay that shows the salt screen on
-purpose and then serves an old list. A
+devices. The list a sign-in or recovery returns is compared with a forgotten anchor when it
+is an account's first list (it names no tenant), when it is the forgotten tenant's, or, for
+a password sign-in, when the salt is the forgotten one (an old list's vault key only unwraps
+with the old salt). A recovery code unwraps the vault key without the salt, so there the relay
+can choose both. Whatever the path, a list with a device that any anchor for this address and
+email saw removed, forgotten or not, gets the restore prompt below and needs its separate
+confirmation. This is what stops a relay that shows the salt screen on purpose and then serves
+an old list. A
 first-time device accepts the served salt (TOFU, residual §3.3).
 
 `sync_login_finish(password)` derives `auth_key`, sends this device's `client_id`,
@@ -464,7 +467,7 @@ than "off". The audio lane never refreshes; it reloads the persisted bearer.
   the identity and the account anchor, leaves the database CRR-prepared and its
   watermarks in place (bound to the tenant).
 - **Change server** is sign-out with a warning.
-- **Forget account**: marks the anchors forgotten (§5.3). A sign-in to another tenant with another salt is then trust-on-first-use; one to the same tenant or salt is still compared with the saved list.
+- **Forget account**: marks the anchors forgotten (§5.3). A later list of another tenant is then trust-on-first-use unless it brings back a removed device; a first list, or one of the same tenant (or salt, with a password), is still compared with the saved list.
 
 ---
 

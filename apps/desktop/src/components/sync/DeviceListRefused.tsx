@@ -3,11 +3,12 @@ import { Button } from "@/components/ui/button";
 import { syncCommands, type RefusedDeviceList, type ServedDeviceMark } from "@/lib/sync";
 
 /** True for the errors a sign-in gives when the server's signed device list is older than,
- *  or different from, the one this device last checked (`saved_list.rs`). */
+ *  or different from, the one this device last checked, or brings back a removed device
+ *  (`saved_list.rs`). */
 function isDeviceListRefused(error: string | null): boolean {
   return (
     !!error &&
-    /^The device list on your sync server (is older than|doesn't match) the one this device last checked\./.test(
+    /^The device list on your sync server ((is older than|doesn't match) the one this device last checked|brings back a device that was removed from this account)\./.test(
       error,
     )
   );

@@ -341,7 +341,8 @@ export const syncCommands = {
     invoke("sync_refused_device_list"),
 
   /** Stop checking the salt this device remembers for an account. A new account on the server
-   *  is then trusted; the same tenant or salt is still compared with the saved device list. */
+   *  is then trusted, but a list that brings back a removed device still needs the restore
+   *  prompt, and the same account is still compared with the saved device list. */
   forgetAccount: (serverUrl: string, email: string): Promise<void> =>
     invoke("sync_forget_account", { serverUrl, email }),
 

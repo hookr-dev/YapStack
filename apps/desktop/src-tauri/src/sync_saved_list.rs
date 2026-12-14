@@ -13,6 +13,9 @@ pub(super) enum ListRefused {
     Older,
     /// It has the saved counter and other contents.
     Different,
+    /// It has a device that a list this install saved for this address and email no longer
+    /// had, in any account, forgotten or not.
+    BringsBackRemoved,
 }
 
 impl ListRefused {
@@ -26,6 +29,10 @@ impl ListRefused {
             Self::Different => {
                 "The device list on your sync server doesn't match the one this device last \
                  checked."
+            }
+            Self::BringsBackRemoved => {
+                "The device list on your sync server brings back a device that was removed \
+                 from this account."
             }
         }
     }
@@ -204,9 +211,10 @@ pub(super) fn clear_account_anchor(server_url: &str, email: &str) -> Result<(), 
 }
 
 /// Whether a forgotten anchor belongs to the account `s` signed in to: the same tenant, or the
-/// same salt. A relay that was set up again has a new tenant and, for a new account, a new
-/// salt. A relay that serves an old list must serve the old salt, or the vault key that signed
-/// it would not unwrap.
+/// same salt. This holds for a password sign-in only: there a relay that serves an old list
+/// must serve the old salt, or the vault key that signed it would not unwrap. A recovery code
+/// unwraps the vault key without the salt, so there the relay can choose both, and only a
+/// list that names its tenant ties the sign-in to one account.
 fn forgotten_matches(a: &AccountAnchor, s: &Session) -> bool {
     let salt = |b64: &Option<String>| b64.as_deref().and_then(|v| B64.decode(v).ok());
     a.tenant_id == s.tenant_id
@@ -571,7 +579,8 @@ pub(super) fn accept_refused_list(bring_back_removed: bool) -> Result<(), String
 }
 
 /// Store a new sign-in, with the verified list it came with, unless that list is older than
-/// or different from what this install saved for the same account. Nothing is stored then.
+/// or different from what this install saved for the same account, or brings back a device a
+/// saved list lost. Nothing is stored then, and the restore prompt can take exactly that list.
 /// The caller has checked that the list is signed for `session.tenant_id`, so an anchor of an
 /// account that was on this address before the relay was set up again does not count. The
 /// first list of an account names no tenant (`first_list`), so then every anchor counts.
@@ -594,16 +603,30 @@ pub(super) fn store_signed_in(
         store_session_and_cache_locked(session)?;
         return replace_account_anchor(session, roster);
     }
-    // A forgotten anchor counts only for the same account (`forgotten_matches`), with or
-    // without a first list.
-    let counting: Vec<AccountAnchor> = load_anchors(&session.server_url, &session.email)?
+    let anchors = load_anchors(&session.server_url, &session.email)?;
+    // Every device a saved list lost, in any account at this address and email, forgotten or
+    // not. This device's own key coming back is a recovery, not a threat.
+    let mut removed: Vec<AnchorMember> = Vec::new();
+    for d in anchors.iter().flat_map(|a| a.removed.iter()) {
+        let own = session.device_fingerprint.as_deref() == Some(d.fingerprint.as_str());
+        if !own && !removed.iter().any(|r| r.fingerprint == d.fingerprint) {
+            removed.push(d.clone());
+        }
+    }
+    let brings_back_removed = members_of(roster)
+        .iter()
+        .any(|d| removed.iter().any(|r| r.fingerprint == d.fingerprint));
+    // A first list names no tenant, so every anchor counts for it, forgotten or not. A
+    // forgotten anchor counts for another list of the same account (`forgotten_matches`).
+    let counting: Vec<AccountAnchor> = anchors
         .into_iter()
         .filter(|a| {
-            if a.forgotten {
-                forgotten_matches(a, session)
-            } else {
-                first_list || a.tenant_id == session.tenant_id
-            }
+            first_list
+                || if a.forgotten {
+                    forgotten_matches(a, session)
+                } else {
+                    a.tenant_id == session.tenant_id
+                }
         })
         .collect();
     let mut saved = SavedList::none();
@@ -616,8 +639,14 @@ pub(super) fn store_signed_in(
     }) {
         saved.include(s.roster_counter, s.roster_fingerprint.as_deref());
     }
-    if let Err(refused) = saved.check(session.roster_counter, &fingerprint) {
-        let (members, removed) = furthest_members(counting.into_iter());
+    let checked = saved.check(session.roster_counter, &fingerprint);
+    let refused = match checked {
+        Err(refused) => Some(refused),
+        Ok(()) if brings_back_removed => Some(ListRefused::BringsBackRemoved),
+        Ok(()) => None,
+    };
+    if let Some(refused) = refused {
+        let (members, _) = furthest_members(counting.into_iter());
         *refused_list = Some(RefusedList {
             account,
             fingerprint,

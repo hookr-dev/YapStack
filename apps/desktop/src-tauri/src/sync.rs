@@ -6515,9 +6515,11 @@ pub async fn sync_disable(runtime: State<'_, SyncRuntimeState>) -> Result<SyncSt
 }
 
 /// "Forget this account on this device", after the relay seems to have been set up again: the
-/// salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten, so a
-/// sign-in that returns the same tenant or salt is still compared with the saved list and its
-/// removed devices. Distinct from `sync_sign_out`, which keeps the anchor as it is.
+/// salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten: a
+/// first list, or one of the same tenant (or salt, with a password), is still compared with
+/// the saved list, and a list that brings back a removed device always needs the restore
+/// prompt (`saved_list::store_signed_in`). Distinct from `sync_sign_out`, which keeps the
+/// anchor as it is.
 #[tauri::command]
 #[specta::specta]
 pub fn sync_forget_account(server_url: String, email: String) -> Result<(), String> {

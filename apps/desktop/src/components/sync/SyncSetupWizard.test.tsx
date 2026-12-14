@@ -271,7 +271,10 @@ describe("SyncSetupWizard — sign in", () => {
     expect(invokeMock).toHaveBeenCalledWith("sync_login_finish", { password: "hunter22" });
   });
 
-  it("makes bringing back a removed device an explicit choice", async () => {
+  it.each([
+    "The device list on your sync server is older than the one this device last checked.",
+    "The device list on your sync server brings back a device that was removed from this account.",
+  ])("makes bringing back a removed device an explicit choice (%s)", async (refusal) => {
     const { dialog } = atAccount();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     invokeMock.mockImplementation(async (cmd: string) => {
@@ -283,8 +286,7 @@ describe("SyncSetupWizard — sign in", () => {
           savedMembersKnown: true,
           bringsBackRemoved: true,
         };
-      if (cmd === "sync_login_finish")
-        throw "The device list on your sync server is older than the one this device last checked.";
+      if (cmd === "sync_login_finish") throw refusal;
       return null;
     });
     await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
