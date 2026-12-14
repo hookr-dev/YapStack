@@ -138,7 +138,7 @@ Parakeet is the only engine (ADR 0005). A `--no-default-features` build has no e
 - **`YAPSTACK_PARAKEET_THREADS=N`** — overrides the Parakeet ORT intra-op thread count (for benching). Default: physical cores capped at 8 (`hw.physicalcpu` on macOS, `GetLogicalProcessorInformationEx` on Windows), 4 when unknown; 8 measured fastest on an 18-core M5 Pro. Intra- and inter-op spinning are off; inter-op threads are 1.
 - **`RUST_LOG`** — standard tracing override. Default sidecar filter is `info,yapstack_transcription_sidecar=debug`; default desktop filter is `info` with `yapstack_desktop`, `yapstack_transcription`, the frontend bridge and the sidecar at `debug` (so every sync trace line lands in the log file), `yapstack_audio` at `info`, and `warn` for noisy upstream deps (`tao`, `wry`, `hyper`, `reqwest`). Example: `RUST_LOG=debug,ort=warn npm run dev`.
 
-System audio capture is always compiled in via cpal loopback — no feature flag needed. Available on macOS (CoreAudio) and Windows (WASAPI). On Linux, `SystemAudioCapture::is_available()` returns false at runtime. On Windows, WASAPI loopback delivers zero packets during system silence (no audio playing) — this is normal and handled by the stream health watchdog.
+System audio capture is always compiled in via cpal loopback — no feature flag needed. Available on macOS (CoreAudio) and Windows (WASAPI). On Linux, `SystemAudioCapture::is_available()` returns false at runtime. On Windows, WASAPI loopback delivers zero packets during system silence (no audio playing) — this is normal, and the ring buffer counts that time as silence.
 
 ## Building the Sidecar
 

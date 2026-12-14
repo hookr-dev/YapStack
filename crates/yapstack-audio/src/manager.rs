@@ -531,6 +531,16 @@ impl AudioManager {
                 if m.is_empty() && s.is_empty() {
                     return None;
                 }
+                // System audio is about to arrive, as sound or as silence.
+                // Writing the mic alone would put all later system audio late.
+                if s.is_empty()
+                    && self
+                        .system_buffer
+                        .as_ref()
+                        .is_some_and(|b| b.silence_fill_active())
+                {
+                    return None;
+                }
                 // Time-based trimming: when mic and system have different sample rates
                 // or different sample counts, trim each to the minimum *time duration*
                 // at its own rate. This prevents cumulative positional drift that occurs
@@ -1736,6 +1746,75 @@ mod tests {
             .extract_since(&pos, CaptureSource::MicOnly, None)
             .expect("mic extraction returns samples");
         assert_eq!(reported_sr, 44100, "MicOnly must report mic rate");
+    }
+
+    /// A mic that always delivers beside a PC that plays 5 s, is silent for
+    /// 60 s, and plays 5 s more. `poll` runs every 100 ms.
+    fn record_quiet_pc(mut poll: impl FnMut(&AudioManager)) -> AudioManager {
+        use crate::ring_buffer::tests::FakeLoopback;
+        use std::time::Duration;
+
+        let loopback = FakeLoopback::start(300.0, 1000, 2);
+        let mic = Arc::new(AudioRingBuffer::with_duration(300.0, 1000, 1));
+        let mut manager = AudioManager::new();
+        manager.mic_buffer = Some(Arc::clone(&mic));
+        manager.system_buffer = Some(Arc::clone(&loopback.buffer));
+        for tick in 0..700 {
+            let playing = !(50..650).contains(&tick);
+            let tick_len = Duration::from_millis(100);
+            if playing {
+                loopback.play(0.5, tick_len);
+            } else {
+                loopback.wait(tick_len);
+            }
+            mic.write(&[if playing { 0.25 } else { 0.0 }; 100]);
+            poll(&manager);
+        }
+        manager
+    }
+
+    #[test]
+    fn a_silent_pc_leaves_rewind_at_full_length() {
+        use crate::ring_buffer::clamp_backfill_to_available;
+        use std::cell::Cell;
+
+        let ticks = Cell::new(0);
+        record_quiet_pc(|manager| {
+            ticks.set(ticks.get() + 1);
+            let recorded = ticks.get() as f32 / 10.0;
+            let mic = manager.mic_buffer_info().unwrap().available_seconds;
+            let system = manager.system_buffer_info().unwrap().available_seconds;
+            let rewind = clamp_backfill_to_available(recorded, mic.min(system));
+            // The last 100 ms may not have been declared silent yet.
+            assert!(
+                rewind >= recorded - 0.16,
+                "rewind of {recorded} s gave {rewind} s"
+            );
+        });
+    }
+
+    #[test]
+    fn the_saved_file_keeps_system_audio_in_step_with_the_mic() {
+        let mix = MixConfig {
+            normalize: false,
+            ..Default::default()
+        };
+        let mut file = Vec::new();
+        let mut positions = BufferPositions::default();
+        record_quiet_pc(|manager| {
+            if let Some((samples, _, next)) =
+                manager.extract_since(&positions, CaptureSource::Mixed, Some(&mix))
+            {
+                file.extend(samples);
+                positions = next;
+            }
+        });
+        // Mic and system carry sound at the same moments, so any sample with
+        // only one of them is out of step.
+        let both = mixer::mix_to_mono(&[0.25], &[0.5], &mix)[0];
+        let one_sided = file.iter().filter(|&&s| s != 0.0 && s != both).count();
+        assert_eq!(one_sided, 0, "ms out of step");
+        assert!((file.len() as f32 / 1000.0 - 70.0).abs() <= 0.1);
     }
 
     #[test]
