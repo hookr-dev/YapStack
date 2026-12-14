@@ -83,3 +83,15 @@ docs/plans/ENTITLEMENTS_SEAM.md
 docs/plans/research/
 scripts/spike-crsqlite/
 scripts/spike-dbswap/
+
+# Dictation polish eval exports: the owner's own dictations, never committed
+.yapstack-eval/
+
+# State gallery screenshots (scripts/gallery-screenshots.mjs)
+/gallery-screenshots/
+
+# Marketing site (apps/web) build output + local design-tool scratch
+apps/web/.astro/
+apps/web/dist/
+.wrangler/
+apps/web/.impeccable/

@@ -13,10 +13,7 @@ import {
   addSessionToFolder as dbAddSessionToFolder,
   removeSessionFromFolder as dbRemoveSessionFromFolder,
   listFolders,
-  searchSegments,
-  searchNotes,
-  searchSessionsByTitle,
-  searchDictations,
+  searchLibrary,
   getSessionsByIds,
   updateSegmentText,
   listAllSessionFolders,
@@ -24,6 +21,7 @@ import {
   getSessionSegments,
 } from "./db";
 import type { DbNote, DbSegment, DbFolder } from "./db";
+import type { LibraryHit } from "./types";
 import {
   markdownToBasicHtml,
   formatSegmentSpeaker,
@@ -936,7 +934,11 @@ interface SessionSearchCandidate {
   folder_path: string | null;
   snippet: string;
   source_type: "title" | "note" | "segment";
-  score: number;
+  all_words: boolean;
+}
+
+function snippetText(hit: LibraryHit): string {
+  return hit.snippet.map((part) => part.text).join("");
 }
 
 registerTool({
@@ -947,7 +949,7 @@ registerTool({
     function: {
       name: "search_sessions",
       description:
-        "Search across all sessions by transcript content, note content, or session title. Returns up to N compact candidates with stable session_id, title, date, folder path, a snippet from the matching field, source_type (segment/note/title), and a relevance score. Use this to find sessions before answering — do NOT assume sessions exist without searching. Follow up with get_session_context for the candidates that look most relevant.",
+        "Search across all sessions by transcript content, note content, or session title. Returns up to N compact candidates with stable session_id, title, date, folder path, a snippet from the matching field, source (segment/note/title), and whether the session has all of the words or only some. Best matches come first. Any word can match, so prefer several distinctive words; put an exact phrase in double quotes to rank it first. Use this to find sessions before answering — do NOT assume sessions exist without searching. Follow up with get_session_context for the candidates that look most relevant.",
       parameters: {
         type: "object",
         properties: {
@@ -963,7 +965,7 @@ registerTool({
               folder_id: {
                 type: ["string", "null"],
                 description:
-                  "Restrict to sessions in this folder, or null for no folder filter.",
+                  "Restrict to sessions in this folder and the folders inside it, or null for no folder filter.",
               },
               pinned: {
                 type: ["boolean", "null"],
@@ -1005,111 +1007,52 @@ registerTool({
       };
     }
 
-    const scopeIds = ctx.allowedSessionIds;
-    const scopeSet = scopeIds ? new Set(scopeIds) : null;
+    const [{ hits }, folders, sessionFolders] = await Promise.all([
+      searchLibrary(query, {
+        kinds: ["title", "note", "transcript"],
+        folderId: filters?.folder_id ?? null,
+        pinned: filters?.pinned ?? null,
+        sessionIds: ctx.allowedSessionIds ?? null,
+        limit: 100,
+        snippetChars: 160,
+      }),
+      listFolders(),
+      listAllSessionFolders(),
+    ]);
 
-    // Hybrid retrieval: title hits beat note hits beat segment hits, ordered
-    // within each tier by FTS5 bm25 (already applied by the search* helpers).
-    // We dedupe by session_id keeping the highest-precedence hit.
-    const [titleHits, noteHits, segmentHits, folders, sessionFolders] =
-      await Promise.all([
-        searchSessionsByTitle(query),
-        searchNotes(query),
-        searchSegments(query),
-        listFolders(),
-        listAllSessionFolders(),
-      ]);
-
-    const bySessionId = new Map<string, SessionSearchCandidate>();
-    const score = (rank: number, tier: number) =>
-      // tier ∈ {0=title, 1=note, 2=segment}; lower index = stronger.
-      // Within a tier, earlier ranks score higher.
-      Math.max(0, 1000 - tier * 100 - rank);
-
-    const inScope = (sessionId: string) => !scopeSet || scopeSet.has(sessionId);
-
-    titleHits.forEach((hit, i) => {
-      if (!inScope(hit.sessionId)) return;
-      bySessionId.set(hit.sessionId, {
-        session_id: hit.sessionId,
-        title: hit.sessionTitle,
-        date: "",
-        folder_path: null,
-        snippet: hit.sessionTitle,
-        source_type: "title",
-        score: score(i, 0),
-      });
-    });
-    noteHits.forEach((hit, i) => {
-      if (!inScope(hit.sessionId)) return;
-      if (bySessionId.has(hit.sessionId)) return;
-      bySessionId.set(hit.sessionId, {
-        session_id: hit.sessionId,
-        title: hit.sessionTitle,
-        date: "",
-        folder_path: null,
-        snippet: hit.snippet.slice(0, 240),
-        source_type: "note",
-        score: score(i, 1),
-      });
-    });
-    segmentHits.forEach((hit, i) => {
-      if (!inScope(hit.sessionId)) return;
-      if (bySessionId.has(hit.sessionId)) return;
-      // Prepend the speaker label so the model can tell who said this
-      // before deciding whether to expand the session.
-      const label = formatSegmentSpeaker(
-        { source: hit.source ?? "System", speaker_id: hit.speakerId },
-        speakersFromNames(
-          useAppStore.getState().settings.speakerNames[hit.sessionId],
-        ),
-      );
-      bySessionId.set(hit.sessionId, {
-        session_id: hit.sessionId,
-        title: hit.sessionTitle,
-        date: "",
-        folder_path: null,
-        snippet: `(${label}) ${hit.snippet.slice(0, 240)}`,
-        source_type: "segment",
-        score: score(i, 2),
-      });
-    });
-
-    // Enrich with session metadata (date) and folder paths in one shot.
-    const candidateIds = Array.from(bySessionId.keys());
-    const sessions = await getSessionsByIds(candidateIds);
+    // A session can match by title, notes and transcript. Keep its best hit.
+    const best = new Map<string, LibraryHit>();
+    for (const hit of hits) {
+      if (hit.sessionId && !best.has(hit.sessionId)) best.set(hit.sessionId, hit);
+    }
+    const kept = Array.from(best).slice(0, limit);
+    const sessions = await getSessionsByIds(kept.map(([id]) => id));
     const sessionById = new Map(sessions.map((s) => [s.id, s]));
 
-    // Apply filters and enrich.
-    const enriched: SessionSearchCandidate[] = [];
-    for (const c of bySessionId.values()) {
-      const s = sessionById.get(c.session_id);
-      if (!s) continue;
-      if (filters?.pinned !== null && filters?.pinned !== undefined) {
-        const isPinned = s.is_pinned === 1;
-        if (isPinned !== filters.pinned) continue;
-      }
-      if (filters?.folder_id) {
-        const inFolder = sessionFolders.some(
-          (sf) =>
-            sf.session_id === c.session_id && sf.folder_id === filters.folder_id,
+    const top: SessionSearchCandidate[] = kept.map(([id, hit]) => {
+      let snippet = snippetText(hit);
+      if (hit.kind === "transcript") {
+        // Say who spoke, so the model can judge before expanding the session.
+        const label = formatSegmentSpeaker(
+          {
+            source: hit.source === "Mic" ? "Mic" : "System",
+            speaker_id: hit.speakerId,
+          },
+          speakersFromNames(useAppStore.getState().settings.speakerNames[id]),
         );
-        if (!inFolder) continue;
+        snippet = `(${label}) ${snippet}`;
       }
-      const folderIds = sessionFolders
-        .filter((sf) => sf.session_id === c.session_id)
-        .map((sf) => sf.folder_id);
-      const folderPath =
-        folderIds.length > 0 ? folderPathString(folders, folderIds[0]) : null;
-      enriched.push({
-        ...c,
-        date: s.created_at,
-        folder_path: folderPath,
-      });
-    }
-
-    enriched.sort((a, b) => b.score - a.score);
-    const top = enriched.slice(0, limit);
+      const folderId = sessionFolders.find((sf) => sf.session_id === id)?.folder_id;
+      return {
+        session_id: id,
+        title: hit.title || "Untitled",
+        date: sessionById.get(id)?.created_at ?? "",
+        folder_path: folderId ? folderPathString(folders, folderId) : null,
+        snippet,
+        source_type: hit.kind === "title" || hit.kind === "note" ? hit.kind : "segment",
+        all_words: hit.allWords,
+      };
+    });
 
     const detail =
       top.length === 0
@@ -1121,7 +1064,7 @@ registerTool({
         : `Matches:\n${top
             .map(
               (r) =>
-                `- session_id=${r.session_id} title="${r.title || "Untitled"}" date=${r.date.slice(0, 10)} ${r.folder_path ? `folder="${r.folder_path}" ` : ""}source=${r.source_type} score=${r.score}\n  snippet: ${r.snippet.slice(0, 160)}`,
+                `- session_id=${r.session_id} title="${r.title}" date=${r.date.slice(0, 10)} ${r.folder_path ? `folder="${r.folder_path}" ` : ""}source=${r.source_type} matched=${r.all_words ? "all words" : "some words"}\n  snippet: ${r.snippet}`,
             )
             .join("\n")}`;
 
@@ -1463,7 +1406,8 @@ registerTool({
         properties: {
           query: {
             type: "string",
-            description: "Free-form keywords to search dictation text.",
+            description:
+              "Free-form keywords to search dictation text. Any word can match; best matches come first.",
           },
           limit: {
             type: ["integer", "null"],
@@ -1492,8 +1436,11 @@ registerTool({
       };
     }
 
-    const hits = await searchDictations(query);
-    const top = hits.slice(0, limit);
+    const { hits: top } = await searchLibrary(query, {
+      kinds: ["dictation"],
+      limit,
+      snippetChars: 600,
+    });
 
     const detail =
       top.length === 0
@@ -1506,7 +1453,7 @@ registerTool({
         : `Matches:\n${top
             .map(
               (h) =>
-                `- dictation_id=${h.dictationId} slot="${h.slotName}"${h.sessionId ? ` linked_session=${h.sessionId}` : ""}\n  ${h.snippet.slice(0, 600)}`,
+                `- dictation_id=${h.dictationId} slot="${h.slotName}"${h.sessionId ? ` linked_session=${h.sessionId}` : ""}\n  ${snippetText(h)}`,
             )
             .join("\n")}`;
 
@@ -1518,7 +1465,7 @@ registerTool({
       observation: {
         summary: detail,
         evidence: result,
-        affectedIds: top.map((h) => h.dictationId),
+        affectedIds: top.flatMap((h) => h.dictationId ?? []),
       },
     };
   },

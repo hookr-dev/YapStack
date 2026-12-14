@@ -243,6 +243,7 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/auth/login/begin", NoDevice),
     ("POST", "/auth/login/finish", NoDevice),
     ("POST", "/auth/refresh", NoDevice),
+    ("POST", "/auth/sign-out", NoDevice),
     ("POST", "/auth/recover", NoDevice),
     ("POST", "/auth/sign-out", NoDevice),
     // The new device's one sign-in, with its own proof.
