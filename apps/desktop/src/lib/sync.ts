@@ -336,6 +336,10 @@ export const syncCommands = {
    *  then start the drain. Long-running on first enable. */
   enable: (): Promise<SyncStatus> => invoke("sync_enable"),
 
+  /** Ask before `enable`: what stays with the old account if turning on sync switches this
+   *  library to another one. Null when it doesn't. */
+  accountSwitch: (): Promise<AccountSwitch | null> => invoke("sync_account_switch"),
+
   /** Approve a pending device by fingerprint: bump the roster counter, re-assert
    *  the live `vault_key_epoch`, re-sign, upload (§7.5.3). */
   approveDevice: (fingerprint: string): Promise<SyncStatus> =>
@@ -398,6 +402,27 @@ export const syncCommands = {
    *  remaining footprint. */
   audioCacheClear: (): Promise<AudioCacheStats> => invoke("audio_cache_clear"),
 };
+
+export interface AccountSwitch {
+  /** Recordings whose audio isn't on this device; null when they couldn't be counted. */
+  recordingsLeft: number | null;
+}
+
+/** What to say before someone confirms an account switch, or null when nothing stays behind. */
+export function recordingsLeftNotice(change: AccountSwitch | null): string | null {
+  if (!change || change.recordingsLeft === 0) return null;
+  const left = change.recordingsLeft;
+  if (left === null) {
+    return "Recordings that aren't on this device stay with the old account. YapStack couldn't count them.";
+  }
+  return left === 1
+    ? "1 recording isn't on this device, so it stays with the old account."
+    : `${left} recordings aren't on this device, so they stay with the old account.`;
+}
+
+/** For when even that can't be checked. It doesn't stop anyone from turning on sync. */
+export const SWITCH_UNKNOWN_NOTICE =
+  "YapStack couldn't check which recordings are on this device. If you're moving from another sync account, the ones that aren't here stay with it.";
 
 /** Fetched-audio cache footprint as reported by `audio_cache_stats` / `audio_cache_clear`. */
 export interface AudioCacheStats {

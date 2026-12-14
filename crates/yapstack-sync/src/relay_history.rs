@@ -422,6 +422,13 @@ pub fn reset(conn: &Connection) -> Result<(), SyncError> {
     forget_check(conn)
 }
 
+/// Start over with a relay that has none of this library: everything in it is sent, whoever
+/// wrote it. This is a recovery from the start, so what the relay does have isn't sent.
+pub fn send_whole_library(conn: &Connection) -> Result<(), SyncError> {
+    reset(conn)?;
+    state::set_meta(conn, K_RECOVERY_FLOOR, "0")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

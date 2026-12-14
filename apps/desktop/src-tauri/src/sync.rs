@@ -2674,6 +2674,21 @@ fn reset_sync_state_for_new_binding(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+/// Hand the whole library to another account: what other devices wrote, and the recordings
+/// already uploaded to the old one. Rows held for an app update are part of the library and
+/// go too; the old account's unreadable changesets are not.
+fn send_library_to_new_account(
+    conn: &Connection,
+    downloaded_audio: &Path,
+) -> Result<(), yapstack_sync::SyncError> {
+    yapstack_sync::relay_history::send_whole_library(conn)?;
+    outbox::clear_crypto_quarantine(conn)?;
+    yapstack_sync::audio::upload_everything_again(
+        conn,
+        &yapstack_sync::audio::downloaded_parts(downloaded_audio),
+    )
+}
+
 /// Bind the live DB to `session_tenant` and reset its sync state on an account SWITCH (item 1).
 /// Compares the DB's recorded [`K_BOUND_TENANT`] to the current session's tenant; on a mismatch
 /// (including a first-ever bind, or a DB last synced as a different account) it resets the
@@ -2696,6 +2711,10 @@ fn reconcile_account_binding(live_db: &Path, session_tenant: Uuid) -> Result<(),
             session_tenant
         );
         reset_sync_state_for_new_binding(conn)?;
+        if bound.is_some() {
+            send_library_to_new_account(conn, &fetch_cache_dir(live_db))
+                .map_err(|e| e.to_string())?;
+        }
         state::set_meta(conn, K_BOUND_TENANT, &session_tenant.to_string())
             .map_err(|e| e.to_string())?;
     }
@@ -5832,6 +5851,23 @@ async fn send_json<Resp: serde::de::DeserializeOwned>(
     resp.json::<Resp>().await.map_err(|e| e.to_string())
 }
 
+/// A relay ties this install to one account. Say so, instead of the refusal it sends for a
+/// second one. Creating an account can also get a bare 500 for that, which only means it when
+/// this install has had an account before.
+fn explain_second_account(error: String, creating: bool, had_account: bool) -> String {
+    if error.contains("already enrolled under a different account") {
+        "This device already has another account on this server. Sign in to that one, or use \
+         another server."
+            .to_string()
+    } else if creating && had_account && error.starts_with("relay error 500") {
+        "The server couldn't create the account. If this device already has one there, sign in \
+         to that one or use another server."
+            .to_string()
+    } else {
+        error
+    }
+}
+
 /// `GET /devices` with the session bearer (§7.5 step 3).
 async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> {
     let url = format!("{}/devices", base_url(&session.server_url));
@@ -6499,6 +6535,54 @@ async fn require_approved(session: &Session) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What turning on sync would leave behind (see [`account_switch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSwitchDto {
+    /// Recordings in this library whose audio isn't on this device, so they stay with the old
+    /// account. `None` when they can't be counted.
+    recordings_left: Option<u64>,
+}
+
+/// The switch that turning on sync for `tenant` would make, or `None` when this library isn't
+/// synced with another account. Reads only; [`reconcile_account_binding`] makes the switch.
+fn account_switch(live_db: &Path, tenant: Uuid) -> Result<Option<AccountSwitchDto>, String> {
+    let conn = ad_hoc_conn(live_db)?;
+    if !schema::table_exists(&conn, "_yapstack_sync_meta").map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let bound = state::get_meta(&conn, K_BOUND_TENANT).map_err(|e| e.to_string())?;
+    if bound.is_none_or(|b| b == tenant.to_string()) {
+        return Ok(None);
+    }
+    let cache_dir = fetch_cache_dir(live_db);
+    // `downloaded_parts` reads an unreadable folder as empty, which would count too many.
+    let readable = !cache_dir.exists() || std::fs::read_dir(&cache_dir).is_ok();
+    let recordings_left = readable
+        .then(|| {
+            let downloaded = yapstack_sync::audio::downloaded_parts(&cache_dir);
+            yapstack_sync::audio::recordings_not_here(&conn, &downloaded)
+                .inspect_err(|e| tracing::warn!("sync: counting recordings to leave behind: {e}"))
+                .ok()
+        })
+        .flatten();
+    Ok(Some(AccountSwitchDto { recordings_left }))
+}
+
+/// Ask before `sync_enable`: what the old account keeps if this device switches to the
+/// signed-in one. `None` when turning on sync isn't a switch.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_account_switch(
+    app: tauri::AppHandle,
+) -> Result<Option<AccountSwitchDto>, String> {
+    let session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    let db_path = live_db_path(&app)?;
+    tokio::task::spawn_blocking(move || account_switch(&db_path, session.tenant_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -7265,15 +7349,22 @@ pub fn audio_cache_stats(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, St
 /// in-flight downloads (a sibling dir this command doesn't touch), never in-cache-dir
 /// decrypt temps, and never a file whose part has a live fetch slot (in-flight or
 /// unobserved-terminal — the simplest rule that can't corrupt a running fetch). Source
-/// audio is untouched by construction (the cache dir only ever holds fetched copies).
+/// audio is untouched by construction (the cache dir only ever holds fetched copies). A copy
+/// still to be uploaded, after a switch to another account, stays too.
 /// Returns the remaining footprint (what the skips kept).
 #[tauri::command]
 #[specta::specta]
 pub fn audio_cache_clear(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, String> {
-    let db_path = live_db_path(&app)?;
-    let cache_dir = fetch_cache_dir(&db_path);
-    let _removed =
-        yapstack_sync::audio::cache_clear(&cache_dir, |part| fetch_registry().is_active(part));
+    clear_downloads(&live_db_path(&app)?)
+}
+
+fn clear_downloads(db_path: &Path) -> Result<AudioCacheStatsDto, String> {
+    let cache_dir = fetch_cache_dir(db_path);
+    let to_upload =
+        yapstack_sync::audio::parts_to_upload(&ad_hoc_conn(db_path)?).map_err(|e| e.to_string())?;
+    let _removed = yapstack_sync::audio::cache_clear(&cache_dir, |part| {
+        fetch_registry().is_active(part) || to_upload.contains(part)
+    });
     let s = yapstack_sync::audio::cache_stats(&cache_dir);
     Ok(AudioCacheStatsDto {
         bytes: s.bytes,
@@ -7324,6 +7415,7 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     // §7.1 device identity (persistent, survives sign-out) + §7.5 first-device self-enrolled
     // roster (counter 0, epoch 0). Sourcing from the identity entry means a re-login on this
     // same install later presents the SAME client_id and is recognised, not re-enrolled.
+    let had_account = load_identity()?.is_some();
     let (dev_seed, client_id) = load_or_create_device_identity()?;
     let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
     let dev_pub_b64 = B64.encode(dev_pub);
@@ -7368,7 +7460,9 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     };
 
     let url = format!("{server_url}/auth/signup");
-    let tokens: TokenResponse = send_json(reqwest::Client::new().post(&url).json(&body)).await?;
+    let tokens: TokenResponse = send_json(reqwest::Client::new().post(&url).json(&body))
+        .await
+        .map_err(|e| explain_second_account(e, true, had_account))?;
 
     let device_fingerprint = sha256_fingerprint(&dev_pub);
     let session = Session {
@@ -7533,7 +7627,8 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
         }
         if !status.is_success() {
             let body = sent.text().await.unwrap_or_default();
-            return Err(format!("relay error {}: {}", status.as_u16(), body.trim()));
+            let error = format!("relay error {}: {}", status.as_u16(), body.trim());
+            return Err(explain_second_account(error, false, true));
         }
         break sent.json().await.map_err(|e| e.to_string())?;
     };
@@ -7640,7 +7735,8 @@ pub async fn sync_recover(
             nonce: nonce_b64,
             proof: proof_b64,
         }))
-        .await?;
+        .await
+        .map_err(|e| explain_second_account(e, false, true))?;
 
     let wrapped_rec = B64
         .decode(resp.wrapped_vault_key_recovery.as_bytes())
@@ -9602,6 +9698,12 @@ mod tests {
         reconcile_account_binding(&path, tenant_a).expect("first bind to A");
         {
             let db = CrsqlDb::open(&path).unwrap();
+            assert!(
+                state::get_meta(db.conn(), "relay_recovery_floor")
+                    .unwrap()
+                    .is_none(),
+                "a first sign-in isn't a switch"
+            );
             state::set_pull_watermark(db.conn(), 5000).unwrap();
             state::set_push_watermark(db.conn(), 4200).unwrap();
             state::set_meta(db.conn(), "pull_anchor", &format!("{tenant_a},1")).unwrap();
@@ -9672,6 +9774,205 @@ mod tests {
             too_big_to_sync(conn),
             ["An earlier version of “Second”", "“Second”", "A note"]
         );
+    }
+
+    #[test]
+    fn a_second_account_on_one_server_is_explained() {
+        let refused = || {
+            "relay error 409: {\"code\":\"conflict\",\"message\":\"client_id is already enrolled \
+             under a different account\"}"
+                .to_string()
+        };
+        let broken = || "relay error 500: {\"code\":\"internal\"}".to_string();
+        for creating in [true, false] {
+            let told = explain_second_account(refused(), creating, true);
+            assert!(
+                told.starts_with("This device already has another account"),
+                "{told}"
+            );
+        }
+        let told = explain_second_account(broken(), true, true);
+        assert!(
+            told.contains("If this device already has one there"),
+            "{told}"
+        );
+        // Anything else is the server's own problem, and stays as it was.
+        assert_eq!(explain_second_account(broken(), true, false), broken());
+        assert_eq!(explain_second_account(broken(), false, true), broken());
+        let taken = "relay error 409: {\"message\":\"email already registered\"}".to_string();
+        assert_eq!(explain_second_account(taken.clone(), true, true), taken);
+    }
+
+    /// One library moves from account A to account B on another relay.
+    #[tokio::test]
+    async fn switching_account_sends_the_whole_library_and_none_of_the_old_upload_state() {
+        use yapstack_sync::audio::{self, AudioSealContext, DrainStep};
+        use yapstack_sync::transport::{MockRelay, SyncTransport};
+        async fn sync(path: &Path, relay: &MockRelay, tenant: Uuid, device: u128) {
+            let db = CrsqlDb::open(path).unwrap();
+            let cipher = ChangesetCipher::new(
+                [7u8; 32],
+                1,
+                tenant,
+                SYNC_SCHEMA_VERSION,
+                CRSQLITE_ENGINE_VERSION,
+            );
+            for _ in 0..3 {
+                let r = outbox::drain_once(
+                    db.conn(),
+                    &cipher,
+                    relay,
+                    Uuid::from_u128(device),
+                    SYNC_SCHEMA_VERSION as i32,
+                    CRSQLITE_ENGINE_VERSION as i32,
+                )
+                .await
+                .unwrap();
+                assert!(r.first_transport_error().is_none(), "{r:?}");
+            }
+        }
+        fn titles(path: &Path) -> Vec<String> {
+            Connection::open(path)
+                .unwrap()
+                .prepare("SELECT title FROM sessions WHERE title <> '' ORDER BY title")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+        fn unreadable_change(seq: i64) -> yapstack_common::sync::PushRequest {
+            yapstack_common::sync::PushRequest {
+                changes: vec![yapstack_common::sync::PushChange {
+                    client_id: Uuid::from_u128(99),
+                    client_seq: seq,
+                    ciphertext: "AAAA".into(),
+                    schema_version: 1,
+                    engine_version: 1,
+                }],
+            }
+        }
+        async fn upload_all(path: &Path, relay: &MockRelay, tenant: Uuid) -> Vec<String> {
+            let db = CrsqlDb::open(path).unwrap();
+            let conn = db.conn();
+            audio::ensure_queue_table(conn).unwrap();
+            audio::backfill_walk(conn, |p| Path::new(p).exists()).unwrap();
+            let ctx = AudioSealContext {
+                vault_key: [7u8; 32],
+                tenant_id: *tenant.as_bytes(),
+                epoch: 1,
+            };
+            let temp = path.with_file_name("audio-upload-tmp");
+            let mut sent = Vec::new();
+            loop {
+                match audio::drain_one(conn, relay, &ctx, &temp).await.unwrap() {
+                    DrainStep::Uploaded { part_id, .. } => sent.push(part_id),
+                    DrainStep::Idle => break,
+                    other => panic!("{other:?}"),
+                }
+            }
+            sent.sort();
+            sent
+        }
+
+        let (tenant_a, tenant_b) = (Uuid::from_u128(0xA), Uuid::from_u128(0xB));
+        let (relay_a, relay_b) = (MockRelay::new(), MockRelay::new());
+        let (dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).unwrap();
+        let (_peer_dir, peer, peer_svc) = cutover_fixture();
+        perform_cutover(&peer, &peer_svc).unwrap();
+        // One recording made here, one made and one only listed by the other device.
+        let [mine, theirs, elsewhere] = [1u128, 2, 3].map(|n| Uuid::from_u128(n).to_string());
+        let wav = dir.path().join("mine.wav");
+        std::fs::write(&wav, b"mine").unwrap();
+        let record = |db: &Path, part: &str, title: &str, file: &str| {
+            let db = CrsqlDb::open(db).unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO sessions (id, title, source) VALUES (?1, ?2, 'Mic')",
+                    [part, title],
+                )
+                .unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, \
+                     format, duration_seconds, sample_rate) VALUES (?1, ?1, 0, ?2, 'wav', 1, 16000)",
+                    [part, file],
+                )
+                .unwrap();
+        };
+        record(&path, &mine, "Mine", wav.to_str().unwrap());
+        record(&peer, &theirs, "Theirs", "/other-device/theirs.wav");
+        record(
+            &peer,
+            &elsewhere,
+            "Elsewhere",
+            "/other-device/elsewhere.wav",
+        );
+
+        assert_eq!(account_switch(&path, tenant_a), Ok(None), "a first account");
+        reconcile_account_binding(&path, tenant_a).unwrap();
+        sync(&peer, &relay_a, tenant_a, 2).await;
+        relay_a.push(unreadable_change(1)).await.unwrap();
+        sync(&path, &relay_a, tenant_a, 1).await;
+        assert_eq!(
+            upload_all(&path, &relay_a, tenant_a).await,
+            std::slice::from_ref(&mine)
+        );
+        let cache = fetch_cache_dir(&path);
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join(format!("{theirs}.wav")), b"theirs").unwrap();
+
+        // Asked first, the app names the one recording that can't come along.
+        let left = |recordings_left| Ok(Some(AccountSwitchDto { recordings_left }));
+        assert_eq!(account_switch(&path, tenant_a), Ok(None), "no switch");
+        assert_eq!(account_switch(&path, tenant_b), left(Some(1)));
+        let copy = cache.join(format!("{elsewhere}.wav"));
+        std::fs::write(&copy, b"elsewhere").unwrap();
+        assert_eq!(account_switch(&path, tenant_b), left(Some(0)));
+        std::fs::rename(&copy, dir.path().join("elsewhere.wav")).unwrap();
+        // A downloads folder that can't be read: no guess.
+        let aside = dir.path().join("cache-aside");
+        std::fs::rename(&cache, &aside).unwrap();
+        std::fs::write(&cache, b"").unwrap();
+        assert_eq!(account_switch(&path, tenant_b), left(None));
+        std::fs::rename(&cache, dir.path().join("not-a-folder")).unwrap();
+        std::fs::rename(&aside, &cache).unwrap();
+
+        relay_b.push(unreadable_change(1)).await.unwrap();
+        reconcile_account_binding(&path, tenant_b).unwrap();
+        {
+            let db = CrsqlDb::open(&path).unwrap();
+            assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 0);
+            assert!(
+                !audio::backfill_walk_completed(db.conn()).unwrap(),
+                "not all here until this device's recordings are looked up again"
+            );
+        }
+        let download = cache.join(format!("{theirs}.wav"));
+        clear_downloads(&path).unwrap();
+        assert!(
+            download.exists(),
+            "the only copy on its way to the new account"
+        );
+        sync(&path, &relay_b, tenant_b, 1).await;
+        assert_eq!(
+            upload_all(&path, &relay_b, tenant_b).await,
+            [mine, theirs],
+            "every recording on this device"
+        );
+        clear_downloads(&path).unwrap();
+        assert!(!download.exists(), "sent, so it can go");
+        {
+            let db = CrsqlDb::open(&path).unwrap();
+            assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 1);
+        }
+
+        let (_new_dir, new_device, new_svc) = cutover_fixture();
+        perform_cutover(&new_device, &new_svc).unwrap();
+        sync(&new_device, &relay_b, tenant_b, 3).await;
+        assert!(titles(&path).contains(&"Theirs".to_string()));
+        assert_eq!(titles(&new_device), titles(&path));
     }
 
     /// A cycle that sends this device back to the start reports the distance from there at

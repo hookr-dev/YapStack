@@ -227,7 +227,7 @@ fn derive_rebuild_body(conn: &Connection, table: &str) -> Result<String, SyncErr
 }
 
 /// True if `table` currently exists in the schema.
-pub(crate) fn table_exists(conn: &Connection, table: &str) -> Result<bool, SyncError> {
+pub fn table_exists(conn: &Connection, table: &str) -> Result<bool, SyncError> {
     let n: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
         [table],

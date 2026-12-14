@@ -478,6 +478,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sync::sync_login_finish,
             sync::sync_recover,
             sync::sync_change_password,
+            sync::sync_account_switch,
             sync::sync_enable,
             sync::sync_approve_device,
             sync::sync_sign_out,

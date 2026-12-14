@@ -26,8 +26,8 @@
 //!
 //! Deleted-part entries are dropped SILENTLY (not surfaced as errors), per D9.
 
-use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -531,6 +531,93 @@ pub fn recheck_uploaded(conn: &Connection) -> Result<(), SyncError> {
         [],
     )?;
     Ok(())
+}
+
+/// Forget every upload, for a library that starts over with another relay account. The
+/// backfill walk then queues each recording on this device again; `downloaded` names the local
+/// copy of one that was recorded elsewhere, which only this call queues.
+///
+/// # Errors
+/// Propagates any sqlite error.
+pub fn upload_everything_again(
+    conn: &Connection,
+    downloaded: &[(String, PathBuf)],
+) -> Result<(), SyncError> {
+    ensure_queue_table(conn)?;
+    conn.execute("DELETE FROM _yapstack_audio_upload_queue", [])?;
+    crate::state::delete_meta(conn, WALK_DONE_KEY)?;
+    let mut parts = conn.prepare(
+        "SELECT session_id, file_path FROM session_audio_parts WHERE id=?1 \
+         UNION ALL SELECT id, coalesce(wav_file_path, '') FROM dictation_history WHERE id=?1",
+    )?;
+    for (part_id, path) in downloaded {
+        let part: Option<(String, String)> = parts
+            .query_row([part_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((session_id, own_path)) = part {
+            if !Path::new(&own_path).exists() {
+                let path = path.to_string_lossy();
+                enqueue(conn, part_id, &path, &session_id, PRIORITY_BACKFILL)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How many recordings in this library have audio that isn't on this device, neither recorded
+/// here nor `downloaded`, so [`upload_everything_again`] can't send them. A session counts once
+/// however many parts it has.
+///
+/// # Errors
+/// Propagates any sqlite error, and a file that can't be looked up.
+pub fn recordings_not_here(
+    conn: &Connection,
+    downloaded: &[(String, PathBuf)],
+) -> Result<u64, SyncError> {
+    let downloaded: HashSet<&str> = downloaded.iter().map(|(id, _)| id.as_str()).collect();
+    let mut parts = conn.prepare(
+        "SELECT id, session_id, file_path FROM session_audio_parts WHERE file_path <> '' \
+         UNION ALL SELECT id, id, wav_file_path FROM dictation_history WHERE wav_file_path <> ''",
+    )?;
+    let mut rows = parts.query([])?;
+    let mut missing = HashSet::new();
+    while let Some(r) = rows.next()? {
+        let (part_id, recording, path): (String, String, String) =
+            (r.get(0)?, r.get(1)?, r.get(2)?);
+        if downloaded.contains(part_id.as_str()) {
+            continue;
+        }
+        let here = Path::new(&path)
+            .try_exists()
+            .map_err(|e| SyncError::Transport(format!("look up audio file: {e}")))?;
+        if !here {
+            missing.insert(recording);
+        }
+    }
+    Ok(missing.len() as u64)
+}
+
+/// Parts still to upload, so their files must stay.
+///
+/// # Errors
+/// Propagates any sqlite error.
+pub fn parts_to_upload(conn: &Connection) -> Result<HashSet<String>, SyncError> {
+    ensure_queue_table(conn)?;
+    Ok(conn
+        .prepare("SELECT part_id FROM _yapstack_audio_upload_queue WHERE state <> 'done'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+/// The downloaded parts in `cache_dir`, as `(part_id, path)`.
+#[must_use]
+pub fn downloaded_parts(cache_dir: &Path) -> Vec<(String, PathBuf)> {
+    settled_cache_files(cache_dir)
+        .filter_map(|(entry, name, _)| {
+            let part_id = Path::new(&name).file_stem()?.to_str()?.to_owned();
+            Some((part_id, entry.path()))
+        })
+        .collect()
 }
 
 /// Ask the relay about the next `recheck` entry. A presign for the hash it was uploaded under

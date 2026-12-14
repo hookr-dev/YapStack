@@ -293,6 +293,14 @@ pub fn crypto_quarantine_pending(conn: &Connection) -> Result<u64, SyncError> {
     Ok(n.max(0) as u64)
 }
 
+/// Forget the unreadable changesets of a workspace this library no longer syncs with. No key
+/// for the new one opens them, and they are still on their own relay.
+pub fn clear_crypto_quarantine(conn: &Connection) -> Result<(), SyncError> {
+    ensure_crypto_quarantine_table(conn)?;
+    conn.execute("DELETE FROM _yapstack_crypto_quarantine", [])?;
+    Ok(())
+}
+
 /// Durably stash one undecryptable pulled changeset (Item 1). `INSERT OR IGNORE` on the
 /// UNIQUE key makes it idempotent: re-pulling (or a retry that still fails) the same
 /// changeset never double-inserts and never overwrites the original capture. Stores ONLY the
