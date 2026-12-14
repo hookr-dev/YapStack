@@ -32,6 +32,8 @@ pub mod sse;
 pub mod state;
 pub mod storage;
 pub mod sync;
+#[cfg(test)]
+mod test_log;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
