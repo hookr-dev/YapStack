@@ -762,5 +762,72 @@ pub fn migrations() -> Vec<Migration> {
             kind: MigrationKind::SyncTrigger,
             schema_effects: &[],
         },
+        Migration {
+            version: 34,
+            description: "look notes, titles and dictations up by id in search, and reindex only changed text",
+            // Sync merges a row one column at a time, and each was a change that took the row
+            // out of the index and put it back. Taking it out read the whole index, because
+            // FTS5 can't look a row up by an UNINDEXED column. Now only a change to searchable
+            // text does it, and an ordinary index on the ids in the `_content` table, where
+            // FTS5 keeps the rows, finds the row. SQLite keeps that index itself, so it can't
+            // fall out of step, and without it the same SQL is only slower. v33 did the same
+            // for `segments_fts` by numbering its rows.
+            sql: r#"
+            CREATE INDEX notes_fts_by_id ON notes_fts_content(c0);
+            CREATE INDEX sessions_fts_by_id ON sessions_fts_content(c0);
+            CREATE INDEX dictations_fts_by_id ON dictations_fts_content(c0);
+
+            DROP TRIGGER IF EXISTS notes_ad;
+            DROP TRIGGER IF EXISTS notes_au;
+            DROP TRIGGER IF EXISTS sessions_ad;
+            DROP TRIGGER IF EXISTS sessions_au;
+            DROP TRIGGER IF EXISTS dictations_ad;
+            DROP TRIGGER IF EXISTS dictations_au;
+
+            CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
+                DELETE FROM notes_fts WHERE rowid IN
+                    (SELECT id FROM notes_fts_content WHERE c0 = old.id);
+            END;
+
+            CREATE TRIGGER notes_au AFTER UPDATE OF session_id, content ON notes
+            WHEN (old.session_id, old.content) IS NOT (new.session_id, new.content)
+            BEGIN
+                DELETE FROM notes_fts WHERE rowid IN
+                    (SELECT id FROM notes_fts_content WHERE c0 = old.id);
+                INSERT INTO notes_fts (note_id, session_id, content)
+                    VALUES (new.id, new.session_id, new.content);
+            END;
+
+            CREATE TRIGGER sessions_ad AFTER DELETE ON sessions BEGIN
+                DELETE FROM sessions_fts WHERE rowid IN
+                    (SELECT id FROM sessions_fts_content WHERE c0 = old.id);
+            END;
+
+            CREATE TRIGGER sessions_au AFTER UPDATE OF title ON sessions
+            WHEN old.title IS NOT new.title
+            BEGIN
+                DELETE FROM sessions_fts WHERE rowid IN
+                    (SELECT id FROM sessions_fts_content WHERE c0 = old.id);
+                INSERT INTO sessions_fts (session_id, title)
+                    VALUES (new.id, new.title);
+            END;
+
+            CREATE TRIGGER dictations_ad AFTER DELETE ON dictation_history BEGIN
+                DELETE FROM dictations_fts WHERE rowid IN
+                    (SELECT id FROM dictations_fts_content WHERE c0 = old.id);
+            END;
+
+            CREATE TRIGGER dictations_au AFTER UPDATE OF output_text, input_text ON dictation_history
+            WHEN (old.output_text, old.input_text) IS NOT (new.output_text, new.input_text)
+            BEGIN
+                DELETE FROM dictations_fts WHERE rowid IN
+                    (SELECT id FROM dictations_fts_content WHERE c0 = old.id);
+                INSERT INTO dictations_fts (dictation_id, output_text, input_text)
+                    VALUES (new.id, new.output_text, new.input_text);
+            END;
+        "#,
+            kind: MigrationKind::SyncTrigger,
+            schema_effects: &[],
+        },
     ]
 }

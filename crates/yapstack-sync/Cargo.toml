@@ -38,3 +38,5 @@ cc = "1"
 
 [dev-dependencies]
 proptest = "1"
+yapstack-library = { path = "../yapstack-library" }
+yapstack-schema = { path = "../yapstack-schema" }
