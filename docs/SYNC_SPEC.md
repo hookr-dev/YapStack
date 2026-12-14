@@ -231,6 +231,7 @@ is applied plainly.
   that changed a sync table, its indexes or a `__crsql` trigger. A trigger's body writes
   only local tables, so a merged change is indexed here and never published again. The body
   names no sync table either: cutover's DROP and RENAME fail while a trigger refers to one.
+  The runner refuses a migration that leaves a trigger whose body names one.
 
 **Indexes survive cutover.** The rebuild (`schema::transform_and_crrify`) captures each
 table's declared non-UNIQUE indexes from `sqlite_master` (never `sqlite_autoindex_*`,

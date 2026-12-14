@@ -38,6 +38,7 @@ Progress is the rows themselves: block 0 is what is left. An app stopped at any 
 - Text that leaves the index stops being found at once, but SQLite may keep its words in free space in the file, as it does for any deleted row.
 - A trigger on a synced table must not name another synced table in its body, or cutover's table rebuild fails.
 - `BLOCK_SIZE` is written out in v33's SQL, so changing it needs a new migration.
+- The other three indexes keep FTS5's own numbering. v34 gives them an ordinary index on the ids in their `_content` tables instead, which SQLite keeps in step.
 
 ## Alternatives considered
 
