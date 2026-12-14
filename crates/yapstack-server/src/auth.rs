@@ -390,6 +390,17 @@ pub async fn login_finish(
 
     let mut tx = db::begin_tenant_tx(&st.pool, row.workspace_id).await?;
 
+    // A password change may have committed since the verifier was read. The lock makes one
+    // still in progress finish first, or wait and then revoke the tokens issued below.
+    let (current_verifier,): (Vec<u8>,) =
+        sqlx::query_as("SELECT verifier FROM users WHERE id = $1 FOR SHARE")
+            .bind(row.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if current_verifier != row.verifier {
+        return Err(AppError::Unauthorized);
+    }
+
     // Fetch the signed roster + its signature for bootstrap (§7.5 step 2).
     let roster: Option<(Value, Vec<u8>)> = fetch_roster(&mut tx, row.workspace_id).await?;
 
@@ -424,7 +435,8 @@ pub async fn login_finish(
         bound_client = Some(cid);
         // A REVOKED device (removed by another device, §15.D) that signs in again with the
         // password re-enrols PENDING under the same identity and must be approved anew;
-        // every other existing row (pending/active) is left exactly as it is.
+        // every other existing row (pending/active) is left exactly as it is. The same goes
+        // for a DECLINED device asking again; the database clears `declined_at` (0016).
         let touched = sqlx::query(
             "INSERT INTO devices (client_id, workspace_id, user_id, ed25519_pub, label, platform, status) \
              VALUES ($1, $2, $3, $4, $5, $6, 'pending') \
@@ -566,9 +578,11 @@ pub async fn recover(
     // and can self-approve. A REVOKED device (removed by another device, §15.D) is
     // re-enrolled PENDING but gets NO grant: the account demonstrably has an approver,
     // so the lost-only-device rationale does not apply and re-admission goes through
-    // approval. `client_id` is a GLOBAL primary key, so the conflict arm is scoped to
-    // this account (RLS is the second line, not the only one): a `client_id` enrolled
-    // under another account is refused rather than armed.
+    // approval. A DECLINED device (§15.10) does get the grant: anyone at an unlocked device
+    // can decline, and that must not keep out the holder of the code. `client_id` is a
+    // GLOBAL primary key, so the conflict arm is scoped to this account (RLS is the second
+    // line, not the only one): a `client_id` enrolled under another account is refused
+    // rather than armed.
     let mut bound_client: Option<Uuid> = None;
     if let (Some(cid), Some(pub_b64), Some(nonce), Some(proof)) = (
         req.client_id,
@@ -600,7 +614,8 @@ pub async fn recover(
              ON CONFLICT (client_id) DO UPDATE \
              SET status = CASE WHEN devices.status = 'revoked' THEN 'pending' \
                                ELSE devices.status END, \
-                 recovery_grant_at = CASE WHEN devices.status = 'revoked' THEN NULL \
+                 recovery_grant_at = CASE WHEN devices.status = 'revoked' \
+                                               AND devices.declined_at IS NULL THEN NULL \
                                           ELSE now() END, \
                  recovered_at = now() \
              WHERE devices.workspace_id = EXCLUDED.workspace_id \
@@ -793,6 +808,28 @@ pub async fn refresh(
         .map_err(|_| AppError::Unauthorized)?;
 
     let mut tx = db::begin_tenant_tx(&st.pool, claims.tenant).await?;
+
+    // A password change locks the user row, and a removal the device row, before revoking
+    // tokens. Taking both first means either the revocation is already visible below, or it
+    // waits for this rotation and revokes the new token too. Always user, device, token.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
+        .bind(claims.sub)
+        .execute(&mut *tx)
+        .await?;
+    let device: Option<(String, bool)> = sqlx::query_as(
+        "SELECT status, declined_at IS NOT NULL FROM devices \
+         WHERE workspace_id = $1 AND client_id = $2 FOR SHARE",
+    )
+    .bind(claims.tenant)
+    .bind(claims.client_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    match device {
+        // Say why, for a device that was asleep when its request was declined.
+        Some((_, true)) => return Err(AppError::SignInDeclined),
+        Some((s, _)) if s == "revoked" => return Err(AppError::Unauthorized),
+        _ => {}
+    }
 
     // FOR UPDATE serializes concurrent uses of the SAME token within their txs: the
     // row lock is taken here and held to commit alongside the rotate/revoke below.

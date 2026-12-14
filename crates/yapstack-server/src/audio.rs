@@ -96,7 +96,7 @@ pub async fn presign(
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
     // Write gate (§7.5, SYNC_SPEC §15.B): only an ACTIVE device may reserve upload bytes.
     // Checked before storage/limits so an unapproved device is refused for that reason,
-    // not for a deployment's missing object store. `GET /audio/part/{id}` stays open.
+    // not for a deployment's missing object store.
     crate::devices::require_active_caller(&mut tx, auth.tenant_id, auth.client_id).await?;
 
     let cfg = storage_cfg(&st)?;
@@ -241,16 +241,18 @@ pub async fn presign(
     }
 }
 
-/// `GET /audio/part/{part_id}` → 302 to a presigned GET (D6). A READ — never gated. The
-/// `part_id` is the `session_audio_parts` row UUID; simple-format (32-hex) is accepted.
+/// `GET /audio/part/{part_id}` → 302 to a presigned GET (D6). A READ: never gated
+/// by entitlements, but only for an active device, before it can learn whether the part
+/// exists. A link handed out before a removal works until it expires. The `part_id` is the
+/// `session_audio_parts` row UUID; simple-format (32-hex) is accepted.
 pub async fn get_by_part(
     State(st): State<AppState>,
     auth: AuthTenant,
     Path(part_id): Path<Uuid>,
 ) -> Result<Response, AppError> {
-    let cfg = storage_cfg(&st)?;
-
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+    crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
+    let cfg = storage_cfg(&st)?;
     let row: Option<(Vec<u8>,)> = sqlx::query_as(
         "SELECT ciphertext_sha256 FROM audio_objects WHERE workspace_id = $1 AND part_id = $2",
     )

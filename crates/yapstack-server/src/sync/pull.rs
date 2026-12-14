@@ -2,8 +2,9 @@
 //! `GET /sync/pull?since=&limit=` — the SOURCE OF TRUTH for cursor advancement
 //! (SYNC_SPEC §6.4, §9.1). Returns opaque ciphertext blobs after the cursor in dense
 //! commit order. NEVER gated by entitlements (a read must never be locked out). It IS
-//! gated by sync capability (ADR 0006 §5): a client below the workspace floor would wedge
-//! on rows for tables it doesn't have, so it is refused with 426 "update required".
+//! limited to active devices (CRYPTO_SPEC §7.5 step 3; anyone else gets a 403) and gated by
+//! sync capability (ADR 0006 §5): a client below the workspace floor would wedge on rows for
+//! tables it doesn't have, so it is refused with 426 "update required".
 
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
@@ -69,8 +70,8 @@ pub async fn pull(
 ) -> Result<Json<PullResponse>, AppError> {
     let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 
-    // The floor row stays locked FOR SHARE until commit, so a concurrent raise can't land
-    // between the level check and the read below.
+    // The floor row and the caller's device row stay locked until commit, so
+    // neither a raise nor a removal can land between the checks and the read below.
     let (mut tx, levels) = capability::begin_gated_read(&st.pool, &auth, &headers).await?;
     // Fetch one extra row to compute has_more without a second COUNT query.
     let rows = read_changes(&mut tx, auth.tenant_id, q.since, limit + 1).await?;

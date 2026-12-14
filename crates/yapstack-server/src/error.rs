@@ -43,6 +43,24 @@ pub enum AppError {
     /// their token, and only after the token is checked, so it tells nothing to anyone else.
     #[error("wrong password")]
     WrongPassword,
+    /// An approval names a device whose request was declined: HTTP 409 `device_declined`.
+    #[error("device declined")]
+    DeviceDeclined,
+    /// A decline names a device that is already approved: HTTP 409 `already_approved`.
+    #[error("already approved")]
+    AlreadyApproved,
+    /// A decline names a device that just signed in with the recovery code: HTTP 409
+    /// `recovering`.
+    #[error("recovering")]
+    Recovering,
+    /// A decline names an earlier request of a device that has asked again since: HTTP 409
+    /// `request_changed`.
+    #[error("request changed")]
+    RequestChanged,
+    /// A declined device renews its sign-in: a 401 like any other dead sign-in, which is all
+    /// an older app looks at, with the code `device_declined`.
+    #[error("sign-in declined")]
+    SignInDeclined,
     #[error("not found")]
     NotFound,
     /// The single-choke-point quota breach (HTTP 429). Carries the machine-readable
@@ -148,6 +166,31 @@ impl IntoResponse for AppError {
                 StatusCode::CONFLICT,
                 "already_written",
                 "another message is already there".into(),
+            ),
+            AppError::DeviceDeclined => (
+                StatusCode::CONFLICT,
+                "device_declined",
+                "this device's request was declined".into(),
+            ),
+            AppError::AlreadyApproved => (
+                StatusCode::CONFLICT,
+                "already_approved",
+                "this device is already approved".into(),
+            ),
+            AppError::Recovering => (
+                StatusCode::CONFLICT,
+                "recovering",
+                "this device signed in with the recovery code".into(),
+            ),
+            AppError::RequestChanged => (
+                StatusCode::CONFLICT,
+                "request_changed",
+                "this device has asked again".into(),
+            ),
+            AppError::SignInDeclined => (
+                StatusCode::UNAUTHORIZED,
+                "device_declined",
+                "this device's request was declined".into(),
             ),
             AppError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".into()),
             AppError::RateLimited => (
