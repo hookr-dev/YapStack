@@ -1600,7 +1600,10 @@ This happens without an attacker when someone first signed up with another email
 The relay refuses the upload with `device_other_account`, and T sends `LP(0x07, reason(1) =
 0x01)` through the channel in place of M5. N then offers **Start again as a new device**, which
 replaces its device id and key and asks for a new code. The old id stays in the other
-account's device list, and the app says so.
+account's device list, and the app says so. The pairing uses a new id and key from the next code
+on, and they replace the device's own only at yes; "No", or any drop of the staged pairing,
+leaves the device's own id as it was. When the refused id was one made for this pairing (N had
+no id of its own), N replaces it at once and just asks for a new code.
 
 **If either side stops part-way:**
 
