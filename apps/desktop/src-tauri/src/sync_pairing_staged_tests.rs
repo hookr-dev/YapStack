@@ -754,7 +754,9 @@ async fn attempt(url: &str) -> NewPairingDto {
     wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
     compare_number(&number).await.unwrap();
     let (sid, key, _) = awaiting_identity().await.unwrap();
-    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    add_device(IdentityChecked::for_test(sid, key))
+        .await
+        .unwrap();
     wait_new(|s| {
         matches!(
             s,

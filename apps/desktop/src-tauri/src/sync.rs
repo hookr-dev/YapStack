@@ -1219,6 +1219,9 @@ mod pairing;
 
 #[path = "sync_pairing_staged.rs"]
 mod pairing_staged;
+
+#[path = "sync_pairing_check.rs"]
+mod pairing_check;
 use pairing_staged::drop_staged_for_sign_in;
 
 // ----- In-memory credential cache (T020) -----
@@ -7314,6 +7317,8 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     replace_account_anchor(&session, &roster)?;
     // A staged pairing doesn't survive a new account (CRYPTO_SPEC §15.4).
     drop_staged_for_sign_in();
+    // The account password was typed here: save the enrolled set (CRYPTO_SPEC PD1).
+    pairing_check::save_enrolled_set();
 
     // The recovery code is displayed once and never persisted (§6.1). base32, ungrouped;
     // the UI groups it 8×4.
