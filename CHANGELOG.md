@@ -6,6 +6,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Security
+- **If you host a relay: it won't start on the example secrets any more.** A relay still using a `CHANGE-ME-…` value from `.env.example`, or a `JWT_SECRET` under 16 characters, now stops and names the setting; see "Replacing an example secret" in `docs/self-hosting.md`. Building the image no longer copies `.env`, database dumps, storage backups or `.git` into the builder. MinIO's web console now opens only from the host itself (`MINIO_CONSOLE_BIND` changes that); its storage port is unchanged.
+
 ## [1.0.0-alpha.14] - 2026-12-14
 
 YapStack now lives where you work: in your Mac's notch or a small pill, and in a menu bar panel you can record from. This release also cleans up your dictation, adds Claude and Gemini, lets AI apps on your computer read your library, makes sync much sturdier, and redesigns settings and first-run setup.

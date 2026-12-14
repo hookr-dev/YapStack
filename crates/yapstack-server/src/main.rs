@@ -27,6 +27,10 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Err(reason) = config.check_secrets(Config::signup_invite().as_deref()) {
+        tracing::error!("not starting: {reason}");
+        return ExitCode::FAILURE;
+    }
     if !config.limits_enabled() {
         tracing::info!("[limits] absent — entitlements source = AllowAll (self-host, unlimited)");
     }
