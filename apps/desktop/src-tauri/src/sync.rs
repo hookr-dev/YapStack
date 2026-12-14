@@ -1594,6 +1594,10 @@ pub struct DeviceRosterEntryDto {
     /// "macos" | "windows" | "linux" as the device reported at enrollment; None when
     /// unknown (a device enrolled before platforms were recorded).
     platform: Option<String>,
+    /// RFC 3339 time of a pull the relay recorded for this device; None when it has none.
+    /// The relay re-stamps at most hourly (SYNC_SPEC §9.3) and also stamps a pull it then
+    /// refuses, so this is contact to within an hour, not proof the device synced.
+    last_seen: Option<String>,
 }
 
 /// Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
@@ -5923,6 +5927,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                     } else {
                         Some(d.platform)
                     },
+                    last_seen: d.capability_seen_at,
                 });
             }
         }

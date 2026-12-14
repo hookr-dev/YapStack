@@ -104,6 +104,10 @@ export interface DeviceRosterEntry {
   label: string | null;
   /** "macos" | "windows" | "linux" as reported at enrollment; null when unknown. */
   platform: string | null;
+  /** RFC 3339 time of a pull the relay recorded for this device. Re-stamped at most hourly
+   *  and also for pulls the relay refused, so show it only through
+   *  {@link formatDeviceLastSeen}. Null when the relay has none. */
+  lastSeen?: string | null;
 }
 
 /** Devices other than this one that are awaiting approval (§7.5) — the approving side's
@@ -112,9 +116,15 @@ export function pendingPeerDevices(status: SyncStatus | null): DeviceRosterEntry
   return (status?.roster ?? []).filter((d) => d.pending && !d.isSelf);
 }
 
+/** True once the relay's device index lists THIS device as approved. Not the opposite of
+ *  {@link isSelfPending}: when the index can't be read, neither is known. */
+export function isSelfApproved(status: Pick<SyncStatus, "roster"> | null): boolean {
+  return (status?.roster ?? []).some((d) => d.isSelf && !d.pending);
+}
+
 /** True while THIS device is enrolled but not yet approved by an existing device — it
  *  must wait (and cannot turn on sync) until then. */
-export function isSelfPending(status: SyncStatus | null): boolean {
+export function isSelfPending(status: Pick<SyncStatus, "roster"> | null): boolean {
   return (status?.roster ?? []).some((d) => d.isSelf && d.pending);
 }
 
@@ -812,6 +822,38 @@ export function formatLastSynced(iso: string | null, now: number = Date.now()): 
   if (hours < 24) return `${hours}h ago`;
   const days = Math.round(hours / 24);
   return `${days}d ago`;
+}
+
+/**
+ * When another device last contacted the relay, worded no more precisely than the stamp
+ * allows: the relay re-stamps at most once an hour, so a device that is online right now can
+ * carry a stamp up to an hour old. "Seen", not "synced": the relay also stamps a pull it
+ * refuses. Null when there is nothing to claim.
+ */
+export function formatDeviceLastSeen(
+  iso: string | null | undefined,
+  now: number = Date.now(),
+): string | null {
+  const at = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(at)) return null;
+  const hours = Math.floor((now - at) / 3_600_000);
+  if (hours < 1) return "Seen in the last hour";
+  if (hours < 24) return `Last seen about ${hours === 1 ? "an hour" : `${hours} hours`} ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 14) return `Last seen ${days === 1 ? "a day" : `${days} days`} ago`;
+  if (days < 60) return `Last seen ${Math.floor(days / 7)} weeks ago`;
+  if (days < 365) return `Last seen ${Math.floor(days / 30)} months ago`;
+  return "Last seen over a year ago";
+}
+
+/** True when the address means "this computer", so no other device can reach it. */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "localhost" || host === "[::1]" || /^127(\.\d+){3}$/.test(host);
+  } catch {
+    return false;
+  }
 }
 
 // ----- S2 audio-upload lane display -----

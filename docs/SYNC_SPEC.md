@@ -57,14 +57,14 @@
 | Follow a session that is **recording on another device** live (read-only) | Shipped | `NoteDetailView` remote-live branch, §8 |
 | Audio backup: new recordings and dictations upload in the background; the existing library backfills | Shipped | Audio lane, §7 |
 | Play audio recorded elsewhere: fetch on demand with progress, cancel, disk precheck | Shipped | `audio_prepare_part`, §7.4 |
-| See status everywhere: settings badge and line, sidebar glyph, device tiles, toasts | Shipped | §10 |
+| See status everywhere: settings status line, sidebar glyph, device list, toasts | Shipped | §10 |
 | See and retry **unreadable** (undecryptable) peer changes | Shipped | `UnreadableChangesWarning`, `sync_retry_crypto_quarantine` |
 | Clear downloaded (fetched) audio | Shipped | `audio_cache_clear` |
 | Sign out (keeps the account anchor so re-sign-in is not TOFU); change server (= sign out) | Shipped | `sync_sign_out` |
 | Forget an account on this device (clears the anchor, so the next sign-in is trust-on-first-use again) | Command only, no UI (nothing in the app invokes it) | `sync_forget_account` |
 | Turn sync **off** while staying signed in (and back on, resuming in place) | Shipped | `sync_disable`, Sync page "Turn off" |
 | Change password (from Account, or offered right after a recovery sign-in) | Shipped | `sync_change_password`, CRYPTO_SPEC §4.3 + A9 |
-| Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, tile "Remove" |
+| Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, device Details |
 | Regenerate the recovery code; rotate the vault key | **Not built** | — |
 | Sync settings or AI connection keys across devices | **Not built**; not planned (§4.5, §15.H) | — |
 | Share a note by private link | **Not built**; tables only | — |
@@ -112,8 +112,8 @@ self-contained:
 apps/desktop/src/…              React front end
   lib/sync.ts                     IPC contract + pure display helpers (hand-typed, feature-independent)
   lib/syncDisplay.ts              deriveSyncDisplay — the one status derivation
-  components/sync/SyncTab.tsx     Settings → Sync page (hero when off, devices page when on)
-  components/sync/SyncSetupWizard.tsx  guided setup (server → account → approval → turn on)
+  components/sync/SyncTab.tsx     Settings → Sync page (§10.1), with SyncStatusCard.tsx and SyncDevices.tsx
+  components/sync/SyncSetupWizard.tsx  guided setup (§10.2)
   components/sync/DeviceApprovalDialog.tsx  approver's ceremony
   components/SyncStatusGlyph.tsx  sidebar glyph + app-wide poll + approval toast
   stores/appStore.ts              syncConfig (persisted, no secrets), syncStatus, relayConn, sync://applied refresh
@@ -345,8 +345,8 @@ transparently (re-checking the salt), and retries a 401 once before reporting
   do, one renewal at a time. If the relay refuses, the phase is `auth_expired`.
 - The waiting device polls status every 3 s and shows its own fingerprint plus
   "Security code XXXX-XXXX-XXXX-XXXX · key vN" (roster fingerprint + epoch, §7.5.4).
-- Every other signed-in device sees an amber "Approve new device" state, a persistent
-  toast, and an amber tile with **Review**. The approver's dialog shows the same code
+- Every other signed-in device sees an "Approve new device" state, a persistent
+  toast, and a row with **Review**. The approver's dialog shows the same code
   and requires the checkbox "I compared the codes on both devices and they match."
 - `sync_approve_device(fingerprint)`: fetch the authoritative roster (`GET
   /devices/roster`), verify it, hard-fail if the relay's plaintext counter disagrees
@@ -355,7 +355,8 @@ transparently (re-checking the salt), and retries a 401 once before reporting
   carry the verified membership forward, hard-fail on any pubkey substitution, sign
   `counter + 1` at the current epoch, `PUT /devices/roster` with `active_devices`;
   retry once on 409.
-- The waiting device notices `!isSelfPending` on its next poll and advances.
+- The waiting device notices it is listed as approved (`isSelfApproved`) on its next poll
+  and advances.
 
 ### 5.5 Recovery
 
@@ -407,8 +408,7 @@ active caller may revoke (never on the recovery re-bootstrap path, never itself,
 32 per upload, and an id cannot be both revoked and active). A revoked device that signs
 in again with the password, or recovers with the code, is re-enrolled **pending with no
 recovery grant** and must be approved anew. Removed peers disappear from the device
-tiles; a removed device sees "This device was removed" with Sign out (hero when sync is
-off, banner when on) and `sync_enable` refuses it.
+list; a removed device sees "This device was removed" with Sign out, and `sync_enable` refuses it.
 
 **What removal guarantees, honestly.** It is relay-side eviction of that device's
 *tokens*. The removed device keeps what it already synced (retiring its key is vault-key
@@ -436,7 +436,7 @@ lane never refreshes; it reloads the persisted bearer.
   published state, persists `sync_enabled = false`; the session, tokens, vault key and
   roster are untouched and the database stays CRR-prepared with its watermarks and
   account binding, so turning sync back on resumes in place. The Sync page then shows
-  the hero with "Turn on sync".
+  "Sync is off" with "Turn on sync".
 - **Sign out**: stops all lanes off the event loop, deletes the session entry, keeps
   the identity and the account anchor, leaves the database CRR-prepared and its
   watermarks in place (bound to the tenant).
@@ -593,8 +593,9 @@ note edit is in progress and draining the skip afterwards.
 
 `SyncStatusDto` (`lib/sync.ts` `SyncStatus`): `phase` ∈ `disconnected | connecting |
 connected | syncing | catching_up | auth_expired | unreachable | error`, server URL,
-email, own fingerprint, roster (fingerprint, isSelf, pending, label, platform per
-device from `GET /devices`), epoch, roster fingerprint, `syncEnabled`, `lastError`,
+email, own fingerprint, roster (fingerprint, isSelf, pending, label, platform, lastSeen per
+device from `GET /devices`; `lastSeen` is the relay's `capability_seen_at`, refreshed at
+most hourly on any pull, refused ones included, so it says "seen" and never "synced"), epoch, roster fingerprint, `syncEnabled`, `lastError`,
 push progress (`pendingEntries`, `pendingBytes`, `ackedThisSession`, `lastSuccess`),
 `pullBehind`, `cryptoQuarantined`, five audio-lane counters, `removed` (§5.7: this
 device was removed from the account by another device), `capabilityNotice`
@@ -858,50 +859,73 @@ pool under a semaphore.
 
 ### 10.1 Settings → Sync
 
-- **Sync off / half-set-up:** a single hero (device illustration, one sentence,
-  "Set up sync" or "Continue setup", "Use a different account" when signed in but not
-  enabled, "Waiting for approval" copy when pending).
-- **Sync on:** heading with `StatusBadge` + `SyncStatusLine`; a "Connection problem"
-  alert with the verbatim error (not when auth expired); an amber "Sign in again" row
-  when expired; `UnreadableChangesWarning` with Retry; the **Your devices** grid
-  (pending tiles with Review, device tiles with OS icon and "This device", an "Add a
-  device" tile opening a guide that shows this account's server and email, and **Remove**
-  on every other device's tile — confirmation asks for the password and says what removal
-  does and does not guarantee, §5.7); audio backup row; downloaded-audio row with Clear;
-  "Sync on this device" row with **Turn off** (confirmation; §5.9); Server row (host only,
-  Change = sign out); Account row (**Change password**, Sign out).
-- **Removed device:** "This device was removed" with Sign out — a banner when sync is on,
-  the hero when it is off; Remove is hidden and `sync_enable` refuses (§5.7).
-- Deep links: `settingsRequest` `"sync"` (glyph, toast) and `"sync-setup"` (onboarding,
-  hero) open the tab and, for the latter, the wizard.
+Signed out, the page asks "Do you already use YapStack on another device?" and each
+answer opens the wizard on its path (§10.2). Signed in, sections keep one order in every
+state:
+
+1. **Status** (`SyncStatusCard.tsx`): one line for where sync stands, with its reason and
+   action. Before sync is on, it reads checking, removed (§5.7, Sign out), sign-in
+   expired (phase `auth_expired`), waiting for approval (names the devices that can
+   approve), or off. A device list that can't be read changes none of that: it is a
+   separate row with its reason and action. While sync is on, the line comes from
+   `deriveSyncHealth` (§10.3). Other problems that hold at the same time (an error,
+   unreadable changes, capability notices and the version advisory of §9.3, §4.3 setup
+   failures) get their own rows in the card. Only a running drain counts unreadable
+   changes, so the store keeps the last count while sync is off, until the app restarts.
+2. **Devices** (`SyncDevices.tsx`): this one, then requests to join (Review), then the rest
+   with system and last seen, and **Details** (code, and Remove, which asks for the
+   password and says what removal does not guarantee, §5.7). **Add device** opens a guide
+   with this account's address and email. An unapproved or removed device gets no
+   Review, Remove or Add. The list stays at its last known contents while the Relay
+   can't be read, since a failed fetch returns an empty one.
+3. **Recordings on this device**: audio backup and downloaded audio, only when there is any.
+4. **Account**: email with Change password, Relay host with Change (signs out).
+5. **This device**: Turn off sync (§5.9) and Sign out.
+
+Rust's text is shown as it is: it often ends with what to do. `describeSyncError`
+(`lib/syncErrors.ts`) replaces only text with a technical shape (Relay status, request,
+OS, database, decoding and cryptography errors) and keeps the original behind **Details**. A failed action keeps its dialog open with the
+reason; one that succeeds moves focus to the status line. Deep links: `settingsRequest`
+`"sync"` (glyph, toast) opens the page and `"sync-setup"` (onboarding) also opens the
+wizard.
 
 ### 10.2 Setup wizard
 
-Steps `intro → server → account → approval → turn-on → done`, resuming at the right
-step from saved state. The server step probes on blur/paste/Enter, shows the typed
-failure with "Use this address anyway", and treats a version gap as advisory. The
-account step is a tab pair (Sign in / Create account) with the recovery-code ceremony
-locking the dialog until acknowledged. Codes appear **only** in the approval step and
-the approver's dialog.
+`question → server → account → approval → turn-on → done`. The page answers the question
+itself, so from there the wizard starts at the server step; from onboarding it asks, or
+resumes at turn-on when the Relay has listed this device as approved, else at approval.
+"Yes" leads to signing in and "No" to creating an account, and the account step links to
+the other for a wrong answer.
+
+The server step probes on blur/paste/Enter, shows the typed failure with "Use this
+address anyway", and treats a version gap as advisory. The recovery-code ceremony locks
+the dialog until acknowledged. Codes appear in the approval step, the approver's dialog
+and a device's Details. The approval step advances only when the Relay lists this device
+as approved (`isSelfApproved`). An empty or failed list is never an approval, after signing
+in too: the step then says it is checking, and keeps the approvers it last knew. A list that
+loaded without this device, or with it removed, says to sign out and sign in again. Signing
+in again resumes sync only where it was on.
 
 ### 10.3 One status derivation
 
-`deriveSyncDisplay({ conn, status, signedIn, syncEnabled, syncingSince? })` precedence
-(`SyncTab` feeds `signedIn`/`syncEnabled` from the live status DTO, the sidebar glyph from
-the persisted `syncConfig`; neither caller passes `syncingSince` today, so the 2 s motion
-gate is exercised only by its unit test):
+`deriveSyncHealth({ conn, status, signedIn, syncEnabled, syncingSince? })` is how sync is
+doing on this device, in precedence order:
 
-`off (signed out)` → `waiting-approval` → `approval-needed` → `off (not enabled)` →
-`unreachable` (probe failure or drain `unreachable`) → `auth-expired` → `error`
-(phase error or any `lastError`) → `syncing` (motion only past 3 entries or 2 s) →
-`catching-up` (phase or `pullBehind > 0`) → `pending` → `quarantined` (amber "Synced —
-N changes unreadable") → `caught-up` ("Up to date · synced Xm ago"). The `removed` flag
-is rendered by the Sync page alone (§10.1); the derivation does not consume it.
+`off` → `unreachable` (probe failure or drain `unreachable`) → `auth-expired` →
+`update-needed` (`update-required` notice) → `error` (phase error or any `lastError`) →
+`syncing` (motion only past 3 entries or 2 s; a push held by `waiting-for-devices` or
+`relay-needs-update` reads as `pending`) → `catching-up` (phase or `pullBehind > 0`) →
+`pending` → `quarantined` ("Synced, N changes unreadable") → `starting` (nothing left to
+do but no successful cycle yet) → `caught-up`.
 
-The sidebar glyph, badge and status line all render this object. The glyph polls every
-5 s (2 s while syncing or catching up) once the user has ever signed in or enabled
-sync, and raises a persistent "A new device is requesting access" toast per pending
-peer count change.
+`deriveSyncDisplay` puts the approval states first (`off` signed out → `waiting-approval`
+→ `approval-needed` → `off` not enabled) and is what the sidebar glyph renders; the page
+uses `deriveSyncHealth` so a request to join doesn't hide a problem. The `removed` flag is
+rendered by the Sync page alone.
+
+The glyph polls every 5 s (2 s while syncing or catching up) once the user has ever signed
+in or enabled sync, and raises a persistent "A new device is requesting access" toast per
+pending peer count change.
 
 ### 10.4 First-run onboarding
 
@@ -1083,7 +1107,7 @@ review also surfaced §15.K. See §5.7.
 
 **E. Turning sync off — DONE (slice 3).** `sync_disable` stops the lanes and persists
 `sync_enabled = false` while keeping the session; surfaced as "Turn off" on the Sync
-page with a confirmation, and the hero offers "Turn on sync" afterwards. "Return to a
+page with a confirmation, and the status line offers "Turn on sync" afterwards. "Return to a
 plain database" stays deferred.
 
 **F. Relay history compaction — PROPOSED, awaiting the owner's ratification (not

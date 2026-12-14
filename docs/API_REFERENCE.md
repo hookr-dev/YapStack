@@ -833,7 +833,7 @@ pub struct SyncStatusDto {
     server_url: String,
     email: Option<String>,
     device_fingerprint: Option<String>,
-    roster: Vec<DeviceRosterEntryDto>, // { fingerprint, isSelf, pending, label?, platform? } from GET /devices
+    roster: Vec<DeviceRosterEntryDto>, // { fingerprint, isSelf, pending, label?, platform?, lastSeen? } from GET /devices; lastSeen is stamped at most hourly, on pulls (SYNC_SPEC §6.7)
     vault_key_epoch: Option<u32>,
     roster_fingerprint: Option<String>,
     sync_enabled: bool,

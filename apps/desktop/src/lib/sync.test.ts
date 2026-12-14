@@ -3,7 +3,10 @@ import {
   normalizeCode,
   groupBase32,
   formatRecoveryCode,
+  formatDeviceLastSeen,
   formatFingerprint,
+  isLoopbackUrl,
+  isSelfApproved,
   isValidRecoveryCode,
   isValidServerUrl,
   isCommandNotFound,
@@ -174,6 +177,53 @@ describe("formatLastSynced", () => {
     expect(formatLastSynced("2026-07-07T11:58:00Z", now)).toBe("2m ago");
     expect(formatLastSynced("2026-07-07T09:00:00Z", now)).toBe("3h ago");
     expect(formatLastSynced("2026-07-05T12:00:00Z", now)).toBe("2d ago");
+  });
+});
+
+describe("formatDeviceLastSeen", () => {
+  const now = Date.parse("2026-12-13T12:00:00Z");
+  const HOUR = 3_600_000;
+  it.each([
+    [0, "Seen in the last hour"],
+    [-5 * 60_000, "Seen in the last hour"],
+    [59 * 60_000, "Seen in the last hour"],
+    [HOUR, "Last seen about an hour ago"],
+    [5 * HOUR, "Last seen about 5 hours ago"],
+    [24 * HOUR, "Last seen a day ago"],
+    [13 * 24 * HOUR, "Last seen 13 days ago"],
+    [22 * 24 * HOUR, "Last seen 3 weeks ago"],
+    [90 * 24 * HOUR, "Last seen 3 months ago"],
+    [400 * 24 * HOUR, "Last seen over a year ago"],
+  ])("%d ms ago reads '%s'", (ms, text) => {
+    expect(formatDeviceLastSeen(new Date(now - ms).toISOString(), now)).toBe(text);
+  });
+
+  it("claims nothing without a time", () => {
+    for (const none of [null, undefined, "", "not a date"]) {
+      expect(formatDeviceLastSeen(none, now)).toBeNull();
+    }
+  });
+});
+
+describe("isLoopbackUrl", () => {
+  it("is true only for addresses that mean this computer", () => {
+    for (const url of ["http://localhost:8787", "http://127.0.0.1", "http://[::1]:8787"]) {
+      expect(isLoopbackUrl(url), url).toBe(true);
+    }
+    for (const url of ["http://192.168.1.4:8787", "https://localhost.example.com", "nonsense"]) {
+      expect(isLoopbackUrl(url), url).toBe(false);
+    }
+  });
+});
+
+describe("isSelfApproved", () => {
+  const status = (roster: unknown[]) => ({ roster }) as unknown as Parameters<typeof isSelfApproved>[0];
+  it("needs this device listed and not pending", () => {
+    expect(isSelfApproved(status([{ isSelf: true, pending: false }]))).toBe(true);
+    expect(isSelfApproved(status([{ isSelf: true, pending: true }]))).toBe(false);
+    expect(isSelfApproved(status([{ isSelf: false, pending: false }]))).toBe(false);
+    expect(isSelfApproved(status([]))).toBe(false);
+    expect(isSelfApproved(null)).toBe(false);
   });
 });
 
