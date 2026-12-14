@@ -24,12 +24,13 @@ The stack is four containers (one is a one-shot bucket initializer) wired by one
 ```sh
 cd deploy
 cp .env.example .env
-# Edit .env: set strong secrets. Generate them, e.g.:
-#   openssl rand -hex 32   # JWT_SECRET
-#   openssl rand -hex 32   # SERVER_PEPPER
-#   openssl rand -hex 24   # POSTGRES_PASSWORD / YAPSTACK_APP_PASSWORD / MINIO_ROOT_PASSWORD
+# Edit .env and fill in the five blank secrets, each from its own:
+#   openssl rand -hex 32
 docker compose up -d --build
 ```
+
+Compose won't start while one of those is blank, and the relay refuses an example value or a
+`JWT_SECRET` under 16 characters. The log of `migrate` or `server` names the setting.
 
 The server serves on `http://localhost:8080` (`YAPSTACK_HTTP_PORT`). Check health:
 
@@ -38,7 +39,7 @@ curl -s http://localhost:8080/health      # {"status":"ok"}
 curl -s http://localhost:8080/sync/info   # protocol/min-client/engine versions; NO billing_url
 ```
 
-In the desktop app, open **Settings → Sync → Set up sync** and enter your relay's
+In the desktop app, open **Settings → Sync**, choose **No, set up sync** and enter your relay's
 address on the server step (behind TLS in production, see below). The app probes it and
 tells you if it is unreachable, not a YapStack relay, or newer than this app.
 
@@ -88,6 +89,18 @@ watermark and **skips** the migrator when the schema is already current, so boot
   the login lookup can bridge the pre-tenant read.
 - **Schema upgrades:** see [Upgrading](#upgrading) below.
 
+### Replacing an example secret
+
+Earlier versions of `.env.example` came with `CHANGE-ME-…` values, and a relay still using one
+won't start after an upgrade. Nothing stored is lost. Set a new value in `.env`, then run
+`docker compose up -d`:
+
+| Setting | What changes |
+|---|---|
+| `JWT_SECRET` | every device signs in again |
+| `SERVER_PEPPER`, `MINIO_ROOT_PASSWORD`, `YAPSTACK_APP_PASSWORD` | nothing your devices notice |
+| `POSTGRES_PASSWORD` | Postgres only reads it when the database is first created, so also set it there **before** running `up`: `docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\password"'` (type the new value twice) |
+
 ## Upgrading
 
 Every relay upgrade is: **back up first**, pull the new image, run the one-shot migrate
@@ -112,6 +125,13 @@ deployed before the device-lifecycle work:
 | `0012` | `revoked` device state | none until someone removes a device from Settings → Sync |
 | `0013` | `login_nonces` table; **revokes every device-bound refresh token** | **every device is asked to sign in once** after the upgrade; nothing else changes on the device (its encryption key and local data are untouched) |
 | `0014` | `devices.sync_capability` + `capability_seen_at`; the per-tenant `tenant_sync_capability` floor row | none at first. Each device's pull now records the sync capability level it reports. Once a release raises the floor, devices below it are asked to update before they can sync. Deploy this before the app release that sends the level. The default `min_client_version` also becomes the prerelease floor `1.0.0-alpha.0`; set it explicitly if you want a higher minimum |
+| `0015` | `audio_objects.pending_sha256` + `pending_at` | A recording that is uploaded again stays available until the new copy has arrived. **The relay itself must be able to reach `MINIO_ENDPOINT`** (the compose default is fine), see below |
+
+From the release with `0015` on, the relay checks its own storage at `MINIO_ENDPOINT`. About a
+minute after it starts it goes back to the earlier copy of any recording whose re-upload never
+arrived, then deletes copies that were replaced more than 7 days ago. If it can't reach
+storage it deletes nothing, logs `can't check object storage`, and new copies of re-uploaded
+recordings aren't handed to other devices until it can.
 
 Two things to know about `0013`:
 
@@ -147,7 +167,18 @@ storage.example.com {
 Then set `MINIO_PUBLIC_ENDPOINT=https://storage.example.com` in `.env` so presigned
 audio/snapshot URLs point clients at the public MinIO hostname, and restart. Keep
 request-body limits generous on the `/audio/*` and `/snapshot/*` paths — clients upload
-**directly to MinIO**, but the presign POSTs are small.
+**directly to MinIO**, but the presign POSTs are small. `/sync/push` needs 8 MB: a long
+note goes up in one request.
+
+**Who can reach MinIO.** Devices upload and download audio straight from MinIO's API, so its
+port (`9000`) listens on every address of the host by default, including your home network.
+Without a signed URL or the root password it hands out nothing stored. If a proxy on the same
+machine fronts it, as above, set `MINIO_API_BIND=127.0.0.1` in `.env` so the proxy is the only
+way in. If your devices reach the relay over a home network with no proxy, leave it alone and
+set `MINIO_PUBLIC_ENDPOINT=http://<the host's LAN address>:9000`. MinIO's web console (`9001`)
+is only for you, so it listens on the host alone: open it there or through an SSH tunnel
+(`ssh -L 9001:127.0.0.1:9001 your-host`), or set `MINIO_CONSOLE_BIND` to another of the host's
+addresses.
 
 **Rate limiting behind the proxy.** The relay throttles `login`, `signup`, and `push`
 per client IP. Behind TLS termination it only sees the proxy's address, so it trusts the
@@ -186,14 +217,18 @@ matching MinIO objects (or vice-versa) is inconsistent.
 3. **Restore drill (do this monthly):** restore both into a scratch stack and confirm a
    client can log in, pull, and decrypt. A backup you have never restored is a guess.
 
+After a real restore, open YapStack on every device. Each one notices, and sends back the
+changes and recordings made since the backup. A password change, or a device added or removed
+since then, has to be done again.
+
 All backups are **already encrypted** at the content layer, but still store them
 securely: they contain the wrapped vault keys and auth verifiers.
 
 ## Two-device onboarding
 
-The first device creates the account (**Settings → Sync → Set up sync → Create
-account**) and must record the recovery code it is shown once. Every later device signs
-in with the same email and password (the app proves it holds its own device key at the
+The first device creates the account (**Settings → Sync → No, set up
+sync**) and must record the recovery code it is shown once. On every later device
+choose **Yes, add this computer** and sign in with the same email and password (the app proves it holds its own device key at the
 same time), then **waits for approval**: one of your existing devices shows "Approve new
 device"; compare the device fingerprint and the security code on both screens, then
 approve. Only then can the new device turn sync on. From Settings → Sync a signed-in

@@ -64,6 +64,8 @@ jobs:
             "Quality Checks / Rust Format"
             "Quality Checks / Rust (macos-latest)"
             "Quality Checks / Rust (windows-latest)"
+            "Quality Checks / Rust sync feature (macos-latest)"
+            "Quality Checks / Rust sync setup (windows-latest)"
             "Quality Checks / Rust fluidaudio feature (macos-26)"
             "Quality Checks / Frontend"
           )

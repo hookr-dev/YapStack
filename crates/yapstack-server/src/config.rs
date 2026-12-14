@@ -13,6 +13,20 @@
 use serde::Deserialize;
 use yapstack_entitlements::LimitDefaults;
 
+/// Secret values the example configs have shipped with, and the setting each belongs to.
+/// They are public, so a relay running on one can have its sign-ins forged or its storage
+/// wiped. The database passwords are matched inside the connection URL.
+const EXAMPLE_JWT_SECRET: &str = "CHANGE-ME-to-a-long-random-secret";
+const EXAMPLE_SERVER_PEPPER: &str = "CHANGE-ME-to-a-long-random-pepper";
+const EXAMPLE_MINIO_PASSWORD: &str = "CHANGE-ME-minio-root-password";
+const EXAMPLE_OWNER_PASSWORD: &str = "CHANGE-ME-postgres-owner-password";
+const EXAMPLE_APP_PASSWORD: &str = "CHANGE-ME-yapstack_app-password";
+const EXAMPLE_SIGNUP_INVITE: &str = "CHANGE-ME-to-a-shared-invite-token";
+
+/// Anyone with an account holds a token signed with `jwt_secret` and can guess at it offline,
+/// so a shorter secret than this is refused. Sixteen random characters are out of reach.
+const MIN_JWT_SECRET_LEN: usize = 16;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     #[serde(default = "default_bind_addr")]
@@ -54,14 +68,15 @@ pub struct Config {
 /// presigned URLs locally; it never uploads or downloads bytes itself.
 #[derive(Debug, Clone, Deserialize)]
 pub struct StorageConfig {
-    /// e.g. `https://s3.us-east-1.amazonaws.com` or `http://minio:9000`.
+    /// Where the RELAY reaches storage for its own checks and deletes, e.g.
+    /// `https://s3.us-east-1.amazonaws.com` or `http://minio:9000`.
     pub endpoint: String,
     pub region: String,
     pub bucket: String,
     pub access_key_id: String,
     pub secret_access_key: String,
-    /// Optional client-facing endpoint if it differs from the signing endpoint
-    /// (e.g. a public MinIO hostname). Defaults to `endpoint`.
+    /// Where DEVICES reach storage, if that differs (e.g. a public MinIO hostname). Upload
+    /// and download URLs are signed for it. Defaults to `endpoint`.
     #[serde(default)]
     pub public_endpoint: Option<String>,
     /// Presigned-URL lifetime in seconds (default 15 min).
@@ -268,6 +283,52 @@ impl Config {
         Ok(Self::from_toml_str(&s)?)
     }
 
+    /// Refuse to run on a published example secret or a guessable signing secret.
+    ///
+    /// # Errors
+    /// A message naming the setting to change.
+    pub fn check_secrets(&self, signup_invite: Option<&str>) -> Result<(), String> {
+        let database_password_is =
+            |example: &str| self.database_url.contains(&format!(":{example}@"));
+        let storage_secret = self.storage.as_ref().map(|s| s.secret_access_key.as_str());
+        let checks = [
+            ("JWT_SECRET", self.jwt_secret == EXAMPLE_JWT_SECRET),
+            ("SERVER_PEPPER", self.server_pepper == EXAMPLE_SERVER_PEPPER),
+            (
+                "MINIO_ROOT_PASSWORD",
+                storage_secret == Some(EXAMPLE_MINIO_PASSWORD),
+            ),
+            (
+                "POSTGRES_PASSWORD",
+                database_password_is(EXAMPLE_OWNER_PASSWORD),
+            ),
+            (
+                "YAPSTACK_APP_PASSWORD",
+                database_password_is(EXAMPLE_APP_PASSWORD),
+            ),
+            (
+                "YAPSTACK_SIGNUP_INVITE",
+                signup_invite == Some(EXAMPLE_SIGNUP_INVITE),
+            ),
+        ];
+        if let Some((setting, _)) = checks.iter().find(|(_, is_example)| *is_example) {
+            return Err(format!(
+                "{setting} is still the published example value. Set your own \
+                 (`openssl rand -hex 32`) and start the relay again; see \
+                 \"Replacing an example secret\" in docs/self-hosting.md"
+            ));
+        }
+        if self.jwt_secret.len() < MIN_JWT_SECRET_LEN {
+            return Err(format!(
+                "JWT_SECRET is too short to be safe ({} characters, at least \
+                 {MIN_JWT_SECRET_LEN} needed). Set a random one (`openssl rand -hex 32`) and \
+                 start the relay again",
+                self.jwt_secret.len()
+            ));
+        }
+        Ok(())
+    }
+
     /// Is the entitlements admin API enabled (i.e. `[limits]` present)?
     #[must_use]
     pub fn limits_enabled(&self) -> bool {
@@ -341,6 +402,98 @@ mod tests {
         assert_eq!(cfg.gc.interval_secs, 86_400);
         assert_eq!(cfg.gc.grace_secs, 604_800);
         assert_eq!(cfg.gc.grace().num_days(), 7);
+    }
+
+    const REAL_SECRET: &str = "9f2c1d7be04a5c3386d1f0aa72be94c1";
+
+    fn with_secrets(jwt: &str, pepper: &str, db_password: &str, storage: &str) -> Config {
+        Config::from_toml_str(&format!(
+            "database_url = \"postgres://u:{db_password}@postgres:5432/yapstack\"\n\
+             jwt_secret = \"{jwt}\"\nserver_pepper = \"{pepper}\"\n\
+             [storage]\nendpoint = \"http://minio:9000\"\nregion = \"us-east-1\"\n\
+             bucket = \"b\"\naccess_key_id = \"k\"\nsecret_access_key = \"{storage}\"\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn each_published_example_secret_is_refused_by_name() {
+        let r = REAL_SECRET;
+        let refused = |cfg: Config, invite: Option<&str>| cfg.check_secrets(invite).unwrap_err();
+        for (err, setting) in [
+            (
+                refused(with_secrets(EXAMPLE_JWT_SECRET, r, r, r), None),
+                "JWT_SECRET",
+            ),
+            (
+                refused(with_secrets(r, EXAMPLE_SERVER_PEPPER, r, r), None),
+                "SERVER_PEPPER",
+            ),
+            (
+                refused(with_secrets(r, r, EXAMPLE_OWNER_PASSWORD, r), None),
+                "POSTGRES_PASSWORD",
+            ),
+            (
+                refused(with_secrets(r, r, EXAMPLE_APP_PASSWORD, r), None),
+                "YAPSTACK_APP_PASSWORD",
+            ),
+            (
+                refused(with_secrets(r, r, r, EXAMPLE_MINIO_PASSWORD), None),
+                "MINIO_ROOT_PASSWORD",
+            ),
+            (
+                refused(with_secrets(r, r, r, r), Some(EXAMPLE_SIGNUP_INVITE)),
+                "YAPSTACK_SIGNUP_INVITE",
+            ),
+        ] {
+            assert!(err.starts_with(setting), "{err}");
+        }
+    }
+
+    #[test]
+    fn short_signing_secret_is_refused_and_real_ones_are_kept() {
+        let r = REAL_SECRET;
+        let err = with_secrets("hunter2hunter2", r, r, r)
+            .check_secrets(None)
+            .unwrap_err();
+        assert!(err.contains("JWT_SECRET is too short"), "{err}");
+
+        // `openssl rand -hex 32`, `-hex 16`, `-base64 16`, and a 16-character generated one.
+        for jwt in [
+            "0b6e4a1c9d3f58270b6e4a1c9d3f58270b6e4a1c9d3f58270b6e4a1c9d3f5827",
+            REAL_SECRET,
+            "q83vEjRWeJCrze8SNFZ4kA==",
+            "vK7pQ2xW9mTz4RbL",
+        ] {
+            // Short values elsewhere are the operator's choice; only the signing secret can
+            // be guessed at from outside.
+            with_secrets(jwt, "pepper", "pw", "minio-pw")
+                .check_secrets(Some("friends"))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn the_shipped_examples_cannot_be_run_unedited() {
+        // Compose refuses an empty `${VAR:?}`, so the example leaves each required one blank.
+        let env = include_str!("../../../deploy/.env.example");
+        for key in [
+            "POSTGRES_PASSWORD",
+            "YAPSTACK_APP_PASSWORD",
+            "JWT_SECRET",
+            "SERVER_PEPPER",
+            "MINIO_ROOT_PASSWORD",
+        ] {
+            assert!(
+                env.lines().any(|l| l == format!("{key}=")),
+                "{key} must be blank in .env.example"
+            );
+        }
+        let toml = include_str!("../yapstack-relay.toml.example");
+        assert!(Config::from_toml_str(toml)
+            .unwrap()
+            .check_secrets(None)
+            .is_err());
     }
 
     #[test]
