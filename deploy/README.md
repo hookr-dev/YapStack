@@ -90,7 +90,7 @@ presigns carry the new hostname.
 
 ## Upgrading, in one paragraph
 
-Back up first (`pg_dump` below), then `docker compose pull && docker compose build server
+Back up the database and the storage first (below), then `docker compose pull --ignore-buildable && docker compose build server
 && docker compose run --rm migrate && docker compose up -d server`. Migrations are
 additive and re-run safe. Migrations `0010`–`0013` (device recovery, password change,
 device removal, sign-in challenge) need no configuration, but **`0013` signs every device

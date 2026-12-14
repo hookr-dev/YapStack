@@ -104,13 +104,14 @@ won't start after an upgrade. Nothing stored is lost. Set a new value in `.env`,
 
 ## Upgrading
 
-Every relay upgrade is: **back up first**, pull the new image, run the one-shot migrate
-step as the database owner, restart the server, then update the apps.
+Every relay upgrade is: **back up first**, the database and the storage, pull the new image,
+run the one-shot migrate step as the database owner, restart the server, then update the apps.
 
 ```sh
 cd deploy
 docker compose exec -T postgres pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" > yapstack-pre-upgrade-$(date +%F).dump
-docker compose pull && docker compose build server
+# back up storage too: step 2 of the backup runbook below
+docker compose pull --ignore-buildable && docker compose build server
 docker compose run --rm migrate      # applies any new migrations as the owner
 docker compose up -d server
 ```
@@ -148,6 +149,28 @@ Two things to know about `0013`:
   30-day refresh tokens expire, and devices are not forced to re-sign-in.
 
 Access tokens issued before the upgrade stay valid for at most 15 minutes.
+
+### Object storage image
+
+MinIO stopped publishing images and archived its source in 2026, with published security holes
+left unfixed. Its old images can no longer be pulled, so the compose file now uses
+[Silo](https://github.com/pgsty/silo), a maintained fork of MinIO under the same licence
+(AGPL-3.0), for Intel/AMD and ARM.
+
+Nothing needs migrating. The service is still called `minio`, and the `minio-data` volume, the
+`MINIO_*` settings, the ports and the web console stay as they are. If you pointed the compose
+file at a different storage image or at S3, keep your setting.
+
+The volume is opened in place, so before this upgrade:
+
+1. Back up the storage as well as the database (step 2 of the [backup runbook](#backup-runbook)).
+2. Keep a copy of the old image if you might want to go back. It can't be downloaded again:
+   ```sh
+   docker save -o minio-old-image.tar minio/minio:latest
+   ```
+
+The image is pinned by version and digest, so `docker compose pull` never changes it by itself.
+New versions arrive with relay releases.
 
 ## Reverse proxy (TLS)
 
@@ -213,8 +236,13 @@ matching MinIO objects (or vice-versa) is inconsistent.
    a bad migration.
 2. **MinIO** (encrypted audio + snapshots):
    ```sh
-   mc mirror --overwrite yap/"$MINIO_BUCKET" ./minio-backup/
+   mkdir -p minio-backup
+   docker compose run --rm --no-deps -v "$PWD/minio-backup:/backup" --entrypoint sh minio-init -c \
+     'mc alias set yap http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" &&
+      mc mirror --overwrite "yap/$MINIO_BUCKET" /backup'
    ```
+   `--no-deps` leaves the running storage alone. Without it, Compose would first replace it
+   if the compose file has changed.
 3. **Restore drill (do this monthly):** restore both into a scratch stack and confirm a
    client can log in, pull, and decrypt. A backup you have never restored is a guess.
 
