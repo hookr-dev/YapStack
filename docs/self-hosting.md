@@ -38,7 +38,7 @@ curl -s http://localhost:8080/health      # {"status":"ok"}
 curl -s http://localhost:8080/sync/info   # protocol/min-client/engine versions; NO billing_url
 ```
 
-In the desktop app, open **Settings → Sync → Set up sync** and enter your relay's
+In the desktop app, open **Settings → Sync**, choose **No, set up sync** and enter your relay's
 address on the server step (behind TLS in production, see below). The app probes it and
 tells you if it is unreachable, not a YapStack relay, or newer than this app.
 
@@ -147,7 +147,8 @@ storage.example.com {
 Then set `MINIO_PUBLIC_ENDPOINT=https://storage.example.com` in `.env` so presigned
 audio/snapshot URLs point clients at the public MinIO hostname, and restart. Keep
 request-body limits generous on the `/audio/*` and `/snapshot/*` paths — clients upload
-**directly to MinIO**, but the presign POSTs are small.
+**directly to MinIO**, but the presign POSTs are small. `/sync/push` needs 8 MB: a long
+note goes up in one request.
 
 **Rate limiting behind the proxy.** The relay throttles `login`, `signup`, and `push`
 per client IP. Behind TLS termination it only sees the proxy's address, so it trusts the
@@ -186,14 +187,18 @@ matching MinIO objects (or vice-versa) is inconsistent.
 3. **Restore drill (do this monthly):** restore both into a scratch stack and confirm a
    client can log in, pull, and decrypt. A backup you have never restored is a guess.
 
+After a real restore, open YapStack on every device. Each one notices, and sends back the
+changes and recordings made since the backup. A password change, or a device added or removed
+since then, has to be done again.
+
 All backups are **already encrypted** at the content layer, but still store them
 securely: they contain the wrapped vault keys and auth verifiers.
 
 ## Two-device onboarding
 
-The first device creates the account (**Settings → Sync → Set up sync → Create
-account**) and must record the recovery code it is shown once. Every later device signs
-in with the same email and password (the app proves it holds its own device key at the
+The first device creates the account (**Settings → Sync → No, set up
+sync**) and must record the recovery code it is shown once. On every later device
+choose **Yes, add this computer** and sign in with the same email and password (the app proves it holds its own device key at the
 same time), then **waits for approval**: one of your existing devices shows "Approve new
 device"; compare the device fingerprint and the security code on both screens, then
 approve. Only then can the new device turn sync on. From Settings → Sync a signed-in

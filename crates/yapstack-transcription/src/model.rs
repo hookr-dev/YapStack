@@ -223,8 +223,8 @@ impl ParakeetVariant {
 
     pub fn display_name(&self) -> &'static str {
         match self {
-            ParakeetVariant::TdtV3Int8 => "Parakeet TDT v3 · CPU/GPU",
-            ParakeetVariant::TdtV3CoreMl => "Parakeet TDT v3 · Neural Engine",
+            ParakeetVariant::TdtV3Int8 => "Compatible",
+            ParakeetVariant::TdtV3CoreMl => "Faster, lighter on battery",
         }
     }
 
@@ -670,15 +670,12 @@ mod tests {
     }
 
     #[test]
-    fn display_names_say_where_each_variant_runs_and_leave_the_size_to_the_badge() {
+    fn display_names_name_the_difference_not_the_engine() {
         assert_eq!(
             ParakeetVariant::TdtV3CoreMl.display_name(),
-            "Parakeet TDT v3 · Neural Engine"
+            "Faster, lighter on battery"
         );
-        assert_eq!(
-            ParakeetVariant::TdtV3Int8.display_name(),
-            "Parakeet TDT v3 · CPU/GPU"
-        );
+        assert_eq!(ParakeetVariant::TdtV3Int8.display_name(), "Compatible");
     }
 
     #[test]
