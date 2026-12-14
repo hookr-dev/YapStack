@@ -53,7 +53,7 @@ YapStack now lives where you work: in your Mac's notch or a small pill, and in a
 
 ### Fixed
 - **Nothing you save while sync is being turned on goes missing,** and the first thing you save after it's on is kept. If you turned on sync in an earlier version, keep the file `yapstack.db.pre-sync-backup`: anything that went missing may still be in it.
-- **A sync setup that's cut short never leaves you with an empty library.** If YapStack can't open your library at all, it tells you why and what to try instead of closing.
+- **A sync setup that's cut short never leaves you with an empty library.** If YapStack can't open your library at all, it tells you why and what to try instead of crashing.
 - **Waiting for approval, or leaving sync off, no longer signs you out** after 15 minutes.
 - **Signing in again starts sync again,** and signing out or turning sync off during setup now sticks.
 - **A very long note no longer holds up everything else.** Notes up to 5 MB sync. The Sync page lists anything bigger, and the rest keeps syncing.
@@ -64,6 +64,7 @@ YapStack now lives where you work: in your Mac's notch or a small pill, and in a
 - **Your device list can't be rolled back.** Signing in or approving a device refuses an older list from the server, and shows a way forward if the server really was restored.
 - **Sync stops on a reply from the server that doesn't match** what this device sent, instead of skipping changes.
 - A device asking to join can be reviewed while sync is off on this device.
+- Sync setup no longer moves on before the device is approved when the Relay can't be reached.
 - A new device gets a big library faster, and editing notes, dictations and transcripts no longer slows down as your library grows.
 - **YapStack no longer asks for Screen Recording on every launch** on a Mac. It asks only when you want to record system audio.
 - **Dictation keeps going when you plug in or remove a headset.**
@@ -72,6 +73,7 @@ YapStack now lives where you work: in your Mac's notch or a small pill, and in a
 - One-word dictations such as "yes" and "thanks" are no longer dropped.
 - If a dictation's AI rewrite fails, you're told why, and your words are still delivered as spoken.
 - Chat with current OpenAI models can use YapStack's tools again, such as finding and tagging sessions.
+- AI apps find words with a hyphen, such as "follow-up".
 - "Period" stays a word in phrases about time, such as "a busy period".
 - If a recording is cut off by a crash, the next launch tells you how much was saved.
 - With more than one display, the notch, pill and Live insights follow you to the display you're working on.
