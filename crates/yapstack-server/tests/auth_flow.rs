@@ -2598,7 +2598,13 @@ async fn a_device_being_removed_cannot_still_change_the_password() {
         assert_eq!(resp.status(), StatusCode::OK);
         held.commit().await.unwrap();
     };
-    let (changed, ()) = tokio::join!(p.change_password(&second_access), removal);
+    // With the check before the lock, the removal queues behind the waiting change and
+    // neither moves again, so fail rather than wait for ever.
+    let (changed, ()) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(p.change_password(&second_access), removal)
+    })
+    .await
+    .expect("the removal and the password change wait for each other");
     assert_eq!(changed, StatusCode::FORBIDDEN);
     assert_eq!(
         refresh(&p.app, &p.first_refresh).await.status(),
