@@ -1,0 +1,443 @@
+//! What this install remembers about an account's signed device list (CRYPTO_SPEC §7.4): the
+//! highest counter it has checked, and which list had it. It is kept in the session and, so
+//! that it survives signing out, in the account's anchor. It only moves forward.
+
+use std::collections::BTreeSet;
+
+use super::*;
+
+/// Why a correctly signed list is not accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListRefused {
+    /// Its counter is lower than the saved one.
+    Older,
+    /// It has the saved counter and other contents.
+    Different,
+}
+
+impl ListRefused {
+    /// Shown as it is, and recognised by `isDeviceListRefused` in `lib/sync.ts`.
+    pub(super) fn sentence(self) -> &'static str {
+        match self {
+            Self::Older => {
+                "The device list on your sync server is older than the one this device last \
+                 checked."
+            }
+            Self::Different => {
+                "The device list on your sync server doesn't match the one this device last \
+                 checked."
+            }
+        }
+    }
+
+    /// For commands of a signed-in device, where signing in again is the way out.
+    fn while_signed_in(self) -> String {
+        format!(
+            "{} Nothing was changed. If you restored the server from a backup, sign out and \
+             sign in again.",
+            self.sentence()
+        )
+    }
+}
+
+/// The furthest list known from every place it may be saved in.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct SavedList {
+    counter: i64,
+    /// Of the lists saved with that counter. Two of them can't both be right, so then no list
+    /// with this counter is accepted.
+    fingerprints: BTreeSet<String>,
+}
+
+impl SavedList {
+    pub(super) fn none() -> Self {
+        Self {
+            counter: -1,
+            fingerprints: BTreeSet::new(),
+        }
+    }
+
+    pub(super) fn include(&mut self, counter: i64, fingerprint: Option<&str>) {
+        if counter > self.counter {
+            self.counter = counter;
+            self.fingerprints.clear();
+        }
+        if counter == self.counter {
+            self.fingerprints.extend(fingerprint.map(str::to_owned));
+        }
+    }
+
+    pub(super) fn check(&self, counter: i64, fingerprint: &str) -> Result<(), ListRefused> {
+        if counter < self.counter {
+            return Err(ListRefused::Older);
+        }
+        if counter == self.counter && self.fingerprints.iter().any(|f| f != fingerprint) {
+            return Err(ListRefused::Different);
+        }
+        Ok(())
+    }
+}
+
+// ----- Anchors, and the spellings they may be saved under -----
+
+/// One address for one relay: scheme and host in lower case, the host in its ASCII form,
+/// without a final dot, a default port or a final slash.
+fn canonical_address(server_url: &str) -> String {
+    let typed = base_url(server_url);
+    let Ok(url) = reqwest::Url::parse(&typed) else {
+        return typed;
+    };
+    let plain = matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    let Some(host) = url.host_str().filter(|_| plain) else {
+        return typed;
+    };
+    address(&url, host.strip_suffix('.').unwrap_or(host), url.port())
+}
+
+fn address(url: &reqwest::Url, host: &str, port: Option<u16>) -> String {
+    let port = port.map(|p| format!(":{p}")).unwrap_or_default();
+    let path = url.path().trim_end_matches('/');
+    format!("{}://{host}{port}{path}", url.scheme())
+}
+
+/// The name of an account's anchor.
+pub(super) fn anchor_account_name(server_url: &str, email: &str) -> String {
+    anchor_name(&canonical_address(server_url), &email.to_lowercase())
+}
+
+fn anchor_name(address: &str, email: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(address.as_bytes());
+    h.update([0u8]); // domain separator between the two fields
+    h.update(email.as_bytes());
+    let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    format!("{KEYCHAIN_ACCOUNT_ANCHOR_PREFIX}{digest}")
+}
+
+/// Every name an anchor of this account may have, the current one first. Earlier versions
+/// used the address and email almost as typed, so the same account typed another way had
+/// another anchor. An email with several accented capitals is found in the spelling given,
+/// and all in lower or upper case, but not in a mixture.
+fn anchor_names(server_url: &str, email: &str) -> Vec<String> {
+    let typed = base_url(server_url);
+    let canonical = canonical_address(server_url);
+    let mut addresses = vec![canonical.clone(), typed];
+    if let Ok(url) = reqwest::Url::parse(&canonical) {
+        if let Some(host) = url.host_str() {
+            let readable = idna::domain_to_unicode(host).0;
+            for host in [host, readable.as_str()] {
+                for host in [host.to_owned(), format!("{host}.")] {
+                    for port in [url.port(), url.port_or_known_default()] {
+                        addresses.push(address(&url, &host, port));
+                    }
+                }
+            }
+        }
+    }
+    let accented_upper: String = email
+        .chars()
+        .flat_map(|c| {
+            let upper: Vec<char> = if c.is_ascii() {
+                vec![c.to_ascii_lowercase()]
+            } else {
+                c.to_uppercase().collect()
+            };
+            upper
+        })
+        .collect();
+    let emails = [
+        email.to_lowercase(),
+        email.to_ascii_lowercase(),
+        accented_upper,
+    ];
+    let mut names = Vec::new();
+    for address in &addresses {
+        for email in &emails {
+            let name = anchor_name(address, email);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+fn load_anchors(server_url: &str, email: &str) -> Result<Vec<AccountAnchor>, String> {
+    let mut anchors = Vec::new();
+    for name in anchor_names(server_url, email) {
+        if let Some(json) = store_get(&name)? {
+            anchors.push(serde_json::from_str(&json).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(anchors)
+}
+
+/// Forget one account's anchor in every spelling. Routine sign-out MUST NOT.
+pub(super) fn clear_account_anchor(server_url: &str, email: &str) -> Result<(), String> {
+    for name in anchor_names(server_url, email) {
+        store_delete(&name, DELETE_REASON_SIGN_OUT)?;
+    }
+    Ok(())
+}
+
+fn store_anchor(s: &Session) -> Result<(), String> {
+    let anchor = AccountAnchor {
+        tenant_id: s.tenant_id,
+        epoch: s.epoch,
+        salt_enc_b64: s.salt_enc_b64.clone(),
+        roster_counter: s.roster_counter,
+        roster_fingerprint: s.roster_fingerprint.clone(),
+    };
+    let json = serde_json::to_string(&anchor).map_err(|e| e.to_string())?;
+    store_set(&anchor_account_name(&s.server_url, &s.email), &json)
+}
+
+/// Save `s` as the only baseline of its account: a new account, or one whose list the person
+/// accepted after a restore.
+pub(super) fn replace_account_anchor(s: &Session) -> Result<(), String> {
+    store_anchor(s)?;
+    for name in anchor_names(&s.server_url, &s.email).iter().skip(1) {
+        store_delete(name, DELETE_REASON_OVERWRITE)?;
+    }
+    Ok(())
+}
+
+/// Whether `served` is not the salt this device knows for the account (§3.2-C3). `false` on a
+/// device that knows none. A relay that was set up again has another account under the same
+/// address and email, so one of several is enough, but one account has one salt.
+pub(super) fn salt_is_unexpected(
+    server_url: &str,
+    email: &str,
+    served: &[u8],
+) -> Result<bool, String> {
+    let mut known: Vec<(Uuid, Vec<u8>)> = load_anchors(server_url, email)?
+        .into_iter()
+        .filter_map(|a| Some((a.tenant_id, B64.decode(a.salt_enc_b64?).ok()?)))
+        .collect();
+    if known.is_empty() {
+        let session = load_session()?.filter(|s| is_account(s, server_url, email));
+        known.extend(session.and_then(|s| Some((s.tenant_id, B64.decode(s.salt_enc_b64?).ok()?))));
+    }
+    let contradictory = known
+        .iter()
+        .any(|(tenant, salt)| known.iter().any(|(t, s)| t == tenant && s != salt));
+    Ok(contradictory || (!known.is_empty() && !known.iter().any(|(_, s)| s == served)))
+}
+
+fn is_account(s: &Session, server_url: &str, email: &str) -> bool {
+    anchor_account_name(&s.server_url, &s.email) == anchor_account_name(server_url, email)
+}
+
+fn store_session_and_cache_locked(s: &Session) -> Result<(), String> {
+    store_session_to_store_locked(s)?;
+    let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
+    g.session = Some(s.clone());
+    g.loaded = true;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn store_account_anchor(
+    server_url: &str,
+    email: &str,
+    anchor: &AccountAnchor,
+) -> Result<(), String> {
+    let json = serde_json::to_string(anchor).map_err(|e| e.to_string())?;
+    store_set(&anchor_account_name(server_url, email), &json)
+}
+
+#[cfg(test)]
+pub(super) fn load_account_anchor(
+    server_url: &str,
+    email: &str,
+) -> Result<Option<AccountAnchor>, String> {
+    store_get(&anchor_account_name(server_url, email))?
+        .map(|json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        .transpose()
+}
+
+// ----- Moving forward -----
+
+/// Everything saved about the account `s` is signed in to. The session names its account, so
+/// an anchor of another one, from before the relay was set up again, says nothing about it.
+fn saved_for_session(s: &Session) -> Result<SavedList, String> {
+    let mut saved = SavedList::none();
+    saved.include(s.roster_counter, s.roster_fingerprint.as_deref());
+    for a in load_anchors(&s.server_url, &s.email)? {
+        if a.tenant_id == s.tenant_id {
+            saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
+        }
+    }
+    Ok(saved)
+}
+
+pub(super) enum ListSource {
+    /// Read from the relay.
+    Served,
+    /// Signed by this device and accepted by the relay.
+    Uploaded,
+}
+
+/// Compare a verified list with what is saved at this moment and save it, in one step under
+/// the session lock. `account` is the session the command started with. Returns the session
+/// as it is now, and why the list was refused if it was.
+pub(super) fn save_list(
+    account: &Session,
+    counter: i64,
+    fingerprint: &str,
+    source: ListSource,
+) -> Result<(Session, Result<(), ListRefused>), String> {
+    let _guard = session_store_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut s = load_session_from_store()?
+        .filter(|s| same_account(s, account))
+        .ok_or_else(|| "The sign-in changed meanwhile. Try again.".to_string())?;
+    match (saved_for_session(&s)?.check(counter, fingerprint), source) {
+        (Ok(()), _) => {
+            s.roster_counter = counter;
+            s.roster_fingerprint = Some(fingerprint.to_owned());
+            store_session_and_cache_locked(&s)?;
+            store_anchor(&s)?;
+            Ok((s, Ok(())))
+        }
+        // Another command has already saved a newer one.
+        (Err(ListRefused::Older), ListSource::Uploaded) => Ok((s, Ok(()))),
+        (Err(refused), _) => Ok((s, Err(refused))),
+    }
+}
+
+/// GET the current list, verify it, and move what is saved forward before anything is signed
+/// on top of it (§5.4 approval, §5.7 removal; CRYPTO_SPEC §7.5 step 2 and §7.4). Fails if the
+/// relay's plain counter disagrees with the signed one. The returned counter is the signed one.
+pub(super) async fn reanchor_roster(
+    session: &mut Session,
+    vault_key: &[u8; 32],
+) -> Result<SignedRoster, String> {
+    let mut retried = false;
+    loop {
+        let before = saved_for_session(session)?.counter;
+        let fetched = http_get_roster(session).await?;
+        let (roster, fingerprint) = verify_roster_signed(
+            Some(&fetched.device_list),
+            Some(&fetched.signature),
+            vault_key,
+        )?;
+        check_relay_counter_matches_signed(fetched.counter, roster.counter)?;
+        let counter = roster.counter as i64;
+        let (now, result) = save_list(session, counter, &fingerprint, ListSource::Served)?;
+        *session = now;
+        match result {
+            Ok(()) => return Ok(roster),
+            // Another command saved a newer list while this answer was on its way.
+            Err(ListRefused::Older) if !retried && counter >= before => retried = true,
+            Err(refused) => return Err(refused.while_signed_in()),
+        }
+    }
+}
+
+/// Save the list this device signed, once the relay has accepted it.
+pub(super) fn save_uploaded_list(
+    session: &mut Session,
+    counter: i64,
+    fingerprint: &str,
+) -> Result<(), String> {
+    let (now, result) = save_list(session, counter, fingerprint, ListSource::Uploaded)?;
+    *session = now;
+    result.map_err(ListRefused::while_signed_in)
+}
+
+/// Write the anchor from a session, without moving it back.
+pub(super) fn persist_account_anchor(s: &Session) -> Result<(), String> {
+    let _guard = session_store_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let saved = saved_for_session(s)?;
+    let mut s = s.clone();
+    s.roster_counter = saved.counter;
+    let mut fingerprints = saved.fingerprints.into_iter();
+    s.roster_fingerprint = fingerprints.next();
+    if fingerprints.next().is_some() {
+        return Ok(()); // Two that contradict each other stay as they are.
+    }
+    store_anchor(&s)
+}
+
+/// Before signing out: an anchor that exists only under an older spelling gets its current
+/// name, because the spelling it was saved with is known for certain only now.
+pub(super) fn rename_account_anchor(s: &Session) -> Result<(), String> {
+    let current = anchor_account_name(&s.server_url, &s.email);
+    if store_get(&current)?.is_some() || load_anchors(&s.server_url, &s.email)?.is_empty() {
+        return Ok(());
+    }
+    persist_account_anchor(s)
+}
+
+// ----- Signing in -----
+
+/// The list a sign-in was refused for. The person can accept exactly that one.
+struct RefusedList {
+    account: String,
+    fingerprint: String,
+    accepted: bool,
+}
+
+static REFUSED_LIST: Mutex<Option<RefusedList>> = Mutex::new(None);
+
+/// The person says the relay was restored from a backup. The next sign-in takes the list the
+/// last one was refused for, and no other.
+pub(super) fn accept_refused_list() -> Result<(), String> {
+    let mut refused = REFUSED_LIST.lock().unwrap_or_else(|e| e.into_inner());
+    let refused = refused.as_mut().ok_or("Sign in first.")?;
+    refused.accepted = true;
+    Ok(())
+}
+
+/// Store a new sign-in, with the verified list it came with, unless that list is older than
+/// or different from what this install saved for the same account. Nothing is stored then.
+/// The caller has checked that the list is signed for `session.tenant_id`, so an anchor of an
+/// account that was on this address before the relay was set up again does not count. The
+/// first list of an account names no tenant (`first_list`), so then every anchor counts.
+pub(super) fn store_signed_in(session: &Session, first_list: bool) -> Result<(), String> {
+    let account = anchor_account_name(&session.server_url, &session.email);
+    let fingerprint = session.roster_fingerprint.clone().unwrap_or_default();
+    let mut refused_list = REFUSED_LIST.lock().unwrap_or_else(|e| e.into_inner());
+    let accepted = refused_list
+        .take()
+        .is_some_and(|r| r.accepted && r.account == account && r.fingerprint == fingerprint);
+
+    let _guard = session_store_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if accepted {
+        store_session_and_cache_locked(session)?;
+        return replace_account_anchor(session);
+    }
+    let mut saved = SavedList::none();
+    for a in load_anchors(&session.server_url, &session.email)? {
+        if first_list || a.tenant_id == session.tenant_id {
+            saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
+        }
+    }
+    if let Some(s) = load_session_from_store()?.filter(|s| {
+        (first_list || s.tenant_id == session.tenant_id)
+            && is_account(s, &session.server_url, &session.email)
+    }) {
+        saved.include(s.roster_counter, s.roster_fingerprint.as_deref());
+    }
+    if let Err(refused) = saved.check(session.roster_counter, &fingerprint) {
+        *refused_list = Some(RefusedList {
+            account,
+            fingerprint,
+            accepted: false,
+        });
+        return Err(refused.sentence().to_string());
+    }
+    store_session_and_cache_locked(session)?;
+    store_anchor(session)
+}

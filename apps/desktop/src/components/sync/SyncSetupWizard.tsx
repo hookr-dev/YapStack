@@ -34,6 +34,7 @@ import {
   type SyncStatus,
 } from "@/lib/sync";
 import { DevicesIllustration } from "./DevicesIllustration";
+import { DeviceListRefused } from "./DeviceListRefused";
 
 type Step = "intro" | "server" | "account" | "approval" | "turn-on" | "done";
 
@@ -554,6 +555,21 @@ function AccountStep({
       setRecoveredStatus(status);
       setSignInPhase("set-password");
     });
+  // The person says the server was restored: take the list the sign-in was refused for.
+  const acceptDeviceList = () =>
+    run(async () => {
+      await syncCommands.acceptDeviceList();
+      if (signInPhase === "recovery") {
+        const status = await syncCommands.recover(serverUrl, email, recoveryCode);
+        setSyncStatus(status);
+        setRecoveredStatus(status);
+        setSignInPhase("set-password");
+      } else {
+        const status = await syncCommands.loginFinish(password);
+        setSyncStatus(status);
+        onSignedIn(status);
+      }
+    });
   const newPwValid = newPw.length >= 8 && newPw === newPw2;
   const setNewPassword = () =>
     run(async () => {
@@ -852,6 +868,7 @@ function AccountStep({
             </div>
           )}
           <ErrorLine error={error} />
+          <DeviceListRefused error={error} busy={busy} onAccept={acceptDeviceList} />
         </div>
       ) : (
         <div className="space-y-3">

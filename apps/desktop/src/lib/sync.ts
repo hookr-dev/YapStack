@@ -312,6 +312,10 @@ export const syncCommands = {
   ): Promise<SyncStatus> =>
     invoke("sync_recover", { serverUrl, email, recoveryCode }),
 
+  /** After a sign-in was refused for the server's device list, take that exact list on the
+   *  next sign-in to the same account (a server restored from a backup). */
+  acceptDeviceList: (): Promise<void> => invoke("sync_accept_device_list"),
+
   /** Change the account password (CRYPTO_SPEC §4.3 / A9, SYNC_SPEC §5.6). `currentPassword`
    *  is required unless this device signed in with the recovery code in the last 15
    *  minutes. The salt, vault key and this device's tokens are unchanged; every other

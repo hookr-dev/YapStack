@@ -224,6 +224,54 @@ describe("SyncSetupWizard — sign in", () => {
     expect(within(dialog()).getByText(/On Work Laptop, open Settings/)).toBeInTheDocument();
   });
 
+  it("offers to take the server's device list after a sign-in refused for it", async () => {
+    const { dialog } = atAccount();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    let accepted = false;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_accept_device_list") {
+        accepted = true;
+        return null;
+      }
+      if (cmd === "sync_login_finish") {
+        if (!accepted)
+          throw "The device list on your sync server doesn't match the one this device last checked.";
+        return makeStatus({ roster: [{ ...SELF, pending: true }, PEER] });
+      }
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
+    expect(
+      await within(dialog()).findByText(/restored from a backup. If it wasn't, stop/),
+    ).toBeInTheDocument();
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "It was restored. Use this list" }),
+    );
+    await waitFor(() => expect(accepted).toBe(true));
+    expect(await within(dialog()).findByText("Approve this device")).toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("sync_login_finish", { password: "hunter22" });
+  });
+
+  it("does not offer it for other sign-in errors", async () => {
+    const { dialog } = atAccount();
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_login_finish") throw "Incorrect password.";
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
+    expect(await within(dialog()).findByText("Incorrect password.")).toBeInTheDocument();
+    expect(within(dialog()).queryByRole("button", { name: /Use this list/ })).toBeNull();
+  });
+
   it("after a recovery sign-in, offers a new password before moving on", async () => {
     const { dialog } = atAccount();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));

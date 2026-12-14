@@ -80,6 +80,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # recovery-code base32 decode (§6.1). `ed25519-dalek` mints the per-install device
 # identity keypair (§7.1); the vault-derived roster signing key lives in yapstack-crypto.
 sha2 = { workspace = true, optional = true }
+# Reads anchors that earlier versions saved under the Unicode form of a host.
+idna = { version = "1", optional = true }
 data-encoding = { version = "2", optional = true }
 ed25519-dalek = { version = "2", optional = true }
 # The user-facing computer name for the device roster label (§7.5): the name a person
@@ -97,6 +99,7 @@ sync = [
     "dep:uuid",
     "dep:reqwest",
     "dep:sha2",
+    "dep:idna",
     "dep:data-encoding",
     "dep:ed25519-dalek",
     "dep:whoami",

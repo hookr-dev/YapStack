@@ -658,6 +658,20 @@ async syncForgetAccount(serverUrl: string, email: string) : Promise<Result<null,
 }
 },
 /**
+ * After a sign-in was refused because the server's device list is older than or different
+ * from the saved one, the person can say they restored the server from a backup. The next
+ * sign-in to that account then takes exactly that list and saves it as the account's only
+ * baseline. Any other list is still compared as before.
+ */
+async syncAcceptDeviceList() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_accept_device_list") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
  * upload queue at NORMAL priority (jumps ahead of the LOW-priority backfill). Called
  * FIRE-AND-FORGET from the frontend on session finalize — recording is never blocked by

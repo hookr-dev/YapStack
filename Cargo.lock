@@ -8373,6 +8373,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "hound",
+ "idna",
  "keyring",
  "libc",
  "memory-stats",

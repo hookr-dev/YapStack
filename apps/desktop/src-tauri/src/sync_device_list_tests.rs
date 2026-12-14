@@ -1,0 +1,607 @@
+//! The device list this install saved, against a relay that answers whatever a test tells it
+//! to. Everything here goes through the commands the app calls.
+
+use super::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+
+const KEY: [u8; 32] = [9; 32];
+const EMAIL: &str = "device-list@example.test";
+const PASSWORD: &str = "correct horse";
+const SALT: [u8; 16] = [3; 16];
+
+type Hook = Box<dyn FnMut() + Send>;
+
+#[derive(Default)]
+struct Relay {
+    list: Option<SignedRoster>,
+    devices: Vec<(u128, &'static str)>,
+    /// Answers to uploads, oldest first. Nothing left means every upload is accepted.
+    uploads: Vec<Upload>,
+    uploaded: Vec<u64>,
+    /// Runs once, while a list, an upload or a sign-in is being answered.
+    meanwhile: Option<Hook>,
+}
+
+enum Upload {
+    /// Stored, but the reply never arrives.
+    ReplyLost,
+    /// Another device's list was stored first.
+    Conflict(SignedRoster),
+}
+
+fn device(id: u128) -> RosterDeviceEntry {
+    RosterDeviceEntry {
+        client_id: Uuid::from_u128(id),
+        ed25519_pub: B64.encode([id as u8; 32]),
+        label: format!("Device {id}"),
+        added_at: "2026-01-01T00:00:00Z".into(),
+    }
+}
+
+fn list(counter: u64, members: &[u128]) -> SignedRoster {
+    SignedRoster {
+        version: 1,
+        tenant_id: Uuid::from_u128(77),
+        vault_key_epoch: 0,
+        counter,
+        devices: members.iter().copied().map(device).collect(),
+    }
+}
+
+fn fingerprint_of(roster: &SignedRoster) -> String {
+    sign_roster_for_upload(roster, &KEY).unwrap().2
+}
+
+fn device_fingerprint(id: u128) -> String {
+    sha256_fingerprint(&[id as u8; 32])
+}
+
+impl Relay {
+    fn answer(&mut self, request: &str, body: &str) -> Option<(&'static str, serde_json::Value)> {
+        let signed = |roster: &SignedRoster| {
+            let (device_list, signature, _) = sign_roster_for_upload(roster, &KEY).unwrap();
+            serde_json::json!({
+                "device_list": device_list, "signature": signature,
+                "counter": roster.counter, "vault_key_epoch": 0,
+            })
+        };
+        let ok = |json| Some(("200 OK", json));
+        let runs_hook = !request.contains(" /devices ") && !request.contains("/login/begin");
+        // The answer is fixed first, so the hook is what happens while it travels.
+        let reply = if request.starts_with("GET /devices/roster") {
+            ok(signed(self.list.as_ref().unwrap()))
+        } else if request.starts_with("PUT /devices/roster") {
+            let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+            let stored: SignedRoster = serde_json::from_value(sent["device_list"].clone()).unwrap();
+            self.uploaded.push(stored.counter);
+            let accepted = ok(serde_json::json!({
+                "counter": stored.counter, "vault_key_epoch": 0,
+            }));
+            let next = (!self.uploads.is_empty()).then(|| self.uploads.remove(0));
+            match next {
+                None => {
+                    self.list = Some(stored);
+                    accepted
+                }
+                Some(Upload::ReplyLost) => {
+                    self.list = Some(stored);
+                    None
+                }
+                Some(Upload::Conflict(other)) => {
+                    self.list = Some(other);
+                    Some(("409 Conflict", serde_json::json!({})))
+                }
+            }
+        } else if request.starts_with("GET /devices") {
+            let devices: Vec<_> = self
+                .devices
+                .iter()
+                .map(|(id, status)| {
+                    let d = device(*id);
+                    serde_json::json!({
+                        "client_id": d.client_id, "ed25519_pub": d.ed25519_pub,
+                        "label": d.label, "status": status, "added_at": d.added_at,
+                    })
+                })
+                .collect();
+            ok(serde_json::json!({ "devices": devices }))
+        } else if request.starts_with("POST /auth/login/begin") {
+            ok(serde_json::json!({
+                "salt_enc": B64.encode(SALT), "nonce": B64.encode([1u8; 32]),
+            }))
+        } else if request.starts_with("POST /auth/login/finish") {
+            let stretch = yapstack_crypto::kdf::client_stretch(PASSWORD.as_bytes(), &SALT).unwrap();
+            let (_, master) = yapstack_crypto::kdf::split_keys(&stretch);
+            let master: [u8; 32] = master.as_slice().try_into().unwrap();
+            let wrap = wrap_vault_key(&master, &KEY, WRAP_VAULT_PW_DOMAIN).unwrap();
+            let mut json = signed(self.list.as_ref().unwrap());
+            let more = serde_json::json!({
+                "access_token": "a", "refresh_token": "r", "tenant_id": Uuid::from_u128(77),
+                "wrapped_vault_key_password": B64.encode(wrap), "salt_enc": B64.encode(SALT),
+            });
+            json.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            ok(json)
+        } else {
+            Some(("404 Not Found", serde_json::json!({})))
+        };
+        if runs_hook {
+            if let Some(mut hook) = self.meanwhile.take() {
+                hook();
+            }
+        }
+        reply
+    }
+}
+
+fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let relay = Arc::new(Mutex::new(relay));
+    let shared = relay.clone();
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let mut sock = BufReader::new(sock.unwrap());
+            let (mut request, mut length) = (String::new(), 0);
+            sock.read_line(&mut request).unwrap();
+            loop {
+                let mut line = String::new();
+                if sock.read_line(&mut line).unwrap() <= 2 {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            sock.read_exact(&mut body).unwrap();
+            let body = String::from_utf8(body).unwrap();
+            let Some((status, json)) = shared.lock().unwrap().answer(&request, &body) else {
+                continue;
+            };
+            let json = json.to_string();
+            let _ = write!(
+                sock.get_mut(),
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{json}",
+                json.len()
+            );
+        }
+    });
+    (url, relay)
+}
+
+/// Signed in on device 1, with `saved` as the last list it checked.
+fn signed_in(url: &str, saved: &SignedRoster) {
+    let session = session(url, EMAIL, saved);
+    store_session(&session).unwrap();
+    persist_account_anchor(&session).unwrap();
+}
+
+fn session(url: &str, email: &str, saved: &SignedRoster) -> Session {
+    Session {
+        server_url: url.into(),
+        email: email.into(),
+        vault_key_b64: B64.encode(KEY),
+        epoch: 0,
+        tenant_id: Uuid::from_u128(77),
+        bearer: "b".into(),
+        refresh_token: None,
+        device_fingerprint: None,
+        sync_enabled: false,
+        client_id: Uuid::from_u128(1),
+        device_sk_b64: B64.encode([1u8; 32]),
+        salt_enc_b64: Some(B64.encode(SALT)),
+        roster_counter: saved.counter as i64,
+        roster_fingerprint: Some(fingerprint_of(saved)),
+    }
+}
+
+/// What the session and the account's anchor say, in that order.
+fn saved(url: &str) -> [(i64, Option<String>); 2] {
+    let s = load_session_from_store().unwrap().unwrap();
+    let a = load_account_anchor(url, EMAIL).unwrap().unwrap();
+    [
+        (s.roster_counter, s.roster_fingerprint),
+        (a.roster_counter, a.roster_fingerprint),
+    ]
+}
+
+fn both(roster: &SignedRoster) -> [(i64, Option<String>); 2] {
+    let one = (roster.counter as i64, Some(fingerprint_of(roster)));
+    [one.clone(), one]
+}
+
+/// Another command in this app saves `roster` while a reply is on its way.
+fn another_command_saves(roster: SignedRoster) -> Option<Hook> {
+    Some(Box::new(move || {
+        let (c, fp) = (roster.counter as i64, fingerprint_of(&roster));
+        let s = update_session(|s| {
+            s.roster_counter = c;
+            s.roster_fingerprint = Some(fp);
+            s.bearer = "renewed meanwhile".into();
+        })
+        .unwrap();
+        persist_account_anchor(&s).unwrap();
+    }))
+}
+
+async fn sign_in(url: &str) -> Result<SyncStatusDto, String> {
+    sign_in_as(url, EMAIL).await
+}
+
+async fn sign_in_as(url: &str, email: &str) -> Result<SyncStatusDto, String> {
+    assert!(
+        !sync_login_begin(url.into(), email.into())
+            .await?
+            .salt_mismatch
+    );
+    sync_login_finish(PASSWORD.into()).await
+}
+
+fn served(relay: &Arc<Mutex<Relay>>) -> SignedRoster {
+    relay.lock().unwrap().list.clone().unwrap()
+}
+
+/// The name earlier versions gave an anchor: the address almost as typed and the email in ASCII
+/// lower case.
+fn earlier_name(server_url: &str, email: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(base_url(server_url).as_bytes());
+    h.update([0u8]);
+    h.update(email.to_ascii_lowercase().as_bytes());
+    let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    format!("{KEYCHAIN_ACCOUNT_ANCHOR_PREFIX}{digest}")
+}
+
+fn anchor(tenant: u128, salt: [u8; 16], saved: &SignedRoster) -> AccountAnchor {
+    AccountAnchor {
+        tenant_id: Uuid::from_u128(tenant),
+        epoch: 0,
+        salt_enc_b64: Some(B64.encode(salt)),
+        roster_counter: saved.counter as i64,
+        roster_fingerprint: Some(fingerprint_of(saved)),
+    }
+}
+
+fn store_under(name: &str, a: &AccountAnchor) {
+    store_set(name, &serde_json::to_string(a).unwrap()).unwrap();
+}
+
+/// Another valid list at the counter this device saved is refused by every command that reads
+/// one, and what was saved stays.
+#[tokio::test]
+async fn another_list_at_the_saved_counter_is_refused() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let known = list(7, &[1, 2]);
+    let mut faults = Vec::new();
+    for command in ["approve", "remove", "sign in"] {
+        let (url, relay) = serve(Relay {
+            list: Some(list(7, &[1, 2, 4])),
+            devices: vec![(3, "pending")],
+            ..Default::default()
+        });
+        signed_in(&url, &known);
+        let result = match command {
+            "approve" => sync_approve_device(device_fingerprint(3)).await,
+            "remove" => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+            _ => sign_in(&url).await,
+        };
+        let uploaded = !relay.lock().unwrap().uploaded.is_empty();
+        if result.is_ok() || uploaded || saved(&url) != both(&known) {
+            faults.push(command);
+        }
+    }
+    clear_session().unwrap();
+    assert!(faults.is_empty(), "went ahead: {faults:?}");
+}
+
+/// What is saved never goes back, whichever command finishes last.
+#[tokio::test]
+async fn a_slower_command_does_not_put_an_older_list_back() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let newer = list(9, &[1, 2, 5]);
+    let mut faults = Vec::new();
+    for command in ["approve", "remove", "sign in"] {
+        let (url, relay) = serve(Relay {
+            list: Some(list(6, &[1, 2])),
+            devices: vec![(3, "pending")],
+            ..Default::default()
+        });
+        signed_in(&url, &list(5, &[1, 2]));
+        relay.lock().unwrap().meanwhile = another_command_saves(newer.clone());
+        let _ = match command {
+            "approve" => sync_approve_device(device_fingerprint(3)).await,
+            "remove" => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+            _ => sign_in(&url).await,
+        };
+        let bearer = load_session_from_store().unwrap().unwrap().bearer;
+        if saved(&url) != both(&newer) || (command != "sign in" && bearer != "renewed meanwhile") {
+            faults.push((command, saved(&url)[0].0, saved(&url)[1].0));
+        }
+    }
+    clear_session().unwrap();
+    assert!(faults.is_empty(), "saved went back: {faults:?}");
+}
+
+/// A lost upload reply, and another device's upload that won the same counter, are ordinary:
+/// the next read finds a newer list and the command goes on.
+#[tokio::test]
+async fn a_lost_reply_or_a_concurrent_upload_moves_on() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let known = list(7, &[1, 2]);
+
+    let (url, relay) = serve(Relay {
+        list: Some(known.clone()),
+        devices: vec![(3, "pending")],
+        uploads: vec![Upload::ReplyLost],
+        ..Default::default()
+    });
+    signed_in(&url, &known);
+    assert!(sync_approve_device(device_fingerprint(3)).await.is_err());
+    assert_eq!(saved(&url), both(&known), "nothing saved without a reply");
+    sync_remove_device(device_fingerprint(2), PASSWORD.into())
+        .await
+        .unwrap();
+    assert_eq!(served(&relay).counter, 9);
+    assert_eq!(saved(&url), both(&served(&relay)));
+
+    let (url, relay) = serve(Relay {
+        list: Some(known.clone()),
+        devices: vec![(3, "pending")],
+        uploads: vec![Upload::Conflict(list(8, &[1, 2, 5]))],
+        ..Default::default()
+    });
+    signed_in(&url, &known);
+    sync_approve_device(device_fingerprint(3)).await.unwrap();
+    assert_eq!(served(&relay).counter, 9);
+    assert_eq!(saved(&url), both(&served(&relay)));
+    clear_session().unwrap();
+}
+
+/// A server restored from a backup and then changed serves another list at the saved counter.
+/// The person is told, nothing changes, and after signing in again they can take exactly that
+/// list. No other list is taken that way.
+#[tokio::test]
+async fn after_a_restore_the_person_can_take_the_servers_list() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(9, &[1, 2, 4])),
+        devices: vec![(3, "pending")],
+        ..Default::default()
+    });
+    signed_in(&url, &list(9, &[1, 2]));
+    let refused = sync_approve_device(device_fingerprint(3))
+        .await
+        .err()
+        .expect("refused");
+    assert!(refused.contains("doesn't match"), "{refused}");
+    assert!(refused.contains("sign out and sign in again"), "{refused}");
+
+    clear_session().unwrap();
+    let refused = sign_in(&url).await.err().expect("refused");
+    assert_eq!(refused, saved_list::ListRefused::Different.sentence());
+    assert!(load_session_from_store().unwrap().is_none());
+
+    // Taken only for the list it was refused for.
+    sync_accept_device_list().unwrap();
+    relay.lock().unwrap().list = Some(list(9, &[1, 2, 6]));
+    assert!(sign_in(&url).await.is_err());
+
+    relay.lock().unwrap().list = Some(list(9, &[1, 2, 4]));
+    assert!(
+        sign_in(&url).await.is_err(),
+        "refused again until accepted again"
+    );
+    sync_accept_device_list().unwrap();
+    sign_in(&url).await.unwrap();
+    assert_eq!(saved(&url), both(&list(9, &[1, 2, 4])));
+    sync_approve_device(device_fingerprint(3)).await.unwrap();
+    assert_eq!(saved(&url), both(&served(&relay)));
+    clear_session().unwrap();
+    assert!(
+        sync_accept_device_list().is_err(),
+        "nothing to accept without a refused sign-in"
+    );
+}
+
+/// An anchor saved under another spelling of the address or email is found.
+#[tokio::test]
+async fn an_anchor_under_another_spelling_is_found() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let known = list(7, &[1, 2]);
+
+    // An install that is signed in, with the anchor only under the earlier name.
+    let email = "DÉVICE-list@example.test";
+    let (url, relay) = serve(Relay {
+        list: Some(list(7, &[1, 2, 4])),
+        devices: vec![(3, "pending")],
+        ..Default::default()
+    });
+    let s = session(&url, email, &known);
+    store_session(&s).unwrap();
+    store_under(&earlier_name(&url, email), &anchor(77, SALT, &known));
+    // The session alone would allow it; the earlier anchor doesn't.
+    let mut only_session = s.clone();
+    only_session.roster_counter = 6;
+    store_session(&only_session).unwrap();
+    assert!(sync_approve_device(device_fingerprint(3)).await.is_err());
+    // It keeps working: the honest list is taken and saved under the current name.
+    relay.lock().unwrap().list = Some(known.clone());
+    sync_approve_device(device_fingerprint(3)).await.unwrap();
+    let now = load_account_anchor(&url, email).unwrap().unwrap();
+    assert_eq!(now.roster_counter, 8);
+
+    // Signed out, then signed in with other capitals and a final slash.
+    let (url, relay) = serve(Relay {
+        list: Some(list(7, &[1, 2, 4])),
+        ..Default::default()
+    });
+    signed_in(&url, &known);
+    clear_session().unwrap();
+    let refused = sign_in_as(&format!("{url}/"), "Device-List@Example.TEST")
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(refused, saved_list::ListRefused::Different.sentence());
+    relay.lock().unwrap().list = Some(list(8, &[1, 2, 4]));
+    sign_in_as(&format!("{url}/"), "Device-List@Example.TEST")
+        .await
+        .unwrap();
+    clear_session().unwrap();
+}
+
+/// The spellings of one relay and email that earlier versions saved anchors under.
+#[test]
+fn the_spellings_of_one_account() {
+    let _slot = tests::SESSION_SLOT.blocking_lock();
+    let other = [4u8; 16];
+    for (typed, email, now, now_email) in [
+        (
+            "https://Relay-A.example.COM.:443/",
+            "Ünal@Example.com",
+            "https://relay-a.example.com",
+            "ünal@example.com",
+        ),
+        (
+            "https://bücher-a.example/sync/",
+            "a@example.com",
+            "https://BÜCHER-a.example/sync",
+            "A@EXAMPLE.COM",
+        ),
+        // An install whose address has a non-ASCII capital keeps finding its anchor.
+        (
+            "https://BÜCHER-c.example",
+            "c@example.com",
+            "https://BÜCHER-c.example",
+            "c@example.com",
+        ),
+        (
+            "http://relay-b.example:80",
+            "ÉMILE@example.com",
+            "http://relay-b.example/",
+            "émile@example.com",
+        ),
+    ] {
+        saved_list::clear_account_anchor(now, now_email).unwrap();
+        store_under(
+            &earlier_name(typed, email),
+            &anchor(77, SALT, &list(1, &[1])),
+        );
+        assert!(
+            saved_list::salt_is_unexpected(now, now_email, &other).unwrap(),
+            "{typed}"
+        );
+        assert!(
+            !saved_list::salt_is_unexpected(now, now_email, &SALT).unwrap(),
+            "{typed}"
+        );
+        saved_list::clear_account_anchor(now, now_email).unwrap();
+        assert!(
+            !saved_list::salt_is_unexpected(now, now_email, &other).unwrap(),
+            "{typed}"
+        );
+    }
+}
+
+/// Two anchors for one account with different salts can't both be right: sign-in stops. A relay
+/// that was set up again has another account, with its own salt, and either is accepted.
+#[test]
+fn anchors_that_disagree() {
+    let _slot = tests::SESSION_SLOT.blocking_lock();
+    let (url, email) = ("https://anchors-disagree.example", "a@example.com");
+    let other = [4u8; 16];
+    saved_list::clear_account_anchor(url, email).unwrap();
+    store_under(
+        &earlier_name(&format!("{url}:443"), email),
+        &anchor(77, SALT, &list(1, &[1])),
+    );
+    store_under(
+        &earlier_name(&format!("{url}."), email),
+        &anchor(88, other, &list(1, &[1])),
+    );
+    assert!(!saved_list::salt_is_unexpected(url, email, &SALT).unwrap());
+    assert!(!saved_list::salt_is_unexpected(url, email, &other).unwrap());
+    assert!(saved_list::salt_is_unexpected(url, email, &[5; 16]).unwrap());
+    store_under(
+        &earlier_name(&format!("{url}/"), email),
+        &anchor(77, other, &list(1, &[1])),
+    );
+    assert!(saved_list::salt_is_unexpected(url, email, &SALT).unwrap());
+    saved_list::clear_account_anchor(url, email).unwrap();
+}
+
+/// A list signed for another account than the one the relay signs this device in to is not
+/// saved, because what it is compared with is looked up by that account.
+#[tokio::test]
+async fn a_list_for_another_account_is_refused_at_sign_in() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut elsewhere = list(1, &[1, 2]);
+    elsewhere.tenant_id = Uuid::from_u128(88);
+    let (url, relay) = serve(Relay {
+        list: Some(elsewhere),
+        ..Default::default()
+    });
+    let _ = clear_session();
+    assert!(
+        sign_in(&url).await.is_err(),
+        "nothing saved to compare with"
+    );
+    assert!(load_session_from_store().unwrap().is_none());
+
+    // The first list of an account is signed before the relay assigns the tenant.
+    let mut first = list(0, &[2]);
+    first.tenant_id = Uuid::nil();
+    relay.lock().unwrap().list = Some(first);
+    sign_in(&url).await.unwrap();
+    clear_session().unwrap();
+
+    // Only an account's first list names no tenant.
+    let mut later = list(2, &[2]);
+    later.tenant_id = Uuid::nil();
+    relay.lock().unwrap().list = Some(later);
+    assert!(sign_in(&url).await.is_err());
+
+    // Every saved anchor of the address counts for it, also one of another tenant.
+    let (url, relay) = serve(Relay {
+        list: Some(list(3, &[1, 2])),
+        ..Default::default()
+    });
+    store_under(
+        &saved_list::anchor_account_name(&url, EMAIL),
+        &anchor(88, SALT, &list(3, &[1, 2])),
+    );
+    let mut first = list(0, &[2]);
+    first.tenant_id = Uuid::nil();
+    relay.lock().unwrap().list = Some(first);
+    assert!(sign_in(&url).await.is_err());
+}
+
+/// A token renewed while a command waits for the relay is kept when the command saves.
+#[tokio::test]
+async fn a_token_renewed_meanwhile_is_kept() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for command in ["approve", "remove"] {
+        let (url, relay) = serve(Relay {
+            list: Some(list(6, &[1, 2])),
+            devices: vec![(3, "pending")],
+            ..Default::default()
+        });
+        signed_in(&url, &list(5, &[1, 2]));
+        relay.lock().unwrap().meanwhile = Some(Box::new(|| {
+            update_session(|s| s.bearer = "renewed meanwhile".into()).unwrap();
+        }));
+        let result = match command {
+            "approve" => sync_approve_device(device_fingerprint(3)).await,
+            _ => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+        };
+        assert!(result.is_ok(), "{command}");
+        let s = load_session_from_store().unwrap().unwrap();
+        assert_eq!(s.bearer, "renewed meanwhile", "{command}");
+        assert_eq!(saved(&url), both(&served(&relay)), "{command}");
+    }
+    clear_session().unwrap();
+}

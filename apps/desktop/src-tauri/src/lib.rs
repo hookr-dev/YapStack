@@ -408,6 +408,7 @@ pub fn run() {
             sync::sync_disable,
             sync::sync_remove_device,
             sync::sync_forget_account,
+            sync::sync_accept_device_list,
             sync::audio_enqueue_session,
             sync::audio_retry_failed_uploads,
             sync::sync_retry_crypto_quarantine,
