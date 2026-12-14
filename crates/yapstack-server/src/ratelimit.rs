@@ -4,10 +4,27 @@
 //! (Redis) — noted, not a v1 blocker. This gates INGESTION only, never reads.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
+
+/// The network a client address belongs to, for limits that one customer must not get around
+/// by changing address: an IPv6 address is its /64, which one customer usually gets whole and
+/// can pick any address in. IPv4 addresses, also written as IPv6, stay as they are. Anything
+/// that doesn't parse is returned unchanged.
+#[must_use]
+pub fn network_of(ip: &str) -> String {
+    match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => format!("{}/64", Ipv6Addr::from(u128::from(v6) & (u128::MAX << 64))),
+        },
+        Ok(IpAddr::V4(v4)) => v4.to_string(),
+        Err(_) => ip.to_string(),
+    }
+}
 
 /// Fixed number of allowed hits per rolling 60s window.
 struct Bucket {
@@ -91,5 +108,18 @@ mod tests {
         for _ in 0..100 {
             assert!(rl.check(ws, "9.9.9.9"));
         }
+    }
+
+    #[test]
+    fn an_ipv6_address_counts_as_its_64() {
+        assert_eq!(network_of("2001:db8:1:2::1"), "2001:db8:1:2::/64");
+        assert_eq!(
+            network_of("2001:db8:1:2:ffff:ffff:ffff:ffff"),
+            "2001:db8:1:2::/64"
+        );
+        assert_ne!(network_of("2001:db8:1:3::1"), network_of("2001:db8:1:2::1"));
+        assert_eq!(network_of("::ffff:198.51.100.7"), "198.51.100.7");
+        assert_eq!(network_of("198.51.100.7"), "198.51.100.7");
+        assert_ne!(network_of("198.51.100.8"), network_of("198.51.100.7"));
     }
 }
