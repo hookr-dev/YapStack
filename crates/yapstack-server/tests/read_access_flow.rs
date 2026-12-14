@@ -245,6 +245,7 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/devices", AnySignIn),
     ("GET", "/devices/roster", AnySignIn),
     ("PUT", "/devices/roster", ActiveOnly),
+    ("POST", "/devices/decline", ActiveOnly),
     ("POST", "/sync/push", ActiveOnly),
     ("GET", "/sync/pull", ActiveOnly),
     ("PUT", "/sync/capability", ActiveOnly),
@@ -356,6 +357,10 @@ async fn every_route_is_classified_and_content_needs_an_active_device() {
                     "device_list": roster, "signature": signature, "counter": 1,
                     "vault_key_epoch": 0, "active_devices": [waiting.id, a.owner.id]
                 })),
+            ),
+            (_, "/devices/decline") => (
+                (*route).to_string(),
+                Some(json!({ "client_id": waiting.id, "request_id": Uuid::new_v4() })),
             ),
             (_, "/sync/push") => ((*route).to_string(), Some(push_body(waiting.id, 1))),
             (_, "/sync/capability") => (

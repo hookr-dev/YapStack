@@ -445,7 +445,8 @@ pub async fn login_finish(
         bound_client = Some(pop.client_id);
         // A REVOKED device (removed by another device, §15.D) that signs in again with the
         // password re-enrols PENDING under the same identity and must be approved anew;
-        // every other existing row (pending/active) is left exactly as it is.
+        // every other existing row (pending/active) is left exactly as it is. The same goes
+        // for a DECLINED device asking again; the database clears `declined_at` (0016).
         add_waiting_device(
             &mut tx,
             (pop.client_id, row.workspace_id, row.id),
@@ -623,9 +624,11 @@ pub async fn recover(
     // and can self-approve. A REVOKED device (removed by another device, §15.D) is
     // re-enrolled PENDING but gets NO grant: the account demonstrably has an approver,
     // so the lost-only-device rationale does not apply and re-admission goes through
-    // approval. `client_id` is a GLOBAL primary key, so the conflict arm is scoped to
-    // this account (RLS is the second line, not the only one): a `client_id` enrolled
-    // under another account is refused rather than armed.
+    // approval. A DECLINED device (§15.10) does get the grant: anyone at an unlocked device
+    // can decline, and that must not keep out the holder of the code. `client_id` is a
+    // GLOBAL primary key, so the conflict arm is scoped to this account (RLS is the second
+    // line, not the only one): a `client_id` enrolled under another account is refused
+    // rather than armed.
     let mut bound_client: Option<Uuid> = None;
     if let Some(pop) = pop {
         // A10: the recovering device proves it holds its key (against the stored key if
@@ -643,7 +646,8 @@ pub async fn recover(
         let armed = sqlx::query(
             "UPDATE devices \
              SET status = CASE WHEN status = 'revoked' THEN 'pending' ELSE status END, \
-                 recovery_grant_at = CASE WHEN status = 'revoked' THEN NULL ELSE now() END, \
+                 recovery_grant_at = CASE WHEN status = 'revoked' AND declined_at IS NULL \
+                                          THEN NULL ELSE now() END, \
                  recovered_at = now() \
              WHERE client_id = $1 AND workspace_id = $2 AND user_id = $3",
         )
@@ -829,15 +833,19 @@ pub async fn refresh(
         .bind(claims.sub)
         .execute(&mut *tx)
         .await?;
-    let status: Option<(String,)> = sqlx::query_as(
-        "SELECT status FROM devices WHERE workspace_id = $1 AND client_id = $2 FOR SHARE",
+    let device: Option<(String, bool)> = sqlx::query_as(
+        "SELECT status, declined_at IS NOT NULL FROM devices \
+         WHERE workspace_id = $1 AND client_id = $2 FOR SHARE",
     )
     .bind(claims.tenant)
     .bind(claims.client_id)
     .fetch_optional(&mut *tx)
     .await?;
-    if status.is_some_and(|(s,)| s == "revoked") {
-        return Err(AppError::Unauthorized);
+    match device {
+        // Say why, for a device that was asleep when its request was declined.
+        Some((_, true)) => return Err(AppError::SignInDeclined),
+        Some((s, _)) if s == "revoked" => return Err(AppError::Unauthorized),
+        _ => {}
     }
 
     // FOR UPDATE serializes concurrent uses of the SAME token within their txs: the
