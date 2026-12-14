@@ -29,7 +29,7 @@ export function ContextPill({
 
   if (!onToggle) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/5 px-2 py-0.5 text-[9px] text-foreground">
+      <span className="inline-flex items-center gap-1 rounded-md border border-chat-bubble/30 bg-chat-bubble/5 px-2 py-0.5 text-2xs text-foreground">
         {content}
       </span>
     );
@@ -39,9 +39,9 @@ export function ContextPill({
     <button
       onClick={onToggle}
       className={cn(
-        "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[9px] transition-colors",
+        "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-2xs transition-colors",
         enabled
-          ? "border-primary/30 bg-primary/5 text-foreground"
+          ? "border-chat-bubble/30 bg-chat-bubble/5 text-foreground"
           : "border-muted-foreground/20 bg-transparent text-muted-foreground/50",
       )}
     >
