@@ -3414,7 +3414,6 @@ fn spawn_sse_subscriber(
             let Some(rt) = current_thread_rt("sync sse") else {
                 return;
             };
-            let client = reqwest::Client::new();
             let mut current_bearer = bearer;
             let mut backoff = SSE_BACKOFF_INITIAL;
             // Log only on transitions so a flapping relay does not spam the log (mirrors the
@@ -3443,12 +3442,7 @@ fn spawn_sse_subscriber(
                 // this device was removed.
                 let result = rt.block_on(async {
                     tokio::select! {
-                        r = yapstack_sync::transport::stream_wakeups(
-                            &client,
-                            &server_url,
-                            &current_bearer,
-                            on_sse_wake,
-                        ) => Some(r),
+                        r = subscribe_wakeups(&server_url, &current_bearer, on_sse_wake) => Some(r),
                         () = async {
                             while !stop.load(Ordering::SeqCst) && !REMOVED.get() {
                                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -4236,23 +4230,7 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
         RefreshFailure::Rejected("no refresh token on this session — sign in again".to_string())
     })?;
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
-    let resp = reqwest::Client::new()
-        .post(&url)
-        .timeout(TIMEOUT)
-        .json(&RefreshRequest {
-            refresh_token: refresh_token.clone(),
-        })
-        .send()
-        .await
-        // A connect/timeout failure means the relay is unreachable — NOT that the token is
-        // bad; the classification mirrors the T025 probe / transport layer (no string parse).
-        .map_err(|e| {
-            if e.is_connect() || e.is_timeout() {
-                RefreshFailure::Network(e.to_string())
-            } else {
-                RefreshFailure::Transient(e.to_string())
-            }
-        })?;
+    let resp = post_refresh(&url, refresh_token, TIMEOUT).await?;
     match classify_refresh_status(resp.status()) {
         // Clean status — decode the rotated pair and persist it before handing back the access
         // token (persist-before-use: rotation already spent the presented refresh token).
@@ -4279,6 +4257,65 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
         }
         Some(fail) => Err(fail),
     }
+}
+
+/// The client for requests the sync loop, Turn off sync and the status poll wait on: the
+/// transport's connect and read limits, so a relay that stops answering can't hold them.
+fn relay_client() -> reqwest::Client {
+    yapstack_sync::transport::client_with_limits(relay_limits())
+}
+
+#[cfg(not(test))]
+fn relay_limits() -> yapstack_sync::transport::Timeouts {
+    yapstack_sync::transport::Timeouts::default()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Shorter limits for a test on this thread.
+    static TEST_RELAY_LIMITS: std::cell::Cell<Option<yapstack_sync::transport::Timeouts>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn relay_limits() -> yapstack_sync::transport::Timeouts {
+    TEST_RELAY_LIMITS
+        .with(std::cell::Cell::get)
+        .unwrap_or_default()
+}
+
+/// The SSE wakeup stream, limited: a stream gone silent (no keep-alive within the read limit)
+/// ends, and the lane reconnects instead of waiting on it forever.
+async fn subscribe_wakeups(
+    server_url: &str,
+    bearer: &str,
+    on_wake: impl FnMut(i64),
+) -> Result<(), yapstack_sync::SyncError> {
+    yapstack_sync::transport::stream_wakeups(&relay_client(), server_url, bearer, on_wake).await
+}
+
+/// Send `POST /auth/refresh`, limited so a relay that stops answering doesn't hold the drain.
+/// `timeout` also bounds the whole request, since everyone who needs a fresh token waits on it.
+async fn post_refresh(
+    url: &str,
+    refresh_token: String,
+    timeout: Duration,
+) -> Result<reqwest::Response, RefreshFailure> {
+    relay_client()
+        .post(url)
+        .timeout(timeout)
+        .json(&RefreshRequest { refresh_token })
+        .send()
+        .await
+        // A connect/timeout failure means the relay is unreachable — NOT that the token is
+        // bad; the classification mirrors the T025 probe / transport layer (no string parse).
+        .map_err(|e| {
+            if e.is_connect() || e.is_timeout() {
+                RefreshFailure::Network(e.to_string())
+            } else {
+                RefreshFailure::Transient(e.to_string())
+            }
+        })
 }
 
 /// Classify a refresh response STATUS into the terminal-vs-transient decision (pure, so the
@@ -5974,12 +6011,8 @@ fn explain_second_account(error: String, creating: bool, had_account: bool) -> S
 /// `GET /devices` with the session bearer (§7.5 step 3).
 async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> {
     let url = format!("{}/devices", base_url(&session.server_url));
-    send_json(
-        reqwest::Client::new()
-            .get(&url)
-            .bearer_auth(&session.bearer),
-    )
-    .await
+    // Limited: Turn off sync and the status poll wait on this.
+    send_json(relay_client().get(&url).bearer_auth(&session.bearer)).await
 }
 
 /// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
@@ -8693,6 +8726,66 @@ mod tests {
         let mut off = stripped;
         off.sync_enabled = false;
         assert!(!keeps_sync_on(Some(&off), tenant, client, true));
+    }
+
+    /// A relay that accepts and never answers holds none of the requests that use
+    /// `relay_client`: the token refresh (retry next cycle, never a sign-out), the device list
+    /// that Turn off sync and the status poll wait on, and the SSE stream.
+    #[test]
+    fn a_silent_relay_holds_none_of_the_loops_requests() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
+        TEST_RELAY_LIMITS.with(|l| {
+            l.set(Some(yapstack_sync::transport::Timeouts {
+                connect: Duration::from_millis(500),
+                read: Duration::from_millis(400),
+                upload_idle: Duration::from_millis(400),
+            }));
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let limit = Duration::from_secs(20);
+        let started = std::time::Instant::now();
+        rt.block_on(async {
+            let url = format!("{base}/auth/refresh");
+            let refresh = tokio::time::timeout(limit, post_refresh(&url, "a-refresh-token".into(), Duration::from_secs(60)))
+                .await
+                .expect("the refresh waited without a limit");
+            assert!(matches!(refresh, Err(RefreshFailure::Network(_))));
+
+            let session = Session {
+                server_url: base.clone(),
+                email: "a@b.com".into(),
+                vault_key_b64: String::new(),
+                epoch: 0,
+                tenant_id: Uuid::nil(),
+                bearer: "t".into(),
+                refresh_token: None,
+                device_fingerprint: None,
+                sync_enabled: true,
+                client_id: Uuid::nil(),
+                device_sk_b64: String::new(),
+                salt_enc_b64: None,
+                roster_counter: 0,
+                roster_fingerprint: None,
+            };
+            let devices = tokio::time::timeout(limit, http_get_devices(&session))
+                .await
+                .expect("the device list waited without a limit");
+            assert!(devices.is_err());
+
+            let stream = tokio::time::timeout(limit, subscribe_wakeups(&base, "t", |_| {}))
+                .await
+                .expect("the stream waited without a limit");
+            assert!(stream.is_err());
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

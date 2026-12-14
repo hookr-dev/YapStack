@@ -30,6 +30,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # not a buffered vec) and stream the fetched blob to disk.
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = { workspace = true }
+bytes = "1"
 tempfile = { workspace = true }
 
 [build-dependencies]
