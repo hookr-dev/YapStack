@@ -4971,8 +4971,13 @@ fn spawn_drain(
 /// The folders this device records into. Read from the library rather than from
 /// `TrustedAudioDirs`, which the lane can start before.
 fn recording_dirs(app: &tauri::AppHandle, conn: &rusqlite::Connection) -> Vec<PathBuf> {
+    recording_dirs_under(conn, app.path().app_data_dir().ok())
+}
+
+/// The folders listed in the library, plus the `audio` folder in `app_data`.
+fn recording_dirs_under(conn: &rusqlite::Connection, app_data: Option<PathBuf>) -> Vec<PathBuf> {
     let mut dirs = crate::db::recorded_into(conn);
-    dirs.extend(app.path().app_data_dir().map(|dir| dir.join("audio")));
+    dirs.extend(app_data.map(|dir| dir.join("audio")));
     dirs
 }
 
@@ -5008,6 +5013,21 @@ fn queue_own_recordings(
 /// How the uploader opens a queued recording.
 fn open_for_upload(dirs: &[PathBuf]) -> impl Fn(&str, &str) -> std::io::Result<std::fs::File> + '_ {
     |path, owner| crate::own_audio::open(dirs, Path::new(path), owner)
+}
+
+/// Upload the next queued recording, opening it only from `dirs`.
+fn upload_next_recording<T: SyncTransport + ?Sized>(
+    rt: &tokio::runtime::Runtime,
+    conn: &rusqlite::Connection,
+    transport: &T,
+    ctx: &yapstack_sync::audio::AudioSealContext,
+    temp_dir: &Path,
+    dirs: &[PathBuf],
+) -> Result<yapstack_sync::audio::DrainStep, yapstack_sync::SyncError> {
+    let open = open_for_upload(dirs);
+    rt.block_on(yapstack_sync::audio::drain_one(
+        conn, transport, ctx, temp_dir, &open,
+    ))
 }
 
 /// The parts of `session_id` this device recorded. A session resumed on two devices has parts
@@ -5206,8 +5226,7 @@ fn spawn_audio_uploader(
                         }
                     }
                     let dirs = recording_dirs(&app, conn);
-                    let open = open_for_upload(&dirs);
-                    match rt.block_on(audio::drain_one(conn, &transport, &ctx, &temp_dir, &open)) {
+                    match upload_next_recording(&rt, conn, &transport, &ctx, &temp_dir, &dirs) {
                         Ok(DrainStep::Idle) => break,
                         Ok(DrainStep::Uploaded { .. }) | Ok(DrainStep::DroppedDeleted { .. }) => {
                             publish_audio_lane(conn);
@@ -12031,10 +12050,10 @@ mod recording_folder_tests {
             crate::db::recorded_into(&self.conn)
         }
 
-        /// A part row for `session` at `path`; its id is `p<n>`.
+        /// A part row for `session` at `path`, with a new id.
         fn part(&mut self, session: &str, path: &str) -> String {
             self.parts += 1;
-            let id = format!("p{}", self.parts);
+            let id = Uuid::new_v4().to_string();
             self.conn
                 .execute(
                     "INSERT OR IGNORE INTO sessions (id, title, source, status) VALUES (?1, 't', 'MicOnly', 'completed')",
@@ -12118,6 +12137,50 @@ mod recording_folder_tests {
         assert!(open(&recording, ID).is_ok());
         assert!(open(&elsewhere, ID).is_err());
         assert!(open(&recording, "22222222-2222-4222-8222-222222222222").is_err());
+    }
+
+    /// The upload loop's own step, with the folders it reads from the library and the app's
+    /// data folder: of two queued recordings it uploads only the one in a recording folder,
+    /// not one in a folder above it.
+    #[test]
+    fn the_upload_loop_uploads_only_recordings_in_the_recording_folders() {
+        let mut lib = Library::new();
+        let app_data = lib.own.parent().unwrap().join("app");
+        std::fs::create_dir_all(app_data.join("audio")).unwrap();
+        let dirs = recording_dirs_under(&lib.conn, Some(app_data.clone()));
+        yapstack_sync::audio::ensure_queue_table(&lib.conn).unwrap();
+        let mut queued = Vec::new();
+        for (n, dir) in [
+            &app_data.join("audio"),
+            &app_data,
+            &lib.own.parent().unwrap().to_path_buf(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = write(&dir.join(format!("{ID}.{n}.wav")));
+            let part = lib.part(ID, &path);
+            yapstack_sync::audio::enqueue(&lib.conn, &part, &path, ID, 0).unwrap();
+            queued.push(part);
+        }
+
+        let ctx = yapstack_sync::audio::AudioSealContext {
+            vault_key: [7; 32],
+            tenant_id: [7; 16],
+            epoch: 0,
+        };
+        let relay = yapstack_sync::transport::MockRelay::new();
+        let rt = current_thread_rt("test").unwrap();
+        let temp = lib.own.parent().unwrap().join("upload-tmp");
+        let mut uploaded = Vec::new();
+        for _ in 0..10 {
+            match upload_next_recording(&rt, &lib.conn, &relay, &ctx, &temp, &dirs).unwrap() {
+                yapstack_sync::audio::DrainStep::Idle => break,
+                yapstack_sync::audio::DrainStep::Uploaded { part_id, .. } => uploaded.push(part_id),
+                _ => {}
+            }
+        }
+        assert_eq!(uploaded, [queued[0].clone()]);
     }
 
     #[test]
