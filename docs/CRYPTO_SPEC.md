@@ -1542,9 +1542,10 @@ that is signed out, exactly as before.
   offers the same way out as the password sign-in after a relay was set up again: "The server
   was set up again" explains what it means, and "Forget this account on this device" marks
   the anchors forgotten (SYNC_SPEC §5.3, #333). Then the user pairs again. A forgotten anchor
-  of another tenant with another salt no longer stops a pairing. One with the same tenant or
-  salt is checked like any other, so a relay that only pretended to be set up again is still
-  caught.
+  is checked under the same two rules as a sign-in (§7.4 exception). A list with a device
+  that any anchor for this address and email saw removed, forgotten or not, is refused. A
+  forgotten anchor counts for a first list and for the forgotten tenant. Otherwise a forgotten
+  anchor of another tenant no longer stops a pairing.
 - **Yes** first renews the sign-in. If the relay refuses it (a password change, a removal),
   N drops the record and shows the ordinary "Sign in again" state. If the relay can't be
   reached, nothing changes: the question stays, with "Couldn't reach your sync server. Try
