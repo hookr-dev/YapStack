@@ -61,6 +61,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/login/begin", post(auth::login_begin))
         .route("/auth/login/finish", post(auth::login_finish))
         .route("/auth/refresh", post(auth::refresh))
+        .route("/auth/sign-out", post(auth::sign_out))
         .route("/auth/recover", post(auth::recover))
         .route("/auth/password", put(auth::change_password))
         // --- device authorization (§7.3/§7.4/§7.5) ---

@@ -748,6 +748,11 @@ pub async fn change_password(
     // Checked only now, and locked until commit, so a removal either waits for this change or
     // is seen by it. User, device, then the tokens below: the order every sign-in uses.
     crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
+    // A token whose sign-in has ended must not end everyone else's, a newer one included.
+    // One from an older relay names no sign-in and is let through, as before.
+    if auth.sign_in.is_some() {
+        require_live_sign_in(&mut tx, &auth).await?;
+    }
 
     match current {
         // Re-authentication: the presented current key must verify (constant time).
@@ -798,15 +803,19 @@ pub async fn change_password(
     // §4.4, is deferred): revoke
     // every OTHER device's refresh families so they must sign in again — with the new
     // password. Devices that already unwrapped the vault key keep what they hold (E2E
-    // cannot take that back); what they lose is continued relay access. The caller's own
-    // family is kept so the change does not sign this device out. A re-authenticated
-    // caller's own waiver is also cleared (a stale stamp never outlives a change).
+    // cannot take that back); what they lose is continued relay access. Only the sign-in
+    // that made the change is kept, so it does not sign this device out; the same device's
+    // other sign-ins end too. A token from an older relay names no sign-in, and then all of
+    // the calling device's are kept, as before. A re-authenticated caller's own waiver is
+    // also cleared (a stale stamp never outlives a change).
     sqlx::query(
         "UPDATE refresh_tokens SET revoked = true \
-         WHERE workspace_id = $1 AND client_id IS DISTINCT FROM $2 AND NOT revoked",
+         WHERE workspace_id = $1 AND NOT revoked \
+           AND (client_id IS DISTINCT FROM $2 OR family_id <> COALESCE($3, family_id))",
     )
     .bind(auth.tenant_id)
     .bind(auth.client_id)
+    .bind(auth.sign_in)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -914,7 +923,7 @@ pub async fn refresh(
 
     let access = st
         .jwt
-        .issue_access(claims.sub, claims.tenant, claims.client_id)
+        .issue_access(claims.sub, claims.tenant, claims.client_id, family_id)
         .map_err(|e| AppError::Internal(format!("jwt: {e}")))?;
     let refresh_token = st
         .jwt
@@ -933,6 +942,91 @@ pub async fn refresh(
         refresh_token,
         tenant_id: claims.tenant,
     }))
+}
+
+// -------------------------------------------------------------------- sign out
+
+/// `POST /auth/sign-out` — a device ends its own sign-ins. The refresh token is enough, so it
+/// also works after the access token has run out. The device stays on the account and on the
+/// signed list, and can sign in again as itself.
+///
+/// This ends the sign-in the token belongs to and this device's older ones, not a newer one:
+/// a request that was held up until the person had signed in again must not undo that.
+///
+/// The answer is always the same. A token that means nothing here has nothing to end, and a
+/// lost reply can be retried. An access token already issued runs out by itself, within 15
+/// minutes.
+pub async fn sign_out(
+    State(st): State<AppState>,
+    Json(req): Json<RefreshRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let done = Json(serde_json::json!({ "status": "ok" }));
+    let Ok(claims) = st.jwt.verify_refresh(&req.refresh_token) else {
+        return Ok(done);
+    };
+    let mut tx = db::begin_tenant_tx(&st.pool, claims.tenant).await?;
+    // User, device, tokens: the order the other sign-in routes use.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
+        .bind(claims.sub)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "SELECT 1 FROM devices WHERE workspace_id = $1 AND client_id = $2 FOR NO KEY UPDATE",
+    )
+    .bind(claims.tenant)
+    .bind(claims.client_id)
+    .execute(&mut *tx)
+    .await?;
+    // Waits for a renewal of this token that is running, so that the update below also sees
+    // the token it issued.
+    let issued_at: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT issued_at FROM refresh_tokens WHERE id = $1 AND workspace_id = $2 FOR UPDATE",
+    )
+    .bind(claims.jti)
+    .bind(claims.tenant)
+    .fetch_optional(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE refresh_tokens SET revoked = true \
+         WHERE workspace_id = $1 AND NOT revoked \
+           AND (family_id = $2 OR (client_id = $3 AND issued_at <= $4))",
+    )
+    .bind(claims.tenant)
+    .bind(claims.family)
+    .bind(claims.client_id)
+    .bind(issued_at)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(done)
+}
+
+/// Refuses an access token whose sign-in has ended: signed out, ended by a password change,
+/// or older than 30 days. Until it expires such a token still reads and syncs like any other,
+/// so only routes that must not outlast the sign-in call this. A token without a sign-in id
+/// (issued by an older relay) is refused here too; the app renews it and tries again.
+///
+/// # Errors
+/// [`AppError::Unauthorized`] when the sign-in isn't live.
+pub async fn require_live_sign_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    auth: &AuthTenant,
+) -> Result<(), AppError> {
+    let sign_in = auth.sign_in.ok_or(AppError::Unauthorized)?;
+    let (live,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM refresh_tokens \
+                        WHERE workspace_id = $1 AND family_id = $2 AND NOT revoked \
+                          AND rotated_at IS NULL AND expires_at > now())",
+    )
+    .bind(auth.tenant_id)
+    .bind(sign_in)
+    .fetch_one(&mut **tx)
+    .await?;
+    if live {
+        Ok(())
+    } else {
+        Err(AppError::Unauthorized)
+    }
 }
 
 /// Issue an access+refresh pair and persist the refresh row (new family per login).
@@ -962,7 +1056,7 @@ async fn issue_pair(
 
     let access = st
         .jwt
-        .issue_access(user_id, workspace_id, client_id)
+        .issue_access(user_id, workspace_id, client_id, family_id)
         .map_err(|e| AppError::Internal(format!("jwt: {e}")))?;
     let refresh_token = st
         .jwt

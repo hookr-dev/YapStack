@@ -129,7 +129,10 @@ async fn add_device(
     .execute(&st.pool)
     .await
     .unwrap();
-    let tok = st.jwt.issue_access(t.user, t.tenant, Some(id)).unwrap();
+    let tok = st
+        .jwt
+        .issue_access(t.user, t.tenant, Some(id), Uuid::new_v4())
+        .unwrap();
     (id, tok)
 }
 
