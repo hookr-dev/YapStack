@@ -24,12 +24,13 @@ The stack is four containers (one is a one-shot bucket initializer) wired by one
 ```sh
 cd deploy
 cp .env.example .env
-# Edit .env: set strong secrets. Generate them, e.g.:
-#   openssl rand -hex 32   # JWT_SECRET
-#   openssl rand -hex 32   # SERVER_PEPPER
-#   openssl rand -hex 24   # POSTGRES_PASSWORD / YAPSTACK_APP_PASSWORD / MINIO_ROOT_PASSWORD
+# Edit .env and fill in the five blank secrets, each from its own:
+#   openssl rand -hex 32
 docker compose up -d --build
 ```
+
+Compose won't start while one of those is blank, and the relay refuses an example value or a
+`JWT_SECRET` under 16 characters. The log of `migrate` or `server` names the setting.
 
 The server serves on `http://localhost:8080` (`YAPSTACK_HTTP_PORT`). Check health:
 
@@ -38,7 +39,7 @@ curl -s http://localhost:8080/health      # {"status":"ok"}
 curl -s http://localhost:8080/sync/info   # protocol/min-client/engine versions; NO billing_url
 ```
 
-In the desktop app, open **Settings → Sync → Set up sync** and enter your relay's
+In the desktop app, open **Settings → Sync**, choose **No, set up sync** and enter your relay's
 address on the server step (behind TLS in production, see below). The app probes it and
 tells you if it is unreachable, not a YapStack relay, or newer than this app.
 
@@ -49,7 +50,8 @@ tells you if it is unreachable, not a YapStack relay, or newer than this app.
   **client ↔ MinIO** directly via presigned URLs; they never pass through the relay,
   which only computes the signatures (pure local HMAC).
 - Email + auth verifier + KDF salts + wrapped vault keys → yes, but the wrapped keys are
-  inert without the user's password/recovery code. **Lost password + lost recovery code
+  inert without the user's password/recovery code. Anyone who gets a copy of the relay's
+  database can try passwords against it, so each account needs a strong, unique one. **Lost password + lost recovery code
   = unrecoverable data** — there is no server-side reset (true E2E).
 
 ## The `yapstack_app` (non-owner) role — RLS note
@@ -72,9 +74,9 @@ script (`deploy/postgres-init/00-yapstack-roles.sh`) creates it with `LOGIN` + t
 it can never own tables or bypass RLS.
 
 Migrations are the **only** step that needs `CREATE` on schema `public`, so they run as
-the owner. The serving role never runs DDL: `db::migrate` reads the applied-migration
-watermark and **skips** the migrator when the schema is already current, so booting as
-`yapstack_app` needs no schema privileges.
+the owner. The serving role never runs DDL: at start it only checks that every migration it
+ships has been applied, unchanged, and refuses to start if not (see
+[If the relay refuses to start](#if-the-relay-refuses-to-start)).
 
 - **Default compose:** a one-shot `migrate` service applies the schema as the DB
   **owner** (`POSTGRES_USER`), then the long-running `server` connects as the non-owner
@@ -88,21 +90,35 @@ watermark and **skips** the migrator when the schema is already current, so boot
   the login lookup can bridge the pre-tenant read.
 - **Schema upgrades:** see [Upgrading](#upgrading) below.
 
+### Replacing an example secret
+
+Earlier versions of `.env.example` came with `CHANGE-ME-…` values, and a relay still using one
+won't start after an upgrade. Nothing stored is lost. Set a new value in `.env`, then run
+`docker compose up -d`:
+
+| Setting | What changes |
+|---|---|
+| `JWT_SECRET` | every device signs in again |
+| `SERVER_PEPPER`, `MINIO_ROOT_PASSWORD`, `YAPSTACK_APP_PASSWORD` | nothing your devices notice |
+| `POSTGRES_PASSWORD` | Postgres only reads it when the database is first created, so also set it there **before** running `up`: `docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\password"'` (type the new value twice) |
+
 ## Upgrading
 
-Every relay upgrade is: **back up first**, pull the new image, run the one-shot migrate
-step as the database owner, restart the server, then update the apps.
+Every relay upgrade is: **back up first**, the database and the storage, pull the new image,
+run the one-shot migrate step as the database owner, restart the server, then update the apps.
 
 ```sh
 cd deploy
 docker compose exec -T postgres pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" > yapstack-pre-upgrade-$(date +%F).dump
-docker compose pull && docker compose build server
+# back up storage too: step 2 of the backup runbook below
+docker compose pull --ignore-buildable && docker compose build server
 docker compose run --rm migrate      # applies any new migrations as the owner
 docker compose up -d server
 ```
 
 Migrations are additive and re-run safe (sqlx records what has been applied), so a
-second `migrate` run is a no-op. What the current set adds on top of a relay that was
+second `migrate` run is a no-op. If the migrate step fails, stop there: the running relay
+isn't affected until you restart it. What the current set adds on top of a relay that was
 deployed before the device-lifecycle work:
 
 | Migration | Adds | Operator-visible effect |
@@ -112,6 +128,13 @@ deployed before the device-lifecycle work:
 | `0012` | `revoked` device state | none until someone removes a device from Settings → Sync |
 | `0013` | `login_nonces` table; **revokes every device-bound refresh token** | **every device is asked to sign in once** after the upgrade; nothing else changes on the device (its encryption key and local data are untouched) |
 | `0014` | `devices.sync_capability` + `capability_seen_at`; the per-tenant `tenant_sync_capability` floor row | none at first. Each device's pull now records the sync capability level it reports. Once a release raises the floor, devices below it are asked to update before they can sync. Deploy this before the app release that sends the level. The default `min_client_version` also becomes the prerelease floor `1.0.0-alpha.0`; set it explicitly if you want a higher minimum |
+| `0015` | `audio_objects.pending_sha256` + `pending_at` | A recording that is uploaded again stays available until the new copy has arrived. **The relay itself must be able to reach `MINIO_ENDPOINT`** (the compose default is fine), see below |
+
+From the release with `0015` on, the relay checks its own storage at `MINIO_ENDPOINT`. About a
+minute after it starts it goes back to the earlier copy of any recording whose re-upload never
+arrived, then deletes copies that were replaced more than 7 days ago. If it can't reach
+storage it deletes nothing, logs `can't check object storage`, and new copies of re-uploaded
+recordings aren't handed to other devices until it can.
 
 Two things to know about `0013`:
 
@@ -127,6 +150,46 @@ Two things to know about `0013`:
   30-day refresh tokens expire, and devices are not forced to re-sign-in.
 
 Access tokens issued before the upgrade stay valid for at most 15 minutes.
+
+### If the relay refuses to start
+
+The relay and the migrate job look up each migration they ship in the database, by number
+and contents. What you see in the log, and what to do:
+
+| Situation | What happens | What you do |
+|---|---|---|
+| New, empty database | the migrate job sets it up and logs `database migrated` | nothing |
+| Upgrade, migrate job not run yet | the relay stops with `the database is missing migration(s) 0015` | run the migrate job, then start the relay |
+| A migration with a lower number than the newest one arrives late | the same as any upgrade | the same: run the migrate job |
+| An older relay on a newer database (during an upgrade, or after going back) | it starts | nothing |
+| Two relays or migrate jobs started together | one migrates, the other waits and then finds nothing to do | nothing |
+| A migration fails half-way | it is undone, and the migrate job stops with `migration 0015 failed and was undone` and the reason. Migrations before it stay, which the previous relay doesn't mind | leave the previous relay running, fix the cause and run the migrate job again |
+| The database was migrated by an unreleased build, and that migration has changed since | the relay and the migrate job stop with `migration 0015 in this database isn't the one this relay ships`, and change nothing | go back to the build that migrated it, or restore the backup from before it and run the migrate job. For a test relay, start with an empty database |
+
+If the unreleased build had the same migration as the release, there is nothing to do.
+A relay that connects as the database owner applies missing migrations itself when it starts.
+
+### Object storage image
+
+MinIO stopped publishing images and archived its source in 2026, with published security holes
+left unfixed. Its old images can no longer be pulled, so the compose file now uses
+[Silo](https://github.com/pgsty/silo), a maintained fork of MinIO under the same licence
+(AGPL-3.0), for Intel/AMD and ARM.
+
+Nothing needs migrating. The service is still called `minio`, and the `minio-data` volume, the
+`MINIO_*` settings, the ports and the web console stay as they are. If you pointed the compose
+file at a different storage image or at S3, keep your setting.
+
+The volume is opened in place, so before this upgrade:
+
+1. Back up the storage as well as the database (step 2 of the [backup runbook](#backup-runbook)).
+2. Keep a copy of the old image if you might want to go back. It can't be downloaded again:
+   ```sh
+   docker save -o minio-old-image.tar minio/minio:latest
+   ```
+
+The image is pinned by version and digest, so `docker compose pull` never changes it by itself.
+New versions arrive with relay releases.
 
 ## Reverse proxy (TLS)
 
@@ -147,7 +210,18 @@ storage.example.com {
 Then set `MINIO_PUBLIC_ENDPOINT=https://storage.example.com` in `.env` so presigned
 audio/snapshot URLs point clients at the public MinIO hostname, and restart. Keep
 request-body limits generous on the `/audio/*` and `/snapshot/*` paths — clients upload
-**directly to MinIO**, but the presign POSTs are small.
+**directly to MinIO**, but the presign POSTs are small. `/sync/push` needs 8 MB: a long
+note goes up in one request.
+
+**Who can reach MinIO.** Devices upload and download audio straight from MinIO's API, so its
+port (`9000`) listens on every address of the host by default, including your home network.
+Without a signed URL or the root password it hands out nothing stored. If a proxy on the same
+machine fronts it, as above, set `MINIO_API_BIND=127.0.0.1` in `.env` so the proxy is the only
+way in. If your devices reach the relay over a home network with no proxy, leave it alone and
+set `MINIO_PUBLIC_ENDPOINT=http://<the host's LAN address>:9000`. MinIO's web console (`9001`)
+is only for you, so it listens on the host alone: open it there or through an SSH tunnel
+(`ssh -L 9001:127.0.0.1:9001 your-host`), or set `MINIO_CONSOLE_BIND` to another of the host's
+addresses.
 
 **Rate limiting behind the proxy.** The relay throttles `login`, `signup`, `push` and
 device pairing per client IP. Behind TLS termination it only sees the proxy's address, so it trusts the
@@ -188,19 +262,62 @@ matching MinIO objects (or vice-versa) is inconsistent.
    a bad migration.
 2. **MinIO** (encrypted audio + snapshots):
    ```sh
-   mc mirror --overwrite yap/"$MINIO_BUCKET" ./minio-backup/
+   mkdir -p minio-backup
+   docker compose run --rm --no-deps -v "$PWD/minio-backup:/backup" --entrypoint sh minio-init -c \
+     'mc alias set yap http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" &&
+      mc mirror --overwrite "yap/$MINIO_BUCKET" /backup'
    ```
+   `--no-deps` leaves the running storage alone. Without it, Compose would first replace it
+   if the compose file has changed.
 3. **Restore drill (do this monthly):** restore both into a scratch stack and confirm a
    client can log in, pull, and decrypt. A backup you have never restored is a guess.
 
+After a real restore, open YapStack on every device. Each one notices, and sends back the
+changes and recordings made since the backup. A password change, or a device added or removed
+since then, has to be done again.
+
 All backups are **already encrypted** at the content layer, but still store them
-securely: they contain the wrapped vault keys and auth verifiers.
+securely: they contain the wrapped vault keys and auth verifiers, which is enough to try
+to guess a weak password.
+
+### What restoring a backup does to connected devices
+
+Stop the relay, restore **both** the database and the storage, and only then start it again.
+Devices check their recordings as soon as it's back, and would upload everything that isn't
+there yet.
+
+Restoring takes the relay back to the moment of the backup. What happens next depends on the
+app version on each device.
+
+**Apps that recover from a restore** (the changelog entry is "Restoring your sync server from
+a backup no longer loses changes") notice it by themselves. They catch up again and send back
+the changes and recordings the relay lost. Open YapStack on every device after a restore, and
+leave it open until sync has caught up. A change is lost only if no updated device that has it
+ever syncs again.
+
+**Older apps don't notice:**
+
+- They **never send again** what the backup lost. It stays in their own library, and reaches
+  the relay only if an updated device has it too.
+- The relay gives new changes the numbers of the lost ones, so an older app can **skip other
+  devices' new changes**.
+- Sync shows **no error** and can say everything is up to date.
+
+So update the app on every device, ideally before restoring. Keep the library of any device
+that can't be updated: it may hold the only copy of a change.
+
+With any version:
+
+- Password changes, and devices added or removed since the backup, have to be done again.
+- Some devices may be asked to sign in again.
+- Use the newest backup you have. With PITR, recover to the last moment before the failure.
+- Run drills on a separate stack, as above, not over a relay in use.
 
 ## Two-device onboarding
 
-The first device creates the account (**Settings → Sync → Set up sync → Create
-account**) and must record the recovery code it is shown once. Every later device signs
-in with the same email and password (the app proves it holds its own device key at the
+The first device creates the account (**Settings → Sync → No, set up
+sync**) and must record the recovery code it is shown once. On every later device
+choose **Yes, add this computer** and sign in with the same email and password (the app proves it holds its own device key at the
 same time), then **waits for approval**: one of your existing devices shows "Approve new
 device"; compare the device fingerprint and the security code on both screens, then
 approve. Only then can the new device turn sync on. From Settings → Sync a signed-in
