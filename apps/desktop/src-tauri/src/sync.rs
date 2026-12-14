@@ -4390,6 +4390,7 @@ fn spawn_drain(
     // would race the reuse-detection family revocation (T009). Best-effort: an uploader
     // spawn failure is logged and the changeset drain still starts.
     let (audio_shutdown, audio_join) = match spawn_audio_uploader(
+        app.clone(),
         sync_db.clone(),
         server_url.clone(),
         bearer.clone(),
@@ -4967,6 +4968,91 @@ fn spawn_drain(
 
 // ----- Audio upload lane (S2 — independent background uploader) -----
 
+/// The folders this device records into. Read from the library rather than from
+/// `TrustedAudioDirs`, which the lane can start before.
+fn recording_dirs(app: &tauri::AppHandle, conn: &rusqlite::Connection) -> Vec<PathBuf> {
+    let mut dirs = crate::db::recorded_into(conn);
+    dirs.extend(app.path().app_data_dir().map(|dir| dir.join("audio")));
+    dirs
+}
+
+/// What is at `path`: a recording of `owner_id` this device uploads, nothing, or a file it
+/// doesn't, because it isn't in a folder this device records into.
+fn find_recording(dirs: &[PathBuf], path: &str, owner_id: &str) -> yapstack_sync::audio::Found {
+    use crate::own_audio::{is_named_after, locate, Place};
+    let path = Path::new(path);
+    match locate(dirs, path) {
+        Place::Own(_) if is_named_after(path, owner_id) => yapstack_sync::audio::Found::Own,
+        Place::Missing => yapstack_sync::audio::Found::Missing,
+        Place::Own(_) | Place::Elsewhere => {
+            tracing::debug!("not uploading {}", path.display());
+            yapstack_sync::audio::Found::NotOwn
+        }
+    }
+}
+
+fn is_own_recording(dirs: &[PathBuf], path: &str, owner_id: &str) -> bool {
+    find_recording(dirs, path, owner_id) == yapstack_sync::audio::Found::Own
+}
+
+/// Queue every recording of this device's that isn't uploaded yet.
+fn queue_own_recordings(
+    conn: &rusqlite::Connection,
+    dirs: &[PathBuf],
+) -> Result<yapstack_sync::audio::BackfillReport, yapstack_sync::SyncError> {
+    yapstack_sync::audio::backfill_walk(conn, |path: &str, owner: &str| {
+        find_recording(dirs, path, owner)
+    })
+}
+
+/// How the uploader opens a queued recording.
+fn open_for_upload(dirs: &[PathBuf]) -> impl Fn(&str, &str) -> std::io::Result<std::fs::File> + '_ {
+    |path, owner| crate::own_audio::open(dirs, Path::new(path), owner)
+}
+
+/// The parts of `session_id` this device recorded. A session resumed on two devices has parts
+/// of both.
+fn own_session_parts(
+    conn: &rusqlite::Connection,
+    dirs: &[PathBuf],
+    session_id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, file_path FROM session_audio_parts WHERE session_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([session_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter(|(_, path)| is_own_recording(dirs, path, session_id))
+        .collect())
+}
+
+/// The recording of dictation `dictation_id`, if this device made it.
+fn own_dictation_recording(
+    conn: &rusqlite::Connection,
+    dirs: &[PathBuf],
+    dictation_id: &str,
+) -> Option<String> {
+    conn.query_row(
+        "SELECT wav_file_path FROM dictation_history WHERE id = ?1 AND wav_file_path IS NOT NULL",
+        [dictation_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|wav| is_own_recording(dirs, wav, dictation_id))
+}
+
+/// Where a downloaded part is kept. The part id is checked first, since it's part of the
+/// file name.
+fn fetch_cache_path(db_path: &Path, part_id: &str, ext: &str) -> Result<PathBuf, String> {
+    uuid16(part_id)?;
+    Ok(fetch_cache_dir(db_path).join(format!("{part_id}.{ext}")))
+}
+
 /// Publish the current audio-lane counts to the status cell (read by `build_status_dto`).
 /// Reads are cheap sqlite `count(*)`s on the local, non-CRR queue table.
 fn publish_audio_lane(conn: &rusqlite::Connection) {
@@ -5009,6 +5095,7 @@ fn publish_audio_lane(conn: &rusqlite::Connection) {
 /// race reuse-detection, T009).
 #[allow(clippy::too_many_arguments)]
 fn spawn_audio_uploader(
+    app: tauri::AppHandle,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
@@ -5077,14 +5164,15 @@ fn spawn_audio_uploader(
             // STEPPED OVER (`skipped`) and leave the pass unmarked, so the next start retries
             // exactly those — one locked row can no longer abandon the whole walk.
             if !stop.load(Ordering::SeqCst) {
-                match audio::backfill_walk(conn, |p| std::path::Path::new(p).exists()) {
+                match queue_own_recordings(conn, &recording_dirs(&app, conn)) {
                     Ok(r) => {
-                        if r.enqueued > 0 || r.missing_file > 0 || r.skipped > 0 {
+                        if r.enqueued > 0 || r.missing_file > 0 || r.skipped > 0 || r.not_own > 0 {
                             tracing::info!(
-                                "audio backfill: examined {} part(s), enqueued {}, {} missing here, {} deferred to next start",
+                                "audio backfill: examined {} part(s), enqueued {}, {} missing here, {} outside the recording folders, {} deferred to next start",
                                 r.examined,
                                 r.enqueued,
                                 r.missing_file,
+                                r.not_own,
                                 r.skipped
                             );
                         }
@@ -5117,7 +5205,9 @@ fn spawn_audio_uploader(
                             }
                         }
                     }
-                    match rt.block_on(audio::drain_one(conn, &transport, &ctx, &temp_dir)) {
+                    let dirs = recording_dirs(&app, conn);
+                    let open = open_for_upload(&dirs);
+                    match rt.block_on(audio::drain_one(conn, &transport, &ctx, &temp_dir, &open)) {
                         Ok(DrainStep::Idle) => break,
                         Ok(DrainStep::Uploaded { .. }) | Ok(DrainStep::DroppedDeleted { .. }) => {
                             publish_audio_lane(conn);
@@ -6517,19 +6607,7 @@ pub fn audio_enqueue_session(app: tauri::AppHandle, session_id: String) -> Resul
     let conn = ad_hoc_conn(&db_path)?;
     yapstack_sync::audio::ensure_queue_table(&conn).map_err(|e| e.to_string())?;
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, file_path FROM session_audio_parts \
-             WHERE session_id = ?1 AND file_path IS NOT NULL AND file_path <> ''",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([&session_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(|e| e.to_string())?;
-    let parts: Vec<(String, String)> = rows.filter_map(Result::ok).collect();
-    drop(stmt);
+    let parts = own_session_parts(&conn, &recording_dirs(&app, &conn), &session_id)?;
 
     let mut enqueued = 0u32;
     for (part_id, file_path) in parts {
@@ -6609,15 +6687,10 @@ pub fn audio_enqueue_dictation(app: tauri::AppHandle, dictation_id: String) -> R
     let db_path = live_db_path(&app)?;
     let conn = ad_hoc_conn(&db_path)?;
     yapstack_sync::audio::ensure_queue_table(&conn).map_err(|e| e.to_string())?;
-    let wav: Option<String> = conn
-        .query_row(
-            "SELECT wav_file_path FROM dictation_history \
-             WHERE id = ?1 AND wav_file_path IS NOT NULL AND wav_file_path <> ''",
-            [&dictation_id],
-            |r| r.get(0),
-        )
-        .ok();
-    let Some(wav) = wav else { return Ok(0) };
+    let Some(wav) = own_dictation_recording(&conn, &recording_dirs(&app, &conn), &dictation_id)
+    else {
+        return Ok(0);
+    };
     // session_id == part_id (self): dictation has no owning session.
     match yapstack_sync::audio::enqueue_on_save(&conn, &dictation_id, &wav, &dictation_id) {
         Ok(true) => Ok(1),
@@ -6862,8 +6935,8 @@ pub fn audio_prepare_part(
     };
     drop(conn);
 
+    let cache_path = fetch_cache_path(&db_path, &part_id, &ext)?;
     let cache_dir = fetch_cache_dir(&db_path);
-    let cache_path = cache_dir.join(format!("{part_id}.{ext}"));
 
     // D2 step 1: a present cache file wins outright. Register the cache dir as trusted so the
     // audio-stream:// handler serves it, then hand back the path.
@@ -11906,5 +11979,197 @@ mod tests {
         );
         // Leave the global latch open so no other test in this process can be gated by it.
         note_first_drain_cycle_done();
+    }
+}
+
+#[cfg(test)]
+mod recording_folder_tests {
+    use super::*;
+
+    const ID: &str = "11111111-1111-4111-8111-111111111111";
+
+    /// A library with one recording folder (`own`) and one it doesn't record into (`other`).
+    struct Library {
+        _root: tempfile::TempDir,
+        conn: rusqlite::Connection,
+        own: PathBuf,
+        other: PathBuf,
+        parts: u32,
+    }
+
+    impl Library {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let base = root.path().canonicalize().unwrap();
+            let (own, other) = (base.join("own"), base.join("other"));
+            for dir in [&own, &other, &own.join("inner")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let conn = rusqlite::Connection::open(base.join("t.db")).unwrap();
+            for m in yapstack_schema::migrations() {
+                conn.execute_batch(m.sql).unwrap();
+            }
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS audio_save_locations (dir TEXT PRIMARY KEY, registered_at TEXT)",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO audio_save_locations (dir) VALUES (?1)",
+                [own.to_str().unwrap()],
+            )
+            .unwrap();
+            Library {
+                _root: root,
+                conn,
+                own,
+                other,
+                parts: 0,
+            }
+        }
+
+        fn dirs(&self) -> Vec<PathBuf> {
+            crate::db::recorded_into(&self.conn)
+        }
+
+        /// A part row for `session` at `path`; its id is `p<n>`.
+        fn part(&mut self, session: &str, path: &str) -> String {
+            self.parts += 1;
+            let id = format!("p{}", self.parts);
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO sessions (id, title, source, status) VALUES (?1, 't', 'MicOnly', 'completed')",
+                    [session],
+                )
+                .unwrap();
+            self.conn
+                .execute(
+                    "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, format, duration_seconds, sample_rate, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, 'wav', 1, 16000, 'now')",
+                    rusqlite::params![id, session, self.parts, path],
+                )
+                .unwrap();
+            id
+        }
+    }
+
+    fn write(path: &Path) -> String {
+        std::fs::write(path, b"audio").unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Only a recording in a folder this device records into, named after its session, is
+    /// queued at start-up, and one outside those folders keeps the walk from counting as done.
+    #[cfg(unix)]
+    #[test]
+    fn only_recordings_in_the_recording_folders_are_queued() {
+        let mut lib = Library::new();
+        let (own, other) = (lib.own.clone(), lib.other.clone());
+        let recording = write(&own.join(format!("{ID}.0.wav")));
+        write(&own.join("song.0.wav"));
+        write(&own.join("inner").join(format!("{ID}.0.wav")));
+        write(&other.join("notes.wav"));
+        write(&other.join(format!("{ID}.0.wav")));
+        std::os::unix::fs::symlink(other.join("notes.wav"), own.join(format!("{ID}.5.wav")))
+            .unwrap();
+        let first = lib.part(ID, &recording);
+        let o = own.display();
+        for (session, path) in [
+            (ID, format!("{o}/../other/notes.wav")),
+            (ID, format!("{o}/../other/{ID}.0.wav")),
+            (ID, format!("{o}/{ID}.5.wav")),
+            (ID, format!("{o}/inner/{ID}.0.wav")),
+            ("song", format!("{o}/song.0.wav")),
+            (ID, format!("{}/{ID}.0.wav", other.display())),
+            (ID, "notes.wav".to_string()),
+            (ID, format!("{o}/{ID}.9.wav")),
+        ] {
+            lib.part(session, &path);
+        }
+        lib.conn
+            .execute(
+                "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, output_action, wav_file_path) \
+                 VALUES (?1, 's', 'n', 'i', 'o', 'paste', ?2)",
+                [ID, other.join("notes.wav").to_str().unwrap()],
+            )
+            .unwrap();
+
+        let report = queue_own_recordings(&lib.conn, &lib.dirs()).unwrap();
+        assert_eq!((report.examined, report.enqueued), (10, 1));
+        assert_eq!(report.missing_file, 2, "{report:?}");
+        assert!(!report.is_complete());
+        let queued: Vec<String> = lib
+            .conn
+            .prepare("SELECT part_id FROM _yapstack_audio_upload_queue")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(queued, [first]);
+    }
+
+    #[test]
+    fn the_uploader_opens_only_recordings_in_the_recording_folders() {
+        let lib = Library::new();
+        let dirs = lib.dirs();
+        let open = open_for_upload(&dirs);
+        let recording = write(&lib.own.join(format!("{ID}.0.wav")));
+        let elsewhere = write(&lib.other.join(format!("{ID}.0.wav")));
+        assert!(open(&recording, ID).is_ok());
+        assert!(open(&elsewhere, ID).is_err());
+        assert!(open(&recording, "22222222-2222-4222-8222-222222222222").is_err());
+    }
+
+    #[test]
+    fn saving_queues_only_this_devices_parts() {
+        let mut lib = Library::new();
+        let recording = write(&lib.own.join(format!("{ID}.0.wav")));
+        let elsewhere = write(&lib.other.join(format!("{ID}.1.wav")));
+        let mine = lib.part(ID, &recording);
+        lib.part(ID, &elsewhere);
+        let parts = own_session_parts(&lib.conn, &lib.dirs(), ID).unwrap();
+        assert_eq!(parts, [(mine, recording.clone())]);
+
+        for (id, path) in [
+            (ID, &elsewhere),
+            ("33333333-3333-4333-8333-333333333333", &recording),
+        ] {
+            lib.conn
+                .execute(
+                    "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, output_action, wav_file_path) \
+                     VALUES (?1, 's', 'n', 'i', 'o', 'paste', ?2)",
+                    [id, path.as_str()],
+                )
+                .unwrap();
+        }
+        assert_eq!(own_dictation_recording(&lib.conn, &lib.dirs(), ID), None);
+        let dictation = write(&lib.own.join("44444444-4444-4444-8444-444444444444.wav"));
+        lib.conn
+            .execute(
+                "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, output_action, wav_file_path) \
+                 VALUES ('44444444-4444-4444-8444-444444444444', 's', 'n', 'i', 'o', 'paste', ?1)",
+                [&dictation],
+            )
+            .unwrap();
+        assert_eq!(
+            own_dictation_recording(
+                &lib.conn,
+                &lib.dirs(),
+                "44444444-4444-4444-8444-444444444444"
+            ),
+            Some(dictation)
+        );
+    }
+
+    #[test]
+    fn a_downloaded_part_is_named_by_its_id_only() {
+        let db = Path::new("/lib/yapstack.db");
+        assert_eq!(
+            fetch_cache_path(db, ID, "wav").unwrap(),
+            Path::new("/lib/audio-fetch-cache").join(format!("{ID}.wav"))
+        );
+        for id in ["../../notes", "notes", ""] {
+            assert!(fetch_cache_path(db, id, "wav").is_err(), "{id}");
+        }
     }
 }

@@ -116,19 +116,20 @@ async deleteSessionWav(sessionId: string, audioSaveLocation: string | null) : Pr
 }
 },
 /**
- * Deletes the listed absolute audio file paths after verifying each lives
- * in a directory the trusted-audio-dirs set knows about. Used by
- * `appStore.deleteSession` to clean up a session's parts — parts may live
- * in directories across the session's lifetime if the user changed
- * `audioSaveLocation` between recording runs, and every directory we've
- * ever written a part to is in the set.
+ * Deletes the listed recordings. Used by `appStore.deleteSession` to clean up
+ * a session's parts, which may live in several folders if the user changed
+ * `audioSaveLocation` between recording runs.
  *
- * Returns `Err(CommandError)` if any path could not be deleted, listing
- * every failed path so the caller can log/toast a useful diagnostic.
+ * Each is deleted only if it's in a folder this device records into and named
+ * after its owner.
+ *
+ * A path that leads to no recording here is skipped: the note was recorded
+ * elsewhere. Returns `Err(CommandError)` listing every recording that is
+ * still here, or may be on a disk that isn't connected, so the caller can say so.
  */
-async deleteAudioFiles(paths: string[]) : Promise<Result<null, CommandError>> {
+async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<null, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { paths }) };
+    return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { files }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -1438,6 +1439,10 @@ export type RecordingJournalEvent = { kind: "started"; source: CaptureSourceDto;
  * Found at launch: the app ended while this recording was running.
  */
 { kind: "interrupted" }
+/**
+ * A recording's file and the id of the session or dictation it belongs to.
+ */
+export type RecordingFile = { owner_id: string; path: string }
 /**
  * The workspace's sync capability levels as lane status shows them.
  */

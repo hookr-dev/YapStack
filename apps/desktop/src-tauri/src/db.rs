@@ -55,30 +55,67 @@ pub fn ensure_runtime_schema(db_path: &Path, me: Option<&str>) -> Option<Interru
     // history is ahead of schema can still pick this up. Idempotent; no-op
     // if already created.
     let _ = conn.execute(AUDIO_SAVE_LOCATIONS_DDL, []);
+    // Recordings older than that table. Only before the first sync: from then on the folders
+    // this device records into are the ones it registers itself.
+    if !db_was_crr_prepared(conn) {
+        if let Err(e) = register_recorded_dirs(conn) {
+            tracing::warn!("ensure_runtime_schema: recording folders: {e}");
+        }
+    }
 
     close_orphaned_recordings(conn, me)
+}
+
+fn register_recorded_dirs(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    if !table_exists(conn, "session_audio_parts") {
+        return Ok(());
+    }
+    let paths = conn
+        .prepare("SELECT file_path FROM session_audio_parts")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let dirs: std::collections::HashSet<&Path> =
+        paths.iter().filter_map(|p| Path::new(p).parent()).collect();
+    for dir in dirs {
+        let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        conn.execute(
+            "INSERT OR IGNORE INTO audio_save_locations (dir) VALUES (?)",
+            [canon.to_string_lossy().as_ref()],
+        )?;
+    }
+    Ok(())
 }
 
 /// Records `dir` in `audio_save_locations`. Called at recording start with
 /// the resolved audio-output directory so reconciliation can scan it on
 /// next startup even if the run dies before any `session_audio_parts` row
-/// is committed. Best-effort: failures are logged and ignored.
+/// is committed.
+///
+/// This table is the list of folders this device records into. If writing it fails, the
+/// recording still plays until the app quits; after a restart its recordings don't play,
+/// show or back up, and deleting their note leaves them, until a later recording there
+/// registers the folder. So a failure is logged as an error.
 pub fn register_audio_save_location(db_path: &Path, dir: &Path) {
     let _turn = WriteTurnstile::process().acquire();
     if !db_path.exists() {
         return;
     }
-    let Ok(managed) = crate::db_service::open_managed(db_path) else {
-        return;
-    };
-    let conn = managed.conn();
-    // Should already exist via ensure_runtime_schema; create if not.
-    let _ = conn.execute(AUDIO_SAVE_LOCATIONS_DDL, []);
-    let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let _ = conn.execute(
-        "INSERT OR IGNORE INTO audio_save_locations (dir) VALUES (?)",
-        rusqlite::params![canon.to_string_lossy().as_ref()],
-    );
+    let registered = crate::db_service::open_managed(db_path).and_then(|managed| {
+        let conn = managed.conn();
+        conn.execute(AUDIO_SAVE_LOCATIONS_DDL, [])?;
+        let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        conn.execute(
+            "INSERT OR IGNORE INTO audio_save_locations (dir) VALUES (?)",
+            rusqlite::params![canon.to_string_lossy().as_ref()],
+        )
+    });
+    if let Err(e) = registered {
+        tracing::error!(
+            "couldn't add {} to the recording folders: {e}; after a restart its recordings \
+             won't play or back up until the next recording there",
+            dir.display()
+        );
+    }
 }
 
 /// Flat liveness threshold (LIVE_SESSION_STATE.md D5 / resolved Q2). A
@@ -102,8 +139,16 @@ const RECORDING_STALE_THRESHOLD_MINUTES: i64 = 3;
 /// peer's stale-at-receiver live row and LWW-propagate `'completed'` back after
 /// re-enrollment. The DB-level check cannot be fooled that way
 /// (LIVE_SESSION_STATE.md "Sweep rules — interim").
+///
+/// A failed check counts as prepared: every caller is then the more careful.
 fn db_was_crr_prepared(conn: &rusqlite::Connection) -> bool {
-    table_exists(conn, "sessions__crsql_clock")
+    let found = conn
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions__crsql_clock'")
+        .and_then(|mut stmt| stmt.exists([]));
+    found.unwrap_or_else(|e| {
+        tracing::warn!("checking whether the library has synced: {e}");
+        true
+    })
 }
 
 /// Production boot-sweep entry (LIVE_SESSION_STATE.md D1-final, "Sweep rules — final",
@@ -409,9 +454,9 @@ fn mint_part_id_error(msg: &str) -> rusqlite::Error {
     )
 }
 
-/// Returns canonicalized parent directories of every `session_audio_parts.file_path`,
-/// always including `$APP_DATA_DIR/audio` as the seed. Used to bootstrap the
-/// trusted-audio-dirs set at startup.
+/// Returns the canonicalized directories this device records into: `$APP_DATA_DIR/audio`
+/// and every `audio_save_locations` row. Used to bootstrap the trusted-audio-dirs set at
+/// startup.
 pub fn list_audio_part_directories(db_path: &Path, app_audio_dir: &Path) -> Vec<PathBuf> {
     use std::collections::HashSet;
     let mut out: HashSet<PathBuf> = HashSet::new();
@@ -426,35 +471,33 @@ pub fn list_audio_part_directories(db_path: &Path, app_audio_dir: &Path) -> Vec<
     let Ok(managed) = crate::db_service::open_managed(db_path) else {
         return out.into_iter().collect();
     };
-    let conn = managed.conn();
-    if let Ok(mut stmt) = conn
-        .prepare("SELECT DISTINCT file_path FROM session_audio_parts WHERE file_path IS NOT NULL")
-    {
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-            for path in rows.flatten() {
-                if let Some(parent) = Path::new(&path).parent() {
-                    let canon =
-                        std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-                    out.insert(canon);
-                }
-            }
-        }
-    }
-    // `audio_save_locations` is registered at recording start and persists
-    // even when no part row landed (crash between finalize and INSERT, or
-    // a brand-new custom dir whose first run has not yet committed). It
-    // closes the gap where reconciliation would otherwise never visit a
-    // newly-chosen audioSaveLocation.
-    if let Ok(mut stmt) = conn.prepare("SELECT dir FROM audio_save_locations") {
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
-            for dir in rows.flatten() {
-                let p = Path::new(&dir);
-                let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                out.insert(canon);
-            }
-        }
-    }
+    out.extend(recorded_into(managed.conn()));
     out.into_iter().collect()
+}
+
+/// The folders in `audio_save_locations`, from a fresh connection.
+pub fn saved_audio_locations(db_path: &Path) -> Vec<PathBuf> {
+    match crate::db_service::open_managed(db_path) {
+        Ok(managed) => recorded_into(managed.conn()),
+        Err(e) => {
+            tracing::warn!("reading the recording folders: {e}");
+            Vec::new()
+        }
+    }
+}
+
+/// The canonicalized `audio_save_locations`. Recording start registers a folder before it
+/// writes there, so this covers a run that died before its part row was committed.
+pub(crate) fn recorded_into(conn: &rusqlite::Connection) -> Vec<PathBuf> {
+    let Ok(mut stmt) = conn.prepare("SELECT dir FROM audio_save_locations") else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.flatten()
+        .map(|dir| std::fs::canonicalize(&dir).unwrap_or_else(|_| PathBuf::from(dir)))
+        .collect()
 }
 
 /// Walks each trusted dir for filenames matching `{session_id}.{part_index}.{wav|mp3}`
@@ -485,6 +528,11 @@ pub fn reconcile_audio_parts(db_path: &Path, dirs: &[PathBuf]) {
             let Some((session_id, part_index, format)) = parse_part_filename(&name) else {
                 continue;
             };
+            // Only the app's ids name recordings: a file of the person's own could be named
+            // like `song.2.wav`.
+            if !crate::own_audio::is_id(session_id) {
+                continue;
+            }
             // Skip if (session_id, part_index) already exists.
             let exists: bool = conn
                 .query_row(
@@ -742,6 +790,39 @@ mod tests {
     }
 
     #[test]
+    fn reconcile_adds_only_files_named_by_an_id() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        for m in migrations() {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        let folder = dir.path().join("Music");
+        std::fs::create_dir(&folder).unwrap();
+        for (session, file) in [
+            ("song", "song.2.wav".to_string()),
+            (ID, format!("{ID}.0.wav")),
+        ] {
+            std::fs::write(folder.join(file), b"x").unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, title, source, status) VALUES (?1, 't', 'MicOnly', 'completed')",
+                [session],
+            )
+            .unwrap();
+        }
+        reconcile_audio_parts(&db_path, &[folder]);
+        let added: Vec<String> = conn
+            .prepare("SELECT session_id FROM session_audio_parts")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(added, [ID]);
+    }
+
+    #[test]
     fn parse_part_filename_accepts_session_index_format() {
         let (sid, idx, fmt) = parse_part_filename("abc-def-123.0.wav").unwrap();
         assert_eq!(sid, "abc-def-123");
@@ -773,7 +854,7 @@ mod tests {
         }
         conn.execute(
             "INSERT INTO sessions (id, title, source, status) \
-             VALUES ('sess-x', 't', 'MicOnly', 'completed')",
+             VALUES ('11111111-1111-4111-8111-111111111111', 't', 'MicOnly', 'completed')",
             [],
         )
         .unwrap();
@@ -783,7 +864,7 @@ mod tests {
         // standalone audio dir so reconciliation can find it.
         let audio_dir = dir.path().join("audio");
         std::fs::create_dir_all(&audio_dir).unwrap();
-        let wav_path = audio_dir.join("sess-x.0.wav");
+        let wav_path = audio_dir.join("11111111-1111-4111-8111-111111111111.0.wav");
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: 16_000,
@@ -802,7 +883,7 @@ mod tests {
         let (count, dur, sr): (i64, f64, i64) = conn
             .query_row(
                 "SELECT COUNT(*), MAX(duration_seconds), MAX(sample_rate) \
-                 FROM session_audio_parts WHERE session_id = 'sess-x'",
+                 FROM session_audio_parts WHERE session_id = '11111111-1111-4111-8111-111111111111'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -815,7 +896,7 @@ mod tests {
         reconcile_audio_parts(&db_path, std::slice::from_ref(&audio_dir));
         let count2: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM session_audio_parts WHERE session_id = 'sess-x'",
+                "SELECT COUNT(*) FROM session_audio_parts WHERE session_id = '11111111-1111-4111-8111-111111111111'",
                 [],
                 |r| r.get(0),
             )
@@ -847,7 +928,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO sessions (id, title, source, status) \
-             VALUES ('orphan', 't', 'MicOnly', 'completed')",
+             VALUES ('22222222-2222-4222-8222-222222222222', 't', 'MicOnly', 'completed')",
             [],
         )
         .unwrap();
@@ -858,7 +939,7 @@ mod tests {
         register_audio_save_location(&db_path, &custom_dir);
 
         // Simulated orphan: file exists, no part row.
-        let wav_path = custom_dir.join("orphan.0.wav");
+        let wav_path = custom_dir.join("22222222-2222-4222-8222-222222222222.0.wav");
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: 16_000,
@@ -885,7 +966,7 @@ mod tests {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         let count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM session_audio_parts WHERE session_id = 'orphan'",
+                "SELECT COUNT(*) FROM session_audio_parts WHERE session_id = '22222222-2222-4222-8222-222222222222'",
                 [],
                 |r| r.get(0),
             )
@@ -894,6 +975,49 @@ mod tests {
             count, 1,
             "orphan in registered custom dir must be recovered"
         );
+    }
+
+    /// Before the first sync every row was recorded here, so its folder is one this device
+    /// records into. From then on only the folders it registers itself count.
+    #[test]
+    fn rows_name_recording_folders_only_until_the_first_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        for m in migrations() {
+            conn.execute_batch(m.sql).unwrap();
+        }
+        let record_into = |name: &str| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            conn.execute(
+                "INSERT INTO sessions (id, title, source, status) \
+                 VALUES (?1, 't', 'MicOnly', 'completed')",
+                [name],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, \
+                 format, duration_seconds, sample_rate, created_at) \
+                 VALUES (?1, ?1, 0, ?2, 'wav', 1, 16000, datetime('now'))",
+                [name, folder.join("a.0.wav").to_string_lossy().as_ref()],
+            )
+            .unwrap();
+            folder.canonicalize().unwrap()
+        };
+        let audio = dir.path().join("audio");
+        let folders = || {
+            ensure_runtime_schema(&db_path, None);
+            list_audio_part_directories(&db_path, &audio)
+        };
+
+        let before = record_into("before");
+        assert!(folders().contains(&before));
+        mark_crr_prepared(&conn);
+        let after = record_into("after");
+        let now = folders();
+        assert!(!now.contains(&after), "{now:?}");
+        assert!(now.contains(&before), "{now:?}");
     }
 
     #[test]

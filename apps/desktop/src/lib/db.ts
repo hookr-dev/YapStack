@@ -1,6 +1,7 @@
 import Database, { type DbConnection } from "./db-backend";
 import { log } from "./logger";
 import { commands } from "./tauri";
+import type { RecordingFile } from "./types";
 import { stripHtml } from "./utils";
 import { enqueueAudioForDictation } from "./sync";
 import type { ModelRef } from "./ai";
@@ -1005,15 +1006,14 @@ export async function listSessionAudioParts(
 }
 
 /**
- * Returns every `file_path` registered in `session_audio_parts`. Used by
+ * Returns every recording registered in `session_audio_parts`. Used by
  * bulk-delete flows to avoid an N+1 of `listSessionAudioParts` per session.
  */
-export async function listAllAudioPartPaths(): Promise<string[]> {
+export async function listAllAudioPartFiles(): Promise<RecordingFile[]> {
   const db = await getReadyDb();
-  const rows = await db.select<{ file_path: string }[]>(
-    "SELECT file_path FROM session_audio_parts",
+  return await db.select<RecordingFile[]>(
+    "SELECT session_id AS owner_id, file_path AS path FROM session_audio_parts",
   );
-  return rows.map((r) => r.file_path);
 }
 
 export async function insertAudioPart(part: DbAudioPart): Promise<void> {
