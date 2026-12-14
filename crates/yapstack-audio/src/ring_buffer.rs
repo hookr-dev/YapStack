@@ -40,6 +40,8 @@ pub struct AudioRingBuffer {
     sample_rate: u32,
     channels: u16,
     silence_fill: OnceLock<SilenceFill>,
+    stream_restarts: AtomicUsize,
+    stream_start: AtomicUsize,
 }
 
 /// Manual `Debug` impl that prints buffer metadata only — never the sample
@@ -101,6 +103,8 @@ impl AudioRingBuffer {
             sample_rate,
             channels,
             silence_fill: OnceLock::new(),
+            stream_restarts: AtomicUsize::new(0),
+            stream_start: AtomicUsize::new(0),
         }
     }
 
@@ -345,6 +349,21 @@ impl AudioRingBuffer {
 
     fn whole_frames(&self, samples: usize) -> usize {
         samples - samples % self.channels as usize
+    }
+
+    /// Call while the stream is stopped, before another one starts writing to
+    /// this buffer. What follows was captured after a gap.
+    pub fn mark_stream_restart(&self) {
+        let pos = self.write_pos.load(Ordering::Acquire);
+        self.stream_start.store(pos, Ordering::Relaxed);
+        self.stream_restarts.fetch_add(1, Ordering::Release);
+    }
+
+    /// How many restarts this buffer has seen, and where the audio of the
+    /// newest stream begins.
+    pub fn stream_restarts(&self) -> (usize, usize) {
+        let count = self.stream_restarts.load(Ordering::Acquire);
+        (count, self.stream_start.load(Ordering::Relaxed))
     }
 
     // --- Consumer API (app thread, may allocate) ---
