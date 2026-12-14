@@ -1,55 +1,69 @@
-# Local LLM setup (llama.cpp, LM Studio, Ollama)
+# Run AI on this computer (Ollama, LM Studio, llama.cpp)
 
-YapStack's AI chat can talk to any OpenAI-compatible local server. Point the custom provider at your server's base URL and you're done — no cloud account, no key, fully offline.
+YapStack can use a model server running on your own computer for chat, AI actions, dictation AI rewrite and live insights. Nothing you send it leaves the computer, and you don't need an account or a key.
 
-## llama.cpp (`llama-server`)
+Settings → AI lists Ollama, LM Studio and llama.cpp as providers. Each one shows **On this computer**, so you can tell at a glance that its requests stay local. A cloud provider shows **Sent to** and the account name instead.
 
-### Install
+## Connect a local server
 
-macOS: `brew install llama.cpp`. Other platforms: build from source at [github.com/ggerganov/llama.cpp](https://github.com/ggerganov/llama.cpp).
+1. Start the server (see below) and load a model.
+2. Open **Settings → AI** and press **Connect** on its row.
+3. YapStack looks for the server at its usual address and lists its models. If the server answers, it's connected and turned on.
+4. In the **Use it** step, pick the **Default model**. Chat and every AI feature use it unless you choose another model for that feature.
 
-### Pick a model
+If your server runs on a different port or on another machine, open **Advanced** in the Connect dialog and change the address before you press Connect.
 
-For chat + YapStack's tool actions (rename note, save to notes, pin), use a model whose chat template supports tool calls:
+| Server | Usual address |
+|---|---|
+| Ollama | `http://127.0.0.1:11434/v1` |
+| LM Studio | `http://127.0.0.1:1234/v1` |
+| llama.cpp (`llama-server`) | `http://127.0.0.1:8080/v1` |
 
-- Qwen2.5-7B-Instruct
-- Llama-3.1-8B-Instruct
-- Mistral-Nemo-Instruct
+Any other server that speaks the OpenAI API (vLLM, for example) works through **Custom server**. Enter its address, and its key if it needs one.
 
-Grab the GGUF from Hugging Face. A Q4_K_M quant is a good starting point on Apple Silicon.
+## Ollama
 
-### Start the server
+Install Ollama from [ollama.com](https://ollama.com), then pull a model:
+
+```
+ollama pull llama3.1
+```
+
+Ollama runs in the background once it's installed. The model id YapStack shows is the Ollama tag, such as `llama3.1`.
+
+## LM Studio
+
+Download a model in LM Studio, load it, and start the local server from the Developer tab. YapStack lists every model the server has loaded.
+
+## llama.cpp
+
+Install it (`brew install llama.cpp` on macOS, or build it from [github.com/ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp)), download a GGUF model from Hugging Face, and start the server:
 
 ```
 llama-server -m /path/to/model.gguf -c 8192 --jinja --host 127.0.0.1 --port 8080
 ```
 
-- `--jinja` is the critical flag — enables proper chat templating including tool calls. Without it, tool actions in YapStack won't fire.
-- `-c 8192` gives you enough context for most transcripts. Raise for longer sessions if your model supports it.
-- Metal acceleration is on by default on macOS.
+- `--jinja` turns on the model's chat template, including tool calls. Without it, chat works but YapStack's tool actions (rename a note, save to notes, pin) don't run.
+- `-c 8192` is enough context for most transcripts. Raise it for long sessions if the model supports it.
 
-### Configure YapStack
+## Choosing a model
 
-Settings → AI:
+Tool actions in chat need a model whose chat template supports tool calls, such as Qwen2.5-7B-Instruct, Llama-3.1-8B-Instruct or Mistral-Nemo-Instruct. A Q4_K_M quant is a good start on Apple Silicon.
 
-1. Provider: **Custom**
-2. Base URL: `http://127.0.0.1:8080/v1`
-3. API Key: leave blank
-4. Click **Fetch Models from Server** → pick your model from the dropdown (or type it manually)
-5. Click **Test Connection** — should say "Connected successfully"
+For dictation AI rewrite, a smaller model answers faster. Pick it on the slot in **Settings → Dictation**, or set **Dictation AI rewrite** under **Settings → AI → Models**.
 
-## LM Studio
+## Turning a provider off
 
-LM Studio exposes an OpenAI-compatible server at `http://localhost:1234/v1` by default. Load a model in the UI, start the server, then configure YapStack with that URL.
+The switch on a provider's row turns it off without removing it. Its address and model list stay, and any feature set to one of its models shows **Unavailable** until you turn it back on or pick another model. YapStack never quietly switches that feature to a different provider.
 
-## Ollama
+## When something goes wrong
 
-Ollama serves an OpenAI-compatible endpoint at `http://localhost:11434/v1`. `ollama pull llama3.1`, then point the custom provider at that URL. Model name is the Ollama tag (e.g., `llama3.1`).
+The provider's row shows its status, and the Connect dialog says what failed:
 
-## Troubleshooting
+- **Can't reach 127.0.0.1:11434. Is Ollama running?** The server isn't running, or it listens on a different port. Start it, or change the address under Advanced, then press **Try again**.
+- **… didn't answer like an OpenAI-compatible server.** Something answered at that address, but not with a model list. Check that the address ends in `/v1`.
+- **… took too long to answer.** The server is busy, often while it loads a model. Wait and try again.
+- **Chat works but tool actions never run.** The model's chat template doesn't support tool calls, or `llama-server` is missing `--jinja`. Try another model from the list above.
+- **Answers are slow.** Try a smaller model or a smaller quant (Q4_K_M → Q3_K_M), and check that GPU acceleration is on (Metal on macOS, CUDA on Linux and Windows).
 
-- **Test Connection fails with "fetch failed" or "ECONNREFUSED"** — server isn't running, wrong port, or bound to a different interface. Check the server is up and listening on the host/port you entered.
-- **Chat works but tool actions never fire** — the model's chat template doesn't support tool calling, or you forgot `--jinja` on `llama-server`. Try a different model (see list above) or restart with `--jinja`.
-- **Responses are very slow** — try a smaller model, a more aggressive quant (Q4_K_M → Q3_K_M), or make sure GPU acceleration is active (Metal on macOS, CUDA on Linux/Windows).
-- **"HTTP 404" from Fetch Models** — your server doesn't expose `/v1/models`. You can still type the model name manually; this only disables the picker.
-- **Ollama tool calls don't work** — Ollama's OpenAI-compat layer has limited tool-calling support depending on model. llama.cpp with `--jinja` is the most reliable.
+To check a provider again later, open its row's menu and choose **Test**.

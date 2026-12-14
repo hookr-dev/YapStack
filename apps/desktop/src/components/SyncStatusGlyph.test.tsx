@@ -45,7 +45,7 @@ function baseStatus(over: Partial<SyncStatus> = {}): SyncStatus {
     pendingEntries: 0,
     pendingBytes: 0,
     ackedThisSession: 0,
-    lastSuccess: null,
+    lastSuccess: new Date().toISOString(),
     pullBehind: 0,
     cryptoQuarantined: 0,
     audioUploadOutstanding: 0,
@@ -168,40 +168,40 @@ describe("SyncStatusGlyph — icon + tone per state", () => {
     expect(container.querySelector(".bg-current")).toBeTruthy();
   });
 
-  it("auth expired → CloudAlert, amber", async () => {
+  it("auth expired → CloudAlert, attention ink", async () => {
     seed({ status: baseStatus({ phase: "auth_expired" }) });
     const { container } = await renderSettled();
     const icon = container.querySelector(".lucide-cloud-alert");
     expect(icon).toBeTruthy();
-    expect(icon).toHaveClass("text-amber-600");
+    expect(icon).toHaveClass("text-foreground");
   });
 
-  it("unreachable relay → CloudOff, amber", async () => {
+  it("unreachable relay → CloudOff, attention ink", async () => {
     seed({
       status: baseStatus(),
-      conn: { kind: "unreachable", raw: "connection refused" },
+      conn: { kind: "unreachable", raw: "error sending request for url (https://relay.example.com/sync/info): client error (Connect): tcp connect error: Connection refused (os error 61)" },
     });
     const { container } = await renderSettled();
     const icon = container.querySelector(".lucide-cloud-off");
     expect(icon).toBeTruthy();
-    expect(icon).toHaveClass("text-amber-600");
+    expect(icon).toHaveClass("text-foreground");
   });
 
-  it("caught-up WITH unreadable changesets → CloudAlert, amber, never animates (the FINDING)", async () => {
+  it("caught-up WITH unreadable changesets → CloudAlert, attention ink, never animates (the FINDING)", async () => {
     // §11.3 crypto-quarantine honesty: a caught-up device with undecryptable peer changesets
-    // must render the amber cloud-alert warning, NEVER the plain-green CloudCheck.
+    // must render the cloud-alert warning, NEVER the plain-green CloudCheck.
     seed({ status: baseStatus({ phase: "connected", pendingEntries: 0, cryptoQuarantined: 2 }) });
     const { container } = await renderSettled();
     const icon = container.querySelector(".lucide-cloud-alert");
     expect(icon).toBeTruthy();
-    expect(icon).toHaveClass("text-amber-600");
+    expect(icon).toHaveClass("text-foreground");
     expect(icon).not.toHaveClass("animate-spin");
     // Categorically not the green up-to-date glyph.
     expect(container.querySelector(".lucide-cloud-check")).toBeNull();
   });
 
   it("error → CloudAlert, destructive, never animates", async () => {
-    seed({ status: baseStatus({ phase: "error", lastError: "boom" }) });
+    seed({ status: baseStatus({ phase: "error", lastError: 'relay error 500: {"code":"internal","message":"internal error"}' }) });
     const { container } = await renderSettled();
     const icon = container.querySelector(".lucide-cloud-alert");
     expect(icon).toBeTruthy();
@@ -214,7 +214,7 @@ describe("SyncStatusGlyph — device approval ceremony", () => {
   const self = { fingerprint: "SELF", isSelf: true, pending: false, label: null, platform: null };
   const peer = { fingerprint: "PEER", isSelf: false, pending: true, label: "Laptop", platform: null };
 
-  it("a peer requesting access → MonitorSmartphone, amber, plus a persistent toast with a Review action", async () => {
+  it("a peer requesting access → MonitorSmartphone, attention ink, plus a persistent toast with a Review action", async () => {
     const setSettingsRequest = vi.fn();
     const navigateTo = vi.fn();
     seed({ status: baseStatus({ roster: [self, peer] }) });
@@ -222,7 +222,7 @@ describe("SyncStatusGlyph — device approval ceremony", () => {
     const { container } = await renderSettled();
     const icon = container.querySelector(".lucide-monitor-smartphone");
     expect(icon).toBeTruthy();
-    expect(icon).toHaveClass("text-amber-600");
+    expect(icon).toHaveClass("text-foreground");
 
     expect(toast).toHaveBeenCalledWith(
       "A new device is requesting access",
