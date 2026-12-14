@@ -777,6 +777,14 @@ pub async fn refresh(
 
     let mut tx = db::begin_tenant_tx(&st.pool, claims.tenant).await?;
 
+    // The user row first, before the token row. The new token's foreign key takes this lock
+    // anyway; taken later, a renewal would hold its token row and wait for a password change
+    // that holds the user row and waits for the token row.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE")
+        .bind(claims.sub)
+        .execute(&mut *tx)
+        .await?;
+
     // FOR UPDATE serializes concurrent uses of the SAME token within their txs: the
     // row lock is taken here and held to commit alongside the rotate/revoke below.
     // Two concurrent uses of a still-fresh token can no longer both read

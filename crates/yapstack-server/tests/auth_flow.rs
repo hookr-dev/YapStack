@@ -2303,3 +2303,74 @@ async fn finding2_get_devices_status_is_relay_mutable_unsigned_membership_source
          vault-signed roster (finding #2)"
     );
 }
+
+/// A renewal takes the user row before its token row, so that a password change, which holds
+/// the user row and then revokes tokens, can't deadlock with it.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_renewal_waits_for_the_user_row_before_it_holds_its_token() {
+    let st = setup().await;
+    let pool = st.pool.clone();
+    let app = build_router(st);
+    let email = format!("renew-{}@example.com", uuid::Uuid::new_v4());
+    let salt_enc = [0x22u8; 16];
+    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body(&email, &salt_enc, &auth_key),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let refresh = body_json(resp).await["refresh_token"].clone();
+
+    // As a password change does: the user row, held.
+    let mut held = pool.begin().await.unwrap();
+    let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(&mut *held)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE email = $1 FOR UPDATE")
+        .bind(&email)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let renew = post(&app, "/auth/refresh", json!({ "refresh_token": refresh }));
+    let check = async {
+        let mut queued = false;
+        for _ in 0..500 {
+            let (n,): (i64,) = sqlx::query_as(
+                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if n > 0 {
+                queued = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(queued, "the renewal didn't wait for the user row");
+        // Then a password change could take the token row next.
+        let mut tx = pool.begin().await.unwrap();
+        let free = sqlx::query(
+            "SELECT 1 FROM refresh_tokens t JOIN users u ON u.id = t.user_id \
+             WHERE u.email = $1 FOR UPDATE OF t NOWAIT",
+        )
+        .bind(&email)
+        .execute(&mut *tx)
+        .await
+        .is_ok();
+        tx.rollback().await.unwrap();
+        held.commit().await.unwrap();
+        free
+    };
+    let (resp, free) = tokio::join!(renew, check);
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        free,
+        "the renewal held its token row while it waited for the user row"
+    );
+}
