@@ -108,6 +108,17 @@ export interface DeviceRosterEntry {
    *  and also for pulls the relay refused, so show it only through
    *  {@link formatDeviceLastSeen}. Null when the relay has none. */
   lastSeen?: string | null;
+  /** A waiting device's request, which Decline names (CRYPTO_SPEC §15.10). */
+  requestId?: string | null;
+  /** Decline is offered for this device: it waits, the Relay can decline, and the device
+   *  list this device saved doesn't already list it. */
+  canDecline?: boolean;
+}
+
+/** A device that appeared on a checked device list since the one before (§15.9). */
+export interface AddedDevice {
+  name: string;
+  fingerprint: string;
 }
 
 /** Devices other than this one that are awaiting approval (§7.5) — the approving side's
@@ -181,6 +192,10 @@ export interface SyncStatus {
   /** This device was removed from the account by another device (§15.D): its sign-in is
    *  dying and writes are refused. Optional so older status snapshots read as false. */
   removed?: boolean;
+  /** This device waited to join, and another device declined it (§15.10). */
+  declined?: boolean;
+  /** Devices added to the account since this device last checked, until dismissed (§15.9). */
+  addedDevices?: AddedDevice[];
   /** ADR 0006 §5: a sync capability notice for lane status. Optional so older status
    *  snapshots read as none. */
   capabilityNotice?: SyncCapabilityNotice | null;
@@ -374,6 +389,14 @@ export const syncCommands = {
     invoke("sync_approve_device", { fingerprint }),
 
   signOut: (): Promise<void> => invoke("sync_sign_out"),
+
+  /** Decline a waiting device's request to join, naming the request that was shown. */
+  declineDevice: (fingerprint: string, requestId: string): Promise<SyncStatus> =>
+    invoke("sync_decline_device", { fingerprint, requestId }),
+
+  /** Dismiss the notice that a device was added. */
+  dismissAddedDevice: (fingerprint: string): Promise<void> =>
+    invoke("sync_dismiss_added_device", { fingerprint }),
 
   /** Remove another device from the account by fingerprint (§15.D): re-signs the roster
    *  without it and revokes its relay access. Never this device. */

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { AlertTriangle, Plus } from "lucide-react";
+import { AlertTriangle, MonitorSmartphone, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,6 +27,59 @@ import { platformName } from "./sync-page";
 
 const deviceName = (device: DeviceRosterEntry) => device.label ?? "Unnamed device";
 
+/// Devices added to the account on another device (CRYPTO_SPEC §15.9), from the signed device
+/// list this device checked. Each stays until dismissed, whatever the Relay lists.
+export function AddedDevices({
+  status,
+  onDismiss,
+  onRemove,
+}: {
+  status: SyncStatus;
+  onDismiss: (fingerprint: string) => Promise<void>;
+  onRemove?: (device: DeviceRosterEntry, password: string) => Promise<void>;
+}) {
+  const added = status.addedDevices ?? [];
+  if (added.length === 0) return null;
+  return (
+    <SettingsSection>
+      {added.map((a) => {
+        const listed = status.roster.find((d) => d.fingerprint === a.fingerprint);
+        const device: DeviceRosterEntry = listed ?? {
+          fingerprint: a.fingerprint,
+          isSelf: false,
+          pending: false,
+          label: a.name,
+          platform: null,
+        };
+        return (
+          <SettingRow
+            key={a.fingerprint}
+            label={
+              <span className="flex items-center gap-2">
+                <MonitorSmartphone className="size-4 shrink-0" aria-hidden />
+                <span className="break-words">{`${a.name} was added to your account`}</span>
+              </span>
+            }
+            control={
+              <div className="flex gap-2">
+                <DeviceDetails device={device} onRemove={onRemove} review />
+                <Button
+                  size="compact"
+                  variant="ghost"
+                  aria-label={`Dismiss ${a.name}`}
+                  onClick={() => void onDismiss(a.fingerprint)}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            }
+          />
+        );
+      })}
+    </SettingsSection>
+  );
+}
+
 /// The account's devices: this one, then any asking to join, then the rest.
 /// `onRemove` is absent on a device that isn't approved itself, which can
 /// neither approve nor remove others.
@@ -53,7 +106,11 @@ export function SyncDevices({
     >
       {roster.length === 0 && <p className="py-3 text-muted-foreground">{emptyText}</p>}
       {self.map((d) => (
-        <DeviceRow key={d.fingerprint} device={d} facts={["This device", platformName(d.platform)]} />
+        <DeviceRow
+          key={d.fingerprint}
+          device={d}
+          facts={["This device", platformName(d.platform)]}
+        />
       ))}
       {asking.map((d) => (
         <DeviceRow
@@ -109,20 +166,33 @@ function DeviceRow({
 function DeviceDetails({
   device,
   onRemove,
+  review = false,
 }: {
   device: DeviceRosterEntry;
   onRemove?: (device: DeviceRosterEntry, password: string) => Promise<void>;
+  /** Opened from the notice that the device was added. */
+  review?: boolean;
 }) {
   const facts: [string, ReactNode][] = [
     ["System", platformName(device.platform) ?? "Unknown"],
-    ["Last seen", formatDeviceLastSeen(device.lastSeen)?.replace(/^(Last seen|Seen) /, "") ?? "Unknown"],
-    ["Device code", <span className="font-mono select-text">{formatFingerprint(device.fingerprint)}</span>],
+    [
+      "Last seen",
+      formatDeviceLastSeen(device.lastSeen)?.replace(/^(Last seen|Seen) /, "") ?? "Unknown",
+    ],
+    [
+      "Device code",
+      <span className="font-mono select-text">{formatFingerprint(device.fingerprint)}</span>,
+    ],
   ];
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button size="compact" variant="secondary" aria-label={`Details for ${deviceName(device)}`}>
-          Details
+        <Button
+          size="compact"
+          variant="secondary"
+          aria-label={`${review ? "Review" : "Details for"} ${deviceName(device)}`}
+        >
+          {review ? "Review" : "Details"}
         </Button>
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">

@@ -80,6 +80,9 @@ pub async fn list(
             added_at: r.added_at.to_rfc3339(),
             sync_capability: r.sync_capability,
             capability_seen_at: r.capability_seen_at.map(|t| t.to_rfc3339()),
+            // Declining is CRYPTO_SPEC §15.10 (#323); this relay has neither.
+            declined: false,
+            request_id: None,
         })
         .collect();
     Ok(Json(DevicesResponse { devices }))

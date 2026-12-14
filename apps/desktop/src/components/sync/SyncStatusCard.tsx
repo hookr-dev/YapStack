@@ -27,7 +27,14 @@ import { useAttempt } from "./useAttempt";
 import type { KnownDevices } from "./useKnownDevices";
 
 /// Where this signed-in device stands, before how well sync is doing.
-export type SyncStage = "checking" | "removed" | "expired" | "waiting" | "paused" | "on";
+export type SyncStage =
+  | "checking"
+  | "removed"
+  | "declined"
+  | "expired"
+  | "waiting"
+  | "paused"
+  | "on";
 
 interface Line {
   title: string;
@@ -101,6 +108,19 @@ export function SyncStatusCard({
           detail:
             "Another device removed it from your account. To use sync here again, sign out, then sign in and approve it from another device.",
           actions: signOut,
+        };
+      case "declined":
+        return {
+          title: "Your request was declined on another device",
+          detail: "Asking again needs your password.",
+          actions: (
+            <>
+              <Button size="compact" onClick={() => onOpenWizard("sign-in")}>
+                Ask again
+              </Button>
+              {signOut}
+            </>
+          ),
         };
       case "waiting":
         return {
@@ -247,6 +267,7 @@ export function SyncStatusCard({
 const STAGE_ICON = {
   checking: "refresh",
   removed: "device-alert",
+  declined: "device-alert",
   waiting: "device-alert",
   expired: "cloud-alert",
   paused: "cloud-off",

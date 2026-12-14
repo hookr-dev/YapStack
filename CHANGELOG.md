@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **Decline a device you don't recognise.** When a device asks to join your account, Review now offers Decline next to Approve, with no password needed. The declined device says its request was declined and offers Ask again, which needs your password. A device already on your signed device list can't be declined. Decline shows only when your sync server supports it.
+- **You're told when a device is added to your account.** Each device checks the signed device list when sync starts and every 15 minutes. A device added on another device shows "[name] was added to your account" on the Sync page, with Review and Dismiss, until you dismiss it.
+
+### Changed
+- **Signing out also ends this device's sign-in on your sync server**, when the server supports it. Signing out never waits for the server.
+
 ### Fixed
 - **An interrupted sync setup never leaves you with an empty library.** If YapStack can't put your library back after turning on sync was cut short (a full disk, say), it no longer opens an empty one in its place. It tries again the next time you open the app.
 - **YapStack tells you when it can't open your library.** If the library is damaged, unreadable or held by another program, the app used to crash at launch. Now a message says what to try, where the library is and why it wouldn't open.

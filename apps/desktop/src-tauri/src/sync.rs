@@ -1204,6 +1204,10 @@ fn store_identity_to_store(id: &DeviceIdentity) -> Result<(), String> {
 mod saved_list;
 use saved_list::*;
 
+#[path = "sync_device_notices.rs"]
+mod device_notices;
+use device_notices::*;
+
 // ----- In-memory credential cache (T020) -----
 //
 // The backing store is read ONCE (at boot, and re-populated on each sign-in) into this
@@ -1559,6 +1563,11 @@ pub struct DeviceRosterEntryDto {
     /// The relay re-stamps at most hourly (SYNC_SPEC §9.3) and also stamps a pull it then
     /// refuses, so this is contact to within an hour, not proof the device synced.
     last_seen: Option<String>,
+    /// A waiting device's request, for Decline to name (CRYPTO_SPEC §15.10).
+    request_id: Option<String>,
+    /// Decline is offered: the device waits, the relay has the route, and the device list this
+    /// install saved doesn't already list it.
+    can_decline: bool,
 }
 
 /// Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
@@ -1633,6 +1642,10 @@ pub struct SyncStatusDto {
     /// tokens are dying (refresh family revoked, writes refused); the page tells the user
     /// to sign out and, if they want it back, sign in again to be re-approved.
     removed: bool,
+    /// CRYPTO_SPEC §15.10: this device waited, and another device declined its request.
+    declined: bool,
+    /// CRYPTO_SPEC §15.9: devices that appeared on a verified device list, until dismissed.
+    added_devices: Vec<AddedDevice>,
     /// ADR 0006 §5: a sync capability notice for lane status, or `None`.
     capability_notice: Option<SyncCapabilityNoticeDto>,
     /// ADR 0006 §5.9: this app is older than the relay's `min_client_version`, refreshed
@@ -4166,6 +4179,11 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
             }
         })?;
     match classify_refresh_status(resp.status()) {
+        // A declined request is refused with its own code (§15.10).
+        Some(RefreshFailure::Rejected(reason)) => {
+            note_refused_renewal(&session, &resp.text().await.unwrap_or_default());
+            Err(RefreshFailure::Rejected(reason))
+        }
         // Clean status — decode the rotated pair and persist it before handing back the access
         // token (persist-before-use: rotation already spent the presented refresh token).
         None => {
@@ -4519,6 +4537,7 @@ fn spawn_drain(
             let info_url = server_url.clone();
             let transport = HttpTransport::new(server_url, bearer);
             let mut advisory = AdvisoryRefresher::new(transport.http_client(), info_url);
+            let mut list_watch = ListWatch::new();
             // ADR 0006 §5: start from what earlier runs persisted for this workspace, so the
             // nudge and the version advisory show even before the relay answers.
             // (`RELAY_CAPABILITY` was seeded from the same row by the spawn's reset.)
@@ -4838,6 +4857,10 @@ fn spawn_drain(
                     env!("CARGO_PKG_VERSION"),
                     last_min_client_version.as_deref(),
                 ));
+                // CRYPTO_SPEC §15.9: a device added elsewhere is noticed within 15 minutes.
+                if reachable {
+                    list_watch.tick(&rt, Instant::now());
+                }
 
                 // F2: surface the tolerated push/pull transport errors via the existing
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
@@ -5794,10 +5817,13 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     let mut roster = Vec::new();
     let mut last_error = None;
     let mut removed = false;
+    let mut declined = was_declined(session).unwrap_or(false);
     let mut fingerprints: std::collections::HashMap<Uuid, String> =
         std::collections::HashMap::new();
     match devices_for_status(session).await {
         Ok(devs) => {
+            let offers_decline = devs.devices.iter().any(|d| d.status == "pending")
+                && relay_offers_decline(&session.server_url).await;
             // O3: once every device a refused raise named has updated or left, ask again now
             // rather than at the end of the backoff.
             if roster_clears_capability_blockers(&CAPABILITY_NOTICE.get(), &devs.devices) {
@@ -5809,17 +5835,33 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                 // the list; a removed SELF is surfaced as a distinct flag instead.
                 if d.status == "revoked" {
                     if d.client_id == session.client_id {
-                        removed = true;
+                        // N ignores a decline when its own key is on the signed list: then
+                        // the relay's answer is wrong (§15.10).
+                        let own = session.device_fingerprint.as_deref().unwrap_or_default();
+                        if d.declined && !on_saved_list(session, own).unwrap_or(false) {
+                            declined = true;
+                        } else if !d.declined {
+                            removed = true;
+                        }
                     }
                     continue;
                 }
                 let pk = B64.decode(d.ed25519_pub.as_bytes()).unwrap_or_default();
                 let fingerprint = sha256_fingerprint(&pk);
                 fingerprints.insert(d.client_id, fingerprint.clone());
+                let is_self = d.client_id == session.client_id;
+                let pending = d.status == "pending";
+                let can_decline = pending
+                    && !is_self
+                    && offers_decline
+                    && d.request_id.is_some()
+                    && !on_saved_list(session, &fingerprint).unwrap_or(true);
                 roster.push(DeviceRosterEntryDto {
+                    request_id: d.request_id.map(|id| id.to_string()),
+                    can_decline,
                     fingerprint,
-                    is_self: d.client_id == session.client_id,
-                    pending: d.status == "pending",
+                    is_self,
+                    pending,
                     label: if d.label.is_empty() {
                         None
                     } else {
@@ -5904,6 +5946,8 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
         audio_uploaded_total: audio.uploaded_total,
         audio_backfill_complete: audio.backfill_complete,
         removed,
+        declined,
+        added_devices: added_devices(session).unwrap_or_default(),
         capability_notice: capability_notice_dto(CAPABILITY_NOTICE.get(), &fingerprints),
         version_advisory: VERSION_ADVISORY.get(),
         sync_table_setup_failures: crate::db_service::SyncTableSetupFailures::process().tables(),
@@ -6263,6 +6307,8 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
             audio_uploaded_total: 0,
             audio_backfill_complete: false,
             removed: false,
+            declined: false,
+            added_devices: vec![],
             capability_notice: None,
             version_advisory: None,
             sync_table_setup_failures: vec![],
@@ -6393,9 +6439,15 @@ fn same_account(a: &Session, b: &Session) -> bool {
 #[specta::specta]
 pub async fn sync_sign_out(runtime: State<'_, SyncRuntimeState>) -> Result<(), String> {
     let runtime = runtime.inner().clone();
+    let signed_in = load_session().ok().flatten();
     tokio::task::spawn_blocking(move || stop_sync(&runtime, clear_session))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    // After the device has signed out, which never waits for the relay (§15.8).
+    if let Some(s) = signed_in {
+        sign_out_at_relay(&s);
+    }
+    Ok(())
 }
 
 /// Remove another device from the account (SYNC_SPEC §15.D). The human chose the device by
@@ -6556,6 +6608,24 @@ pub fn sync_accept_device_list(bring_back_removed: bool) -> Result<(), String> {
 #[specta::specta]
 pub fn sync_refused_device_list() -> Option<RefusedDeviceListDto> {
     refused_device_list()
+}
+
+/// Decline a device that asks to join (CRYPTO_SPEC §15.10), naming the request the person
+/// saw. It gives nobody access, so it needs no password.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_decline_device(
+    fingerprint: String,
+    request_id: String,
+) -> Result<SyncStatusDto, String> {
+    decline_device(&fingerprint, &request_id).await
+}
+
+/// Dismiss the notice that a device was added (CRYPTO_SPEC §15.9).
+#[tauri::command]
+#[specta::specta]
+pub fn sync_dismiss_added_device(fingerprint: String) -> Result<(), String> {
+    dismiss_added(&fingerprint)
 }
 
 /// S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
@@ -8141,6 +8211,8 @@ mod tests {
             added_at: String::new(),
             sync_capability: level,
             capability_seen_at: None,
+            declined: false,
+            request_id: None,
         };
         let notice = CapabilityNotice::WaitingFor {
             level: 1,
@@ -8432,6 +8504,8 @@ mod tests {
             added_at: "2026-02-01T00:00:00Z".into(),
             sync_capability: 0,
             capability_seen_at: None,
+            declined: false,
+            request_id: None,
         };
 
         let entries = build_roster_membership(&verified_prev, &[], &target).unwrap();
@@ -8455,6 +8529,8 @@ mod tests {
                 added_at: "2026-01-01T00:00:00Z".into(),
                 sync_capability: 0,
                 capability_seen_at: None,
+                declined: false,
+                request_id: None,
             },
         )
         .unwrap();
@@ -8662,6 +8738,8 @@ mod tests {
             added_at: "2026-02-01T00:00:00Z".into(),
             sync_capability: 0,
             capability_seen_at: None,
+            declined: false,
+            request_id: None,
         };
         // Relay reports self with a SUBSTITUTED key.
         let get_devices = vec![DeviceInfo {
@@ -8673,6 +8751,8 @@ mod tests {
             added_at: "2026-01-01T00:00:00Z".into(),
             sync_capability: 0,
             capability_seen_at: None,
+            declined: false,
+            request_id: None,
         }];
         let err = build_roster_membership(&verified_prev, &get_devices, &target).unwrap_err();
         assert!(err.contains("different ed25519_pub"), "got: {err}");

@@ -254,6 +254,13 @@ pub struct DeviceInfo {
     /// RFC 3339 time of that report; `None` until its first pull on a capability relay.
     #[serde(default)]
     pub capability_seen_at: Option<String>,
+    /// A `revoked` device that was waiting and whose request another device declined
+    /// (CRYPTO_SPEC §15.10). Absent on older relays.
+    #[serde(default)]
+    pub declined: bool,
+    /// This request to join; a decline names it. Absent on older relays.
+    #[serde(default)]
+    pub request_id: Option<Uuid>,
 }
 
 /// `GET /devices` — the account's device index (pending + active) for the approving
