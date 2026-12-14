@@ -214,26 +214,39 @@ mod platform {
     /// Asks for a fingerprint. True only when one matched; a cancel or any error is false.
     pub(super) async fn ask(reason: &str) -> bool {
         let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-        let tx = std::sync::Mutex::new(Some(tx));
-        let ctx = context();
-        let reason = NSString::from_str(reason);
-        let reply = block2::RcBlock::new(move |ok: Bool, _error: *mut NSError| {
-            if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
-                let _ = tx.send(ok.as_bool());
+        // The Objective-C objects aren't `Send`, so none of them lives across the await.
+        {
+            let tx = std::sync::Mutex::new(Some(tx));
+            let ctx = context();
+            // A context that is released is invalidated, which would cancel the prompt. The
+            // reply holds it until the answer arrives; the system releases the reply after.
+            let keep = ctx.clone();
+            let reason = NSString::from_str(reason);
+            let reply = block2::RcBlock::new(move |ok: Bool, _error: *mut NSError| {
+                let _ = &keep;
+                if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+                    let _ = tx.send(ok.as_bool());
+                }
+            });
+            // SAFETY: plain calls on an owned context; the reply block only holds a
+            // mutex-guarded sender and a retained context.
+            unsafe {
+                // No "Enter Password" button: the login password must not count.
+                ctx.setLocalizedFallbackTitle(Some(&NSString::from_str("")));
+                ctx.evaluatePolicy_localizedReason_reply(POLICY, &reason, &reply);
             }
-        });
-        // SAFETY: the reply block is `Send` (it only holds a mutex-guarded sender), and the
-        // context stays alive until the reply arrives because we await it below.
-        unsafe {
-            // No "Enter Password" button: the login password must not count.
-            ctx.setLocalizedFallbackTitle(Some(&NSString::from_str("")));
-            ctx.evaluatePolicy_localizedReason_reply(POLICY, &reason, &reply);
         }
-        let ok = rx.await.unwrap_or(false);
-        drop(ctx);
-        ok
+        // A reply dropped without an answer is a no.
+        rx.await.unwrap_or(false)
     }
 }
+
+// The commands that ask run on Tauri's thread pool, so the prompt's future must be `Send`.
+#[cfg(all(target_os = "macos", not(test)))]
+const _: fn() = || {
+    fn send<T: Send>(_: T) {}
+    send(platform::ask(""));
+};
 
 /// Windows and every other system: no fingerprint or face counts, so the account password is
 /// asked for (PD1).
