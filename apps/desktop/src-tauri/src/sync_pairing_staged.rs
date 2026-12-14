@@ -52,6 +52,18 @@ pub struct StagedQuestionDto {
     pub name: String,
     pub email: String,
     pub relay: String,
+    /// The address the account is saved under, for "Forget that account".
+    pub server_url: String,
+}
+
+/// A Yes that was refused, for the screen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PairedYesRefusedDto {
+    pub reason: String,
+    /// This device knows another account at this address: forgetting it here is the way on,
+    /// because a new code would stop at the same place.
+    pub forget_first: bool,
 }
 
 /// Why the question couldn't be answered with Yes.
@@ -68,6 +80,13 @@ pub(super) enum YesStopped {
 }
 
 impl YesStopped {
+    pub(super) fn refused(&self) -> PairedYesRefusedDto {
+        PairedYesRefusedDto {
+            reason: self.sentence().to_string(),
+            forget_first: *self == Self::KnowsAnotherAccount,
+        }
+    }
+
     pub(super) fn sentence(&self) -> &'static str {
         match self {
             Self::Offline => OFFLINE,
@@ -231,6 +250,7 @@ pub(super) fn staged_question() -> Option<StagedQuestionDto> {
         relay: RelayAddress::from_saved(&r.session.server_url)
             .map(|a| a.shown().to_string())
             .unwrap_or_default(),
+        server_url: r.session.server_url.clone(),
     })
 }
 

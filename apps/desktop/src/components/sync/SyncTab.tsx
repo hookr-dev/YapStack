@@ -112,6 +112,20 @@ export function SyncTab() {
 
   const devices = useKnownDevices(syncStatus);
 
+  // A paired computer that hasn't answered the question yet (CRYPTO_SPEC §15.4 step 14).
+  const [pairedWaiting, setPairedWaiting] = useState(false);
+  useEffect(() => {
+    if (signedIn || wizard.open) return;
+    let live = true;
+    syncCommands
+      .pairedQuestion()
+      .then((q) => live && setPairedWaiting(!!q))
+      .catch(() => live && setPairedWaiting(false));
+    return () => {
+      live = false;
+    };
+  }, [signedIn, wizard.open]);
+
   const removeDevice = async (device: DeviceRosterEntry, password: string) => {
     setSyncStatus(await syncCommands.removeDevice(device.fingerprint, password));
   };
@@ -180,6 +194,19 @@ export function SyncTab() {
       <>
         {syncStatus?.lastError && (
           <StatusCheckFailed reason={syncStatus.lastError} onRetry={refreshSyncStatus} />
+        )}
+        {pairedWaiting && (
+          <SettingsSection>
+            <SettingRow
+              label="Finish adding this computer"
+              description="It was paired with your other computer and waits for your answer. Nothing syncs until then."
+              control={
+                <Button size="compact" onClick={() => openWizard("pair")}>
+                  Continue
+                </Button>
+              }
+            />
+          </SettingsSection>
         )}
         <SettingsSection
           id="sync"

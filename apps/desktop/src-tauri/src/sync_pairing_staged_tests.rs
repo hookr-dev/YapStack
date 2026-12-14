@@ -762,7 +762,9 @@ async fn attempt(url: &str) -> NewPairingDto {
     wait_new(|s| {
         matches!(
             s,
-            NewPairingDto::Stopped { .. } | NewPairingDto::Joined { .. }
+            NewPairingDto::Stopped { .. }
+                | NewPairingDto::Joined { .. }
+                | NewPairingDto::OtherAccount { .. }
         )
     })
     .await
@@ -827,6 +829,84 @@ async fn no_drops_the_id_made_for_pairing() {
     assert!(store_get("pairing-identity-v1").unwrap().is_some());
     clear_session().unwrap();
     answer_no().await;
+    assert!(store_get("pairing-identity-v1").unwrap().is_none());
+    cancel_trusted().await;
+    forget_pairings().await;
+    finish();
+}
+
+/// The other computer says the id made for pairing belongs to another account: it is
+/// replaced at once, and a new code pairs.
+#[tokio::test]
+async fn an_id_made_for_pairing_known_elsewhere_is_replaced() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    forget_identity();
+    forget_pairing_identity();
+    forget_pairings().await;
+    relay.lock().unwrap().answers = vec![Answer::Code("device_other_account")];
+    store_set(
+        "pairing-identity-v1",
+        &serde_json::to_string(&DeviceIdentity {
+            client_id: Uuid::from_u128(4242),
+            device_sk_b64: B64.encode([7u8; 32]),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let first = attempt(&url).await;
+    assert_eq!(first, NewPairingDto::OtherAccount { own_id: false });
+    assert!(store_get("pairing-identity-v1").unwrap().is_none());
+    cancel_trusted().await;
+    relay.lock().unwrap().slots.clear();
+    forget_pairings().await;
+    let second = attempt(&url).await;
+    assert!(matches!(second, NewPairingDto::Joined { .. }), "{second:?}");
+    let staged = load_staged().unwrap().unwrap();
+    assert_ne!(staged.session.client_id, Uuid::from_u128(4242));
+    cancel_trusted().await;
+    forget_pairings().await;
+    forget_pairing_identity();
+    finish();
+}
+
+/// The device's own id belongs to another account: it is offered to start again as a new
+/// device. The next code pairs under a new id, the start-up rules keep the question, and Yes
+/// replaces the old id.
+#[tokio::test]
+async fn an_own_id_known_elsewhere_can_start_again_as_a_new_device() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    forget_identity();
+    forget_pairing_identity();
+    let (_, old) = load_or_create_device_identity().unwrap();
+    forget_pairings().await;
+    relay.lock().unwrap().answers = vec![Answer::Code("device_other_account")];
+    let first = attempt(&url).await;
+    assert_eq!(first, NewPairingDto::OtherAccount { own_id: true });
+    assert_eq!(identity_id(), Some(old), "its own id isn't touched");
+    cancel_trusted().await;
+    relay.lock().unwrap().slots.clear();
+    forget_pairings().await;
+    start_as_new_device().unwrap();
+    // Saved with the id, so the choice holds across a restart.
+    let saved: serde_json::Value =
+        serde_json::from_str(&store_get("pairing-identity-v1").unwrap().unwrap()).unwrap();
+    assert_eq!(saved["as_new_device"], true);
+    let second = attempt(&url).await;
+    assert!(matches!(second, NewPairingDto::Joined { .. }), "{second:?}");
+    let staged = load_staged().unwrap().unwrap();
+    assert_ne!(staged.session.client_id, old);
+    assert!(staged.new_identity);
+    assert_eq!(staged.started_with, Some(old));
+    // N is signed out (the same process stands in for both computers).
+    clear_session().unwrap();
+    apply_start_rules();
+    assert!(load_staged().unwrap().is_some(), "the starting point holds");
+    answer_yes().await.unwrap();
+    assert_eq!(identity_id(), Some(staged.session.client_id));
     assert!(store_get("pairing-identity-v1").unwrap().is_none());
     cancel_trusted().await;
     forget_pairings().await;

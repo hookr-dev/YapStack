@@ -1587,6 +1587,9 @@ pub struct DeviceRosterEntryDto {
     /// Decline is offered: the device waits, the relay has the route, and the device list this
     /// install saved doesn't already list it.
     can_decline: bool,
+    /// The number shown when this install paired the device (CRYPTO_SPEC §15.4 step 11).
+    /// None for a device it didn't pair.
+    paired_number: Option<String>,
 }
 
 /// Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
@@ -6179,6 +6182,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                 drain_wake().notify_one();
             }
             note_if_removed(&devs.devices, session.client_id);
+            let numbers = pairing::paired_numbers(session);
             for d in devs.devices {
                 // A REVOKED row (§15.D) is not a device tile: removed peers vanish from
                 // the list; a removed SELF is surfaced as a distinct flag instead.
@@ -6203,9 +6207,14 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                     && offers_decline
                     && d.request_id.is_some()
                     && !on_saved_list(session, &fingerprint).unwrap_or(true);
+                let paired_number = numbers
+                    .iter()
+                    .find(|n| n.fingerprint == fingerprint)
+                    .map(|n| n.number.clone());
                 roster.push(DeviceRosterEntryDto {
                     request_id: d.request_id.map(|id| id.to_string()),
                     can_decline,
+                    paired_number,
                     fingerprint,
                     is_self,
                     pending,
@@ -7027,6 +7036,131 @@ pub async fn sync_decline_device(
 #[specta::specta]
 pub fn sync_dismiss_added_device(fingerprint: String) -> Result<(), String> {
     dismiss_added(&fingerprint)
+}
+
+// ----- Pairing (CRYPTO_SPEC §15) -----
+//
+// The trusted computer (T) shows a code, asks for the number the new device shows, checks the
+// user and adds the device. The new device (N) reads the code, shows its number, and asks the
+// question in step 14 before anything syncs. The screens poll the `status` commands.
+
+/// Whether the signed-in relay offers pairing, needs an update for it, or can't be reached.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pairing_offered() -> Result<pairing::PairingOfferDto, String> {
+    let s = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    Ok(pairing::pairing_offer(&s.server_url).await)
+}
+
+/// T: make a code for a new device (step 2).
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_start() -> Result<pairing::TrustedPairingDto, String> {
+    pairing::start_trusted().await
+}
+
+/// T: where its side is. `None` when no pairing is open.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_status() -> Option<pairing::TrustedPairingDto> {
+    pairing::trusted_status().await
+}
+
+/// T: the number typed from the new device (step 9). One try.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_compare(number: String) -> Result<pairing::TrustedPairingDto, String> {
+    pairing::compare_number(&number).await
+}
+
+/// T: how the identity check will be made (PD1). `None` when nothing waits for it.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_identity_check() -> Option<pairing_check::IdentityCheckDto> {
+    pairing_check::identity_check().await
+}
+
+/// T: check with a fingerprint or face, then add the device.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_add_with_biometrics() -> Result<pairing::TrustedPairingDto, String> {
+    pairing_check::add_with_biometrics().await
+}
+
+/// T: check with the account password, then add the device.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_add_with_password(
+    password: String,
+) -> Result<pairing::TrustedPairingDto, String> {
+    pairing_check::add_with_password(password).await
+}
+
+/// T: stop. Before M5 nothing is sent; after it, nothing can be called back.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_cancel() {
+    pairing::cancel_trusted().await
+}
+
+/// N: read a pasted code. Nothing is sent until the relay it names is accepted.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_read_code(text: String) -> Result<pairing::NewPairingDto, String> {
+    pairing::read_code(&text).await
+}
+
+/// N: accept the relay the code names and start.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_accept() -> Result<pairing::NewPairingDto, String> {
+    pairing::accept_relay().await
+}
+
+/// N: where its side is. `None` when no pairing is open.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_new_status() -> Option<pairing::NewPairingDto> {
+    pairing::new_status().await
+}
+
+/// N: "Start again as a new device", after the other computer said this device's own id
+/// belongs to another account. The next code pairs it under a new id, which Yes keeps.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_pair_start_as_new_device() -> Result<(), String> {
+    pairing::start_as_new_device()
+}
+
+/// N: stop.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_new_cancel() {
+    pairing::cancel_new().await
+}
+
+/// N: the question in step 14, while a paired session waits for it.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_paired_question() -> Option<pairing_staged::StagedQuestionDto> {
+    pairing_staged::staged_question()
+}
+
+/// N: Yes. The session is published; sync is then turned on as after a sign-in.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_paired_yes() -> Result<(), pairing_staged::PairedYesRefusedDto> {
+    pairing_staged::answer_yes()
+        .await
+        .map_err(|why| why.refused())
+}
+
+/// N: No. Ends the sign-in at the relay and clears what was staged, also when it can't be
+/// reached.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_paired_no() {
+    pairing_staged::answer_no().await
 }
 
 /// S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable

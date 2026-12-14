@@ -98,7 +98,6 @@ const realActions = useAppStore.getState();
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => cleanup());
 
-
 const SELF: DeviceRosterEntry = {
   fingerprint: "AAAABBBBCCCCDDDD",
   isSelf: true,
@@ -199,7 +198,7 @@ describe("SyncTab — not set up", () => {
   it("yes goes to the Relay of the other device, then to signing in", async () => {
     setup({ serverUrl: "https://relay.example.com", relayConn: RELAY_OK });
     render(<SyncTab />);
-    await userEvent.click(screen.getByRole("button", { name: /^Yes, add this computer/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Yes, with the password/ }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/On your other device, open Settings > Sync/)).toBeInTheDocument();
     // Answered on the page, so it isn't asked again.
@@ -207,6 +206,23 @@ describe("SyncTab — not set up", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: /Continue/ }));
     expect(within(dialog).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
     expect(within(dialog).queryByLabelText("Confirm password")).not.toBeInTheDocument();
+  });
+
+  it("a paired computer waiting for its answer says so, and Continue opens the question", async () => {
+    setup({ serverUrl: "https://relay.example.com", relayConn: RELAY_OK });
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "sync_paired_question"
+        ? { number: "1735", name: "Studio Mac", email: "user@example.com", relay: "relay.example.com" }
+        : null,
+    );
+    render(<SyncTab />);
+    expect(await screen.findByText("Finish adding this computer")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      await within(dialog).findByRole("heading", { name: /Does its device list show Studio Mac/ }),
+    ).toBeInTheDocument();
   });
 
   it("no explains what a Relay is, then creates an account", async () => {
@@ -456,12 +472,21 @@ describe("SyncTab — on", () => {
     expect(screen.getByRole("button", { name: "Review Work Laptop" })).toBeInTheDocument();
   });
 
+  /** A Relay that doesn't pair, so Add device shows the password steps. */
+  async function relayWithoutPairing() {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "sync_pairing_offered" ? "notOffered" : undefined,
+    );
+  }
+
   it("Add device gives the address and email to enter there", async () => {
     setup({ email: "user@example.com", status: makeStatus({ roster: [SELF] }) });
+    await relayWithoutPairing();
     render(<SyncTab />);
     await userEvent.click(screen.getByRole("button", { name: "Add device" }));
     const sheet = screen.getByRole("dialog");
-    expect(within(sheet).getByText("https://relay.example.com")).toBeInTheDocument();
+    expect(await within(sheet).findByText("https://relay.example.com")).toBeInTheDocument();
     expect(within(sheet).getByText("user@example.com")).toBeInTheDocument();
     expect(within(sheet).getByText(/Choose Review and compare the codes/)).toBeInTheDocument();
     expect(within(sheet).queryByText(/only works on this computer/)).not.toBeInTheDocument();
@@ -469,9 +494,10 @@ describe("SyncTab — on", () => {
 
   it("Add device warns when the address only works on this computer", async () => {
     setup({ email: "user@example.com", status: makeStatus({ serverUrl: "http://localhost:8787" }) });
+    await relayWithoutPairing();
     render(<SyncTab />);
     await userEvent.click(screen.getByRole("button", { name: "Add device" }));
-    expect(screen.getByText(/only works on this computer/)).toBeInTheDocument();
+    expect(await screen.findByText(/only works on this computer/)).toBeInTheDocument();
   });
 
   it.each<[string, Partial<SyncStatus>, string]>([
