@@ -335,6 +335,8 @@ jobs:
           mkdir -p apps/desktop/src-tauri/binaries
           touch apps/desktop/src-tauri/binaries/yapstack-transcription-sidecar-x86_64-pc-windows-msvc.exe
           touch apps/desktop/src-tauri/binaries/webgpu_dawn.dll
+          cargo build -p yapstack-mcp
+          cp target/debug/yapstack-mcp.exe apps/desktop/src-tauri/binaries/yapstack-mcp-x86_64-pc-windows-msvc.exe
 
       - name: Run the cutover, swap and recovery tests (desktop, sync)
         # /FORCE:MULTIPLE: see the Rust (windows-latest) job.
