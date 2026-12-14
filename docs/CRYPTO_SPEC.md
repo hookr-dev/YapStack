@@ -1531,11 +1531,16 @@ that is signed out, exactly as before.
   current device id is the starting or the staged one and no other session is signed in. If
   anything else is there, for example after "Not now" the user signed in with the password,
   N drops the record and ends its sign-in at the relay as for "No".
+- **One record at a time.** While a record is staged, N doesn't read another code: the user
+  answers the question first, and "No" is the way to drop it. A new record never replaces one
+  that is there.
 - **The anchor is checked twice:** when N stages, and again on Yes, under the same lock as
   every other write of the session and anchors, **before** N copies the identity or moves the
-  anchor, so that it compares with the anchor as it was and not with its own write. The tenant,
-  salt and epoch must equal those of a saved anchor for this address and email, if there is
-  one, and the list must not be older than it or different from it at the same counter. An
+  anchor, so that it compares with the anchor as it was and not with its own write. The tenant
+  and salt must equal those of a saved anchor for this address and email, if there is one,
+  the epoch must not be lower than its epoch, and the list must not be older than it or
+  different from it at the same counter. A higher epoch is normal after a key rotation while
+  N was away. An
   older app can have moved the anchor forward in between, for example by signing in and out
   after "Not now". If a check fails, N drops the record and ends its sign-in. A saved anchor
   for another tenant also stops it: "This device knows another account at this address." It
@@ -1559,6 +1564,8 @@ that is signed out, exactly as before.
 - **At start, a confirmed record** is handled by what is signed in:
   - The live session is the staged one, the same sign-in: the app stopped after publishing
     and before deleting the record. N only deletes the record. It does not end the sign-in.
+    "The same" means the same address, email, tenant and device id. The tokens can't be
+    compared, because sync may have renewed them after publishing.
   - No session: N can't tell a stop before publishing from a session that was published and
     then signed out with an older app, so it treats both as signed out. It drops the record,
     ends the sign-in, and the user pairs again. A sign-in therefore never comes back after an
@@ -1751,8 +1758,9 @@ sign-in answer against it, and stops if any of these is false:
   newer list is normal if another device changed it in those seconds. Accepting one would let
   a relay lead N to a separate history.
 - The list names the grant's tenant and epoch, and N's `client_id` with N's own public key.
-- If N has a saved anchor for this address and email, its tenant, salt and epoch are the
-  grant's, the list is not older than it, and at the same counter it is the same list. This is
+- If N has a saved anchor for this address and email, its tenant and salt are the grant's,
+  its epoch is not higher than the grant's, the list is not older than it, and at the same
+  counter it is the same list. This is
   checked again before the session is published (§15.4).
 
 This closes, for paired devices, the two places where a first sign-in has to trust the relay:
@@ -2203,7 +2211,8 @@ Each step is its own pull request and is reviewed before the next one that depen
    contain #321. Draft: #341, on top of #340, which joins the release branch with #321, #333
    and #324 only for building against.
 8. Desktop: pairing, on Mac and Windows together, with the `http` warning from #316. #298 merges before
-   this, so that the sync setup tests run on Windows.
+   this, so that the sync setup tests run on Windows. Drafts, stacked: #342 (the engine), #347
+   (the staged record and the start-up rules); the identity check and the screens follow.
 
 Phones follow only after key rotation and a replaceable recovery code (PD8).
 
