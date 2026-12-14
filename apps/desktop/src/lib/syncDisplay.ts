@@ -33,12 +33,14 @@ const SYNC_MOTION_MS = 2000;
  *  `quarantined` added for the §11.3 crypto-quarantine honesty fix). */
 export type SyncDisplayState =
   | "off"
+  | "removed"
   | "waiting-approval"
   | "approval-needed"
   | "starting"
   | "update-needed"
   | "caught-up"
   | "quarantined"
+  | "too-big"
   | "syncing"
   | "catching-up"
   | "pending"
@@ -105,7 +107,7 @@ function hostOf(url: string): string {
 
 /**
  * Derive the one display object every sync surface renders. Precedence (binding,
- * plan §1b + R12 + §11.3 crypto-quarantine): off → waiting-approval → approval-needed →
+ * plan §1b + R12 + §11.3 crypto-quarantine): off → removed → waiting-approval → approval-needed →
  * then everything in {@link deriveSyncHealth}.
  */
 export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
@@ -113,6 +115,18 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
 
   // 1. Signed out — nothing to say.
   if (!signedIn) return OFF;
+
+  // 1a. Another device removed this one. Nothing else is worth saying until it signs in again.
+  if (status?.removed) {
+    return {
+      state: "removed",
+      label: "Device removed",
+      tone: "attention",
+      icon: "device-alert",
+      motion: false,
+      tooltip: "This device was removed from your account",
+    };
+  }
 
   // 1b. The device-approval ceremony (§7.5) outranks every sync state, including "off":
   //     it is the one moment a person is standing at another machine waiting on this one.
@@ -155,7 +169,7 @@ export function deriveSyncDisplay(input: SyncDisplayInput): SyncDisplay {
  * The Sync page shows those in its device list, so a waiting request can't hide an
  * unreachable Relay there. Precedence: off → unreachable → auth-expired → update-needed →
  * error → syncing (push) → catching-up (pull behind) → pending → quarantined → starting →
- * caught-up.
+ * too-big → caught-up.
  *
  * Connection failure short-circuits BEFORE any sync phase, "catching up" outranks "up to
  * date" so a pull backlog can never masquerade as green, and — at the caught-up slot only —
@@ -319,6 +333,20 @@ export function deriveSyncHealth(input: SyncDisplayInput): SyncDisplay {
       tone: "muted",
       icon: "refresh",
       motion: false,
+    };
+  }
+
+  // 8c. Same slot: something here is too big to send, so this device isn't fully synced.
+  const tooBig = status?.tooBigToSync?.length ?? 0;
+  if (tooBig > 0) {
+    const label = `Synced — ${tooBig} ${tooBig === 1 ? "item" : "items"} too big`;
+    return {
+      state: "too-big",
+      label,
+      tone: "attention",
+      icon: "cloud-alert",
+      motion: false,
+      tooltip: label,
     };
   }
 

@@ -917,7 +917,7 @@ async fn enrol(
             counter: base.counter + 1,
             devices,
         };
-        let canonical = roster_canonical_bytes(&roster).map_err(PairStop)?;
+        let canonical = roster::canonical_bytes(&roster).map_err(PairStop)?;
         let signature = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
         let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&canonical).into();
         let proof = matched.enrol_proof(

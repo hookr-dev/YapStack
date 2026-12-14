@@ -31,6 +31,7 @@ yapstack-library = { path = "../../../crates/yapstack-library" }
 # `rusqlite::Connection` type unifies across the `sync` feature boundary.
 rusqlite = { version = "0.32", features = ["bundled"] }
 hound = { workspace = true }
+same-file = "1"
 tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-shell = "2"

@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# The relay image (deploy/Dockerfile.server) is the only image built from this repo. Send
+# only what that build reads, so an operator's .env, database dumps and storage backups
+# never reach the builder or its cache, whatever they are called.
+# Checked by deploy/test-build-context.sh.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates
+!tools
+!apps/desktop/src-tauri
+!deploy/entrypoint.sh
+
+# Local files that can sit inside the folders above.
+**/.env
+**/.env.*
+**/yapstack-relay.toml
+**/*.dump
+**/*.db
+**/*.db-*
+**/*.sqlite*
+**/*.backup
+**/*.p12
+**/target
+**/node_modules
+**/binaries

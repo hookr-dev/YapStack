@@ -18,6 +18,8 @@ zeroize = { version = "1", features = ["zeroize_derive"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 thiserror = { workspace = true }
 base64 = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }
 url = "2"
 # Device pairing channel (CRYPTO_SPEC §15.5). Only the one Noise suite the spec names.
 # Never below 0.10.3: that release fixes GHSA-hxgq-9wwm-g797, -5396-6p4r-5hxg and -wgf2-rcv2-vhhr.
@@ -29,6 +31,7 @@ snow = { version = "0.10.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+serde_json = { workspace = true }
 hex = "0.4"
 tempfile = { workspace = true }
 rand = { workspace = true }
