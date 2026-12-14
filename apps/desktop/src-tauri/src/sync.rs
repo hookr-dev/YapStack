@@ -3580,8 +3580,52 @@ impl DrainHandle {
     }
 }
 
-/// Managed Tauri state holding the live drain handle (None until sync enabled).
-pub type SyncRuntimeState = Arc<Mutex<Option<DrainHandle>>>;
+/// The live drain, and how often sync was told to stop.
+#[derive(Default)]
+pub struct SyncRuntime {
+    drain: Option<DrainHandle>,
+    stops: u64,
+}
+
+/// Managed Tauri state. Whoever starts or stops sync holds the lock until the session says the
+/// same, so the two can't cross.
+pub type SyncRuntimeState = Arc<Mutex<SyncRuntime>>;
+
+/// Stop every lane, then record it (`record` writes the session) before anything can start
+/// again. Blocks while the lanes wind down.
+fn stop_sync<T>(
+    runtime: &SyncRuntimeState,
+    record: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
+    rt.stops += 1;
+    if let Some(mut drain) = rt.drain.take() {
+        drain.stop();
+    }
+    record()
+}
+
+/// Replace the drain with the one `start` returns, unless sync was stopped since the caller
+/// saw `stops_seen`. Turning sync on can take minutes, and stopping it meanwhile must win.
+fn start_unless_stopped<T>(
+    runtime: &SyncRuntimeState,
+    stops_seen: u64,
+    start: impl FnOnce() -> Result<(DrainHandle, T), String>,
+) -> Result<T, String> {
+    let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
+    if rt.stops != stops_seen {
+        return Err(STOPPED_MEANWHILE.to_string());
+    }
+    if let Some(mut previous) = rt.drain.take() {
+        previous.stop();
+    }
+    let (drain, started) = start()?;
+    rt.drain = Some(drain);
+    Ok(started)
+}
+
+const STOPPED_MEANWHILE: &str =
+    "Sync stays off: you signed out, switched account or turned it off in the meantime.";
 
 /// A process-global publish/read cell: a lane thread overwrites the whole snapshot, the
 /// command thread clones it out. Reads and writes are POISON-TOLERANT (`into_inner`) —
@@ -4390,9 +4434,7 @@ pub fn start_drain_if_enabled(
         session.client_id,
     ) {
         Ok(handle) => {
-            if let Ok(mut g) = runtime.lock() {
-                *g = Some(handle);
-            }
+            runtime.lock().unwrap_or_else(|e| e.into_inner()).drain = Some(handle);
         }
         Err(e) => tracing::error!("sync: drain spawn failed at boot: {e}"),
     }
@@ -6278,7 +6320,9 @@ pub async fn sync_enable(
     app: tauri::AppHandle,
     runtime: State<'_, SyncRuntimeState>,
 ) -> Result<SyncStatusDto, String> {
-    let mut session = load_session()?.ok_or_else(|| "Sign in before enabling sync.".to_string())?;
+    let runtime = runtime.inner().clone();
+    let stops_seen = runtime.lock().unwrap_or_else(|e| e.into_inner()).stops;
+    let session = load_session()?.ok_or_else(|| "Sign in before enabling sync.".to_string())?;
 
     // A device still PENDING approval (§7.5) does not turn on sync: the drain would push
     // as an unapproved member, which is exactly what the ceremony exists to prevent. The
@@ -6331,55 +6375,48 @@ pub async fn sync_enable(
 
     // A3 cutover: turn the LIVE yapstack.db INTO the CRR database (backup kept), so the
     // drain captures every UI write. Runs on a blocking thread (VACUUM/checkpoint/rename).
-    // Item 1: reconcile the DB's account binding on the SAME blocking task, OUTSIDE the
-    // `live_is_crr_prepared` idempotency gate — an account SWITCH (or first bind) resets the
-    // watermarks + outbox before the drain starts; a same-account re-enable is a no-op.
-    {
-        let live = db_path.clone();
-        let tenant = session.tenant_id;
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            perform_cutover(&live, &db_service)?;
-            reconcile_account_binding(&live, tenant)?;
-            Ok(())
+    //
+    // Then, unless sync was stopped or the account changed meanwhile, bind the library to the
+    // account (a SWITCH or first bind resets the watermarks + outbox before the drain starts; a
+    // same-account re-enable is a no-op), start the drain on its own thread and record it.
+    let session = tokio::task::spawn_blocking(move || -> Result<Session, String> {
+        perform_cutover(&db_path, &db_service)?;
+        start_unless_stopped(&runtime, stops_seen, || {
+            // Read again: the tokens may have been renewed since.
+            let current = load_session()?
+                .filter(|s| same_account(s, &session))
+                .ok_or_else(|| STOPPED_MEANWHILE.to_string())?;
+            reconcile_account_binding(&db_path, current.tenant_id)?;
+            let mut drain = spawn_drain(
+                app,
+                db_path,
+                current.server_url.clone(),
+                current.bearer.clone(),
+                current.vault_key()?,
+                current.epoch,
+                current.tenant_id,
+                current.client_id,
+            )?;
+            match update_session(|s| s.sync_enabled = true) {
+                Ok(session) => Ok((drain, session)),
+                Err(e) => {
+                    drain.stop();
+                    Err(e)
+                }
+            }
         })
-        .await
-        .map_err(|e| e.to_string())??;
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
-    // Deliverable A: start the drain on its dedicated thread — now on the LIVE CRR DB.
-    let vault_key = session.vault_key()?;
-    let handle = spawn_drain(
-        app.clone(),
-        db_path.clone(),
-        session.server_url.clone(),
-        session.bearer.clone(),
-        vault_key,
-        session.epoch,
-        session.tenant_id,
-        session.client_id,
-    )?;
-    // Install the new drain, then stop the previous one OFF the async task (item 3):
-    // `DrainHandle::stop()` JOINS background lanes, which must never block the Tauri event loop.
-    let prev = {
-        let mut guard = runtime
-            .lock()
-            .map_err(|_| "runtime lock poisoned".to_string())?;
-        let prev = guard.take();
-        *guard = Some(handle);
-        prev
-    };
-    if let Some(mut prev) = prev {
-        tokio::task::spawn_blocking(move || prev.stop())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    session.sync_enabled = true;
-    store_session(&session)?;
     // Item 1: refresh the per-account anchor (survives sign-out) with this account's current
     // tenant binding + anti-substitution baselines.
     persist_account_anchor(&session)?;
     Ok(build_status_dto(&session).await)
+}
+
+fn same_account(a: &Session, b: &Session) -> bool {
+    a.tenant_id == b.tenant_id && a.client_id == b.client_id
 }
 
 /// Sign out. ASYNC (item 3) so `DrainHandle::stop()` — which JOINS the audio/SSE/kick lanes —
@@ -6391,13 +6428,10 @@ pub async fn sync_enable(
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_sign_out(runtime: State<'_, SyncRuntimeState>) -> Result<(), String> {
-    let handle = runtime.lock().ok().and_then(|mut g| g.take());
-    if let Some(mut handle) = handle {
-        tokio::task::spawn_blocking(move || handle.stop())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    clear_session()
+    let runtime = runtime.inner().clone();
+    tokio::task::spawn_blocking(move || stop_sync(&runtime, clear_session))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Remove another device from the account (SYNC_SPEC §15.D). The human chose the device by
@@ -6520,16 +6554,17 @@ pub async fn sync_remove_device(
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_disable(runtime: State<'_, SyncRuntimeState>) -> Result<SyncStatusDto, String> {
-    let handle = runtime.lock().ok().and_then(|mut g| g.take());
-    if let Some(mut handle) = handle {
-        tokio::task::spawn_blocking(move || handle.stop())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    // Clear the lanes' published state so the next status poll does not show a stale
-    // backlog or health from the drain that just stopped.
-    reset_published_lane_state(None);
-    let session = update_session(|s| s.sync_enabled = false)?;
+    let runtime = runtime.inner().clone();
+    let session = tokio::task::spawn_blocking(move || {
+        stop_sync(&runtime, || {
+            // Clear the lanes' published state so the next status poll does not show a stale
+            // backlog or health from the drain that just stopped.
+            reset_published_lane_state(None);
+            update_session(|s| s.sync_enabled = false)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(build_status_dto(&session).await)
 }
 
@@ -10685,6 +10720,87 @@ mod tests {
             "the old backup was preserved verbatim, not deleted"
         );
         assert!(crr_prepared(&path), "cutover still completed");
+    }
+
+    /// A drain whose only lane runs until it is told to stop, then sets `ended`.
+    fn fake_drain(ended: &Arc<AtomicBool>) -> DrainHandle {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (stop, ended) = (shutdown.clone(), ended.clone());
+        DrainHandle {
+            shutdown,
+            join: Some(std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                ended.store(true, Ordering::SeqCst);
+            })),
+            audio_shutdown: Arc::default(),
+            audio_join: None,
+            sse_shutdown: None,
+            sse_join: None,
+            kick_shutdown: None,
+            kick_join: None,
+        }
+    }
+
+    #[test]
+    fn stopping_sync_while_it_is_being_turned_on_wins() {
+        let runtime = SyncRuntimeState::default();
+        let stops_seen = runtime.lock().unwrap().stops;
+        stop_sync(&runtime, || Ok(())).unwrap();
+        let told =
+            start_unless_stopped::<()>(&runtime, stops_seen, || panic!("sync must not start"))
+                .unwrap_err();
+        assert_eq!(told, STOPPED_MEANWHILE);
+        assert!(runtime.lock().unwrap().drain.is_none());
+
+        // Turning it on afterwards works.
+        let ended = Arc::default();
+        let stops_seen = runtime.lock().unwrap().stops;
+        start_unless_stopped(&runtime, stops_seen, || Ok((fake_drain(&ended), ()))).unwrap();
+        stop_sync(&runtime, || Ok(())).unwrap();
+        assert!(ended.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn stopping_sync_as_it_starts_waits_then_stops_it_before_recording() {
+        let runtime = SyncRuntimeState::default();
+        let ended = Arc::<AtomicBool>::default();
+        let (starting, started) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            let (runtime, ended) = (&runtime, &ended);
+            s.spawn(move || {
+                start_unless_stopped(runtime, 0, || {
+                    starting.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Ok((fake_drain(ended), ()))
+                })
+                .unwrap();
+            });
+            started.recv().unwrap();
+            let stopping = s.spawn(|| stop_sync(runtime, || Ok(ended.load(Ordering::SeqCst))));
+            go.send(()).unwrap();
+            assert!(
+                stopping.join().unwrap().unwrap(),
+                "the session is written once nothing can write it again"
+            );
+        });
+        assert!(runtime.lock().unwrap().drain.is_none());
+    }
+
+    #[test]
+    fn turning_sync_on_again_ends_the_old_drain_first() {
+        let runtime = SyncRuntimeState::default();
+        let ended = Arc::<AtomicBool>::default();
+        start_unless_stopped(&runtime, 0, || Ok((fake_drain(&ended), ()))).unwrap();
+        let second = Arc::default();
+        start_unless_stopped(&runtime, 0, || {
+            assert!(ended.load(Ordering::SeqCst));
+            Ok((fake_drain(&second), ()))
+        })
+        .unwrap();
+        stop_sync(&runtime, || Ok(())).unwrap();
     }
 
     /// End-to-end identity lifecycle against the REAL backing store (OS keychain in release,

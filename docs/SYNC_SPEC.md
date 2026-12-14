@@ -489,8 +489,13 @@ lane never refreshes; it reloads the persisted bearer.
 3. **Account binding** (`reconcile_account_binding`): if `bound_tenant_id` differs
    from the session tenant, zero both watermarks and empty the outbox, then record the
    binding. Runs outside the cutover idempotency gate at enable and at boot.
-4. Spawn the drain, then stop any previous drain on a blocking task.
-5. Persist `sync_enabled = true` and refresh the anchor.
+4. Stop any previous drain, spawn the new one, and persist `sync_enabled = true`.
+5. Refresh the anchor.
+
+Steps 3 and 4 run under the `SyncRuntime` lock, and only if sync hasn't been stopped and the
+account hasn't changed since the request (`start_unless_stopped`). Signing out and turning
+sync off take the same lock, stop the lanes, then write the session (`stop_sync`), so they win
+over an enable that is still preparing the library.
 
 There is no reverse path: once prepared, a database stays CRR-prepared. Turning sync
 off (`sync_disable`) stops the lanes and clears `sync_enabled`; it does not touch the
@@ -966,6 +971,7 @@ onboarding completes.
 | I29 | A row of a post-cutover table never reaches a relay whose floor is below its level: an unlisted table is level 1, capture and push never mix levels, nothing above 0 is sent before this connection has proof the relay enforces the gate, and a cached refusal only withholds (§9.3) | `schema::a_table_outside_the_cutover_set_needs_at_least_table_readiness`, `outbox::never_synced_device_holds_rows_of_a_post_cutover_table_until_the_floor_rises`, `an_accepted_raise_that_leaves_the_floor_below_proves_nothing`, `an_unreachable_relay_forgets_the_gate_proof`, `captured_levels_cut_batches_and_the_ungated_prefix_acks`, `a_relay_without_the_capability_gate_never_receives_a_gated_batch`, `the_gate_proof_is_per_connection_so_a_respawn_proves_it_again`, `a_blocked_raise_backs_off_until_the_relay_or_the_roster_changes`, `the_backoff_runs_from_when_the_refusal_arrived`, `a_pull_showing_the_floor_raised_ends_the_backoff`, `a_persisted_floor_never_authorizes_a_gated_push`, `restored_outbox_keeps_entry_levels_and_stays_held`, `restored_relay_below_the_old_floor_refuses_again`, `sync.rs` `account_switch_recaptures_gated_rows_at_their_level_and_starts_the_floor_from_nothing` |
 | I30 | A `CreateSyncTable` migration is recorded once it applies, or after a failure once its table and each of its indexes are present (on a CRR DB the table a CRR with current triggers); a run cut short reruns, one that isn't recorded is reported in lane status until that same check passes, the drain heal converts a table a run created but didn't convert, and converting never leaves `foreign_keys` changed (§4.3) | `db_service` tests `create_sync_table_*` (incl. `…refuses_an_index_name_another_table_has`), `a_failed_create_sync_table_*`, `every_create_sync_table_migration_is_crr_compatible`; `schema::ensure_crr_*`, `ensure_sync_tables_crr_*`; `sync.rs` `drain_heal_*`, `drain_connection_prep_converts_unconverted_sync_tables`; `SyncTab.test.tsx` ("a synced table whose setup didn't finish…"). Run in CI by "Rust sync feature (macos-latest)" |
 | I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch`, `the_swap_waits_for_another_program_to_let_go`, `a_restore_that_fails_at_launch_is_tried_again_at_the_next`, `a_backup_that_cannot_be_moved_aside_is_never_replaced`, `a_second_cutover_waits_for_the_first_and_finds_it_done`, `an_edit_undone_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up` |
+| I34 | Signing out or turning sync off wins over an enable that is still running: no lane starts and the old session isn't written again (§6.1) | `sync.rs` `stopping_sync_*`, `turning_sync_on_again_ends_the_old_drain_first` |
 
 ---
 
