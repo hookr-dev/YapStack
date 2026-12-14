@@ -8990,8 +8990,30 @@ mod tests {
     /// change adds. A new table of sync's own belongs in `schema::ensure_local_tables`.
     #[test]
     fn syncing_changes_no_tables_once_the_app_can_save() {
+        syncing_changes_no_tables(false);
+    }
+
+    /// The same for a library an older build set up for sync, before these tables existed.
+    /// This build's own setup makes them, so the first test alone can't show one missing.
+    #[test]
+    fn syncing_an_older_library_changes_no_tables_once_the_app_can_save() {
+        syncing_changes_no_tables(true);
+    }
+
+    fn syncing_changes_no_tables(set_up_by_an_older_build: bool) {
         let (_dir, path, svc) = migration_chain_fixture(false);
         perform_cutover(&path, &svc).unwrap();
+        if set_up_by_an_older_build {
+            svc.close_for_swap().unwrap();
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch(
+                    "DROP TABLE _yapstack_outbox; DROP TABLE _yapstack_crypto_quarantine; \
+                     DROP TABLE _yapstack_pending_changes; DROP TABLE _yapstack_audio_upload_queue;",
+                )
+                .unwrap();
+            svc.reopen().unwrap();
+        }
         let tables = || {
             svc.select(
                 "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
