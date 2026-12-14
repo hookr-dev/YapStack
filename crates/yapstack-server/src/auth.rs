@@ -736,15 +736,19 @@ pub async fn change_password(
     // §4.4, is deferred): revoke
     // every OTHER device's refresh families so they must sign in again — with the new
     // password. Devices that already unwrapped the vault key keep what they hold (E2E
-    // cannot take that back); what they lose is continued relay access. The caller's own
-    // family is kept so the change does not sign this device out. A re-authenticated
-    // caller's own waiver is also cleared (a stale stamp never outlives a change).
+    // cannot take that back); what they lose is continued relay access. Only the sign-in
+    // that made the change is kept, so it does not sign this device out; the same device's
+    // other sign-ins end too. A token from an older relay names no sign-in, and then all of
+    // the calling device's are kept, as before. A re-authenticated caller's own waiver is
+    // also cleared (a stale stamp never outlives a change).
     sqlx::query(
         "UPDATE refresh_tokens SET revoked = true \
-         WHERE workspace_id = $1 AND client_id IS DISTINCT FROM $2 AND NOT revoked",
+         WHERE workspace_id = $1 AND NOT revoked \
+           AND (client_id IS DISTINCT FROM $2 OR family_id <> COALESCE($3, family_id))",
     )
     .bind(auth.tenant_id)
     .bind(auth.client_id)
+    .bind(auth.sign_in)
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -828,7 +832,7 @@ pub async fn refresh(
 
     let access = st
         .jwt
-        .issue_access(claims.sub, claims.tenant, claims.client_id)
+        .issue_access(claims.sub, claims.tenant, claims.client_id, family_id)
         .map_err(|e| AppError::Internal(format!("jwt: {e}")))?;
     let refresh_token = st
         .jwt
@@ -906,6 +910,34 @@ pub async fn sign_out(
     Ok(done)
 }
 
+/// Refuses an access token whose sign-in has ended: signed out, ended by a password change,
+/// or older than 30 days. Until it expires such a token still reads and syncs like any other,
+/// so only routes that must not outlast the sign-in call this. A token without a sign-in id
+/// (issued by an older relay) is refused here too; the app renews it and tries again.
+///
+/// # Errors
+/// [`AppError::Unauthorized`] when the sign-in isn't live.
+pub async fn require_live_sign_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    auth: &AuthTenant,
+) -> Result<(), AppError> {
+    let sign_in = auth.sign_in.ok_or(AppError::Unauthorized)?;
+    let (live,): (bool,) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM refresh_tokens \
+                        WHERE workspace_id = $1 AND family_id = $2 AND NOT revoked \
+                          AND rotated_at IS NULL AND expires_at > now())",
+    )
+    .bind(auth.tenant_id)
+    .bind(sign_in)
+    .fetch_one(&mut **tx)
+    .await?;
+    if live {
+        Ok(())
+    } else {
+        Err(AppError::Unauthorized)
+    }
+}
+
 /// Issue an access+refresh pair and persist the refresh row (new family per login).
 async fn issue_pair(
     st: &AppState,
@@ -933,7 +965,7 @@ async fn issue_pair(
 
     let access = st
         .jwt
-        .issue_access(user_id, workspace_id, client_id)
+        .issue_access(user_id, workspace_id, client_id, family_id)
         .map_err(|e| AppError::Internal(format!("jwt: {e}")))?;
     let refresh_token = st
         .jwt

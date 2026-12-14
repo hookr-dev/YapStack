@@ -382,7 +382,8 @@ salt baseline stays valid), re-wraps the vault key under the new master key, and
 `auth_key` or a recovery-code sign-in on that device within the last 15 minutes (a
 single-use waiver, consumed atomically), then atomically replaces the verifier (fresh
 server salt) and the password wrap **and revokes every other device's refresh
-families** — a device enrolled with the leaked password loses relay access, and every
+families**, and the calling device's other sign-ins, keeping only the one that made the
+change — a device enrolled with the leaked password loses relay access, and every
 legitimate device shows "Sign in again" and re-authenticates with the new password (its
 vault key and local data are untouched). Nothing changes on the calling device. The
 client refreshes its token once on a 401 before attributing the failure to the
@@ -652,7 +653,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
 | `POST /auth/refresh` | refresh JWT | rotation + reuse detection |
 | `POST /auth/sign-out` | refresh JWT in the body | ends that sign-in and the same device's older ones; the device row and the signed roster stay; always the same 200, also for a token that is unknown, used or expired |
-| `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9) |
+| `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9); ends every sign-in but the caller's (all of the caller's device for a token without `sid`) |
 | `POST /auth/recover` | none; per-IP | recovery verifier check; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a revoked row); recovery wrap + roster; tokens bound to the device |
 | `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at) |
 | `GET /devices/roster` | access JWT (pending allowed) | stored signed roster + watermarks |
@@ -666,6 +667,12 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `GET /audio/part/{part_id}` | access JWT | 302 to a presigned GET, never gated |
 | `POST /snapshot/presign`, `GET /snapshot` | access JWT (presign: **active** device) | snapshot bootstrap seam (no client caller); same capability read gate as pull; presign refuses content (`X-YapStack-Snapshot-Capability`) above the floor |
 | `PUT /admin/v1/tenants/{id}/limits`, `GET …/usage` | Ed25519-signed control-plane requests | mounted only when `[limits].admin_public_key` is set |
+
+An access token names its sign-in in `sid`, the refresh family that issued it, so two sign-ins
+of one device in the same second still differ. `auth::require_live_sign_in` refuses a token
+whose sign-in was signed out, ended by a password change or has expired, and one from an
+older relay without `sid`. No route calls it yet; pairing will. Every other route accepts
+such a token until it expires, as before.
 
 Every device-authored write is gated on the caller's device row: push, audio presign,
 snapshot presign and `PUT /auth/password` through `devices::require_active_caller`

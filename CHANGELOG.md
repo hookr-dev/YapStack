@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 - **The relay can end a device's sign-in when it signs out.** Until now signing out only cleared the device itself, and its sign-in stayed valid on the relay for up to 30 days. The app doesn't use this yet.
+- **If you host a relay:** access tokens now name the sign-in they belong to, and a password change also ends the same device's other sign-ins, keeping only the one that made the change. Tokens from before this keep working until they expire.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 

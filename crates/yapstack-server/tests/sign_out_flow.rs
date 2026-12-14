@@ -14,6 +14,9 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
+use yapstack_server::auth::require_live_sign_in;
+use yapstack_server::error::AppError;
+use yapstack_server::extract::AuthTenant;
 use yapstack_server::{build_router, db, AppState, Config};
 
 const SEED: [u8; 32] = [0x44; 32];
@@ -305,4 +308,96 @@ async fn signing_out_takes_its_locks_in_the_usual_order() {
         };
         tokio::join!(a.sign_out(&a.tokens["refresh_token"]), check);
     }
+}
+
+/// Whether a route that must not outlast the sign-in accepts this access token.
+async fn sign_in_is_live(a: &Account, access: &str) -> bool {
+    let auth = a.st.jwt.verify_access(access).unwrap();
+    let auth = AuthTenant {
+        user_id: auth.sub,
+        tenant_id: auth.tenant,
+        client_id: auth.client_id,
+        sign_in: auth.sid,
+    };
+    let mut tx = db::begin_tenant_tx(&a.st.pool, auth.tenant_id)
+        .await
+        .unwrap();
+    match require_live_sign_in(&mut tx, &auth).await {
+        Ok(()) => true,
+        Err(AppError::Unauthorized) => false,
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+fn access(tokens: &Value) -> &str {
+    tokens["access_token"].as_str().unwrap()
+}
+
+/// An access token names its sign-in, so ending the sign-in ends what such a route lets the
+/// token do. Ordinary sync keeps working until the token expires, as before.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn an_access_token_names_its_sign_in() {
+    let a = Account::new().await;
+    // The same device signs in again at once: the two tokens still tell the sign-ins apart.
+    let newer = a.sign_in(a.device).await;
+    let sid = |t: &Value| a.st.jwt.verify_access(access(t)).unwrap().sid;
+    assert_ne!(sid(&a.tokens), sid(&newer));
+    let (_, renewed) = a.renew(&newer).await;
+    assert_eq!(sid(&renewed), sid(&newer), "a renewal is the same sign-in");
+    for t in [&a.tokens, &newer, &renewed] {
+        assert!(sign_in_is_live(&a, access(t)).await);
+    }
+
+    a.sign_out(&a.tokens["refresh_token"]).await;
+    assert!(!sign_in_is_live(&a, access(&a.tokens)).await);
+    assert!(sign_in_is_live(&a, access(&renewed)).await);
+    let (status, _) = send(
+        &a.app,
+        "/sync/pull?since=0",
+        Some(access(&a.tokens)),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reads last until the token expires");
+
+    // A password change ends every sign-in of the account but the one that made it, also the
+    // same device's others.
+    let other = a.sign_in(Uuid::new_v4()).await;
+    let same_device = a.sign_in(a.device).await;
+    let body = json!({
+        "current_auth_key": a.auth_key, "auth_key": B64.encode([8u8; 32]),
+        "wrapped_vault_key_password": B64.encode([2u8; 105])
+    });
+    let request = Request::builder()
+        .method("PUT")
+        .uri("/auth/password")
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {}", access(&renewed)))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let resp = a.app.clone().oneshot(request).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    for t in [&other, &same_device] {
+        assert!(!sign_in_is_live(&a, access(t)).await);
+        assert_eq!(a.renew(t).await.0, StatusCode::UNAUTHORIZED);
+    }
+    assert!(sign_in_is_live(&a, access(&renewed)).await);
+    assert_eq!(a.renew(&renewed).await.0, StatusCode::OK);
+
+    // A token from an older relay names no sign-in. It syncs until it expires, and is refused
+    // where the sign-in counts, so the app renews it first.
+    let claims = a.st.jwt.verify_access(access(&renewed)).unwrap();
+    let old = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &json!({
+            "sub": claims.sub, "tenant": claims.tenant, "client_id": claims.client_id,
+            "typ": "access", "iat": claims.iat, "exp": claims.exp
+        }),
+        &jsonwebtoken::EncodingKey::from_secret(b"test-secret"),
+    )
+    .unwrap();
+    let (status, _) = send(&a.app, "/sync/pull?since=0", Some(&old), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!sign_in_is_live(&a, &old).await);
 }
