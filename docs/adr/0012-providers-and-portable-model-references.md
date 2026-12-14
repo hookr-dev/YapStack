@@ -3,7 +3,7 @@
 - **Status**: Proposed
 - **Date**: 2026-12-03
 - **Relates to**: ADR 0002 (its Profile wording is superseded here; its runtime-schema part is superseded by ADR 0014), ADR 0003 (keys stay in renderer settings for now), ADR 0007 (derived-record envelope amendment), ADR 0014 (Rust migrations own the schema change below).
-- **Plan**: [`docs/plans/ai-providers-and-models.md`](../plans/ai-providers-and-models.md)
+- **Plan**: `docs/plans/ai-providers-and-models.md` (in PR #185)
 
 ## Context
 
@@ -52,7 +52,7 @@ Three properties matter beyond the click count:
 
 ## References
 
-- [`docs/plans/ai-providers-and-models.md`](../plans/ai-providers-and-models.md) — UX, migration matrix, PR sequence (AIP0–AIP6).
-- [`docs/plans/product-direction-2026-12.md`](../plans/product-direction-2026-12.md) — decisions O-7, O-12, O-14.
+- `docs/plans/ai-providers-and-models.md` (in PR #185) — UX, migration matrix, PR sequence (AIP0–AIP6).
+- `docs/plans/product-direction-2026-12.md` (in PR #185) — decisions O-7, O-12, O-14.
 - ADR 0002, ADR 0003, ADR 0007, ADR 0014.
 - `apps/desktop/src/lib/ai.ts`, `lib/ai-config.ts` — current Connection and Profile types and the v25 migration.
