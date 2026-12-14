@@ -1623,24 +1623,26 @@ pub(crate) mod timeout_tests {
         assert_eq!(std::fs::read(&dest).unwrap().len(), 12);
     }
 
-    /// A full push batch over a slow link that keeps moving: 1.5 MB taken at 64 KiB every
-    /// 100 ms, 2.4 s in all, against a 400 ms read limit. It succeeds, and the same request on
-    /// the read-limited client fails, which is why pushes are sent as uploads.
+    /// A push over a link that keeps moving: 16 MB taken at 1 MiB every 100 ms, 1.6 s in all,
+    /// against a 400 ms read limit and a 1 s upload limit. The body is larger than the send
+    /// buffer, so its pieces keep moving and what the buffer holds at the end drains in under
+    /// the limit. It succeeds, and the same request on the read-limited client fails, which
+    /// is why pushes are sent as uploads. Sent as one block, it would show no movement and fail.
     #[tokio::test(flavor = "current_thread")]
     async fn a_large_push_over_a_slow_link_succeeds() {
         let limits = Timeouts {
-            upload_idle: Duration::from_secs(5),
+            upload_idle: Duration::from_secs(1),
             ..QUICK
         };
         let tick = Duration::from_millis(100);
         let answer = serde_json::to_string(&PushResponse::default()).unwrap();
-        let addr = slow_server_answering(tick, 64 * 1024, 0, answer.clone());
+        let addr = slow_server_answering(tick, 1024 * 1024, 0, answer.clone());
         let t = HttpTransport::with_timeouts(format!("http://{addr}"), "t", limits);
         let req = PushRequest {
             changes: vec![yapstack_common::sync::PushChange {
                 client_id: Uuid::nil(),
                 client_seq: 1,
-                ciphertext: "A".repeat(1_500_000),
+                ciphertext: "A".repeat(16_000_000),
                 schema_version: 1,
                 engine_version: 1,
             }],
@@ -1649,7 +1651,7 @@ pub(crate) mod timeout_tests {
         t.push(req.clone()).await.unwrap();
         assert!(started.elapsed() > QUICK.read);
 
-        let addr = slow_server_answering(tick, 64 * 1024, 0, answer);
+        let addr = slow_server_answering(tick, 1024 * 1024, 0, answer);
         let old = client_with_limits(QUICK)
             .post(format!("http://{addr}/sync/push"))
             .json(&req)
