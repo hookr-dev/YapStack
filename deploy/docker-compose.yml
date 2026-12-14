@@ -39,8 +39,10 @@ services:
     volumes:
       - minio-data:/data
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      # Devices move audio to and from the API directly, so by default it listens on every
+      # address. The console is operator-only, so by default only this machine can open it.
+      - "${MINIO_API_BIND:+$MINIO_API_BIND:}${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_BIND:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
     healthcheck:
       test: ["CMD-SHELL", "mc ready local || exit 1"]
       interval: 5s

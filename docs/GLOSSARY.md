@@ -10,7 +10,7 @@ Canonical names for things in YapStack. Use these in code, commits, and tickets 
 - **Capture source** — `MicOnly | SystemOnly | Mixed` (`CaptureSource` enum, `CaptureSourceDto` for IPC).
 - **Ring buffer** — lock-free SPSC `AudioRingBuffer` (UnsafeCell + atomics). Producer is the cpal callback; consumer is the live transcription loop.
 - **`write_pos`** — monotonic byte cursor on the ring buffer, never resets. Cursors snapshot relative positions for `extract_since(pos)`.
-- **`peek_energy_rms`** — non-consuming RMS over the last N samples. Used by the recording-indicator UI.
+- **`peek_energy_rms`** — non-consuming RMS over the last N samples. Used by the live level meters.
 
 ## Transcription
 
@@ -36,7 +36,11 @@ Canonical names for things in YapStack. Use these in code, commits, and tickets 
 - **Note** — Tiptap rich-text doc associated with a session. `notes` table; versions in `note_versions`.
 - **Folder** — primary organizational primitive. Hierarchical, with icons and colors. Folder names drive live auto-tag folder suggestions.
 - **Tag** — flat metadata applied by AI during summarization. Lighter than folders.
-- **Dictation** — short voice-to-text utterance, processed via a per-slot system prompt and routed to paste/copy/note. Distinct from sessions; persisted in `dictation_history`. Can run concurrently with an active session — the dictation runtime opens a **mic-ownership window** that the session honors (its own mic-side dispatch suspends, WAV mutes the overlap) so dictated audio doesn't appear in the session transcript or recording.
+- **Dictation** — short voice-to-text utterance, polished by its slot's **style** and optionally rewritten by AI, then routed to paste/copy/note. Distinct from sessions; persisted in `dictation_history` (raw text in `input_text`). Can run concurrently with an active session — the dictation runtime opens a **mic-ownership window** that the session honors (its own mic-side dispatch suspends, WAV mutes the overlap) so dictated audio doesn't appear in the session transcript or recording.
+- **Polish** — the deterministic, on-device rules in `crates/yapstack-polish` that clean dictated text before delivery or an AI rewrite (ADR 0013).
+- **Style** — a dictation slot's polish level: Verbatim, Standard, Formal or Casual. Defined in [`DICTATION_STYLES.md`](DICTATION_STYLES.md).
+- **Personal words** — the user's saved spellings and their "sounds like" phrases ("Your words" in settings). Applied by polish, restored after an AI rewrite, never sent to a provider, device-local.
+- **AI rewrite** — the optional model pass a slot runs on polished text (Off, the dictation default, or a specific model). On failure the polished text is delivered and the failure is shown.
 - **Slot** — named dictation configuration with its own keybind, mode (hold/toggle), AI prompt, and output action.
 - **Volume duck** — temporarily lowering the system output volume during a dictation so you can hear yourself over earphone playback. Snapshots `(device_id, prior_level)` so the *original* device is restored even if the default output changes mid-duck. macOS only; no-op elsewhere. Mechanism in `apps/desktop/src-tauri/src/system_volume.rs`; Tauri surface in `commands/system_volume.rs`.
 
@@ -54,7 +58,7 @@ Canonical names for things in YapStack. Use these in code, commits, and tickets 
 ## CI & process
 
 - **Verification** — `pnpm check`. The single command that gates merge.
-- **CHANGELOG entry** — required for any user-visible change. Added under `## [Unreleased]`.
+- **CHANGELOG entry** — required for any user-visible change. Added as a `changelog.d/` fragment, which the release cut assembles under `## [Unreleased]`.
 - **ADR (architecture decision record)** — short doc in `docs/adr/` capturing a structural decision and its rationale. Append-only; supersede rather than edit.
 
 ## Sync
@@ -71,7 +75,7 @@ Full specification: [`SYNC_SPEC.md`](SYNC_SPEC.md). Cryptographic terms are norm
 - **Pending / active / revoked** — the relay's device states. A device that has signed in but not yet been approved is *pending* (it may read, not write); an approver's re-signed roster promotes it to *active*; a device another device removed is *revoked* (its tokens are dead, its writes refused; signing in again re-enrols it pending). Only active devices may write the roster or turn sync on — with one exception, the recovery grant.
 - **Proof of possession** — at sign-in and recovery the device signs a one-time challenge (nonce) from the relay with its Ed25519 device key, so holding the password alone cannot act as another device (CRYPTO_SPEC A10; relay protocol version 2).
 - **Recovery grant** — a one-shot, 15-minute server-side mark set by a recovery-code sign-in that lets a still-pending device admit itself to the roster once, so a user who lost every other device can get back in (CRYPTO_SPEC A7).
-- **Removed device** — a device evicted from the account by another device's re-signed roster (state *revoked*). It keeps what it already synced; a password holder can still read new changes until the password is changed.
+- **Removed device** — a device evicted from the account by another device's re-signed roster (state *revoked*). It keeps what it already synced. Someone who knows the password can still ask to join again until it is changed.
 - **Account anchor** — per-(server, email) keychain entry that survives sign-out and holds the salt and roster-counter baselines, so a returning device is *known*, not trust-on-first-use.
 - **Cutover** — turning the live database into the CRR-tracked database (staging copy, CRR migration, journaled file swap with backup and row-count oracle).
 - **Drain** — the background loop that pushes the outbox and pulls peer changesets every 5 s, plus SSE wakeups and local-write kicks.

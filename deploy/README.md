@@ -16,7 +16,7 @@ resolves to the maximum tier (`AllowAll`).
 
 ```sh
 cd deploy
-cp .env.example .env        # set strong secrets first (see below)
+cp .env.example .env        # then fill in the five blank secrets
 docker compose up -d --build
 docker compose ps           # all services healthy?
 docker compose logs -f server
@@ -67,6 +67,8 @@ deliberately **no `[limits]` section and no admin key**.
 | `YAPSTACK_BIND_ADDR` | `0.0.0.0:8080` | In-container bind address the server listens on. |
 | `MINIO_API_PORT` | `9000` | Host port for the MinIO S3 API (client blob upload/download). |
 | `MINIO_CONSOLE_PORT` | `9001` | Host port for the MinIO web console. |
+| `MINIO_API_BIND` | *(empty)* | Host address the S3 API port listens on. Empty = all of them, which devices on your network need. Set `127.0.0.1` when a proxy on this host fronts it. |
+| `MINIO_CONSOLE_BIND` | `127.0.0.1` | Host address the console port listens on. |
 | `MINIO_PUBLIC_ENDPOINT` | `http://localhost:9000` | Public URL baked into presigned audio/snapshot URLs — set to your TLS storage hostname behind a proxy. |
 | `MINIO_ENDPOINT` | `http://minio:9000` | Where the relay itself reaches MinIO, to check uploads and delete unused audio. |
 | `MINIO_BUCKET` | `yapstack` | Bucket holding encrypted audio + bootstrap snapshots. |
@@ -76,7 +78,7 @@ deliberately **no `[limits]` section and no admin key**.
 | `YAPSTACK_GC_GRACE_SECS` | `604800` | How long a blob must be unreferenced before GC may delete it. |
 | `YAPSTACK_TRUSTED_PROXIES` | *(empty)* | Comma-separated reverse-proxy IPs. `X-Forwarded-For` is honored only when the connecting peer is listed; empty = fail-closed (XFF ignored, the peer is the rate-limit key). Set to the IP the relay sees your proxy connect from so per-client login/signup/push limits work behind TLS. |
 | `YAPSTACK_SIGNUP_INVITE` | *(empty)* | Optional signup gate. Set = `POST /auth/signup` requires a matching `X-YapStack-Invite` header; empty = open. |
-| `JWT_SECRET` | *required* | Signs session tokens. `openssl rand -hex 32`. |
+| `JWT_SECRET` | *required* | Signs session tokens. `openssl rand -hex 32`; refused under 16 characters. |
 | `SERVER_PEPPER` | *required* | Auth-verifier pepper. `openssl rand -hex 32`. |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | *required* | Postgres owner credentials + database name. |
 | `YAPSTACK_APP_PASSWORD` | *required* | Password for the non-owner serving role. |

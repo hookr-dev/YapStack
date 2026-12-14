@@ -1,0 +1,2 @@
+# Built into yapstack-mcp and served as is, so Windows builds must not get CRLF.
+crates/yapstack-mcp/skill/*.md text eol=lf

@@ -1708,6 +1708,55 @@ Everything merged between `v1.0.0-alpha.12` (2026-07-04) and the alpha.13 cut, a
 
 ---
 
+## Phase 41 — Release 1.0.0-alpha.14: notch and menu bar presence, dictation styles, providers, sturdier sync
+
+Assembled on `release/1.0.0-alpha.14-rc` (#282) by merge commits, one per PR, then cut from there. The user-facing summary is the `1.0.0-alpha.14` section of `CHANGELOG.md`.
+
+### What was built
+
+- **Presence** (#233, #258). The notch, or a small pill on other displays and Windows, shows recording and dictation state, mic level and short outcomes; a menu bar (tray) panel records, rewinds and pastes recent dictations; Live insights hang from the notch as a drawer.
+- **Dictation polish** (ADR 0013; #223, #283). Rule-based styles (Verbatim, Standard, Formal, Casual), spoken punctuation, numbers and personal words in the shared `yapstack-polish` crate, exported to iOS through UniFFI.
+- **Providers and portable model references** (ADR 0012; #254, #255, #280, #288). Profiles are replaced by providers and a model picker that recommends the newest version of each family; a removed provider's choices show as Unavailable instead of being re-routed.
+- **Local agent access** (ADR 0009; #287). A read-only stdio MCP binary (`yapstack-mcp`), off by default, with per-client views.
+- **Settings and setup** (#254, #262, #277). Sidebar settings with search, plainer copy, a step-by-step first run.
+- **Any-word search** (ADR 0015; #293, #294, #335). One shared ranking for ⌘K, AI chat and the agent server, from an index whose row numbers name the session; a `SyncTrigger` migration kind; the search index is only rewritten when text changes.
+- **Sync hardening** (#295, #301, #304, #312, #313, #314, #316, #317, #319, #320, #321, #327, #331, #333, #343). Writes made while sync is turned on are carried over; a failed restore never opens an empty library; a sign-in survives waiting for approval; sign-out wins over an enable in progress; a relay restored from a backup is detected and refilled; one large change no longer blocks the outbox; switching servers sends the whole library; replies that don't match the request are refused; the saved device list only moves forward; a removed device holds still; every relay request has connect and idle limits; sync's own tables exist before the app can save. The Sync settings page is redesigned.
+- **Recording folders.** A device only uploads, plays, shows or deletes a recording directly in a folder it records into and named after its session or dictation.
+- **Audio** (#284, #286, #291). Windows system audio keeps wall-clock time through silence; dictation survives a mic format change; both sides of a saved recording stay in step after any restart.
+- **CI** (#183, #188, #215, #298, #300). Changelog fragments, path-scoped jobs behind one required `ci-ok` check, a design lint, the sync setup tests on Windows, and a release that waits for both sync jobs.
+
+### Bugs / gaps being addressed
+
+- Saves lost while sync was being turned on, and a save failing right after; an empty library after an interrupted restore; a crash at launch on an unreadable library.
+- Sign-ins ending after 15 minutes of waiting for approval; sync staying off after signing in again; an abandoned enable bringing back a signed-out account.
+- Silent divergence after a relay restore; a stuck outbox behind one large row; hangs on a relay that stops answering.
+- Dictation lost after a headset change; recordings drifting from their transcript; Windows Rewind coming back short on a quiet PC.
+
+### Key decisions
+
+- **Fold PRs into a release candidate by merge, not squash,** so each PR's head is in the release and its own review stands. Fixes needed only because two PRs met are separate commits on the release branch.
+- **The release branch's checks are the gate** for the combined code; each PR's own CI covers it alone.
+- **No re-routing.** A missing provider or model is shown as unavailable rather than replaced (ADR 0012), matching the dictation failure path.
+
+### What was learned
+
+- Main-based PRs merged over cherry-picked ports of their own base can leave duplicated code that still compiles; each such merge needed a read of the result, not just a clean merge.
+- PRs that add tables during the first syncs must also add them to `schema::ensure_local_tables`, or the first save after setup can fail; a test now compares the whole table list before and after syncing.
+
+### Files Changed
+
+| Area | Change |
+|------|--------|
+| `apps/desktop/src-tauri/src/{sync,sync_saved_list,db_service,lib}.rs` | Sync hardening, recording folders, cutover pauses search renumbering. |
+| `crates/yapstack-sync/` | Transport limits, relay history, held rows, reply checks. |
+| `crates/yapstack-{schema,library}/`, `crates/yapstack-mcp/` | Migrations v33–v34, shared search, agent server. |
+| `crates/yapstack-audio/`, `commands/live_transcription.rs` | Wall-clock ring buffer, format changes, saved-audio alignment. |
+| `apps/desktop/src/components/{sync,settings,…}` | Sync page, settings layout, presence surfaces. |
+| `.github/workflows/{ci-checks,release}.yml` | Windows sync setup job, release waits for both sync jobs. |
+| `CHANGELOG.md`, `changelog.d/` | Fragments rolled into the dated section. |
+
+---
+
 ## What's Not Yet Built
 
 - **End-to-end integration tests** — capture audio, transcribe, verify text (unit + component tests now exist; integration tests still needed)
