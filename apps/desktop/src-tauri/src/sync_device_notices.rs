@@ -158,6 +158,18 @@ pub(super) async fn decline_device(
     Ok(build_status_dto(&load_session()?.unwrap_or(session)).await)
 }
 
+/// What an approval of a declined request says.
+pub(super) const DECLINED_ON_ANOTHER_DEVICE: &str =
+    "It was declined on another device. To join, it has to ask again.";
+
+/// Whether a relay refusal says the request was declined.
+pub(super) fn refused_as_declined(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("code")?.as_str().map(|c| c == "device_declined"))
+        .unwrap_or(false)
+}
+
 // ----- A declined device -----
 
 fn account_entry(prefix: &str, server_url: &str, email: &str) -> String {
@@ -199,11 +211,7 @@ const DECLINED_PREFIX: &str = "declined-v1:";
 /// The relay refused a renewal. If it says the request was declined, and the signed list
 /// doesn't hold this device's own key, remember that.
 pub(super) fn note_refused_renewal(s: &Session, body: &str) {
-    let declined = serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v.get("code")?.as_str().map(|c| c == "device_declined"))
-        .unwrap_or(false);
-    if !declined {
+    if !refused_as_declined(body) {
         return;
     }
     let listed = s

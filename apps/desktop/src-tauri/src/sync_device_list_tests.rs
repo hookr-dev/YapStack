@@ -49,6 +49,8 @@ enum Upload {
     ReplyLost,
     /// Another device's list was stored first.
     Conflict(SignedRoster),
+    /// Refused with this code, and nothing is stored.
+    Refused(&'static str),
 }
 
 fn device(id: u128) -> RosterDeviceEntry {
@@ -115,6 +117,9 @@ impl Relay {
                 Some(Upload::Conflict(other)) => {
                     self.list = Some(other);
                     Some(("409 Conflict", serde_json::json!({})))
+                }
+                Some(Upload::Refused(code)) => {
+                    Some(("409 Conflict", serde_json::json!({ "code": code })))
                 }
             }
         } else if request.starts_with("GET /devices") {
@@ -985,7 +990,7 @@ fn start_clean(url: &str) {
     device_notices::forget_relay_routes();
 }
 
-fn listed<'a>(status: &'a SyncStatusDto, id: u128) -> Option<&'a DeviceRosterEntryDto> {
+fn listed(status: &SyncStatusDto, id: u128) -> Option<&DeviceRosterEntryDto> {
     status
         .roster
         .iter()
@@ -1247,5 +1252,26 @@ async fn signing_in_with_a_refused_list_is_a_new_request() {
     sync_accept_device_list(false).unwrap();
     sign_in(&url).await.unwrap();
     assert!(!device_notices::was_declined(&s).unwrap());
+    clear_session().unwrap();
+}
+
+/// Approving a request that was declined meanwhile says so in words, and isn't retried.
+#[tokio::test]
+async fn approving_a_declined_request_says_so() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1])),
+        devices: vec![(1, "active"), (3, "pending")],
+        uploads: vec![Upload::Refused("device_declined")],
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in_as_one(&url, &list(5, &[1]));
+    let error = sync_approve_device(device_fingerprint(3))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error, device_notices::DECLINED_ON_ANOTHER_DEVICE);
+    assert_eq!(relay.lock().unwrap().uploaded.len(), 1, "not retried");
     clear_session().unwrap();
 }

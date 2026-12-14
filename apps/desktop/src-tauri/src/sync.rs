@@ -5748,6 +5748,12 @@ async fn http_put_roster(
         .map_err(|e| e.to_string())?;
     let status = resp.status();
     if status == reqwest::StatusCode::CONFLICT {
+        // An approval that names a declined request is refused with its own code (§15.10).
+        // Retrying can't change that.
+        let body = resp.text().await.unwrap_or_default();
+        if refused_as_declined(&body) {
+            return Err(DECLINED_ON_ANOTHER_DEVICE.to_string());
+        }
         return Ok(RosterPutOutcome::Conflict);
     }
     if !status.is_success() {
