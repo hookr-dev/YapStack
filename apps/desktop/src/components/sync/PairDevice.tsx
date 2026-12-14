@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Copy, Fingerprint, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,7 +18,12 @@ export const PASTE_HINT = "On the new computer, open Settings > Sync, choose “
  * new computer shows, a check that it's you (PD1), then the device is added. It polls the
  * pairing's state, and stops the pairing when it's closed before the device was added.
  */
-export function PairDevice() {
+export function PairDevice({
+  removeDevice,
+}: {
+  /** "Remove device" for the device just added, when setup didn't finish on it (step 13). */
+  removeDevice?: (fingerprint: string) => ReactNode;
+} = {}) {
   const refreshSyncStatus = useAppStore((s) => s.refreshSyncStatus);
   const [state, setState] = useState<TrustedPairing | null>(null);
   const [busy, setBusy] = useState(false);
@@ -28,7 +33,7 @@ export function PairDevice() {
 
   // Ask where the pairing is while one is open.
   const open = state !== null && state.phase !== "stopped" && state.phase !== "otherAccount";
-  const finished = state?.phase === "added" && state.finished;
+  const finished = state?.phase === "added" && (state.finished || state.notFinished);
   useEffect(() => {
     if (!open || finished) return;
     const id = window.setInterval(() => {
@@ -119,17 +124,45 @@ export function PairDevice() {
       return (
         <p className="flex items-center gap-2 text-sm">
           <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
-          <span className="min-w-0 break-words">Adding {state.name}</span>
+          <span className="min-w-0 break-words">
+            Adding <bdi>{state.name}</bdi>
+          </span>
         </p>
       );
     case "added":
+      if (state.notFinished) {
+        return (
+          <div className="space-y-4">
+            <p className="text-sm text-pretty" role="status">
+              Setup didn't finish on <bdi className="font-semibold break-words">{state.name}</bdi>.
+              It's on your device list with the number{" "}
+              <span className="font-semibold tabular-nums">{state.number}</span>.
+            </p>
+            <ActionError title="Couldn't make a code" reason={error} />
+            <div className="flex gap-2">
+              <Button className="flex-1" disabled={busy} onClick={() => void start()}>
+                {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
+                Pair again
+              </Button>
+              {removeDevice?.(state.fingerprint)}
+            </div>
+          </div>
+        );
+      }
       return (
         <div className="space-y-4">
           <p className="text-sm text-pretty" role="status">
-            <span className="font-semibold break-words">{state.name}</span> was added with the
+            <bdi className="font-semibold break-words">{state.name}</bdi> was added with the
             number <span className="font-semibold tabular-nums">{state.number}</span>.
           </p>
-          <PairingNumber number={state.number} label={`Number for ${state.name}`} />
+          <PairingNumber
+            number={state.number}
+            label={
+              <>
+                Number for <bdi>{state.name}</bdi>
+              </>
+            }
+          />
           <p className="text-xs/4 text-pretty text-muted-foreground">
             {state.finished
               ? "It's set up. The number stays beside it under Devices."
@@ -202,7 +235,7 @@ function CompareNumber({
           maxLength={4}
           value={number}
           onChange={(e) => setNumber(e.target.value.replace(/\D/g, "").slice(0, 4))}
-          className="font-mono text-lg tracking-[0.3em] tabular-nums"
+          className="font-mono text-lg tracking-wider tabular-nums"
         />
         <p className="text-xs/4 text-pretty text-muted-foreground">
           One try. If it shows an error or no number, close this.
@@ -248,7 +281,7 @@ function CheckIdentity({
     <form className="space-y-4" onSubmit={submit}>
       <p className="text-sm text-pretty">
         The numbers match. Check that it's you to add{" "}
-        <span className="font-semibold break-words">{name}</span>.
+        <bdi className="font-semibold break-words">{name}</bdi>.
       </p>
       {biometrics ? (
         <Button type="button" className="w-full" disabled={busy} onClick={onBiometrics}>
@@ -278,7 +311,7 @@ function CheckIdentity({
           </Button>
         </>
       )}
-      <ActionError title={`Couldn't add ${name}`} reason={error} />
+      <ActionError title="Couldn't add the device" reason={error} />
       {check?.biometrics && (
         <button
           type="button"

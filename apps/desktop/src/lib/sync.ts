@@ -15,6 +15,7 @@
 // enabled the Rust command names/shapes below are the contract both sides meet.
 
 import { invoke } from "@tauri-apps/api/core";
+import type { NewPairingDto, PairingOfferDto, TrustedPairingDto } from "./types";
 
 /**
  * Default relay URL for a fresh install: none. Sync is self-hosted today (README), and the
@@ -118,15 +119,13 @@ export interface DeviceRosterEntry {
   pairedNumber?: string | null;
 }
 
-/** The trusted computer's side of a pairing (CRYPTO_SPEC §15.4). */
-export type TrustedPairing =
-  | { phase: "showing"; code: string; relay: string; plainHttp: boolean; secondsLeft: number }
-  | { phase: "comparing" }
-  | { phase: "checking"; name: string }
-  | { phase: "adding"; name: string }
-  | { phase: "added"; name: string; number: string; finished: boolean }
-  | { phase: "otherAccount" }
-  | { phase: "stopped"; reason: string };
+/** The trusted computer's side of a pairing (CRYPTO_SPEC §15.4), as the app sends it. The
+ *  generated type, so the field names are the ones on the wire. */
+export type TrustedPairing = TrustedPairingDto;
+
+/** Whether the Relay offers pairing (§15.11): it does, it needs an update, or it can't be
+ *  reached right now. */
+export type PairingOffer = PairingOfferDto;
 
 /** How the trusted computer checks the user before adding a device (PD1). */
 export interface IdentityCheck {
@@ -135,20 +134,14 @@ export interface IdentityCheck {
   biometrics: boolean;
 }
 
-/** The new computer's side of a pairing (CRYPTO_SPEC §15.4). */
-export type NewPairing =
-  | { phase: "read"; relay: string; plainHttp: boolean }
-  | { phase: "connecting" }
-  | { phase: "showing"; number: string; name: string }
-  | { phase: "joined"; number: string; name: string; email: string; relay: string }
-  | { phase: "knowsAnotherAccount"; relay: string; serverUrl: string; email: string }
-  | {
-      phase: "otherAccount";
-      /** The id is this computer's own: "Start again as a new device" is the way on.
-       *  Otherwise the id was made for pairing and is replaced already. */
-      ownId: boolean;
-    }
-  | { phase: "stopped"; reason: string };
+/** The new computer's side of a pairing (CRYPTO_SPEC §15.4), as the app sends it. */
+export type NewPairing = NewPairingDto;
+
+/** A pairing that ended, with nothing left to do on it: opening setup again starts fresh
+ *  rather than showing the old reason. */
+export function pairingIsOver(p: NewPairing | null): boolean {
+  return p?.phase === "stopped" || (p?.phase === "otherAccount" && !p.ownId);
+}
 
 /** The question a paired computer asks before anything syncs (step 14). */
 export interface PairedQuestion {
@@ -442,7 +435,7 @@ export const syncCommands = {
     invoke("sync_dismiss_added_device", { fingerprint }),
 
   /** Whether the signed-in Relay offers pairing with a code. */
-  pairingOffered: (): Promise<boolean> => invoke("sync_pairing_offered"),
+  pairingOffered: (): Promise<PairingOffer> => invoke("sync_pairing_offered"),
 
   /** Trusted computer: make a one-time code for a new device. */
   pairStart: (): Promise<TrustedPairing> => invoke("sync_pair_start"),

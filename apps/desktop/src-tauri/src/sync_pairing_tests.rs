@@ -73,6 +73,10 @@ struct Relay {
     finish_newer: bool,
     /// `POST /pair/session` is redirected.
     redirect: bool,
+    /// `/sync/info` answers without `pairing`, as a relay that needs an update.
+    info_without_pairing: bool,
+    /// `/sync/info` answers with this status, when not 0.
+    info_status: u16,
     /// Slot whose message is replaced by this many bytes.
     oversized: Option<(u8, usize)>,
     /// The only access token T's slots accept (the old one ran out).
@@ -138,10 +142,19 @@ impl Relay {
                 }),
             )
         } else if request.starts_with("GET /sync/info") {
-            json(
-                200,
-                serde_json::json!({ "pairing": 1, "protocol_version": 2 }),
-            )
+            if self.info_status != 0 {
+                json(
+                    self.info_status,
+                    serde_json::json!({ "error": "unavailable" }),
+                )
+            } else if self.info_without_pairing {
+                json(200, serde_json::json!({ "protocol_version": 2 }))
+            } else {
+                json(
+                    200,
+                    serde_json::json!({ "pairing": 1, "protocol_version": 2 }),
+                )
+            }
         } else if request.starts_with("POST /elsewhere") {
             self.open = true;
             json(200, serde_json::json!({ "status": "ok" }))
@@ -988,10 +1001,43 @@ async fn leaving_on_the_new_device_stops_it() {
         trusted_status().await,
         Some(TrustedPairingDto::Added {
             finished: false,
+            not_finished: false,
             ..
         })
     ));
+    // T stops waiting for M6 at the time limit, and says setup didn't finish (step 13).
+    skew_clock(SESSION_LIMIT * 2);
+    wait_trusted(|s| {
+        matches!(
+            s,
+            TrustedPairingDto::Added {
+                finished: false,
+                not_finished: true,
+                ..
+            }
+        )
+    })
+    .await;
+    skew_clock(Duration::ZERO);
+    cancel_trusted().await;
     clear_session().unwrap();
+}
+
+/// What `/sync/info` says about pairing: offered, an answer without it, or no answer.
+#[tokio::test]
+async fn the_relay_says_whether_it_pairs() {
+    use super::pairing::{pairing_offer, PairingOfferDto};
+    let (url, relay) = serve(relay_with_list());
+    assert_eq!(pairing_offer(&url).await, PairingOfferDto::Offered);
+    relay.lock().unwrap().info_without_pairing = true;
+    assert_eq!(pairing_offer(&url).await, PairingOfferDto::NotOffered);
+    relay.lock().unwrap().info_status = 503;
+    assert_eq!(pairing_offer(&url).await, PairingOfferDto::Unreachable);
+    // Nothing listens on port 9 here.
+    assert_eq!(
+        pairing_offer("http://127.0.0.1:9").await,
+        PairingOfferDto::Unreachable
+    );
 }
 
 #[tokio::test]
@@ -1080,6 +1126,34 @@ async fn the_time_limit_holds_for_the_number_and_the_upload() {
         relay.lock().unwrap().uploads.is_empty(),
         "nothing uploaded late"
     );
+    clear_session().unwrap();
+}
+
+/// Closing Add device while the device is being added doesn't stop it: the relay takes the
+/// new list, and the new device still gets M5.
+#[tokio::test]
+async fn closing_while_adding_lets_the_add_finish() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut r = relay_with_list();
+    r.hold = Some(("PUT /devices/roster", Duration::from_millis(1000)));
+    let (url, relay) = serve(r);
+    trusted_at(&url);
+    let (number, session_id, _n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    let add = tokio::spawn(add_device(checked(session_id)));
+    for _ in 0..100 {
+        if relay.lock().unwrap().held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(relay.lock().unwrap().held, "the upload is on its way");
+    cancel_trusted().await;
+    let at = add.await.unwrap().unwrap();
+    assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+    assert!(relay.lock().unwrap().slots.contains_key(&5), "M5 went");
+    cancel_trusted().await;
+    forget_pairings().await;
     clear_session().unwrap();
 }
 
@@ -1421,3 +1495,74 @@ mod staged;
 
 #[path = "sync_pairing_check_tests.rs"]
 mod check;
+
+/// The JSON the screens read. `rename_all` on an enum renames only its variants, so a field
+/// with more than one word that lost its own rename would reach the webview in snake_case.
+#[test]
+fn the_screens_get_camel_case_fields() {
+    use super::pairing::PairingOfferDto;
+    use serde_json::{json, to_value};
+    assert_eq!(
+        to_value(TrustedPairingDto::Showing {
+            code: "c".into(),
+            relay: "r".into(),
+            plain_http: true,
+            seconds_left: 3,
+        })
+        .unwrap(),
+        json!({ "phase": "showing", "code": "c", "relay": "r", "plainHttp": true, "secondsLeft": 3 })
+    );
+    assert_eq!(
+        to_value(TrustedPairingDto::Added {
+            name: "n".into(),
+            number: "1735".into(),
+            fingerprint: "F".into(),
+            finished: false,
+            not_finished: true,
+        })
+        .unwrap(),
+        json!({
+            "phase": "added", "name": "n", "number": "1735", "fingerprint": "F",
+            "finished": false, "notFinished": true,
+        })
+    );
+    assert_eq!(
+        to_value(TrustedPairingDto::OtherAccount).unwrap(),
+        json!({ "phase": "otherAccount" })
+    );
+    assert_eq!(
+        to_value(NewPairingDto::Read {
+            relay: "r".into(),
+            plain_http: true,
+        })
+        .unwrap(),
+        json!({ "phase": "read", "relay": "r", "plainHttp": true })
+    );
+    assert_eq!(
+        to_value(NewPairingDto::KnowsAnotherAccount {
+            relay: "r".into(),
+            server_url: "https://r".into(),
+            email: "e".into(),
+        })
+        .unwrap(),
+        json!({ "phase": "knowsAnotherAccount", "relay": "r", "serverUrl": "https://r", "email": "e" })
+    );
+    assert_eq!(
+        to_value(NewPairingDto::OtherAccount { own_id: true }).unwrap(),
+        json!({ "phase": "otherAccount", "ownId": true })
+    );
+    assert_eq!(
+        to_value(NewPairingDto::Joined {
+            number: "1735".into(),
+            name: "n".into(),
+            email: "e".into(),
+            relay: "r".into(),
+        })
+        .unwrap(),
+        json!({ "phase": "joined", "number": "1735", "name": "n", "email": "e", "relay": "r" })
+    );
+    assert_eq!(
+        to_value(PairingOfferDto::NotOffered).unwrap(),
+        json!("notOffered")
+    );
+}

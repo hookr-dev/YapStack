@@ -834,9 +834,9 @@ async syncDismissAddedDevice(fingerprint: string) : Promise<Result<null, string>
 }
 },
 /**
- * Whether the signed-in relay offers pairing, for the "Add a device" button.
+ * Whether the signed-in relay offers pairing, needs an update for it, or can't be reached.
  */
-async syncPairingOffered() : Promise<Result<boolean, string>> {
+async syncPairingOffered() : Promise<Result<PairingOfferDto, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sync_pairing_offered") };
 } catch (e) {
@@ -939,6 +939,13 @@ async syncPairNewStatus() : Promise<NewPairingDto | null> {
  */
 async syncPairNewCancel() : Promise<void> {
     await TAURI_INVOKE("sync_pair_new_cancel");
+},
+/**
+ * N: "Start again as a new device", after the other computer said this device's own id
+ * belongs to another account. The next code pairs it under a new id, which Yes keeps.
+ */
+async syncPairStartAsNewDevice() : Promise<void> {
+    await TAURI_INVOKE("sync_pair_start_as_new_device");
 },
 /**
  * N: the question in step 14, while a paired session waits for it.
@@ -1596,13 +1603,14 @@ export type LoginBeginResultDto = { saltMismatch: boolean }
 export type MixConfigDto = { mic_gain: number; system_gain: number; normalize: boolean }
 /**
  * Where N's side of a pairing is, for the screen.
- * Has no derived `Debug`: it carries the number.
+ * Has no derived `Debug`: it carries the number. Fields with more than one word are renamed
+ * one by one, as on [`TrustedPairingDto`].
  */
 export type NewPairingDto =
 /**
  * The code was read. N shows the relay and waits for the person to accept it.
  */
-{ phase: "read"; relay: string; plain_http: boolean } |
+{ phase: "read"; relay: string; plainHttp: boolean } |
 /**
  * Talking to the other computer.
  */
@@ -1620,11 +1628,26 @@ export type NewPairingDto =
  * Nothing was staged. The way out is "Forget this account on this device", then a new
  * code.
  */
-{ phase: "knowsAnotherAccount"; relay: string; email: string } |
+{ phase: "knowsAnotherAccount"; relay: string; serverUrl: string; email: string } |
 /**
  * The other computer couldn't add this device: its id belongs to another account here.
+ * With `own_id`, the id is this device's own, and "Start again as a new device" is the
+ * way on. Otherwise the id was made for pairing and is replaced already, so a new code
+ * works.
  */
-{ phase: "otherAccount" } | { phase: "stopped"; reason: string }
+{ phase: "otherAccount"; ownId: boolean } | { phase: "stopped"; reason: string }
+/**
+ * Whether a relay offers pairing, for the "Add device" screen (§15.11).
+ */
+export type PairingOfferDto = "offered" |
+/**
+ * The relay answered, without pairing: it needs an update.
+ */
+"notOffered" |
+/**
+ * The relay couldn't be reached, so nobody knows.
+ */
+"unreachable"
 export type PanelPaste = "pasted" |
 /**
  * Copied only: macOS won't let YapStack send the paste keystroke until
@@ -1930,12 +1953,15 @@ export type TranscriptionStatusDto = { initialized: boolean }
 /**
  * Where T's side of a pairing is, for the screen.
  * Has no derived `Debug`: it carries the code and the number.
+ *
+ * `rename_all` on an enum renames only the variants, so each field with more than one word
+ * is renamed on its own; `wire_tests` pins the JSON the screens read.
  */
 export type TrustedPairingDto =
 /**
  * Showing the code. `relay` is the address as N will show it.
  */
-{ phase: "showing"; code: string; relay: string; plain_http: boolean; seconds_left: number } |
+{ phase: "showing"; code: string; relay: string; plainHttp: boolean; secondsLeft: number } |
 /**
  * The new device shows a number; T asks for it.
  */
@@ -1949,9 +1975,10 @@ export type TrustedPairingDto =
  */
 { phase: "adding"; name: string } |
 /**
- * Added. `finished` once the new device said it is set up.
+ * Added. `finished` once the new device said it is set up; `not_finished` when T stopped
+ * waiting without hearing so (step 13), and then offers Pair again and Remove.
  */
-{ phase: "added"; name: string; number: string; finished: boolean } |
+{ phase: "added"; name: string; number: string; fingerprint: string; finished: boolean; notFinished: boolean } |
 /**
  * The new device belongs to another account at this relay.
  */

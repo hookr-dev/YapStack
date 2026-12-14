@@ -353,20 +353,47 @@ impl Mailbox {
 
 /// Whether the relay lists `pairing: 1` in `GET /sync/info`.
 pub(super) async fn relay_offers_pairing(server_url: &str) -> bool {
-    let Ok(http) = pair_http() else { return false };
+    pairing_offer(server_url).await == PairingOfferDto::Offered
+}
+
+/// Whether a relay offers pairing, for the "Add device" screen (§15.11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PairingOfferDto {
+    Offered,
+    /// The relay answered, without pairing: it needs an update.
+    NotOffered,
+    /// The relay couldn't be reached, so nobody knows.
+    Unreachable,
+}
+
+/// Asks `/sync/info`. An answer without `pairing` is a relay that needs an update; no answer
+/// at all, or a server error, is one that can't be reached right now.
+pub(super) async fn pairing_offer(server_url: &str) -> PairingOfferDto {
+    let Ok(http) = pair_http() else {
+        return PairingOfferDto::Unreachable;
+    };
     let Ok(resp) = http
         .get(format!("{}/sync/info", base_url(server_url)))
         .timeout(Duration::from_secs(10))
         .send()
         .await
     else {
-        return false;
+        return PairingOfferDto::Unreachable;
     };
-    capped_body(resp, MAX_REPLY_BYTES)
+    if resp.status().is_server_error() {
+        return PairingOfferDto::Unreachable;
+    }
+    let offered = capped_body(resp, MAX_REPLY_BYTES)
         .await
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         .and_then(|v| v.get("pairing")?.as_u64())
-        .is_some_and(|v| v >= 1)
+        .is_some_and(|v| v >= 1);
+    if offered {
+        PairingOfferDto::Offered
+    } else {
+        PairingOfferDto::NotOffered
+    }
 }
 
 // ----- The device's name -----
@@ -445,6 +472,9 @@ pub(super) fn remember_session(session_id: &[u8; 16]) -> Result<(), String> {
 
 /// Where T's side of a pairing is, for the screen.
 /// Has no derived `Debug`: it carries the code and the number.
+///
+/// `rename_all` on an enum renames only the variants, so each field with more than one word
+/// is renamed on its own; `wire_tests` pins the JSON the screens read.
 #[derive(Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase", tag = "phase")]
 pub enum TrustedPairingDto {
@@ -452,8 +482,10 @@ pub enum TrustedPairingDto {
     Showing {
         code: String,
         relay: String,
+        #[serde(rename = "plainHttp")]
         plain_http: bool,
         /// Seconds left of the five minutes.
+        #[serde(rename = "secondsLeft")]
         seconds_left: u64,
     },
     /// The new device shows a number; T asks for it.
@@ -466,11 +498,16 @@ pub enum TrustedPairingDto {
     Adding {
         name: String,
     },
-    /// Added. `finished` once the new device said it is set up.
+    /// Added. `finished` once the new device said it is set up; `not_finished` when T stopped
+    /// waiting without hearing so (step 13), and then offers Pair again and Remove.
     Added {
         name: String,
         number: String,
+        /// The added device's fingerprint, for Remove.
+        fingerprint: String,
         finished: bool,
+        #[serde(rename = "notFinished")]
+        not_finished: bool,
     },
     /// The new device belongs to another account at this relay.
     OtherAccount,
@@ -814,6 +851,7 @@ pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairin
         Ok(Enrolled::Accepted(found)) => {
             let (accepted, session) = *found;
             remember_paired_number(&session, &accepted, &number)?;
+            let fingerprint = sha256_fingerprint(&accepted.public_key);
             let vault_key = Zeroizing::new(session.vault_key()?);
             let salt: [u8; 16] = session
                 .salt_enc_b64
@@ -848,7 +886,9 @@ pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairin
             t.shown = TrustedPairingDto::Added {
                 name,
                 number: number.to_string(),
+                fingerprint,
                 finished: false,
+                not_finished: false,
             };
             let dto = t.dto();
             drop(slot);
@@ -882,16 +922,31 @@ async fn wait_for_done(granted: TrustedGranted, mailbox: Mailbox, session_id: [u
     let done = read.ok().is_some_and(|m6| granted.read_done(&m6).is_ok());
     let mut slot = TRUSTED.lock().await;
     if let Some(t) = slot.as_mut().filter(|t| t.session_id == session_id) {
-        if let TrustedPairingDto::Added { finished, .. } = &mut t.shown {
+        if let TrustedPairingDto::Added {
+            finished,
+            not_finished,
+            ..
+        } = &mut t.shown
+        {
             *finished = done;
+            *not_finished = !done;
         }
     }
 }
 
-/// Close Add device: T erases its keys, and the relay ends the session.
+/// Close Add device: T erases its keys, and the relay ends the session. While the device is
+/// being added the pairing goes on: once the relay has the new list, the new device needs M5
+/// to finish, and the add ends on its own either way.
 pub(super) async fn cancel_trusted() {
-    let taken = TRUSTED.lock().await.take();
-    if let Some(t) = taken {
+    let mut slot = TRUSTED.lock().await;
+    if slot
+        .as_ref()
+        .is_some_and(|t| matches!(t.state, TrustedState::Adding))
+    {
+        return;
+    }
+    if let Some(t) = slot.take() {
+        drop(slot);
         t.end();
     }
 }
@@ -1164,13 +1219,15 @@ fn remember_paired_number(
 // ----- N: the device that reads the code -----
 
 /// Where N's side of a pairing is, for the screen.
-/// Has no derived `Debug`: it carries the number.
+/// Has no derived `Debug`: it carries the number. Fields with more than one word are renamed
+/// one by one, as on [`TrustedPairingDto`].
 #[derive(Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase", tag = "phase")]
 pub enum NewPairingDto {
     /// The code was read. N shows the relay and waits for the person to accept it.
     Read {
         relay: String,
+        #[serde(rename = "plainHttp")]
         plain_http: bool,
     },
     /// Talking to the other computer.
@@ -1193,6 +1250,7 @@ pub enum NewPairingDto {
     KnowsAnotherAccount {
         relay: String,
         /// The saved address the account is known under, for "Forget this account".
+        #[serde(rename = "serverUrl")]
         server_url: String,
         email: String,
     },
@@ -1201,6 +1259,7 @@ pub enum NewPairingDto {
     /// way on. Otherwise the id was made for pairing and is replaced already, so a new code
     /// works.
     OtherAccount {
+        #[serde(rename = "ownId")]
         own_id: bool,
     },
     Stopped {

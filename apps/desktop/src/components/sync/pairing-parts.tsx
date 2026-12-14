@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 
 /** The same words as the password sign-in's warning (CRYPTO_SPEC §15.3). */
@@ -11,12 +12,12 @@ export const PAIRING_POLL_MS = 1000;
  * The four digits both computers show. They are set the same way on both, large and in
  * tabular figures, so they are easy to compare across the two screens.
  */
-export function PairingNumber({ number, label }: { number: string; label: string }) {
+export function PairingNumber({ number, label }: { number: string; label: ReactNode }) {
   return (
     <div className="rounded-lg border bg-muted/40 px-3 py-4 text-center">
       <p className="mb-1.5 text-2xs text-muted-foreground">{label}</p>
       <p
-        className="font-mono text-3xl font-semibold tracking-[0.3em] tabular-nums select-text"
+        className="font-mono text-3xl font-semibold tracking-wider tabular-nums select-text"
         // Screen readers read the digits one by one.
         aria-label={number.split("").join(" ")}
       >

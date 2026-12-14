@@ -126,7 +126,6 @@ export function SyncTab() {
     };
   }, [signedIn, wizard.open]);
 
-
   const removeDevice = async (device: DeviceRosterEntry, password: string) => {
     setSyncStatus(await syncCommands.removeDevice(device.fingerprint, password));
   };

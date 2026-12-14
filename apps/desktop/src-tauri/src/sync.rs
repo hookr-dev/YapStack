@@ -6668,14 +6668,12 @@ pub fn sync_dismiss_added_device(fingerprint: String) -> Result<(), String> {
 // user and adds the device. The new device (N) reads the code, shows its number, and asks the
 // question in step 14 before anything syncs. The screens poll the `status` commands.
 
-/// Whether the signed-in relay offers pairing, for the "Add a device" button.
+/// Whether the signed-in relay offers pairing, needs an update for it, or can't be reached.
 #[tauri::command]
 #[specta::specta]
-pub async fn sync_pairing_offered() -> Result<bool, String> {
-    match load_session()? {
-        Some(s) => Ok(pairing::relay_offers_pairing(&s.server_url).await),
-        None => Ok(false),
-    }
+pub async fn sync_pairing_offered() -> Result<pairing::PairingOfferDto, String> {
+    let s = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    Ok(pairing::pairing_offer(&s.server_url).await)
 }
 
 /// T: make a code for a new device (step 2).

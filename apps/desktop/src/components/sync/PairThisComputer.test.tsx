@@ -103,7 +103,7 @@ describe("pairing this computer", () => {
     expect(screen.getByText("The 3 notes on this computer will be uploaded.")).toBeInTheDocument();
     expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
 
-    await userEvent.click(screen.getByRole("button", { name: "Yes, it does" }));
+    await userEvent.click(screen.getByRole("button", { name: "Yes, start sync" }));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("sync_enable"));
     const calls = invokeMock.mock.calls.map(([cmd]) => cmd);
     expect(calls.indexOf("sync_paired_yes")).toBeLessThan(calls.indexOf("sync_enable"));
@@ -126,7 +126,7 @@ describe("pairing this computer", () => {
       },
     });
     renderWizard();
-    await userEvent.click(await screen.findByRole("button", { name: "No" }));
+    await userEvent.click(await screen.findByRole("button", { name: "No, it doesn't" }));
     expect(invokeMock).toHaveBeenCalledWith("sync_paired_no");
     expect(await screen.findByLabelText("Code")).toBeInTheDocument();
     expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
@@ -151,7 +151,7 @@ describe("pairing this computer", () => {
       },
     });
     renderWizard();
-    await userEvent.click(await screen.findByRole("button", { name: "Yes, it does" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Yes, start sync" }));
     expect(await screen.findByText("This computer wasn't added")).toBeInTheDocument();
     expect(invokeMock).not.toHaveBeenCalledWith("sync_enable");
   });
@@ -164,9 +164,9 @@ describe("pairing this computer", () => {
       },
     });
     renderWizard();
-    await userEvent.click(await screen.findByRole("button", { name: "Yes, it does" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Yes, start sync" }));
     expect(await screen.findByText("Couldn't finish")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Yes, it does" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Yes, start sync" })).toBeEnabled();
   });
 
   it("another account known here can be forgotten under the address it was saved with", async () => {
@@ -204,11 +204,62 @@ describe("pairing this computer", () => {
   });
 
   it("an id made for pairing on another account is replaced, and a new code is asked for", async () => {
-    commands({ sync_pair_new_status: () => ({ phase: "otherAccount", ownId: false }) });
+    let state: NewPairing = { phase: "showing", number: "1735", name: "Studio Mac" };
+    commands({ sync_pair_new_status: () => state });
     renderWizard();
-    expect(await screen.findByText(/This computer now uses a new id/)).toBeInTheDocument();
+    await screen.findByLabelText("1 7 3 5");
+    state = { phase: "otherAccount", ownId: false };
+    expect(
+      await screen.findByText(/This computer now uses a new id/, {}, { timeout: 3000 }),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText("Code")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Start again as a new device" })).not.toBeInTheDocument();
+  });
+
+  it("shows the name it has there apart from the sentence around it", async () => {
+    const showing: NewPairing = { phase: "showing", number: "1735", name: "\u05de\u05d7\u05e9\u05d1 1" };
+    commands({ sync_pair_new_status: () => showing });
+    renderWizard();
+    const line = await screen.findByText(/This computer shows there as/);
+    expect(line.querySelector("bdi")).toHaveTextContent("\u05de\u05d7\u05e9\u05d1 1");
+  });
+
+  it("the question isolates the name, and answers in the spec's words", async () => {
+    commands({ sync_paired_question: () => QUESTION });
+    renderWizard();
+    const heading = await screen.findByRole("heading", { name: /Does its device list show/ });
+    expect(heading.querySelector("bdi")).toHaveTextContent("Studio Mac");
+    expect(screen.getByRole("button", { name: "Yes, start sync" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "No, it doesn't" })).toBeInTheDocument();
+  });
+
+  it("a pairing that stopped is over: opening setup starts fresh", async () => {
+    const stopped: NewPairing = { phase: "stopped", reason: "The code ran out." };
+    commands({ sync_pair_new_status: () => stopped });
+    renderWizard();
+    expect(await screen.findByLabelText("Code")).toBeInTheDocument();
+    expect(screen.queryByText("The code ran out.")).not.toBeInTheDocument();
+    expect(invokeMock).toHaveBeenCalledWith("sync_pair_new_cancel");
+  });
+
+  it("a stopped pairing doesn't jump past the setup question", async () => {
+    const stopped: NewPairing = { phase: "stopped", reason: "The code ran out." };
+    commands({ sync_pair_new_status: () => stopped });
+    renderWizard("auto");
+    expect(await screen.findByRole("button", { name: /^Yes, with a code/ })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Code")).not.toBeInTheDocument();
+  });
+
+  it("the paste step goes back to the question, or on to the password", async () => {
+    commands({});
+    renderWizard("auto");
+    await userEvent.click(await screen.findByRole("button", { name: /^Yes, with a code/ }));
+    await screen.findByLabelText("Code");
+    await userEvent.click(screen.getByRole("button", { name: "Back" }));
+    await userEvent.click(await screen.findByRole("button", { name: /^Yes, with a code/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Use the password instead" }));
+    expect(await screen.findByText("Connect to your Relay")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Code")).not.toBeInTheDocument();
   });
 
   it("closing while it talks to the other computer stops the pairing", async () => {

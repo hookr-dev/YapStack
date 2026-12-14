@@ -29,6 +29,7 @@ import {
   isValidRecoveryCode,
   isValidServerUrl,
   normalizeCode,
+  pairingIsOver,
   syncCommands,
   type SignupResult,
   type SyncStatus,
@@ -123,7 +124,8 @@ export function SyncSetupWizard({
         syncCommands.pairedQuestion().catch(() => null),
         syncCommands.pairNewStatus().catch(() => null),
       ]).then(([question, pairing]) => {
-        if (question || pairing) {
+        // A pairing that stopped is over: setup starts at the question again.
+        if (question || (pairing && !pairingIsOver(pairing))) {
           setPath("pair");
           setStep((current) => (current === "question" ? "pair" : current));
         }
@@ -238,7 +240,17 @@ export function SyncSetupWizard({
       );
       break;
     case "pair":
-      content = <PairThisComputer onSignedIn={afterPairing} onNotNow={close} />;
+      content = (
+        <PairThisComputer
+          onSignedIn={afterPairing}
+          onNotNow={close}
+          onBack={start === "auto" ? () => go("question") : undefined}
+          onUsePassword={() => {
+            setPath("join");
+            go("server");
+          }}
+        />
+      );
       break;
     case "server":
       content = (

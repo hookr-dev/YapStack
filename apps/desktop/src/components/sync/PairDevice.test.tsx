@@ -12,7 +12,7 @@ import {
 } from "@/test/tauri-mocks";
 import { invoke } from "@tauri-apps/api/core";
 import { useAppStore } from "@/stores/appStore";
-import type { DeviceRosterEntry, SyncStatus, TrustedPairing } from "@/lib/sync";
+import type { DeviceRosterEntry, PairingOffer, SyncStatus, TrustedPairing } from "@/lib/sync";
 import { SyncDevices } from "./SyncDevices";
 import { formatSecondsLeft } from "./pairing-text";
 
@@ -59,6 +59,8 @@ function status(roster: DeviceRosterEntry[] = [SELF]): SyncStatus {
   };
 }
 
+// Fixtures carry the generated wire type, whose field names the Rust test
+// `the_screens_get_camel_case_fields` pins to the JSON the app sends.
 const CODE = "YAPSTACK-PAIR-1.AQ";
 const SHOWING: TrustedPairing = {
   phase: "showing",
@@ -71,7 +73,16 @@ const ADDED: TrustedPairing = {
   phase: "added",
   name: "Work Laptop",
   number: "1735",
+  fingerprint: "PPPPQQQQRRRRSSSS",
   finished: false,
+  notFinished: false,
+};
+const LAPTOP: DeviceRosterEntry = {
+  fingerprint: "PPPPQQQQRRRRSSSS",
+  isSelf: false,
+  pending: false,
+  label: "Work Laptop",
+  platform: "windows",
 };
 
 /** A relay that offers pairing, with `status` answering the poll and `overrides` the rest. */
@@ -84,7 +95,7 @@ function relay(
     if (handler) return handler(args as Record<string, unknown>);
     switch (cmd) {
       case "sync_pairing_offered":
-        return true;
+        return "offered" satisfies PairingOffer;
       case "sync_pair_start":
         return SHOWING;
       case "sync_pair_status":
@@ -151,10 +162,28 @@ describe("adding a device with a code", () => {
     next = ADDED;
     await userEvent.click(within(sheet).getByRole("button", { name: "Add device" }));
     expect(invokeMock).toHaveBeenCalledWith("sync_pair_add_with_password", { password: "secret" });
-    expect(await within(sheet).findByRole("status")).toHaveTextContent(
-      "Work Laptop was added with the number 1735.",
-    );
+    const added = await within(sheet).findByRole("status");
+    expect(added).toHaveTextContent("Work Laptop was added with the number 1735.");
+    // The device's name is isolated, so its direction can't reorder the sentence.
+    expect(added.querySelector("bdi")).toHaveTextContent("Work Laptop");
     expect(within(sheet).getByText(/Finish on the new computer/)).toBeInTheDocument();
+  });
+
+  it("setup that didn't finish on the new computer offers to pair again or remove it", async () => {
+    const notFinished: TrustedPairing = { ...ADDED, notFinished: true } as TrustedPairing;
+    relay(() => notFinished, { sync_pair_start: () => notFinished });
+    renderList([SELF, LAPTOP]);
+    const sheet = await openSheet();
+    await userEvent.click(await within(sheet).findByRole("button", { name: "Make a code" }));
+    expect(await within(sheet).findByRole("status")).toHaveTextContent(
+      "Setup didn't finish on Work Laptop.",
+    );
+    expect(within(sheet).getByRole("button", { name: "Remove Work Laptop" })).toBeInTheDocument();
+    invokeMock.mockClear();
+    relay(() => SHOWING);
+    await userEvent.click(within(sheet).getByRole("button", { name: "Pair again" }));
+    expect(invokeMock).toHaveBeenCalledWith("sync_pair_start");
+    expect(await within(sheet).findByText(CODE)).toBeInTheDocument();
   });
 
   it("offers the fingerprint when it counts, and the password instead", async () => {
@@ -188,7 +217,7 @@ describe("adding a device with a code", () => {
     await userEvent.click(await within(sheet).findByRole("button", { name: "Make a code" }));
     await userEvent.type(await within(sheet).findByLabelText("Your account password"), "wrong");
     await userEvent.click(within(sheet).getByRole("button", { name: "Add device" }));
-    expect(await within(sheet).findByText("Couldn't add Work Laptop")).toBeInTheDocument();
+    expect(await within(sheet).findByText("Couldn't add the device")).toBeInTheDocument();
     expect(within(sheet).queryByRole("status")).not.toBeInTheDocument();
   });
 
@@ -213,14 +242,30 @@ describe("adding a device with a code", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("sync_pair_cancel");
   });
 
-  it("a Relay without pairing keeps the password steps", async () => {
+  it("a Relay without pairing says to update it, and keeps the password steps", async () => {
     invokeMock.mockImplementation(async (cmd: string) =>
-      cmd === "sync_pairing_offered" ? false : null,
+      cmd === "sync_pairing_offered" ? ("notOffered" satisfies PairingOffer) : null,
     );
     renderList();
     const sheet = await openSheet();
-    expect(await within(sheet).findByText("Install YapStack")).toBeInTheDocument();
+    expect(await within(sheet).findByText(/Update the Relay to add devices with a code/)).toBeInTheDocument();
+    expect(within(sheet).getByText("Install YapStack")).toBeInTheDocument();
     expect(within(sheet).queryByRole("button", { name: "Make a code" })).not.toBeInTheDocument();
+  });
+
+  it("a Relay that can't be reached says so, and asks again", async () => {
+    let offer: PairingOffer = "unreachable";
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "sync_pairing_offered" ? offer : cmd === "sync_pair_start" ? SHOWING : null,
+    );
+    renderList();
+    const sheet = await openSheet();
+    expect(await within(sheet).findByText(/Couldn't reach the Relay/)).toBeInTheDocument();
+    expect(within(sheet).queryByText(/Update the Relay/)).not.toBeInTheDocument();
+    expect(within(sheet).getByText("Install YapStack")).toBeInTheDocument();
+    offer = "offered";
+    await userEvent.click(within(sheet).getByRole("button", { name: "Try again" }));
+    expect(await within(sheet).findByRole("button", { name: "Make a code" })).toBeInTheDocument();
   });
 });
 

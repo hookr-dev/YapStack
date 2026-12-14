@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useAppStore } from "@/stores/appStore";
-import { syncCommands, type NewPairing, type PairedQuestion } from "@/lib/sync";
+import { pairingIsOver, syncCommands, type NewPairing, type PairedQuestion } from "@/lib/sync";
 import { ActionError } from "./ConfirmAction";
 import { errorText } from "./sync-page";
 import { StepHeading, StepIcon } from "./wizard-parts";
@@ -23,9 +23,15 @@ const ACTIVE: NewPairing["phase"][] = ["read", "connecting", "showing"];
 export function PairThisComputer({
   onSignedIn,
   onNotNow,
+  onBack,
+  onUsePassword,
 }: {
   onSignedIn: () => Promise<void>;
   onNotNow: () => void;
+  /** Back to the setup question, when setup started there. */
+  onBack?: () => void;
+  /** Sign in with the password instead: the way on with a Relay that doesn't pair. */
+  onUsePassword: () => void;
 }) {
   const [state, setState] = useState<NewPairing | null>(null);
   const [question, setQuestion] = useState<PairedQuestion | null>(null);
@@ -45,7 +51,10 @@ export function PairThisComputer({
   useEffect(() => {
     void (async () => {
       if (!(await loadQuestion())) {
-        setState(await syncCommands.pairNewStatus().catch(() => null));
+        const open = await syncCommands.pairNewStatus().catch(() => null);
+        // A pairing that stopped is over: start fresh, not with its old reason.
+        if (pairingIsOver(open)) await syncCommands.pairNewCancel().catch(() => {});
+        else setState(open);
       }
       setLoaded(true);
     })();
@@ -123,6 +132,8 @@ export function PairThisComputer({
           error={error}
           stopped="Your other computer couldn't add this one: its id is known to another account on that Relay. This computer now uses a new id, so make a new code and paste it here."
           onSubmit={(text) => void run(() => syncCommands.pairReadCode(text))}
+          onBack={onBack}
+          onUsePassword={onUsePassword}
         />
       );
     case undefined:
@@ -133,6 +144,8 @@ export function PairThisComputer({
           error={error}
           stopped={state?.phase === "stopped" ? state.reason : null}
           onSubmit={(text) => void run(() => syncCommands.pairReadCode(text))}
+          onBack={onBack}
+          onUsePassword={onUsePassword}
         />
       );
     case "read":
@@ -173,7 +186,7 @@ export function PairThisComputer({
           <PairingNumber number={state.number} label="Number" />
           <p className="mt-3 text-xs/4 text-pretty text-muted-foreground">
             This computer shows there as{" "}
-            <span className="font-medium break-words text-foreground">{state.name}</span>.
+            <bdi className="font-medium break-words text-foreground">{state.name}</bdi>.
           </p>
           <Button variant="outline" className="mt-6 w-full" onClick={() => void startOver()}>
             Cancel
@@ -199,11 +212,15 @@ function PasteCode({
   error,
   stopped,
   onSubmit,
+  onBack,
+  onUsePassword,
 }: {
   busy: boolean;
   error: string | null;
   stopped: string | null;
   onSubmit: (text: string) => void;
+  onBack?: () => void;
+  onUsePassword: () => void;
 }) {
   const [text, setText] = useState("");
   const submit = (e: FormEvent) => {
@@ -233,10 +250,24 @@ function PasteCode({
         />
       </div>
       <ActionError title="Couldn't read the code" reason={error} />
-      <Button type="submit" className="mt-6 w-full" disabled={busy || !text.trim()}>
-        {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
-        Continue
-      </Button>
+      <div className="mt-6 flex gap-2">
+        {onBack && (
+          <Button type="button" variant="outline" className="flex-1" disabled={busy} onClick={onBack}>
+            Back
+          </Button>
+        )}
+        <Button type="submit" className="flex-1" disabled={busy || !text.trim()}>
+          {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
+          Continue
+        </Button>
+      </div>
+      <button
+        type="button"
+        className="mt-4 self-center text-xs text-muted-foreground underline-offset-2 hover:underline"
+        onClick={onUsePassword}
+      >
+        Use the password instead
+      </button>
     </form>
   );
 }
@@ -301,10 +332,10 @@ function Question({
       </StepIcon>
       <h2 className="mb-4 text-lg font-semibold text-pretty" tabIndex={-1}>
         Open YapStack on your other computer. Does its device list show{" "}
-        <span className="break-words">{question.name}</span> with the number{" "}
+        <bdi className="break-words">{question.name}</bdi> with the number{" "}
         <span className="tabular-nums">{question.number}</span>?
       </h2>
-      <PairingNumber number={question.number} label={question.name} />
+      <PairingNumber number={question.number} label={<bdi>{question.name}</bdi>} />
       <dl className="mt-4 space-y-1 text-xs/4">
         <div className="flex gap-3">
           <dt className="w-14 shrink-0 text-muted-foreground">Relay</dt>
@@ -322,7 +353,7 @@ function Question({
           {busy === "yes" && (
             <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />
           )}
-          Yes, it does
+          Yes, start sync
         </Button>
         <div className="flex gap-2">
           <Button
@@ -331,7 +362,7 @@ function Question({
             disabled={busy !== null}
             onClick={() => void no()}
           >
-            No
+            No, it doesn't
           </Button>
           <Button variant="ghost" className="flex-1" disabled={busy !== null} onClick={onNotNow}>
             Not now
@@ -361,8 +392,8 @@ function StartAsNewDevice({ onStarted }: { onStarted: () => void }) {
     <div className="flex flex-col">
       <StepHeading title="This computer is known to another account">
         Your other computer couldn't add it, because its id belongs to another account on that
-        Relay. Start again as a new device to join this account under a new id. The other
-        account then no longer recognises this computer.
+        Relay. Start again as a new device to join this account under a new id. The old id
+        stays in the other account's device list.
       </StepHeading>
       <ActionError title="Couldn't start again" reason={error} />
       <Button className="mt-2 w-full" disabled={busy} onClick={() => void start()}>

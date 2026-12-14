@@ -897,9 +897,10 @@ async fn an_own_id_known_elsewhere_can_start_again_as_a_new_device() {
     assert_ne!(staged.session.client_id, old);
     assert!(staged.new_identity);
     assert_eq!(staged.started_with, Some(old));
+    // N is signed out (the same process stands in for both computers).
+    clear_session().unwrap();
     apply_start_rules();
     assert!(load_staged().unwrap().is_some(), "the starting point holds");
-    clear_session().unwrap();
     answer_yes().await.unwrap();
     assert_eq!(identity_id(), Some(staged.session.client_id));
     assert!(store_get("pairing-identity-v1").unwrap().is_none());
