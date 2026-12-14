@@ -21,6 +21,9 @@ struct Relay {
     uploaded: Vec<u64>,
     /// Runs once, while a list, an upload or a sign-in is being answered.
     meanwhile: Option<Hook>,
+    /// The salt and tenant the account has, if not `SALT` and 77.
+    salt: Option<[u8; 16]>,
+    tenant: Option<u128>,
 }
 
 enum Upload {
@@ -67,6 +70,7 @@ impl Relay {
             })
         };
         let ok = |json| Some(("200 OK", json));
+        let salt = self.salt.unwrap_or(SALT);
         let runs_hook = !request.contains(" /devices ") && !request.contains("/login/begin");
         // The answer is fixed first, so the hook is what happens while it travels.
         let reply = if request.starts_with("GET /devices/roster") {
@@ -108,17 +112,18 @@ impl Relay {
             ok(serde_json::json!({ "devices": devices }))
         } else if request.starts_with("POST /auth/login/begin") {
             ok(serde_json::json!({
-                "salt_enc": B64.encode(SALT), "nonce": B64.encode([1u8; 32]),
+                "salt_enc": B64.encode(salt), "nonce": B64.encode([1u8; 32]),
             }))
         } else if request.starts_with("POST /auth/login/finish") {
-            let stretch = yapstack_crypto::kdf::client_stretch(PASSWORD.as_bytes(), &SALT).unwrap();
+            let stretch = yapstack_crypto::kdf::client_stretch(PASSWORD.as_bytes(), &salt).unwrap();
             let (_, master) = yapstack_crypto::kdf::split_keys(&stretch);
             let master: [u8; 32] = master.as_slice().try_into().unwrap();
             let wrap = wrap_vault_key(&master, &KEY, WRAP_VAULT_PW_DOMAIN).unwrap();
             let mut json = signed(self.list.as_ref().unwrap());
             let more = serde_json::json!({
-                "access_token": "a", "refresh_token": "r", "tenant_id": Uuid::from_u128(77),
-                "wrapped_vault_key_password": B64.encode(wrap), "salt_enc": B64.encode(SALT),
+                "access_token": "a", "refresh_token": "r",
+                "tenant_id": Uuid::from_u128(self.tenant.unwrap_or(77)),
+                "wrapped_vault_key_password": B64.encode(wrap), "salt_enc": B64.encode(salt),
             });
             json.as_object_mut()
                 .unwrap()
@@ -266,6 +271,7 @@ fn anchor(tenant: u128, salt: [u8; 16], saved: &SignedRoster) -> AccountAnchor {
         roster_fingerprint: Some(fingerprint_of(saved)),
         members: None,
         removed: Vec::new(),
+        forgotten: false,
     }
 }
 
@@ -672,4 +678,82 @@ async fn the_restore_prompt_shows_what_changes() {
     let shown = sync_refused_device_list().unwrap();
     assert!(!shown.saved_members_known && !shown.brings_back_removed);
     assert!(shown.devices.iter().all(|d| d.mark == Known) && shown.missing.is_empty());
+}
+
+/// A relay can show the "set up again" screen whenever it likes, by serving another salt. If the
+/// person then forgets the account and signs in, and the relay serves the real account with an
+/// old list, the list is still compared with the saved one and its removed devices. A relay that
+/// was really set up again has another tenant and salt, and its list is taken.
+#[tokio::test]
+async fn forgetting_after_a_fake_salt_keeps_the_saved_list() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2, 3])),
+        ..Default::default()
+    });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    signed_in(&url, &list(5, &[1, 2, 3]));
+    // Device 3 was stolen and removed.
+    sync_remove_device(device_fingerprint(3), PASSWORD.into())
+        .await
+        .unwrap();
+    clear_session().unwrap();
+
+    relay.lock().unwrap().salt = Some([8; 16]);
+    let begun = sync_login_begin(url.clone(), EMAIL.into()).await.unwrap();
+    assert!(begun.salt_mismatch);
+    // "The server was set up again", then "Forget this account on this device".
+    sync_forget_account(url.clone(), EMAIL.into()).unwrap();
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.salt = None;
+        relay.list = Some(list(5, &[1, 2, 3]));
+    }
+    assert!(sign_in(&url).await.is_err(), "the old list is refused");
+    let shown = sync_refused_device_list().expect("the restore prompt");
+    let device_3 = shown.devices.iter().find(|d| d.name == "Device 3").unwrap();
+    assert_eq!(device_3.mark, saved_list::ServedDeviceMark::Removed);
+    assert!(
+        sync_accept_device_list(false).is_err(),
+        "not without consent"
+    );
+    assert!(load_session_from_store().unwrap().is_none());
+
+    // The signup list names no tenant, so the relay can give any tenant with it. The salt is
+    // still the real one, or the vault key that signed the list would not unwrap.
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.tenant = Some(99);
+        relay.list = Some(SignedRoster {
+            tenant_id: Uuid::nil(),
+            ..list(0, &[1, 3])
+        });
+    }
+    assert!(sign_in(&url).await.is_err(), "the signup list is refused");
+    assert!(load_session_from_store().unwrap().is_none());
+
+    // A relay that was really set up again: another tenant, salt and list.
+    let fresh = SignedRoster {
+        tenant_id: Uuid::from_u128(78),
+        ..list(1, &[1])
+    };
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.salt = Some([8; 16]);
+        relay.tenant = Some(78);
+        relay.list = Some(fresh.clone());
+    }
+    let begun = sync_login_begin(url.clone(), EMAIL.into()).await.unwrap();
+    assert!(
+        !begun.salt_mismatch,
+        "the forgotten salt no longer stops it"
+    );
+    sync_login_finish(PASSWORD.into()).await.unwrap();
+    let now = load_account_anchor(&url, EMAIL).unwrap().unwrap();
+    assert_eq!(
+        (now.tenant_id, now.roster_counter),
+        (Uuid::from_u128(78), 1)
+    );
+    assert!(!now.forgotten && now.removed.is_empty());
+    clear_session().unwrap();
 }

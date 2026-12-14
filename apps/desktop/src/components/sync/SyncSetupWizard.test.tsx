@@ -322,7 +322,7 @@ describe("SyncSetupWizard — sign in", () => {
     await userEvent.click(
       within(dialog()).getByRole("button", { name: "The server was set up again" }),
     );
-    expect(within(dialog()).getByText(/trusts what the server sends/)).toBeInTheDocument();
+    expect(within(dialog()).getByText(/its saved device list still counts/)).toBeInTheDocument();
     await userEvent.click(
       within(dialog()).getByRole("button", { name: "Forget this account on this device" }),
     );

@@ -340,8 +340,8 @@ export const syncCommands = {
   refusedDeviceList: (): Promise<RefusedDeviceList | null> =>
     invoke("sync_refused_device_list"),
 
-  /** Forget what this device remembers about an account (salt, device list). The next
-   *  sign-in to it trusts what the server sends. */
+  /** Stop checking the salt this device remembers for an account. A new account on the server
+   *  is then trusted; the same tenant or salt is still compared with the saved device list. */
   forgetAccount: (serverUrl: string, email: string): Promise<void> =>
     invoke("sync_forget_account", { serverUrl, email }),
 

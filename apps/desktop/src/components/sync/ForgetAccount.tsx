@@ -2,8 +2,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 
 /** The way past "Stopped for your safety" when the person knows the server was set up again
- *  from nothing. Forgetting clears what this device remembers about the account here, so the
- *  next sign-in trusts what the server sends. */
+ *  from nothing. Forgetting stops the salt check for the account here. A new account on the
+ *  server is then trusted; the same account is still compared with the saved device list. */
 export function ForgetAccount({
   busy,
   onForget,
@@ -22,9 +22,10 @@ export function ForgetAccount({
   return (
     <div className="space-y-2 rounded-md border p-3 text-xs text-muted-foreground">
       <p>
-        Only if whoever runs it set it up again from nothing. This device then forgets what it
-        remembers about this account here, including the salt and the device list, and the next
-        sign-in trusts what the server sends. Your notes on this device stay.
+        Only if whoever runs it set it up again from nothing. This device then stops checking
+        the salt it remembers for this account, and trusts a new account on the server when you
+        sign in. If it is the same account after all, its saved device list still counts. Your
+        notes on this device stay.
       </p>
       <div className="flex gap-2">
         <Button size="sm" variant="destructive" disabled={busy} onClick={onForget}>

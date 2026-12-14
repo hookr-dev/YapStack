@@ -281,6 +281,11 @@ struct AccountAnchor {
     /// Devices that were on a list this install saved and left a later one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     removed: Vec<AnchorMember>,
+    /// The person chose "Forget this account on this device". The anchor no longer flags a
+    /// different salt, but it still counts for a sign-in that returns the same tenant or salt,
+    /// because a relay that was really set up again has neither.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    forgotten: bool,
 }
 
 /// A device on a saved list: its key's fingerprint (§7.5.5) and its name.
@@ -6509,15 +6514,14 @@ pub async fn sync_disable(runtime: State<'_, SyncRuntimeState>) -> Result<SyncSt
     Ok(build_status_dto(&session).await)
 }
 
-/// Explicitly forget an account (item 1): clears its per-account anchor — the tenant binding
-/// and §3.2-C3 / §7.4 anti-substitution baselines that routine sign-out preserves. After this,
-/// the next sign-in for this account is treated as a first-time (TOFU) device. Distinct from
-/// `sync_sign_out`, which keeps the anchor. UI wiring (a "Forget this account" action) is out
-/// of prototype scope; the command + logic are implemented here and registered in lib.rs.
+/// "Forget this account on this device", after the relay seems to have been set up again: the
+/// salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten, so a
+/// sign-in that returns the same tenant or salt is still compared with the saved list and its
+/// removed devices. Distinct from `sync_sign_out`, which keeps the anchor as it is.
 #[tauri::command]
 #[specta::specta]
 pub fn sync_forget_account(server_url: String, email: String) -> Result<(), String> {
-    clear_account_anchor(&server_url, &email)
+    forget_account_anchor(&server_url, &email)
 }
 
 /// After a sign-in was refused because the server's device list is older than or different
@@ -11612,6 +11616,7 @@ mod tests {
                     roster_fingerprint: Some("fp".into()),
                     members: None,
                     removed: Vec::new(),
+                    forgotten: false,
                 },
             )
             .unwrap();
@@ -11630,7 +11635,7 @@ mod tests {
             // The anchor survives with baselines intact → a known device on next sign-in.
             let anchor = load_account_anchor(server, email)
                 .unwrap()
-                .expect("anchor survives sign-out (only sync_forget_account clears it)");
+                .expect("anchor survives sign-out");
             assert_eq!(
                 anchor.roster_counter, 7,
                 "§7.4 anti-rollback floor preserved"
@@ -11645,12 +11650,14 @@ mod tests {
                 "a substituted salt would now be FLAGGED (C3), not silently TOFU-accepted"
             );
 
-            // `sync_forget_account` is the explicit clear.
-            clear_account_anchor(server, email).unwrap();
+            // `sync_forget_account` stops the salt check but keeps the anchor, marked.
+            forget_account_anchor(server, email).unwrap();
             assert!(
-                load_account_anchor(server, email).unwrap().is_none(),
-                "sync_forget_account clears the anchor"
+                !salt_is_unexpected(server, email, &hostile).unwrap(),
+                "a forgotten anchor flags no salt"
             );
+            let forgotten = load_account_anchor(server, email).unwrap().unwrap();
+            assert!(forgotten.forgotten && forgotten.roster_counter == 7);
             let _ = std::fs::remove_file(&path);
         }
     }

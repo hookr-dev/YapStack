@@ -765,6 +765,11 @@ it on bootstrap; it cannot forge it (no vault key).
 > anti-rollback guarantee rests on the user's knowledge that the relay was restored. A
 > relay that lies about a restore, and a user who believes it, can re-admit a removed
 > device that still holds the vault key, which the relay could not do without the user.
+> The same holds for "Forget this account on this device" (SYNC_SPEC §5.3), the way past a
+> relay that was set up again: forgetting MUST NOT drop the cached roster for a sign-in that
+> returns the forgotten tenant or salt, so that a relay cannot use a pretended reset to skip
+> this prompt. Only another tenant with another salt, which a relay cannot produce for an
+> existing account's vault key, starts again from trust on first use.
 
 > **C2 — first-bootstrap has no baseline: TOFU (LOCKED, documented).** The client
 > rollback rejects above compare against a **locally-cached** highest

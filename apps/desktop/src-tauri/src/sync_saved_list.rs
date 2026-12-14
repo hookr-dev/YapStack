@@ -177,12 +177,40 @@ fn load_anchors(server_url: &str, email: &str) -> Result<Vec<AccountAnchor>, Str
     Ok(anchors)
 }
 
-/// Forget one account's anchor in every spelling. Routine sign-out MUST NOT.
+/// Mark every anchor of the account forgotten, in every spelling. Routine sign-out MUST NOT.
+pub(super) fn forget_account_anchor(server_url: &str, email: &str) -> Result<(), String> {
+    let _guard = session_store_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for name in anchor_names(server_url, email) {
+        if let Some(json) = store_get(&name)? {
+            let mut anchor: AccountAnchor =
+                serde_json::from_str(&json).map_err(|e| e.to_string())?;
+            anchor.forgotten = true;
+            let json = serde_json::to_string(&anchor).map_err(|e| e.to_string())?;
+            store_set(&name, &json)?;
+        }
+    }
+    Ok(())
+}
+
+/// Delete every anchor of the account, for tests that start from nothing.
+#[cfg(test)]
 pub(super) fn clear_account_anchor(server_url: &str, email: &str) -> Result<(), String> {
     for name in anchor_names(server_url, email) {
         store_delete(&name, DELETE_REASON_SIGN_OUT)?;
     }
     Ok(())
+}
+
+/// Whether a forgotten anchor belongs to the account `s` signed in to: the same tenant, or the
+/// same salt. A relay that was set up again has a new tenant and, for a new account, a new
+/// salt. A relay that serves an old list must serve the old salt, or the vault key that signed
+/// it would not unwrap.
+fn forgotten_matches(a: &AccountAnchor, s: &Session) -> bool {
+    let salt = |b64: &Option<String>| b64.as_deref().and_then(|v| B64.decode(v).ok());
+    a.tenant_id == s.tenant_id
+        || salt(&a.salt_enc_b64).is_some_and(|v| Some(v) == salt(&s.salt_enc_b64))
 }
 
 fn members_of(roster: &SignedRoster) -> Vec<AnchorMember> {
@@ -205,11 +233,17 @@ fn saved_members(
     email: &str,
     tenant: Option<Uuid>,
 ) -> Result<(Option<Vec<AnchorMember>>, Vec<AnchorMember>), String> {
-    let best = load_anchors(server_url, email)?
+    let anchors = load_anchors(server_url, email)?
         .into_iter()
-        .filter(|a| tenant.is_none_or(|t| a.tenant_id == t))
-        .max_by_key(|a| (a.roster_counter, a.members.is_some()));
-    Ok(best.map(|a| (a.members, a.removed)).unwrap_or_default())
+        .filter(|a| tenant.is_none_or(|t| a.tenant_id == t));
+    Ok(furthest_members(anchors))
+}
+
+fn furthest_members(
+    anchors: impl Iterator<Item = AccountAnchor>,
+) -> (Option<Vec<AnchorMember>>, Vec<AnchorMember>) {
+    let best = anchors.max_by_key(|a| (a.roster_counter, a.members.is_some()));
+    best.map(|a| (a.members, a.removed)).unwrap_or_default()
 }
 
 fn without(list: Vec<AnchorMember>, members: &[AnchorMember]) -> Vec<AnchorMember> {
@@ -244,6 +278,7 @@ pub(super) fn store_anchor(s: &Session, roster: Option<&SignedRoster>) -> Result
         roster_fingerprint: s.roster_fingerprint.clone(),
         members,
         removed,
+        forgotten: false,
     };
     let json = serde_json::to_string(&anchor).map_err(|e| e.to_string())?;
     store_set(&anchor_account_name(&s.server_url, &s.email), &json)
@@ -269,6 +304,7 @@ pub(super) fn salt_is_unexpected(
 ) -> Result<bool, String> {
     let mut known: Vec<(Uuid, Vec<u8>)> = load_anchors(server_url, email)?
         .into_iter()
+        .filter(|a| !a.forgotten)
         .filter_map(|a| Some((a.tenant_id, B64.decode(a.salt_enc_b64?).ok()?)))
         .collect();
     if known.is_empty() {
@@ -558,11 +594,21 @@ pub(super) fn store_signed_in(
         store_session_and_cache_locked(session)?;
         return replace_account_anchor(session, roster);
     }
+    // A forgotten anchor counts only for the same account (`forgotten_matches`), with or
+    // without a first list.
+    let counting: Vec<AccountAnchor> = load_anchors(&session.server_url, &session.email)?
+        .into_iter()
+        .filter(|a| {
+            if a.forgotten {
+                forgotten_matches(a, session)
+            } else {
+                first_list || a.tenant_id == session.tenant_id
+            }
+        })
+        .collect();
     let mut saved = SavedList::none();
-    for a in load_anchors(&session.server_url, &session.email)? {
-        if first_list || a.tenant_id == session.tenant_id {
-            saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
-        }
+    for a in &counting {
+        saved.include(a.roster_counter, a.roster_fingerprint.as_deref());
     }
     if let Some(s) = load_session_from_store()?.filter(|s| {
         (first_list || s.tenant_id == session.tenant_id)
@@ -571,8 +617,7 @@ pub(super) fn store_signed_in(
         saved.include(s.roster_counter, s.roster_fingerprint.as_deref());
     }
     if let Err(refused) = saved.check(session.roster_counter, &fingerprint) {
-        let tenant = (!first_list).then_some(session.tenant_id);
-        let (members, removed) = saved_members(&session.server_url, &session.email, tenant)?;
+        let (members, removed) = furthest_members(counting.into_iter());
         *refused_list = Some(RefusedList {
             account,
             fingerprint,
