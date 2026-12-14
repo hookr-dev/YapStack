@@ -7,7 +7,7 @@
 //!
 //! The relay can't read the messages and learns nothing from them. What it has to hold is the
 //! cost: a stranger who doesn't know a session id stores nothing here, and everything that is
-//! stored is bounded by the constants below (about 24 MiB when full).
+//! stored is bounded by the constants below (about 96 MiB when full).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -25,7 +25,13 @@ pub const LIFE_AFTER_LAST: Duration = Duration::from_secs(60);
 /// How long a read waits for a message.
 pub const READ_WAIT: Duration = Duration::from_secs(25);
 /// All sessions on this relay.
-pub const MAX_SESSIONS: usize = 1000;
+///
+/// A session holds at most six 4 KiB messages, so a full relay holds about 96 MiB. A pairing
+/// lasts a minute or two, so 4,096 at once is about 2,000 new devices a minute, far more than
+/// a relay is expected to see. Filling it takes 1,024 accounts, each with an approved device
+/// and a live sign-in (four sessions an account), from 256 or more separate networks: the
+/// limits below keep one IPv4 /24 or one IPv6 /48 to 16 sessions.
+pub const MAX_SESSIONS: usize = 4096;
 /// Sessions of one account at the same time, one for each device that shows a code.
 pub const MAX_SESSIONS_PER_ACCOUNT: usize = 4;
 /// Sessions opened from one address at the same time, so that a few addresses can't hold the
@@ -39,6 +45,9 @@ pub const MAX_SESSIONS_PER_ADDRESS: usize = 4;
 /// separate /48s to fill it, while a provider that puts many customers in one /48 still lets
 /// 16 of them pair at once, each for a few minutes.
 pub const MAX_SESSIONS_PER_PREFIX: [(u32, usize); 2] = [(56, 8), (48, 16)];
+/// IPv4 sessions from one /24 at the same time, on top of the per-address limit. A rented
+/// range is often a /24, which would otherwise hold 1,024. 16, as for an IPv6 /48.
+pub const MAX_SESSIONS_PER_V4_24: usize = 16;
 /// Reads waiting on one session at the same time. Two devices need two.
 pub const MAX_WAITING: usize = 8;
 
@@ -76,11 +85,18 @@ impl Address {
         format!("{:032x}", self.0)
     }
 
-    /// The first `bits` bits are the same, and both are IPv6. An IPv4 address is one address
-    /// and has no wider prefix here.
+    fn is_v4(self) -> bool {
+        (self.0 >> 32) == 0xffff
+    }
+
+    /// The first `bits` bits are the same, and both are IPv6.
     fn same_prefix(self, other: Address, bits: u32) -> bool {
-        let v6 = |a: Address| (a.0 >> 32) != 0xffff;
-        v6(self) && v6(other) && (self.0 ^ other.0) >> (128 - bits) == 0
+        !self.is_v4() && !other.is_v4() && (self.0 ^ other.0) >> (128 - bits) == 0
+    }
+
+    /// Both are IPv4 addresses in the same /24.
+    fn same_v4_24(self, other: Address) -> bool {
+        self.is_v4() && other.is_v4() && (self.0 ^ other.0) >> 8 == 0
     }
 }
 
@@ -191,6 +207,13 @@ impl Mailbox {
             if of_prefix >= max {
                 return Err(MailboxError::AddressFull);
             }
+        }
+        let of_v4_24 = sessions
+            .values()
+            .filter(|s| s.address.same_v4_24(address))
+            .count();
+        if of_v4_24 >= MAX_SESSIONS_PER_V4_24 {
+            return Err(MailboxError::AddressFull);
         }
         if full {
             return Err(MailboxError::Full);
@@ -344,9 +367,14 @@ mod tests {
     const ID: SessionId = [7; 16];
     const HERE: Address = Address(1);
 
-    /// Address number `n`, each a different one.
+    /// Address number `n`, each a different one in a /24 of its own.
     fn at(n: usize) -> Address {
-        Address::of(&format!("10.{}.{}.{}", n >> 16, (n >> 8) & 255, n & 255))
+        Address::of(&format!(
+            "{}.{}.{}.1",
+            10 + (n >> 16),
+            (n >> 8) & 255,
+            n & 255
+        ))
     }
 
     fn someone() -> Opener {
@@ -654,9 +682,39 @@ mod tests {
         mailbox
             .open(id(42), someone(), Address::of("198.51.100.7"))
             .unwrap();
-        // IPv4 addresses aren't grouped: they all share the IPv4 range in IPv6 form.
+        // IPv4 addresses aren't counted in an IPv6 prefix: they all share the IPv4 range in
+        // IPv6 form.
         for n in 0..20 {
             mailbox.open(id(100 + n), someone(), at(n)).unwrap();
         }
+    }
+
+    /// One IPv4 /24 holds at most 16 sessions, whichever of its addresses they come from. The
+    /// next /24 still gets in.
+    #[tokio::test(start_paused = true)]
+    async fn an_ipv4_24_holds_only_its_share() {
+        let mailbox = Arc::new(Mailbox::default());
+        let id = |n: usize| (n as u128).to_be_bytes();
+        let mut opened = 0;
+        for host in 0..=255 {
+            let address = Address::of(&format!("203.0.113.{host}"));
+            for k in 0..MAX_SESSIONS_PER_ADDRESS {
+                if mailbox.open(id(host * 8 + k), someone(), address).is_ok() {
+                    opened += 1;
+                }
+            }
+        }
+        assert_eq!(opened, MAX_SESSIONS_PER_V4_24);
+        assert_eq!(
+            mailbox.open(id(9999), someone(), Address::of("::ffff:203.0.113.200")),
+            Err(MailboxError::AddressFull)
+        );
+        mailbox
+            .open(id(10_000), someone(), Address::of("203.0.114.1"))
+            .unwrap();
+        mailbox
+            .open(id(10_001), someone(), Address::of("2001:db8::1"))
+            .unwrap();
+        assert_eq!(held(&mailbox), MAX_SESSIONS_PER_V4_24 + 2);
     }
 }

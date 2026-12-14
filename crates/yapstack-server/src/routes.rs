@@ -47,6 +47,9 @@ pub struct SyncInfoResponse {
     pub decline: u32,
     /// This relay has `POST /auth/sign-out`. Absent on older relays.
     pub sign_out: u32,
+    /// This relay pairs devices: `/pair/*` and `POST /auth/pair/finish` (CRYPTO_SPEC §15.8).
+    /// Absent on older relays, and the app reads a missing field as "needs an update".
+    pub pairing: u32,
     /// Present only if deployment config set it (hosted advertises the control plane;
     /// self-host omits it and the client shows no upgrade UI).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,6 +65,7 @@ pub async fn sync_info(State(st): State<AppState>) -> Json<SyncInfoResponse> {
         engine_version: s.engine_version.clone(),
         decline: 1,
         sign_out: 1,
+        pairing: 1,
         billing_url: s.billing_url.clone(),
     })
 }
