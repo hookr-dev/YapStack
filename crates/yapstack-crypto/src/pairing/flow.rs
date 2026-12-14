@@ -375,7 +375,6 @@ impl TrustedMatched {
         approver_seed: &[u8; 32],
         approver_client_id: &[u8; 16],
         tenant_id: &[u8; 16],
-        roster_counter: u64,
         roster_signature: &[u8; 64],
     ) -> [u8; 64] {
         self.signed = Some((*tenant_id, *roster_signature));
@@ -385,7 +384,6 @@ impl TrustedMatched {
             approver_client_id,
             client_id: &self.device.client_id,
             public_key: &self.device.public_key,
-            roster_counter,
             roster_signature,
         }
         .sign(&SigningKey::from_bytes(approver_seed))

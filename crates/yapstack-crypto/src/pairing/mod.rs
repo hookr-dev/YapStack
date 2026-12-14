@@ -29,8 +29,7 @@
 //! - N: refuse a session id it has used before, show [`RelayAddress::shown`] for the user to
 //!   accept, and keep its own five-minute limit.
 //! - N: save or stage its own id and key before M3 is sent.
-//! - N: before [`NewGranted::signin_proof`], compare the [`Grant`] with a kept session, which
-//!   must be the same account at the same epoch.
+//! - N: pair only while signed out. A device that has to sign in again signs out first.
 //! - N: take only the roster that carries [`Grant::roster_signature`], check the rest of the
 //!   relay's answer against the [`Grant`], and compare with an older anchor.
 //! - N: keep everything in one staged record, which nothing else uses, until the user has

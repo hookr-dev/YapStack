@@ -20,9 +20,8 @@ pub struct EnrolClaim<'a> {
     pub approver_client_id: &'a [u8; 16],
     pub client_id: &'a [u8; 16],
     pub public_key: &'a [u8; 32],
-    /// Counter of the roster in the same upload.
-    pub roster_counter: u64,
-    /// Signature on that roster (§7.2). It names exactly one roster, where the counter does not.
+    /// Signature on the roster in the same upload (§7.2). It names exactly one roster, and it
+    /// covers the roster's counter.
     pub roster_signature: &'a [u8; 64],
 }
 
@@ -39,7 +38,6 @@ impl EnrolClaim<'_> {
             self.approver_client_id,
             self.client_id,
             self.public_key,
-            &self.roster_counter.to_be_bytes(),
             self.roster_signature,
         ])
     }

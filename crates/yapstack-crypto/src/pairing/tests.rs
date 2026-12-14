@@ -127,7 +127,7 @@ fn send_grant(
     email: &str,
     edit: impl FnOnce(&mut AcceptedRoster),
 ) -> Result<(Vec<u8>, TrustedGranted), PairError> {
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, &roster_signature());
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &roster_signature());
     let mut roster = accepted(t.device());
     edit(&mut roster);
     t.grant(&roster, &account(email, &seq(0x10)))
@@ -361,10 +361,10 @@ fn spec_vectors() {
     assert_eq!(t.device().name, "Test phone");
 
     let enrol = hx(
-        "46d3ab496c33af1d7e1535f5298e8f2729eff3b7f87a89195e40dfb99aabb83e82e75695
-         64a5fc1731f9ad0af63832f3d013e2c49c666d69ed3fc618b9820308",
+        "b7ad6453a4de0a5e37422a2074954a485f188edf8294447cfd1a07811964194579980fee
+         4c78483ae6864ac0e9f6bb15f73f19efcde226ac0b266ff9d1fdec02",
     );
-    let proof = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, &roster_signature());
+    let proof = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &roster_signature());
     assert_eq!(proof.to_vec(), enrol);
 
     let roster = accepted(t.device());
@@ -1245,7 +1245,7 @@ fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
     // The reply was lost, and another device's list won the same counter without N in it. The
     // list has no entry to build from, and an entry taken from the channel is refused too.
     let (mut t, _) = matched(&mut rng);
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, &roster_signature());
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &roster_signature());
     let other = List {
         signature: [0xee; 64],
         members: vec![([0x33; 16], [0x44; 32]), ([0x55; 16], [0x66; 32])],
@@ -1259,7 +1259,7 @@ fn the_grant_needs_the_roster_that_was_signed_for_this_device() {
 
     // A retry is signed again, and the grant follows the last one.
     let (mut t, n) = matched(&mut rng);
-    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 6, &[0xee; 64]);
+    let _ = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &[0xee; 64]);
     let (m5, _) = send_grant(t, "User@Example.COM", |_| ()).ok().unwrap();
     let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
         panic!("a grant was sent");
@@ -1412,7 +1412,6 @@ fn proofs_are_bound_to_every_field() {
         approver_client_id: &[2; 16],
         client_id: &[3; 16],
         public_key: &[4; 32],
-        roster_counter: 7,
         roster_signature: &[5; 64],
     };
     let proof = enrol.sign(&SigningKey::from_bytes(&approver));
@@ -1432,10 +1431,6 @@ fn proofs_are_bound_to_every_field() {
     }));
     assert!(!ok(&EnrolClaim {
         public_key: &[9; 32],
-        ..enrol
-    }));
-    assert!(!ok(&EnrolClaim {
-        roster_counter: 8,
         ..enrol
     }));
     assert!(!ok(&EnrolClaim {
@@ -1492,7 +1487,7 @@ fn pc10_proofs_name_their_own_session() {
             .compare(&TypedDigits::parse(&shown).unwrap())
             .ok()
             .unwrap();
-        let enrol = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], 7, &roster_signature());
+        let enrol = t.enrol_proof(&seq(0x50), &[0x33; 16], &[0x11; 16], &roster_signature());
         let (m5, _) = send_grant(t, EMAIL, |_| ()).ok().unwrap();
         let Ok(GrantReply::Granted(n)) = n.read_grant(&m5) else {
             panic!("a grant was sent");
@@ -1510,7 +1505,6 @@ fn pc10_proofs_name_their_own_session() {
             approver_client_id: &[0x33; 16],
             client_id: &device.client_id,
             public_key: &device_key,
-            roster_counter: 7,
             roster_signature: &roster_signature(),
         };
         verify_enrol_proof(&approver_key, &claim, proof).is_ok()
