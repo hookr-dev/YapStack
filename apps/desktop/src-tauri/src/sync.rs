@@ -4557,6 +4557,7 @@ pub fn start_drain_if_enabled(
     }
     match spawn_drain(
         applied_announcer(app.clone()),
+        app_audio_dir(app),
         live_db.to_path_buf(),
         session.server_url,
         session.bearer,
@@ -4583,6 +4584,8 @@ pub fn start_drain_if_enabled(
 #[allow(clippy::too_many_arguments)]
 fn spawn_drain(
     announce: impl Fn(SyncAppliedEvent) + Send + 'static,
+    // The app's own audio folder, one of the folders whose recordings this device uploads.
+    app_audio: Option<PathBuf>,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
@@ -4610,7 +4613,7 @@ fn spawn_drain(
     // would race the reuse-detection family revocation (T009). Best-effort: an uploader
     // spawn failure is logged and the changeset drain still starts.
     let (audio_shutdown, audio_join) = match spawn_audio_uploader(
-        app.clone(),
+        app_audio,
         sync_db.clone(),
         server_url.clone(),
         bearer.clone(),
@@ -5206,15 +5209,15 @@ fn relay_tip_after(previous: Option<i64>, report: &outbox::DrainReport) -> Optio
 
 /// The folders this device records into. Read from the library rather than from
 /// `TrustedAudioDirs`, which the lane can start before.
-fn recording_dirs(app: &tauri::AppHandle, conn: &rusqlite::Connection) -> Vec<PathBuf> {
-    recording_dirs_under(conn, app.path().app_data_dir().ok())
+fn recording_dirs(app_audio: Option<&Path>, conn: &rusqlite::Connection) -> Vec<PathBuf> {
+    let mut dirs = crate::db::recorded_into(conn);
+    dirs.extend(app_audio.map(Path::to_path_buf));
+    dirs
 }
 
-/// The folders listed in the library, plus the `audio` folder in `app_data`.
-fn recording_dirs_under(conn: &rusqlite::Connection, app_data: Option<PathBuf>) -> Vec<PathBuf> {
-    let mut dirs = crate::db::recorded_into(conn);
-    dirs.extend(app_data.map(|dir| dir.join("audio")));
-    dirs
+/// The app's own audio folder.
+fn app_audio_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("audio"))
 }
 
 /// What is at `path`: a recording of `owner_id` this device uploads, nothing, or a file it
@@ -5351,7 +5354,7 @@ fn publish_audio_lane(conn: &rusqlite::Connection) {
 /// race reuse-detection, T009).
 #[allow(clippy::too_many_arguments)]
 fn spawn_audio_uploader(
-    app: tauri::AppHandle,
+    app_audio: Option<PathBuf>,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
@@ -5420,7 +5423,7 @@ fn spawn_audio_uploader(
             // STEPPED OVER (`skipped`) and leave the pass unmarked, so the next start retries
             // exactly those — one locked row can no longer abandon the whole walk.
             if !stop.load(Ordering::SeqCst) {
-                match queue_own_recordings(conn, &recording_dirs(&app, conn)) {
+                match queue_own_recordings(conn, &recording_dirs(app_audio.as_deref(), conn)) {
                     Ok(r) => {
                         if r.enqueued > 0 || r.missing_file > 0 || r.skipped > 0 || r.not_own > 0 {
                             tracing::info!(
@@ -5461,7 +5464,7 @@ fn spawn_audio_uploader(
                             }
                         }
                     }
-                    let dirs = recording_dirs(&app, conn);
+                    let dirs = recording_dirs(app_audio.as_deref(), conn);
                     match upload_next_recording(&rt, conn, &transport, &ctx, &temp_dir, &dirs) {
                         Ok(DrainStep::Idle) => break,
                         Ok(
@@ -6808,8 +6811,10 @@ pub async fn sync_enable(
                 .filter(|s| same_account(s, &session))
                 .ok_or_else(|| STOPPED_MEANWHILE.to_string())?;
             reconcile_account_binding(&db_path, current.tenant_id)?;
+            let app_audio = app_audio_dir(&app);
             let mut drain = spawn_drain(
                 applied_announcer(app),
+                app_audio,
                 db_path,
                 current.server_url.clone(),
                 current.bearer.clone(),
@@ -7019,7 +7024,11 @@ pub fn audio_enqueue_session(app: tauri::AppHandle, session_id: String) -> Resul
     let conn = ad_hoc_conn(&db_path)?;
     yapstack_sync::audio::ensure_queue_table(&conn).map_err(|e| e.to_string())?;
 
-    let parts = own_session_parts(&conn, &recording_dirs(&app, &conn), &session_id)?;
+    let parts = own_session_parts(
+        &conn,
+        &recording_dirs(app_audio_dir(&app).as_deref(), &conn),
+        &session_id,
+    )?;
 
     let mut enqueued = 0u32;
     for (part_id, file_path) in parts {
@@ -7099,8 +7108,11 @@ pub fn audio_enqueue_dictation(app: tauri::AppHandle, dictation_id: String) -> R
     let db_path = live_db_path(&app)?;
     let conn = ad_hoc_conn(&db_path)?;
     yapstack_sync::audio::ensure_queue_table(&conn).map_err(|e| e.to_string())?;
-    let Some(wav) = own_dictation_recording(&conn, &recording_dirs(&app, &conn), &dictation_id)
-    else {
+    let Some(wav) = own_dictation_recording(
+        &conn,
+        &recording_dirs(app_audio_dir(&app).as_deref(), &conn),
+        &dictation_id,
+    ) else {
         return Ok(0);
     };
     // session_id == part_id (self): dictation has no owning session.
@@ -9504,7 +9516,7 @@ mod tests {
         yapstack_sync::quarantine::pending_count(conn).unwrap();
         yapstack_sync::audio::ensure_queue_table(conn).unwrap();
         yapstack_sync::audio::reset_in_flight(conn).unwrap();
-        yapstack_sync::audio::backfill_walk(conn, |_: &str| false).unwrap();
+        yapstack_sync::audio::backfill_walk(conn, |_: &str, _: &str| false).unwrap();
         yapstack_sync::audio::lane_status(conn).unwrap();
 
         let name = |row: &crate::db_service::DbRow| {
@@ -10133,7 +10145,7 @@ mod tests {
             let db = CrsqlDb::open(path).unwrap();
             let conn = db.conn();
             audio::ensure_queue_table(conn).unwrap();
-            audio::backfill_walk(conn, |p| Path::new(p).exists()).unwrap();
+            audio::backfill_walk(conn, |p: &str, _: &str| Path::new(p).exists()).unwrap();
             let ctx = AudioSealContext {
                 vault_key: [7u8; 32],
                 tenant_id: *tenant.as_bytes(),
@@ -10142,7 +10154,11 @@ mod tests {
             let temp = path.with_file_name("audio-upload-tmp");
             let mut sent = Vec::new();
             loop {
-                match audio::drain_one(conn, relay, &ctx, &temp).await.unwrap() {
+                let open = |p: &str, _: &str| std::fs::File::open(p);
+                match audio::drain_one(conn, relay, &ctx, &temp, &open)
+                    .await
+                    .unwrap()
+                {
                     DrainStep::Uploaded { part_id, .. } => sent.push(part_id),
                     DrainStep::Idle => break,
                     other => panic!("{other:?}"),
@@ -10811,6 +10827,7 @@ mod tests {
             store_session(&session).unwrap();
             let drain = spawn_drain(
                 |_| {},
+                None,
                 path,
                 session.server_url.clone(),
                 session.bearer.clone(),
@@ -13727,7 +13744,7 @@ mod recording_folder_tests {
         let mut lib = Library::new();
         let app_data = lib.own.parent().unwrap().join("app");
         std::fs::create_dir_all(app_data.join("audio")).unwrap();
-        let dirs = recording_dirs_under(&lib.conn, Some(app_data.clone()));
+        let dirs = recording_dirs(Some(&app_data.join("audio")), &lib.conn);
         yapstack_sync::audio::ensure_queue_table(&lib.conn).unwrap();
         let mut queued = Vec::new();
         for (n, dir) in [
