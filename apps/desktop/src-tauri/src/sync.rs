@@ -1208,6 +1208,9 @@ use saved_list::*;
 mod device_notices;
 use device_notices::*;
 
+#[path = "sync_pairing.rs"]
+mod pairing;
+
 // ----- In-memory credential cache (T020) -----
 //
 // The backing store is read ONCE (at boot, and re-populated on each sign-in) into this
@@ -7836,6 +7839,10 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
 #[cfg(test)]
 #[path = "sync_device_list_tests.rs"]
 mod device_list_tests;
+
+#[cfg(test)]
+#[path = "sync_pairing_tests.rs"]
+mod pairing_tests;
 
 #[cfg(test)]
 mod tests {

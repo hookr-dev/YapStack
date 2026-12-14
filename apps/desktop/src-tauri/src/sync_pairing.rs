@@ -1,0 +1,1341 @@
+//! Device pairing on the desktop app (CRYPTO_SPEC §15.4): the trusted device (T) that shows
+//! a code, and the new device (N) that reads it. The channel, the digits and the grant are
+//! `yapstack_crypto::pairing`; this module talks to the relay and keeps the rules that need the
+//! roster, the store or the clock.
+//!
+//! N's staged record and the question in step 14 come in the next change. Until then N keeps
+//! what it receives in memory only, and nothing reaches the session, identity or anchors.
+
+use super::*;
+use yapstack_crypto::pairing::{
+    self as pc, AcceptedRoster, AccountToShare, GrantReply, NewShowing, PairError, PairingCode,
+    Refusal, RelayAddress, TrustedComparing, TrustedGranted, TrustedMatched, TrustedWaiting,
+    TypedDigits,
+};
+use zeroize::Zeroizing;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// ----- The relay -----
+
+/// Every `/pair/` request names the session here, so proxy access logs don't collect it.
+const PAIR_SESSION_HEADER: &str = "x-yapstack-pair-session";
+
+/// Each side's limit, from the moment the code is made or read.
+pub(super) const SESSION_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// The longest a mailbox read waits at the relay, plus room for the network.
+const READ_WAIT: Duration = Duration::from_secs(35);
+
+/// A request that failed on the way is sent again with the same bytes, at most this often.
+const SEND_TRIES: usize = 3;
+
+/// Pairing requests follow no redirect (§15.3): one could take a token to another address than
+/// the one shown.
+fn pair_http() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(READ_WAIT)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+/// What ended a pairing, in words for the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PairStop(pub String);
+
+impl PairStop {
+    fn new(said: &str) -> Self {
+        Self(said.to_string())
+    }
+}
+
+const MAKE_A_NEW_CODE: &str = "Pairing stopped. Make a new code on your other computer.";
+const TIMED_OUT: &str = "Pairing took too long. Make a new code on your other computer.";
+const UNREACHABLE: &str = "Couldn't reach your sync server. Check your connection and try again.";
+
+impl From<PairError> for PairStop {
+    fn from(e: PairError) -> Self {
+        match e {
+            PairError::WrongDigits => {
+                Self::new("The number didn't match, so pairing stopped. Make a new code.")
+            }
+            _ => Self::new(MAKE_A_NEW_CODE),
+        }
+    }
+}
+
+fn relay_said(status: reqwest::StatusCode, body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("code")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| status.as_u16().to_string())
+}
+
+/// One pairing session at the relay.
+#[derive(Clone)]
+pub(super) struct Mailbox {
+    http: reqwest::Client,
+    base: String,
+    session: String,
+    /// T's access token. N's slots need none.
+    bearer: Option<String>,
+}
+
+impl Mailbox {
+    pub(super) fn new(
+        server_url: &str,
+        session_id: &[u8; 16],
+        bearer: Option<String>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            http: pair_http()?,
+            base: base_url(server_url),
+            session: hex(session_id),
+            bearer,
+        })
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let req = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .header(PAIR_SESSION_HEADER, &self.session);
+        match &self.bearer {
+            Some(b) => req.bearer_auth(b),
+            None => req,
+        }
+    }
+
+    /// `POST /pair/session`: T opens the session its code names.
+    pub(super) async fn open(&self) -> Result<(), PairStop> {
+        let resp = self
+            .request(reqwest::Method::POST, "/pair/session")
+            .send()
+            .await
+            .map_err(|_| PairStop::new(UNREACHABLE))?;
+        if resp.status().is_success() {
+            return Ok(());
+        }
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        Err(match status.as_u16() {
+            401 => PairStop::new(SIGN_IN_EXPIRED),
+            429 => PairStop::new("Too many pairing attempts. Wait a few minutes and try again."),
+            _ => PairStop(format!(
+                "Your sync server refused to start pairing ({}).",
+                relay_said(status, &body)
+            )),
+        })
+    }
+
+    /// `DELETE /pair/session`. Nothing to do if it fails: the relay ends it at its own limit.
+    pub(super) async fn cancel(&self) {
+        let _ = self
+            .request(reqwest::Method::DELETE, "/pair/session")
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await;
+    }
+
+    /// `PUT /pair/message?slot=`. A lost reply is retried with the same bytes, which the relay
+    /// counts once.
+    pub(super) async fn write(&self, slot: u8, message: &[u8]) -> Result<(), PairStop> {
+        for _ in 0..SEND_TRIES {
+            let sent = self
+                .request(reqwest::Method::PUT, &format!("/pair/message?slot={slot}"))
+                .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .body(message.to_vec())
+                .send()
+                .await;
+            match sent {
+                Ok(resp) if resp.status().is_success() => return Ok(()),
+                Ok(_) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
+                Err(_) => continue,
+            }
+        }
+        Err(PairStop::new(UNREACHABLE))
+    }
+
+    /// `GET /pair/message?slot=`, asked again until the message is there or `deadline` passes.
+    /// Stops reading a reply at [`pc::MAX_MESSAGE_BYTES`].
+    pub(super) async fn read(&self, slot: u8, deadline: Instant) -> Result<Vec<u8>, PairStop> {
+        let mut failures = 0;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(PairStop::new(TIMED_OUT));
+            }
+            let sent = self
+                .request(reqwest::Method::GET, &format!("/pair/message?slot={slot}"))
+                .send()
+                .await;
+            let mut resp = match sent {
+                Ok(resp) => resp,
+                Err(_) if failures < SEND_TRIES => {
+                    failures += 1;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+                Err(_) => return Err(PairStop::new(UNREACHABLE)),
+            };
+            match resp.status().as_u16() {
+                // The relay holds a read for up to 25 seconds; this only spaces out a relay
+                // that answers at once.
+                204 => {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    continue;
+                }
+                200 => {}
+                _ => return Err(PairStop::new(MAKE_A_NEW_CODE)),
+            }
+            if resp
+                .content_length()
+                .is_some_and(|n| n > pc::MAX_MESSAGE_BYTES as u64)
+            {
+                return Err(PairStop::new(MAKE_A_NEW_CODE));
+            }
+            let mut message = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|_| PairStop::new(UNREACHABLE))? {
+                if message.len() + chunk.len() > pc::MAX_MESSAGE_BYTES {
+                    return Err(PairStop::new(MAKE_A_NEW_CODE));
+                }
+                message.extend_from_slice(&chunk);
+            }
+            return Ok(message);
+        }
+    }
+}
+
+/// Whether the relay lists `pairing: 1` in `GET /sync/info`.
+pub(super) async fn relay_offers_pairing(server_url: &str) -> bool {
+    let Ok(http) = pair_http() else { return false };
+    let Ok(resp) = http
+        .get(format!("{}/sync/info", base_url(server_url)))
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    resp.json::<serde_json::Value>()
+        .await
+        .ok()
+        .and_then(|v| v.get("pairing")?.as_u64())
+        .is_some_and(|v| v >= 1)
+}
+
+// ----- The device's name -----
+
+/// The control and direction characters a device name loses (§15.4, "The device's name").
+fn is_direction_or_control(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Characters that show nothing.
+fn is_invisible(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+            | '\u{FFA0}' | '\u{FFF0}'..='\u{FFF8}' | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E0FFF}')
+}
+
+/// How a paired or waiting device's name is shown, on both devices: the same characters
+/// removed, and "Unnamed device" when nothing visible is left.
+pub(super) fn shown_device_name(label: &str) -> String {
+    let kept: String = label
+        .chars()
+        .filter(|c| !is_direction_or_control(*c))
+        .collect();
+    if kept.chars().all(is_invisible) {
+        return "Unnamed device".to_string();
+    }
+    kept
+}
+
+// ----- Used codes -----
+
+const USED_SESSIONS: &str = "pair-used-sessions-v1";
+const USED_KEPT: Duration = Duration::from_secs(60 * 60);
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn used_sessions() -> Vec<(String, u64)> {
+    let now = now_secs();
+    store_get(USED_SESSIONS)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str::<Vec<(String, u64)>>(&json).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, at)| now.saturating_sub(*at) < USED_KEPT.as_secs())
+        .collect()
+}
+
+/// N refuses a session id it used in the last hour, across restarts (§15.4).
+pub(super) fn session_was_used(session_id: &[u8; 16]) -> bool {
+    let id = hex(session_id);
+    used_sessions().iter().any(|(used, _)| *used == id)
+}
+
+/// Remembered before N sends anything for it.
+pub(super) fn remember_session(session_id: &[u8; 16]) -> Result<(), String> {
+    let mut used = used_sessions();
+    used.push((hex(session_id), now_secs()));
+    store_set(
+        USED_SESSIONS,
+        &serde_json::to_string(&used).map_err(|e| e.to_string())?,
+    )
+}
+
+// ----- T: the device that shows the code -----
+
+/// Where T's side of a pairing is, for the screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase", tag = "phase")]
+pub enum TrustedPairingDto {
+    /// Showing the code. `relay` is the address as N will show it.
+    Showing {
+        code: String,
+        relay: String,
+        plain_http: bool,
+        /// Seconds left of the five minutes.
+        seconds_left: u64,
+    },
+    /// The new device shows a number; T asks for it.
+    Comparing,
+    /// The number matched. T makes the identity check, naming this device.
+    Checking {
+        name: String,
+    },
+    /// Adding the device to the signed list and sending what it needs.
+    Adding {
+        name: String,
+    },
+    /// Added. `finished` once the new device said it is set up.
+    Added {
+        name: String,
+        number: String,
+        finished: bool,
+    },
+    /// The new device belongs to another account at this relay.
+    OtherAccount,
+    Stopped {
+        reason: String,
+    },
+}
+
+enum TrustedState {
+    Waiting,
+    Comparing(TrustedComparing),
+    Matched {
+        matched: TrustedMatched,
+        number: Zeroizing<String>,
+    },
+    Adding,
+    Added,
+    Over,
+}
+
+/// Proof that the identity check passed for this session and this device's key (PD1). Only
+/// the identity check makes one.
+pub(super) struct IdentityChecked {
+    session_id: [u8; 16],
+    device_key: [u8; 32],
+}
+
+impl IdentityChecked {
+    /// Called by the identity check, and only once it passed.
+    pub(super) fn passed(session_id: [u8; 16], device_key: [u8; 32]) -> Self {
+        Self {
+            session_id,
+            device_key,
+        }
+    }
+}
+
+struct TrustedSession {
+    session_id: [u8; 16],
+    mailbox: Mailbox,
+    started: Instant,
+    code: Zeroizing<String>,
+    relay: String,
+    plain_http: bool,
+    state: TrustedState,
+    shown: TrustedPairingDto,
+}
+
+static TRUSTED: tokio::sync::Mutex<Option<TrustedSession>> = tokio::sync::Mutex::const_new(None);
+
+impl TrustedSession {
+    fn stop(&mut self, why: PairStop) {
+        self.state = TrustedState::Over;
+        self.shown = TrustedPairingDto::Stopped { reason: why.0 };
+        let mailbox = self.mailbox.clone();
+        tauri::async_runtime::spawn(async move { mailbox.cancel().await });
+    }
+
+    fn dto(&self) -> TrustedPairingDto {
+        match &self.shown {
+            TrustedPairingDto::Showing { .. } => TrustedPairingDto::Showing {
+                code: self.code.to_string(),
+                relay: self.relay.clone(),
+                plain_http: self.plain_http,
+                seconds_left: SESSION_LIMIT
+                    .saturating_sub(self.started.elapsed())
+                    .as_secs(),
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+/// The address T puts in its code, in the one accepted form, or what is wrong with it.
+pub(super) fn code_address(server_url: &str) -> Result<RelayAddress, String> {
+    let address = RelayAddress::from_saved(server_url).map_err(|p| p.to_string())?;
+    if address.is_this_computer() {
+        return Err(
+            "Your relay address means this computer, so another computer can't reach it. Use an \
+             address that works from your other computer."
+                .to_string(),
+        );
+    }
+    Ok(address)
+}
+
+fn own_public_key(s: &Session) -> Result<[u8; 32], String> {
+    let seed: [u8; 32] = B64
+        .decode(s.device_sk_b64.as_bytes())
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| "This device's key couldn't be read.".to_string())?;
+    Ok(SigningKey::from_bytes(&seed).verifying_key().to_bytes())
+}
+
+/// The list T builds on lists T's own id with T's own key (§15.4 steps 1 and 10).
+fn lists_self(roster: &SignedRoster, s: &Session) -> Result<bool, String> {
+    let own = B64.encode(own_public_key(s)?);
+    Ok(roster
+        .devices
+        .iter()
+        .any(|d| d.client_id == s.client_id && d.ed25519_pub == own))
+}
+
+/// Step 1 and 2: open Add device.
+pub(super) async fn start_trusted() -> Result<TrustedPairingDto, String> {
+    let session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    let address = code_address(&session.server_url)?;
+    start_trusted_at(address).await
+}
+
+/// [`start_trusted`] once the address is known to be one another computer can reach.
+pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPairingDto, String> {
+    let mut session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    if !session.sync_enabled {
+        return Err("Turn on sync first.".to_string());
+    }
+    if !relay_offers_pairing(&session.server_url).await {
+        return Err(
+            "Your sync server doesn't support pairing yet. Sign in with your password on the \
+             new computer instead."
+                .to_string(),
+        );
+    }
+    let vault_key = session.vault_key()?;
+    let roster = reanchor_roster(&mut session, &vault_key).await?;
+    if !lists_self(&roster, &session)? {
+        return Err(
+            "This device isn't on your signed device list, so it can't add others.".to_string(),
+        );
+    }
+
+    let waiting =
+        TrustedWaiting::start(address.clone()).map_err(|_| MAKE_A_NEW_CODE.to_string())?;
+    let session_id = *waiting.code().session_id();
+    let mailbox = Mailbox::new(
+        &session.server_url,
+        &session_id,
+        Some(session.bearer.clone()),
+    )?;
+    mailbox.open().await.map_err(|e| e.0)?;
+
+    let mut slot = TRUSTED.lock().await;
+    if let Some(old) = slot.take() {
+        let m = old.mailbox.clone();
+        tauri::async_runtime::spawn(async move { m.cancel().await });
+    }
+    let started = Instant::now();
+    let pairing = TrustedSession {
+        session_id,
+        mailbox: mailbox.clone(),
+        started,
+        code: waiting.code().to_text(),
+        relay: address.shown().to_string(),
+        plain_http: address.is_plain_http(),
+        state: TrustedState::Waiting,
+        shown: TrustedPairingDto::Showing {
+            code: String::new(),
+            relay: String::new(),
+            plain_http: false,
+            seconds_left: 0,
+        },
+    };
+    let dto = pairing.dto();
+    *slot = Some(pairing);
+    drop(slot);
+
+    let deadline = started + SESSION_LIMIT;
+    tauri::async_runtime::spawn(async move {
+        let result = trusted_handshake(waiting, &mailbox, &roster, deadline).await;
+        let mut slot = TRUSTED.lock().await;
+        let Some(current) = slot.as_mut().filter(|t| t.session_id == session_id) else {
+            return;
+        };
+        if !matches!(current.state, TrustedState::Waiting) {
+            return;
+        }
+        match result {
+            Ok(comparing) => {
+                current.state = TrustedState::Comparing(comparing);
+                current.shown = TrustedPairingDto::Comparing;
+            }
+            Err(why) => current.stop(why),
+        }
+    });
+    Ok(dto)
+}
+
+/// Steps 4 to 7: M1, M2, M3, M4.
+async fn trusted_handshake(
+    waiting: TrustedWaiting,
+    mailbox: &Mailbox,
+    roster: &SignedRoster,
+    deadline: Instant,
+) -> Result<TrustedComparing, PairStop> {
+    let m1 = mailbox.read(1, deadline).await?;
+    let (m2, greeted) = waiting.read_hello(&m1)?;
+    mailbox.write(2, &m2).await?;
+    let m3 = mailbox.read(3, deadline).await?;
+    let received = greeted.read_device(&m3)?;
+    let (client_id, key) = received.identity();
+    let claimed = Uuid::from_bytes(*client_id);
+    let key = B64.encode(key);
+    if roster
+        .devices
+        .iter()
+        .any(|d| d.client_id == claimed && d.ed25519_pub != key)
+    {
+        return Err(PairStop::new(MAKE_A_NEW_CODE));
+    }
+    let (m4, comparing) = received.reveal()?;
+    mailbox.write(4, &m4).await?;
+    Ok(comparing)
+}
+
+/// Where T is.
+pub(super) async fn trusted_status() -> Option<TrustedPairingDto> {
+    let mut slot = TRUSTED.lock().await;
+    let t = slot.as_mut()?;
+    let live = matches!(
+        t.state,
+        TrustedState::Waiting | TrustedState::Comparing(_) | TrustedState::Matched { .. }
+    );
+    if live && t.started.elapsed() >= SESSION_LIMIT {
+        t.stop(PairStop::new(TIMED_OUT));
+    }
+    Some(t.dto())
+}
+
+/// Step 9: the number typed on T. Anything that isn't four digits isn't a try.
+pub(super) async fn compare_number(typed: &str) -> Result<TrustedPairingDto, String> {
+    let digits = TypedDigits::parse(typed).ok_or_else(|| "Type the four digits.".to_string())?;
+    let mut slot = TRUSTED.lock().await;
+    let t = slot.as_mut().ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
+    let TrustedState::Comparing(comparing) = std::mem::replace(&mut t.state, TrustedState::Over)
+    else {
+        return Err(MAKE_A_NEW_CODE.to_string());
+    };
+    if t.started.elapsed() >= SESSION_LIMIT {
+        t.stop(PairStop::new(TIMED_OUT));
+        return Ok(t.dto());
+    }
+    match comparing.compare(&digits) {
+        Ok(matched) => {
+            let name = shown_device_name(&matched.device().name);
+            t.state = TrustedState::Matched {
+                matched,
+                number: Zeroizing::new(typed.trim().to_string()),
+            };
+            t.shown = TrustedPairingDto::Checking { name };
+        }
+        Err(e) => t.stop(e.into()),
+    }
+    Ok(t.dto())
+}
+
+/// The session id and device key the identity check is for, while T waits for it.
+pub(super) async fn awaiting_identity() -> Option<([u8; 16], [u8; 32], String)> {
+    let slot = TRUSTED.lock().await;
+    let t = slot.as_ref()?;
+    match &t.state {
+        TrustedState::Matched { matched, .. } => Some((
+            t.session_id,
+            matched.device().public_key,
+            shown_device_name(&matched.device().name),
+        )),
+        _ => None,
+    }
+}
+
+/// Step 10 and 11: add the device, then send the grant or the refusal.
+pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairingDto, String> {
+    let (mut matched, number, mailbox, session_id, name) = {
+        let mut slot = TRUSTED.lock().await;
+        let t = slot.as_mut().ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
+        let TrustedState::Matched { matched, .. } = &t.state else {
+            return Err(MAKE_A_NEW_CODE.to_string());
+        };
+        if checked.session_id != t.session_id || checked.device_key != matched.device().public_key {
+            return Err(MAKE_A_NEW_CODE.to_string());
+        }
+        let TrustedState::Matched { matched, number } =
+            std::mem::replace(&mut t.state, TrustedState::Adding)
+        else {
+            unreachable!()
+        };
+        let name = shown_device_name(&matched.device().name);
+        t.shown = TrustedPairingDto::Adding { name: name.clone() };
+        (matched, number, t.mailbox.clone(), t.session_id, name)
+    };
+
+    let outcome = enrol(&mut matched, &session_id).await;
+    let mut slot = TRUSTED.lock().await;
+    let Some(t) = slot.as_mut().filter(|t| t.session_id == session_id) else {
+        return Err(MAKE_A_NEW_CODE.to_string());
+    };
+    match outcome {
+        Ok(Enrolled::Accepted(found)) => {
+            let (accepted, session) = *found;
+            remember_paired_number(&session, &accepted, &number)?;
+            let vault_key = Zeroizing::new(session.vault_key()?);
+            let salt: [u8; 16] = session
+                .salt_enc_b64
+                .as_deref()
+                .and_then(|s| B64.decode(s).ok())
+                .and_then(|b| b.try_into().ok())
+                .ok_or_else(|| "This device's account details couldn't be read.".to_string())?;
+            let account = AccountToShare {
+                email: &session.email,
+                vault_key: &vault_key,
+                vault_key_epoch: session.epoch,
+                salt_enc: salt,
+            };
+            let (m5, granted) = match matched.grant(&accepted, &account) {
+                Ok(sent) => sent,
+                Err(e) => {
+                    t.stop(e.into());
+                    return Ok(t.dto());
+                }
+            };
+            drop(slot);
+            let sent = mailbox.write(5, &m5).await;
+            let mut slot = TRUSTED.lock().await;
+            let Some(t) = slot.as_mut().filter(|t| t.session_id == session_id) else {
+                return Err(MAKE_A_NEW_CODE.to_string());
+            };
+            if let Err(why) = sent {
+                t.stop(why);
+                return Ok(t.dto());
+            }
+            t.state = TrustedState::Added;
+            t.shown = TrustedPairingDto::Added {
+                name,
+                number: number.to_string(),
+                finished: false,
+            };
+            let dto = t.dto();
+            drop(slot);
+            tauri::async_runtime::spawn(wait_for_done(granted, mailbox, session_id));
+            Ok(dto)
+        }
+        Ok(Enrolled::OtherAccount) => {
+            let refusal = matched.refuse(Refusal::OtherAccount);
+            drop(slot);
+            if let Ok(m) = refusal {
+                let _ = mailbox.write(5, &m).await;
+            }
+            let mut slot = TRUSTED.lock().await;
+            let t = slot.as_mut().ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
+            t.state = TrustedState::Over;
+            t.shown = TrustedPairingDto::OtherAccount;
+            // The session stays open so the new device can read the refusal, as it would the
+            // grant. The relay ends it at its limit.
+            Ok(t.dto())
+        }
+        Err(why) => {
+            t.stop(why);
+            Ok(t.dto())
+        }
+    }
+}
+
+/// Step 13: M6 says the new device is set up. T's keys go when this ends.
+async fn wait_for_done(granted: TrustedGranted, mailbox: Mailbox, session_id: [u8; 16]) {
+    let read = mailbox.read(6, Instant::now() + SESSION_LIMIT).await;
+    let done = read.ok().is_some_and(|m6| granted.read_done(&m6).is_ok());
+    let mut slot = TRUSTED.lock().await;
+    if let Some(t) = slot.as_mut().filter(|t| t.session_id == session_id) {
+        if let TrustedPairingDto::Added { finished, .. } = &mut t.shown {
+            *finished = done;
+        }
+    }
+}
+
+/// Close Add device: T erases its keys, and the relay ends the session.
+pub(super) async fn cancel_trusted() {
+    if let Some(t) = TRUSTED.lock().await.take() {
+        if !matches!(t.state, TrustedState::Added) {
+            t.mailbox.cancel().await;
+        }
+    }
+}
+
+enum Enrolled {
+    Accepted(Box<(AcceptedRoster, Session)>),
+    OtherAccount,
+}
+
+const REMOVED_MEANWHILE: &str =
+    "That device was removed from your account while pairing. Make a new code to add it again.";
+
+/// Step 10: build on the verified list, add the device, sign, and upload with the enrolment.
+async fn enrol(matched: &mut TrustedMatched, session_id: &[u8; 16]) -> Result<Enrolled, PairStop> {
+    let mut session = load_session()
+        .map_err(PairStop)?
+        .ok_or_else(|| PairStop::new(SIGN_IN_EXPIRED))?;
+    let vault_key = Zeroizing::new(session.vault_key().map_err(PairStop)?);
+    let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
+        B64.decode(session.device_sk_b64.as_bytes())
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or_else(|| PairStop::new("This device's key couldn't be read."))?,
+    );
+    let device = matched.device().clone();
+    let new_id = Uuid::from_bytes(device.client_id);
+    let new_key = B64.encode(device.public_key);
+    let mut first_list: Option<SignedRoster> = None;
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let base = reanchor_roster(&mut session, &vault_key)
+            .await
+            .map_err(PairStop)?;
+        if !lists_self(&base, &session).map_err(PairStop)? {
+            return Err(PairStop::new(
+                "This device isn't on your signed device list any more, so it can't add others.",
+            ));
+        }
+        if base.tenant_id != session.tenant_id && !(base.counter == 0 && base.tenant_id.is_nil()) {
+            return Err(PairStop::new(MAKE_A_NEW_CODE));
+        }
+        if base.vault_key_epoch != session.epoch {
+            return Err(PairStop::new(MAKE_A_NEW_CODE));
+        }
+        // On a retry: N on the first list we built on, and now missing or with another key,
+        // means someone removed it meanwhile.
+        let listed = base.devices.iter().find(|d| d.client_id == new_id);
+        if listed.is_some_and(|d| d.ed25519_pub != new_key) {
+            return Err(PairStop::new(MAKE_A_NEW_CODE));
+        }
+        if let Some(first) = &first_list {
+            let was = first.devices.iter().any(|d| d.client_id == new_id);
+            if was && listed.is_none() {
+                return Err(PairStop::new(REMOVED_MEANWHILE));
+            }
+        } else {
+            first_list = Some(base.clone());
+        }
+
+        let mut devices = base.devices.clone();
+        match devices.iter_mut().find(|d| d.client_id == new_id) {
+            Some(entry) => entry.label = device.name.clone(),
+            None => devices.push(RosterDeviceEntry {
+                client_id: new_id,
+                ed25519_pub: new_key.clone(),
+                label: device.name.clone(),
+                added_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            }),
+        }
+        let roster = SignedRoster {
+            version: 1,
+            tenant_id: session.tenant_id,
+            vault_key_epoch: session.epoch,
+            counter: base.counter + 1,
+            devices,
+        };
+        let canonical = roster_canonical_bytes(&roster).map_err(PairStop)?;
+        let signature = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
+        let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&canonical).into();
+        let proof = matched.enrol_proof(
+            &seed,
+            session.client_id.as_bytes(),
+            session.tenant_id.as_bytes(),
+            &digest,
+            &signature,
+        );
+        let fingerprint = sha256_fingerprint(&canonical);
+        let body = serde_json::json!({
+            "device_list": roster,
+            "signature": B64.encode(signature),
+            "counter": roster.counter as i64,
+            "vault_key_epoch": roster.vault_key_epoch as i64,
+            "active_devices": roster.devices.iter().map(|d| d.client_id).collect::<Vec<_>>(),
+            "revoked_devices": Vec::<Uuid>::new(),
+            "paired_device": {
+                "client_id": new_id,
+                "ed25519_pub": new_key,
+                "label": device.name,
+                "platform": device.platform,
+            },
+            "pair_session": hex(session_id),
+            "pair_handshake": B64.encode(matched.handshake_hash()),
+            "enrol_proof": B64.encode(proof),
+        });
+        let accepted = AcceptedRoster {
+            client_id: device.client_id,
+            public_key: device.public_key,
+            roster_signature: signature,
+        };
+        match put_paired_roster(&session, &body).await {
+            Ok(()) => {
+                save_uploaded_list(&mut session, &roster, &fingerprint).map_err(PairStop)?;
+                return Ok(Enrolled::Accepted(Box::new((
+                    accepted_from(&roster, accepted)?,
+                    session,
+                ))));
+            }
+            Err(Upload::Changed) if tries < 2 => continue,
+            Err(Upload::Changed) => return Err(PairStop::new(MAKE_A_NEW_CODE)),
+            Err(Upload::OtherAccount) => return Ok(Enrolled::OtherAccount),
+            Err(Upload::Refused(why)) => return Err(why),
+            Err(Upload::ReplyLost) => {
+                // Read the list again: exactly this signature means the upload worked.
+                let served = http_get_roster(&session)
+                    .await
+                    .map_err(|_| PairStop::new(UNREACHABLE))?;
+                if served.signature == B64.encode(signature) {
+                    save_uploaded_list(&mut session, &roster, &fingerprint).map_err(PairStop)?;
+                    return Ok(Enrolled::Accepted(Box::new((
+                        accepted_from(&roster, accepted)?,
+                        session,
+                    ))));
+                }
+                if tries < 2 {
+                    continue;
+                }
+                return Err(PairStop::new(UNREACHABLE));
+            }
+        }
+    }
+}
+
+/// N's entry read from the accepted list itself, never copied from what N said.
+fn accepted_from(
+    roster: &SignedRoster,
+    accepted: AcceptedRoster,
+) -> Result<AcceptedRoster, PairStop> {
+    let id = Uuid::from_bytes(accepted.client_id);
+    let entry = roster
+        .devices
+        .iter()
+        .find(|d| d.client_id == id)
+        .ok_or_else(|| PairStop::new(MAKE_A_NEW_CODE))?;
+    let public_key: [u8; 32] = B64
+        .decode(entry.ed25519_pub.as_bytes())
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| PairStop::new(MAKE_A_NEW_CODE))?;
+    Ok(AcceptedRoster {
+        client_id: *entry.client_id.as_bytes(),
+        public_key,
+        roster_signature: accepted.roster_signature,
+    })
+}
+
+enum Upload {
+    /// The list changed since T read it.
+    Changed,
+    OtherAccount,
+    ReplyLost,
+    Refused(PairStop),
+}
+
+async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Result<(), Upload> {
+    let http = pair_http().map_err(|e| Upload::Refused(PairStop(e)))?;
+    let resp = match http
+        .put(format!("{}/devices/roster", base_url(&session.server_url)))
+        .bearer_auth(&session.bearer)
+        .json(body)
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(_) => return Err(Upload::ReplyLost),
+    };
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let text = resp.text().await.unwrap_or_default();
+    let code = relay_said(status, &text);
+    Err(match (status.as_u16(), code.as_str()) {
+        (409, "device_other_account") => Upload::OtherAccount,
+        (409, "pair_device_removed") => Upload::Refused(PairStop::new(REMOVED_MEANWHILE)),
+        (409, "pair_session_ended") => Upload::Refused(PairStop::new(TIMED_OUT)),
+        (409, "device_key_mismatch") => Upload::Refused(PairStop::new(MAKE_A_NEW_CODE)),
+        (409, _) => Upload::Changed,
+        (401, _) => Upload::Refused(PairStop::new(SIGN_IN_EXPIRED)),
+        _ => Upload::Refused(PairStop(format!(
+            "Your sync server refused to add the device ({code})."
+        ))),
+    })
+}
+
+/// T keeps the number with the device it paired, to show beside it (§15.4 step 11).
+const PAIRED_NUMBERS: &str = "paired-numbers-v1:";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct PairedNumber {
+    pub fingerprint: String,
+    pub number: String,
+}
+
+fn paired_numbers_entry(s: &Session) -> String {
+    let anchor = anchor_account_name(&s.server_url, &s.email);
+    format!(
+        "{PAIRED_NUMBERS}{}",
+        anchor
+            .strip_prefix(KEYCHAIN_ACCOUNT_ANCHOR_PREFIX)
+            .unwrap_or(&anchor)
+    )
+}
+
+pub(super) fn paired_numbers(s: &Session) -> Vec<PairedNumber> {
+    store_get(&paired_numbers_entry(s))
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+fn remember_paired_number(
+    s: &Session,
+    accepted: &AcceptedRoster,
+    number: &str,
+) -> Result<(), String> {
+    let fingerprint = sha256_fingerprint(&accepted.public_key);
+    let mut numbers = paired_numbers(s);
+    numbers.retain(|n| n.fingerprint != fingerprint);
+    numbers.push(PairedNumber {
+        fingerprint,
+        number: number.to_string(),
+    });
+    store_set(
+        &paired_numbers_entry(s),
+        &serde_json::to_string(&numbers).map_err(|e| e.to_string())?,
+    )
+}
+
+// ----- N: the device that reads the code -----
+
+/// Where N's side of a pairing is, for the screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase", tag = "phase")]
+pub enum NewPairingDto {
+    /// The code was read. N shows the relay and waits for the person to accept it.
+    Read {
+        relay: String,
+        plain_http: bool,
+    },
+    /// Talking to the other computer.
+    Connecting,
+    /// The number to type on the other computer, and this device's name as it will show there.
+    Showing {
+        number: String,
+        name: String,
+    },
+    /// Signed in, checked, and set up; the question in step 14 comes next.
+    Joined {
+        number: String,
+        name: String,
+        email: String,
+        relay: String,
+    },
+    /// The other computer couldn't add this device: its id belongs to another account here.
+    OtherAccount,
+    Stopped {
+        reason: String,
+    },
+}
+
+struct NewSession {
+    session_id: [u8; 16],
+    code: Option<PairingCode>,
+    started: Instant,
+    shown: NewPairingDto,
+    /// Held only in memory until the staged record exists.
+    joined: Option<Joined>,
+}
+
+/// What N has after step 12. Erased on drop.
+pub(super) struct Joined {
+    pub grant: pc::Grant,
+    pub access_token: Zeroizing<String>,
+    pub refresh_token: Zeroizing<String>,
+    pub roster: SignedRoster,
+    pub roster_fingerprint: String,
+    pub client_id: Uuid,
+    pub signing_seed: Zeroizing<[u8; 32]>,
+    pub server_url: String,
+}
+
+static NEW: tokio::sync::Mutex<Option<NewSession>> = tokio::sync::Mutex::const_new(None);
+
+/// Step 3: read a pasted or scanned code. N sends nothing yet.
+pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
+    if load_session()?.is_some() {
+        return Err("Sign out of sync on this device first, then read the code again.".to_string());
+    }
+    let code = PairingCode::parse(text.trim()).map_err(|e| match e {
+        PairError::UnsupportedVersion => {
+            "This code is from a newer version. Update YapStack and try again.".to_string()
+        }
+        _ => "That isn't a pairing code. Copy the whole code from your other computer.".to_string(),
+    })?;
+    let session_id = *code.session_id();
+    if session_was_used(&session_id) {
+        return Err(
+            "This code was used already. Make a new code on your other computer.".to_string(),
+        );
+    }
+    let dto = NewPairingDto::Read {
+        relay: code.relay().shown().to_string(),
+        plain_http: code.relay().is_plain_http(),
+    };
+    *NEW.lock().await = Some(NewSession {
+        session_id,
+        code: Some(code),
+        started: Instant::now(),
+        shown: dto.clone(),
+        joined: None,
+    });
+    Ok(dto)
+}
+
+/// The identity N pairs with: its own if it has one, or a new one held in memory.
+fn pairing_identity() -> Result<(Zeroizing<[u8; 32]>, Uuid), String> {
+    if let Some(id) = load_identity()? {
+        if let Ok(seed) = id.seed() {
+            return Ok((Zeroizing::new(seed), id.client_id));
+        }
+    }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, seed.as_mut());
+    Ok((seed, Uuid::new_v4()))
+}
+
+/// Steps 4 to 13, once the person accepted the relay.
+pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
+    let (code, session_id, started) = {
+        let mut slot = NEW.lock().await;
+        let n = slot.as_mut().ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
+        let code = n.code.take().ok_or_else(|| MAKE_A_NEW_CODE.to_string())?;
+        n.shown = NewPairingDto::Connecting;
+        (code, n.session_id, n.started)
+    };
+    remember_session(&session_id)?;
+    let server_url = code.relay().as_str().to_string();
+    let mailbox = Mailbox::new(&server_url, &session_id, None)?;
+    tauri::async_runtime::spawn(async move {
+        let identity = match pairing_identity() {
+            Ok(identity) => identity,
+            Err(e) => {
+                if let Some(n) = NEW.lock().await.as_mut() {
+                    n.shown = NewPairingDto::Stopped { reason: e };
+                }
+                return;
+            }
+        };
+        let result = new_flow(
+            code,
+            &mailbox,
+            started + SESSION_LIMIT,
+            session_id,
+            identity,
+            device_label(),
+        )
+        .await;
+        let mut slot = NEW.lock().await;
+        let Some(n) = slot.as_mut().filter(|n| n.session_id == session_id) else {
+            return;
+        };
+        match result {
+            Ok(Flow::Joined(joined, number, name)) => {
+                n.shown = NewPairingDto::Joined {
+                    number,
+                    name,
+                    email: joined.grant.email.clone(),
+                    relay: RelayAddress::from_saved(&joined.server_url)
+                        .map(|a| a.shown().to_string())
+                        .unwrap_or_default(),
+                };
+                n.joined = Some(*joined);
+            }
+            Ok(Flow::OtherAccount) => n.shown = NewPairingDto::OtherAccount,
+            Err(why) => n.shown = NewPairingDto::Stopped { reason: why.0 },
+        }
+    });
+    Ok(NewPairingDto::Connecting)
+}
+
+pub(super) enum Flow {
+    Joined(Box<Joined>, String, String),
+    OtherAccount,
+}
+
+pub(super) async fn new_flow(
+    code: PairingCode,
+    mailbox: &Mailbox,
+    deadline: Instant,
+    session_id: [u8; 16],
+    (seed, client_id): (Zeroizing<[u8; 32]>, Uuid),
+    label: String,
+) -> Result<Flow, PairStop> {
+    let server_url = code.relay().as_str().to_string();
+    let (m1, waiting) = pc::NewWaiting::start(code)?;
+    mailbox.write(1, &m1).await?;
+    let m2 = mailbox.read(2, deadline).await?;
+    let identity = pc::DeviceIdentity {
+        client_id: *client_id.as_bytes(),
+        signing_seed: &seed,
+        label: &label,
+        platform: std::env::consts::OS,
+    };
+    let (m3, committed) = waiting.read_commitment(&m2, &identity)?;
+    mailbox.write(3, &m3).await?;
+    let m4 = mailbox.read(4, deadline).await?;
+    let showing: NewShowing = committed.read_reveal(&m4)?;
+    let number = showing.digits().to_string();
+    let name = shown_device_name(showing.device_name());
+    {
+        let mut slot = NEW.lock().await;
+        if let Some(n) = slot.as_mut().filter(|n| n.session_id == session_id) {
+            n.shown = NewPairingDto::Showing {
+                number: number.clone(),
+                name: name.clone(),
+            };
+        }
+    }
+    let m5 = mailbox.read(5, deadline).await?;
+    let granted = match showing.read_grant(&m5)? {
+        GrantReply::Granted(g) => g,
+        GrantReply::Refused(Refusal::OtherAccount) => return Ok(Flow::OtherAccount),
+    };
+    let proof = granted.signin_proof();
+    let finished = pair_finish(
+        &server_url,
+        &granted.grant().email,
+        &session_id,
+        client_id,
+        &proof,
+    )
+    .await?;
+    let public_key = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
+    let checked = check_against_grant(granted.grant(), &finished, client_id, &public_key);
+    let (roster, roster_fingerprint) = match checked {
+        Ok(ok) => ok,
+        Err(why) => {
+            end_sign_in(&server_url, &finished.refresh_token).await;
+            return Err(why);
+        }
+    };
+    let (m6, grant) = match granted.finish() {
+        Ok(done) => done,
+        Err(e) => {
+            end_sign_in(&server_url, &finished.refresh_token).await;
+            return Err(e.into());
+        }
+    };
+    let _ = mailbox.write(6, &m6).await;
+    Ok(Flow::Joined(
+        Box::new(Joined {
+            grant,
+            access_token: Zeroizing::new(finished.access_token.clone()),
+            refresh_token: Zeroizing::new(finished.refresh_token.clone()),
+            roster,
+            roster_fingerprint,
+            client_id,
+            signing_seed: seed,
+            server_url,
+        }),
+        number,
+        name,
+    ))
+}
+
+/// The relay's answer to `POST /auth/pair/finish`.
+#[derive(Deserialize)]
+pub(super) struct PairFinished {
+    access_token: String,
+    refresh_token: String,
+    tenant_id: Uuid,
+    email: String,
+    salt_enc: String,
+    device_list: serde_json::Value,
+    signature: String,
+}
+
+async fn pair_finish(
+    server_url: &str,
+    email: &str,
+    session_id: &[u8; 16],
+    client_id: Uuid,
+    proof: &[u8; 64],
+) -> Result<PairFinished, PairStop> {
+    let http = pair_http().map_err(PairStop)?;
+    let resp = http
+        .post(format!("{}/auth/pair/finish", base_url(server_url)))
+        .json(&serde_json::json!({
+            "email": email,
+            "session_id": hex(session_id),
+            "client_id": client_id,
+            "proof": B64.encode(proof),
+        }))
+        .send()
+        .await
+        .map_err(|_| PairStop::new(UNREACHABLE))?;
+    if !resp.status().is_success() {
+        return Err(PairStop::new(MAKE_A_NEW_CODE));
+    }
+    resp.json()
+        .await
+        .map_err(|_| PairStop::new(MAKE_A_NEW_CODE))
+}
+
+/// §15.7: the relay's sign-in answer against the grant. Any difference stops the pairing.
+pub(super) fn check_against_grant(
+    grant: &pc::Grant,
+    finished: &PairFinished,
+    client_id: Uuid,
+    public_key: &[u8; 32],
+) -> Result<(SignedRoster, String), PairStop> {
+    let stop = || PairStop::new(MAKE_A_NEW_CODE);
+    if finished.tenant_id.as_bytes() != &grant.tenant_id {
+        return Err(stop());
+    }
+    let salt = B64
+        .decode(finished.salt_enc.as_bytes())
+        .map_err(|_| stop())?;
+    if salt.as_slice() != grant.salt_enc.as_slice() {
+        return Err(stop());
+    }
+    if finished.email.to_lowercase() != grant.email.to_lowercase() {
+        return Err(stop());
+    }
+    let signature = B64
+        .decode(finished.signature.as_bytes())
+        .map_err(|_| stop())?;
+    if signature.as_slice() != grant.roster_signature.as_slice() {
+        return Err(stop());
+    }
+    let (roster, fingerprint) = verify_roster_signed(
+        Some(&finished.device_list),
+        Some(&finished.signature),
+        &grant.vault_key,
+    )
+    .map_err(|_| stop())?;
+    if roster.tenant_id.as_bytes() != &grant.tenant_id
+        || roster.vault_key_epoch != grant.vault_key_epoch
+    {
+        return Err(stop());
+    }
+    let own = B64.encode(public_key);
+    if !roster
+        .devices
+        .iter()
+        .any(|d| d.client_id == client_id && d.ed25519_pub == own)
+    {
+        return Err(stop());
+    }
+    Ok((roster, fingerprint))
+}
+
+/// Every stop after `pair/finish` ends that sign-in at the relay.
+async fn end_sign_in(server_url: &str, refresh_token: &str) {
+    let Ok(http) = pair_http() else { return };
+    let _ = http
+        .post(format!("{}/auth/sign-out", base_url(server_url)))
+        .timeout(Duration::from_secs(10))
+        .json(&serde_json::json!({ "refresh_token": refresh_token }))
+        .send()
+        .await;
+}
+
+/// Where N is.
+pub(super) async fn new_status() -> Option<NewPairingDto> {
+    let mut slot = NEW.lock().await;
+    let n = slot.as_mut()?;
+    let waiting = matches!(
+        n.shown,
+        NewPairingDto::Read { .. } | NewPairingDto::Connecting | NewPairingDto::Showing { .. }
+    );
+    if waiting && n.started.elapsed() >= SESSION_LIMIT {
+        n.shown = NewPairingDto::Stopped {
+            reason: TIMED_OUT.to_string(),
+        };
+    }
+    Some(n.shown.clone())
+}
+
+/// Leave the pairing screen. A sign-in N already received is ended.
+pub(super) async fn cancel_new() {
+    if let Some(n) = NEW.lock().await.take() {
+        if let Some(j) = n.joined {
+            end_sign_in(&j.server_url, &j.refresh_token).await;
+        }
+    }
+}
+
+/// Test seam: the new device's side as `accept_relay` starts it, without the signed-out check
+/// (the test process is signed in as the trusted device).
+#[cfg(test)]
+pub(super) async fn begin_new(session_id: [u8; 16]) {
+    *NEW.lock().await = Some(NewSession {
+        session_id,
+        code: None,
+        started: Instant::now(),
+        shown: NewPairingDto::Connecting,
+        joined: None,
+    });
+}
+
+#[cfg(test)]
+pub(super) async fn take_joined() -> Option<Joined> {
+    NEW.lock().await.as_mut()?.joined.take()
+}
+
+#[cfg(test)]
+pub(super) async fn forget_pairings() {
+    *TRUSTED.lock().await = None;
+    *NEW.lock().await = None;
+}

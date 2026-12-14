@@ -79,6 +79,8 @@ keyring = { version = "3", features = ["apple-native", "windows-native"], option
 rand = { version = "0.8", optional = true }
 base64 = { version = "0.22", optional = true }
 uuid = { version = "1", features = ["serde", "v4"], optional = true }
+# Pairing (CRYPTO_SPEC §15.12): the vault key and tokens N holds before it stages them.
+zeroize = { version = "1", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 # Device fingerprint (SHA-256(ed25519_pub)[..10] → base32, CRYPTO_SPEC §7.5.5) and
 # recovery-code base32 decode (§6.1). `ed25519-dalek` mints the per-install device
@@ -101,6 +103,7 @@ sync = [
     "dep:rand",
     "dep:base64",
     "dep:uuid",
+    "dep:zeroize",
     "dep:reqwest",
     "dep:sha2",
     "dep:idna",
