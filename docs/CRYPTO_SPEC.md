@@ -32,8 +32,9 @@
 
 The server is an **honest-but-curious, potentially-compromised blind relay**. It
 sees ciphertext, random IDs, KDF salts, wrapped keys, and version metadata — never
-plaintext content, never a password, never a password-equivalent, never any
-unwrapped key. Writers are **multiple offline devices** for the same account that
+plaintext content, never a password, never any unwrapped key. It does see `auth_key`
+each time a password is used to sign in: that value is enough to sign in to the relay,
+and it lets whoever holds it guess a weak password offline (§3.3). Writers are **multiple offline devices** for the same account that
 reconcile via a CRDT (cr-sqlite) and may encrypt concurrently without coordination
 — so **nonce-collision resistance across independent devices is a first-class
 requirement**, not an afterthought. An attacker may (a) dump the server DB, (b)
@@ -286,7 +287,7 @@ master_key(32) = HKDF-SHA256-Expand(prk = stretch, info = "yapstack.master.v1", 
 
 ---
 
-## 3. Auth verifier — the server never stores a password-equivalent
+## 3. Auth verifier — the server never stores the sign-in credential
 
 ### 3.1 What the server stores (LOCKED)
 
@@ -301,16 +302,17 @@ verifier = Argon2id(auth_key, server_salt, m=19456, t=2, p=1, v=0x13, outlen=32)
 
 - `server_salt` ≥ 16 bytes, per-account, CSPRNG, stored alongside.
 - Server params are **lighter than client params** (`m=19456 KiB, t=2, p=1`) on
-  purpose: `auth_key` is already a 256-bit high-entropy value (not a low-entropy
-  password), so the server-side hash only needs to slow a DB-dump attacker, not
-  resist a dictionary attack. It stays cheap enough for login throughput.
+  purpose: the client's stretch (§2) is what slows password guessing, and `auth_key`
+  is 256 bits long, so nobody searches for it directly. It is **no harder to guess than
+  the password it came from**, though. Someone with a database dump can test passwords
+  against `verifier` or the password wrap, paying the client's Argon2id for each guess.
 
 **Chosen second-hash primitive: Argon2id** (not bcrypt, not scrypt). Justification:
 (1) bcrypt truncates inputs at 72 bytes and mangles embedded NUL bytes — hostile to a
 32-byte binary `auth_key`; (2) using one primitive (Argon2id) across the whole
 codebase shrinks the audit surface and reuses the same vetted library; (3) scrypt is
-acceptable but offers no advantage here. Memory-hardness is belt-and-suspenders given
-the high-entropy input.
+acceptable but offers no advantage here. Most of the cost of a guess is the client's
+Argon2id, not this one.
 
 ### 3.2 Login / signup wire flow (LOCKED)
 
@@ -393,10 +395,11 @@ after computing `verifier` — it is never persisted.
 
 ### 3.3 OPAQUE — documented upgrade path (NOT v1)
 
-The above is a "salted-second-hash of a high-entropy verifier over TLS" — it exposes
-`auth_key` to a fully-malicious server at login (a hostile relay could capture it).
-This is acceptable for v1 because `auth_key` is domain-separated from `master_key`
-(capturing it does **not** yield the encryption key). The documented upgrade is an
+The above is a "salted second hash of a password-derived key over TLS" — it exposes
+`auth_key` to the server at every password login, and a hostile relay could keep it.
+This is accepted for v1 because `auth_key` is domain-separated from `master_key`:
+capturing it does not **directly** yield the encryption key. What it does give is listed
+below. The documented upgrade is an
 **aPAKE (OPAQUE, RFC 9497 primitives / CFRG draft)**: the server never receives even
 `auth_key`; login is a zero-knowledge proof of the password against a stored
 envelope. Wire implications for the future: replace §3.2 round 2 with the OPAQUE
@@ -405,10 +408,16 @@ envelope. Wire implications for the future: replace §3.2 round 2 with the OPAQU
 instead of a second HKDF label. Envelope (§4) is unchanged. Flagged for the T006
 reviewer as the known residual weakness of v1.
 
-**Residual weaknesses of the v1 verifier flow (both closed by OPAQUE):**
+**Residual weaknesses of the v1 verifier flow (OPAQUE closes what a login exposes):**
 1. **`auth_key` capture at login** — a fully-malicious relay sees `auth_key` on the
-   wire. Bounded: `auth_key` is domain-separated from `master_key`, so capture does
-   **not** yield the encryption key.
+   wire. For relay access it is as good as the password: it signs in until the password
+   is changed. It also allows **offline password guessing**: stretch a guess under
+   `salt_enc` and compare. A correct guess yields `master_key` and, with the stored
+   password wrap, the vault key and all content. A stolen database allows the same
+   guessing without any capture (§3.1), and OPAQUE would not remove that. The protection
+   is the password's strength and the cost of the client's Argon2id. Changing the
+   password does not help against someone who already holds the old wrap (§4.3). The
+   recovery code is random and long enough that it can't be guessed this way (§6).
 2. **Server salt-substitution / cross-user salt reuse (C3, §2.1)** — because the
    server supplies `salt_enc`, a hostile relay can serve one fixed salt to many
    accounts to enable cross-user precomputation against weak passwords. Mitigated on
@@ -674,8 +683,8 @@ recovery_auth_key(32)= okm[32..64]    # the recovery AUTH key (online, → /auth
 - **`recovery_auth_key` = `okm[32..64]`** is the recovery-side analog of the password
   `auth_key`: the client sends it to `POST /auth/recover`, and the server
   **second-hashes it** into a stored `recovery_verifier` (Argon2id with the server
-  params + a per-account `recovery_salt`, §3.1) and discards it — never storing a
-  password-equivalent, never able to recover the code. It is a **distinct** value from
+  params + a per-account `recovery_salt`, §3.1) and discards it — never storing the
+  credential itself, never able to recover the code. It is a **distinct** value from
   `recovery_key`, so disclosing the online auth token (or its server-side verifier)
   reveals nothing about the offline wrap key.
 
@@ -841,7 +850,9 @@ subsequent device joins via the ceremony below.
    self-heals** any stale roster the server fed it in step 1. Until approved, the new
    device may pull/read but is flagged pending; other devices surface "New device
    requesting access: <fingerprint>". This makes a password thief's silent new device
-   **visible and excludable** rather than invisible.
+   **visible and excludable** rather than invisible. (Only when it signs in as a device.
+   A sign-in that names none, §3.2 A10 item 4, shows up nowhere and can still read the
+   ciphertext, so a known password must be changed, not just watched for.)
    > **Server-side write gate (defense-in-depth).** The relay additionally rejects a
    > `PUT /devices/roster` unless the **caller's own device is `active`** (identified by
    > the `client_id` bound into its access token, never request-supplied). Membership is
