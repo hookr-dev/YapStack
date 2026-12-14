@@ -2073,8 +2073,8 @@ fn remove_journal(live_db: &Path) {
 }
 
 /// Move a DB file (and any `-wal`/`-shm` sidecars) aside, NEVER deleting it (F1.3).
-fn move_db_aside(from: &Path, to: &Path) {
-    let _ = std::fs::rename(from, to);
+fn move_db_aside(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_when_free(from, to, &|| {})?;
     for ext in ["-wal", "-shm"] {
         let mut f = from.as_os_str().to_owned();
         f.push(ext);
@@ -2085,6 +2085,7 @@ fn move_db_aside(from: &Path, to: &Path) {
             let _ = std::fs::rename(&fp, &tp);
         }
     }
+    Ok(())
 }
 
 /// A monotonic-ish suffix (seconds since epoch) for a moved-aside backup filename.
@@ -2111,7 +2112,7 @@ fn copy_into_live(src: &Path, live: &Path) -> std::io::Result<()> {
     // Clear it on the temp copy before the fsync + rename.
     clear_readonly(&tmp)?;
     fsync_file(&tmp)?;
-    std::fs::rename(&tmp, live)?;
+    rename_when_free(&tmp, live, &|| {})?;
     fsync_live_dir(live);
     Ok(())
 }
@@ -2142,7 +2143,7 @@ fn clear_readonly(path: &Path) -> std::io::Result<()> {
 /// Move `src` (a scratch staging file, safe to consume) INTO the live path atomically.
 fn rename_into_live(src: &Path, live: &Path) -> std::io::Result<()> {
     remove_sidecars(live);
-    std::fs::rename(src, live)?;
+    rename_when_free(src, live, &|| {})?;
     fsync_live_dir(live);
     Ok(())
 }
@@ -2233,12 +2234,15 @@ fn live_has_no_user_rows(live_db: &Path) -> bool {
 ///   live missing, staging valid         -> complete: rename staging->live.
 /// ```
 ///
-/// In every branch the journal is removed at the end (the only thing deleted).
+/// In every branch the journal is removed at the end (the only thing deleted), unless a
+/// restore failed: the live DB is then still missing while a copy of it exists. That is an
+/// `Err` with what to tell the user. The caller must not open the DB, which would create an
+/// empty one, and the journal is kept for the next launch to try again.
 ///
 /// One state is outside the table: the live path cannot be PROBED at all (a metadata
 /// error). That is indeterminate, not missing, so recovery does nothing whatsoever —
 /// including leaving the journal in place for the next boot.
-pub fn recover_interrupted_cutover(live_db: &Path) {
+pub fn recover_interrupted_cutover(live_db: &Path) -> Result<(), String> {
     let backup = backup_db_path(live_db);
     let staging = cutover_staging_path(live_db);
 
@@ -2250,7 +2254,7 @@ pub fn recover_interrupted_cutover(live_db: &Path) {
              for the next boot",
             live_db.display()
         );
-        return;
+        return Ok(());
     }
 
     match read_journal(live_db) {
@@ -2262,8 +2266,6 @@ pub fn recover_interrupted_cutover(live_db: &Path) {
                 &journal,
                 live == Presence::Present,
             );
-            // The interrupted cutover is resolved: the journal is the ONLY thing deleted.
-            remove_journal(live_db);
         }
         None => {
             // No journal. The only dangerous no-journal state is a MISSING live while a
@@ -2279,6 +2281,19 @@ pub fn recover_interrupted_cutover(live_db: &Path) {
             }
         }
     }
+
+    if !definitely_present(live_db) && (definitely_present(&backup) || definitely_present(&staging))
+    {
+        return Err(format!(
+            "Turning on sync was interrupted, and YapStack couldn't put your library back. \
+             Nothing is lost: it's in {}.\n\nCheck that the disk isn't full and no other program \
+             is using that folder, then open YapStack again.",
+            live_db.parent().unwrap_or(live_db).display()
+        ));
+    }
+    // The interrupted cutover is resolved: the journal is the ONLY thing deleted.
+    remove_journal(live_db);
+    Ok(())
 }
 
 /// The journal-driven half of [`recover_interrupted_cutover`]. See its decision table.
@@ -2867,7 +2882,15 @@ fn cutover_with_steps(
             "sync: pre-existing backup found — moving it aside to {} (never deleted)",
             aside.display()
         );
-        move_db_aside(&backup, &aside);
+        if let Err(e) = move_db_aside(&backup, &aside) {
+            // Going on would rename the live DB over that backup.
+            let _ = db_service.reopen();
+            remove_db_files(&staging);
+            return Err(swap_error(
+                &e,
+                format!("cutover could not move the earlier backup aside (live DB in place): {e}"),
+            ));
+        }
     }
 
     // Step 5c: DURABLE CUTOVER JOURNAL (F1.1). Written + fsynced BEFORE the first rename.
@@ -2918,10 +2941,8 @@ fn cutover_with_steps(
         // live→backup happened but staging→live failed: restore the original from backup.
         let _ = rename_when_free(&backup, live_db, &|| {});
         if !resume_on_live(live_db, db_service) {
-            return Err(format!(
-                "cutover rename staging→live failed ({e}) and the original couldn't be put \
-                 back. Nothing is lost: restart YapStack to open your library again."
-            ));
+            tracing::error!("sync: cutover rename staging→live failed: {e}");
+            return Err(RESTART_TO_RECOVER.to_string());
         }
         remove_db_files(&staging);
         return Err(swap_error(
@@ -2934,32 +2955,37 @@ fn cutover_with_steps(
     let _ = write_journal(live_db, &journal);
 
     // Step 7: reopen on the now-CRR live DB.
+    let undo = |why: String| Err(rollback_to_backup(live_db, &backup, db_service, why));
     if let Err(e) = db_service.reopen() {
-        rollback_to_backup(live_db, &backup, db_service);
-        return Err(format!(
-            "cutover reopen failed; rolled back to pre-sync DB: {e}"
-        ));
+        return undo(format!("cutover reopen failed: {e}"));
     }
 
     if let Err(e) = at_step(CutoverStep::AfterRename) {
-        rollback_to_backup(live_db, &backup, db_service);
-        return Err(e);
+        return undo(e);
     }
 
     // Step 8: verify EVERY user table's row count survived exactly (F5).
     match all_user_table_row_counts(live_db) {
         Ok(post) if post == pre_counts => {}
         Ok(post) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(format!(
-                "cutover row-count mismatch (pre {pre_counts:?} != post {post:?}); rolled back"
-            ));
+            return undo(format!(
+                "cutover row-count mismatch (pre {pre_counts:?} != post {post:?})"
+            ))
+        }
+        Err(e) => return undo(format!("cutover post-swap count read failed: {e}")),
+    }
+
+    // Step 8b: verify nothing reached the old file after the last catch-up, not even an
+    // edit, which leaves every count the same.
+    match Connection::open(&backup).and_then(|old| row_hashes(&old, "main")) {
+        Ok(left_behind) if left_behind == saved => {}
+        Ok(_) => {
+            return undo("cutover missed a change to the database during the swap".to_string())
         }
         Err(e) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(format!(
-                "cutover post-swap count read failed; rolled back: {e}"
-            ));
+            return undo(format!(
+                "cutover post-swap read of the old file failed: {e}"
+            ))
         }
     }
 
@@ -3030,11 +3056,14 @@ fn swap_error(e: &std::io::Error, detail: String) -> String {
 
 /// Restore the original live DB from its backup after a post-rename failure, then
 /// reopen the pool. Best-effort: the backup is the source of truth for recovery.
+///
+/// Returns what to tell the user: `why` the swap is undone, and how that ended.
 fn rollback_to_backup(
     live_db: &Path,
     backup: &Path,
     db_service: &crate::db_service::DbServiceState,
-) {
+    why: String,
+) -> String {
     // Drop any live pool BEFORE renaming: this helper is reached after a SUCCESSFUL
     // `reopen()` (post-rename fault / row-count mismatch), so the pool holds open
     // handles on `live_db`. On Windows a `rename`/`remove_file` over a file SQLite
@@ -3048,7 +3077,9 @@ fn rollback_to_backup(
     remove_db_files(&failed);
     let moved_aside = rename_when_free(live_db, &failed, &|| {}).is_ok();
     remove_sidecars(live_db);
-    match rename_when_free(backup, live_db, &|| {}) {
+    let restored = rename_when_free(backup, live_db, &|| {});
+    let rolled_back = restored.is_ok();
+    match restored {
         // Only NOW is the scratch copy redundant: the pre-sync original is back at the
         // live path. Deleting it before this point would delete the only current copy.
         Ok(()) => remove_db_files(&failed),
@@ -3084,8 +3115,23 @@ fn rollback_to_backup(
             }
         }
     }
-    resume_on_live(live_db, db_service);
+    if !resume_on_live(live_db, db_service) {
+        tracing::error!("sync: {why}");
+        return RESTART_TO_RECOVER.to_string();
+    }
+    if rolled_back {
+        format!("{why}; rolled back")
+    } else {
+        format!(
+            "{why}. The library from before couldn't be put back; it's kept at {}",
+            backup.display()
+        )
+    }
 }
+
+/// Shown when a swap could be neither finished nor undone (see [`resume_on_live`]).
+const RESTART_TO_RECOVER: &str = "Turning on sync didn't finish, and YapStack can't open your \
+    library right now. Nothing is lost: restart YapStack to open it again.";
 
 /// Go back to using the live DB after a swap that was undone, and drop the journal so the
 /// next boot doesn't recover a state already restored. If no file could be put back at the
@@ -9844,7 +9890,7 @@ mod tests {
                 CutoverStep::BetweenRenames => cutover_staging_path(&path),
                 _ => path.clone(),
             };
-            cutover_with_steps(&path, &svc, &|step| {
+            let err = cutover_with_steps(&path, &svc, &|step| {
                 if step != during {
                     return Ok(());
                 }
@@ -9858,6 +9904,7 @@ mod tests {
                 Err("injected".to_string())
             })
             .expect_err("the swap fails");
+            assert_eq!(err, RESTART_TO_RECOVER);
 
             svc.execute("UPDATE sessions SET title = 'late'", &[])
                 .expect_err("a write is refused, not saved to an empty library");
@@ -9868,7 +9915,7 @@ mod tests {
             if during == CutoverStep::BetweenRenames {
                 std::fs::rename(held(&other), &other).unwrap();
             }
-            recover_interrupted_cutover(&path);
+            recover_interrupted_cutover(&path).unwrap();
             let svc = crate::db_service::DbService::open(&path)
                 .map(Arc::new)
                 .unwrap();
@@ -9969,6 +10016,93 @@ mod tests {
         perform_cutover(&path, &svc).expect("trying again works");
         let title = library_value(&svc, "SELECT title FROM sessions WHERE id = 's1'");
         assert_eq!(title, "after");
+    }
+
+    /// The same at the next launch: the copy can't be put back yet (a full disk, or here a
+    /// folder in the way). The app must not go on to create an empty library, however often
+    /// it's opened, and gets the real one back once it can.
+    #[test]
+    fn a_restore_that_fails_at_launch_is_tried_again_at_the_next() {
+        for journal in [true, false] {
+            let (_dir, path, svc) = cutover_fixture();
+            let counts = all_user_table_row_counts(&path).unwrap();
+            svc.close_for_swap().unwrap();
+            std::fs::rename(&path, backup_db_path(&path)).unwrap();
+            if journal {
+                test_journal(&path, CutoverPhase::BackupMoved, counts.clone());
+            }
+            let in_the_way = PathBuf::from(format!("{}.recover-tmp", path.display()));
+            std::fs::create_dir(&in_the_way).unwrap();
+
+            for _launch in 0..2 {
+                let told = recover_interrupted_cutover(&path).expect_err("nothing to open");
+                assert!(told.contains("Nothing is lost"), "{told}");
+                assert!(!path.exists());
+                assert_eq!(cutover_journal_path(&path).exists(), journal);
+            }
+
+            std::fs::remove_dir(&in_the_way).unwrap();
+            recover_interrupted_cutover(&path).unwrap();
+            assert_eq!(all_user_table_row_counts(&path).unwrap(), counts);
+            assert!(!cutover_journal_path(&path).exists());
+        }
+    }
+
+    /// Another program has the finished copy open while the launch after a crash puts it in
+    /// place.
+    #[test]
+    fn a_restore_at_launch_waits_for_another_program_to_let_go() {
+        let (_dir, path, svc) = cutover_fixture();
+        cutover_with_fault(&path, &svc, CutoverStep::BetweenRenames).unwrap_err();
+        let conn = hold_open(&cutover_staging_path(&path));
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(conn);
+        });
+        recover_interrupted_cutover(&path).unwrap();
+        holder.join().unwrap();
+        assert!(crr_prepared(&path));
+    }
+
+    /// The library from before can't be put back, so the converted one stays in use. The
+    /// message must not claim otherwise.
+    #[test]
+    fn a_rollback_that_fails_does_not_say_rolled_back() {
+        let (_dir, path, svc) = cutover_fixture();
+        let backup = backup_db_path(&path);
+        let held = path.with_extension("held");
+        let err = cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::AfterRename {
+                std::fs::rename(&backup, &held).unwrap();
+                return Err("injected".to_string());
+            }
+            Ok(())
+        })
+        .expect_err("the swap fails");
+        assert!(crr_prepared(&path), "the converted library is still in use");
+        assert!(!err.contains("rolled back"), "{err}");
+        assert!(err.contains(&backup.display().to_string()), "{err}");
+    }
+
+    /// An earlier backup that can't be moved aside must not be replaced by a new one.
+    #[test]
+    fn a_backup_that_cannot_be_moved_aside_is_never_replaced() {
+        let (_dir, path, svc) = cutover_fixture();
+        let backup = backup_db_path(&path);
+        std::fs::write(&backup, b"an earlier library").unwrap();
+        // A folder in the way of every name the backup could be moved to.
+        let now = timestamp_suffix();
+        for second in now..now + 300 {
+            std::fs::create_dir(PathBuf::from(format!("{}.{second}", backup.display()))).unwrap();
+        }
+
+        perform_cutover(&path, &svc).expect_err("the cutover stops");
+
+        assert_eq!(std::fs::read(&backup).unwrap(), b"an earlier library");
+        assert!(!crr_prepared(&path));
+        assert!(!cutover_staging_path(&path).exists());
+        svc.execute("UPDATE sessions SET title = 'after'", &[])
+            .expect("the app can still save");
     }
 
     /// The check after the swap looks at what the rows hold, not just how many there are. A
@@ -10278,7 +10412,7 @@ mod tests {
         assert!(cutover_staging_path(&path).exists(), "staging present");
         assert!(cutover_journal_path(&path).exists(), "journal present");
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "live restored");
         assert!(!cutover_journal_path(&path).exists(), "journal cleaned");
@@ -10328,7 +10462,7 @@ mod tests {
         std::fs::rename(&path, &backup).unwrap(); // live→backup done
         test_journal(&path, CutoverPhase::BackupMoved, counts.clone());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "staging→live completed");
         assert!(!staging.exists(), "valid staging consumed");
@@ -10347,7 +10481,7 @@ mod tests {
         std::fs::rename(&path, &backup).unwrap();
         assert!(!path.exists());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "restored from backup");
         assert!(backup.exists(), "backup kept (copied, not consumed)");
@@ -10365,7 +10499,7 @@ mod tests {
         std::fs::rename(&path, &staging).unwrap(); // staging is the only copy
         assert!(!path.exists());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "restored from staging");
         assert!(!staging.exists(), "staging consumed (it was the only copy)");
@@ -10385,7 +10519,7 @@ mod tests {
         std::fs::write(&staging, b"not a sqlite database").unwrap(); // corrupt staging
         test_journal(&path, CutoverPhase::BackupMoved, counts.clone());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "restored from backup (staging was corrupt)");
         assert!(backup.exists(), "backup kept");
@@ -10418,7 +10552,7 @@ mod tests {
         assert!(!backup.exists(), "no backup: the restore rename MUST fail");
         let failed = path.with_file_name("yapstack.db.crr-cutover-failed");
 
-        rollback_to_backup(&path, &backup, &svc);
+        rollback_to_backup(&path, &backup, &svc, "injected".to_string());
 
         assert!(path.exists(), "the only copy of the data still exists");
         assert_eq!(
@@ -10451,7 +10585,7 @@ mod tests {
         let failed = path.with_file_name("yapstack.db.crr-cutover-failed");
         std::fs::create_dir(&failed).unwrap(); // rename(file → dir) fails everywhere
 
-        rollback_to_backup(&path, &backup, &svc);
+        rollback_to_backup(&path, &backup, &svc, "injected".to_string());
 
         assert!(path.exists(), "live DB left in place");
         assert_eq!(std::fs::read(&path).unwrap(), before, "and left verbatim");
@@ -10475,7 +10609,7 @@ mod tests {
         std::fs::write(&backup, b"STALE-BACKUP").unwrap();
         test_journal(&path, CutoverPhase::BackupMoved, Vec::new());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(
             std::fs::symlink_metadata(&path).unwrap().is_symlink(),

@@ -188,6 +188,24 @@ fn presence_words(presence: &ShellPresence) -> String {
     }
 }
 
+/// Say why the library can't be opened, and quit once the user has read it. Returns at
+/// once: this runs in setup, on the main thread, which must stay free while the box is up.
+/// The windows are closed, not hidden: a hidden frontend stops waiting for setup after 15
+/// seconds and starts recording.
+fn quit_without_library(app: &AppHandle, text: String) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    for window in app.webview_windows().values() {
+        let _ = window.destroy();
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(text)
+        .title("YapStack can't open your library")
+        .kind(MessageDialogKind::Error)
+        .buttons(MessageDialogButtons::OkCustom("Quit".into()))
+        .show(move |_| handle.exit(0));
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW_MAIN) {
         let _ = window.show();
@@ -824,7 +842,12 @@ pub fn run() {
             // sees the real data (or a genuinely fresh install). Sync-feature-only: a
             // cutover (and thus a journal) can only exist under the `sync` feature.
             #[cfg(feature = "sync")]
-            sync::recover_interrupted_cutover(&db_path);
+            if let Err(e) = sync::recover_interrupted_cutover(&db_path) {
+                // Opening the DB now would create an empty library.
+                tracing::error!("fatal: {e}");
+                quit_without_library(app.handle(), e);
+                return Ok(());
+            }
 
             // Repo-owned DB command backend (Option A′ stage 2). Opening the
             // service runs the in-repo migration list on its writer connection
@@ -834,12 +857,9 @@ pub fn run() {
             // `_sqlx_migrations` bookkeeping (see `db_service::run_migrations`).
             // Graceful open (R7): if the DB still cannot be opened after the
             // dir-creation above (genuine disk/permission failure, corruption),
-            // do NOT `.expect()` — a panic here aborts under release
-            // `panic=abort` and, worse, leaves no diagnosis. Log the concrete
-            // path + error (blocking writer → durable) and return a graceful
-            // setup error, which fails the Tauri build path cleanly (the
-            // top-level `unwrap_or_else` prints and exits(1)) instead of an
-            // evidence-free abort.
+            // do NOT `.expect()` or return an error: Tauri panics on a setup
+            // error, which aborts under release `panic=abort`. Log the concrete
+            // path + error (blocking writer → durable), tell the user and quit.
             let db_service: db_service::DbServiceState = match db_service::DbService::open(&db_path) {
                 Ok(svc) => Arc::new(svc),
                 Err(e) => {
@@ -847,10 +867,24 @@ pub fn run() {
                         db_path = %db_path.display(),
                         "fatal: failed to open the local database: {e}"
                     );
-                    return Err(Box::new(std::io::Error::other(format!(
-                        "failed to open the local database at {}: {e}",
-                        db_path.display()
-                    ))));
+                    // SQLite adds the path to some errors; the box already names the folder.
+                    let reason = e.to_string().replace(&format!(": {}", db_path.display()), "");
+                    let advice = if db_service::is_damaged(&e) {
+                        "The library file is damaged. If you have a backup of its folder, \
+                         restore that, then open YapStack again."
+                    } else {
+                        "Close any other program that is using its folder, check that the \
+                         disk isn't full, then open YapStack again."
+                    };
+                    quit_without_library(
+                        app.handle(),
+                        format!(
+                            "{advice}\n\n\
+                             Folder: {}\n\nReason: {reason}",
+                            db_path.parent().unwrap_or(&db_path).display()
+                        ),
+                    );
+                    return Ok(());
                 }
             };
             app.manage(db_service.clone());
@@ -1181,6 +1215,12 @@ pub fn run() {
             } => {
                 show_main_window(_app);
             }
+            // `quit_without_library` closed the windows; its box is still up.
+            RunEvent::ExitRequested {
+                code: None, api, ..
+            } if _app.try_state::<db_service::DbServiceState>().is_none() => {
+                api.prevent_exit();
+            }
             RunEvent::Exit => {
                 // The aptabase plugin's own on_event handler calls flush_blocking()
                 // on exit, which now uses tauri::async_runtime::block_on (fork fix).
@@ -1308,7 +1348,7 @@ mod tests {
         // empty tree there is no journal and no live DB: it must be a clean
         // no-op and must NOT panic. (Sync-feature-only, like setup.)
         #[cfg(feature = "sync")]
-        sync::recover_interrupted_cutover(&db_path);
+        sync::recover_interrupted_cutover(&db_path).unwrap();
 
         // Step 4 — open the repo-owned DB service (runs migrations on a truly
         // fresh DB). This is the exact call that crashed a clean install.

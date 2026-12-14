@@ -100,11 +100,12 @@ impl ManagedConn {
             // CrsqlDb::open already applies busy_timeout + inits cr-sqlite +
             // confirms CRR is callable. We additionally set WAL + foreign keys
             // to match the plugin's sqlx defaults.
-            let db = yapstack_sync::CrsqlDb::open(path).map_err(|e| {
-                rusqlite::Error::SqliteFailure(
+            let db = yapstack_sync::CrsqlDb::open(path).map_err(|e| match e {
+                yapstack_sync::SyncError::Sqlite(e) => e,
+                e => rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
-                    Some(format!("cr-sqlite init on {}: {e}", path.display())),
-                )
+                    Some(format!("cr-sqlite init: {e}")),
+                ),
             })?;
             yapstack_schema::apply_pragmas(db.conn())?;
             Ok(Self { inner: db })
@@ -128,6 +129,15 @@ impl ManagedConn {
             &self.inner
         }
     }
+}
+
+/// Whether opening failed because the file's contents are damaged, rather than because it
+/// couldn't be reached.
+pub fn is_damaged(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+    )
 }
 
 /// The write path's affected-row signal — the only success-side answer a
@@ -1482,6 +1492,33 @@ mod tests {
         let (dir, path) = temp_db();
         let svc = DbService::open(&path).expect("open service");
         (dir, svc)
+    }
+
+    /// A file that isn't a library is refused and left exactly as it was.
+    #[test]
+    fn a_corrupt_library_is_not_opened_or_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yapstack.db");
+        let corrupt = vec![0x5a; 8192];
+        std::fs::write(&path, &corrupt).unwrap();
+        let error = DbService::open(&path).err().unwrap();
+        assert_eq!(error.to_string(), "file is not a database");
+        assert!(is_damaged(&error));
+        assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    /// The header is fine here, so only reading the tables shows the damage.
+    #[test]
+    fn a_library_damaged_after_its_header_is_reported_as_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yapstack.db");
+        drop(DbService::open(&path).unwrap());
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[100..4096].fill(0x5a);
+        std::fs::write(&path, &bytes).unwrap();
+        let error = DbService::open(&path).err().unwrap();
+        assert!(is_damaged(&error), "{error}");
     }
 
     /// R7 fresh-install crash regression: opening the DB at a path whose parent
