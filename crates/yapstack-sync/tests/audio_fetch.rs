@@ -63,6 +63,10 @@ fn db() -> Connection {
     conn
 }
 
+fn open(path: &str, _owner_id: &str) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
 fn write_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
     let p = dir.join(name);
     std::fs::write(&p, bytes).unwrap();
@@ -97,7 +101,9 @@ async fn upload_blob(
     }
     audio::enqueue_on_save(conn, part, &src, session).unwrap();
     loop {
-        let step = audio::drain_one(conn, relay, &ctx(), dir).await.unwrap();
+        let step = audio::drain_one(conn, relay, &ctx(), dir, &open)
+            .await
+            .unwrap();
         if step == DrainStep::Idle {
             break;
         }
@@ -726,7 +732,7 @@ async fn dictation_audio_backfills_and_round_trips_like_session_audio() {
     .unwrap();
 
     // Backfill walk includes dictation rows (session_id == part_id, self-referential).
-    let report = audio::backfill_walk(&conn, |p| std::path::Path::new(p).exists()).unwrap();
+    let report = audio::backfill_walk(&conn, |p, _| std::path::Path::new(p).exists()).unwrap();
     assert!(report.enqueued >= 1);
     let s = audio::lane_status(&conn).unwrap();
     assert_eq!(
@@ -736,7 +742,7 @@ async fn dictation_audio_backfills_and_round_trips_like_session_audio() {
 
     // The dictation part drains through the SAME uploader (not dropped as a deleted part —
     // part_source_exists finds it in dictation_history).
-    let step = audio::drain_one(&conn, &relay, &ctx(), dir.path())
+    let step = audio::drain_one(&conn, &relay, &ctx(), dir.path(), &open)
         .await
         .unwrap();
     assert!(matches!(step, DrainStep::Uploaded { .. }), "got {step:?}");
@@ -772,7 +778,7 @@ async fn deleted_dictation_source_drops_queue_entry_silently() {
     audio::enqueue_on_save(&conn, DICT_1, &src, DICT_1).unwrap();
     assert_eq!(audio::lane_status(&conn).unwrap().pending, 1);
 
-    let step = audio::drain_one(&conn, &relay, &ctx(), dir.path())
+    let step = audio::drain_one(&conn, &relay, &ctx(), dir.path(), &open)
         .await
         .unwrap();
     assert!(

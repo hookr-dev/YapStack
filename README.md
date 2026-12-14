@@ -56,8 +56,8 @@ YapStack is a desktop app for **meeting transcription, AI note-taking, and voice
 
 1. Download the latest build from [**GitHub Releases**](https://github.com/hookr-dev/YapStack/releases):
    - **macOS:** `.dmg` (macOS 14 Sonoma or later, Apple Silicon recommended). Recording system audio from calls needs macOS 14.2 or later.
-   - **Windows (x64):** `-setup.exe`
-2. Open YapStack and follow the setup. It downloads the speech-recognition model the first time it runs.
+   - **Windows (x64):** `-setup.exe`. Windows may say it protected your PC. Choose More info, then Run anyway.
+2. Open YapStack and check the welcome list. It downloads the speech-recognition model the first time it runs.
 3. Grant microphone access. On macOS, also grant screen-recording permission, which macOS requires for capturing system audio.
 
 **Building from source:** `pnpm install && pnpm dev` (this builds the required transcription sidecars first). See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) for prerequisites; `pnpm check` runs the full test gate.
@@ -119,7 +119,7 @@ When you realize something worth keeping just happened, hit **Rewind** (⌘⌥R,
 
 YapStack doubles as a **system-wide voice typing** tool. Hold a shortcut, speak, release, and the text lands wherever your cursor is: email, Slack, your code editor, a doc. Speech recognition runs on your device, so dictation works offline too.
 
-- **Several dictation slots, each with its own shortcut.** It ships with *Raw Dictation* (⌃⇧D) for exactly what you said, plus two AI cleanup presets: *Clean & Focus* (⌃⇧C), which strips filler and false starts, and *Engineer* (⌃⇧X), which is tuned for technical writing. Assign an AI model to a slot to turn its cleanup on, or write your own prompts.
+- **Several dictation slots, each with its own shortcut.** It ships with *Raw Dictation* (⌘⇧D, Ctrl+Shift+D on Windows) for exactly what you said, plus two AI cleanup presets: *Clean & Focus* (⌘⇧C), which strips filler and false starts, and *Engineer* (⌘⇧X), which is tuned for technical writing. Assign an AI model to a slot to turn its cleanup on, or write your own prompts.
 - **Hold to talk, or tap to toggle,** whichever suits you.
 - **Paste it, copy it, or save it as a note.**
 - **Searchable history:** completed dictations are saved so you can replay, copy, or turn them into notes later.
@@ -167,6 +167,7 @@ Here is the complete list:
 |---|---|
 | **Normal use** | Your audio, transcripts, and notes never leave your machine. Official builds send anonymous usage analytics via [Aptabase](https://aptabase.com): which features are used, counts and durations, short error messages, app version, OS, and locale. Analytics never include audio, transcripts, notes, or text you write. You can turn them off in Settings → General, and builds compiled without the analytics key send none. The app also checks for updates and downloads speech models from Hugging Face on first use. |
 | **AI features (optional)** | If you connect a cloud AI provider, the text you send it goes to that provider. Use a [local model](docs/LOCAL_LLM.md) and nothing leaves. |
+| **AI apps that read your library (optional, off by default)** | An app you connect may send what it reads to its own AI provider. |
 | **Sync (optional, off by default)** | Encrypted changes and encrypted audio go to the relay **you** run. See below for exactly what it can and cannot see. |
 
 ## Sync across devices (optional, self-hosted)
