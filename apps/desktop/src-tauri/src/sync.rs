@@ -44,6 +44,8 @@
 //! per-item allow on both halves would be the same suppression written 25 times.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Once, OnceLock, RwLock};
@@ -53,6 +55,7 @@ use base64::Engine as _;
 use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, State};
@@ -272,6 +275,24 @@ struct AccountAnchor {
     roster_counter: i64,
     #[serde(default)]
     roster_fingerprint: Option<String>,
+    /// The devices on that list. Missing in anchors saved by earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    members: Option<Vec<AnchorMember>>,
+    /// Devices that were on a list this install saved and left a later one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<AnchorMember>,
+    /// The person chose "Forget this account on this device". The anchor no longer flags a
+    /// different salt, but it still counts for a sign-in that returns the same tenant or salt,
+    /// because a relay that was really set up again has neither.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    forgotten: bool,
+}
+
+/// A device on a saved list: its key's fingerprint (§7.5.5) and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AnchorMember {
+    fingerprint: String,
+    label: String,
 }
 
 // ----- Credential storage backend (release = OS keychain; debug = local file) -----
@@ -1179,70 +1200,9 @@ fn store_identity_to_store(id: &DeviceIdentity) -> Result<(), String> {
 
 // ----- Per-account anchor store (item 1) -----
 
-/// Keychain account name for the per-account anchor entry (item 1). Keyed by
-/// (server_url, email) via a SHA-256 digest so the (potentially long / punctuation-heavy)
-/// server URL + email map to a stable, fixed-width, credential-name-safe key that supports
-/// MULTIPLE accounts on one install. Both the server URL (via `base_url`) and the email are
-/// canonicalized first so a case/slash-variant sign-in resolves to the SAME anchor.
-fn anchor_account_name(server_url: &str, email: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let mut h = Sha256::new();
-    // Canonicalize the URL (lowercase scheme+host, strip trailing slash) so casing/slash variants
-    // of the same relay map to ONE anchor. The email is lowercased for the same reason.
-    h.update(base_url(server_url).as_bytes());
-    h.update([0u8]); // domain separator between the two fields
-    h.update(email.to_ascii_lowercase().as_bytes());
-    let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    format!("{KEYCHAIN_ACCOUNT_ANCHOR_PREFIX}{digest}")
-}
-
-/// Read the per-account anchor (survives sign-out). `None` when this account has never been
-/// anchored on this install (a fresh account, or a pre-item-1 install).
-fn load_account_anchor(server_url: &str, email: &str) -> Result<Option<AccountAnchor>, String> {
-    match store_get(&anchor_account_name(server_url, email))? {
-        Some(json) => serde_json::from_str(&json)
-            .map(Some)
-            .map_err(|e| e.to_string()),
-        None => Ok(None),
-    }
-}
-
-/// Write/update the per-account anchor. Called at signup / login / recover / cutover so the
-/// anti-substitution baselines and tenant binding persist across sign-out.
-fn store_account_anchor(
-    server_url: &str,
-    email: &str,
-    anchor: &AccountAnchor,
-) -> Result<(), String> {
-    let json = serde_json::to_string(anchor).map_err(|e| e.to_string())?;
-    store_set(&anchor_account_name(server_url, email), &json)
-}
-
-/// Explicitly forget one account's anchor (the `sync_forget_account` command). This is the
-/// ONLY path that removes an anchor — routine sign-out (`clear_session`) MUST NOT.
-fn clear_account_anchor(server_url: &str, email: &str) -> Result<(), String> {
-    store_delete(
-        &anchor_account_name(server_url, email),
-        DELETE_REASON_SIGN_OUT,
-    )
-}
-
-/// Write/update the per-account anchor from a freshly-stored session (item 1). Called at
-/// signup / login / recover / enable so the tenant binding + §3.2-C3 / §7.4 baselines persist
-/// across sign-out.
-fn persist_account_anchor(s: &Session) -> Result<(), String> {
-    store_account_anchor(
-        &s.server_url,
-        &s.email,
-        &AccountAnchor {
-            tenant_id: s.tenant_id,
-            epoch: s.epoch,
-            salt_enc_b64: s.salt_enc_b64.clone(),
-            roster_counter: s.roster_counter,
-            roster_fingerprint: s.roster_fingerprint.clone(),
-        },
-    )
-}
+#[path = "sync_saved_list.rs"]
+mod saved_list;
+use saved_list::*;
 
 // ----- In-memory credential cache (T020) -----
 //
@@ -1569,8 +1529,12 @@ fn reset_cache_for_test() {
 /// re-enrolled as a phantom PENDING one (§7.5). The cache's session is cleared in lock-step
 /// so status → disconnected.
 fn clear_session() -> Result<(), String> {
+    // Best effort: a failure here must not keep anyone signed in.
+    if let Ok(Some(s)) = load_session() {
+        let _ = rename_account_anchor(&s);
+    }
     clear_session_from_store()?;
-    // A signed-out state has no drain; clear any lingering auth-expired/blocked health and
+    // A signed-out state has no drain; clear any lingering auth-expired/failing health and
     // push-progress so a subsequent sign-in does not inherit a stale status or backlog.
     reset_published_lane_state(None);
     let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
@@ -1591,6 +1555,10 @@ pub struct DeviceRosterEntryDto {
     /// "macos" | "windows" | "linux" as the device reported at enrollment; None when
     /// unknown (a device enrolled before platforms were recorded).
     platform: Option<String>,
+    /// RFC 3339 time of a pull the relay recorded for this device; None when it has none.
+    /// The relay re-stamps at most hourly (SYNC_SPEC §9.3) and also stamps a pull it then
+    /// refuses, so this is contact to within an hour, not proof the device synced.
+    last_seen: Option<String>,
 }
 
 /// Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
@@ -1648,6 +1616,8 @@ pub struct SyncStatusDto {
     /// up-to-date state: a caught-up device can still carry unreadable changesets. A potential
     /// tamper/corruption signal — never auto-dismissed.
     crypto_quarantined: u64,
+    /// Names of what stays on this device because it is over the 5 MB a relay accepts.
+    too_big_to_sync: Vec<String>,
     /// S2 — audio upload lane (DISTINCT from changeset sync). Blobs (recordings) still to
     /// seal+upload to the relay across both priorities (0 == every local recording is backed
     /// up). Surfaced under the "audio-upload" label in the panel; never merged with the
@@ -1872,6 +1842,8 @@ fn prepare_drain_connection(
     // idempotent (skips columns that already exist), and the very next replay_pending
     // cycle then recovers all previously quarantined changes automatically. No separate
     // replay trigger is needed.
+    // Both repairs change tables, so no save may run meanwhile.
+    let _turn = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
     if let Err(e) = schema::apply_out_of_band_alters(conn) {
         // Non-fatal: a failure here leaves the pre-existing (quarantining) behaviour
         // rather than aborting the drain. Log loudly so it is not silent.
@@ -1914,10 +1886,12 @@ fn mark_prepared(conn: &Connection) -> rusqlite::Result<()> {
 // drain start) turn the LIVE `yapstack.db` INTO the cr-sqlite CRR database, so the
 // drain captures every write the UI makes. The proven A1-spike sequence is:
 //   1. idempotency gate  2. VACUUM INTO live→staging  3. CRRify staging (crr_migrate +
-//   cascade_gc + enforce_uniqueness + mark_prepared + reset watermarks + checkpoint)
-//   4. quiesce + drop ALL live handles  5. remove stale sidecars  6. atomic rename
-//   live→backup, staging→live  7. reopen pool + assert row counts == pre-swap
-//   8. on ANY failure: roll back (backup→live) and report verbatim.
+//   cascade_gc + enforce_uniqueness + mark_prepared + reset watermarks), then carry over
+//   what the app wrote meanwhile: once while it keeps writing, and once more holding the
+//   write turn, so every later write waits for step 8  4. quiesce + drop ALL live handles
+//   5. remove stale sidecars  6. atomic rename live→backup, staging→live  7. reopen pool
+//   8. assert row counts == pre-swap and that the old file holds nothing newer; on ANY
+//   failure roll back (backup→live) and report verbatim. Only then do waiting writes run.
 // Extension-less writes to CRR tables fail loudly (never corrupt) — the safety net.
 
 /// The pre-cutover backup of the live DB — the escape hatch (§5). Kept forever;
@@ -1948,7 +1922,7 @@ fn cutover_staging_path(live_db: &Path) -> PathBuf {
 /// Path of the durable cutover journal. Its presence at boot means a cutover was
 /// interrupted and must be recovered before the DB is opened.
 fn cutover_journal_path(live_db: &Path) -> PathBuf {
-    live_db.with_file_name("yapstack.db.cutover-journal")
+    live_db.with_file_name(yapstack_schema::paths::CUTOVER_JOURNAL_FILE)
 }
 
 const CUTOVER_JOURNAL_VERSION: u32 = 1;
@@ -2068,8 +2042,8 @@ fn remove_journal(live_db: &Path) {
 }
 
 /// Move a DB file (and any `-wal`/`-shm` sidecars) aside, NEVER deleting it (F1.3).
-fn move_db_aside(from: &Path, to: &Path) {
-    let _ = std::fs::rename(from, to);
+fn move_db_aside(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_when_free(from, to, &|| {})?;
     for ext in ["-wal", "-shm"] {
         let mut f = from.as_os_str().to_owned();
         f.push(ext);
@@ -2080,6 +2054,7 @@ fn move_db_aside(from: &Path, to: &Path) {
             let _ = std::fs::rename(&fp, &tp);
         }
     }
+    Ok(())
 }
 
 /// A monotonic-ish suffix (seconds since epoch) for a moved-aside backup filename.
@@ -2106,7 +2081,7 @@ fn copy_into_live(src: &Path, live: &Path) -> std::io::Result<()> {
     // Clear it on the temp copy before the fsync + rename.
     clear_readonly(&tmp)?;
     fsync_file(&tmp)?;
-    std::fs::rename(&tmp, live)?;
+    rename_when_free(&tmp, live, &|| {})?;
     fsync_live_dir(live);
     Ok(())
 }
@@ -2137,7 +2112,7 @@ fn clear_readonly(path: &Path) -> std::io::Result<()> {
 /// Move `src` (a scratch staging file, safe to consume) INTO the live path atomically.
 fn rename_into_live(src: &Path, live: &Path) -> std::io::Result<()> {
     remove_sidecars(live);
-    std::fs::rename(src, live)?;
+    rename_when_free(src, live, &|| {})?;
     fsync_live_dir(live);
     Ok(())
 }
@@ -2228,12 +2203,15 @@ fn live_has_no_user_rows(live_db: &Path) -> bool {
 ///   live missing, staging valid         -> complete: rename staging->live.
 /// ```
 ///
-/// In every branch the journal is removed at the end (the only thing deleted).
+/// In every branch the journal is removed at the end (the only thing deleted), unless a
+/// restore failed: the live DB is then still missing while a copy of it exists. That is an
+/// `Err` with what to tell the user. The caller must not open the DB, which would create an
+/// empty one, and the journal is kept for the next launch to try again.
 ///
 /// One state is outside the table: the live path cannot be PROBED at all (a metadata
 /// error). That is indeterminate, not missing, so recovery does nothing whatsoever —
 /// including leaving the journal in place for the next boot.
-pub fn recover_interrupted_cutover(live_db: &Path) {
+pub fn recover_interrupted_cutover(live_db: &Path) -> Result<(), String> {
     let backup = backup_db_path(live_db);
     let staging = cutover_staging_path(live_db);
 
@@ -2245,7 +2223,7 @@ pub fn recover_interrupted_cutover(live_db: &Path) {
              for the next boot",
             live_db.display()
         );
-        return;
+        return Ok(());
     }
 
     match read_journal(live_db) {
@@ -2257,8 +2235,6 @@ pub fn recover_interrupted_cutover(live_db: &Path) {
                 &journal,
                 live == Presence::Present,
             );
-            // The interrupted cutover is resolved: the journal is the ONLY thing deleted.
-            remove_journal(live_db);
         }
         None => {
             // No journal. The only dangerous no-journal state is a MISSING live while a
@@ -2274,6 +2250,19 @@ pub fn recover_interrupted_cutover(live_db: &Path) {
             }
         }
     }
+
+    if !definitely_present(live_db) && (definitely_present(&backup) || definitely_present(&staging))
+    {
+        return Err(format!(
+            "Turning on sync was interrupted, and YapStack couldn't put your library back. \
+             Nothing is lost: it's in {}.\n\nCheck that the disk isn't full and no other program \
+             is using that folder, then open YapStack again.",
+            live_db.parent().unwrap_or(live_db).display()
+        ));
+    }
+    // The interrupted cutover is resolved: the journal is the ONLY thing deleted.
+    remove_journal(live_db);
+    Ok(())
 }
 
 /// The journal-driven half of [`recover_interrupted_cutover`]. See its decision table.
@@ -2427,13 +2416,24 @@ fn synced_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> {
     Ok(out)
 }
 
-/// Per-user-table row counts (F5): EVERY table in `sqlite_master` except SQLite
-/// internals (`sqlite_%`), our own underscore-prefixed bookkeeping (`_sqlx_migrations`,
-/// `_yapstack_sync_%`), and cr-sqlite's bookkeeping/shadow tables (`crsql_%`,
-/// `%__crsql_%`). This is the swap's data-preservation oracle — identical before and
-/// after the cutover — and is broader than [`synced_table_row_counts`] (which counts
-/// only the CRR tables) so a dropped/renamed local table is caught too. Sorted for a
-/// stable comparison.
+/// The tables a cutover must carry over unchanged: EVERY table in `sqlite_master` except
+/// SQLite internals (`sqlite_%`), our own underscore-prefixed bookkeeping
+/// (`_sqlx_migrations`, `_yapstack_sync_%`), cr-sqlite's bookkeeping/shadow tables
+/// (`crsql_%`, `%__crsql_%`), and the storage behind a search index (`%_fts_%`). Triggers
+/// fill that storage, and how many rows it takes depends on the order of the writes, so
+/// only the index itself (`%_fts`, one row per indexed item) can be compared.
+const USER_TABLES: &str = "type='table' \
+    AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+    AND name NOT LIKE '\\_%' ESCAPE '\\' \
+    AND name NOT LIKE 'crsql\\_%' ESCAPE '\\' \
+    AND name NOT LIKE '%\\_\\_crsql\\_%' ESCAPE '\\' \
+    AND name NOT LIKE '%\\_fts\\_%' ESCAPE '\\'";
+
+/// Per-user-table row counts (F5) over [`USER_TABLES`]. This is the swap's data-preservation
+/// oracle — identical before and after the cutover — and is broader than
+/// [`synced_table_row_counts`] (which counts only the CRR tables) so a dropped/renamed local
+/// table is caught too. Sorted for a stable comparison. [`row_hashes`] covers what a count
+/// can't: an edit that only reached the old file.
 fn all_user_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> {
     let conn = Connection::open_with_flags(
         db,
@@ -2441,13 +2441,9 @@ fn all_user_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> 
     )?;
     let _ = conn.busy_timeout(AD_HOC_BUSY_TIMEOUT);
     let names: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' \
-               AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
-               AND name NOT LIKE '\\_%' ESCAPE '\\' \
-               AND name NOT LIKE 'crsql\\_%' ESCAPE '\\' \
-               AND name NOT LIKE '%\\_\\_crsql\\_%' ESCAPE '\\'",
-        )?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT name FROM sqlite_master WHERE {USER_TABLES}"
+        ))?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -2458,6 +2454,107 @@ fn all_user_table_row_counts(db: &Path) -> rusqlite::Result<Vec<(String, i64)>> 
     }
     out.sort();
     Ok(out)
+}
+
+/// A hash of every row in the [`USER_TABLES`], by table and rowid. The search indexes are
+/// left out: they follow their tables through triggers.
+type RowHashes = BTreeMap<String, BTreeMap<i64, u64>>;
+
+/// Read [`RowHashes`] from the attached database `db`. Each table is read once from start to
+/// end, so even a very large library takes about a second.
+fn row_hashes(conn: &Connection, db: &str) -> rusqlite::Result<RowHashes> {
+    let names = conn
+        .prepare(&format!(
+            "SELECT name FROM {db}.sqlite_master \
+             WHERE {USER_TABLES} AND sql NOT LIKE 'CREATE VIRTUAL%'"
+        ))?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut tables = RowHashes::new();
+    for name in names {
+        let mut stmt = conn.prepare(&format!("SELECT rowid, * FROM {db}.\"{name}\""))?;
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([])?;
+        let mut hashes = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let mut hasher = DefaultHasher::new();
+            for i in 1..columns {
+                match row.get_ref(i)? {
+                    ValueRef::Null => 0u8.hash(&mut hasher),
+                    ValueRef::Integer(v) => (1u8, v).hash(&mut hasher),
+                    ValueRef::Real(v) => (2u8, v.to_bits()).hash(&mut hasher),
+                    ValueRef::Text(v) => (3u8, v).hash(&mut hasher),
+                    ValueRef::Blob(v) => (4u8, v).hash(&mut hasher),
+                }
+            }
+            hashes.insert(row.get(0)?, hasher.finish());
+        }
+        tables.insert(name, hashes);
+    }
+    Ok(tables)
+}
+
+/// Bring the cutover copy up to date with the live DB. `copied` is what the copy's rows hashed
+/// to when it last matched the live DB. Ordinary SQL on purpose: the copy's triggers record the
+/// changes for sync and update the search index. Reads the live DB only, in one snapshot,
+/// and returns that snapshot's hashes.
+fn catch_up_copy(
+    copy: &Connection,
+    live_db: &Path,
+    copied: &RowHashes,
+) -> rusqlite::Result<RowHashes> {
+    // Rows arrive as the live DB already settled them, so a foreign key has nothing to do.
+    copy.execute_batch("PRAGMA foreign_keys=OFF;")?;
+    copy.execute("ATTACH ?1 AS live", [live_db.to_string_lossy()])?;
+    let tx = copy.unchecked_transaction()?;
+    let saved = row_hashes(&tx, "live")?;
+    for (table, rows) in &saved {
+        // The live table's columns. The copy can have more.
+        let columns: Vec<(String, bool)> = tx
+            .prepare("SELECT '\"' || name || '\"', pk FROM pragma_table_info(?1, 'live')")?
+            .query_map([table], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let names: Vec<&str> = columns.iter().map(|(c, _)| c.as_str()).collect();
+        let names = names.join(", ");
+        let (key, values): (Vec<_>, Vec<_>) = columns.iter().partition(|(_, in_key)| *in_key);
+        let key: Vec<&str> = key.iter().map(|(c, _)| c.as_str()).collect();
+        let values: Vec<String> = values
+            .iter()
+            .map(|(c, _)| format!("{c} = excluded.{c}"))
+            .collect();
+
+        let mut save = tx.prepare(&format!(
+            "INSERT INTO main.\"{table}\" ({names}) \
+             SELECT {names} FROM live.\"{table}\" WHERE rowid = ?1 \
+             ON CONFLICT ({}) DO UPDATE SET {}",
+            key.join(", "),
+            values.join(", ")
+        ))?;
+        let before = copied.get(table);
+        for (rowid, hash) in rows {
+            if before.and_then(|b| b.get(rowid)) != Some(hash) {
+                save.execute([rowid])?;
+            }
+        }
+        // The copy now has every live row; any it has besides were deleted meanwhile.
+        let in_copy: i64 =
+            tx.query_row(&format!("SELECT count(*) FROM main.\"{table}\""), [], |r| {
+                r.get(0)
+            })?;
+        if in_copy > rows.len() as i64 {
+            tx.execute(
+                &format!(
+                    "DELETE FROM main.\"{table}\" \
+                     WHERE ({0}) NOT IN (SELECT {0} FROM live.\"{table}\")",
+                    key.join(", ")
+                ),
+                [],
+            )?;
+        }
+    }
+    tx.commit()?;
+    copy.execute_batch("DETACH live;")?;
+    Ok(saved)
 }
 
 /// Remove a DB file plus its `-wal`/`-shm` sidecars (best-effort).
@@ -2490,19 +2587,27 @@ fn discard_legacy_sync_copy(live_db: &Path) {
     remove_db_files(&legacy);
 }
 
-/// Test-only fault injection points for the cutover sequence.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CutoverFault {
-    None,
-    /// Fail right after the VACUUM INTO (before any live handle is closed): the live
-    /// DB is untouched and must be byte-identical, no backup produced.
+/// The points of the cutover where a test can write to the library or inject a failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutoverStep {
+    /// The next thing is the VACUUM INTO.
+    BeforeVacuum,
+    /// Right after the VACUUM INTO, with the app still writing. A failure here leaves the
+    /// live DB byte-identical and produces no backup.
     AfterVacuum,
-    /// Fail after the staging→live rename + reopen (exercises the backup→live
-    /// rollback that restores the byte-identical original live DB).
+    /// The copy has caught up once, and the app is still writing.
+    BeforeHold,
+    /// The copy holds everything the app has saved, and later writes are waiting.
+    CaughtUp,
+    /// After the staging→live rename + reopen. A failure here exercises the backup→live
+    /// rollback that restores the byte-identical original live DB.
     AfterRename,
-    /// Fail BETWEEN the two renames (live→backup done, staging→live not started),
-    /// leaving the mid-swap state on disk so a test can drive boot recovery (F1).
-    /// Does NOT roll back — the journal + `recover_interrupted_cutover` must.
+    /// Windows refused one of the two renames because another program has the file open. The
+    /// rename is about to be tried again; a failure here is ignored.
+    RenameHeld,
+    /// BETWEEN the two renames (live→backup done, staging→live not started). A failure here
+    /// does NOT roll back: it leaves the mid-swap state on disk, as a crash would, for the
+    /// journal + `recover_interrupted_cutover` to resolve (F1).
     BetweenRenames,
 }
 
@@ -2528,7 +2633,23 @@ fn reset_sync_state_for_new_binding(conn: &Connection) -> Result<(), String> {
     outbox::ensure_outbox_table(conn).map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM _yapstack_outbox", [])
         .map_err(|e| e.to_string())?;
+    yapstack_sync::relay_history::reset(conn).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Hand the whole library to another account: what other devices wrote, and the recordings
+/// already uploaded to the old one. Rows held for an app update are part of the library and
+/// go too; the old account's unreadable changesets are not.
+fn send_library_to_new_account(
+    conn: &Connection,
+    downloaded_audio: &Path,
+) -> Result<(), yapstack_sync::SyncError> {
+    yapstack_sync::relay_history::send_whole_library(conn)?;
+    outbox::clear_crypto_quarantine(conn)?;
+    yapstack_sync::audio::upload_everything_again(
+        conn,
+        &yapstack_sync::audio::downloaded_parts(downloaded_audio),
+    )
 }
 
 /// Bind the live DB to `session_tenant` and reset its sync state on an account SWITCH (item 1).
@@ -2553,6 +2674,10 @@ fn reconcile_account_binding(live_db: &Path, session_tenant: Uuid) -> Result<(),
             session_tenant
         );
         reset_sync_state_for_new_binding(conn)?;
+        if bound.is_some() {
+            send_library_to_new_account(conn, &fetch_cache_dir(live_db))
+                .map_err(|e| e.to_string())?;
+        }
         state::set_meta(conn, K_BOUND_TENANT, &session_tenant.to_string())
             .map_err(|e| e.to_string())?;
     }
@@ -2563,14 +2688,19 @@ fn perform_cutover(
     live_db: &Path,
     db_service: &crate::db_service::DbServiceState,
 ) -> Result<(), String> {
-    cutover_with_fault(live_db, db_service, CutoverFault::None)
+    cutover_with_steps(live_db, db_service, &|_| Ok(()))
 }
 
-fn cutover_with_fault(
+fn cutover_with_steps(
     live_db: &Path,
     db_service: &crate::db_service::DbServiceState,
-    fault: CutoverFault,
+    at_step: &dyn Fn(CutoverStep) -> Result<(), String>,
 ) -> Result<(), String> {
+    // Two runs would share the staging file and the journal. A second one (the setup dialog
+    // closed and opened again) waits here, then finds the work done in step 1.
+    static RUNNING: Mutex<()> = Mutex::new(());
+    let _only_run = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+
     // Step 1: idempotency gate. An already-CRR live DB just needs its legacy copy gone.
     // An INDETERMINATE probe refuses outright: re-running the cutover would swap the file
     // and zero the watermarks on a DB we cannot prove needs it.
@@ -2611,37 +2741,43 @@ fn cutover_with_fault(
     let backup = backup_db_path(live_db);
     remove_db_files(&staging); // clear any partial staging from a prior aborted run
 
-    // Step 2: pre-swap counts across ALL user tables (F5) — the data-preservation oracle
-    // and the journal's content marker.
-    let pre_counts =
-        all_user_table_row_counts(live_db).map_err(|e| format!("pre-swap row counts: {e}"))?;
+    // Until the row counts are compared again in step 8, or the swap is abandoned.
+    let _renumbering_paused = db_service.pause_renumbering();
+
+    at_step(CutoverStep::BeforeVacuum)?;
 
     // Step 2 (spike): VACUUM INTO reads the live DB and writes a fresh compacted copy;
-    // the live DB is never opened for write.
-    {
+    // the live DB is never opened for write. The rows are hashed from the copy itself, so
+    // step 3b compares the live DB with what was really copied.
+    let copied = {
         let live = Connection::open(live_db).map_err(|e| e.to_string())?;
         let target = staging
             .to_str()
             .ok_or_else(|| "non-UTF8 staging path".to_string())?;
-        live.execute("VACUUM INTO ?1", [target])
-            .map_err(|e| format!("VACUUM INTO staging: {e}"))?;
-    }
+        live.execute("VACUUM INTO ?1", [target]).map_err(|e| {
+            remove_db_files(&staging); // a full disk leaves part of the copy
+            format!("VACUUM INTO staging: {e}")
+        })?;
+        Connection::open(&staging)
+            .and_then(|copy| row_hashes(&copy, "main"))
+            .map_err(|e| format!("reading the copied rows: {e}"))?
+    };
 
-    if fault == CutoverFault::AfterVacuum {
+    if let Err(e) = at_step(CutoverStep::AfterVacuum) {
         remove_db_files(&staging);
-        return Err("injected cutover fault after VACUUM (live DB untouched)".to_string());
+        return Err(e);
     }
 
     // Step 3: transform the staging copy into CRR form, reinstate the app-layer
-    // invariants, reset watermarks to zero (§3 uniform reset), checkpoint, drop handle.
-    let prep = (|| -> Result<(), String> {
+    // invariants, reset watermarks to zero (§3 uniform reset), catch up with the live DB,
+    // checkpoint, drop handle.
+    let prep = (|| {
         let db = CrsqlDb::open(&staging).map_err(|e| e.to_string())?;
         let conn = db.conn();
         schema::crr_migrate(conn).map_err(|e| format!("crr_migrate: {e}"))?;
         // (Bug fix) crr_migrate CRRifies whatever column shape the live copy currently
-        // has — on a fresh device that is the base-migration shape (13-col segments,
-        // 6-col chat_messages) because the frontend's runtime ALTERs (db.ts) had not
-        // yet added speaker_id / the chat_messages columns before cutover ran. Apply the
+        // has — on a device whose ledger skipped the column migrations (v13, v14, v31)
+        // that is the base-migration shape (13-col segments, 6-col chat_messages). Apply the
         // codified out-of-band ALTERs through the crsql alter dance NOW, while the table
         // is CRR but before it becomes live, so those columns are CRR-tracked instead of
         // being added later by a bare (and swallowed) frontend ALTER that desyncs the
@@ -2661,6 +2797,23 @@ fn cutover_with_fault(
         state::ensure_meta_table(conn).map_err(|e| e.to_string())?;
         state::set_push_watermark(conn, 0).map_err(|e| e.to_string())?;
         state::set_pull_watermark(conn, 0).map_err(|e| e.to_string())?;
+        yapstack_sync::relay_history::reset(conn).map_err(|e| e.to_string())?;
+        // Step 3b: the app has been writing to the live DB all along. Carry those writes over
+        // while it goes on, then the last few with the write turn held. Every writer of the
+        // file takes that turn, so from here until it is released, when this function is done
+        // with the swap or has put the original back, a write waits instead of landing in the
+        // file about to be replaced.
+        let catch_up = |copied: &RowHashes| {
+            catch_up_copy(conn, live_db, copied).map_err(|e| format!("catch up: {e}"))
+        };
+        let copied = catch_up(&copied)?;
+        at_step(CutoverStep::BeforeHold)?;
+        let writes_held = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
+        let saved = catch_up(&copied)?;
+        // Pre-swap counts across ALL user tables (F5) — the data-preservation oracle and the
+        // journal's content marker.
+        let pre_counts =
+            all_user_table_row_counts(live_db).map_err(|e| format!("pre-swap row counts: {e}"))?;
         // Step 4a: merge the -wal into the file before we drop the handle + rename.
         // F2: the checkpoint result is load-bearing — verify a FULL checkpoint (busy=0,
         // 0 frames remaining) before we later force-remove the staging sidecars, or we
@@ -2679,13 +2832,21 @@ fn cutover_with_fault(
                 "staging checkpoint incomplete (busy={busy}, log_frames={log}, checkpointed={ckpt})"
             ));
         }
-        Ok(())
+        Ok((writes_held, saved, pre_counts))
     })();
-    if let Err(e) = prep {
+    let (_writes_held, saved, pre_counts) = match prep {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            remove_db_files(&staging);
+            return Err(format!(
+                "cutover staging prep failed (live DB untouched): {e}"
+            ));
+        }
+    };
+
+    if let Err(e) = at_step(CutoverStep::CaughtUp) {
         remove_db_files(&staging);
-        return Err(format!(
-            "cutover staging prep failed (live DB untouched): {e}"
-        ));
+        return Err(e);
     }
 
     // Step 4b: quiesce + drop ALL live handles so the file can be renamed.
@@ -2714,7 +2875,15 @@ fn cutover_with_fault(
             "sync: pre-existing backup found — moving it aside to {} (never deleted)",
             aside.display()
         );
-        move_db_aside(&backup, &aside);
+        if let Err(e) = move_db_aside(&backup, &aside) {
+            // Going on would rename the live DB over that backup.
+            let _ = db_service.reopen();
+            remove_db_files(&staging);
+            return Err(swap_error(
+                &e,
+                format!("cutover could not move the earlier backup aside (live DB in place): {e}"),
+            ));
+        }
     }
 
     // Step 5c: DURABLE CUTOVER JOURNAL (F1.1). Written + fsynced BEFORE the first rename.
@@ -2740,12 +2909,16 @@ fn cutover_with_fault(
     // Step 6a: rename live→backup, then fsync the directory so the rename is durable, then
     // advance the journal phase. Recovery treats SwapStarted-with-live-missing identically
     // to BackupMoved, so a crash before the phase write is still handled safely.
-    if let Err(e) = std::fs::rename(live_db, &backup) {
+    let while_held = || {
+        let _ = at_step(CutoverStep::RenameHeld);
+    };
+    if let Err(e) = rename_when_free(live_db, &backup, &while_held) {
         remove_journal(live_db);
         let _ = db_service.reopen();
         remove_db_files(&staging);
-        return Err(format!(
-            "cutover rename live→backup failed (live DB in place): {e}"
+        return Err(swap_error(
+            &e,
+            format!("cutover rename live→backup failed (live DB in place): {e}"),
         ));
     }
     fsync_live_dir(live_db);
@@ -2754,22 +2927,20 @@ fn cutover_with_fault(
 
     // Injected crash BETWEEN the two renames: leave the mid-swap state on disk (live
     // missing, backup + staging present, journal at BackupMoved) for a boot-recovery test.
-    if fault == CutoverFault::BetweenRenames {
-        return Err(
-            "injected cutover fault between renames (mid-swap state left for recovery)".to_string(),
-        );
-    }
+    at_step(CutoverStep::BetweenRenames)?;
 
     // Step 6b: rename staging→live, fsync the directory, advance the journal phase.
-    if let Err(e) = std::fs::rename(&staging, live_db) {
+    if let Err(e) = rename_when_free(&staging, live_db, &while_held) {
         // live→backup happened but staging→live failed: restore the original from backup.
-        let _ = std::fs::rename(&backup, live_db);
-        fsync_live_dir(live_db);
-        remove_journal(live_db);
-        let _ = db_service.reopen();
+        let _ = rename_when_free(&backup, live_db, &|| {});
+        if !resume_on_live(live_db, db_service) {
+            tracing::error!("sync: cutover rename staging→live failed: {e}");
+            return Err(RESTART_TO_RECOVER.to_string());
+        }
         remove_db_files(&staging);
-        return Err(format!(
-            "cutover rename staging→live failed; rolled back: {e}"
+        return Err(swap_error(
+            &e,
+            format!("cutover rename staging→live failed; rolled back: {e}"),
         ));
     }
     fsync_live_dir(live_db);
@@ -2777,32 +2948,37 @@ fn cutover_with_fault(
     let _ = write_journal(live_db, &journal);
 
     // Step 7: reopen on the now-CRR live DB.
+    let undo = |why: String| Err(rollback_to_backup(live_db, &backup, db_service, why));
     if let Err(e) = db_service.reopen() {
-        rollback_to_backup(live_db, &backup, db_service);
-        return Err(format!(
-            "cutover reopen failed; rolled back to pre-sync DB: {e}"
-        ));
+        return undo(format!("cutover reopen failed: {e}"));
     }
 
-    if fault == CutoverFault::AfterRename {
-        rollback_to_backup(live_db, &backup, db_service);
-        return Err("injected cutover fault after rename; rolled back".to_string());
+    if let Err(e) = at_step(CutoverStep::AfterRename) {
+        return undo(e);
     }
 
     // Step 8: verify EVERY user table's row count survived exactly (F5).
     match all_user_table_row_counts(live_db) {
         Ok(post) if post == pre_counts => {}
         Ok(post) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(format!(
-                "cutover row-count mismatch (pre {pre_counts:?} != post {post:?}); rolled back"
-            ));
+            return undo(format!(
+                "cutover row-count mismatch (pre {pre_counts:?} != post {post:?})"
+            ))
+        }
+        Err(e) => return undo(format!("cutover post-swap count read failed: {e}")),
+    }
+
+    // Step 8b: verify nothing reached the old file after the last catch-up, not even an
+    // edit, which leaves every count the same.
+    match Connection::open(&backup).and_then(|old| row_hashes(&old, "main")) {
+        Ok(left_behind) if left_behind == saved => {}
+        Ok(_) => {
+            return undo("cutover missed a change to the database during the swap".to_string())
         }
         Err(e) => {
-            rollback_to_backup(live_db, &backup, db_service);
-            return Err(format!(
-                "cutover post-swap count read failed; rolled back: {e}"
-            ));
+            return undo(format!(
+                "cutover post-swap read of the old file failed: {e}"
+            ))
         }
     }
 
@@ -2819,13 +2995,50 @@ fn cutover_with_fault(
     Ok(())
 }
 
+/// True if Windows refused to rename a file because another program has it open.
+fn held_by_another_program(e: &std::io::Error) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows) && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+}
+
+/// Rename one of the library's files, waiting up to 5 seconds for another program to let go
+/// of it: an AI app partway through a read, or a virus scan. The cutover journal turns new
+/// reads away, and one already running stops within 3 seconds. `while_held` runs before each
+/// new try. Any other error fails at once.
+fn rename_when_free(from: &Path, to: &Path, while_held: &dyn Fn()) -> std::io::Result<()> {
+    let give_up = Instant::now() + Duration::from_secs(5);
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if held_by_another_program(&e) && Instant::now() < give_up => {
+                while_held();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// What to tell the user about a rename that failed with `e`. `detail` is for the log when
+/// there is something they can do about it.
+fn swap_error(e: &std::io::Error, detail: String) -> String {
+    if held_by_another_program(e) {
+        tracing::error!("sync: {detail}");
+        return "Another program is using your library. Close it, then turn on sync again."
+            .to_string();
+    }
+    detail
+}
+
 /// Restore the original live DB from its backup after a post-rename failure, then
 /// reopen the pool. Best-effort: the backup is the source of truth for recovery.
+///
+/// Returns what to tell the user: `why` the swap is undone, and how that ended.
 fn rollback_to_backup(
     live_db: &Path,
     backup: &Path,
     db_service: &crate::db_service::DbServiceState,
-) {
+    why: String,
+) -> String {
     // Drop any live pool BEFORE renaming: this helper is reached after a SUCCESSFUL
     // `reopen()` (post-rename fault / row-count mismatch), so the pool holds open
     // handles on `live_db`. On Windows a `rename`/`remove_file` over a file SQLite
@@ -2837,9 +3050,11 @@ fn rollback_to_backup(
     // Move the (now-CRR) failed live aside, then restore the byte-identical backup.
     let failed = live_db.with_file_name("yapstack.db.crr-cutover-failed");
     remove_db_files(&failed);
-    let moved_aside = std::fs::rename(live_db, &failed).is_ok();
+    let moved_aside = rename_when_free(live_db, &failed, &|| {}).is_ok();
     remove_sidecars(live_db);
-    match std::fs::rename(backup, live_db) {
+    let restored = rename_when_free(backup, live_db, &|| {});
+    let rolled_back = restored.is_ok();
+    match restored {
         // Only NOW is the scratch copy redundant: the pre-sync original is back at the
         // live path. Deleting it before this point would delete the only current copy.
         Ok(()) => remove_db_files(&failed),
@@ -2848,7 +3063,7 @@ fn rollback_to_backup(
             // scratch we just moved aside is the user's CURRENT data — never delete it.
             // Put it back at the live path if we can; otherwise leave it where it is and
             // name the exact path that holds it.
-            if moved_aside && std::fs::rename(&failed, live_db).is_ok() {
+            if moved_aside && rename_when_free(&failed, live_db, &|| {}).is_ok() {
                 tracing::error!(
                     "sync: CRITICAL — cutover rollback could not restore the backup {} → {}: {e}; \
                      the post-cutover DB was moved back into place at {} and the pre-sync data is \
@@ -2875,11 +3090,41 @@ fn rollback_to_backup(
             }
         }
     }
-    // The interrupted cutover is resolved (rolled back); drop the journal so the next
-    // boot does not attempt recovery on a state we already restored.
-    remove_journal(live_db);
+    if !resume_on_live(live_db, db_service) {
+        tracing::error!("sync: {why}");
+        return RESTART_TO_RECOVER.to_string();
+    }
+    if rolled_back {
+        format!("{why}; rolled back")
+    } else {
+        format!(
+            "{why}. The library from before couldn't be put back; it's kept at {}",
+            backup.display()
+        )
+    }
+}
+
+/// Shown when a swap could be neither finished nor undone (see [`resume_on_live`]).
+const RESTART_TO_RECOVER: &str = "Turning on sync didn't finish, and YapStack can't open your \
+    library right now. Nothing is lost: restart YapStack to open it again.";
+
+/// Go back to using the live DB after a swap that was undone, and drop the journal so the
+/// next boot doesn't recover a state already restored. If no file could be put back at the
+/// live path, returns false and keeps both the journal and the DB closed: opening it would
+/// create an empty library there, which boot recovery would then take for the real one.
+fn resume_on_live(live_db: &Path, db_service: &crate::db_service::DbServiceState) -> bool {
     fsync_live_dir(live_db);
+    if !definitely_present(live_db) {
+        tracing::error!(
+            "sync: CRITICAL — nothing is at {} after a failed cutover; the library stays closed \
+             until the next launch restores it from the copies beside it",
+            live_db.display()
+        );
+        return false;
+    }
+    remove_journal(live_db);
     let _ = db_service.reopen();
+    true
 }
 
 // ----- SSE / local-write LIVENESS: wake the drain instead of waiting the full interval -----
@@ -3172,14 +3417,17 @@ fn spawn_sse_subscriber(
             let Some(rt) = current_thread_rt("sync sse") else {
                 return;
             };
-            let client = reqwest::Client::new();
             let mut current_bearer = bearer;
             let mut backoff = SSE_BACKOFF_INITIAL;
             // Log only on transitions so a flapping relay does not spam the log (mirrors the
             // drain-health surface discipline). `connected` tracks the last emitted state.
             let mut connected = false;
 
-            while !stop.load(Ordering::SeqCst) {
+            loop {
+                rt.block_on(hold_while_removed(&stop));
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 // Reload the freshest persisted bearer before each (re)connect: the drain
                 // rotates + persists the access token on refresh, and a long-lived stream
                 // established under an old token must reconnect under the new one. Never
@@ -3193,17 +3441,13 @@ fn spawn_sse_subscriber(
                 // Race the (long-lived) stream against the shutdown flag so teardown is prompt:
                 // on stop, the select drops the `stream_wakeups` future, which drops the reqwest
                 // stream and closes the connection — otherwise `join()` would block until the
-                // relay closed a keep-alive stream (possibly never). `None` = shutdown requested.
+                // relay closed a keep-alive stream (possibly never). `None` = shutdown requested, or
+                // this device was removed.
                 let result = rt.block_on(async {
                     tokio::select! {
-                        r = yapstack_sync::transport::stream_wakeups(
-                            &client,
-                            &server_url,
-                            &current_bearer,
-                            on_sse_wake,
-                        ) => Some(r),
+                        r = subscribe_wakeups(&server_url, &current_bearer, on_sse_wake) => Some(r),
                         () = async {
-                            while !stop.load(Ordering::SeqCst) {
+                            while !stop.load(Ordering::SeqCst) && !REMOVED.get() {
                                 tokio::time::sleep(Duration::from_millis(250)).await;
                             }
                         } => None,
@@ -3212,7 +3456,7 @@ fn spawn_sse_subscriber(
 
                 let result = match result {
                     Some(r) => r,
-                    None => break, // shutdown requested mid-stream
+                    None => continue,
                 };
                 if stop.load(Ordering::SeqCst) {
                     break;
@@ -3310,8 +3554,52 @@ impl DrainHandle {
     }
 }
 
-/// Managed Tauri state holding the live drain handle (None until sync enabled).
-pub type SyncRuntimeState = Arc<Mutex<Option<DrainHandle>>>;
+/// The live drain, and how often sync was told to stop.
+#[derive(Default)]
+pub struct SyncRuntime {
+    drain: Option<DrainHandle>,
+    stops: u64,
+}
+
+/// Managed Tauri state. Whoever starts or stops sync holds the lock until the session says the
+/// same, so the two can't cross.
+pub type SyncRuntimeState = Arc<Mutex<SyncRuntime>>;
+
+/// Stop every lane, then record it (`record` writes the session) before anything can start
+/// again. Blocks while the lanes wind down.
+fn stop_sync<T>(
+    runtime: &SyncRuntimeState,
+    record: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
+    rt.stops += 1;
+    if let Some(mut drain) = rt.drain.take() {
+        drain.stop();
+    }
+    record()
+}
+
+/// Replace the drain with the one `start` returns, unless sync was stopped since the caller
+/// saw `stops_seen`. Turning sync on can take minutes, and stopping it meanwhile must win.
+fn start_unless_stopped<T>(
+    runtime: &SyncRuntimeState,
+    stops_seen: u64,
+    start: impl FnOnce() -> Result<(DrainHandle, T), String>,
+) -> Result<T, String> {
+    let mut rt = runtime.lock().unwrap_or_else(|e| e.into_inner());
+    if rt.stops != stops_seen {
+        return Err(STOPPED_MEANWHILE.to_string());
+    }
+    if let Some(mut previous) = rt.drain.take() {
+        previous.stop();
+    }
+    let (drain, started) = start()?;
+    rt.drain = Some(drain);
+    Ok(started)
+}
+
+const STOPPED_MEANWHILE: &str =
+    "Sync stays off: you signed out, switched account or turned it off in the meantime.";
 
 /// A process-global publish/read cell: a lane thread overwrites the whole snapshot, the
 /// command thread clones it out. Reads and writes are POISON-TOLERANT (`into_inner`) —
@@ -3372,7 +3660,7 @@ impl<T: Clone + Default + PartialEq> PubCell<T> {
 // The drain runs on its own thread; `sync_status` runs on the command thread. This
 // process-global cell is the one-way channel between them: the drain writes its latest
 // health, and `build_status_dto` reads it to surface an auth-expired phase or a
-// distinct oversized/blocked `last_error` — the "existing sync status mechanism" the
+// distinct failing `last_error` — the "existing sync status mechanism" the
 // frontend already renders (phase string + last_error). Never carries token material.
 
 /// The drain's latest self-reported health.
@@ -3385,10 +3673,6 @@ enum DrainHealth {
     /// token) or also rejected — the owner must sign in again. The drain has STOPPED
     /// (it never hot-loops on a dead token).
     AuthExpired,
-    /// A queued entry cannot be pushed (e.g. an unrepairable oversized poison entry).
-    /// Carries a human message for `last_error`. The drain keeps pulling but this entry
-    /// stays put — surfaced ONCE, never a 5s 413 hot-loop.
-    Blocked(String),
     /// [`DRAIN_FAIL_SURFACE_THRESHOLD`] CONSECUTIVE drain cycles hit a (non-fatal) transport
     /// error in push OR pull (F2). Surfaces the VERBATIM latest error as `last_error` so the
     /// frontend's `deriveSyncDisplay` renders the distinct "Sync error" state — before F2 the
@@ -3424,7 +3708,7 @@ enum FailSurface {
 /// whether to surface a failing state, stay quiet, or clear (F2). Pure — extracted so the
 /// "1 blip stays quiet, 2-in-a-row surfaces, a later success clears" contract is unit-tested
 /// without spinning up the drain thread. `cycle_failed` is true for any non-fatal transport
-/// error or a cycle-fatal local fault; the sticky Oversized state manages its own reset.
+/// error or a cycle-fatal local fault.
 fn fail_surface_step(consecutive_errors: &mut u32, cycle_failed: bool) -> FailSurface {
     if cycle_failed {
         *consecutive_errors = consecutive_errors.saturating_add(1);
@@ -3442,7 +3726,7 @@ fn fail_surface_step(consecutive_errors: &mut u32, cycle_failed: bool) -> FailSu
 // ----- Drain progress (T024 push-progress surfacing) -----
 //
 // A second one-way channel from the drain thread to the polled `sync_status`, alongside
-// `DrainHealth`. Where health carries the exceptional states (auth-expired / blocked),
+// `DrainHealth`. Where health carries the exceptional states (auth-expired / failing),
 // this carries the NORMAL push progress the owner had no way to see: how many entries /
 // bytes are still queued, how many have been acked this drain session, whether a push is
 // in flight, and when the outbox was last fully drained. Read straight from the cheap
@@ -3480,6 +3764,8 @@ struct DrainProgress {
     /// the up-to-date state: a device is honestly caught up (watermark at the tip) yet still
     /// flags "N unreadable". Cleared only when a manual retry recovers every changeset.
     crypto_quarantined: u64,
+    /// What this device keeps back because it is too big to push, named for the user.
+    too_big_to_sync: Vec<String>,
 }
 
 /// The drain rebuilds the WHOLE snapshot each cycle; `reset()` is "nothing pending,
@@ -3573,6 +3859,65 @@ static VERSION_ADVISORY: PubCell<Option<VersionAdvisory>> = PubCell::new();
 static RELAY_CAPABILITY: PubCell<Option<yapstack_common::sync::SyncCapabilityLevels>> =
     PubCell::new();
 
+/// Whether the relay's latest device list says another device removed this one. The lanes hold
+/// still while it does. Never saved: a wrong list lasts until the next one, or a restart.
+static REMOVED: PubCell<bool> = PubCell::new();
+
+/// How often a held drain asks for the device list again.
+const REMOVED_RECHECK: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
+/// Take what a fresh device list says about this device, and hold or resume the lanes.
+fn note_if_removed(devices: &[DeviceInfo], client_id: Uuid) -> bool {
+    let removed = devices
+        .iter()
+        .any(|d| d.client_id == client_id && d.status == "revoked");
+    if REMOVED.set_if_changed(removed) {
+        tracing::info!(
+            removed,
+            "sync: the relay's device list changed for this device"
+        );
+        drain_wake().notify_one();
+    }
+    removed
+}
+
+/// Ask the relay whether this device was removed.
+async fn check_if_removed() -> Result<bool, String> {
+    let Some(session) = load_session()? else {
+        return Ok(false);
+    };
+    let list = devices_renewing(&session).await?;
+    Ok(note_if_removed(&list.devices, session.client_id))
+}
+
+/// Keep the SSE lane still while this device is removed, or until it must stop. Waits on the
+/// lane's runtime, which also closes the stream it just dropped.
+async fn hold_while_removed(stop: &AtomicBool) {
+    while REMOVED.get() && !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Keep the drain still while this device is removed, asking for the device list now and then
+/// in case that was wrong. `Err` when the sign-in can't be renewed either.
+async fn hold_drain_while_removed(stop: &AtomicBool) -> Result<(), String> {
+    let mut recheck = tokio::time::Instant::now() + REMOVED_RECHECK;
+    while REMOVED.get() && !stop.load(Ordering::SeqCst) {
+        tokio::select! {
+            () = drain_wake().notified() => {}
+            () = tokio::time::sleep_until(recheck) => {
+                match check_if_removed().await {
+                    Err(e) if e == SIGN_IN_EXPIRED => return Err(e),
+                    Err(e) => tracing::debug!("sync drain: device list: {e}"),
+                    Ok(_) => {}
+                }
+                recheck = tokio::time::Instant::now() + REMOVED_RECHECK;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Clear every lane's published state, so a status poll never shows what a stopped drain,
 /// uploader or cleared session last published. The relay levels are replaced by
 /// `relay_capability` in the same step: a starting drain passes the floor persisted for its
@@ -3587,6 +3932,7 @@ fn reset_published_lane_state(
     RELAY_CAPABILITY.set(relay_capability);
     VERSION_ADVISORY.reset();
     AUDIO_LANE.reset();
+    REMOVED.reset();
 }
 
 /// The levels persisted for `workspace` in the DB at `path`, or `None` when there are none
@@ -3875,15 +4221,92 @@ enum RefreshFailure {
 /// distinguishes a REJECTED token (sign out) from an UNREACHABLE relay (retry). NEVER logs
 /// any token.
 async fn refresh_access_token() -> Result<String, RefreshFailure> {
-    let mut session = load_session()
+    // Everyone who needs a fresh token waits behind the one request.
+    const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+    // One at a time: a spent refresh token that comes back makes the relay end the session.
+    static RENEWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = RENEWING.lock().await;
+    let session = load_session()
         .map_err(RefreshFailure::Transient)?
         .ok_or_else(|| RefreshFailure::Rejected("not signed in".to_string()))?;
     let refresh_token = session.refresh_token.clone().ok_or_else(|| {
         RefreshFailure::Rejected("no refresh token on this session — sign in again".to_string())
     })?;
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
-    let resp = reqwest::Client::new()
-        .post(&url)
+    let resp = post_refresh(&url, refresh_token.clone(), TIMEOUT).await?;
+    match classify_refresh_status(resp.status()) {
+        // Clean status — decode the rotated pair and persist it before handing back the access
+        // token (persist-before-use: rotation already spent the presented refresh token).
+        None => {
+            let tokens: TokenResponse = resp
+                .json()
+                .await
+                .map_err(|e| RefreshFailure::Transient(e.to_string()))?;
+            let access = tokens.access_token.clone();
+            // Merged, so that signing out or in again meanwhile isn't undone.
+            let stored = update_session(|s| {
+                if s.refresh_token == Some(refresh_token) {
+                    s.bearer = tokens.access_token;
+                    s.refresh_token = Some(tokens.refresh_token);
+                }
+            })
+            .map_err(RefreshFailure::Transient)?;
+            if stored.bearer != access {
+                return Err(RefreshFailure::Transient(
+                    "the sign-in changed meanwhile".to_string(),
+                ));
+            }
+            Ok(access)
+        }
+        Some(fail) => Err(fail),
+    }
+}
+
+/// The client for requests the sync loop, Turn off sync and the status poll wait on: the
+/// transport's connect and read limits, so a relay that stops answering can't hold them.
+fn relay_client() -> reqwest::Client {
+    yapstack_sync::transport::client_with_limits(relay_limits())
+}
+
+#[cfg(not(test))]
+fn relay_limits() -> yapstack_sync::transport::Timeouts {
+    yapstack_sync::transport::Timeouts::default()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Shorter limits for a test on this thread.
+    static TEST_RELAY_LIMITS: std::cell::Cell<Option<yapstack_sync::transport::Timeouts>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn relay_limits() -> yapstack_sync::transport::Timeouts {
+    TEST_RELAY_LIMITS
+        .with(std::cell::Cell::get)
+        .unwrap_or_default()
+}
+
+/// The SSE wakeup stream, limited: a stream gone silent (no keep-alive within the read limit)
+/// ends, and the lane reconnects instead of waiting on it forever.
+async fn subscribe_wakeups(
+    server_url: &str,
+    bearer: &str,
+    on_wake: impl FnMut(i64),
+) -> Result<(), yapstack_sync::SyncError> {
+    yapstack_sync::transport::stream_wakeups(&relay_client(), server_url, bearer, on_wake).await
+}
+
+/// Send `POST /auth/refresh`, limited so a relay that stops answering doesn't hold the drain.
+/// `timeout` also bounds the whole request, since everyone who needs a fresh token waits on it.
+async fn post_refresh(
+    url: &str,
+    refresh_token: String,
+    timeout: Duration,
+) -> Result<reqwest::Response, RefreshFailure> {
+    relay_client()
+        .post(url)
+        .timeout(timeout)
         .json(&RefreshRequest { refresh_token })
         .send()
         .await
@@ -3895,22 +4318,7 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
             } else {
                 RefreshFailure::Transient(e.to_string())
             }
-        })?;
-    match classify_refresh_status(resp.status()) {
-        // Clean status — decode the rotated pair and persist it before handing back the access
-        // token (persist-before-use: rotation already spent the presented refresh token).
-        None => {
-            let tokens: TokenResponse = resp
-                .json()
-                .await
-                .map_err(|e| RefreshFailure::Transient(e.to_string()))?;
-            session.bearer = tokens.access_token.clone();
-            session.refresh_token = Some(tokens.refresh_token);
-            store_session(&session).map_err(RefreshFailure::Transient)?;
-            Ok(tokens.access_token)
-        }
-        Some(fail) => Err(fail),
-    }
+        })
 }
 
 /// Classify a refresh response STATUS into the terminal-vs-transient decision (pure, so the
@@ -3957,6 +4365,15 @@ fn invalidate_session_credentials(mut s: Session) -> Session {
     s.bearer = String::new();
     s.refresh_token = None;
     s
+}
+
+/// Whether a fresh sign-in keeps sync on: it was on for this account and device, and the
+/// device is still in the signed roster. `sync_enabled = false` here would turn sync off for
+/// everyone whose sign-in expired, which a password change on another device also causes.
+fn keeps_sync_on(prior: Option<&Session>, tenant_id: Uuid, client_id: Uuid, active: bool) -> bool {
+    active
+        && prior
+            .is_some_and(|s| s.sync_enabled && s.tenant_id == tenant_id && s.client_id == client_id)
 }
 
 /// React to a TERMINAL refresh failure (the relay rejected the refresh token, or none exists):
@@ -4024,20 +4441,59 @@ const APPLIED_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// [`APPLIED_PROGRESS_INTERVAL`] (the store debounces on top). `quarantined`/`replayed` are 0
 /// because neither is known until the cycle ends; the end-of-cycle emit carries the real
 /// totals. Runs on the drain thread between merge transactions, so it must stay cheap.
-fn applied_progress_emitter(app: &tauri::AppHandle) -> impl FnMut(u64) + '_ {
+fn applied_progress_emitter(announce: &impl Fn(SyncAppliedEvent)) -> impl FnMut(u64) + '_ {
     let mut last = Instant::now();
     move |applied| {
         if last.elapsed() < APPLIED_PROGRESS_INTERVAL {
             return;
         }
         last = Instant::now();
-        let ev = SyncAppliedEvent {
+        announce(SyncAppliedEvent {
             applied: applied as usize,
             quarantined: 0,
             replayed: 0,
-        };
+        });
+    }
+}
+
+/// How a running drain tells the frontend that a merge landed.
+fn applied_announcer(app: tauri::AppHandle) -> impl Fn(SyncAppliedEvent) + Send + 'static {
+    move |ev| {
         if let Err(e) = app.emit(SYNC_APPLIED_EVENT, ev) {
-            tracing::warn!("sync drain: progress emit {SYNC_APPLIED_EVENT} failed: {e}");
+            tracing::warn!("sync drain: emit {SYNC_APPLIED_EVENT} failed: {e}");
+        }
+    }
+}
+
+/// Keep the published progress truthful during a long pull: how far behind this device still
+/// is, after each page and from the moment a recovery sends it back to pull again. Puts the
+/// relay's newest change as of that recovery in `recovery_tip`.
+fn cycle_progress<'a>(
+    conn: &'a Connection,
+    published: &'static PubCell<DrainProgress>,
+    last_tip: Option<i64>,
+    recovery_tip: &'a mut Option<i64>,
+    mut on_applied: impl FnMut(u64) + 'a,
+) -> impl FnMut(outbox::Progress) + 'a {
+    move |progress| match progress {
+        outbox::Progress::Applied(rows) => on_applied(rows),
+        outbox::Progress::Pulling { cursor, tip } => {
+            *recovery_tip = tip.or(*recovery_tip);
+            let behind = recovery_tip.or(last_tip).map_or(0, |t| (t - cursor).max(0)) as u64;
+            // This cycle's push has run, so the backlog from before it no longer holds.
+            let prev = published.get();
+            let pending = outbox::pending(conn).unwrap_or(outbox::OutboxPending {
+                entries: prev.pending_entries,
+                bytes: prev.pending_bytes,
+            });
+            published.set(DrainProgress {
+                pending_entries: pending.entries,
+                pending_bytes: pending.bytes,
+                syncing: pending.entries > 0,
+                catching_up: pending.entries == 0 && behind > 0,
+                pull_behind: behind,
+                ..prev
+            });
         }
     }
 }
@@ -4101,7 +4557,8 @@ pub fn start_drain_if_enabled(
         return;
     }
     match spawn_drain(
-        app.clone(),
+        applied_announcer(app.clone()),
+        app_audio_dir(app),
         live_db.to_path_buf(),
         session.server_url,
         session.bearer,
@@ -4111,9 +4568,7 @@ pub fn start_drain_if_enabled(
         session.client_id,
     ) {
         Ok(handle) => {
-            if let Ok(mut g) = runtime.lock() {
-                *g = Some(handle);
-            }
+            runtime.lock().unwrap_or_else(|e| e.into_inner()).drain = Some(handle);
         }
         Err(e) => tracing::error!("sync: drain spawn failed at boot: {e}"),
     }
@@ -4129,7 +4584,9 @@ pub fn start_drain_if_enabled(
 // `sync://applied` on; grouping these into a struct would not aid clarity here.
 #[allow(clippy::too_many_arguments)]
 fn spawn_drain(
-    app: tauri::AppHandle,
+    announce: impl Fn(SyncAppliedEvent) + Send + 'static,
+    // The app's own audio folder, one of the folders whose recordings this device uploads.
+    app_audio: Option<PathBuf>,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
@@ -4142,7 +4599,7 @@ fn spawn_drain(
     client_id: Uuid,
 ) -> Result<DrainHandle, String> {
     // A fresh drain starts from a clean health slate (clears any lingering auth-expired
-    // / blocked state from a previously stopped drain, e.g. after a re-login) and a clean
+    // / failing state from a previously stopped drain, e.g. after a re-login) and a clean
     // progress slate (session ack count resets; no stale backlog shown, T024). The relay
     // levels start from what this workspace persisted (ADR 0006 §5.6).
     reset_published_lane_state(persisted_relay_capability(&sync_db, tenant_id));
@@ -4157,6 +4614,7 @@ fn spawn_drain(
     // would race the reuse-detection family revocation (T009). Best-effort: an uploader
     // spawn failure is logged and the changeset drain still starts.
     let (audio_shutdown, audio_join) = match spawn_audio_uploader(
+        app_audio,
         sync_db.clone(),
         server_url.clone(),
         bearer.clone(),
@@ -4329,6 +4787,7 @@ fn spawn_drain(
                         catching_up: p.entries == 0 && initial_behind > 0,
                         pull_behind: initial_behind,
                         crypto_quarantined: outbox::crypto_quarantine_pending(conn).unwrap_or(0),
+                        too_big_to_sync: too_big_to_sync(conn),
                     });
                     p.entries > 0
                 }
@@ -4340,7 +4799,7 @@ fn spawn_drain(
             let mut acked_session: u64 = 0;
             // F2: consecutive cycles that hit a (non-fatal) transport error in either
             // direction. Flips the panel to a distinct failing state past the threshold; any
-            // clean cycle (or a sticky Oversized) resets it.
+            // clean cycle resets it.
             let mut consecutive_errors: u32 = 0;
 
             // Set whenever a cycle merged work; consumed by the next CLEAN (fully-drained) cycle
@@ -4356,6 +4815,15 @@ fn spawn_drain(
             }
 
             while !stop.load(Ordering::SeqCst) {
+                if let Err(e) = rt.block_on(hold_drain_while_removed(&stop)) {
+                    expire_session_terminally();
+                    tracing::warn!("sync drain: this device was removed; stopping drain ({e})");
+                    break;
+                }
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+
                 // R12: BEFORE the (possibly long, multi-page) drain, publish the catching-up
                 // state if the last-known tip already says we are behind on the PULL. Without
                 // this, a big catch-up pull would leave the UI on the PRIOR state (e.g. a stale
@@ -4383,10 +4851,17 @@ fn spawn_drain(
                 // transport error rides on the report rather than aborting the cycle. Only a
                 // cycle-fatal LOCAL (sqlite/replay) fault returns `Err` — never crash the
                 // thread on it; count it toward the failing threshold and retry next cycle.
-                let mut on_applied = applied_progress_emitter(&app);
+                let mut recovery_tip = None;
+                let mut on_progress = cycle_progress(
+                    conn,
+                    &DRAIN_PROGRESS,
+                    last_server_max,
+                    &mut recovery_tip,
+                    applied_progress_emitter(&announce),
+                );
                 let mut report =
                     match rt.block_on(outbox::drain_once_with_progress(
-                        conn, &cipher, &transport, client_id, sv, ev, &mut on_applied,
+                        conn, &cipher, &transport, client_id, sv, ev, &mut on_progress,
                     )) {
                         Ok(r) => r,
                         Err(e) => {
@@ -4414,7 +4889,7 @@ fn spawn_drain(
                                 client_id,
                                 sv,
                                 ev,
-                                &mut on_applied,
+                                &mut on_progress,
                             )) {
                                 Ok(r) => r,
                                 Err(e) => {
@@ -4514,9 +4989,7 @@ fn spawn_drain(
                 // Best-effort emit — a missing webview (not yet mounted) must never wedge the
                 // drain, exactly like `device_broker`'s `devices-changed`.
                 if let Some(ev) = applied_event_for(&report) {
-                    if let Err(e) = app.emit(SYNC_APPLIED_EVENT, ev) {
-                        tracing::warn!("sync drain: emit {SYNC_APPLIED_EVENT} failed: {e}");
-                    }
+                    announce(ev);
                 }
 
                 // ADR 0006 §5: the capability notice for lane status (update required, held
@@ -4552,24 +5025,19 @@ fn spawn_drain(
                     last_min_client_version.as_deref(),
                 ));
 
+                // A refusal can mean this device was removed. Only the device list can tell.
+                let removed = report.is_forbidden()
+                    && rt.block_on(check_if_removed()).unwrap_or_else(|e| {
+                        tracing::debug!("sync drain: device list: {e}");
+                        false
+                    });
+
                 // F2: surface the tolerated push/pull transport errors via the existing
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
                 match reportable_error(&report) {
-                    // Bug B4: a guaranteed-413 entry too large to push as a single request. Its
-                    // own sticky Blocked state (not a transient flap), surfaced ONCE — the push
-                    // guard already blocked the HTTP call, so no 5s hot-loop.
-                    Some(yapstack_sync::SyncError::Oversized { client_seq, size }) => {
-                        consecutive_errors = 0;
-                        let msg = format!(
-                            "A queued change (#{client_seq}, ~{} MiB on the wire) is too large to sync and was held back.",
-                            size / (1024 * 1024)
-                        );
-                        if DRAIN_HEALTH.set_if_changed(DrainHealth::Blocked(msg.clone())) {
-                            tracing::warn!("sync drain: {msg}");
-                        }
-                    }
-                    // Any other transient relay error (push OR pull): count it, and after a
+                    _ if removed => consecutive_errors = 0,
+                    // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
                     // R3: a transport-layer CONNECTIVITY failure (typed
                     // `SyncError::Network`, classified in the transport — never by string
@@ -4590,7 +5058,7 @@ fn spawn_drain(
                             );
                         }
                     }
-                    // A fully clean cycle — clear the run and any prior failing/blocked state.
+                    // A fully clean cycle — clear the run and any prior failing state.
                     // A clean relay cycle still isn't healthy while stashed peer changes keep
                     // failing to apply (FP1): that is a possible corruption signal, distinct from
                     // rows merely waiting for an app update, which stay Ok.
@@ -4605,13 +5073,8 @@ fn spawn_drain(
                     }
                 }
 
-                // R12: fold the tip THIS cycle disclosed (push tip / clean-pull watermark) into
-                // the running last-known tip. `changeset_seq` is dense/monotonic so the tip
-                // only ever advances; a cycle that learned nothing (nothing to push AND the
-                // pull failed) leaves the previous tip intact rather than regressing it.
-                if let Some(m) = report.server_max {
-                    last_server_max = Some(last_server_max.map_or(m, |prev| prev.max(m)));
-                }
+                drop(on_progress);
+                last_server_max = relay_tip_after(recovery_tip.or(last_server_max), &report);
                 // Behind after this cycle: the last-known tip minus the watermark we reached.
                 // A CLEAN full pull drives this to 0; a failed/partial pull leaves the honest
                 // shortfall so we never claim "up to date" over an un-merged peer backlog.
@@ -4690,6 +5153,7 @@ fn spawn_drain(
                             // "N unreadable" warning, refreshed every cycle from the table.
                             crypto_quarantined: outbox::crypto_quarantine_pending(conn)
                                 .unwrap_or(0),
+                            too_big_to_sync: too_big_to_sync(conn),
                         });
                     }
                     Err(e) => tracing::warn!("sync: backlog read failed: {e}"),
@@ -4732,7 +5196,122 @@ fn spawn_drain(
     })
 }
 
+/// The relay tip to measure "behind" against after a cycle (R12). A clean pull drained to the
+/// tip, so it is exact, and lower than before when the relay was restored from a backup. Any
+/// other cycle can only raise it: one that learned nothing keeps the previous tip.
+fn relay_tip_after(previous: Option<i64>, report: &outbox::DrainReport) -> Option<i64> {
+    if report.pull_error.is_none() {
+        return report.server_max;
+    }
+    previous.max(report.server_max)
+}
+
 // ----- Audio upload lane (S2 — independent background uploader) -----
+
+/// The folders this device records into. Read from the library rather than from
+/// `TrustedAudioDirs`, which the lane can start before.
+fn recording_dirs(app_audio: Option<&Path>, conn: &rusqlite::Connection) -> Vec<PathBuf> {
+    let mut dirs = crate::db::recorded_into(conn);
+    dirs.extend(app_audio.map(Path::to_path_buf));
+    dirs
+}
+
+/// The app's own audio folder.
+fn app_audio_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("audio"))
+}
+
+/// What is at `path`: a recording of `owner_id` this device uploads, nothing, or a file it
+/// doesn't, because it isn't in a folder this device records into.
+fn find_recording(dirs: &[PathBuf], path: &str, owner_id: &str) -> yapstack_sync::audio::Found {
+    use crate::own_audio::{is_named_after, locate, Place};
+    let path = Path::new(path);
+    match locate(dirs, path) {
+        Place::Own(_) if is_named_after(path, owner_id) => yapstack_sync::audio::Found::Own,
+        Place::Missing => yapstack_sync::audio::Found::Missing,
+        Place::Own(_) | Place::Elsewhere => {
+            tracing::debug!("not uploading {}", path.display());
+            yapstack_sync::audio::Found::NotOwn
+        }
+    }
+}
+
+fn is_own_recording(dirs: &[PathBuf], path: &str, owner_id: &str) -> bool {
+    find_recording(dirs, path, owner_id) == yapstack_sync::audio::Found::Own
+}
+
+/// Queue every recording of this device's that isn't uploaded yet.
+fn queue_own_recordings(
+    conn: &rusqlite::Connection,
+    dirs: &[PathBuf],
+) -> Result<yapstack_sync::audio::BackfillReport, yapstack_sync::SyncError> {
+    yapstack_sync::audio::backfill_walk(conn, |path: &str, owner: &str| {
+        find_recording(dirs, path, owner)
+    })
+}
+
+/// How the uploader opens a queued recording.
+fn open_for_upload(dirs: &[PathBuf]) -> impl Fn(&str, &str) -> std::io::Result<std::fs::File> + '_ {
+    |path, owner| crate::own_audio::open(dirs, Path::new(path), owner)
+}
+
+/// Upload the next queued recording, opening it only from `dirs`.
+fn upload_next_recording<T: SyncTransport + ?Sized>(
+    rt: &tokio::runtime::Runtime,
+    conn: &rusqlite::Connection,
+    transport: &T,
+    ctx: &yapstack_sync::audio::AudioSealContext,
+    temp_dir: &Path,
+    dirs: &[PathBuf],
+) -> Result<yapstack_sync::audio::DrainStep, yapstack_sync::SyncError> {
+    let open = open_for_upload(dirs);
+    rt.block_on(yapstack_sync::audio::drain_one(
+        conn, transport, ctx, temp_dir, &open,
+    ))
+}
+
+/// The parts of `session_id` this device recorded. A session resumed on two devices has parts
+/// of both.
+fn own_session_parts(
+    conn: &rusqlite::Connection,
+    dirs: &[PathBuf],
+    session_id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, file_path FROM session_audio_parts WHERE session_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([session_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter(|(_, path)| is_own_recording(dirs, path, session_id))
+        .collect())
+}
+
+/// The recording of dictation `dictation_id`, if this device made it.
+fn own_dictation_recording(
+    conn: &rusqlite::Connection,
+    dirs: &[PathBuf],
+    dictation_id: &str,
+) -> Option<String> {
+    conn.query_row(
+        "SELECT wav_file_path FROM dictation_history WHERE id = ?1 AND wav_file_path IS NOT NULL",
+        [dictation_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|wav| is_own_recording(dirs, wav, dictation_id))
+}
+
+/// Where a downloaded part is kept. The part id is checked first, since it's part of the
+/// file name.
+fn fetch_cache_path(db_path: &Path, part_id: &str, ext: &str) -> Result<PathBuf, String> {
+    uuid16(part_id)?;
+    Ok(fetch_cache_dir(db_path).join(format!("{part_id}.{ext}")))
+}
 
 /// Publish the current audio-lane counts to the status cell (read by `build_status_dto`).
 /// Reads are cheap sqlite `count(*)`s on the local, non-CRR queue table.
@@ -4776,6 +5355,7 @@ fn publish_audio_lane(conn: &rusqlite::Connection) {
 /// race reuse-detection, T009).
 #[allow(clippy::too_many_arguments)]
 fn spawn_audio_uploader(
+    app_audio: Option<PathBuf>,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
@@ -4844,14 +5424,15 @@ fn spawn_audio_uploader(
             // STEPPED OVER (`skipped`) and leave the pass unmarked, so the next start retries
             // exactly those — one locked row can no longer abandon the whole walk.
             if !stop.load(Ordering::SeqCst) {
-                match audio::backfill_walk(conn, |p| std::path::Path::new(p).exists()) {
+                match queue_own_recordings(conn, &recording_dirs(app_audio.as_deref(), conn)) {
                     Ok(r) => {
-                        if r.enqueued > 0 || r.missing_file > 0 || r.skipped > 0 {
+                        if r.enqueued > 0 || r.missing_file > 0 || r.skipped > 0 || r.not_own > 0 {
                             tracing::info!(
-                                "audio backfill: examined {} part(s), enqueued {}, {} missing here, {} deferred to next start",
+                                "audio backfill: examined {} part(s), enqueued {}, {} missing here, {} outside the recording folders, {} deferred to next start",
                                 r.examined,
                                 r.enqueued,
                                 r.missing_file,
+                                r.not_own,
                                 r.skipped
                             );
                         }
@@ -4873,7 +5454,7 @@ fn spawn_audio_uploader(
                 // poll or the changeset lane). Between blobs, reload the shared bearer only
                 // when it is near expiry — never refresh (rotate) it here.
                 loop {
-                    if stop.load(Ordering::SeqCst) {
+                    if stop.load(Ordering::SeqCst) || REMOVED.get() {
                         break;
                     }
                     if access_token_stale(&current_bearer, 60) {
@@ -4884,9 +5465,14 @@ fn spawn_audio_uploader(
                             }
                         }
                     }
-                    match rt.block_on(audio::drain_one(conn, &transport, &ctx, &temp_dir)) {
+                    let dirs = recording_dirs(app_audio.as_deref(), conn);
+                    match upload_next_recording(&rt, conn, &transport, &ctx, &temp_dir, &dirs) {
                         Ok(DrainStep::Idle) => break,
-                        Ok(DrainStep::Uploaded { .. }) | Ok(DrainStep::DroppedDeleted { .. }) => {
+                        Ok(
+                            DrainStep::Uploaded { .. }
+                            | DrainStep::DroppedDeleted { .. }
+                            | DrainStep::Rechecked { .. },
+                        ) => {
                             publish_audio_lane(conn);
                         }
                         Ok(DrainStep::Failed { part_id, error }) => {
@@ -5043,33 +5629,16 @@ fn roster_verifying_pub(vault_key: &[u8; 32]) -> [u8; 32] {
         .to_bytes()
 }
 
-/// Verify a served roster (§7.5 step 2) and report `(epoch, counter, this_device_active,
-/// roster_fingerprint)`. Verification is the client's job: derive the roster public key
-/// from the locally-unwrapped vault key, check the Ed25519 signature over the canonical
-/// bytes, and enforce §7.4 client anti-rollback against the cached counter (fresh device
-/// = TOFU). The relay only checked structural signature presence (§7.5); the crypto is here.
-fn verify_and_inspect_roster(
-    device_list: Option<&serde_json::Value>,
-    signature_b64: Option<&str>,
-    vault_key: &[u8; 32],
-    this_client_id: Uuid,
-    cached_counter: i64,
-) -> Result<(u32, u64, bool, String), String> {
-    let (roster, fp) = verify_roster_signed(device_list, signature_b64, vault_key, cached_counter)?;
-    let active = roster.devices.iter().any(|d| d.client_id == this_client_id);
-    Ok((roster.vault_key_epoch, roster.counter, active, fp))
-}
-
-/// The verification core (§7.5 step 2 + §7.4 client anti-rollback), returning the FULLY
-/// PARSED verified roster and its fingerprint. `verify_and_inspect_roster` is the
-/// self-membership summary over this; the approval path needs the whole verified
+/// The verification core (§7.5 step 2), returning the FULLY
+/// PARSED verified roster and its fingerprint. The approval path needs the whole verified
 /// membership so it can carry it forward (never re-deriving membership from the untrusted
-/// `GET /devices` index).
+/// `GET /devices` index). Derive the roster public key from the locally unwrapped vault key and
+/// check the Ed25519 signature over the canonical bytes. The §7.4 comparison with the saved
+/// list is `saved_list::save_list` and `saved_list::store_signed_in`.
 fn verify_roster_signed(
     device_list: Option<&serde_json::Value>,
     signature_b64: Option<&str>,
     vault_key: &[u8; 32],
-    cached_counter: i64,
 ) -> Result<(SignedRoster, String), String> {
     let (Some(value), Some(sig_b64)) = (device_list, signature_b64) else {
         return Err("relay served no signed roster for this account".into());
@@ -5088,15 +5657,25 @@ fn verify_roster_signed(
     yapstack_crypto::sign::verify_roster(&pubk, &canonical, &sig).map_err(|_| {
         "roster signature verification FAILED — refusing hostile/forged roster".to_string()
     })?;
-    // §7.4 client anti-rollback: never accept a roster older than one already verified.
-    if (roster.counter as i64) < cached_counter {
-        return Err(format!(
-            "roster counter {} is older than the last verified counter {cached_counter} — rollback rejected",
-            roster.counter
-        ));
-    }
+    // Whether it is older than or different from the saved one is checked where it is saved
+    // (`saved_list`), against what is saved at that moment.
     let fp = sha256_fingerprint(&canonical);
     Ok((roster, fp))
+}
+
+/// The signed list must be for the account the relay signed this device in to. The saved list
+/// is looked up by that account, so a relay must not be able to name another one.
+/// The first list of an account is signed before the relay assigns the tenant, so it names
+/// the nil tenant (signup, below). Returns whether the list is that one.
+fn check_roster_names_account(roster: &SignedRoster, tenant_id: Uuid) -> Result<bool, String> {
+    let first = roster.counter == 0 && roster.tenant_id.is_nil();
+    if roster.tenant_id != tenant_id && !first {
+        return Err(
+            "The device list on your sync server belongs to another account. Nothing was saved."
+                .to_string(),
+        );
+    }
+    Ok(first)
 }
 
 /// Tamper check on a fetched roster (§5.4): the relay's plaintext `counter` column must
@@ -5114,39 +5693,6 @@ fn check_relay_counter_matches_signed(plaintext: i64, verified: u64) -> Result<(
     Ok(())
 }
 
-/// Re-anchor on the AUTHORITATIVE signed roster before authoring a new one (§5.4 approval,
-/// §5.7 removal; CRYPTO_SPEC §7.5 step 2 + §7.4 anti-rollback): GET + verify the current
-/// roster, hard-fail if the relay's plaintext counter disagrees with the signed one, then
-/// ratchet the anti-rollback floor forward to the verified counter and PERSIST it (session
-/// cache + per-account keychain anchor) BEFORE any mutation. Even if the caller aborts
-/// afterwards (target gone, PUT lost to a concurrent write) the floor has advanced, so a
-/// validly-signed OLDER roster can never be replayed against us. `verify_roster_signed`
-/// already proved the counter is >= our floor, so this only moves forward; `update_session`
-/// merges just the two roster fields under the lock (never clobbering a token the drain
-/// rotated during the round-trip). Returns the verified roster; its `counter` is the
-/// signature-bound value the caller bases `counter + 1` on — never the relay's plaintext.
-async fn reanchor_roster(
-    session: &mut Session,
-    vault_key: &[u8; 32],
-) -> Result<SignedRoster, String> {
-    let fetched = http_get_roster(session).await?;
-    let (prev_roster, prev_fp) = verify_roster_signed(
-        Some(&fetched.device_list),
-        Some(&fetched.signature),
-        vault_key,
-        session.roster_counter,
-    )?;
-    check_relay_counter_matches_signed(fetched.counter, prev_roster.counter)?;
-    let ratchet_counter = prev_roster.counter as i64;
-    let ratchet_fp = prev_fp;
-    *session = update_session(move |s| {
-        s.roster_counter = ratchet_counter;
-        s.roster_fingerprint = Some(ratchet_fp);
-    })?;
-    persist_account_anchor(session)?;
-    Ok(prev_roster)
-}
-
 /// Canonicalise and sign a roster with the vault-derived key (CRYPTO_SPEC §7.2), returning
 /// the JSON `device_list`, the base64 signature and the roster fingerprint (§7.5.5) that
 /// every upload path (signup, approval, removal, recovery re-bootstrap) sends and persists.
@@ -5160,6 +5706,53 @@ fn sign_roster_for_upload(
     let device_list_value =
         serde_json::to_value(roster).map_err(|e| format!("roster encode: {e}"))?;
     Ok((device_list_value, B64.encode(signature), roster_fp))
+}
+
+/// Plain names for the rows too big to push. Shown to the user, never logged.
+fn too_big_to_sync(conn: &Connection) -> Vec<String> {
+    let held = yapstack_sync::held::held_rows(conn).unwrap_or_else(|e| {
+        tracing::warn!("sync: couldn't read what is too big to sync: {e}");
+        Vec::new()
+    });
+    held.iter()
+        .map(|(table, id)| {
+            let (sql, prefix, unnamed) = match table.as_str() {
+                "sessions" => ("SELECT title FROM sessions WHERE id=?1", "", "A note"),
+                "notes" => (
+                    "SELECT s.title FROM notes x JOIN sessions s ON s.id=x.session_id WHERE x.id=?1",
+                    "",
+                    "A note",
+                ),
+                "note_versions" => (
+                    "SELECT s.title FROM note_versions x JOIN notes n ON n.id=x.note_id \
+                     JOIN sessions s ON s.id=n.session_id WHERE x.id=?1",
+                    "An earlier version of ",
+                    "An earlier version of a note",
+                ),
+                "segments" => (
+                    "SELECT s.title FROM segments x JOIN sessions s ON s.id=x.session_id WHERE x.id=?1",
+                    "The transcript of ",
+                    "A transcript",
+                ),
+                "chat_messages" => (
+                    "SELECT s.title FROM chat_messages x JOIN sessions s ON s.id=x.session_id \
+                     WHERE x.id=?1",
+                    "A chat message in ",
+                    "A chat message",
+                ),
+                "dictation_history" => return "A dictation".to_string(),
+                _ => return "Something in your library".to_string(),
+            };
+            let title = conn
+                .query_row(sql, [id], |r| r.get::<_, String>(0))
+                .unwrap_or_default();
+            // The title can be the part that is too big.
+            match title.trim().chars().take(60).collect::<String>() {
+                t if t.is_empty() => unnamed.to_string(),
+                t => format!("{prefix}“{t}”"),
+            }
+        })
+        .collect()
 }
 
 /// Drain health for a cycle with no relay error, given the stashed rows that failed to apply
@@ -5401,15 +5994,66 @@ async fn send_json<Resp: serde::de::DeserializeOwned>(
     resp.json::<Resp>().await.map_err(|e| e.to_string())
 }
 
+/// A relay ties this install to one account. Say so, instead of the refusal it sends for a
+/// second one. Creating an account can also get a bare 500 for that, which only means it when
+/// this install has had an account before.
+fn explain_second_account(error: String, creating: bool, had_account: bool) -> String {
+    if error.contains("already enrolled under a different account") {
+        "This device already has another account on this server. Sign in to that one, or use \
+         another server."
+            .to_string()
+    } else if creating && had_account && error.starts_with("relay error 500") {
+        "The server couldn't create the account. If this device already has one there, sign in \
+         to that one or use another server."
+            .to_string()
+    } else {
+        error
+    }
+}
+
 /// `GET /devices` with the session bearer (§7.5 step 3).
 async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> {
     let url = format!("{}/devices", base_url(&session.server_url));
-    send_json(
-        reqwest::Client::new()
-            .get(&url)
-            .bearer_auth(&session.bearer),
-    )
-    .await
+    // Limited: Turn off sync and the status poll wait on this.
+    send_json(relay_client().get(&url).bearer_auth(&session.bearer)).await
+}
+
+/// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
+const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
+
+/// [`http_get_devices`], first renewing an expired sign-in if sync is off. Once sync is on its
+/// drain does that, but a device can wait for approval much longer than an access token lasts.
+async fn devices_for_status(session: &Session) -> Result<DevicesResponse, String> {
+    if session.sync_enabled {
+        http_get_devices(session).await
+    } else {
+        devices_renewing(session).await
+    }
+}
+
+/// [`http_get_devices`], renewing the sign-in if it expired.
+async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
+    match http_get_devices(session).await {
+        Err(e) if e.starts_with("relay error 401") => {
+            let bearer = refresh_access_token().await.map_err(|e| match e {
+                RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
+                RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
+            })?;
+            // Someone may have signed in elsewhere while this waited. That token is only for
+            // the relay it came from.
+            let stayed =
+                |s: Session| same_account(&s, session) && s.server_url == session.server_url;
+            if !load_session()?.is_some_and(stayed) {
+                return Err("the sign-in changed meanwhile".to_string());
+            }
+            http_get_devices(&Session {
+                bearer,
+                ..session.clone()
+            })
+            .await
+        }
+        devices => devices,
+    }
 }
 
 /// `GET /devices/roster` with the session bearer (§7.5) — the authoritative signed roster
@@ -5517,10 +6161,9 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     let audio = AUDIO_LANE.get();
     let mut roster = Vec::new();
     let mut last_error = None;
-    let mut removed = false;
     let mut fingerprints: std::collections::HashMap<Uuid, String> =
         std::collections::HashMap::new();
-    match http_get_devices(session).await {
+    match devices_for_status(session).await {
         Ok(devs) => {
             // O3: once every device a refused raise named has updated or left, ask again now
             // rather than at the end of the backoff.
@@ -5528,13 +6171,11 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                 CAPABILITY_RESETS.request_raise_backoff_reset();
                 drain_wake().notify_one();
             }
+            note_if_removed(&devs.devices, session.client_id);
             for d in devs.devices {
                 // A REVOKED row (§15.D) is not a device tile: removed peers vanish from
                 // the list; a removed SELF is surfaced as a distinct flag instead.
                 if d.status == "revoked" {
-                    if d.client_id == session.client_id {
-                        removed = true;
-                    }
                     continue;
                 }
                 let pk = B64.decode(d.ed25519_pub.as_bytes()).unwrap_or_default();
@@ -5554,6 +6195,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                     } else {
                         Some(d.platform)
                     },
+                    last_seen: d.capability_seen_at,
                 });
             }
         }
@@ -5569,15 +6211,20 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     };
     // T024: read the drain's push-progress snapshot and, when the drain is healthy and a
     // backlog remains, surface a distinct `syncing` phase (the owner had no way to tell a
-    // push was in flight). auth_expired / blocked keep their T023 treatment (they take
+    // push was in flight). auth_expired / failing keep their T023 treatment (they take
     // precedence over syncing — an expired session is not "syncing").
     let progress = DRAIN_PROGRESS.get();
+    let removed = REMOVED.get();
     let (phase, last_error) = match DRAIN_HEALTH.get() {
+        // Being removed explains everything else that fails.
+        _ if removed => (connected_phase, None),
+        _ if last_error.as_deref() == Some(SIGN_IN_EXPIRED) => {
+            ("auth_expired".to_string(), last_error)
+        }
         DrainHealth::AuthExpired => (
             "auth_expired".to_string(),
             Some("Your session expired. Sign in again to resume sync.".to_string()),
         ),
-        DrainHealth::Blocked(msg) => (connected_phase, Some(msg)),
         // R3: a mid-session relay that became UNREACHABLE (typed transport `Network` error,
         // classified at the transport — no string parsing) surfaces as a distinct
         // `unreachable` phase. `deriveSyncDisplay` maps it to the amber "Can't reach relay"
@@ -5618,6 +6265,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
         last_success: progress.last_success,
         pull_behind: progress.pull_behind,
         crypto_quarantined: progress.crypto_quarantined,
+        too_big_to_sync: progress.too_big_to_sync,
         audio_upload_outstanding: audio.outstanding,
         audio_backfill_outstanding: audio.backfill_outstanding,
         audio_upload_failed: audio.failed,
@@ -5925,7 +6573,12 @@ fn live_db_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 /// must merge as changesets needs the CRR engine registered on its own connection and opens it
 /// itself. The busy timeout is best-effort — a failure to set it only costs retries.
 fn ad_hoc_conn(db: &Path) -> Result<rusqlite::Connection, String> {
-    let conn = rusqlite::Connection::open(db).map_err(|e| e.to_string())?;
+    // No CREATE: an empty file here would hide a library that boot recovery can still restore.
+    let conn = Connection::open_with_flags(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(|e| e.to_string())?;
     let _ = conn.busy_timeout(AD_HOC_BUSY_TIMEOUT);
     Ok(conn)
 }
@@ -5972,6 +6625,7 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
             last_success: None,
             pull_behind: 0,
             crypto_quarantined: 0,
+            too_big_to_sync: vec![],
             audio_upload_outstanding: 0,
             audio_backfill_outstanding: 0,
             audio_upload_failed: 0,
@@ -5988,54 +6642,109 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
     }
 }
 
+/// A device still PENDING approval (§7.5) does not turn on sync: the drain would push
+/// as an unapproved member, which is exactly what the ceremony exists to prevent. The
+/// Sync page reads the same device index and shows the waiting state instead of the
+/// control; this is the decision at the command boundary.
+async fn require_approved(session: &Session) -> Result<(), String> {
+    let devices = devices_for_status(session).await?;
+    let me = devices
+        .devices
+        .iter()
+        .find(|d| d.client_id == session.client_id);
+    match me {
+        Some(d) if d.status == "pending" => {
+            return Err(
+                "This device is still waiting for approval from one of your other devices."
+                    .to_string(),
+            );
+        }
+        Some(d) if d.status == "revoked" => {
+            return Err(
+                "This device was removed from the account on another device. Sign out, \
+                 then sign in again to request approval."
+                    .to_string(),
+            );
+        }
+        Some(_) => {}
+        // Not in the device index at all. Since A7 a recovery sign-in enrols the device
+        // and since A10 a sign-in without a valid proof binds no device at all, so the
+        // only ways here are a relay older than this app (it ignored the identity
+        // fields) or a device row that vanished. The relay refuses pushes and audio
+        // uploads from an unenrolled device, so turning sync on would only surface a
+        // permanent error; say so instead.
+        None => {
+            return Err(
+                "The relay doesn't list this device, so it can't sync yet. This usually \
+                 means the app or the relay needs updating; sign out and sign in again \
+                 once both are current."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// What turning on sync would leave behind (see [`account_switch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSwitchDto {
+    /// Recordings in this library whose audio isn't on this device, so they stay with the old
+    /// account. `None` when they can't be counted.
+    recordings_left: Option<u64>,
+}
+
+/// The switch that turning on sync for `tenant` would make, or `None` when this library isn't
+/// synced with another account. Reads only; [`reconcile_account_binding`] makes the switch.
+fn account_switch(live_db: &Path, tenant: Uuid) -> Result<Option<AccountSwitchDto>, String> {
+    let conn = ad_hoc_conn(live_db)?;
+    if !schema::table_exists(&conn, "_yapstack_sync_meta").map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let bound = state::get_meta(&conn, K_BOUND_TENANT).map_err(|e| e.to_string())?;
+    if bound.is_none_or(|b| b == tenant.to_string()) {
+        return Ok(None);
+    }
+    let cache_dir = fetch_cache_dir(live_db);
+    // `downloaded_parts` reads an unreadable folder as empty, which would count too many.
+    let readable = !cache_dir.exists() || std::fs::read_dir(&cache_dir).is_ok();
+    let recordings_left = readable
+        .then(|| {
+            let downloaded = yapstack_sync::audio::downloaded_parts(&cache_dir);
+            yapstack_sync::audio::recordings_not_here(&conn, &downloaded)
+                .inspect_err(|e| tracing::warn!("sync: counting recordings to leave behind: {e}"))
+                .ok()
+        })
+        .flatten();
+    Ok(Some(AccountSwitchDto { recordings_left }))
+}
+
+/// Ask before `sync_enable`: what the old account keeps if this device switches to the
+/// signed-in one. `None` when turning on sync isn't a switch.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_account_switch(
+    app: tauri::AppHandle,
+) -> Result<Option<AccountSwitchDto>, String> {
+    let session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    let db_path = live_db_path(&app)?;
+    tokio::task::spawn_blocking(move || account_switch(&db_path, session.tenant_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_enable(
     app: tauri::AppHandle,
     runtime: State<'_, SyncRuntimeState>,
 ) -> Result<SyncStatusDto, String> {
-    let mut session = load_session()?.ok_or_else(|| "Sign in before enabling sync.".to_string())?;
+    let runtime = runtime.inner().clone();
+    let stops_seen = runtime.lock().unwrap_or_else(|e| e.into_inner()).stops;
+    let session = load_session()?.ok_or_else(|| "Sign in before enabling sync.".to_string())?;
 
-    // A device still PENDING approval (§7.5) does not turn on sync: the drain would push
-    // as an unapproved member, which is exactly what the ceremony exists to prevent. The
-    // Sync page reads the same device index and shows the waiting state instead of the
-    // control; this is the decision at the command boundary.
     if !session.sync_enabled {
-        let devices = http_get_devices(&session).await?;
-        let me = devices
-            .devices
-            .iter()
-            .find(|d| d.client_id == session.client_id);
-        match me {
-            Some(d) if d.status == "pending" => {
-                return Err(
-                    "This device is still waiting for approval from one of your other devices."
-                        .to_string(),
-                );
-            }
-            Some(d) if d.status == "revoked" => {
-                return Err(
-                    "This device was removed from the account on another device. Sign out, \
-                     then sign in again to request approval."
-                        .to_string(),
-                );
-            }
-            Some(_) => {}
-            // Not in the device index at all. Since A7 a recovery sign-in enrols the device
-            // and since A10 a sign-in without a valid proof binds no device at all, so the
-            // only ways here are a relay older than this app (it ignored the identity
-            // fields) or a device row that vanished. The relay refuses pushes and audio
-            // uploads from an unenrolled device, so turning sync on would only surface a
-            // permanent error; say so instead.
-            None => {
-                return Err(
-                    "The relay doesn't list this device, so it can't sync yet. This usually \
-                     means the app or the relay needs updating; sign out and sign in again \
-                     once both are current."
-                        .to_string(),
-                );
-            }
-        }
+        require_approved(&session).await?;
     }
 
     let db_path = live_db_path(&app)?;
@@ -6047,55 +6756,50 @@ pub async fn sync_enable(
 
     // A3 cutover: turn the LIVE yapstack.db INTO the CRR database (backup kept), so the
     // drain captures every UI write. Runs on a blocking thread (VACUUM/checkpoint/rename).
-    // Item 1: reconcile the DB's account binding on the SAME blocking task, OUTSIDE the
-    // `live_is_crr_prepared` idempotency gate — an account SWITCH (or first bind) resets the
-    // watermarks + outbox before the drain starts; a same-account re-enable is a no-op.
-    {
-        let live = db_path.clone();
-        let tenant = session.tenant_id;
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            perform_cutover(&live, &db_service)?;
-            reconcile_account_binding(&live, tenant)?;
-            Ok(())
+    //
+    // Then, unless sync was stopped or the account changed meanwhile, bind the library to the
+    // account (a SWITCH or first bind resets the watermarks + outbox before the drain starts; a
+    // same-account re-enable is a no-op), start the drain on its own thread and record it.
+    let session = tokio::task::spawn_blocking(move || -> Result<Session, String> {
+        perform_cutover(&db_path, &db_service)?;
+        start_unless_stopped(&runtime, stops_seen, || {
+            // Read again: the tokens may have been renewed since.
+            let current = load_session()?
+                .filter(|s| same_account(s, &session))
+                .ok_or_else(|| STOPPED_MEANWHILE.to_string())?;
+            reconcile_account_binding(&db_path, current.tenant_id)?;
+            let app_audio = app_audio_dir(&app);
+            let mut drain = spawn_drain(
+                applied_announcer(app),
+                app_audio,
+                db_path,
+                current.server_url.clone(),
+                current.bearer.clone(),
+                current.vault_key()?,
+                current.epoch,
+                current.tenant_id,
+                current.client_id,
+            )?;
+            match update_session(|s| s.sync_enabled = true) {
+                Ok(session) => Ok((drain, session)),
+                Err(e) => {
+                    drain.stop();
+                    Err(e)
+                }
+            }
         })
-        .await
-        .map_err(|e| e.to_string())??;
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
-    // Deliverable A: start the drain on its dedicated thread — now on the LIVE CRR DB.
-    let vault_key = session.vault_key()?;
-    let handle = spawn_drain(
-        app.clone(),
-        db_path.clone(),
-        session.server_url.clone(),
-        session.bearer.clone(),
-        vault_key,
-        session.epoch,
-        session.tenant_id,
-        session.client_id,
-    )?;
-    // Install the new drain, then stop the previous one OFF the async task (item 3):
-    // `DrainHandle::stop()` JOINS background lanes, which must never block the Tauri event loop.
-    let prev = {
-        let mut guard = runtime
-            .lock()
-            .map_err(|_| "runtime lock poisoned".to_string())?;
-        let prev = guard.take();
-        *guard = Some(handle);
-        prev
-    };
-    if let Some(mut prev) = prev {
-        tokio::task::spawn_blocking(move || prev.stop())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-
-    session.sync_enabled = true;
-    store_session(&session)?;
     // Item 1: refresh the per-account anchor (survives sign-out) with this account's current
     // tenant binding + anti-substitution baselines.
     persist_account_anchor(&session)?;
     Ok(build_status_dto(&session).await)
+}
+
+fn same_account(a: &Session, b: &Session) -> bool {
+    a.tenant_id == b.tenant_id && a.client_id == b.client_id
 }
 
 /// Sign out. ASYNC (item 3) so `DrainHandle::stop()` — which JOINS the audio/SSE/kick lanes —
@@ -6107,13 +6811,10 @@ pub async fn sync_enable(
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_sign_out(runtime: State<'_, SyncRuntimeState>) -> Result<(), String> {
-    let handle = runtime.lock().ok().and_then(|mut g| g.take());
-    if let Some(mut handle) = handle {
-        tokio::task::spawn_blocking(move || handle.stop())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    clear_session()
+    let runtime = runtime.inner().clone();
+    tokio::task::spawn_blocking(move || stop_sync(&runtime, clear_session))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Remove another device from the account (SYNC_SPEC §15.D). The human chose the device by
@@ -6136,7 +6837,7 @@ pub async fn sync_remove_device(
     let salt_b64 = session
         .salt_enc_b64
         .clone()
-        .ok_or_else(|| "This session has no cached salt — sign in again first.".to_string())?;
+        .ok_or_else(|| "Sign in again first.".to_string())?;
     let salt_enc = B64
         .decode(salt_b64.as_bytes())
         .map_err(|_| "corrupt cached salt".to_string())?;
@@ -6164,7 +6865,7 @@ pub async fn sync_remove_device(
                     .unwrap_or(false)
             })
             .cloned()
-            .ok_or_else(|| "No device with that fingerprint is in the device list.".to_string())?;
+            .ok_or_else(|| "That device isn't on this account anymore.".to_string())?;
         if target.client_id == session.client_id {
             return Err("You can't remove the device you're using. Sign out instead.".to_string());
         }
@@ -6200,18 +6901,13 @@ pub async fn sync_remove_device(
         .await
         .map_err(|e| {
             if e.starts_with("relay error 401") {
-                "The password is incorrect.".to_string()
+                "That password is wrong.".to_string()
             } else {
                 e
             }
         })? {
             RosterPutOutcome::Ok(_) => {
-                let (c, fp) = (new_counter, roster_fp);
-                session = update_session(move |s| {
-                    s.roster_counter = c;
-                    s.roster_fingerprint = Some(fp);
-                })?;
-                persist_account_anchor(&session)?;
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
                 break;
             }
             RosterPutOutcome::Conflict if attempts < 2 => continue,
@@ -6236,28 +6932,49 @@ pub async fn sync_remove_device(
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_disable(runtime: State<'_, SyncRuntimeState>) -> Result<SyncStatusDto, String> {
-    let handle = runtime.lock().ok().and_then(|mut g| g.take());
-    if let Some(mut handle) = handle {
-        tokio::task::spawn_blocking(move || handle.stop())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    // Clear the lanes' published state so the next status poll does not show a stale
-    // backlog or health from the drain that just stopped.
-    reset_published_lane_state(None);
-    let session = update_session(|s| s.sync_enabled = false)?;
+    let runtime = runtime.inner().clone();
+    let session = tokio::task::spawn_blocking(move || {
+        stop_sync(&runtime, || {
+            // Clear the lanes' published state so the next status poll does not show a stale
+            // backlog or health from the drain that just stopped.
+            reset_published_lane_state(None);
+            update_session(|s| s.sync_enabled = false)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(build_status_dto(&session).await)
 }
 
-/// Explicitly forget an account (item 1): clears its per-account anchor — the tenant binding
-/// and §3.2-C3 / §7.4 anti-substitution baselines that routine sign-out preserves. After this,
-/// the next sign-in for this account is treated as a first-time (TOFU) device. Distinct from
-/// `sync_sign_out`, which keeps the anchor. UI wiring (a "Forget this account" action) is out
-/// of prototype scope; the command + logic are implemented here and registered in lib.rs.
+/// "Forget this account on this device", after the relay seems to have been set up again: the
+/// salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten: a
+/// first list, or one of the same tenant (or salt, with a password), is still compared with
+/// the saved list, and a list that brings back a removed device always needs the restore
+/// prompt (`saved_list::store_signed_in`). Distinct from `sync_sign_out`, which keeps the
+/// anchor as it is.
 #[tauri::command]
 #[specta::specta]
 pub fn sync_forget_account(server_url: String, email: String) -> Result<(), String> {
-    clear_account_anchor(&base_url(&server_url), &email)
+    forget_account_anchor(&server_url, &email)
+}
+
+/// After a sign-in was refused because the server's device list is older than or different
+/// from the saved one, the person can say they restored the server from a backup. The next
+/// sign-in to that account then takes exactly that list and saves it as the account's only
+/// baseline. Any other list is still compared as before. A list that brings back a device
+/// this install saw removed needs `bring_back_removed` (CRYPTO_SPEC §7.4 exception).
+#[tauri::command]
+#[specta::specta]
+pub fn sync_accept_device_list(bring_back_removed: bool) -> Result<(), String> {
+    accept_refused_list(bring_back_removed)
+}
+
+/// The device list the last sign-in was refused for, compared with the one this device saved:
+/// which devices are new and which come back after they were removed. `None` if there is none.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_refused_device_list() -> Option<RefusedDeviceListDto> {
+    refused_device_list()
 }
 
 /// S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
@@ -6279,19 +6996,11 @@ pub fn audio_enqueue_session(app: tauri::AppHandle, session_id: String) -> Resul
     let conn = ad_hoc_conn(&db_path)?;
     yapstack_sync::audio::ensure_queue_table(&conn).map_err(|e| e.to_string())?;
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, file_path FROM session_audio_parts \
-             WHERE session_id = ?1 AND file_path IS NOT NULL AND file_path <> ''",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([&session_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(|e| e.to_string())?;
-    let parts: Vec<(String, String)> = rows.filter_map(Result::ok).collect();
-    drop(stmt);
+    let parts = own_session_parts(
+        &conn,
+        &recording_dirs(app_audio_dir(&app).as_deref(), &conn),
+        &session_id,
+    )?;
 
     let mut enqueued = 0u32;
     for (part_id, file_path) in parts {
@@ -6371,15 +7080,13 @@ pub fn audio_enqueue_dictation(app: tauri::AppHandle, dictation_id: String) -> R
     let db_path = live_db_path(&app)?;
     let conn = ad_hoc_conn(&db_path)?;
     yapstack_sync::audio::ensure_queue_table(&conn).map_err(|e| e.to_string())?;
-    let wav: Option<String> = conn
-        .query_row(
-            "SELECT wav_file_path FROM dictation_history \
-             WHERE id = ?1 AND wav_file_path IS NOT NULL AND wav_file_path <> ''",
-            [&dictation_id],
-            |r| r.get(0),
-        )
-        .ok();
-    let Some(wav) = wav else { return Ok(0) };
+    let Some(wav) = own_dictation_recording(
+        &conn,
+        &recording_dirs(app_audio_dir(&app).as_deref(), &conn),
+        &dictation_id,
+    ) else {
+        return Ok(0);
+    };
     // session_id == part_id (self): dictation has no owning session.
     match yapstack_sync::audio::enqueue_on_save(&conn, &dictation_id, &wav, &dictation_id) {
         Ok(true) => Ok(1),
@@ -6624,8 +7331,8 @@ pub fn audio_prepare_part(
     };
     drop(conn);
 
+    let cache_path = fetch_cache_path(&db_path, &part_id, &ext)?;
     let cache_dir = fetch_cache_dir(&db_path);
-    let cache_path = cache_dir.join(format!("{part_id}.{ext}"));
 
     // D2 step 1: a present cache file wins outright. Register the cache dir as trusted so the
     // audio-stream:// handler serves it, then hand back the path.
@@ -6797,15 +7504,22 @@ pub fn audio_cache_stats(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, St
 /// in-flight downloads (a sibling dir this command doesn't touch), never in-cache-dir
 /// decrypt temps, and never a file whose part has a live fetch slot (in-flight or
 /// unobserved-terminal — the simplest rule that can't corrupt a running fetch). Source
-/// audio is untouched by construction (the cache dir only ever holds fetched copies).
+/// audio is untouched by construction (the cache dir only ever holds fetched copies). A copy
+/// still to be uploaded, after a switch to another account, stays too.
 /// Returns the remaining footprint (what the skips kept).
 #[tauri::command]
 #[specta::specta]
 pub fn audio_cache_clear(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, String> {
-    let db_path = live_db_path(&app)?;
-    let cache_dir = fetch_cache_dir(&db_path);
-    let _removed =
-        yapstack_sync::audio::cache_clear(&cache_dir, |part| fetch_registry().is_active(part));
+    clear_downloads(&live_db_path(&app)?)
+}
+
+fn clear_downloads(db_path: &Path) -> Result<AudioCacheStatsDto, String> {
+    let cache_dir = fetch_cache_dir(db_path);
+    let to_upload =
+        yapstack_sync::audio::parts_to_upload(&ad_hoc_conn(db_path)?).map_err(|e| e.to_string())?;
+    let _removed = yapstack_sync::audio::cache_clear(&cache_dir, |part| {
+        fetch_registry().is_active(part) || to_upload.contains(part)
+    });
     let s = yapstack_sync::audio::cache_stats(&cache_dir);
     Ok(AudioCacheStatsDto {
         bytes: s.bytes,
@@ -6856,6 +7570,7 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     // §7.1 device identity (persistent, survives sign-out) + §7.5 first-device self-enrolled
     // roster (counter 0, epoch 0). Sourcing from the identity entry means a re-login on this
     // same install later presents the SAME client_id and is recognised, not re-enrolled.
+    let had_account = load_identity()?.is_some();
     let (dev_seed, client_id) = load_or_create_device_identity()?;
     let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
     let dev_pub_b64 = B64.encode(dev_pub);
@@ -6900,7 +7615,9 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     };
 
     let url = format!("{server_url}/auth/signup");
-    let tokens: TokenResponse = send_json(reqwest::Client::new().post(&url).json(&body)).await?;
+    let tokens: TokenResponse = send_json(reqwest::Client::new().post(&url).json(&body))
+        .await
+        .map_err(|e| explain_second_account(e, true, had_account))?;
 
     let device_fingerprint = sha256_fingerprint(&dev_pub);
     let session = Session {
@@ -6920,8 +7637,8 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
         roster_fingerprint: Some(roster_fp),
     };
     store_session(&session)?;
-    // Item 1: anchor this account (survives sign-out) so a later sign-in stays a known device.
-    persist_account_anchor(&session)?;
+    // A new account: its anchor replaces any that this address and email had before.
+    replace_account_anchor(&session, &roster)?;
 
     // The recovery code is displayed once and never persisted (§6.1). base32, ungrouped;
     // the UI groups it 8×4.
@@ -6954,22 +7671,7 @@ pub async fn sync_login_begin(
     // §3.2-C3: on a known device, a changed salt is a tamper/downgrade signal. Item 1: read the
     // baseline salt from the PER-ACCOUNT ANCHOR (survives sign-out) first, falling back to the
     // live session — so a routine sign-out no longer reverts a known device to silent TOFU.
-    let baseline_salt_b64 = load_account_anchor(&server_url, &email)?
-        .and_then(|a| a.salt_enc_b64)
-        .or_else(|| {
-            load_session()
-                .ok()
-                .flatten()
-                .filter(|s| s.server_url == server_url && s.email.eq_ignore_ascii_case(&email))
-                .and_then(|s| s.salt_enc_b64)
-        });
-    let salt_mismatch = match baseline_salt_b64 {
-        Some(cached_b64) => B64
-            .decode(cached_b64.as_bytes())
-            .map(|cached| cached != served_salt)
-            .unwrap_or(false),
-        None => false, // first-time device: TOFU-accept the served salt (§3.2).
-    };
+    let salt_mismatch = salt_is_unexpected(&server_url, &email, &served_salt)?;
 
     // A10: the relay MUST issue a nonce. Fail closed — a relay (or a relay-in-the-middle)
     // that omits it would otherwise silently downgrade this sign-in to a device-less token
@@ -7011,19 +7713,6 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
     let (dev_seed, client_id) = load_or_create_device_identity()?;
     let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
 
-    // Item 1: the §7.4 anti-rollback floor comes from the PER-ACCOUNT ANCHOR (survives sign-out)
-    // first, falling back to the live session — so sign-out no longer resets a known device's
-    // counter baseline to -1 (which would silently accept a rolled-back roster).
-    let cached_counter = load_account_anchor(&pending.server_url, &pending.email)?
-        .map(|a| a.roster_counter)
-        .or_else(|| {
-            load_session().ok().flatten().and_then(|s| {
-                (s.server_url == pending.server_url && s.email.eq_ignore_ascii_case(&pending.email))
-                    .then_some(s.roster_counter)
-            })
-        })
-        .unwrap_or(-1);
-
     // A10 proof of possession over the login/begin nonce (device key, never the vault key).
     // A nonce older than ~4 min (the user paused on the password field) is refreshed
     // transparently — re-running begin with the C3 salt check against the salt we already
@@ -7061,11 +7750,12 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
             continue;
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            return Err("Incorrect password.".to_string());
+            return Err("That password is wrong.".to_string());
         }
         if !status.is_success() {
             let body = sent.text().await.unwrap_or_default();
-            return Err(format!("relay error {}: {}", status.as_u16(), body.trim()));
+            let error = format!("relay error {}: {}", status.as_u16(), body.trim());
+            return Err(explain_second_account(error, false, true));
         }
         break sent.json().await.map_err(|e| e.to_string())?;
     };
@@ -7076,13 +7766,14 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
     let vault_key = unwrap_vault_key(&master_key, &wrapped_pw, WRAP_VAULT_PW_DOMAIN)?;
 
     // §7.5 step 2: verify the roster with the vault-derived key we just unwrapped.
-    let (epoch, counter, this_active, roster_fp) = verify_and_inspect_roster(
+    let (roster, roster_fp) = verify_roster_signed(
         resp.device_list.as_ref(),
         resp.signature.as_deref(),
         &vault_key,
-        client_id,
-        cached_counter,
     )?;
+    let first_list = check_roster_names_account(&roster, resp.tenant_id)?;
+    let (epoch, counter) = (roster.vault_key_epoch, roster.counter);
+    let this_active = roster.devices.iter().any(|d| d.client_id == client_id);
 
     let served_salt = B64
         .decode(resp.salt_enc.as_bytes())
@@ -7099,17 +7790,20 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
         device_fingerprint: Some(device_fingerprint),
         // A newly-enrolled device is PENDING (not yet a roster member) and must not run
         // the drain until approved; keep sync disabled until this device is active.
-        sync_enabled: false,
+        sync_enabled: keeps_sync_on(
+            load_session()?.as_ref(),
+            resp.tenant_id,
+            client_id,
+            this_active,
+        ),
         client_id,
         device_sk_b64: B64.encode(dev_seed),
         salt_enc_b64: Some(B64.encode(served_salt)),
         roster_counter: counter as i64,
         roster_fingerprint: Some(roster_fp),
     };
-    store_session(&session)?;
-    // Item 1: anchor this account so its §3.2-C3 salt + §7.4 counter baselines survive sign-out.
-    persist_account_anchor(&session)?;
-    let _ = this_active; // active-vs-pending is surfaced via the roster in the status DTO.
+    // Compared with what this install saved for the account, and saved with its anchor.
+    store_signed_in(&session, &roster, first_list)?;
     Ok(build_status_dto(&session).await)
 }
 
@@ -7168,50 +7862,19 @@ pub async fn sync_recover(
             nonce: nonce_b64,
             proof: proof_b64,
         }))
-        .await?;
+        .await
+        .map_err(|e| explain_second_account(e, false, true))?;
 
     let wrapped_rec = B64
         .decode(resp.wrapped_vault_key_recovery.as_bytes())
         .map_err(|_| "wrapped_vault_key_recovery: invalid base64".to_string())?;
     let vault_key = unwrap_vault_key(&recovery_key, &wrapped_rec, WRAP_VAULT_REC_DOMAIN)?;
-    // §7.4 anti-rollback floor from the per-account anchor (survives sign-out) first,
-    // falling back to the live session.
-    let anchor = load_account_anchor(&server_url, &email)?;
-    let cached_counter = anchor
-        .as_ref()
-        .map(|a| a.roster_counter)
-        .or_else(|| {
-            load_session().ok().flatten().and_then(|s| {
-                (s.server_url == server_url && s.email.eq_ignore_ascii_case(&email))
-                    .then_some(s.roster_counter)
-            })
-        })
-        .unwrap_or(-1);
-
     let (prev_roster, prev_fp) = verify_roster_signed(
         resp.device_list.as_ref(),
         resp.signature.as_deref(),
         &vault_key,
-        cached_counter,
     )?;
-    // A7 honesty: a recovering device that has never seen this account is TOFU-grade —
-    // it cannot tell a stale-but-validly-signed roster from the live one (§7.4 C2). When
-    // this install DOES hold an anchor for the account, a served roster at the SAME counter
-    // with a DIFFERENT fingerprint is a substitution, not a refresh: refuse to sign on it.
-    if let Some(anchor) = anchor.as_ref() {
-        if anchor.roster_counter == prev_roster.counter as i64 {
-            if let Some(known_fp) = anchor.roster_fingerprint.as_deref() {
-                if known_fp != prev_fp {
-                    return Err(
-                        "The device list the relay served does not match the one this \
-                         device last verified at the same version — refusing to continue \
-                         (possible tamper)."
-                            .to_string(),
-                    );
-                }
-            }
-        }
-    }
+    let first_list = check_roster_names_account(&prev_roster, resp.tenant_id)?;
     let epoch = prev_roster.vault_key_epoch;
     let already_member = prev_roster.devices.iter().any(|d| d.client_id == client_id);
 
@@ -7227,7 +7890,12 @@ pub async fn sync_recover(
         bearer: resp.access_token,
         refresh_token: Some(resp.refresh_token),
         device_fingerprint: Some(sha256_fingerprint(&dev_pub)),
-        sync_enabled: false,
+        sync_enabled: keeps_sync_on(
+            load_session()?.as_ref(),
+            resp.tenant_id,
+            client_id,
+            already_member,
+        ),
         client_id,
         device_sk_b64: B64.encode(dev_seed),
         salt_enc_b64: Some(B64.encode(served_salt)),
@@ -7239,8 +7907,7 @@ pub async fn sync_recover(
     // self-admission below cannot complete (an older relay that enrols nothing, a
     // concurrent approval) the user is signed in and the honest state shows — pending
     // (wizard approval step) or "not enrolled" (`sync_enable`).
-    store_session(&session)?;
-    persist_account_anchor(&session)?;
+    store_signed_in(&session, &prev_roster, first_list)?;
 
     // A7 recovery re-bootstrap: if this device is not a roster member, admit it ourselves.
     // The verified membership is carried forward verbatim (no eviction), this device is
@@ -7302,12 +7969,7 @@ pub async fn sync_recover(
         .await;
         match put {
             Ok(RosterPutOutcome::Ok(_)) => {
-                let (c, fp) = (new_counter, roster_fp.clone());
-                session = update_session(move |s| {
-                    s.roster_counter = c;
-                    s.roster_fingerprint = Some(fp);
-                })?;
-                persist_account_anchor(&session)?;
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
             }
             Ok(RosterPutOutcome::Conflict) => {
                 return Err(
@@ -7348,7 +8010,7 @@ pub async fn sync_change_password(
     let salt_b64 = session
         .salt_enc_b64
         .clone()
-        .ok_or_else(|| "This session has no cached salt — sign in again first.".to_string())?;
+        .ok_or_else(|| "Sign in again first.".to_string())?;
     let salt_enc = B64
         .decode(salt_b64.as_bytes())
         .map_err(|_| "corrupt cached salt".to_string())?;
@@ -7404,7 +8066,7 @@ pub async fn sync_change_password(
     let status = resp.status();
     match status {
         reqwest::StatusCode::UNAUTHORIZED if current_auth_key.is_some() => {
-            Err("The current password is incorrect.".to_string())
+            Err("The current password is wrong.".to_string())
         }
         reqwest::StatusCode::UNAUTHORIZED => Err(
             "The 15-minute window after a recovery sign-in has passed. Sign in with your \
@@ -7460,7 +8122,9 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
                         .map(|pk| sha256_fingerprint(&pk) == fingerprint)
                         .unwrap_or(false)
             })
-            .ok_or_else(|| "No pending device with that fingerprint.".to_string())?;
+            .ok_or_else(|| {
+                "That device's request is gone. It may have been approved or cancelled.".to_string()
+            })?;
 
         // Membership = verified previous roster carried forward + the verified target,
         // hard-failing on any relay-reported key substitution for an existing member (f).
@@ -7495,11 +8159,9 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
 
         match outcome {
             RosterPutOutcome::Ok(_resp) => {
-                // Persist the LOCALLY-SIGNED counter we just authored (verified_counter + 1) — never
-                // the relay's echoed `resp.counter`. A relay that returns 200 with a bogus (lower)
-                // counter must not be able to lower our anti-rollback floor.
-                session.roster_counter = new_counter;
-                session.roster_fingerprint = Some(roster_fp);
+                // Save the counter this device signed (verified_counter + 1), never the relay's
+                // echoed `resp.counter`, and never below what is saved by then.
+                save_uploaded_list(&mut session, &roster, &roster_fp)?;
                 break;
             }
             // (e) A concurrent approval advanced the counter after our re-anchor. Retry
@@ -7513,25 +8175,12 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
         }
     }
 
-    // Item 4: field-merge write. `sync_approve_device` OWNS only {roster_counter,
-    // roster_fingerprint}; it captured `session` at entry and then did two network round-trips,
-    // during which the drain may have rotated {bearer, refresh_token} and persisted them. A
-    // whole-record `store_session(&session)` would clobber those rotated tokens (→ next drain
-    // presents a spent refresh token → family revoked → AuthExpired). `update_session` re-reads
-    // the current session under the lock and merges only our two fields — the approved counter
-    // and fingerprint the loop already parked on the captured `session`.
-    let approved_counter = session.roster_counter;
-    let approved_fp = session.roster_fingerprint.clone();
-    let session = update_session(move |s| {
-        s.roster_counter = approved_counter;
-        s.roster_fingerprint = approved_fp;
-    })?;
-    // Refresh the per-account keychain anchor so the §7.4 counter floor advances with the
-    // approval; otherwise a later account-switch reset would revive the stale pre-approval
-    // counter as the anti-rollback floor.
-    persist_account_anchor(&session)?;
     Ok(build_status_dto(&session).await)
 }
+
+#[cfg(test)]
+#[path = "sync_device_list_tests.rs"]
+mod device_list_tests;
 
 #[cfg(test)]
 mod tests {
@@ -7560,6 +8209,10 @@ mod tests {
     }
 
     use super::*;
+
+    /// The signed-in session is one slot for the whole process, and so are the lanes. Tests
+    /// that fill the slot or run the lanes hold this.
+    pub(super) static SESSION_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
     fn applied_event_emitted_only_when_peer_rows_merged() {
@@ -7879,8 +8532,12 @@ mod tests {
     #[test]
     fn an_sse_wake_alone_requests_no_capability_reset() {
         // O3 as amended: only the relay's levels, the roster and a local removal reset the
-        // backoff. Nothing in the tests requests a reset of the process-wide flags, so any
-        // pending flag here came from the wakes.
+        // backoff. Removing a device does, and the command tests that remove one hold the
+        // session slot, so with it held and the flag cleared any pending flag came from the wakes.
+        let _slot = SESSION_SLOT.blocking_lock();
+        CAPABILITY_RESETS
+            .raise_backoff
+            .store(false, Ordering::SeqCst);
         for seq in [i64::MAX, 0, 1] {
             on_sse_wake(seq);
         }
@@ -8002,6 +8659,30 @@ mod tests {
     }
 
     #[test]
+    fn the_known_relay_tip_drops_only_after_a_clean_pull() {
+        let report = |server_max, pull_failed: bool| outbox::DrainReport {
+            server_max,
+            pull_error: pull_failed.then(|| yapstack_sync::SyncError::Transport("test".into())),
+            ..Default::default()
+        };
+        // A relay restored from a backup has a lower tip; keeping the old one would show
+        // "catching up" for good.
+        assert_eq!(
+            relay_tip_after(Some(100), &report(Some(83), false)),
+            Some(83)
+        );
+        assert_eq!(
+            relay_tip_after(Some(100), &report(Some(83), true)),
+            Some(100)
+        );
+        assert_eq!(relay_tip_after(Some(100), &report(None, true)), Some(100));
+        assert_eq!(
+            relay_tip_after(Some(100), &report(Some(101), true)),
+            Some(101)
+        );
+    }
+
+    #[test]
     fn invalidate_session_credentials_drops_tokens_keeps_identity() {
         // R3 (HIGH): a terminal refresh failure strips ONLY the spent tokens — the session
         // record (so the AuthExpired "sign in again" surface still renders) and the device
@@ -8034,6 +8715,84 @@ mod tests {
         assert_eq!(stripped.device_sk_b64, B64.encode([7u8; 32]));
         assert!(stripped.sync_enabled);
         assert_eq!(stripped.vault_key_b64, B64.encode([1u8; 32]));
+
+        // Signing in again keeps sync on only for the same account and an approved device.
+        let (tenant, client) = (stripped.tenant_id, stripped.client_id);
+        assert!(keeps_sync_on(Some(&stripped), tenant, client, true));
+        assert!(!keeps_sync_on(Some(&stripped), tenant, client, false));
+        assert!(!keeps_sync_on(
+            Some(&stripped),
+            Uuid::from_u128(10),
+            client,
+            true
+        ));
+        assert!(!keeps_sync_on(None, tenant, client, true));
+        let mut off = stripped;
+        off.sync_enabled = false;
+        assert!(!keeps_sync_on(Some(&off), tenant, client, true));
+    }
+
+    /// A relay that accepts and never answers holds none of the requests that use
+    /// `relay_client`: the token refresh (retry next cycle, never a sign-out), the device list
+    /// that Turn off sync and the status poll wait on, and the SSE stream.
+    #[test]
+    fn a_silent_relay_holds_none_of_the_loops_requests() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
+        TEST_RELAY_LIMITS.with(|l| {
+            l.set(Some(yapstack_sync::transport::Timeouts {
+                connect: Duration::from_millis(500),
+                read: Duration::from_millis(400),
+                upload_idle: Duration::from_millis(400),
+            }));
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let limit = Duration::from_secs(20);
+        let started = std::time::Instant::now();
+        rt.block_on(async {
+            let url = format!("{base}/auth/refresh");
+            let refresh = tokio::time::timeout(
+                limit,
+                post_refresh(&url, "a-refresh-token".into(), Duration::from_secs(60)),
+            )
+            .await
+            .expect("the refresh waited without a limit");
+            assert!(matches!(refresh, Err(RefreshFailure::Network(_))));
+
+            let session = Session {
+                server_url: base.clone(),
+                email: "a@b.com".into(),
+                vault_key_b64: String::new(),
+                epoch: 0,
+                tenant_id: Uuid::nil(),
+                bearer: "t".into(),
+                refresh_token: None,
+                device_fingerprint: None,
+                sync_enabled: true,
+                client_id: Uuid::nil(),
+                device_sk_b64: String::new(),
+                salt_enc_b64: None,
+                roster_counter: 0,
+                roster_fingerprint: None,
+            };
+            let devices = tokio::time::timeout(limit, http_get_devices(&session))
+                .await
+                .expect("the device list waited without a limit");
+            assert!(devices.is_err());
+
+            let stream = tokio::time::timeout(limit, subscribe_wakeups(&base, "t", |_| {}))
+                .await
+                .expect("the stream waited without a limit");
+            assert!(stream.is_err());
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
@@ -8145,36 +8904,16 @@ mod tests {
         let sig = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
         let value = serde_json::to_value(&roster).unwrap();
 
-        let (epoch, counter, active, _fp) = verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &vault_key,
-            Uuid::from_u128(1),
-            -1,
-        )
-        .unwrap();
-        assert_eq!((epoch, counter, active), (0, 0, true));
+        let (verified, _fp) =
+            verify_roster_signed(Some(&value), Some(&B64.encode(sig)), &vault_key).unwrap();
+        assert_eq!((verified.vault_key_epoch, verified.counter), (0, 0));
+        assert!(verified
+            .devices
+            .iter()
+            .any(|d| d.client_id == Uuid::from_u128(1)));
 
         // Wrong vault key → verification fails.
-        assert!(verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &[4u8; 32],
-            Uuid::from_u128(1),
-            -1,
-        )
-        .is_err());
-
-        // A device not in the roster is reported inactive (pending).
-        let (_, _, active2, _) = verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &vault_key,
-            Uuid::from_u128(999),
-            -1,
-        )
-        .unwrap();
-        assert!(!active2);
+        assert!(verify_roster_signed(Some(&value), Some(&B64.encode(sig)), &[4u8; 32]).is_err());
     }
 
     #[test]
@@ -8532,11 +9271,11 @@ mod tests {
     }
 
     /// Build a live DB through the REAL db_service migration runner (all migrations,
-    /// fresh) and seed a couple of rows — WITHOUT the frontend's out-of-band
-    /// speaker_id ALTER. `add_speaker_id` mimics a long-lived dev DB whose frontend
-    /// already patched segments.speaker_id in (the Mac-shaped 14-column divergence).
+    /// fresh) and seed a couple of rows. `speaker_id: false` drops v31's column again,
+    /// giving the 13-column `segments` of a DB from before v31 that never had the
+    /// renderer's patch (the shape the R8 cutover bug hit).
     fn migration_chain_fixture(
-        add_speaker_id: bool,
+        speaker_id: bool,
     ) -> (
         tempfile::TempDir,
         PathBuf,
@@ -8545,8 +9284,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("yapstack.db");
         let svc = crate::db_service::DbService::open(&path).expect("open service");
-        if add_speaker_id {
-            svc.execute("ALTER TABLE segments ADD COLUMN speaker_id INTEGER", &[])
+        if !speaker_id {
+            svc.execute("ALTER TABLE segments DROP COLUMN speaker_id", &[])
                 .unwrap();
         }
         svc.execute(
@@ -8563,26 +9302,30 @@ mod tests {
         (dir, path, std::sync::Arc::new(svc))
     }
 
-    /// R8 regression: a FRESH-install live DB built purely by the migration chain has a
-    /// 13-column `segments` (speaker_id is a frontend runtime patch, not a migration).
+    /// R8 regression: a pre-v31 live DB built by the migration chain alone has a
+    /// 13-column `segments` (speaker_id was a renderer runtime patch then).
     /// The hardcoded rebuild expected 14 columns and crashed cutover with
     /// `segments__crr_rebuild has 14 columns but 13 values were supplied`. The derived
     /// rebuild must follow the live 13-column shape. This test — built through the REAL
     /// db_service runner, not a hand-written fixture — is the one that would have caught
-    /// today's bug.
+    /// that bug.
     #[test]
-    fn cutover_fresh_migration_chain_no_speaker_id_succeeds() {
+    fn cutover_migration_chain_without_speaker_id_succeeds() {
         let (_dir, path, svc) = migration_chain_fixture(false);
-        // Precondition: the migration chain leaves segments at 13 columns, no speaker_id.
+        // Precondition: segments at 13 columns, no speaker_id.
         let cols = svc
             .select("SELECT name FROM pragma_table_info('segments')", &[])
             .unwrap();
-        assert_eq!(cols.len(), 13, "fresh migration chain: 13-column segments");
+        assert_eq!(
+            cols.len(),
+            13,
+            "pre-v31 migration chain: 13-column segments"
+        );
         assert!(
             !cols
                 .iter()
                 .any(|r| r["name"] == serde_json::json!("speaker_id")),
-            "fresh migration chain must NOT carry speaker_id"
+            "pre-v31 migration chain must NOT carry speaker_id"
         );
 
         assert!(!crr_prepared(&path));
@@ -8633,16 +9376,122 @@ mod tests {
         );
     }
 
-    /// R8 Mac-shaped divergence: a dev DB whose schema DIFFERS from the fresh chain by
-    /// the runtime-patched 14th column (segments.speaker_id) must ALSO cut over cleanly.
-    /// Dynamic derivation makes this automatic — the same code path adapts to 14 columns.
+    /// Once the app can save again, nothing sync does may change the table list: a save that
+    /// meets such a change while it loads a search table fails. So the list right after the
+    /// app opens a synced library must be the one after a full sync, whatever tables a later
+    /// change adds. A new table of sync's own belongs in `schema::ensure_local_tables`.
     #[test]
-    fn cutover_dev_db_with_speaker_id_succeeds() {
+    fn syncing_changes_no_tables_once_the_app_can_save() {
+        syncing_changes_no_tables(false);
+    }
+
+    /// The same for a library an older build set up for sync, before these tables existed.
+    /// This build's own setup makes them, so the first test alone can't show one missing.
+    #[test]
+    fn syncing_an_older_library_changes_no_tables_once_the_app_can_save() {
+        syncing_changes_no_tables(true);
+    }
+
+    fn syncing_changes_no_tables(set_up_by_an_older_build: bool) {
+        let (_dir, path, svc) = migration_chain_fixture(false);
+        perform_cutover(&path, &svc).unwrap();
+        if set_up_by_an_older_build {
+            svc.close_for_swap().unwrap();
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch(
+                    "DROP TABLE _yapstack_outbox; DROP TABLE _yapstack_crypto_quarantine; \
+                     DROP TABLE _yapstack_pending_changes; DROP TABLE _yapstack_audio_upload_queue; \
+                     DROP TABLE IF EXISTS _yapstack_held_rows; DROP TABLE IF EXISTS _yapstack_relay_checkpoints; \
+                     DROP TABLE IF EXISTS _yapstack_unreturned_acks; DROP TABLE IF EXISTS _yapstack_relay_seen;",
+                )
+                .unwrap();
+            svc.reopen().unwrap();
+        }
+        let tables = || {
+            svc.select(
+                "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+                &[],
+            )
+            .unwrap()
+        };
+        let opened = tables();
+
+        let tenant = Uuid::from_u128(7);
+        reconcile_account_binding(&path, tenant).unwrap();
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        prepare_drain_connection(conn, &crate::db_service::SyncTableSetupFailures::new()).unwrap();
+        svc.execute(
+            "INSERT INTO sessions (id, title, source) VALUES ('after', 'saved after', 'Mic')",
+            &[],
+        )
+        .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7; 32],
+            0,
+            tenant,
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        let relay = yapstack_sync::transport::MockRelay::new();
+        let client = state::client_id(conn).unwrap();
+        let rt = current_thread_rt("test").unwrap();
+        for _ in 0..2 {
+            let cycle = rt.block_on(outbox::drain_once(
+                conn,
+                &cipher,
+                &relay,
+                client,
+                SYNC_SCHEMA_VERSION as i32,
+                CRSQLITE_ENGINE_VERSION as i32,
+            ));
+            let cycle = cycle.unwrap();
+            assert!(
+                cycle.push_error.is_none() && cycle.pull_error.is_none(),
+                "{:?} {:?}",
+                cycle.push_error,
+                cycle.pull_error
+            );
+        }
+        outbox::crypto_quarantine_pending(conn).unwrap();
+        yapstack_sync::quarantine::pending_count(conn).unwrap();
+        yapstack_sync::audio::ensure_queue_table(conn).unwrap();
+        yapstack_sync::audio::reset_in_flight(conn).unwrap();
+        yapstack_sync::audio::backfill_walk(conn, |_: &str, _: &str| false).unwrap();
+        yapstack_sync::audio::lane_status(conn).unwrap();
+
+        let name = |row: &crate::db_service::DbRow| {
+            format!(
+                "{} {}",
+                row["type"].as_str().unwrap_or("?"),
+                row["name"].as_str().unwrap_or("?")
+            )
+        };
+        let after = tables();
+        let changed: Vec<String> = after
+            .iter()
+            .filter(|row| !opened.contains(row))
+            .chain(opened.iter().filter(|row| !after.contains(row)))
+            .map(name)
+            .collect();
+        assert_eq!(
+            changed,
+            Vec::<String>::new(),
+            "created or changed after the app opened"
+        );
+    }
+
+    /// R8 Mac-shaped divergence: a DB with the 14th column (segments.speaker_id, from
+    /// v31 or the pre-v31 renderer patch) must ALSO cut over cleanly. Dynamic
+    /// derivation makes this automatic — the same code path adapts to 14 columns.
+    #[test]
+    fn cutover_db_with_speaker_id_succeeds() {
         let (_dir, path, svc) = migration_chain_fixture(true);
         let cols = svc
             .select("SELECT name FROM pragma_table_info('segments')", &[])
             .unwrap();
-        assert_eq!(cols.len(), 14, "dev DB: 14-column segments");
+        assert_eq!(cols.len(), 14, "14-column segments");
         assert_eq!(cols[13]["name"], serde_json::json!("speaker_id"));
 
         let pre = synced_table_row_counts(&path).unwrap();
@@ -8784,12 +9633,12 @@ mod tests {
 
     /// A `CreateSyncTable` of `shares` (the stand-in for a table added after cutover) with
     /// the given SQL.
-    fn shares_migration(sql: &'static str) -> crate::db::Migration {
-        crate::db::Migration {
+    fn shares_migration(sql: &'static str) -> yapstack_schema::Migration {
+        yapstack_schema::Migration {
             version: 990,
             description: "test: create sync table",
             sql,
-            kind: crate::db::MigrationKind::CreateSyncTable { table: "shares" },
+            kind: yapstack_schema::MigrationKind::CreateSyncTable { table: "shares" },
             schema_effects: &[],
         }
     }
@@ -8985,6 +9834,62 @@ mod tests {
         assert!(crr_prepared(&path));
     }
 
+    /// Gate G2 (ADR 0009): an agent reader issues calls the whole time the CRR cutover
+    /// runs. The cutover completes, or aborts cleanly and succeeds on retry; no row is
+    /// lost; and the reader only ever gets the library or "updating".
+    #[test]
+    fn cutover_completes_while_an_agent_reads() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use yapstack_library::{Error, Library, SessionQuery, View};
+
+        let (_dir, path, svc) = cutover_fixture();
+        let pre = all_user_table_row_counts(&path).unwrap();
+        let library = Library::new(&path);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (first_call, first_call_done) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn({
+            let library = library.clone();
+            let stop = stop.clone();
+            move || {
+                let (mut read, mut updating) = (0, 0);
+                while !stop.load(Ordering::Acquire) {
+                    match library.list_sessions(&View::default(), &SessionQuery::default()) {
+                        Ok(page) => {
+                            assert_eq!(page.items.len(), 2, "the reader sees the whole library");
+                            read += 1;
+                        }
+                        Err(Error::Updating) => updating += 1,
+                        Err(e) => panic!("the reader got {e}"),
+                    }
+                    if read + updating == 1 {
+                        first_call.send(()).unwrap();
+                    }
+                }
+                (read, updating)
+            }
+        });
+        first_call_done.recv().unwrap();
+
+        let mut aborted = 0;
+        while let Err(e) = perform_cutover(&path, &svc) {
+            assert!(
+                e.starts_with("cutover could not quiesce"),
+                "only the checkpoint may abort: {e}"
+            );
+            aborted += 1;
+            assert!(aborted < 20, "the cutover never got past the reader: {e}");
+        }
+        stop.store(true, Ordering::Release);
+        reader.join().unwrap();
+
+        assert!(crr_prepared(&path));
+        assert_eq!(all_user_table_row_counts(&path).unwrap(), pre);
+        let after = library
+            .list_sessions(&View::default(), &SessionQuery::default())
+            .expect("the reader works on the CRR database");
+        assert_eq!(after.items.len(), 2);
+    }
+
     #[test]
     fn cutover_discards_legacy_copy_and_zeroes_watermarks() {
         let (_dir, path, svc) = cutover_fixture();
@@ -9024,8 +9929,15 @@ mod tests {
         reconcile_account_binding(&path, tenant_a).expect("first bind to A");
         {
             let db = CrsqlDb::open(&path).unwrap();
+            assert!(
+                state::get_meta(db.conn(), "relay_recovery_floor")
+                    .unwrap()
+                    .is_none(),
+                "a first sign-in isn't a switch"
+            );
             state::set_pull_watermark(db.conn(), 5000).unwrap();
             state::set_push_watermark(db.conn(), 4200).unwrap();
+            state::set_meta(db.conn(), "pull_anchor", &format!("{tenant_a},1")).unwrap();
         }
 
         // Re-enable / re-boot on the SAME account A: the binding matches → NO reset.
@@ -9058,7 +9970,345 @@ mod tests {
                 0,
                 "account switch must RESET the push watermark"
             );
+            assert!(
+                state::get_meta(db.conn(), "pull_anchor").unwrap().is_none(),
+                "the old account's relay history says nothing about the new one's"
+            );
         }
+    }
+
+    #[test]
+    fn what_is_too_big_to_sync_is_named() {
+        let (_dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).expect("cutover → CRR live DB");
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        conn.execute_batch(
+            "INSERT INTO notes (id, session_id, content) VALUES ('n2', 's2', ''); \
+             INSERT INTO note_versions (id, note_id, content) VALUES ('v2', 'n2', ''); \
+             INSERT INTO sessions (id, title, source) VALUES ('s3', '', 'Mic'); \
+             UPDATE notes SET content = hex(zeroblob(3000000)) WHERE id = 'n2'; \
+             UPDATE note_versions SET content = hex(zeroblob(3000000)) WHERE id = 'v2'; \
+             INSERT INTO notes (id, session_id, content) \
+             VALUES ('n3', 's3', hex(zeroblob(3000000)));",
+        )
+        .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7u8; 32],
+            1,
+            Uuid::nil(),
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        outbox::enqueue_local(conn, &cipher, Uuid::nil(), 1, 1).unwrap();
+        assert_eq!(
+            too_big_to_sync(conn),
+            ["An earlier version of “Second”", "“Second”", "A note"]
+        );
+    }
+
+    #[test]
+    fn a_second_account_on_one_server_is_explained() {
+        let refused = || {
+            "relay error 409: {\"code\":\"conflict\",\"message\":\"client_id is already enrolled \
+             under a different account\"}"
+                .to_string()
+        };
+        let broken = || "relay error 500: {\"code\":\"internal\"}".to_string();
+        for creating in [true, false] {
+            let told = explain_second_account(refused(), creating, true);
+            assert!(
+                told.starts_with("This device already has another account"),
+                "{told}"
+            );
+        }
+        let told = explain_second_account(broken(), true, true);
+        assert!(
+            told.contains("If this device already has one there"),
+            "{told}"
+        );
+        // Anything else is the server's own problem, and stays as it was.
+        assert_eq!(explain_second_account(broken(), true, false), broken());
+        assert_eq!(explain_second_account(broken(), false, true), broken());
+        let taken = "relay error 409: {\"message\":\"email already registered\"}".to_string();
+        assert_eq!(explain_second_account(taken.clone(), true, true), taken);
+    }
+
+    /// One library moves from account A to account B on another relay.
+    #[tokio::test]
+    async fn switching_account_sends_the_whole_library_and_none_of_the_old_upload_state() {
+        use yapstack_sync::audio::{self, AudioSealContext, DrainStep};
+        use yapstack_sync::transport::{MockRelay, SyncTransport};
+        async fn sync(path: &Path, relay: &MockRelay, tenant: Uuid, device: u128) {
+            let db = CrsqlDb::open(path).unwrap();
+            let cipher = ChangesetCipher::new(
+                [7u8; 32],
+                1,
+                tenant,
+                SYNC_SCHEMA_VERSION,
+                CRSQLITE_ENGINE_VERSION,
+            );
+            for _ in 0..3 {
+                let r = outbox::drain_once(
+                    db.conn(),
+                    &cipher,
+                    relay,
+                    Uuid::from_u128(device),
+                    SYNC_SCHEMA_VERSION as i32,
+                    CRSQLITE_ENGINE_VERSION as i32,
+                )
+                .await
+                .unwrap();
+                assert!(r.first_transport_error().is_none(), "{r:?}");
+            }
+        }
+        fn titles(path: &Path) -> Vec<String> {
+            Connection::open(path)
+                .unwrap()
+                .prepare("SELECT title FROM sessions WHERE title <> '' ORDER BY title")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+        fn unreadable_change(seq: i64) -> yapstack_common::sync::PushRequest {
+            yapstack_common::sync::PushRequest {
+                changes: vec![yapstack_common::sync::PushChange {
+                    client_id: Uuid::from_u128(99),
+                    client_seq: seq,
+                    ciphertext: "AAAA".into(),
+                    schema_version: 1,
+                    engine_version: 1,
+                }],
+            }
+        }
+        async fn upload_all(path: &Path, relay: &MockRelay, tenant: Uuid) -> Vec<String> {
+            let db = CrsqlDb::open(path).unwrap();
+            let conn = db.conn();
+            audio::ensure_queue_table(conn).unwrap();
+            audio::backfill_walk(conn, |p: &str, _: &str| Path::new(p).exists()).unwrap();
+            let ctx = AudioSealContext {
+                vault_key: [7u8; 32],
+                tenant_id: *tenant.as_bytes(),
+                epoch: 1,
+            };
+            let temp = path.with_file_name("audio-upload-tmp");
+            let mut sent = Vec::new();
+            loop {
+                let open = |p: &str, _: &str| std::fs::File::open(p);
+                match audio::drain_one(conn, relay, &ctx, &temp, &open)
+                    .await
+                    .unwrap()
+                {
+                    DrainStep::Uploaded { part_id, .. } => sent.push(part_id),
+                    DrainStep::Idle => break,
+                    other => panic!("{other:?}"),
+                }
+            }
+            sent.sort();
+            sent
+        }
+
+        let (tenant_a, tenant_b) = (Uuid::from_u128(0xA), Uuid::from_u128(0xB));
+        let (relay_a, relay_b) = (MockRelay::new(), MockRelay::new());
+        let (dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).unwrap();
+        let (_peer_dir, peer, peer_svc) = cutover_fixture();
+        perform_cutover(&peer, &peer_svc).unwrap();
+        // One recording made here, one made and one only listed by the other device.
+        let [mine, theirs, elsewhere] = [1u128, 2, 3].map(|n| Uuid::from_u128(n).to_string());
+        let wav = dir.path().join("mine.wav");
+        std::fs::write(&wav, b"mine").unwrap();
+        let record = |db: &Path, part: &str, title: &str, file: &str| {
+            let db = CrsqlDb::open(db).unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO sessions (id, title, source) VALUES (?1, ?2, 'Mic')",
+                    [part, title],
+                )
+                .unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, \
+                     format, duration_seconds, sample_rate) VALUES (?1, ?1, 0, ?2, 'wav', 1, 16000)",
+                    [part, file],
+                )
+                .unwrap();
+        };
+        record(&path, &mine, "Mine", wav.to_str().unwrap());
+        record(&peer, &theirs, "Theirs", "/other-device/theirs.wav");
+        record(
+            &peer,
+            &elsewhere,
+            "Elsewhere",
+            "/other-device/elsewhere.wav",
+        );
+
+        assert_eq!(account_switch(&path, tenant_a), Ok(None), "a first account");
+        reconcile_account_binding(&path, tenant_a).unwrap();
+        sync(&peer, &relay_a, tenant_a, 2).await;
+        relay_a.push(unreadable_change(1)).await.unwrap();
+        sync(&path, &relay_a, tenant_a, 1).await;
+        assert_eq!(
+            upload_all(&path, &relay_a, tenant_a).await,
+            std::slice::from_ref(&mine)
+        );
+        let cache = fetch_cache_dir(&path);
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join(format!("{theirs}.wav")), b"theirs").unwrap();
+
+        // Asked first, the app names the one recording that can't come along.
+        let left = |recordings_left| Ok(Some(AccountSwitchDto { recordings_left }));
+        assert_eq!(account_switch(&path, tenant_a), Ok(None), "no switch");
+        assert_eq!(account_switch(&path, tenant_b), left(Some(1)));
+        let copy = cache.join(format!("{elsewhere}.wav"));
+        std::fs::write(&copy, b"elsewhere").unwrap();
+        assert_eq!(account_switch(&path, tenant_b), left(Some(0)));
+        std::fs::rename(&copy, dir.path().join("elsewhere.wav")).unwrap();
+        // A downloads folder that can't be read: no guess.
+        let aside = dir.path().join("cache-aside");
+        std::fs::rename(&cache, &aside).unwrap();
+        std::fs::write(&cache, b"").unwrap();
+        assert_eq!(account_switch(&path, tenant_b), left(None));
+        std::fs::rename(&cache, dir.path().join("not-a-folder")).unwrap();
+        std::fs::rename(&aside, &cache).unwrap();
+
+        relay_b.push(unreadable_change(1)).await.unwrap();
+        reconcile_account_binding(&path, tenant_b).unwrap();
+        {
+            let db = CrsqlDb::open(&path).unwrap();
+            assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 0);
+            assert!(
+                !audio::backfill_walk_completed(db.conn()).unwrap(),
+                "not all here until this device's recordings are looked up again"
+            );
+        }
+        let download = cache.join(format!("{theirs}.wav"));
+        clear_downloads(&path).unwrap();
+        assert!(
+            download.exists(),
+            "the only copy on its way to the new account"
+        );
+        sync(&path, &relay_b, tenant_b, 1).await;
+        assert_eq!(
+            upload_all(&path, &relay_b, tenant_b).await,
+            [mine, theirs],
+            "every recording on this device"
+        );
+        clear_downloads(&path).unwrap();
+        assert!(!download.exists(), "sent, so it can go");
+        {
+            let db = CrsqlDb::open(&path).unwrap();
+            assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 1);
+        }
+
+        let (_new_dir, new_device, new_svc) = cutover_fixture();
+        perform_cutover(&new_device, &new_svc).unwrap();
+        sync(&new_device, &relay_b, tenant_b, 3).await;
+        assert!(titles(&path).contains(&"Theirs".to_string()));
+        assert_eq!(titles(&new_device), titles(&path));
+    }
+
+    /// A cycle that sends this device back to the start reports the distance from there at
+    /// once, and less after each page, for both ways a recovery begins.
+    #[tokio::test]
+    async fn pulling_everything_again_shows_how_far_there_is_to_go() {
+        use yapstack_common::sync::{PushChange, PushRequest};
+        use yapstack_sync::transport::{MockRelay, SyncTransport};
+        static PUBLISHED: PubCell<DrainProgress> = PubCell::new();
+
+        let (_dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).unwrap();
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        let relay = MockRelay::new();
+        // What the changes hold doesn't matter here, only how many pages they fill.
+        relay
+            .push(PushRequest {
+                changes: (1..=1_200)
+                    .map(|client_seq| PushChange {
+                        client_id: Uuid::from_u128(9),
+                        client_seq,
+                        ciphertext: "AAAA".into(),
+                        schema_version: 1,
+                        engine_version: 1,
+                    })
+                    .collect(),
+            })
+            .await
+            .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7u8; 32],
+            1,
+            Uuid::nil(),
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        // Runs one cycle from "up to date" and returns what was published during it.
+        let cycle = |last_tip: i64| {
+            let (relay, cipher) = (&relay, &cipher);
+            async move {
+                PUBLISHED.set(DrainProgress {
+                    last_success: Some("before".into()),
+                    ..Default::default()
+                });
+                let mut shown = Vec::new();
+                let mut recovery_tip = None;
+                let mut publish =
+                    cycle_progress(conn, &PUBLISHED, Some(last_tip), &mut recovery_tip, |_| ());
+                let report = outbox::drain_once_with_progress(
+                    conn,
+                    cipher,
+                    relay,
+                    Uuid::from_u128(1),
+                    SYNC_SCHEMA_VERSION as i32,
+                    CRSQLITE_ENGINE_VERSION as i32,
+                    &mut |p| {
+                        publish(p);
+                        if matches!(p, outbox::Progress::Pulling { .. }) {
+                            let now = PUBLISHED.get();
+                            assert!(now.catching_up && !now.syncing, "{now:?}");
+                            shown.push(now.pull_behind as i64);
+                        }
+                    },
+                )
+                .await
+                .unwrap();
+                drop(publish);
+                assert!(report.first_transport_error().is_none(), "{report:?}");
+                (shown, recovery_tip)
+            }
+        };
+        let first = cycle(1_200).await;
+        assert!(first.1.is_none(), "an ordinary pull isn't a recovery");
+        let tip = state::pull_watermark(conn).unwrap();
+        assert!(tip > 1_200, "this device's own changes follow");
+
+        // A library an older build synced has no record of the relay's history.
+        conn.execute(
+            "DELETE FROM _yapstack_sync_meta WHERE key='pull_anchor'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM _yapstack_relay_checkpoints", [])
+            .unwrap();
+        conn.execute("DELETE FROM temp._yapstack_relay_checked", [])
+            .unwrap();
+        // The last known tip can be one the relay no longer has.
+        let (shown, seen) = cycle(tip + 500).await;
+        assert_eq!(shown, [tip, tip - 500, tip - 1_000]);
+        assert_eq!(seen, Some(tip));
+
+        // A change the relay confirmed and then lost is noticed at the end of a pull.
+        conn.execute(
+            "INSERT INTO _yapstack_unreturned_acks (client_seq, changeset_seq) VALUES (999, ?1)",
+            [tip + 1],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM _yapstack_relay_checkpoints", [])
+            .unwrap();
+        assert_eq!(cycle(tip).await.0, [tip, tip - 500, tip - 1_000]);
     }
 
     /// ADR 0006 §5.4: an account switch resets the push watermark, so the whole history is
@@ -9124,10 +10374,555 @@ mod tests {
         );
     }
 
+    /// Where those tests keep the signed-in session, instead of the owner's.
+    fn use_test_store() {
+        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+        let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+        DEV_STORE_DIR.get_or_init(|| dir.path().to_path_buf());
+        assert_eq!(DEV_STORE_DIR.get().unwrap(), dir.path());
+    }
+
+    /// One request: its head in lower case, and its body.
+    fn read_request(sock: &mut std::io::BufReader<std::net::TcpStream>) -> (String, String) {
+        use std::io::{BufRead, Read};
+        let (mut head, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            if sock.read_line(&mut line).unwrap() <= 2 {
+                break;
+            }
+            let line = line.to_lowercase();
+            if let Some(n) = line.strip_prefix("content-length:") {
+                length = n.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+        }
+        let mut body = vec![0; length];
+        sock.read_exact(&mut body).unwrap();
+        (head, String::from_utf8(body).unwrap())
+    }
+
+    fn write_reply(sock: &mut std::net::TcpStream, status: &str, body: &str) {
+        use std::io::Write;
+        let _ = write!(
+            sock,
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
+    mod waiting_for_approval {
+        use super::*;
+        use std::io::BufReader;
+        use std::net::TcpListener;
+
+        #[derive(Default)]
+        struct Relay {
+            /// How many times the sign-in was renewed; tokens are numbered by it.
+            renewals: u32,
+            ended: bool,
+            approved: bool,
+            /// Runs while a renewal is being answered.
+            meanwhile: Option<Box<dyn Fn() + Send>>,
+            /// Runs while the device list is being answered.
+            while_listing: Option<Box<dyn Fn() + Send>>,
+            listed: u32,
+            /// Takes renewals and never answers them.
+            silent: bool,
+        }
+
+        fn serve(me: Uuid) -> (String, Arc<Mutex<Relay>>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let relay = Arc::new(Mutex::new(Relay::default()));
+            let shared = relay.clone();
+            std::thread::spawn(move || {
+                let mut unanswered = Vec::new();
+                for sock in listener.incoming() {
+                    let mut sock = BufReader::new(sock.unwrap());
+                    let (head, body) = read_request(&mut sock);
+                    let mut relay = shared.lock().unwrap();
+                    let renewing = head.starts_with("post /auth/refresh");
+                    if renewing && relay.silent {
+                        unanswered.push(sock);
+                        continue;
+                    }
+                    let reply = if renewing {
+                        if !body.contains(&format!("\"refresh-{}", relay.renewals)) {
+                            relay.ended = true;
+                        }
+                        if let Some(f) = &relay.meanwhile {
+                            f();
+                        }
+                        (!relay.ended).then(|| {
+                            relay.renewals += 1;
+                            serde_json::json!({
+                                "access_token": format!("access-{}", relay.renewals),
+                                "refresh_token": format!("refresh-{}", relay.renewals),
+                                "tenant_id": Uuid::nil(),
+                            })
+                        })
+                    } else {
+                        relay.listed += 1;
+                        if let Some(f) = &relay.while_listing {
+                            f();
+                        }
+                        let valid =
+                            head.contains("bearer access-") && !head.contains("bearer access-0\r");
+                        valid.then(|| {
+                            serde_json::json!({ "devices": [{
+                                "client_id": me,
+                                "ed25519_pub": "",
+                                "label": "This Mac",
+                                "status": if relay.approved { "active" } else { "pending" },
+                                "added_at": "",
+                            }]})
+                        })
+                    };
+                    drop(relay);
+                    let (status, body) = match reply {
+                        Some(json) => ("200 OK", json.to_string()),
+                        None => ("401 Unauthorized", "{}".to_string()),
+                    };
+                    write_reply(sock.get_mut(), status, &body);
+                }
+            });
+            (url, relay)
+        }
+
+        /// One test, because the signed-in session is shared by the whole process.
+        #[tokio::test]
+        async fn the_sign_in_is_renewed_so_approval_is_noticed_and_sync_can_start() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let me = Uuid::from_u128(7);
+            let sign_in = |url: String| {
+                let session = Session {
+                    server_url: url,
+                    email: "waiting@example.com".into(),
+                    vault_key_b64: B64.encode([1u8; 32]),
+                    epoch: 0,
+                    tenant_id: Uuid::nil(),
+                    bearer: "access-0".into(),
+                    refresh_token: Some("refresh-0".into()),
+                    device_fingerprint: None,
+                    sync_enabled: false,
+                    client_id: me,
+                    device_sk_b64: B64.encode([7u8; 32]),
+                    salt_enc_b64: None,
+                    roster_counter: 0,
+                    roster_fingerprint: None,
+                };
+                store_session(&session).unwrap();
+                session
+            };
+
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            // The wizard polls every 3 s and the Sync page has its own poll.
+            let (a, b) = tokio::join!(build_status_dto(&expired), build_status_dto(&expired));
+            for status in [a, b] {
+                assert_eq!(status.last_error, None);
+                assert_eq!(status.roster.len(), 1);
+                assert!(status.roster[0].is_self && status.roster[0].pending);
+            }
+            assert!(!relay.lock().unwrap().ended);
+
+            // Approved, with sync still off: neither the Sync page nor turning it on fails.
+            relay.lock().unwrap().approved = true;
+            let status = build_status_dto(&expired).await;
+            assert_eq!(status.last_error, None);
+            assert!(status.roster[0].is_self && !status.roster[0].pending);
+            require_approved(&expired).await.unwrap();
+            assert!(!relay.lock().unwrap().ended);
+
+            // A relay that won't renew it is a state of its own, until the next sign-in.
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().ended = true;
+            let status = build_status_dto(&expired).await;
+            assert_eq!(status.phase, "auth_expired");
+            assert_eq!(status.last_error.as_deref(), Some(SIGN_IN_EXPIRED));
+            assert_eq!(
+                require_approved(&expired).await,
+                Err(SIGN_IN_EXPIRED.to_string())
+            );
+            let status = build_status_dto(&sign_in(serve(me).0)).await;
+            assert_eq!(status.phase, "connecting");
+
+            // Signing out while a renewal is on its way stays signed out.
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().meanwhile = Some(Box::new(|| clear_session().unwrap()));
+            assert!(build_status_dto(&expired).await.last_error.is_some());
+            assert!(load_session().unwrap().is_none());
+
+            // Signing in on another server meanwhile: neither the renewal that was on its way
+            // nor the one that uses the new sign-in mixes the two up.
+            let (new_url, new_relay) = serve(me);
+            let newer = Session {
+                server_url: new_url,
+                tenant_id: Uuid::from_u128(1),
+                bearer: "newer".into(),
+                refresh_token: Some("refresh-0-newer".into()),
+                ..sign_in(String::new())
+            };
+            let sign_in_there = || -> Option<Box<dyn Fn() + Send>> {
+                let newer = newer.clone();
+                Some(Box::new(move || store_session(&newer).unwrap()))
+            };
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().while_listing = sign_in_there();
+            assert!(build_status_dto(&expired).await.last_error.is_some());
+            assert_eq!(new_relay.lock().unwrap().renewals, 1);
+            assert_eq!(
+                relay.lock().unwrap().listed,
+                1,
+                "the new token never reaches the old server"
+            );
+
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().meanwhile = sign_in_there();
+            assert!(build_status_dto(&expired).await.last_error.is_some());
+            assert_eq!(relay.lock().unwrap().renewals, 1);
+            let kept = load_session().unwrap().unwrap();
+            assert_eq!(
+                (kept.bearer, kept.refresh_token),
+                (newer.bearer, newer.refresh_token)
+            );
+
+            // A server that takes the renewal and never answers doesn't hold everyone up.
+            let (url, relay) = serve(me);
+            let expired = sign_in(url);
+            relay.lock().unwrap().silent = true;
+            let both =
+                async { tokio::join!(build_status_dto(&expired), require_approved(&expired)) };
+            let (status, enable) = tokio::time::timeout(Duration::from_secs(30), both)
+                .await
+                .expect("both give up");
+            assert!(status.last_error.is_some() && enable.is_err());
+            assert!(load_session().unwrap().unwrap().refresh_token.is_some());
+            clear_session().unwrap();
+        }
+    }
+
+    mod removed_device {
+        use super::*;
+        use std::io::{BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        /// What the relay does with this device.
+        struct Relay {
+            status: &'static str,
+            refuses_reads: bool,
+            refuses_writes: bool,
+            signed_out: bool,
+            changes: Vec<serde_json::Value>,
+            asked: Vec<String>,
+            open_streams: usize,
+        }
+
+        type Shared = Arc<Mutex<Relay>>;
+
+        impl Relay {
+            fn reply(&mut self, path: &str, body: &str) -> (&'static str, serde_json::Value) {
+                use serde_json::json;
+                let refused = match path {
+                    "/sync/pull" | "/sync/completeness" | "/sync/stream" => self.refuses_reads,
+                    "/sync/push" | "/audio/presign" => self.refuses_writes,
+                    _ => false,
+                };
+                if self.signed_out {
+                    return ("401 Unauthorized", json!({}));
+                }
+                if refused {
+                    return ("403 Forbidden", json!({ "code": "forbidden" }));
+                }
+                let max = self.changes.len();
+                let body = match path {
+                    "/auth/refresh" => json!({
+                        "access_token": "access",
+                        "refresh_token": "refresh",
+                        "tenant_id": Uuid::nil(),
+                    }),
+                    "/devices" => json!({ "devices": [{
+                        "client_id": Uuid::from_u128(7),
+                        "ed25519_pub": "",
+                        "label": "This Mac",
+                        "status": self.status,
+                        "added_at": "",
+                    }]}),
+                    "/sync/push" => {
+                        let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+                        let mut acks = Vec::new();
+                        for change in sent["changes"].as_array().unwrap() {
+                            let mut ack = change.clone();
+                            ack["changeset_seq"] = json!(self.changes.len() + 1);
+                            ack["deduplicated"] = json!(false);
+                            ack["committed_at"] = json!("");
+                            self.changes.push(ack.clone());
+                            acks.push(ack);
+                        }
+                        json!({ "acks": acks, "max_changeset_seq": self.changes.len() })
+                    }
+                    "/sync/pull" => json!({
+                        "changes": self.changes,
+                        "next_seq": max,
+                        "has_more": false,
+                    }),
+                    "/sync/completeness" => json!({
+                        "max_changeset_seq": max,
+                        "count": max,
+                        "contiguous": true,
+                        "per_client": [],
+                    }),
+                    _ => return ("404 Not Found", json!({})),
+                };
+                ("200 OK", body)
+            }
+        }
+
+        fn serve(relay: Relay) -> (String, Shared) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let relay = Arc::new(Mutex::new(relay));
+            let shared = relay.clone();
+            std::thread::spawn(move || {
+                for sock in listener.incoming() {
+                    let mut sock = BufReader::new(sock.unwrap());
+                    let (head, body) = read_request(&mut sock);
+                    let path = head.split([' ', '?']).nth(1).unwrap().to_string();
+                    let mut relay = shared.lock().unwrap();
+                    relay.asked.push(path.clone());
+                    if path == "/sync/stream" && !relay.refuses_reads && !relay.signed_out {
+                        // Stays open until the app hangs up.
+                        relay.open_streams += 1;
+                        let shared = shared.clone();
+                        std::thread::spawn(move || {
+                            let _ = sock.get_mut().write_all(
+                                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n",
+                            );
+                            let _ = sock.read(&mut [0; 1]);
+                            shared.lock().unwrap().open_streams -= 1;
+                        });
+                        continue;
+                    }
+                    let (status, body) = relay.reply(&path, &body);
+                    drop(relay);
+                    write_reply(sock.get_mut(), status, &body.to_string());
+                }
+            });
+            (url, relay)
+        }
+
+        /// This device with sync on, and a recording it hasn't sent yet.
+        struct Device {
+            session: Session,
+            drain: DrainHandle,
+            _dir: tempfile::TempDir,
+        }
+
+        fn start(url: String) -> Device {
+            let (dir, path, svc) = cutover_fixture();
+            // In a folder it records into, named after its session, so it is this device's own.
+            let folder = dir.path().canonicalize().unwrap();
+            let wav = folder.join("22222222222222222222222222222222.0.wav");
+            std::fs::write(&wav, [0; 64]).unwrap();
+            svc.execute(
+                "CREATE TABLE IF NOT EXISTS audio_save_locations (dir TEXT PRIMARY KEY, registered_at TEXT)",
+                &[],
+            )
+            .unwrap();
+            svc.execute(
+                "INSERT INTO audio_save_locations (dir) VALUES (?1)",
+                &[serde_json::json!(folder)],
+            )
+            .unwrap();
+            svc.execute(
+                "INSERT INTO sessions (id, title, source) \
+                 VALUES ('22222222222222222222222222222222', 'Recorded', 'Mic')",
+                &[],
+            )
+            .unwrap();
+            svc.execute(
+                "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, format, \
+                 duration_seconds, sample_rate, created_at) \
+                 VALUES ('11111111111111111111111111111111', \
+                 '22222222222222222222222222222222', 0, ?1, 'wav', 1, 16000, '')",
+                &[serde_json::json!(wav)],
+            )
+            .unwrap();
+            perform_cutover(&path, &svc).unwrap();
+            let session = Session {
+                server_url: url,
+                email: "removed@example.com".into(),
+                vault_key_b64: B64.encode([1u8; 32]),
+                epoch: 0,
+                tenant_id: Uuid::nil(),
+                bearer: "access".into(),
+                refresh_token: Some("refresh".into()),
+                device_fingerprint: None,
+                sync_enabled: true,
+                client_id: Uuid::from_u128(7),
+                device_sk_b64: B64.encode([7u8; 32]),
+                salt_enc_b64: None,
+                roster_counter: 0,
+                roster_fingerprint: None,
+            };
+            store_session(&session).unwrap();
+            let drain = spawn_drain(
+                |_| {},
+                None,
+                path,
+                session.server_url.clone(),
+                session.bearer.clone(),
+                [1; 32],
+                0,
+                session.tenant_id,
+                session.client_id,
+            )
+            .unwrap();
+            Device {
+                session,
+                drain,
+                _dir: dir,
+            }
+        }
+
+        /// Run cycles back to back until `done`.
+        async fn cycle_until(relay: &Shared, what: &str, done: impl Fn(&Relay) -> bool) {
+            let started = Instant::now();
+            while !done(&relay.lock().unwrap()) {
+                assert!(started.elapsed() < Duration::from_secs(30), "never {what}");
+                drain_wake().notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        /// Everything asked for, besides the device list, while cycles are wanted.
+        async fn asked_in_three_seconds(relay: &Shared) -> Vec<String> {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            relay.lock().unwrap().asked.clear();
+            for _ in 0..150 {
+                drain_wake().notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let mut asked = relay.lock().unwrap().asked.clone();
+            asked.retain(|path| path.starts_with("/sync/") || path.starts_with("/audio/"));
+            asked
+        }
+
+        const NOTHING: [String; 0] = [];
+
+        fn relay() -> Relay {
+            Relay {
+                status: "active",
+                refuses_reads: false,
+                refuses_writes: false,
+                signed_out: false,
+                changes: Vec::new(),
+                asked: Vec::new(),
+                open_streams: 0,
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_removed_device_stops_asking_until_the_list_says_otherwise() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+
+            // A relay that refuses reads too. The drain finds out by itself.
+            let (url, relay) = serve(Relay {
+                status: "revoked",
+                refuses_reads: true,
+                refuses_writes: true,
+                ..relay()
+            });
+            let mut this = start(url);
+            cycle_until(&relay, "refused", |r| {
+                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 0
+            })
+            .await;
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+            let status = build_status_dto(&this.session).await;
+            assert!(status.removed);
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+            assert!(load_session().unwrap().unwrap().sync_enabled);
+
+            // The list was wrong: everything resumes, with nobody looking at the status.
+            {
+                let mut relay = relay.lock().unwrap();
+                (relay.status, relay.refuses_reads, relay.refuses_writes) =
+                    ("active", false, false);
+                relay.asked.clear();
+            }
+            cycle_until(&relay, "resumed", |r| {
+                !r.changes.is_empty()
+                    && r.open_streams == 1
+                    && r.asked.iter().any(|p| p == "/audio/presign")
+            })
+            .await;
+            assert!(!build_status_dto(&this.session).await.removed);
+
+            // Today's relay lets a removed device read for a while, so only the list tells.
+            relay.lock().unwrap().status = "revoked";
+            relay.lock().unwrap().refuses_writes = true;
+            assert!(build_status_dto(&this.session).await.removed);
+            cycle_until(&relay, "hung up", |r| r.open_streams == 0).await;
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+
+            // Its sign-in running out isn't a second problem.
+            relay.lock().unwrap().signed_out = true;
+            cycle_until(&relay, "signed out", |_| {
+                load_session().unwrap().unwrap().refresh_token.is_none()
+            })
+            .await;
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+            let status = build_status_dto(&load_session().unwrap().unwrap()).await;
+            assert!(status.removed);
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+
+            this.drain.stop();
+            clear_session().unwrap();
+            assert!(!REMOVED.get(), "the next sign-in starts afresh");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_refusal_for_another_reason_is_an_error_and_is_retried() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                refuses_reads: true,
+                refuses_writes: true,
+                ..relay()
+            });
+            let mut this = start(url);
+            cycle_until(&relay, "retried", |r| {
+                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 3
+            })
+            .await;
+            let status = build_status_dto(&this.session).await;
+            assert!(!status.removed);
+            assert!(status.last_error.unwrap().contains("403"));
+            this.drain.stop();
+            clear_session().unwrap();
+        }
+    }
+
     /// Sign-out and turning sync off clear the published relay levels, so the feature gate
     /// never runs on a stopped drain's (or another workspace's) floor.
     #[test]
     fn resetting_lane_state_clears_the_relay_capability() {
+        let _slot = SESSION_SLOT.blocking_lock();
         RELAY_CAPABILITY.set(Some(yapstack_common::sync::SyncCapabilityLevels {
             required_sync_capability: 1,
             requested_sync_capability: 2,
@@ -9213,6 +11008,644 @@ mod tests {
         );
     }
 
+    /// Run the cutover with a failure injected at `step`.
+    fn cutover_with_fault(
+        live_db: &Path,
+        db_service: &crate::db_service::DbServiceState,
+        step: CutoverStep,
+    ) -> Result<(), String> {
+        cutover_with_steps(live_db, db_service, &|at| {
+            if at == step {
+                return Err(format!("injected cutover fault: {at:?}"));
+            }
+            Ok(())
+        })
+    }
+
+    /// One value from the library, read through the app's own connection.
+    fn library_value(svc: &crate::db_service::DbServiceState, sql: &str) -> serde_json::Value {
+        let rows = svc.select(sql, &[]).unwrap();
+        let row = rows.first().unwrap_or_else(|| panic!("no row: {sql}"));
+        row.values().next().unwrap().clone()
+    }
+
+    /// Run the cutover as each of its two callers does: at launch
+    /// ([`start_drain_if_enabled`]), then from Settings ([`sync_enable`]). `during` runs at
+    /// every step, `after` once sync's side is done.
+    fn cut_over_both_ways(
+        during: impl Fn(CutoverStep, &Path, &crate::db_service::DbServiceState),
+        after: impl Fn(&Path, &crate::db_service::DbServiceState),
+    ) {
+        for at_launch in [true, false] {
+            let (_dir, path, svc) = cutover_fixture();
+            if at_launch {
+                assert_eq!(live_is_crr_prepared(&path), Ok(false));
+            }
+            cutover_with_steps(&path, &svc, &|step| {
+                during(step, &path, &svc);
+                Ok(())
+            })
+            .expect("cutover");
+            reconcile_account_binding(&path, Uuid::from_u128(1)).unwrap();
+            after(&path, &svc);
+        }
+    }
+
+    #[test]
+    fn a_row_added_while_the_cutover_copies_is_kept() {
+        cut_over_both_ways(
+            |step, _, svc| {
+                if step == CutoverStep::AfterVacuum {
+                    svc.execute(
+                        "INSERT INTO segments (id, session_id, source, text, \
+                         audio_offset_seconds, chunk_duration_seconds) \
+                         VALUES ('late','s2','Mic','spoken meanwhile',2,1)",
+                        &[],
+                    )
+                    .expect("accepted");
+                }
+            },
+            |path, svc| {
+                let text = library_value(svc, "SELECT text FROM segments WHERE id = 'late'");
+                assert_eq!(text, "spoken meanwhile");
+                let hit = library_value(
+                    svc,
+                    "SELECT segment_id FROM segments_fts WHERE segments_fts MATCH 'meanwhile'",
+                );
+                assert_eq!(hit, "late", "and it can be searched");
+                // Sync sends it to the other devices.
+                let sent: i64 = CrsqlDb::open(path)
+                    .unwrap()
+                    .conn()
+                    .query_row(
+                        "SELECT count(*) FROM crsql_changes WHERE \"table\" = 'segments' \
+                         AND cid = 'text' AND val = 'spoken meanwhile'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(sent, 1);
+            },
+        );
+    }
+
+    #[test]
+    fn an_edit_made_while_the_cutover_copies_is_kept() {
+        cut_over_both_ways(
+            |step, _, svc| {
+                if step == CutoverStep::AfterVacuum {
+                    svc.execute("UPDATE sessions SET title = 'Renamed' WHERE id = 's1'", &[])
+                        .expect("accepted");
+                    svc.execute(
+                        "UPDATE segments SET text = 'corrected' WHERE id = 'g1'",
+                        &[],
+                    )
+                    .expect("accepted");
+                }
+            },
+            |_, svc| {
+                let title = library_value(svc, "SELECT title FROM sessions WHERE id = 's1'");
+                assert_eq!(title, "Renamed");
+                let hit = library_value(
+                    svc,
+                    "SELECT segment_id FROM segments_fts WHERE segments_fts MATCH 'corrected'",
+                );
+                assert_eq!(hit, "g1");
+                let stale = library_value(
+                    svc,
+                    "SELECT count(*) FROM segments_fts WHERE segments_fts MATCH 'searchable'",
+                );
+                assert_eq!(stale, 0);
+            },
+        );
+    }
+
+    /// What isn't a plain insert or edit of a synced table: a delete and its cascade, a tag
+    /// whose name changes only in case, a row with a two-column key, a local-only table, and
+    /// the two writers that open the file themselves during a recording. Each reaches the
+    /// library before the first catch-up, or between it and the last.
+    #[test]
+    fn every_kind_of_write_made_while_the_cutover_copies_is_kept() {
+        for during in [CutoverStep::AfterVacuum, CutoverStep::BeforeHold] {
+            let (_dir, path, svc) = cutover_fixture();
+            crate::db::register_audio_save_location(&path, Path::new("/")); // creates its table
+            svc.execute("INSERT INTO tags (id, name) VALUES ('t1', 'work')", &[])
+                .unwrap();
+            let recordings = path.parent().unwrap().to_path_buf();
+            cutover_with_steps(&path, &svc, &|step| {
+                if step == during {
+                    for sql in [
+                        "DELETE FROM sessions WHERE id = 's1'",
+                        "UPDATE tags SET name = 'Work' WHERE id = 't1'",
+                        "INSERT INTO session_tags (session_id, tag_id) VALUES ('s2', 't1')",
+                        "INSERT INTO chat_context_settings (context_key, updated_at) \
+                         VALUES ('session:s2', 'now')",
+                    ] {
+                        svc.execute(sql, &[]).expect("accepted");
+                    }
+                    crate::db::register_audio_save_location(&path, &recordings);
+                    crate::db::insert_audio_part_row(&path, &audio_part("s2", 0))
+                        .expect("accepted");
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{during:?}: {e}"));
+
+            let value = |sql| library_value(&svc, sql);
+            assert_eq!(value("SELECT group_concat(id) FROM sessions"), "s2");
+            assert_eq!(value("SELECT count(*) FROM segments"), 0);
+            assert_eq!(value("SELECT count(*) FROM segments_fts"), 0);
+            assert_eq!(value("SELECT name FROM tags"), "Work");
+            assert_eq!(value("SELECT count(*) FROM session_tags"), 1);
+            assert_eq!(value("SELECT count(*) FROM chat_context_settings"), 1);
+            assert_eq!(value("SELECT count(*) FROM audio_save_locations"), 2);
+            assert_eq!(value("SELECT count(*) FROM session_audio_parts"), 1);
+        }
+    }
+
+    /// An edit undone while the cutover runs: a line hidden just before the copy is made and
+    /// shown again just after. The copy holds the line hidden, so it has to be carried over
+    /// even though the library ends up as it was when the cutover started.
+    #[test]
+    fn an_edit_undone_while_the_cutover_copies_is_kept() {
+        let (_dir, path, svc) = cutover_fixture();
+        let hide = |hidden: i64| {
+            svc.execute(
+                "UPDATE segments SET hidden = ? WHERE id = 'g1'",
+                &[hidden.into()],
+            )
+            .expect("accepted");
+        };
+        cutover_with_steps(&path, &svc, &|step| {
+            match step {
+                CutoverStep::BeforeVacuum => hide(1),
+                CutoverStep::AfterVacuum => hide(0),
+                _ => {}
+            }
+            Ok(())
+        })
+        .expect("cutover");
+        let hidden = library_value(&svc, "SELECT hidden FROM segments WHERE id = 'g1'");
+        assert_eq!(hidden, 0);
+    }
+
+    #[test]
+    fn a_second_cutover_waits_for_the_first_and_finds_it_done() {
+        let (_dir, path, svc) = cutover_fixture();
+        let (started, second_started) = std::sync::mpsc::channel();
+        let second = std::cell::RefCell::new(None);
+        cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::AfterVacuum {
+                let (path, svc, started) = (path.clone(), svc.clone(), started.clone());
+                *second.borrow_mut() = Some(std::thread::spawn(move || {
+                    cutover_with_steps(&path, &svc, &|step| {
+                        let _ = started.send(step);
+                        Ok(())
+                    })
+                }));
+                // Time to overlap, if it's going to.
+                let overlap = second_started.recv_timeout(Duration::from_millis(200));
+                assert!(overlap.is_err(), "the second run reached {overlap:?}");
+            }
+            Ok(())
+        })
+        .expect("the first");
+        let second = second.take().unwrap().join().unwrap();
+        second.expect("the second");
+        let redone = second_started.try_recv();
+        assert!(redone.is_err(), "the second run reached {redone:?}");
+        assert!(crr_prepared(&path));
+        let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+        assert_eq!(sessions, 2);
+    }
+
+    /// Start the app's writer and the recording's own on threads of their own, and give them
+    /// time to fail if they are going to. The returned handle waits for both.
+    fn write_on_other_threads(
+        path: &Path,
+        svc: &crate::db_service::DbServiceState,
+    ) -> std::thread::JoinHandle<()> {
+        let (path, svc) = (path.to_path_buf(), svc.clone());
+        let (done, finished) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let app = std::thread::spawn({
+                let done = done.clone();
+                move || {
+                    let res =
+                        svc.execute("UPDATE sessions SET title = 'late' WHERE id = 's1'", &[]);
+                    let _ = done.send(());
+                    res.expect("the app's write is accepted");
+                }
+            });
+            let res = crate::db::insert_audio_part_row(&path, &audio_part("s1", 0));
+            let _ = done.send(());
+            res.expect("the recording's write is accepted");
+            app.join().unwrap();
+        });
+        // Nothing arrives while both wait for the cutover. Only a regression depends on this
+        // being long enough, and then only for how surely it's caught.
+        let _ = finished.recv_timeout(Duration::from_millis(200));
+        handle
+    }
+
+    fn assert_late_writes_landed(svc: &crate::db_service::DbServiceState) {
+        let title = library_value(svc, "SELECT title FROM sessions WHERE id = 's1'");
+        assert_eq!(title, "late");
+        let parts = library_value(svc, "SELECT count(*) FROM session_audio_parts");
+        assert_eq!(parts, 1);
+    }
+
+    /// Writes that arrive during the swap itself wait for it, then land in the new file.
+    #[test]
+    fn writes_made_during_the_swap_wait_and_land_in_the_new_library() {
+        for during in [CutoverStep::BetweenRenames, CutoverStep::AfterRename] {
+            let (_dir, path, svc) = cutover_fixture();
+            let writers = std::cell::RefCell::new(None);
+            cutover_with_steps(&path, &svc, &|step| {
+                if step == during {
+                    *writers.borrow_mut() = Some(write_on_other_threads(&path, &svc));
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{during:?}: {e}"));
+            writers.take().unwrap().join().unwrap();
+            assert!(crr_prepared(&path));
+            assert_late_writes_landed(&svc);
+        }
+    }
+
+    /// The same writes when the swap fails halfway: they land in the original file, which is
+    /// the library again. `BetweenRenames` makes the second rename itself fail.
+    #[test]
+    fn writes_made_during_a_swap_that_fails_land_in_the_original_library() {
+        for during in [CutoverStep::BetweenRenames, CutoverStep::AfterRename] {
+            let (_dir, path, svc) = cutover_fixture();
+            let writers = std::cell::RefCell::new(None);
+            cutover_with_steps(&path, &svc, &|step| {
+                if step == during {
+                    *writers.borrow_mut() = Some(write_on_other_threads(&path, &svc));
+                    if during == CutoverStep::AfterRename {
+                        return Err("injected".to_string());
+                    }
+                    std::fs::remove_file(cutover_staging_path(&path)).unwrap();
+                }
+                Ok(())
+            })
+            .expect_err("the swap fails");
+            writers.take().unwrap().join().unwrap();
+            assert!(!crr_prepared(&path));
+            assert!(!cutover_journal_path(&path).exists());
+            assert_late_writes_landed(&svc);
+
+            perform_cutover(&path, &svc).expect("trying again works");
+            assert_late_writes_landed(&svc);
+        }
+    }
+
+    /// A swap that can't be finished or undone, because both copies are held for a moment (an
+    /// antivirus scan on Windows). Nothing may open an empty library in their place, and the
+    /// next launch brings the real one back.
+    #[test]
+    fn a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch() {
+        for during in [CutoverStep::BetweenRenames, CutoverStep::AfterRename] {
+            let (_dir, path, svc) = cutover_fixture();
+            let backup = backup_db_path(&path);
+            let held = |p: &Path| PathBuf::from(format!("{}.held", p.display()));
+            let other = match during {
+                CutoverStep::BetweenRenames => cutover_staging_path(&path),
+                _ => path.clone(),
+            };
+            let err = cutover_with_steps(&path, &svc, &|step| {
+                if step != during {
+                    return Ok(());
+                }
+                std::fs::rename(&backup, held(&backup)).unwrap();
+                if during == CutoverStep::BetweenRenames {
+                    std::fs::rename(&other, held(&other)).unwrap();
+                    return Ok(());
+                }
+                svc.discard_pool();
+                std::fs::rename(&other, held(&other)).unwrap();
+                Err("injected".to_string())
+            })
+            .expect_err("the swap fails");
+            assert_eq!(err, RESTART_TO_RECOVER);
+
+            svc.execute("UPDATE sessions SET title = 'late'", &[])
+                .expect_err("a write is refused, not saved to an empty library");
+            assert!(ad_hoc_conn(&path).is_err());
+            assert!(!path.exists(), "{during:?}: no empty library");
+
+            std::fs::rename(held(&backup), &backup).unwrap();
+            if during == CutoverStep::BetweenRenames {
+                std::fs::rename(held(&other), &other).unwrap();
+            }
+            recover_interrupted_cutover(&path).unwrap();
+            let svc = crate::db_service::DbService::open(&path)
+                .map(Arc::new)
+                .unwrap();
+            let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+            assert_eq!(sessions, 2, "{during:?}");
+            assert!(!cutover_journal_path(&path).exists());
+        }
+    }
+
+    /// Open a database as an AI app's reader does. On Windows its file can't be renamed until
+    /// the connection is dropped.
+    fn hold_open(db: &Path) -> Connection {
+        let conn =
+            Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        conn.query_row("SELECT count(*) FROM sessions", [], |_| Ok(()))
+            .unwrap();
+        conn
+    }
+
+    /// Another program has the library, or the copy about to replace it, open at the swap.
+    /// Windows refuses the rename; it's tried again, and works once the program lets go.
+    #[test]
+    fn the_swap_waits_for_another_program_to_let_go() {
+        for during in [CutoverStep::CaughtUp, CutoverStep::BetweenRenames] {
+            let (_dir, path, svc) = cutover_fixture();
+            let holder = std::cell::RefCell::new(None);
+            let refused = std::cell::Cell::new(false);
+            cutover_with_steps(&path, &svc, &|step| {
+                if step == during {
+                    *holder.borrow_mut() = Some(match during {
+                        CutoverStep::CaughtUp => hold_open(&path),
+                        _ => hold_open(&cutover_staging_path(&path)),
+                    });
+                }
+                if step == CutoverStep::RenameHeld {
+                    refused.set(true);
+                    drop(holder.take());
+                }
+                Ok(())
+            })
+            .unwrap_or_else(|e| panic!("{during:?}: {e}"));
+            assert_eq!(refused.get(), cfg!(windows), "{during:?}");
+            assert!(crr_prepared(&path));
+            let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+            assert_eq!(sessions, 2);
+        }
+    }
+
+    /// The same while the swap is being undone: the original still comes back.
+    #[test]
+    fn undoing_the_swap_waits_for_another_program_to_let_go() {
+        let (_dir, path, svc) = cutover_fixture();
+        let holder = std::cell::RefCell::new(None);
+        cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::AfterRename {
+                let conn = hold_open(&path);
+                *holder.borrow_mut() = Some(std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    drop(conn);
+                }));
+                return Err("injected".to_string());
+            }
+            Ok(())
+        })
+        .expect_err("the swap is undone");
+        holder.take().unwrap().join().unwrap();
+        assert!(!crr_prepared(&path), "the original is back");
+        assert!(!backup_db_path(&path).exists());
+        let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
+        assert_eq!(sessions, 2);
+    }
+
+    #[test]
+    #[cfg_attr(
+        not(windows),
+        ignore = "only Windows refuses to rename a file that is open"
+    )]
+    fn a_library_another_program_never_lets_go_of_is_left_as_it_was() {
+        let (_dir, path, svc) = cutover_fixture();
+        let holder = std::cell::RefCell::new(None);
+        let err = cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::CaughtUp {
+                *holder.borrow_mut() = Some(hold_open(&path));
+            }
+            Ok(())
+        })
+        .expect_err("the library can't be renamed");
+        assert_eq!(
+            err,
+            "Another program is using your library. Close it, then turn on sync again."
+        );
+        svc.execute("UPDATE sessions SET title = 'after' WHERE id = 's1'", &[])
+            .expect("the app can still save");
+        assert!(!cutover_journal_path(&path).exists());
+        assert!(!cutover_staging_path(&path).exists());
+
+        drop(holder.take());
+        perform_cutover(&path, &svc).expect("trying again works");
+        let title = library_value(&svc, "SELECT title FROM sessions WHERE id = 's1'");
+        assert_eq!(title, "after");
+    }
+
+    /// The same at the next launch: the copy can't be put back yet (a full disk, or here a
+    /// folder in the way). The app must not go on to create an empty library, however often
+    /// it's opened, and gets the real one back once it can.
+    #[test]
+    fn a_restore_that_fails_at_launch_is_tried_again_at_the_next() {
+        for journal in [true, false] {
+            let (_dir, path, svc) = cutover_fixture();
+            let counts = all_user_table_row_counts(&path).unwrap();
+            svc.close_for_swap().unwrap();
+            std::fs::rename(&path, backup_db_path(&path)).unwrap();
+            if journal {
+                test_journal(&path, CutoverPhase::BackupMoved, counts.clone());
+            }
+            let in_the_way = PathBuf::from(format!("{}.recover-tmp", path.display()));
+            std::fs::create_dir(&in_the_way).unwrap();
+
+            for _launch in 0..2 {
+                let told = recover_interrupted_cutover(&path).expect_err("nothing to open");
+                assert!(told.contains("Nothing is lost"), "{told}");
+                assert!(!path.exists());
+                assert_eq!(cutover_journal_path(&path).exists(), journal);
+            }
+
+            std::fs::remove_dir(&in_the_way).unwrap();
+            recover_interrupted_cutover(&path).unwrap();
+            assert_eq!(all_user_table_row_counts(&path).unwrap(), counts);
+            assert!(!cutover_journal_path(&path).exists());
+        }
+    }
+
+    /// Another program has the finished copy open while the launch after a crash puts it in
+    /// place.
+    #[test]
+    fn a_restore_at_launch_waits_for_another_program_to_let_go() {
+        let (_dir, path, svc) = cutover_fixture();
+        cutover_with_fault(&path, &svc, CutoverStep::BetweenRenames).unwrap_err();
+        let conn = hold_open(&cutover_staging_path(&path));
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(conn);
+        });
+        recover_interrupted_cutover(&path).unwrap();
+        holder.join().unwrap();
+        assert!(crr_prepared(&path));
+    }
+
+    /// The library from before can't be put back, so the converted one stays in use. The
+    /// message must not claim otherwise.
+    #[test]
+    fn a_rollback_that_fails_does_not_say_rolled_back() {
+        let (_dir, path, svc) = cutover_fixture();
+        let backup = backup_db_path(&path);
+        let held = path.with_extension("held");
+        let err = cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::AfterRename {
+                std::fs::rename(&backup, &held).unwrap();
+                return Err("injected".to_string());
+            }
+            Ok(())
+        })
+        .expect_err("the swap fails");
+        assert!(crr_prepared(&path), "the converted library is still in use");
+        assert!(!err.contains("rolled back"), "{err}");
+        assert!(err.contains(&backup.display().to_string()), "{err}");
+    }
+
+    /// An earlier backup that can't be moved aside must not be replaced by a new one.
+    #[test]
+    fn a_backup_that_cannot_be_moved_aside_is_never_replaced() {
+        let (_dir, path, svc) = cutover_fixture();
+        let backup = backup_db_path(&path);
+        std::fs::write(&backup, b"an earlier library").unwrap();
+        // A folder in the way of every name the backup could be moved to.
+        let now = timestamp_suffix();
+        for second in now..now + 300 {
+            std::fs::create_dir(PathBuf::from(format!("{}.{second}", backup.display()))).unwrap();
+        }
+
+        perform_cutover(&path, &svc).expect_err("the cutover stops");
+
+        assert_eq!(std::fs::read(&backup).unwrap(), b"an earlier library");
+        assert!(!crr_prepared(&path));
+        assert!(!cutover_staging_path(&path).exists());
+        svc.execute("UPDATE sessions SET title = 'after'", &[])
+            .expect("the app can still save");
+    }
+
+    /// The check after the swap looks at what the rows hold, not just how many there are. A
+    /// writer that ignored the write turn would reach the old file after the catch-up; the
+    /// cutover then goes back to that file, so the edit isn't lost.
+    #[test]
+    fn the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up() {
+        let (_dir, path, svc) = cutover_fixture();
+        let err = cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::CaughtUp {
+                let stray = Connection::open(&path).unwrap();
+                stray
+                    .execute("UPDATE sessions SET title = 'stray' WHERE id = 's1'", [])
+                    .unwrap();
+            }
+            Ok(())
+        })
+        .expect_err("the edit is missing from the new file");
+        assert!(err.contains("missed a change"), "{err}");
+        assert!(!crr_prepared(&path));
+        let title = library_value(&svc, "SELECT title FROM sessions WHERE id = 's1'");
+        assert_eq!(title, "stray");
+    }
+
+    fn audio_part(session: &str, part_index: u32) -> crate::db::AudioPartRow {
+        crate::db::AudioPartRow {
+            session_id: session.into(),
+            part_index,
+            file_path: format!("/recordings/{session}.{part_index}.wav"),
+            format: "wav",
+            duration_seconds: 1.0,
+            sample_rate: 16000,
+        }
+    }
+
+    /// Stands in for a full disk: part of the library can't be read, so the copy stops
+    /// partway.
+    #[test]
+    fn a_copy_that_stops_partway_is_removed() {
+        let (_dir, path, svc) = cutover_fixture();
+        for i in 0..40 {
+            svc.execute(
+                "INSERT INTO segments (id, session_id, source, text, audio_offset_seconds, \
+                 chunk_duration_seconds) VALUES (?, 's1', 'Mic', ?, 0, 1)",
+                &[format!("d{i}").into(), "words ".repeat(1_000).into()],
+            )
+            .unwrap();
+        }
+        svc.close_for_swap().unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let half = bytes.len() / 2;
+        bytes[half..].fill(0xff);
+        std::fs::write(&path, bytes).unwrap();
+
+        let err = perform_cutover(&path, &svc).expect_err("the copy fails");
+        assert!(err.contains("VACUUM INTO staging"), "{err}");
+        assert!(!cutover_staging_path(&path).exists());
+    }
+
+    /// An upgraded library's search index is renumbered on a background thread from
+    /// launch (ADR 0015), and the cutover counts that index's rows too. Both ways in: at
+    /// launch the cutover follows right behind, as in `start_drain_if_enabled`; from
+    /// Settings it can come at any point.
+    #[test]
+    fn cutover_succeeds_while_the_search_index_is_renumbered() {
+        for at_launch in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("yapstack.db");
+            {
+                let conn = Connection::open(&path).unwrap();
+                yapstack_schema::apply_pragmas(&conn).unwrap();
+                let old: Vec<_> = yapstack_schema::migrations()
+                    .into_iter()
+                    .filter(|m| m.version < 33)
+                    .collect();
+                crate::db_service::run_migrations_list(&conn, &old).unwrap();
+                conn.execute_batch(
+                    "CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS
+                         (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999) SELECT i FROM n;
+                     INSERT INTO sessions (id, title, source)
+                         SELECT 's' || i, 'One', 'Mic' FROM n WHERE i < 5000;
+                     INSERT INTO segments (id, session_id, source, text, audio_offset_seconds,
+                         chunk_duration_seconds)
+                     SELECT 'g' || i, 's' || (i / 4), 'Mic', 'item ' || i || ' of the budget', i, 5 FROM n;",
+                )
+                .unwrap();
+            }
+            let svc = Arc::new(crate::db_service::DbService::open(&path).unwrap());
+            let indexed = |range: &str| -> i64 {
+                let sql = format!(
+                    "SELECT count(*) AS n FROM segments_fts \
+                     WHERE segments_fts MATCH 'budget' AND rowid {range} 16777216"
+                );
+                svc.select(&sql, &[]).unwrap()[0]["n"].as_i64().unwrap()
+            };
+            svc.renumber_search_in_background();
+            while !at_launch && indexed(">=") == 0 {
+                std::thread::yield_now();
+            }
+
+            assert_eq!(live_is_crr_prepared(&path), Ok(false));
+            perform_cutover(&path, &svc).expect("cutover");
+            assert!(crr_prepared(&path));
+            let rows = svc
+                .select("SELECT count(*) AS n FROM segments", &[])
+                .unwrap();
+            assert_eq!(rows[0]["n"], serde_json::json!(20000));
+
+            // Renumbering carries on in the database that was swapped in.
+            let started = std::time::Instant::now();
+            while indexed("<") > 0 {
+                assert!(started.elapsed().as_secs() < 120, "renumbering stopped");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert_eq!(indexed(">="), 20000);
+        }
+    }
+
     #[test]
     fn already_enabled_non_crr_live_triggers_cutover() {
         // The drain-start decision: an enabled device whose live DB is not CRR must run
@@ -9236,9 +11669,9 @@ mod tests {
         svc.reopen().unwrap();
         let before = std::fs::read(&path).unwrap();
 
-        let err = cutover_with_fault(&path, &svc, CutoverFault::AfterVacuum)
+        let err = cutover_with_fault(&path, &svc, CutoverStep::AfterVacuum)
             .expect_err("injected fault must fail");
-        assert!(err.contains("after VACUUM"));
+        assert!(err.contains("AfterVacuum"));
         assert!(
             !backup_db_path(&path).exists(),
             "no backup on pre-close failure"
@@ -9265,9 +11698,9 @@ mod tests {
         svc.reopen().unwrap();
         let before = std::fs::read(&path).unwrap();
 
-        let err = cutover_with_fault(&path, &svc, CutoverFault::AfterRename)
+        let err = cutover_with_fault(&path, &svc, CutoverStep::AfterRename)
             .expect_err("injected fault must fail");
-        assert!(err.contains("after rename"));
+        assert!(err.contains("AfterRename"));
         // The backup was renamed back to live; live is the original, non-CRR.
         assert!(!backup_db_path(&path).exists(), "backup restored into live");
         assert!(!crr_prepared(&path), "rolled back to non-CRR original");
@@ -9299,6 +11732,9 @@ mod tests {
     /// `reopen()` + step-8 oracle (`all_user_table_row_counts` + `PRAGMA integrity_check`)
     /// and OBSERVES the end state. Pure observation — no hard assert on the corruption half,
     /// which is exactly what "PLAUSIBLE" means; the eprintln lines carry the verdict.
+    ///
+    /// The cutover itself now holds the write turn here, so this call would wait; replayed
+    /// without it, the test shows what a writer that ignored the turn would do to the files.
     ///
     /// Deterministic fact this pins: `open_managed` DOES bypass the `swapping` gate (it
     /// never consults `DbServiceState::swapping`) and DOES open the live path with CREATE
@@ -9450,9 +11886,9 @@ mod tests {
         svc.reopen().unwrap();
         let pre = all_user_table_row_counts(&path).unwrap();
 
-        let err = cutover_with_fault(&path, &svc, CutoverFault::BetweenRenames)
+        let err = cutover_with_fault(&path, &svc, CutoverStep::BetweenRenames)
             .expect_err("injected mid-swap fault");
-        assert!(err.contains("between renames"), "{err}");
+        assert!(err.contains("BetweenRenames"), "{err}");
 
         // Mid-swap on disk: live gone, backup + staging + journal present.
         assert!(!path.exists(), "live renamed to backup");
@@ -9460,7 +11896,7 @@ mod tests {
         assert!(cutover_staging_path(&path).exists(), "staging present");
         assert!(cutover_journal_path(&path).exists(), "journal present");
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "live restored");
         assert!(!cutover_journal_path(&path).exists(), "journal cleaned");
@@ -9510,7 +11946,7 @@ mod tests {
         std::fs::rename(&path, &backup).unwrap(); // live→backup done
         test_journal(&path, CutoverPhase::BackupMoved, counts.clone());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "staging→live completed");
         assert!(!staging.exists(), "valid staging consumed");
@@ -9529,7 +11965,7 @@ mod tests {
         std::fs::rename(&path, &backup).unwrap();
         assert!(!path.exists());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "restored from backup");
         assert!(backup.exists(), "backup kept (copied, not consumed)");
@@ -9547,7 +11983,7 @@ mod tests {
         std::fs::rename(&path, &staging).unwrap(); // staging is the only copy
         assert!(!path.exists());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "restored from staging");
         assert!(!staging.exists(), "staging consumed (it was the only copy)");
@@ -9567,7 +12003,7 @@ mod tests {
         std::fs::write(&staging, b"not a sqlite database").unwrap(); // corrupt staging
         test_journal(&path, CutoverPhase::BackupMoved, counts.clone());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(path.exists(), "restored from backup (staging was corrupt)");
         assert!(backup.exists(), "backup kept");
@@ -9600,7 +12036,7 @@ mod tests {
         assert!(!backup.exists(), "no backup: the restore rename MUST fail");
         let failed = path.with_file_name("yapstack.db.crr-cutover-failed");
 
-        rollback_to_backup(&path, &backup, &svc);
+        rollback_to_backup(&path, &backup, &svc, "injected".to_string());
 
         assert!(path.exists(), "the only copy of the data still exists");
         assert_eq!(
@@ -9633,7 +12069,7 @@ mod tests {
         let failed = path.with_file_name("yapstack.db.crr-cutover-failed");
         std::fs::create_dir(&failed).unwrap(); // rename(file → dir) fails everywhere
 
-        rollback_to_backup(&path, &backup, &svc);
+        rollback_to_backup(&path, &backup, &svc, "injected".to_string());
 
         assert!(path.exists(), "live DB left in place");
         assert_eq!(std::fs::read(&path).unwrap(), before, "and left verbatim");
@@ -9657,7 +12093,7 @@ mod tests {
         std::fs::write(&backup, b"STALE-BACKUP").unwrap();
         test_journal(&path, CutoverPhase::BackupMoved, Vec::new());
 
-        recover_interrupted_cutover(&path);
+        recover_interrupted_cutover(&path).unwrap();
 
         assert!(
             std::fs::symlink_metadata(&path).unwrap().is_symlink(),
@@ -9735,6 +12171,87 @@ mod tests {
         assert!(crr_prepared(&path), "cutover still completed");
     }
 
+    /// A drain whose only lane runs until it is told to stop, then sets `ended`.
+    fn fake_drain(ended: &Arc<AtomicBool>) -> DrainHandle {
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let (stop, ended) = (shutdown.clone(), ended.clone());
+        DrainHandle {
+            shutdown,
+            join: Some(std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    std::thread::yield_now();
+                }
+                ended.store(true, Ordering::SeqCst);
+            })),
+            audio_shutdown: Arc::default(),
+            audio_join: None,
+            sse_shutdown: None,
+            sse_join: None,
+            kick_shutdown: None,
+            kick_join: None,
+        }
+    }
+
+    #[test]
+    fn stopping_sync_while_it_is_being_turned_on_wins() {
+        let runtime = SyncRuntimeState::default();
+        let stops_seen = runtime.lock().unwrap().stops;
+        stop_sync(&runtime, || Ok(())).unwrap();
+        let told =
+            start_unless_stopped::<()>(&runtime, stops_seen, || panic!("sync must not start"))
+                .unwrap_err();
+        assert_eq!(told, STOPPED_MEANWHILE);
+        assert!(runtime.lock().unwrap().drain.is_none());
+
+        // Turning it on afterwards works.
+        let ended = Arc::default();
+        let stops_seen = runtime.lock().unwrap().stops;
+        start_unless_stopped(&runtime, stops_seen, || Ok((fake_drain(&ended), ()))).unwrap();
+        stop_sync(&runtime, || Ok(())).unwrap();
+        assert!(ended.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn stopping_sync_as_it_starts_waits_then_stops_it_before_recording() {
+        let runtime = SyncRuntimeState::default();
+        let ended = Arc::<AtomicBool>::default();
+        let (starting, started) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            let (runtime, ended) = (&runtime, &ended);
+            s.spawn(move || {
+                start_unless_stopped(runtime, 0, || {
+                    starting.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Ok((fake_drain(ended), ()))
+                })
+                .unwrap();
+            });
+            started.recv().unwrap();
+            let stopping = s.spawn(|| stop_sync(runtime, || Ok(ended.load(Ordering::SeqCst))));
+            go.send(()).unwrap();
+            assert!(
+                stopping.join().unwrap().unwrap(),
+                "the session is written once nothing can write it again"
+            );
+        });
+        assert!(runtime.lock().unwrap().drain.is_none());
+    }
+
+    #[test]
+    fn turning_sync_on_again_ends_the_old_drain_first() {
+        let runtime = SyncRuntimeState::default();
+        let ended = Arc::<AtomicBool>::default();
+        start_unless_stopped(&runtime, 0, || Ok((fake_drain(&ended), ()))).unwrap();
+        let second = Arc::default();
+        start_unless_stopped(&runtime, 0, || {
+            assert!(ended.load(Ordering::SeqCst));
+            Ok((fake_drain(&second), ()))
+        })
+        .unwrap();
+        stop_sync(&runtime, || Ok(())).unwrap();
+    }
+
     /// End-to-end identity lifecycle against the REAL backing store (OS keychain in release,
     /// the dev file store in debug): migration out of a session-only install, survival across
     /// sign-out, and a stable id on re-login. Gated `#[ignore]` because store access is
@@ -9803,27 +12320,24 @@ mod tests {
     }
 
     #[test]
-    fn anti_rollback_rejects_stale_counter() {
-        let vault_key = [5u8; 32];
-        let roster = SignedRoster {
-            version: 1,
-            tenant_id: Uuid::nil(),
-            vault_key_epoch: 0,
-            counter: 2,
-            devices: vec![],
-        };
-        let canonical = roster_canonical_bytes(&roster).unwrap();
-        let sig = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
-        let value = serde_json::to_value(&roster).unwrap();
-        // cached_counter 5 > roster counter 2 → rollback rejected.
-        assert!(verify_and_inspect_roster(
-            Some(&value),
-            Some(&B64.encode(sig)),
-            &vault_key,
-            Uuid::nil(),
-            5,
-        )
-        .is_err());
+    fn a_saved_list_only_moves_forward() {
+        use saved_list::{ListRefused, SavedList};
+        let mut saved = SavedList::none();
+        assert_eq!(
+            saved.check(0, "a"),
+            Ok(()),
+            "nothing saved: the first list is taken"
+        );
+        saved.include(5, Some("a"));
+        saved.include(3, Some("b"));
+        assert_eq!(saved.check(4, "c"), Err(ListRefused::Older));
+        assert_eq!(saved.check(5, "a"), Ok(()));
+        assert_eq!(saved.check(5, "b"), Err(ListRefused::Different));
+        assert_eq!(saved.check(6, "b"), Ok(()));
+        // Two saved lists with one counter can't both be right: neither is taken again.
+        saved.include(5, Some("b"));
+        assert_eq!(saved.check(5, "a"), Err(ListRefused::Different));
+        assert_eq!(saved.check(6, "a"), Ok(()));
     }
 
     // ----- Key-wrapped session store (T029) -----
@@ -10531,6 +13045,7 @@ mod tests {
         /// (server, email) so its keychain/dev-file entry cannot collide with other tests.
         #[test]
         fn account_anchor_survives_signout_keeping_c3_and_counter_baselines() {
+            let _slot = super::SESSION_SLOT.blocking_lock();
             let ks = FakeKeyStore::default();
             let path = temp_enc_path();
             let server = "https://anchor-survive-test.invalid";
@@ -10547,6 +13062,9 @@ mod tests {
                     salt_enc_b64: Some(B64.encode(real_salt)),
                     roster_counter: 7,
                     roster_fingerprint: Some("fp".into()),
+                    members: None,
+                    removed: Vec::new(),
+                    forgotten: false,
                 },
             )
             .unwrap();
@@ -10565,7 +13083,7 @@ mod tests {
             // The anchor survives with baselines intact → a known device on next sign-in.
             let anchor = load_account_anchor(server, email)
                 .unwrap()
-                .expect("anchor survives sign-out (only sync_forget_account clears it)");
+                .expect("anchor survives sign-out");
             assert_eq!(
                 anchor.roster_counter, 7,
                 "§7.4 anti-rollback floor preserved"
@@ -10580,12 +13098,14 @@ mod tests {
                 "a substituted salt would now be FLAGGED (C3), not silently TOFU-accepted"
             );
 
-            // `sync_forget_account` is the explicit clear.
-            clear_account_anchor(server, email).unwrap();
+            // `sync_forget_account` stops the salt check but keeps the anchor, marked.
+            forget_account_anchor(server, email).unwrap();
             assert!(
-                load_account_anchor(server, email).unwrap().is_none(),
-                "sync_forget_account clears the anchor"
+                !salt_is_unexpected(server, email, &hostile).unwrap(),
+                "a forgotten anchor flags no salt"
             );
+            let forgotten = load_account_anchor(server, email).unwrap().unwrap();
+            assert!(forgotten.forgotten && forgotten.roster_counter == 7);
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -10923,10 +13443,6 @@ mod tests {
             );
         }
 
-        /// Serializes the two tests that mutate the process-global `KICK_ARMED`/kick channel
-        /// so they never race under cargo's in-binary parallel test execution.
-        static KICK_TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
         /// Spawn a debouncer and return once it has claimed `KICK_GEN` (and so armed: both
         /// happen in one critical section). Waiting on `KICK_ARMED` instead is vacuous when an
         /// earlier debouncer already set it, which let the test race the new thread's start.
@@ -10956,7 +13472,7 @@ mod tests {
         #[test]
         fn stale_debouncer_shutdown_disarms_the_live_debouncer() {
             use std::sync::atomic::Ordering;
-            let _serial = KICK_TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = super::SESSION_SLOT.blocking_lock();
             KICK_ARMED.store(false, Ordering::SeqCst);
 
             // The OLD drain's debouncer — still alive in SyncRuntimeState (e.g. after a
@@ -11010,7 +13526,7 @@ mod tests {
         /// it must never panic or set a stray deadline that a later drain would over-fire on.
         #[test]
         fn note_local_write_is_noop_when_unarmed() {
-            let _serial = KICK_TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = super::SESSION_SLOT.blocking_lock();
             // KICK_ARMED starts false in a unit-test process (no debouncer thread).
             KICK_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
             *kick_channel()
@@ -11028,6 +13544,7 @@ mod tests {
 
     #[test]
     fn backfill_walk_waits_for_the_first_drain_cycle_then_falls_open() {
+        let _slot = SESSION_SLOT.blocking_lock();
         // Boot stagger: the audio lane's backfill walk holds off until the changeset drain has
         // completed ONE cycle, so it is not competing for the write lock during the boot burst
         // (catch-up merge + capture + self-heal). It is a POLITENESS gate, never a dependency:
@@ -11088,5 +13605,241 @@ mod tests {
         );
         // Leave the global latch open so no other test in this process can be gated by it.
         note_first_drain_cycle_done();
+    }
+}
+
+#[cfg(test)]
+mod recording_folder_tests {
+    use super::*;
+
+    const ID: &str = "11111111-1111-4111-8111-111111111111";
+
+    /// A library with one recording folder (`own`) and one it doesn't record into (`other`).
+    struct Library {
+        _root: tempfile::TempDir,
+        conn: rusqlite::Connection,
+        own: PathBuf,
+        other: PathBuf,
+        parts: u32,
+    }
+
+    impl Library {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let base = root.path().canonicalize().unwrap();
+            let (own, other) = (base.join("own"), base.join("other"));
+            for dir in [&own, &other, &own.join("inner")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let conn = rusqlite::Connection::open(base.join("t.db")).unwrap();
+            for m in yapstack_schema::migrations() {
+                conn.execute_batch(m.sql).unwrap();
+            }
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS audio_save_locations (dir TEXT PRIMARY KEY, registered_at TEXT)",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO audio_save_locations (dir) VALUES (?1)",
+                [own.to_str().unwrap()],
+            )
+            .unwrap();
+            Library {
+                _root: root,
+                conn,
+                own,
+                other,
+                parts: 0,
+            }
+        }
+
+        fn dirs(&self) -> Vec<PathBuf> {
+            crate::db::recorded_into(&self.conn)
+        }
+
+        /// A part row for `session` at `path`, with a new id.
+        fn part(&mut self, session: &str, path: &str) -> String {
+            self.parts += 1;
+            let id = Uuid::new_v4().to_string();
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO sessions (id, title, source, status) VALUES (?1, 't', 'MicOnly', 'completed')",
+                    [session],
+                )
+                .unwrap();
+            self.conn
+                .execute(
+                    "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, format, duration_seconds, sample_rate, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, 'wav', 1, 16000, 'now')",
+                    rusqlite::params![id, session, self.parts, path],
+                )
+                .unwrap();
+            id
+        }
+    }
+
+    fn write(path: &Path) -> String {
+        std::fs::write(path, b"audio").unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Only a recording in a folder this device records into, named after its session, is
+    /// queued at start-up, and one outside those folders keeps the walk from counting as done.
+    #[cfg(unix)]
+    #[test]
+    fn only_recordings_in_the_recording_folders_are_queued() {
+        let mut lib = Library::new();
+        let (own, other) = (lib.own.clone(), lib.other.clone());
+        let recording = write(&own.join(format!("{ID}.0.wav")));
+        write(&own.join("song.0.wav"));
+        write(&own.join("inner").join(format!("{ID}.0.wav")));
+        write(&other.join("notes.wav"));
+        write(&other.join(format!("{ID}.0.wav")));
+        std::os::unix::fs::symlink(other.join("notes.wav"), own.join(format!("{ID}.5.wav")))
+            .unwrap();
+        let first = lib.part(ID, &recording);
+        let o = own.display();
+        for (session, path) in [
+            (ID, format!("{o}/../other/notes.wav")),
+            (ID, format!("{o}/../other/{ID}.0.wav")),
+            (ID, format!("{o}/{ID}.5.wav")),
+            (ID, format!("{o}/inner/{ID}.0.wav")),
+            ("song", format!("{o}/song.0.wav")),
+            (ID, format!("{}/{ID}.0.wav", other.display())),
+            (ID, "notes.wav".to_string()),
+            (ID, format!("{o}/{ID}.9.wav")),
+        ] {
+            lib.part(session, &path);
+        }
+        lib.conn
+            .execute(
+                "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, output_action, wav_file_path) \
+                 VALUES (?1, 's', 'n', 'i', 'o', 'paste', ?2)",
+                [ID, other.join("notes.wav").to_str().unwrap()],
+            )
+            .unwrap();
+
+        let report = queue_own_recordings(&lib.conn, &lib.dirs()).unwrap();
+        assert_eq!((report.examined, report.enqueued), (10, 1));
+        assert_eq!(report.missing_file, 2, "{report:?}");
+        assert!(!report.is_complete());
+        let queued: Vec<String> = lib
+            .conn
+            .prepare("SELECT part_id FROM _yapstack_audio_upload_queue")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(queued, [first]);
+    }
+
+    #[test]
+    fn the_uploader_opens_only_recordings_in_the_recording_folders() {
+        let lib = Library::new();
+        let dirs = lib.dirs();
+        let open = open_for_upload(&dirs);
+        let recording = write(&lib.own.join(format!("{ID}.0.wav")));
+        let elsewhere = write(&lib.other.join(format!("{ID}.0.wav")));
+        assert!(open(&recording, ID).is_ok());
+        assert!(open(&elsewhere, ID).is_err());
+        assert!(open(&recording, "22222222-2222-4222-8222-222222222222").is_err());
+    }
+
+    /// The upload loop's own step, with the folders it reads from the library and the app's
+    /// data folder: of two queued recordings it uploads only the one in a recording folder,
+    /// not one in a folder above it.
+    #[test]
+    fn the_upload_loop_uploads_only_recordings_in_the_recording_folders() {
+        let mut lib = Library::new();
+        let app_data = lib.own.parent().unwrap().join("app");
+        std::fs::create_dir_all(app_data.join("audio")).unwrap();
+        let dirs = recording_dirs(Some(&app_data.join("audio")), &lib.conn);
+        yapstack_sync::audio::ensure_queue_table(&lib.conn).unwrap();
+        let mut queued = Vec::new();
+        for (n, dir) in [
+            &app_data.join("audio"),
+            &app_data,
+            &lib.own.parent().unwrap().to_path_buf(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = write(&dir.join(format!("{ID}.{n}.wav")));
+            let part = lib.part(ID, &path);
+            yapstack_sync::audio::enqueue(&lib.conn, &part, &path, ID, 0).unwrap();
+            queued.push(part);
+        }
+
+        let ctx = yapstack_sync::audio::AudioSealContext {
+            vault_key: [7; 32],
+            tenant_id: [7; 16],
+            epoch: 0,
+        };
+        let relay = yapstack_sync::transport::MockRelay::new();
+        let rt = current_thread_rt("test").unwrap();
+        let temp = lib.own.parent().unwrap().join("upload-tmp");
+        let mut uploaded = Vec::new();
+        for _ in 0..10 {
+            match upload_next_recording(&rt, &lib.conn, &relay, &ctx, &temp, &dirs).unwrap() {
+                yapstack_sync::audio::DrainStep::Idle => break,
+                yapstack_sync::audio::DrainStep::Uploaded { part_id, .. } => uploaded.push(part_id),
+                _ => {}
+            }
+        }
+        assert_eq!(uploaded, [queued[0].clone()]);
+    }
+
+    #[test]
+    fn saving_queues_only_this_devices_parts() {
+        let mut lib = Library::new();
+        let recording = write(&lib.own.join(format!("{ID}.0.wav")));
+        let elsewhere = write(&lib.other.join(format!("{ID}.1.wav")));
+        let mine = lib.part(ID, &recording);
+        lib.part(ID, &elsewhere);
+        let parts = own_session_parts(&lib.conn, &lib.dirs(), ID).unwrap();
+        assert_eq!(parts, [(mine, recording.clone())]);
+
+        for (id, path) in [
+            (ID, &elsewhere),
+            ("33333333-3333-4333-8333-333333333333", &recording),
+        ] {
+            lib.conn
+                .execute(
+                    "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, output_action, wav_file_path) \
+                     VALUES (?1, 's', 'n', 'i', 'o', 'paste', ?2)",
+                    [id, path.as_str()],
+                )
+                .unwrap();
+        }
+        assert_eq!(own_dictation_recording(&lib.conn, &lib.dirs(), ID), None);
+        let dictation = write(&lib.own.join("44444444-4444-4444-8444-444444444444.wav"));
+        lib.conn
+            .execute(
+                "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, output_action, wav_file_path) \
+                 VALUES ('44444444-4444-4444-8444-444444444444', 's', 'n', 'i', 'o', 'paste', ?1)",
+                [&dictation],
+            )
+            .unwrap();
+        assert_eq!(
+            own_dictation_recording(
+                &lib.conn,
+                &lib.dirs(),
+                "44444444-4444-4444-8444-444444444444"
+            ),
+            Some(dictation)
+        );
+    }
+
+    #[test]
+    fn a_downloaded_part_is_named_by_its_id_only() {
+        let db = Path::new("/lib/yapstack.db");
+        assert_eq!(
+            fetch_cache_path(db, ID, "wav").unwrap(),
+            Path::new("/lib/audio-fetch-cache").join(format!("{ID}.wav"))
+        );
+        for id in ["../../notes", "notes", ""] {
+            assert!(fetch_cache_path(db, id, "wav").is_err(), "{id}");
+        }
     }
 }

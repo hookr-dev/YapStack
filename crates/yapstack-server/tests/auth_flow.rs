@@ -2166,6 +2166,51 @@ async fn finding1_no_get_roster_route_to_reanchor_counter() {
     );
 }
 
+/// Signing in must never hold one database connection while asking the pool for another:
+/// enough devices doing that at once leave every one of them waiting.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn signing_in_and_recovering_need_only_one_connection() {
+    let mut st = setup().await;
+    st.pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect(&std::env::var("DATABASE_URL").unwrap())
+        .await
+        .unwrap();
+    let app = build_router(st);
+    let email = format!("kat-{}@example.com", uuid::Uuid::new_v4());
+    let salt_enc = [0x2cu8; 16];
+    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
+    let device = uuid::Uuid::new_v4();
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body_with_client(&email, &salt_enc, &auth_key, device),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    for (path, secret) in [
+        ("/auth/login/finish", json!({ "auth_key": auth_key })),
+        (
+            "/auth/recover",
+            json!({ "recovery_auth_key": client_recovery_auth_key(&RECOVERY_BYTES) }),
+        ),
+    ] {
+        let (nonce, proof) = pop(&app, &email, device).await;
+        let mut body = json!({
+            "email": email, "client_id": device, "ed25519_pub": dev_pub_b64(device),
+            "nonce": nonce, "proof": proof
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(secret.as_object().unwrap().clone());
+        let resp = post(&app, path, body).await;
+        assert_eq!(resp.status(), StatusCode::OK, "{path}");
+    }
+}
+
 /// FINDING #2 — the ONLY membership source `sync_approve_device` consults is
 /// `GET /devices` (sync.rs:5517), and it folds EVERY row whose relay-supplied
 /// `status == "active"` into the vault-signed roster (sync.rs:5536-5548, :5574),
@@ -2261,6 +2306,77 @@ async fn finding2_get_devices_status_is_relay_mutable_unsigned_membership_source
         "GET /devices — the client's only membership source — reports relay-chosen, \
          cryptographically-unbound membership; an honest approver folds it into a \
          vault-signed roster (finding #2)"
+    );
+}
+
+/// A renewal takes the user row before its token row, so that a password change, which holds
+/// the user row and then revokes tokens, can't deadlock with it.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_renewal_waits_for_the_user_row_before_it_holds_its_token() {
+    let st = setup().await;
+    let pool = st.pool.clone();
+    let app = build_router(st);
+    let email = format!("renew-{}@example.com", uuid::Uuid::new_v4());
+    let salt_enc = [0x22u8; 16];
+    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body(&email, &salt_enc, &auth_key),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let refresh = body_json(resp).await["refresh_token"].clone();
+
+    // As a password change does: the user row, held.
+    let mut held = pool.begin().await.unwrap();
+    let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(&mut *held)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE email = $1 FOR UPDATE")
+        .bind(&email)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let renew = post(&app, "/auth/refresh", json!({ "refresh_token": refresh }));
+    let check = async {
+        let mut queued = false;
+        for _ in 0..500 {
+            let (n,): (i64,) = sqlx::query_as(
+                "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+            )
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if n > 0 {
+                queued = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(queued, "the renewal didn't wait for the user row");
+        // Then a password change could take the token row next.
+        let mut tx = pool.begin().await.unwrap();
+        let free = sqlx::query(
+            "SELECT 1 FROM refresh_tokens t JOIN users u ON u.id = t.user_id \
+             WHERE u.email = $1 FOR UPDATE OF t NOWAIT",
+        )
+        .bind(&email)
+        .execute(&mut *tx)
+        .await
+        .is_ok();
+        tx.rollback().await.unwrap();
+        held.commit().await.unwrap();
+        free
+    };
+    let (resp, free) = tokio::join!(renew, check);
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        free,
+        "the renewal held its token row while it waited for the user row"
     );
 }
 
@@ -2518,4 +2634,161 @@ async fn an_old_password_sign_in_racing_a_change_is_refused() {
         StatusCode::UNAUTHORIZED,
         "a sign-in with the old password must not outlive the change"
     );
+}
+
+// --------------------------------------- password change and recovery, one after another
+
+impl Pair {
+    /// Hold the rows `lock` selects for `$1`, as a request part-way through would.
+    async fn hold(
+        &self,
+        lock: &str,
+        client: uuid::Uuid,
+    ) -> (sqlx::Transaction<'_, sqlx::Postgres>, i32) {
+        let mut held = yapstack_server::db::begin_tenant_tx(&self.pool, self.ws)
+            .await
+            .unwrap();
+        sqlx::query(lock)
+            .bind(client)
+            .execute(&mut *held)
+            .await
+            .unwrap();
+        let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+            .fetch_one(&mut *held)
+            .await
+            .unwrap();
+        (held, pid)
+    }
+
+    /// Change the password with `access`. The new one is the same, which the relay can't see.
+    async fn change_password(&self, access: &str) -> StatusCode {
+        let body = json!({
+            "current_auth_key": self.auth_key, "auth_key": self.auth_key,
+            "wrapped_vault_key_password": B64.encode([0x02u8; 105])
+        });
+        put_auth(&self.app, "/auth/password", access, body)
+            .await
+            .status()
+    }
+
+    async fn recover(&self, client: uuid::Uuid) -> StatusCode {
+        recover_as(&self.app, &self.email, client).await
+    }
+}
+
+async fn recover_as(app: &axum::Router, email: &str, client: uuid::Uuid) -> StatusCode {
+    let (nonce, proof) = pop(app, email, client).await;
+    let body = json!({
+        "email": email, "recovery_auth_key": client_recovery_auth_key(&RECOVERY_BYTES),
+        "client_id": client, "ed25519_pub": dev_pub_b64(client), "nonce": nonce, "proof": proof
+    });
+    post(app, "/auth/recover", body).await.status()
+}
+
+const USER_OF: &str = "SELECT 1 FROM users WHERE id = \
+                       (SELECT user_id FROM devices WHERE client_id = $1) FOR UPDATE";
+const DEVICE: &str = "SELECT 1 FROM devices WHERE client_id = $1 FOR UPDATE";
+
+/// The removal commits after the password change has begun, but before it changes anything.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_device_being_removed_cannot_still_change_the_password() {
+    let p = two_active_devices().await;
+    let second_access = login_finish_as(&p.app, &p.email, &p.auth_key, p.second)
+        .await
+        .0;
+    let (held, pid) = p.hold(USER_OF, p.first).await;
+    let removal = async {
+        wait_until_queued_behind(&p.pool, pid, 1).await;
+        let (roster, sig) = signed_roster(&[0x33u8; 32], 2, 0);
+        let body = json!({
+            "device_list": roster, "signature": sig, "counter": 2, "vault_key_epoch": 0,
+            "active_devices": [p.first], "revoked_devices": [p.second],
+            "current_auth_key": p.auth_key
+        });
+        let resp = put_auth(&p.app, "/devices/roster", &p.first_access, body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        held.commit().await.unwrap();
+    };
+    // With the check before the lock, the removal queues behind the waiting change and
+    // neither moves again, so fail rather than wait for ever.
+    let (changed, ()) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(p.change_password(&second_access), removal)
+    })
+    .await
+    .expect("the removal and the password change wait for each other");
+    assert_eq!(changed, StatusCode::FORBIDDEN);
+    assert_eq!(
+        refresh(&p.app, &p.first_refresh).await.status(),
+        StatusCode::OK,
+        "the removed device signed nobody out"
+    );
+}
+
+/// User, device, tokens: the order the other sign-in routes use.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_password_change_locks_its_device_before_any_tokens() {
+    let p = two_active_devices().await;
+    let (mut held, pid) = p.hold(DEVICE, p.first).await;
+    let check = async {
+        wait_until_queued_behind(&p.pool, pid, 1).await;
+        sqlx::query("SELECT 1 FROM refresh_tokens WHERE client_id = $1 FOR UPDATE NOWAIT")
+            .bind(p.second)
+            .execute(&mut *held)
+            .await
+            .expect("no tokens are locked yet");
+        held.commit().await.unwrap();
+    };
+    let (changed, ()) = tokio::join!(p.change_password(&p.first_access), check);
+    assert_eq!(changed, StatusCode::OK);
+}
+
+/// A device that recovered sets a new password, while its recovery request is sent again.
+/// Each used to hold what the other needed, and one of them failed.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn recovering_again_during_a_password_change_fails_neither() {
+    let p = two_active_devices().await;
+    assert_eq!(p.recover(p.first).await, StatusCode::OK);
+    let (held, pid) = p.hold(DEVICE, p.first).await;
+    let change = async {
+        wait_until_queued_behind(&p.pool, pid, 1).await;
+        p.change_password(&p.first_access).await
+    };
+    let release = async {
+        wait_until_queued_behind(&p.pool, pid, 2).await;
+        held.commit().await.unwrap();
+    };
+    let (recovered, changed, ()) = tokio::join!(p.recover(p.first), change, release);
+    assert_eq!((recovered, changed), (StatusCode::OK, StatusCode::OK));
+}
+
+/// A device id belongs to one account. Signing in to another one with it is a 409 that the
+/// app can act on, also where row-level security hides the other account's row.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn another_accounts_device_id_is_a_conflict_as_the_restricted_role() {
+    let p = two_active_devices().await;
+    let url = std::env::var("DATABASE_URL").unwrap();
+    let restricted =
+        yapstack_server::db::connect(&format!("{url}?options=-c%20role%3Dyapstack_app"))
+            .await
+            .unwrap();
+    let app = build_router(AppState::new(restricted, (*setup().await.config).clone()));
+    let other = two_active_devices().await;
+    assert_eq!(
+        recover_as(&app, &p.email, other.first).await,
+        StatusCode::CONFLICT
+    );
+    let (nonce, proof) = pop(&app, &p.email, other.first).await;
+    let body = json!({
+        "email": p.email, "auth_key": p.auth_key, "client_id": other.first,
+        "ed25519_pub": dev_pub_b64(other.first), "nonce": nonce, "proof": proof
+    });
+    let resp = post(&app, "/auth/login/finish", body).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    // Its own device still signs in and recovers there.
+    assert_eq!(recover_as(&app, &p.email, p.second).await, StatusCode::OK);
+    login_finish_as(&app, &p.email, &p.auth_key, p.second).await;
 }
