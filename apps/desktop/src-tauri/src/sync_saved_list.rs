@@ -198,7 +198,8 @@ pub(super) fn forget_account_anchor(server_url: &str, email: &str) -> Result<(),
             store_set(&name, &json)?;
         }
     }
-    Ok(())
+    // What this device noted about the account goes with it.
+    forget_notices(server_url, email)
 }
 
 /// Delete every anchor of the account, for tests that start from nothing.
@@ -221,7 +222,7 @@ fn forgotten_matches(a: &AccountAnchor, s: &Session) -> bool {
         || salt(&a.salt_enc_b64).is_some_and(|v| Some(v) == salt(&s.salt_enc_b64))
 }
 
-fn members_of(roster: &SignedRoster) -> Vec<AnchorMember> {
+pub(super) fn members_of(roster: &SignedRoster) -> Vec<AnchorMember> {
     roster
         .devices
         .iter()
@@ -236,7 +237,7 @@ fn members_of(roster: &SignedRoster) -> Vec<AnchorMember> {
 }
 
 /// The members and removed devices of the furthest saved list of `tenant`, if they are known.
-fn saved_members(
+pub(super) fn saved_members(
     server_url: &str,
     email: &str,
     tenant: Option<Uuid>,
@@ -396,11 +397,17 @@ pub(super) fn save_list(
         .filter(|s| same_account(s, account))
         .ok_or_else(|| "The sign-in changed meanwhile. Try again.".to_string())?;
     match (saved_for_session(&s)?.check(counter, fingerprint), source) {
-        (Ok(()), _) => {
+        (Ok(()), source) => {
+            let (before, _) = saved_members(&s.server_url, &s.email, Some(s.tenant_id))?;
             s.roster_counter = counter;
             s.roster_fingerprint = Some(fingerprint.to_owned());
             store_session_and_cache_locked(&s)?;
             store_anchor(&s, Some(roster))?;
+            // Only a list read from the relay can name a device another device added
+            // (CRYPTO_SPEC §15.9).
+            if matches!(source, ListSource::Served) {
+                note_added(&s, before.as_deref(), &members_of(roster))?;
+            }
             Ok((s, Ok(())))
         }
         // Another command has already saved a newer one.
@@ -599,9 +606,14 @@ pub(super) fn store_signed_in(
     let _guard = session_store_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    // What the list this device saved last for this account held, before this one replaces it:
+    // a device added while it was signed out is noticed too (CRYPTO_SPEC §15.9).
+    let (before, _) = saved_members(&session.server_url, &session.email, Some(session.tenant_id))?;
     if accepted {
         store_session_and_cache_locked(session)?;
-        return replace_account_anchor(session, roster);
+        replace_account_anchor(session, roster)?;
+        note_added(session, before.as_deref(), &members_of(roster))?;
+        return clear_declined(&session.server_url, &session.email);
     }
     let anchors = load_anchors(&session.server_url, &session.email)?;
     // Every device a saved list lost, in any account at this address and email, forgotten or
@@ -656,5 +668,8 @@ pub(super) fn store_signed_in(
         return Err(refused.sentence().to_string());
     }
     store_session_and_cache_locked(session)?;
-    store_anchor(session, Some(roster))
+    store_anchor(session, Some(roster))?;
+    note_added(session, before.as_deref(), &members_of(roster))?;
+    // A new sign-in is a new request to join (CRYPTO_SPEC §15.10).
+    clear_declined(&session.server_url, &session.email)
 }

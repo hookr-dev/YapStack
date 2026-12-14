@@ -833,6 +833,29 @@ async syncRefusedDeviceList() : Promise<RefusedDeviceListDto | null> {
     return await TAURI_INVOKE("sync_refused_device_list");
 },
 /**
+ * Decline a device that asks to join (CRYPTO_SPEC §15.10), naming the request the person
+ * saw. It gives nobody access, so it needs no password.
+ */
+async syncDeclineDevice(fingerprint: string, requestId: string) : Promise<Result<SyncStatusDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_decline_device", { fingerprint, requestId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Dismiss the notice that a device was added (CRYPTO_SPEC §15.9).
+ */
+async syncDismissAddedDevice(fingerprint: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_dismiss_added_device", { fingerprint }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
  * upload queue at NORMAL priority (jumps ahead of the LOW-priority backfill). Called
  * FIRE-AND-FORGET from the frontend on session finalize — recording is never blocked by
@@ -1079,6 +1102,11 @@ export type AccountSwitchDto = {
  */
 recordingsLeft: number | null }
 /**
+ * A device that appeared on a verified list since the one before it, until the person
+ * dismisses it.
+ */
+export type AddedDevice = { name: string; fingerprint: string }
+/**
  * The switch and the views, as Settings → Agents shows them.
  */
 export type AgentAccess = { enabled: boolean; defaultView: AgentView;
@@ -1254,7 +1282,16 @@ export type DeviceRosterEntryDto = { fingerprint: string; isSelf: boolean; pendi
  * "macos" | "windows" | "linux" as the device reported at enrollment; None when
  * unknown (a device enrolled before platforms were recorded).
  */
-platform: string | null }
+platform: string | null;
+/**
+ * A waiting device's request, for Decline to name (CRYPTO_SPEC §15.10).
+ */
+requestId: string | null;
+/**
+ * Decline is offered: the device waits, the relay has the route, and the device list this
+ * install saved doesn't already list it.
+ */
+canDecline: boolean }
 export type DeviceTypeDto = "Input" | "Output"
 /**
  * Engine capabilities + supported languages for Settings.
@@ -1763,6 +1800,14 @@ audioBackfillComplete: boolean;
  * to sign out and, if they want it back, sign in again to be re-approved.
  */
 removed: boolean;
+/**
+ * CRYPTO_SPEC §15.10: this device waited, and another device declined its request.
+ */
+declined: boolean;
+/**
+ * CRYPTO_SPEC §15.9: devices that appeared on a verified device list, until dismissed.
+ */
+addedDevices: AddedDevice[];
 /**
  * ADR 0006 §5: a sync capability notice for lane status, or `None`.
  */

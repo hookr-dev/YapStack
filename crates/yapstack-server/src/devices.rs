@@ -57,21 +57,9 @@ struct DeviceRow {
     request_id: Uuid,
 }
 
-/// One entry of `GET /devices`.
-#[derive(Serialize)]
-pub struct ListedDevice {
-    #[serde(flatten)]
-    device: DeviceInfo,
-    /// This `revoked` device was waiting, and its request was declined (CRYPTO_SPEC §15.10).
-    /// Not a status of its own: older apps treat a status they don't know as approved.
-    declined: bool,
-    /// The device's latest request to join, which a decline has to name.
-    request_id: Uuid,
-}
-
 #[derive(Serialize)]
 pub struct DeviceListResponse {
-    devices: Vec<ListedDevice>,
+    devices: Vec<DeviceInfo>,
 }
 
 /// `GET /devices` — the account's device index (pending + active) for the approving
@@ -95,19 +83,21 @@ pub async fn list(
 
     let devices = rows
         .into_iter()
-        .map(|r| ListedDevice {
+        .map(|r| DeviceInfo {
+            client_id: r.client_id,
+            ed25519_pub: B64.encode(&r.ed25519_pub),
+            label: r.label,
+            platform: r.platform,
+            status: r.status,
+            added_at: r.added_at.to_rfc3339(),
+            sync_capability: r.sync_capability,
+            capability_seen_at: r.capability_seen_at.map(|t| t.to_rfc3339()),
+            // A `revoked` device that was waiting, and its request was declined (CRYPTO_SPEC
+            // §15.10). Not a status of its own: older apps treat a status they don't know as
+            // approved.
             declined: r.declined,
-            request_id: r.request_id,
-            device: DeviceInfo {
-                client_id: r.client_id,
-                ed25519_pub: B64.encode(&r.ed25519_pub),
-                label: r.label,
-                platform: r.platform,
-                status: r.status,
-                added_at: r.added_at.to_rfc3339(),
-                sync_capability: r.sync_capability,
-                capability_seen_at: r.capability_seen_at.map(|t| t.to_rfc3339()),
-            },
+            // The device's latest request to join, which a decline has to name.
+            request_id: Some(r.request_id),
         })
         .collect();
     Ok(Json(DeviceListResponse { devices }))

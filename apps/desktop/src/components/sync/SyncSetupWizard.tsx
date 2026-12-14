@@ -1133,6 +1133,28 @@ function ApprovalStep({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [approved, refreshSyncStatus]);
 
+  if (devices.declined) {
+    return (
+      <div className="flex flex-col">
+        <StepIcon>
+          <ShieldAlert />
+        </StepIcon>
+        <StepHeading title="Your request was declined on another device" />
+        <p role="alert" className="text-sm text-pretty text-muted-foreground">
+          Asking again needs your password.
+        </p>
+        <div className="mt-auto flex gap-2 pt-4">
+          <Button variant="outline" className="flex-1" onClick={onCancel}>
+            Close
+          </Button>
+          <Button className="flex-1" onClick={onSignInAgain}>
+            Ask again
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   if (notListed) {
     return (
       <div className="flex flex-col">

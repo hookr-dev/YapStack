@@ -466,6 +466,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sync::sync_forget_account,
             sync::sync_accept_device_list,
             sync::sync_refused_device_list,
+            sync::sync_decline_device,
+            sync::sync_dismiss_added_device,
             sync::audio_enqueue_session,
             sync::audio_retry_failed_uploads,
             sync::sync_retry_crypto_quarantine,

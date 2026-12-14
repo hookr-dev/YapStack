@@ -881,3 +881,98 @@ describe("SyncSetupWizard — expired session re-login", () => {
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "sync_enable")).toHaveLength(1);
   });
 });
+
+describe("SyncSetupWizard — declined, the list after a recovery, and the salt screen", () => {
+  it("a declined request is said once, with Ask again", async () => {
+    setup({
+      serverUrl: "https://relay.example.com",
+      email: "user@example.com",
+      status: makeStatus({ roster: [{ ...SELF, pending: true }, PEER] }),
+    });
+    const { dialog } = renderWizard();
+    act(() => {
+      useAppStore.setState({ syncStatus: makeStatus({ roster: [PEER], declined: true }) });
+    });
+    expect(
+      within(dialog()).getByText("Your request was declined on another device"),
+    ).toBeInTheDocument();
+    expect(within(dialog()).queryByText(/doesn't list this device/)).not.toBeInTheDocument();
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Ask again" }));
+    expect(within(dialog()).getByLabelText("Email")).toHaveValue("user@example.com");
+  });
+
+  it("taking the list after a recovery code starts sync before offering a new password", async () => {
+    setup({
+      serverUrl: "https://relay.example.com",
+      email: "user@example.com",
+      status: makeStatus({ phase: "auth_expired", syncEnabled: true }),
+    });
+    const { dialog } = renderWizard("sign-in");
+    let accepted = false;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: false };
+      if (cmd === "sync_refused_device_list")
+        return {
+          devices: [{ name: "Mac Studio", fingerprint: "A", mark: "known" }],
+          missing: [],
+          savedMembersKnown: true,
+          bringsBackRemoved: false,
+        };
+      if (cmd === "sync_accept_device_list") {
+        accepted = true;
+        return null;
+      }
+      if (cmd === "sync_recover") {
+        if (!accepted)
+          throw "The device list on your sync server is older than the one this device last checked.";
+        return makeStatus({ phase: "auth_expired", syncEnabled: true });
+      }
+      if (cmd === "sync_enable") return makeStatus({ syncEnabled: true });
+      return null;
+    });
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    await userEvent.click(await within(dialog()).findByRole("button", { name: /Forgot your password/ }));
+    await userEvent.type(
+      within(dialog()).getByLabelText("Recovery code"),
+      "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567",
+    );
+    await userEvent.click(within(dialog()).getByRole("button", { name: /^Recover/ }));
+    await userEvent.click(
+      await within(dialog()).findByRole("button", { name: "It was restored. Use this list" }),
+    );
+    expect(await within(dialog()).findByText("Set a new password")).toBeInTheDocument();
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "sync_recover")).toHaveLength(2);
+    expect(invokeMock).not.toHaveBeenCalledWith("sync_login_finish", expect.anything());
+    // Sync was started (release's after-recovery step) before the new-password screen.
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "sync_enable")).toHaveLength(1);
+    expect(useAppStore.getState().syncStatus?.phase).toBe("connected");
+  });
+
+  it("a failed Forget on the salt screen says why, on that screen", async () => {
+    setup({
+      serverUrl: "https://relay.example.com",
+      relayConn: OK_CONN("https://relay.example.com"),
+    });
+    const { dialog } = renderWizard("join");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_login_begin") return { saltMismatch: true };
+      if (cmd === "sync_forget_account") throw "Couldn't read this device's saved accounts.";
+      return null;
+    });
+    await userEvent.type(within(dialog()).getByLabelText("Email"), "user@example.com");
+    await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
+    expect(await within(dialog()).findByText("Stopped for your safety")).toBeInTheDocument();
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "The server was set up again" }),
+    );
+    await userEvent.click(
+      within(dialog()).getByRole("button", { name: "Forget this account on this device" }),
+    );
+    expect(await within(dialog()).findByText("Couldn't start signing in")).toBeInTheDocument();
+    expect(
+      within(dialog()).getByText("Couldn't read this device's saved accounts."),
+    ).toBeInTheDocument();
+    expect(within(dialog()).getByText("Stopped for your safety")).toBeInTheDocument();
+  });
+});
