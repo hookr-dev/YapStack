@@ -3,25 +3,48 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { currentMonitor } from "@tauri-apps/api/window";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { register as registerGlobalShortcut, unregister as unregisterGlobalShortcut } from "@tauri-apps/plugin-global-shortcut";
-import { useAppStore } from "@/stores/appStore";
+import { useAppStore, type DictationSlot } from "@/stores/appStore";
 import { commands } from "@/lib/tauri";
-import { EVENTS, WINDOWS, listenEvent, emitEvent, type BubbleState } from "@/lib/events";
-import { resolveAndCreateClient, markdownToBasicHtml } from "@/lib/ai";
+import {
+  EVENTS,
+  WINDOWS,
+  listenEvent,
+  emitEvent,
+  emitEventTo,
+  type BubbleState,
+  type Delivery,
+  type DictationIssueFlash,
+  type DictationPhase,
+  type ScreensChanged,
+} from "@/lib/events";
+import { formatGlobalShortcutDisplay, isMac } from "@/lib/utils";
+import { dictationBinding } from "@/lib/shortcuts";
+import { createAIClient, markdownToBasicHtml, describeAIRequestError } from "@/lib/ai";
+import { resolveModel } from "@/lib/ai-config";
 import { createManualSession as dbCreateManualSession, saveNote, insertDictationHistory } from "@/lib/db";
 import { toast } from "sonner";
+import { isPasteBlocked } from "@/lib/os-permissions";
+import { focusedDictationTarget } from "@/lib/dictation-target";
+import {
+  PASTE_BLOCKED_ACTION,
+  PASTE_BLOCKED_BODY,
+  PASTE_BLOCKED_TITLE,
+} from "@/components/welcome/welcome-copy";
 import { trackDictationStarted, trackDictationCompleted, trackDictationFailed, trackDictationCancelled } from "@/lib/analytics";
 
 type DictationState = "idle" | "recording" | "transcribing" | "processing" | "cancelling" | "done";
 
-// How long the bubble shows "Cancelled" before hiding. Mirrors the existing
-// no-speech / error self-hide window.
+// How long the pill shows a cancel or a failure before hiding. A new
+// dictation replaces a failure at once. A delivery closes the pill at once.
+// The notch toasts a failure on its own clock and drops a cancel at once.
 const CANCEL_DISPLAY_MS = 450;
+const FAILURE_DISPLAY_MS = 4000;
 // How long to wait after stopLiveTranscription for the part to be finalized
 // (session-part-ready) so we can delete it on cancel. Past this we give up.
 const CANCEL_WAV_GRACE_MS = 1500;
 
-const BUBBLE_WIDTH = 220;
-const BUBBLE_HEIGHT = 96;
+const BUBBLE_WIDTH = 360;
+const BUBBLE_HEIGHT = 104;
 const BOTTOM_MARGIN = 30;
 
 const ENERGY_SILENCE_THRESHOLD = 0.005;
@@ -29,24 +52,49 @@ const SILENT_POLLS_FOR_NO_INPUT = 6;
 const ENERGY_POLL_MS = 500;
 const ENERGY_WINDOW_SECS = 0.5;
 
-const NON_ACTIONABLE_PATTERNS = new Set([
-  "thank you", "thanks for watching", "thanks for listening",
-  "bye", "the end", "subscribe", "like and subscribe",
-  "please subscribe", "see you next time",
-  "you", "yeah", "yes", "no", "okay", "oh", "hmm", "uh", "um", "so", "right",
-  "...",
-]);
+/**
+ * Where a dictation shows, decided as it starts from the display it will
+ * show on (the one the user works on, which the ambient surface and the
+ * pill both go to): the notch's wings on a notched display, the floating
+ * pill on any other display and on Windows. A dictation whose notch goes
+ * away, as when the lid closes, carries on in the pill.
+ */
+export type DictationSurface = "notch" | "pill";
 
-function isNonActionable(text: string): boolean {
-  const normalized = text.trim().toLowerCase().replace(/[.,!?;:]+$/, "");
-  if (!normalized) return true;
-  return NON_ACTIONABLE_PATTERNS.has(normalized);
+export async function chooseDictationSurface(): Promise<DictationSurface> {
+  if (!isMac) return "pill";
+  try {
+    const r = await commands.activeAmbientDisplay();
+    return r.status === "ok" && r.data.kind === "notch" ? "notch" : "pill";
+  } catch (e) {
+    console.debug("Couldn't read the display the user works on; using the pill:", e);
+    return "pill";
+  }
 }
 
-async function showBubble() {
+async function emitNotchPhase(state: DictationPhase, slot?: DictationSlot) {
+  await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_DICTATION, {
+    state,
+    slotName: slot?.name,
+  }).catch(() => {});
+}
+
+async function toastIssue(issue: DictationIssueFlash["issue"], slot: DictationSlot, reason?: string) {
+  await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
+    kind: "dictation-issue",
+    issue,
+    retry: issue === "no-input" ? null : (retryShortcut(slot) ?? null),
+    reason,
+  }).catch(() => {});
+}
+
+async function showBubble(surface: DictationSurface) {
+  if (surface === "notch") return;
   try {
     const win = await WebviewWindow.getByLabel(WINDOWS.DICTATION);
     if (win) {
+      // Bottom-centre here; showing carries it, spot kept, to the display
+      // the user works on.
       const monitor = await currentMonitor();
       if (monitor) {
         const { position, size } = monitor;
@@ -63,7 +111,11 @@ async function showBubble() {
   }
 }
 
-async function hideBubble() {
+async function hideBubble(surface: DictationSurface) {
+  if (surface === "notch") {
+    await emitNotchPhase("idle");
+    return;
+  }
   try {
     await commands.hideOverlayPanel(WINDOWS.DICTATION);
   } catch {
@@ -71,8 +123,60 @@ async function hideBubble() {
   }
 }
 
-async function emitBubbleState(state: BubbleState, slotName?: string) {
-  await emitEvent(EVENTS.DICTATION_STATE, { state, slotName }).catch(() => {});
+/** The slot's shortcut, display-formatted, for a "try again" hint. */
+function retryShortcut(slot: DictationSlot): { keys: string; hold: boolean } | undefined {
+  const { settings } = useAppStore.getState();
+  const binding = dictationBinding(slot, settings.shortcutBindings);
+  return binding
+    ? { keys: formatGlobalShortcutDisplay(binding), hold: settings.dictation.activationMode === "hold" }
+    : undefined;
+}
+
+/** Shows a dictation state on its surface. The notch draws the live phases
+ *  in its wings and toasts the rest; a failure or a cancel ends it there. */
+async function emitBubbleState(
+  state: BubbleState,
+  slot: DictationSlot,
+  surface: DictationSurface,
+  reason?: string,
+) {
+  if (surface === "pill") {
+    await emitEvent(EVENTS.DICTATION_STATE, {
+      state,
+      slotName: slot.name,
+      shortcut: retryShortcut(slot),
+      reason,
+    }).catch(() => {});
+    return;
+  }
+  switch (state) {
+    case "recording":
+    case "transcribing":
+    case "processing":
+      return emitNotchPhase(state, slot);
+    case "no-input":
+      return toastIssue("no-input", slot);
+    case "no-speech":
+    case "error":
+      await emitNotchPhase("idle");
+      return toastIssue(state, slot, reason);
+    case "cancelled":
+      return emitNotchPhase("idle");
+  }
+}
+
+/** Closes the pill and tells the delivery on the ambient surface, the one
+ *  place a failed AI rewrite shows its reason and Open provider. Otherwise
+ *  only a copy gets a toast, since it lands out of sight: pasted words appear
+ *  where the user is typing, and a note opens in the main window. */
+async function announceDelivery(surface: DictationSurface, delivery: Delivery, reason: string | null) {
+  await hideBubble(surface);
+  if (delivery !== "copied" && reason === null) return;
+  await emitEventTo(WINDOWS.AMBIENT, EVENTS.AMBIENT_FLASH, {
+    kind: "delivered",
+    delivery,
+    reason,
+  }).catch(() => {});
 }
 
 async function registerCancelHotkey() {
@@ -109,6 +213,18 @@ async function focusMainWindow() {
   }
 }
 
+function openPermissionHelper() {
+  useAppStore.getState().setWelcomeVisibility("open-at-blocked");
+  void focusMainWindow();
+}
+
+function openAISettings() {
+  const store = useAppStore.getState();
+  store.setSettingsRequest("ai");
+  store.navigateTo("settings");
+  void focusMainWindow();
+}
+
 /** Manages hold-to-talk dictation lifecycle: start, capture, transcribe, AI, output. Mounted in App.tsx. */
 export function useDictation() {
   const stateRef = useRef<DictationState>("idle");
@@ -123,6 +239,10 @@ export function useDictation() {
   const stoppedDeferredRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
   const wavInfoRef = useRef<{ path: string; duration: number } | null>(null);
   const energyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const outcomeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Where this dictation shows, decided as it starts. Every state goes out
+  // through it, in order, once the choice is known.
+  const surfaceRef = useRef<Promise<DictationSurface>>(Promise.resolve("pill"));
   const silentPollCountRef = useRef(0);
   const noInputShownRef = useRef(false);
   // Tauri command tasks have no inter-task ordering guarantee, so a fast
@@ -138,6 +258,15 @@ export function useDictation() {
     // intermediate assignments (e.g. = "transcribing"), so cancel bail-points
     // can compare against "cancelling".
     const phase = (): DictationState => stateRef.current;
+    let shown: { state: BubbleState; slot: DictationSlot } | null = null;
+    const bubble = (state: BubbleState, slot: DictationSlot, reason?: string) => {
+      shown = { state, slot };
+      return surfaceRef.current.then((surface) => emitBubbleState(state, slot, surface, reason));
+    };
+    const show = () => surfaceRef.current.then(showBubble);
+    const hide = () => surfaceRef.current.then(hideBubble);
+    const failureHold = async () =>
+      (await surfaceRef.current) === "notch" ? 0 : FAILURE_DISPLAY_MS;
 
     /**
      * Restore the system output volume after a dictation duck. Awaits any
@@ -183,34 +312,40 @@ export function useDictation() {
 
     async function handleStart(e: Event) {
       const detail = (e as CustomEvent<{ slotId: string }>).detail;
+      if (outcomeTimerRef.current) {
+        endOutcome();
+        setIdle();
+      }
       if (stateRef.current !== "idle") return;
 
       const s = useAppStore.getState();
       const { dictation } = s.settings;
 
       if (!dictation.enabled) {
-        toast.error("Dictation is disabled. Enable it in Settings → Dictation.");
+        toast.error("Dictation is off. Turn it on in Settings › Dictation.");
         return;
       }
 
       const slot = dictation.slots.find((sl) => sl.id === detail.slotId);
       if (!slot || !slot.enabled) {
-        toast.error("This dictation slot is disabled.");
+        toast.error("This slot is off.");
         return;
       }
 
       if (s.enginePhase !== "ready") {
-        toast.error("Transcription engine is not ready.");
+        toast.error("Speech recognition isn't ready yet.");
         return;
       }
 
       if (s.captureStatus?.state !== "Capturing") {
-        toast.error("Audio capture is not active.");
+        toast.error("The mic isn't on yet.");
         return;
       }
 
       // Set state before async work to prevent re-entry
       stateRef.current = "recording";
+      surfaceRef.current = chooseDictationSurface();
+      shown = null;
       startTimeRef.current = Date.now();
       slotIdRef.current = detail.slotId;
       dictationIdRef.current = crypto.randomUUID();
@@ -242,11 +377,14 @@ export function useDictation() {
       // Tell the main store which synthetic session id dictation is using so
       // `onLiveSegment` can skip DB persistence for it (dictation session
       // isn't in the `sessions` table, and the FK would fail the insert).
-      useAppStore.getState().setDictationSessionId(dictationIdRef.current);
+      useAppStore.getState().setLiveDictation({
+        sessionId: dictationIdRef.current,
+        slotId: detail.slotId,
+      });
 
       trackDictationStarted({
         slot_id: slot.id,
-        ai_enabled: slot.profileId !== null ? 1 : 0,
+        ai_enabled: slot.model !== "off" ? 1 : 0,
         has_prompt: slot.prompt ? 1 : 0,
         output_action: slot.outputAction ?? "paste",
       });
@@ -270,7 +408,7 @@ export function useDictation() {
               // Always restore bubble on first text (belt-and-suspenders with energy polling)
               if (isFirstText && stateRef.current === "recording") {
                 noInputShownRef.current = false;
-                emitBubbleState("recording", slot.name);
+                bubble("recording", slot);
               }
             }
           }
@@ -357,13 +495,13 @@ export function useDictation() {
         return;
       }
 
-      emitBubbleState("recording", slot.name);
-      showBubble();
+      bubble("recording", slot);
+      show();
 
       // Start energy-based no-input detection (setTimeout chain to avoid overlap)
       silentPollCountRef.current = 0;
       noInputShownRef.current = false;
-      const slotName = slot.name;
+      const pollSlot = slot;
       async function pollEnergy() {
         if (stateRef.current !== "recording") return;
         try {
@@ -376,13 +514,13 @@ export function useDictation() {
             silentPollCountRef.current = 0;
             if (noInputShownRef.current) {
               noInputShownRef.current = false;
-              emitBubbleState("recording", slotName);
+              bubble("recording", pollSlot);
             }
           } else {
             silentPollCountRef.current++;
             if (silentPollCountRef.current >= SILENT_POLLS_FOR_NO_INPUT && !accumulatedTextRef.current.trim() && !noInputShownRef.current) {
               noInputShownRef.current = true;
-              emitBubbleState("no-input", slotName);
+              bubble("no-input", pollSlot);
             }
           }
         } catch (err) {
@@ -408,7 +546,7 @@ export function useDictation() {
         await safeRestoreVolume();
         setIdle();
         cleanupListeners();
-        hideBubble();
+        hide();
         return;
       }
 
@@ -418,7 +556,7 @@ export function useDictation() {
       try {
         // Signal stop — the loop will force-transcribe remaining audio
         stateRef.current = "transcribing";
-        emitBubbleState("transcribing", slot.name);
+        bubble("transcribing", slot);
         // Release the duck the moment we leave "recording" so the user's
         // normal volume is back before transcription / AI / output work
         // begins. Restore runs in the background; the awaits below give
@@ -435,52 +573,58 @@ export function useDictation() {
         }
         if (phase() === "cancelling") return;
 
-        let text = accumulatedTextRef.current.trim();
-        const inputText = text; // Capture raw transcription before AI
+        const inputText = accumulatedTextRef.current.trim();
+        const polished = await commands.polishText(inputText, slot.style);
+        if (phase() === "cancelling") return;
 
-        if (isNonActionable(text)) {
+        if (polished.kind === "nonActionable") {
           stateRef.current = "done";
-          emitBubbleState("no-speech");
-          setTimeout(() => {
-            hideBubble();
-            setIdle();
-          }, 1200);
+          bubble("no-speech", slot);
+          holdOutcome(await failureHold());
           return;
         }
 
-        // AI processing — gated on the slot having a Profile assigned and a
-        // prompt to apply. resolveAndCreateClient throws when the Profile
-        // can't be resolved (deleted, points at a deleted Connection, etc.);
-        // we catch and fall through to the raw transcription so the user
-        // always gets *something* delivered, with the error logged. This
-        // matches the prior behaviour where a misconfigured provider quietly
-        // delivered raw text rather than failing the dictation outright.
-        if (slot.profileId !== null && slot.prompt) {
+        // The AI rewrite runs on the polished text when the slot isn't off
+        // and has a prompt to apply. On any failure, an unavailable model
+        // included, the polished text is still delivered and the failure is
+        // surfaced after delivery. Never retried through another model or
+        // provider.
+        let text = polished.text;
+        let aiFailureReason: string | null = null;
+        const rewriteModel = resolveModel(s.settings.aiConfig, {
+          usage: "dictation",
+          choice: slot.model,
+        });
+        if (rewriteModel.status !== "off" && slot.prompt.trim()) {
           stateRef.current = "processing";
-          emitBubbleState("processing", slot.name);
+          bubble("processing", slot);
 
-          try {
-            const { client, model } = resolveAndCreateClient(
-              s.settings.aiConfig,
-              slot.profileId,
-            );
-            const response = await client.chat.completions.create(
-              {
-                model,
-                messages: [
-                  { role: "system", content: slot.prompt },
-                  { role: "user", content: text },
-                ],
-              },
-              { signal: abort.signal },
-            );
-            const processed = response.choices[0]?.message?.content;
-            if (processed) {
-              text = processed.trim();
+          if (rewriteModel.status === "unavailable") {
+            aiFailureReason = rewriteModel.message;
+          } else {
+            try {
+              const client = createAIClient(rewriteModel.provider);
+              const response = await client.chat.completions.create(
+                {
+                  model: rewriteModel.model,
+                  messages: [
+                    { role: "system", content: slot.prompt },
+                    { role: "user", content: text },
+                  ],
+                },
+                { signal: abort.signal },
+              );
+              const processed = response.choices[0]?.message?.content;
+              if (processed?.trim()) {
+                text = await commands.restorePolishSpellings(processed.trim());
+              } else {
+                aiFailureReason = "The model returned no text.";
+              }
+            } catch (aiErr) {
+              if (abort.signal.aborted) return;
+              aiFailureReason = describeAIRequestError(aiErr);
+              console.error("AI rewrite failed, delivering polished text:", aiFailureReason);
             }
-          } catch (aiErr) {
-            if (abort.signal.aborted) return;
-            console.error("AI processing failed, using raw text:", aiErr);
           }
         }
 
@@ -489,10 +633,15 @@ export function useDictation() {
         // Output based on slot action
         const action = slot.outputAction ?? "paste";
 
-        let resultState: BubbleState;
+        let resultState: Delivery | "error";
         let noteSessionId: string | null = null;
+        let pasteBlocked = false;
+        const inWindowTarget = action === "paste" ? focusedDictationTarget() : null;
 
-        if (action === "new-note") {
+        if (inWindowTarget) {
+          inWindowTarget(text);
+          resultState = "pasted";
+        } else if (action === "new-note") {
           try {
             noteSessionId = crypto.randomUUID();
             const sessionId = noteSessionId;
@@ -509,11 +658,22 @@ export function useDictation() {
             await commands.clipboardPaste(text, false);
             resultState = "copied";
           }
+        } else if (action === "paste" && (await isPasteBlocked())) {
+          // Paste would fail without the permission; copy and say so.
+          const copyResult = await commands.clipboardPaste(text, false);
+          if (copyResult.status === "error") {
+            console.error("clipboard_paste error:", copyResult.error.message);
+            resultState = "error";
+          } else {
+            resultState = "copied";
+            pasteBlocked = true;
+            useAppStore.getState().setPasteBlocked(true);
+          }
         } else {
           const shouldPaste = action === "paste";
           if (shouldPaste) {
             // Hide bubble first so focus returns to the target app
-            await hideBubble();
+            await hide();
             await new Promise((r) => setTimeout(r, 100));
           }
           const pasteResult = await commands.clipboardPaste(text, shouldPaste);
@@ -527,11 +687,25 @@ export function useDictation() {
 
         if (phase() === "cancelling") return;
 
+        const aiRewritten =
+          slot.model !== "off" && !!slot.prompt.trim() && aiFailureReason === null;
+
+        // Tell the outcome now and save the history behind it. A delivery
+        // closes the pill and borrows the ambient surface, with the reason and
+        // Open provider when the AI rewrite failed; a failed paste keeps the
+        // pill up with the way to try again.
+        if (resultState === "error") {
+          bubble("error", slot, aiFailureReason ?? undefined);
+          await show();
+        } else {
+          await announceDelivery(await surfaceRef.current, resultState, aiFailureReason);
+        }
+
         trackDictationCompleted({
           slot_id: slotIdRef.current,
           duration_ms: Date.now() - startTimeRef.current,
           transcription_length: text.length,
-          ai_processed: slot.profileId !== null && slot.prompt ? 1 : 0,
+          ai_processed: aiRewritten ? 1 : 0,
           output_action: action,
         });
 
@@ -550,8 +724,8 @@ export function useDictation() {
             slot_name: slot.name,
             input_text: inputText,
             output_text: text,
-            ai_enabled: slot.profileId !== null && slot.prompt ? 1 : 0,
-            ai_prompt: slot.profileId !== null ? slot.prompt : null,
+            ai_enabled: aiRewritten ? 1 : 0,
+            ai_prompt: slot.model !== "off" ? slot.prompt : null,
             output_action: action,
             wav_file_path: wavInfoRef.current?.path ?? null,
             wav_duration_seconds: wavInfoRef.current?.duration ?? null,
@@ -562,21 +736,15 @@ export function useDictation() {
         }
 
         stateRef.current = "done";
-        if (resultState === "error") {
-          // Surface only failures to the user — success is implied by the
-          // paste/copy/note action itself, so don't add an extra "Done" popup.
-          emitBubbleState("error");
-          await showBubble();
-          setTimeout(() => {
-            hideBubble();
-            setIdle();
-          }, 1200);
-        } else {
-          // Success: hide immediately. Paste path already hid the bubble
-          // pre-paste for focus transfer; copy/note paths hide it here.
-          await hideBubble();
-          setIdle();
+        if (pasteBlocked) {
+          toast.error(PASTE_BLOCKED_TITLE, {
+            description: PASTE_BLOCKED_BODY,
+            duration: 10_000,
+            action: { label: PASTE_BLOCKED_ACTION, onClick: openPermissionHelper },
+          });
         }
+        if (resultState === "error") holdOutcome(await failureHold());
+        else setIdle();
       } catch (err) {
         if (abort.signal.aborted) return;
         console.error("Dictation failed:", err);
@@ -585,20 +753,34 @@ export function useDictation() {
           error_reason: err instanceof Error ? err.message : String(err),
         });
         stateRef.current = "done";
-        emitBubbleState("error");
-        setTimeout(() => {
-          hideBubble();
-          setIdle();
-        }, 1200);
+        bubble("error", slot);
+        holdOutcome(await failureHold());
       } finally {
         cleanupListeners();
         abortRef.current = null;
       }
     }
 
+    /** Keeps the outcome on screen for `ms`, then hides the pill. A new
+     *  dictation or Escape ends it sooner. */
+    function holdOutcome(ms: number) {
+      outcomeTimerRef.current = setTimeout(() => {
+        outcomeTimerRef.current = null;
+        hide();
+        setIdle();
+      }, ms);
+    }
+
+    function endOutcome() {
+      if (outcomeTimerRef.current) {
+        clearTimeout(outcomeTimerRef.current);
+        outcomeTimerRef.current = null;
+      }
+    }
+
     function setIdle() {
       stateRef.current = "idle";
-      useAppStore.getState().setDictationSessionId(null);
+      useAppStore.getState().setLiveDictation(null);
       unregisterCancelHotkey();
       // Notify toggle mode that dictation is done (clears toggle state)
       window.dispatchEvent(new CustomEvent("yapstack:dictation-idle"));
@@ -613,7 +795,8 @@ export function useDictation() {
       // Post-success / post-error display window: just dismiss the bubble fast.
       // No teardown work remains.
       if (startPhase === "done") {
-        await hideBubble();
+        endOutcome();
+        await hide();
         setIdle();
         return;
       }
@@ -631,7 +814,10 @@ export function useDictation() {
       // Unblock handleStop's wait on the Stopped/Error status event.
       stoppedDeferredRef.current?.resolve();
 
-      emitBubbleState("cancelled");
+      const slot = useAppStore
+        .getState()
+        .settings.dictation.slots.find((sl) => sl.id === slotIdRef.current);
+      if (slot) bubble("cancelled", slot);
 
       trackDictationCancelled({
         slot_id: slotIdRef.current,
@@ -659,7 +845,7 @@ export function useDictation() {
         // console — this is the only diagnostic for cancel cleanup.
         const path = wavInfoRef.current.path;
         try {
-          await commands.deleteAudioFiles([path]);
+          await commands.deleteAudioFiles([{ owner_id: dictationIdRef.current, path }]);
         } catch (err) {
           console.warn("dictation cancel: failed to delete part", path, err);
         }
@@ -669,11 +855,34 @@ export function useDictation() {
       abortRef.current = null;
 
       // Hold the "Cancelled" bubble briefly for visual confirmation, then hide.
-      await new Promise((r) => setTimeout(r, CANCEL_DISPLAY_MS));
-      await hideBubble();
+      const held = (await surfaceRef.current) === "pill" ? CANCEL_DISPLAY_MS : 0;
+      await new Promise((r) => setTimeout(r, held));
+      await hide();
       setIdle();
     }
 
+    /** A display came, went or moved. A live dictation whose notch is gone
+     *  carries on in the pill, and a pill is placed again on a display that
+     *  is still there. */
+    async function handleScreensChanged({ notch }: ScreensChanged) {
+      const live = phase();
+      if (live !== "recording" && live !== "transcribing" && live !== "processing") return;
+      const surface = await surfaceRef.current;
+      if (surface === "pill") {
+        await show();
+        return;
+      }
+      if (notch) return;
+      // Switch first, so a phase sent meanwhile goes to the pill; the
+      // notch's idle goes last, so nothing lands in it after.
+      surfaceRef.current = Promise.resolve("pill");
+      if (shown) await bubble(shown.state, shown.slot);
+      await show();
+      await emitNotchPhase("idle");
+    }
+
+    const unlistenOpenAISettings = listenEvent(EVENTS.DICTATION_OPEN_AI_SETTINGS, openAISettings);
+    const unlistenScreens = listenEvent(EVENTS.SCREENS_CHANGED, handleScreensChanged);
     window.addEventListener("yapstack:dictation-start", handleStart);
     window.addEventListener("yapstack:dictation-stop", handleStop);
     window.addEventListener("yapstack:dictation-cancel", handleCancel);
@@ -682,7 +891,10 @@ export function useDictation() {
       window.removeEventListener("yapstack:dictation-start", handleStart);
       window.removeEventListener("yapstack:dictation-stop", handleStop);
       window.removeEventListener("yapstack:dictation-cancel", handleCancel);
+      void unlistenOpenAISettings.then((fn) => fn());
+      void unlistenScreens.then((fn) => fn());
       abortRef.current?.abort();
+      endOutcome();
       if (stateRef.current !== "idle" && stateRef.current !== "done") {
         commands.stopLiveTranscription("dictation").catch(() => {});
         safeRestoreVolume();

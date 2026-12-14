@@ -257,32 +257,32 @@ pub async fn login_begin(
     }))
 }
 
-/// The A10 proof-of-possession fields a login/recover request carries (all base64).
-struct LoginPop<'a> {
+/// A decoded A10 proof of possession whose nonce has been spent.
+struct LoginPop {
     client_id: Uuid,
-    presented_pub_b64: &'a str,
-    nonce_b64: &'a str,
-    proof_b64: &'a str,
+    presented: [u8; 32],
+    nonce: Vec<u8>,
+    proof: [u8; 64],
 }
 
-/// A10 proof of possession. Consumes the nonce (single-use, 5 min, bound to this email)
-/// and verifies the device's signature over `login_pop_message` against the STORED public
-/// key when a row for `client_id` exists in this tenant (identity substitution fails even
-/// if the request presents a different key) or the presented key when the device is new.
-/// Returns the decoded public key on success. Any failure is a uniform 401.
-async fn verify_login_pop(
+/// Decode a login/recover request's A10 fields (all base64) and consume the nonce
+/// (single-use, 5 min, bound to this email). `None` when any field is missing: the caller is
+/// then device-less. Call this BEFORE opening the tenant transaction: the nonce is spent on
+/// its own pool connection, and sign-ins that each hold one while waiting for another can
+/// take the whole pool and stall. Any bad or spent nonce is a uniform 401.
+async fn take_login_pop(
     pool: &sqlx::PgPool,
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    workspace_id: Uuid,
     email: &str,
-    pop: LoginPop<'_>,
-) -> Result<Vec<u8>, AppError> {
-    let LoginPop {
-        client_id,
-        presented_pub_b64,
-        nonce_b64,
-        proof_b64,
-    } = pop;
+    client_id: Option<Uuid>,
+    presented_pub_b64: Option<&str>,
+    nonce_b64: Option<&str>,
+    proof_b64: Option<&str>,
+) -> Result<Option<LoginPop>, AppError> {
+    let (Some(client_id), Some(presented_pub_b64), Some(nonce_b64), Some(proof_b64)) =
+        (client_id, presented_pub_b64, nonce_b64, proof_b64)
+    else {
+        return Ok(None);
+    };
     let presented: [u8; 32] = b64_decode("ed25519_pub", presented_pub_b64)?
         .as_slice()
         .try_into()
@@ -293,9 +293,8 @@ async fn verify_login_pop(
         .map_err(|_| AppError::Unauthorized)?
         .try_into()
         .map_err(|_| AppError::Unauthorized)?;
-    // Consume-as-check: exactly one fresh row for this nonce AND this email. Runs in its
-    // own autocommit statement on the pool — NOT inside the caller's transaction — so a
-    // proof that then fails still burns the nonce (single attempt, not single success).
+    // Consume-as-check: exactly one fresh row for this nonce AND this email. Autocommitted,
+    // so a proof that then fails still burns the nonce (single attempt, not single success).
     let consumed = sqlx::query(
         "DELETE FROM login_nonces WHERE nonce = $1 AND email_lower = $2 \
            AND issued_at > now() - interval '5 minutes'",
@@ -307,11 +306,29 @@ async fn verify_login_pop(
     if consumed.rows_affected() != 1 {
         return Err(AppError::Unauthorized);
     }
+    Ok(Some(LoginPop {
+        client_id,
+        presented,
+        nonce,
+        proof,
+    }))
+}
+
+/// A10 proof of possession. Verifies the device's signature over `login_pop_message` against
+/// the STORED public key when a row for `client_id` exists in this tenant (identity
+/// substitution fails even if the request presents a different key) or the presented key when
+/// the device is new. Returns the public key on success. Any failure is a uniform 401.
+async fn verify_login_pop(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    workspace_id: Uuid,
+    email: &str,
+    pop: &LoginPop,
+) -> Result<Vec<u8>, AppError> {
     let stored: Option<(Vec<u8>,)> = sqlx::query_as(
         "SELECT ed25519_pub FROM devices WHERE workspace_id = $1 AND client_id = $2",
     )
     .bind(workspace_id)
-    .bind(client_id)
+    .bind(pop.client_id)
     .fetch_optional(&mut **tx)
     .await?;
     let key: [u8; 32] = match stored {
@@ -319,15 +336,15 @@ async fn verify_login_pop(
             .as_slice()
             .try_into()
             .map_err(|_| AppError::Unauthorized)?,
-        None => presented,
+        None => pop.presented,
     };
     let message = yapstack_crypto::sign::login_pop_message(
-        &nonce,
-        client_id.as_bytes(),
-        &presented,
+        &pop.nonce,
+        pop.client_id.as_bytes(),
+        &pop.presented,
         &email.to_lowercase(),
     );
-    yapstack_crypto::sign::verify_login_pop(&key, &message, &proof)
+    yapstack_crypto::sign::verify_login_pop(&key, &message, &pop.proof)
         .map_err(|_| AppError::Unauthorized)?;
     Ok(key.to_vec())
 }
@@ -388,6 +405,16 @@ pub async fn login_finish(
         return Err(AppError::Unauthorized);
     }
 
+    let pop = take_login_pop(
+        &st.pool,
+        &req.email,
+        req.client_id,
+        req.ed25519_pub.as_deref(),
+        req.nonce.as_deref(),
+        req.proof.as_deref(),
+    )
+    .await?;
+
     let mut tx = db::begin_tenant_tx(&st.pool, row.workspace_id).await?;
 
     // Fetch the signed roster + its signature for bootstrap (§7.5 step 2).
@@ -402,26 +429,9 @@ pub async fn login_finish(
     // that names a device without one (an older client) is treated as device-less: no
     // enrolment, tokens without `client_id`, refused by every write gate.
     let mut bound_client: Option<Uuid> = None;
-    if let (Some(cid), Some(pub_b64), Some(nonce), Some(proof)) = (
-        req.client_id,
-        req.ed25519_pub.as_deref(),
-        req.nonce.as_deref(),
-        req.proof.as_deref(),
-    ) {
-        let ed_pub = verify_login_pop(
-            &st.pool,
-            &mut tx,
-            row.workspace_id,
-            &req.email,
-            LoginPop {
-                client_id: cid,
-                presented_pub_b64: pub_b64,
-                nonce_b64: nonce,
-                proof_b64: proof,
-            },
-        )
-        .await?;
-        bound_client = Some(cid);
+    if let Some(pop) = pop {
+        let ed_pub = verify_login_pop(&mut tx, row.workspace_id, &req.email, &pop).await?;
+        bound_client = Some(pop.client_id);
         // A REVOKED device (removed by another device, §15.D) that signs in again with the
         // password re-enrols PENDING under the same identity and must be approved anew;
         // every other existing row (pending/active) is left exactly as it is.
@@ -434,7 +444,7 @@ pub async fn login_finish(
              WHERE devices.workspace_id = EXCLUDED.workspace_id \
                AND devices.user_id = EXCLUDED.user_id",
         )
-        .bind(cid)
+        .bind(pop.client_id)
         .bind(row.workspace_id)
         .bind(row.id)
         .bind(&ed_pub)
@@ -544,6 +554,16 @@ pub async fn recover(
         return Err(AppError::Unauthorized);
     }
 
+    let pop = take_login_pop(
+        &st.pool,
+        &req.email,
+        req.client_id,
+        req.ed25519_pub.as_deref(),
+        req.nonce.as_deref(),
+        req.proof.as_deref(),
+    )
+    .await?;
+
     let mut tx = db::begin_tenant_tx(&st.pool, row.workspace_id).await?;
 
     // Authenticated. Serve the recovery-wrapped vault key + roster for the client to
@@ -563,28 +583,11 @@ pub async fn recover(
     // this account (RLS is the second line, not the only one): a `client_id` enrolled
     // under another account is refused rather than armed.
     let mut bound_client: Option<Uuid> = None;
-    if let (Some(cid), Some(pub_b64), Some(nonce), Some(proof)) = (
-        req.client_id,
-        req.ed25519_pub.as_deref(),
-        req.nonce.as_deref(),
-        req.proof.as_deref(),
-    ) {
+    if let Some(pop) = pop {
         // A10: the recovering device proves it holds its key (against the stored key if
         // it is already enrolled), else it is treated as device-less like an old client.
-        let ed_pub = verify_login_pop(
-            &st.pool,
-            &mut tx,
-            row.workspace_id,
-            &req.email,
-            LoginPop {
-                client_id: cid,
-                presented_pub_b64: pub_b64,
-                nonce_b64: nonce,
-                proof_b64: proof,
-            },
-        )
-        .await?;
-        bound_client = Some(cid);
+        let ed_pub = verify_login_pop(&mut tx, row.workspace_id, &req.email, &pop).await?;
+        bound_client = Some(pop.client_id);
         let armed = sqlx::query(
             "INSERT INTO devices \
              (client_id, workspace_id, user_id, ed25519_pub, label, platform, status, \
@@ -599,7 +602,7 @@ pub async fn recover(
              WHERE devices.workspace_id = EXCLUDED.workspace_id \
                AND devices.user_id = EXCLUDED.user_id",
         )
-        .bind(cid)
+        .bind(pop.client_id)
         .bind(row.workspace_id)
         .bind(row.id)
         .bind(&ed_pub)

@@ -70,7 +70,7 @@ export function AudioPlayer({
   // console. The common cause is a missing/unreadable file (e.g. audio that
   // never reached this device); keep the copy factual, no stack traces.
   const surfacePlaybackError = useCallback(() => {
-    toast.error("Couldn't play audio — file missing or unreadable");
+    toast.error("Couldn't play this audio. The file is missing or unreadable.");
   }, []);
 
   const safePartIndex = Math.min(partIndex, Math.max(parts.length - 1, 0));
@@ -322,7 +322,7 @@ export function AudioPlayer({
               }
               onResume();
             }}
-            className="text-red-500 hover:text-red-500 hover:bg-red-500/10"
+            className="text-record hover:text-record hover:bg-record/10"
             title="Resume recording"
           >
             <Circle className="h-3 w-3 fill-current" />

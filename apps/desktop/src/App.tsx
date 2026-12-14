@@ -1,18 +1,25 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { exit } from "@tauri-apps/plugin-process";
 import { getCurrentWindow, availableMonitors } from "@tauri-apps/api/window";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { PhysicalPosition, PhysicalSize } from "@tauri-apps/api/dpi";
 import { AppLayout } from "@/components/AppLayout";
 import { useAppStore } from "@/stores/appStore";
-import type { ThemeMode } from "@/stores/appStore";
+import { applyTheme } from "@/lib/theme";
 import { useGlobalShortcuts } from "@/hooks/useGlobalShortcuts";
 import { useDictation } from "@/hooks/useDictation";
-import { useRecordingIndicator } from "@/hooks/useRecordingIndicator";
+import { usePolishLexicon } from "@/hooks/usePolishLexicon";
 import { useInsightEngine } from "@/hooks/useInsightEngine";
-import { useInsightOverlayController } from "@/hooks/useInsightOverlayController";
+import { useInsightController } from "@/hooks/useInsightController";
 import { useUpdateCheck } from "@/hooks/useUpdateCheck";
-import { DictationBubble } from "@/components/DictationBubble";
-import { RecordingIndicator } from "@/components/RecordingIndicator";
-import { InsightOverlay } from "@/components/InsightOverlay";
+import { usePresenceClaims } from "@/hooks/usePresenceClaims";
+import { useTrayPanelFeed } from "@/hooks/useTrayPanelFeed";
+import { useAmbientFeed } from "@/hooks/useAmbientFeed";
+import { DictationPill } from "@/components/DictationPill";
+import { InsightCard } from "@/components/insight/InsightCard";
+import { QuitConfirmDialog } from "@/components/QuitConfirmDialog";
+import { FirstCloseNotice, type FirstCloseChoice } from "@/components/FirstCloseNotice";
+import { isMac } from "@/lib/utils";
 import { WINDOWS } from "@/lib/events";
 
 const WINDOW_POS_KEY = "yapstack-window-position";
@@ -24,18 +31,18 @@ interface WindowPosition {
   height: number;
 }
 
-function applyThemeClass(theme: ThemeMode) {
-  const root = document.documentElement;
-  if (theme === "dark") {
-    root.classList.add("dark");
-  } else if (theme === "light") {
-    root.classList.remove("dark");
-  } else {
-    const prefersDark = window.matchMedia(
-      "(prefers-color-scheme: dark)",
-    ).matches;
-    root.classList.toggle("dark", prefersDark);
-  }
+/** Paints the native window in the theme's `--background`, so showing,
+ *  resizing or a slow first paint never flashes a different colour. The
+ *  token is OKLch, so a canvas resolves it to the RGB the window takes. */
+function syncWindowBackground() {
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return;
+  ctx.fillStyle = getComputedStyle(document.documentElement)
+    .getPropertyValue("--background")
+    .trim();
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+  void getCurrentWebviewWindow().setBackgroundColor([r, g, b]);
 }
 
 // Determine window type from URL params
@@ -46,22 +53,16 @@ function MainApp() {
   const theme = useAppStore((s) => s.settings.theme);
   useGlobalShortcuts();
   useDictation();
-  useRecordingIndicator();
+  usePolishLexicon();
   useInsightEngine();
-  useInsightOverlayController();
+  useInsightController();
   useUpdateCheck();
+  usePresenceClaims();
+  useTrayPanelFeed();
+  useAmbientFeed();
 
   // Apply theme on mount and when setting changes
-  useEffect(() => {
-    applyThemeClass(theme);
-
-    if (theme === "system") {
-      const mq = window.matchMedia("(prefers-color-scheme: dark)");
-      const handler = () => applyThemeClass("system");
-      mq.addEventListener("change", handler);
-      return () => mq.removeEventListener("change", handler);
-    }
-  }, [theme]);
+  useEffect(() => applyTheme(theme, syncWindowBackground), [theme]);
 
   // Restore window position on mount, save on move/resize
   useEffect(() => {
@@ -130,11 +131,18 @@ function MainApp() {
     };
   }, []);
 
-  // Close-to-minimize: hide window instead of destroying it
+  // Close-to-minimize: hide window instead of destroying it. The first close
+  // with Rewind on explains that the mic stays open first.
+  const [closeNotice, setCloseNotice] = useState(false);
   useEffect(() => {
     const appWindow = getCurrentWindow();
     const unlisten = appWindow.onCloseRequested(async (event) => {
       event.preventDefault();
+      const { settings, captureStatus } = useAppStore.getState();
+      if (!settings.closeNoticeShown && captureStatus?.state === "Capturing") {
+        setCloseNotice(true);
+        return;
+      }
       await appWindow.hide();
     });
 
@@ -143,17 +151,30 @@ function MainApp() {
     };
   }, []);
 
+  const chooseOnClose = async (choice: FirstCloseChoice) => {
+    setCloseNotice(false);
+    useAppStore.getState().updateSettings({ closeNoticeShown: true });
+    if (choice === "quit") {
+      void exit(0);
+      return;
+    }
+    // A failed pause keeps the window up, where its toast says why.
+    if (choice === "pause" && !(await useAppStore.getState().pauseRewind())) return;
+    void getCurrentWindow().hide();
+  };
+
   return (
     <div className="h-screen w-screen overflow-hidden bg-background text-foreground">
       <AppLayout />
+      <QuitConfirmDialog />
+      <FirstCloseNotice open={closeNotice} isMac={isMac} onChoose={chooseOnClose} />
     </div>
   );
 }
 
 function App() {
-  if (windowType === WINDOWS.DICTATION) return <DictationBubble />;
-  if (windowType === WINDOWS.RECORDING_INDICATOR) return <RecordingIndicator />;
-  if (windowType === WINDOWS.INSIGHT) return <InsightOverlay />;
+  if (windowType === WINDOWS.DICTATION) return <DictationPill />;
+  if (windowType === WINDOWS.INSIGHT) return <InsightCard />;
   return <MainApp />;
 }
 
