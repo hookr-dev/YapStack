@@ -300,9 +300,12 @@ const UPLOAD_PIECE: usize = 64 * 1024;
 pub struct Timeouts {
     /// To open a connection.
     pub connect: Duration,
-    /// For the answer to a request, and then between two pieces of its body. Applies to every
-    /// request but uploads, so a large download only has to keep moving. Above the relay's
-    /// longest hold, the 15-second keep-alive of `GET /sync/stream`.
+    /// From the start of a request until its answer begins, and then between two pieces of
+    /// the answer's body. reqwest counts the time spent sending the request too, so only
+    /// requests with small bodies use it: a large download only has to keep moving. Above
+    /// the relay's longest hold, the 15-second keep-alive of `GET /sync/stream`. Pushes and
+    /// uploads, whose bodies can be large, use `upload_idle` instead, and this limit only for
+    /// reading their answer.
     pub read: Duration,
     /// For an upload to send its next piece, and once all of it is sent, for the answer.
     /// Uploads have no limit on their total time. Longer than `read`: the last pieces wait in
@@ -358,6 +361,18 @@ impl UploadProgress {
     }
 }
 
+/// `bytes` as a stream of pieces, so that an upload of it can be seen to move.
+fn in_pieces(
+    bytes: bytes::Bytes,
+) -> impl futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send + Sync + 'static
+{
+    let pieces: Vec<Result<bytes::Bytes, std::io::Error>> = (0..bytes.len())
+        .step_by(UPLOAD_PIECE)
+        .map(|at| Ok(bytes.slice(at..(at + UPLOAD_PIECE).min(bytes.len()))))
+        .collect();
+    futures_util::stream::iter(pieces)
+}
+
 /// `body` as a request body that records each piece it hands over.
 fn watched_body<S, E>(body: S, progress: &Arc<UploadProgress>) -> reqwest::Body
 where
@@ -405,6 +420,7 @@ pub struct HttpTransport {
     /// by [`Timeouts::upload_idle`] instead.
     upload_client: reqwest::Client,
     upload_idle: Duration,
+    read: Duration,
 }
 
 impl HttpTransport {
@@ -428,6 +444,7 @@ impl HttpTransport {
             client,
             upload_client,
             upload_idle: timeouts.upload_idle,
+            read: timeouts.read,
         }
     }
 
@@ -466,17 +483,27 @@ impl SyncTransport for HttpTransport {
         req: PushRequest,
         batch_capability: i32,
     ) -> Result<PushResponse, SyncError> {
-        let resp = self
-            .client
+        // A batch can be 1.5 MB. As an upload, so that a slow link that keeps moving isn't cut
+        // off by the read limit, which counts the time spent sending.
+        let body = serde_json::to_vec(&req)
+            .map_err(|e| SyncError::Transport(format!("encode push: {e}")))?;
+        let progress = UploadProgress::new();
+        let request = self
+            .upload_client
             .post(format!("{}/sync/push", self.base_url))
             .bearer_auth(self.bearer())
             .header(BATCH_CAPABILITY_HEADER, batch_capability.to_string())
-            .json(&req)
-            .send()
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::CONTENT_LENGTH, body.len())
+            .body(watched_body(in_pieces(body.into()), &progress));
+        let resp = send_upload(request, &progress, self.upload_idle).await?;
+        let answer = async {
+            let r = check_auth(check_capability(resp, batch_capability).await?)?;
+            Ok::<PushResponse, SyncError>(r.json().await?)
+        };
+        tokio::time::timeout(self.read, answer)
             .await
-            .map_err(map_send_error)?;
-        let r = check_auth(check_capability(resp, batch_capability).await?)?;
-        Ok(r.json().await?)
+            .map_err(|_| SyncError::Network("the relay stopped sending its answer".into()))?
     }
 
     async fn pull(&self, since: i64, limit: i64) -> Result<PullResponse, SyncError> {
@@ -559,17 +586,15 @@ impl SyncTransport for HttpTransport {
         })?;
         // Direct upload to object storage; content-length pinned by the presigned policy. In
         // pieces, so that a stalled upload shows.
-        let bytes = bytes::Bytes::copy_from_slice(ciphertext);
-        let pieces: Vec<Result<bytes::Bytes, std::io::Error>> = (0..bytes.len())
-            .step_by(UPLOAD_PIECE)
-            .map(|at| Ok(bytes.slice(at..(at + UPLOAD_PIECE).min(bytes.len()))))
-            .collect();
         let progress = UploadProgress::new();
         let request = self
             .upload_client
             .put(url)
             .header("content-length", ciphertext.len())
-            .body(watched_body(futures_util::stream::iter(pieces), &progress));
+            .body(watched_body(
+                in_pieces(bytes::Bytes::copy_from_slice(ciphertext)),
+                &progress,
+            ));
         send_upload(request, &progress, self.upload_idle)
             .await?
             .error_for_status()?;
@@ -1455,6 +1480,16 @@ pub(crate) mod timeout_tests {
     /// A server that takes a request's body at `per_tick` bytes every `tick` and then answers
     /// 200, with an empty body, or with a body of `body_pieces` bytes sent one per `tick`.
     fn slow_server(tick: Duration, per_tick: usize, body_pieces: usize) -> std::net::SocketAddr {
+        slow_server_answering(tick, per_tick, body_pieces, String::new())
+    }
+
+    /// [`slow_server`], answering `json` when it has one.
+    fn slow_server_answering(
+        tick: Duration,
+        per_tick: usize,
+        body_pieces: usize,
+        json: String,
+    ) -> std::net::SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         std::thread::spawn(move || {
@@ -1487,7 +1522,14 @@ pub(crate) mod timeout_tests {
                 }
             }
             if body_pieces == 0 {
-                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
+                let _ = sock.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                         content-length: {}\r\n\r\n{json}",
+                        json.len()
+                    )
+                    .as_bytes(),
+                );
                 return;
             }
             let _ = sock.write_all(
@@ -1579,5 +1621,65 @@ pub(crate) mod timeout_tests {
         assert!(t.get_audio_streaming("p", &dest, &progress).await.unwrap());
         assert!(started.elapsed() > QUICK.read);
         assert_eq!(std::fs::read(&dest).unwrap().len(), 12);
+    }
+
+    /// A full push batch over a slow link that keeps moving: 1.5 MB taken at 64 KiB every
+    /// 100 ms, 2.4 s in all, against a 400 ms read limit. It succeeds, and the same request on
+    /// the read-limited client fails, which is why pushes are sent as uploads.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_large_push_over_a_slow_link_succeeds() {
+        let limits = Timeouts {
+            upload_idle: Duration::from_secs(5),
+            ..QUICK
+        };
+        let tick = Duration::from_millis(100);
+        let answer = serde_json::to_string(&PushResponse::default()).unwrap();
+        let addr = slow_server_answering(tick, 64 * 1024, 0, answer.clone());
+        let t = HttpTransport::with_timeouts(format!("http://{addr}"), "t", limits);
+        let req = PushRequest {
+            changes: vec![yapstack_common::sync::PushChange {
+                client_id: Uuid::nil(),
+                client_seq: 1,
+                ciphertext: "A".repeat(1_500_000),
+                schema_version: 1,
+                engine_version: 1,
+            }],
+        };
+        let started = Instant::now();
+        t.push(req.clone()).await.unwrap();
+        assert!(started.elapsed() > QUICK.read);
+
+        let addr = slow_server_answering(tick, 64 * 1024, 0, answer);
+        let old = client_with_limits(QUICK)
+            .post(format!("http://{addr}/sync/push"))
+            .json(&req)
+            .send()
+            .await;
+        assert!(old.is_err_and(|e| e.is_timeout()));
+    }
+
+    /// The real snapshot upload: presigned by the relay, then sent to storage slowly but
+    /// steadily, longer than both limits.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_slow_snapshot_upload_that_keeps_moving_succeeds() {
+        let tick = Duration::from_millis(100);
+        let storage = slow_server(tick, 4 * 1024 * 1024, 0);
+        let presign = format!(
+            r#"{{"already_exists":false,"upload_url":"http://{storage}/snap","object_key":"k"}}"#
+        );
+        let relay = slow_server_answering(tick, 1024 * 1024, 0, presign);
+        let limits = Timeouts {
+            upload_idle: Duration::from_secs(1),
+            ..QUICK
+        };
+        let t = HttpTransport::with_timeouts(format!("http://{relay}"), "t", limits);
+        let meta = SnapshotMeta {
+            generation: 1,
+            baseline_seq: 0,
+        };
+        let ciphertext = vec![0u8; 64 * 1024 * 1024];
+        let started = Instant::now();
+        t.put_snapshot(meta, &ciphertext).await.unwrap();
+        assert!(started.elapsed() > limits.upload_idle);
     }
 }

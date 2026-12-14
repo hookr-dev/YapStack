@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Fixed
-- **Sync no longer hangs on a relay that stops answering**, for example after the computer sleeps mid-sync. It gives up after a minute without an answer and tries again later, and signing out or turning sync off no longer waits on it. Large audio uploads and downloads keep going as long as they keep moving.
+- **Sync no longer hangs on a relay that stops answering**, for example after the computer sleeps mid-sync. It gives up and tries again later: after a minute with nothing received, or for an upload, after two minutes with nothing sent or answered. Signing out and turning sync off no longer wait on it. Large uploads and downloads, and pushes over a slow connection, keep going as long as they keep moving.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 
