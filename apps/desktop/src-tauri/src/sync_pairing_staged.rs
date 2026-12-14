@@ -396,6 +396,9 @@ pub(super) async fn answer_yes() -> Result<(), YesStopped> {
             return Err("stopped".to_string());
         }
         store_anchor(&r.session, Some(&r.roster))?;
+        if fails_at("publish") {
+            return Err("stopped".to_string());
+        }
         // Publishing is the last step.
         store_session_and_cache_locked(&r.session)
     })();
@@ -451,9 +454,11 @@ pub(super) fn apply_start_rules() {
             .unwrap_or_else(|e| e.into_inner());
         let r = match load_staged() {
             Ok(Some(r)) => r,
+            // Nothing staged: an id made for an attempt that stopped earlier stays for a retry.
             Ok(None) => return,
             Err(_) => {
                 let _ = delete_staged();
+                super::pairing::forget_pairing_identity();
                 return;
             }
         };
@@ -466,12 +471,15 @@ pub(super) fn apply_start_rules() {
                         == anchor_account_name(&r.session.server_url, &r.session.email)
             });
             let _ = delete_staged();
+            super::pairing::forget_pairing_identity();
             if published {
                 return;
             }
             SignInToEnd::of(&r)
         } else if expired(&r) || !starting_point_holds_locked(&r).unwrap_or(false) {
             let _ = delete_staged();
+            // A dropped record's id isn't kept: the next attempt is a new device.
+            super::pairing::forget_pairing_identity();
             SignInToEnd::of(&r)
         } else {
             return;
@@ -483,9 +491,11 @@ pub(super) fn apply_start_rules() {
 }
 
 /// A sign-in with the password, a recovery or a new account replaces a staged pairing: the
-/// record is dropped and its sign-in ended (§15.4). Takes no lock, so it can be called with
-/// `session_store_lock` held.
+/// record is dropped and its sign-in ended (§15.4). The device has its own id now, so an id
+/// made for pairing goes too. Takes no lock, so it can be called with `session_store_lock`
+/// held.
 pub(super) fn drop_staged_for_sign_in() {
+    super::pairing::forget_pairing_identity();
     if matches!(load_staged(), Ok(None)) {
         return;
     }
