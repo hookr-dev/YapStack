@@ -293,6 +293,80 @@ pub struct RosterUploadRequest {
     pub current_auth_key: Option<String>,
 }
 
+/// `PUT /devices/roster` as the relay reads it: [`RosterUploadRequest`], which apps from before
+/// pairing send unchanged, and the four fields that add a device by pairing (CRYPTO_SPEC
+/// §15.8). All four or none.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairingRosterUploadRequest {
+    #[serde(flatten)]
+    pub roster: RosterUploadRequest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_device: Option<PairedDeviceInfo>,
+    /// The session id, as 32 hexadecimal digits, as in [`PAIR_SESSION_HEADER`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_session: Option<String>,
+    /// base64 of the 32-byte handshake hash of the pairing channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_handshake: Option<String>,
+    /// base64 of the caller's 64-byte signature over the enrolment, made with its device key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrol_proof: Option<String>,
+}
+
+/// The new device, as it introduced itself through the pairing channel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedDeviceInfo {
+    pub client_id: Uuid,
+    /// base64 of the device's 32-byte Ed25519 public key.
+    pub ed25519_pub: String,
+    /// At most 64 bytes.
+    pub label: String,
+    /// 1 to 32 printable ASCII characters.
+    pub platform: String,
+}
+
+/// `POST /pair/password`, with the session id in [`PAIR_SESSION_HEADER`]. Has no `Debug`:
+/// `auth_key` is secret.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PairPasswordRequest {
+    /// base64 of the `auth_key` of the password the person typed.
+    pub auth_key: String,
+}
+
+/// The answer to a correct `auth_key`. The caller checks that the wrap opens to the vault key
+/// it already holds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairPasswordResponse {
+    pub wrapped_vault_key_password: String,
+}
+
+/// `POST /auth/pair/finish`: a paired device signs in once with its device key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairFinishRequest {
+    /// From the grant.
+    pub email: String,
+    /// 32 hexadecimal digits.
+    pub session_id: String,
+    pub client_id: Uuid,
+    /// base64 of the device key's signature over `yapstack.pair.signin.v1`.
+    pub proof: String,
+}
+
+/// What the device compares with the grant it got through the pairing channel. There is no
+/// wrapped vault key: that came through the channel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairFinishResponse {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub tenant_id: Uuid,
+    pub email: String,
+    /// base64.
+    pub salt_enc: String,
+    pub device_list: Value,
+    /// base64.
+    pub signature: String,
+}
+
 /// `PUT /devices/roster` success: the accepted anti-rollback watermarks, echoed back so
 /// the client can confirm the relay advanced to exactly its `counter`/`vault_key_epoch`.
 #[derive(Debug, Clone, Serialize, Deserialize)]

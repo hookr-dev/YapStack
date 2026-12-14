@@ -129,6 +129,7 @@ deployed before the device-lifecycle work:
 | `0013` | `login_nonces` table; **revokes every device-bound refresh token** | **every device is asked to sign in once** after the upgrade; nothing else changes on the device (its encryption key and local data are untouched) |
 | `0014` | `devices.sync_capability` + `capability_seen_at`; the per-tenant `tenant_sync_capability` floor row | none at first. Each device's pull now records the sync capability level it reports. Once a release raises the floor, devices below it are asked to update before they can sync. Deploy this before the app release that sends the level. The default `min_client_version` also becomes the prerelease floor `1.0.0-alpha.0`; set it explicitly if you want a higher minimum |
 | `0015` | `audio_objects.pending_sha256` + `pending_at` | A recording that is uploaded again stays available until the new copy has arrived. **The relay itself must be able to reach `MINIO_ENDPOINT`** (the compose default is fine), see below |
+| `0018` | `pair_permissions` table, `devices.removed_at`, and the `yapstack_sweep_pair_permissions()` function | none. Holds the enrolment permissions of device pairing, which the relay deletes within 15 minutes. Removals from now on record when they happened |
 
 From the release with `0015` on, the relay checks its own storage at `MINIO_ENDPOINT`. About a
 minute after it starts it goes back to the earlier copy of any recording whose re-upload never

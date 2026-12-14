@@ -140,10 +140,6 @@ async fn send(
     if let Some(t) = token {
         b = b.header("authorization", format!("Bearer {t}"));
     }
-    if path.starts_with("/pair/") {
-        // A session nobody opened: the routes still answer by who is asking.
-        b = b.header(yapstack_common::auth::PAIR_SESSION_HEADER, "00".repeat(16));
-    }
     let body = body.map_or_else(Body::empty, |v| Body::from(v.to_string()));
     app.clone().oneshot(b.body(body).unwrap()).await.unwrap()
 }
@@ -249,15 +245,21 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("POST", "/auth/refresh", NoDevice),
     ("POST", "/auth/sign-out", NoDevice),
     ("POST", "/auth/recover", NoDevice),
+    // The new device's one sign-in, with its own proof.
+    ("POST", "/auth/pair/finish", NoDevice),
     ("PUT", "/auth/password", ActiveOnly),
-    ("POST", "/pair/session", ActiveOnly),
-    ("DELETE", "/pair/session", AnySignIn),
-    ("GET", "/pair/message", NoDevice),
-    ("PUT", "/pair/message", NoDevice),
     ("GET", "/devices", AnySignIn),
     ("GET", "/devices/roster", AnySignIn),
     ("PUT", "/devices/roster", ActiveOnly),
     ("POST", "/devices/decline", ActiveOnly),
+    ("POST", "/pair/session", ActiveOnly),
+    // Only for the sign-in that holds an open permission, which only an active device can
+    // open, and which a removal deletes.
+    ("POST", "/pair/password", NoDevice),
+    ("DELETE", "/pair/session", NoDevice),
+    // Whoever has the session id; the opener's slots also need its token.
+    ("GET", "/pair/message", NoDevice),
+    ("PUT", "/pair/message", NoDevice),
     ("POST", "/sync/push", ActiveOnly),
     ("GET", "/sync/pull", ActiveOnly),
     ("PUT", "/sync/capability", ActiveOnly),
