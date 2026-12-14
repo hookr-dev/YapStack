@@ -51,6 +51,8 @@ enum Answer {
     /// Stored, and the reply never arrives.
     ReplyLost,
     Code(&'static str),
+    /// Another device stored a list without this device first.
+    ChangedWithout(u128),
 }
 
 #[derive(Default)]
@@ -72,6 +74,18 @@ struct Relay {
     redirect: bool,
     /// Slot whose message is replaced by this many bytes.
     oversized: Option<(u8, usize)>,
+    /// The only access token T's slots accept (the old one ran out).
+    t_bearer: Option<String>,
+    /// How often `pair/finish` was called.
+    finishes: usize,
+    /// What `pair/finish` answers for the tenant and the email, if not the account's.
+    finish_tenant: Option<u128>,
+    finish_email: Option<&'static str>,
+    /// The relay ignores `DELETE /pair/session`, as a dishonest one could.
+    keep_open: bool,
+    /// The reply to the M6 upload is held back this long; `m6_arrived` is set first.
+    hold_m6: Option<Duration>,
+    m6_arrived: bool,
 }
 
 fn signed(roster: &SignedRoster) -> (SignedRoster, String) {
@@ -87,6 +101,10 @@ fn json(status: u16, v: serde_json::Value) -> Option<Reply> {
 
 impl Relay {
     fn answer(&mut self, request: &str, body: &[u8]) -> Option<Reply> {
+        self.answer_as(request, body, None)
+    }
+
+    fn answer_as(&mut self, request: &str, body: &[u8], bearer: Option<&str>) -> Option<Reply> {
         let slot = request
             .split("slot=")
             .nth(1)
@@ -113,11 +131,22 @@ impl Relay {
             self.open = true;
             json(200, serde_json::json!({ "status": "ok" }))
         } else if request.starts_with("DELETE /pair/session") {
+            if self.keep_open {
+                return json(200, serde_json::json!({ "status": "ok" }));
+            }
             self.open = false;
             self.cancelled = true;
             json(200, serde_json::json!({ "status": "ok" }))
         } else if request.starts_with("PUT /pair/message") {
             let slot = slot.unwrap();
+            if slot == 6 && self.hold_m6.is_some() {
+                self.m6_arrived = true;
+            }
+            if let Some(want) = &self.t_bearer {
+                if matches!(slot, 2 | 4 | 5) && bearer != Some(want.as_str()) {
+                    return json(401, serde_json::json!({ "code": "unauthorized" }));
+                }
+            }
             match self.slots.get(&slot) {
                 Some(there) if there.as_slice() != body => {
                     json(409, serde_json::json!({ "code": "already_written" }))
@@ -174,8 +203,16 @@ impl Relay {
                     json(409, serde_json::json!({ "code": "conflict" }))
                 }
                 Answer::Code(code) => json(409, serde_json::json!({ "code": code })),
+                Answer::ChangedWithout(id) => {
+                    let mut other = self.list.as_ref().unwrap().0.clone();
+                    other.counter += 1;
+                    other.devices.retain(|d| d.client_id != Uuid::from_u128(id));
+                    self.list = Some(signed(&other));
+                    json(409, serde_json::json!({ "code": "conflict" }))
+                }
             }
         } else if request.starts_with("POST /auth/pair/finish") {
+            self.finishes += 1;
             let (list, signature) = match &self.finish_list {
                 Some(l) => signed(l),
                 None if self.finish_newer => {
@@ -190,9 +227,20 @@ impl Relay {
                 200,
                 serde_json::json!({
                     "access_token": "n-access", "refresh_token": "n-refresh",
-                    "tenant_id": Uuid::from_u128(TENANT), "email": EMAIL,
+                    "tenant_id": Uuid::from_u128(self.finish_tenant.unwrap_or(TENANT)),
+                    "email": self.finish_email.unwrap_or(EMAIL),
                     "salt_enc": B64.encode(self.finish_salt.unwrap_or(SALT)),
                     "device_list": list, "signature": signature,
+                }),
+            )
+        } else if request.starts_with("POST /auth/refresh") {
+            // T's token is renewed to the one T's slots accept.
+            let access = self.t_bearer.clone().unwrap_or_else(|| "t-access".into());
+            json(
+                200,
+                serde_json::json!({
+                    "access_token": access, "refresh_token": "t-refresh-2",
+                    "tenant_id": Uuid::from_u128(TENANT),
                 }),
             )
         } else if request.starts_with("POST /auth/sign-out") {
@@ -219,6 +267,7 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
             std::thread::spawn(move || {
                 let mut sock = BufReader::new(sock.unwrap());
                 let (mut request, mut length) = (String::new(), 0);
+                let mut bearer: Option<String> = None;
                 if sock.read_line(&mut request).is_err() {
                     return;
                 }
@@ -226,6 +275,9 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                     let mut line = String::new();
                     if sock.read_line(&mut line).unwrap_or(0) <= 2 {
                         break;
+                    }
+                    if let Some(b) = line.to_lowercase().strip_prefix("authorization: bearer ") {
+                        bearer = Some(b.trim().to_string());
                     }
                     if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
                         length = n.trim().parse().unwrap();
@@ -235,7 +287,16 @@ fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
                 if sock.read_exact(&mut body).is_err() {
                     return;
                 }
-                let Some((status, bytes)) = shared.lock().unwrap().answer(&request, &body) else {
+                let (reply, hold) = {
+                    let mut relay = shared.lock().unwrap();
+                    let reply = relay.answer_as(&request, &body, bearer.as_deref());
+                    let m6 = request.starts_with("PUT /pair/message?slot=6 ");
+                    (reply, relay.hold_m6.filter(|_| m6))
+                };
+                if let Some(hold) = hold {
+                    std::thread::sleep(hold);
+                }
+                let Some((status, bytes)) = reply else {
                     return;
                 };
                 // A redirect to the same relay, and a long message sent without saying how long.
@@ -328,7 +389,7 @@ async fn until_number(
     let code = pc::PairingCode::parse(&code).unwrap();
     let session_id = *code.session_id();
     begin_new(session_id).await;
-    let mailbox = Mailbox::new(url, &session_id, None).unwrap();
+    let mailbox = Mailbox::new(url, &session_id, false).unwrap();
     let n = tokio::spawn(async move {
         new_flow(
             code,
@@ -337,6 +398,7 @@ async fn until_number(
             session_id,
             (Zeroizing::new(N_SEED), Uuid::from_u128(N_ID)),
             "Kitchen\u{202E}PC".into(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
         .await
     });
@@ -632,6 +694,8 @@ async fn pairing_follows_no_redirect() {
 
 #[tokio::test]
 async fn a_message_over_four_kib_is_not_read() {
+    // Holds the slot so no test moves the pairing clock meanwhile.
+    let _slot = tests::SESSION_SLOT.lock().await;
     let (url, relay) = serve(Relay {
         open: true,
         oversized: Some((3, pc::MAX_MESSAGE_BYTES + 1)),
@@ -643,7 +707,7 @@ async fn a_message_over_four_kib_is_not_read() {
         .unwrap()
         .slots
         .insert(4, vec![1; pc::MAX_MESSAGE_BYTES]);
-    let mailbox = Mailbox::new(&url, &[8; 16], None).unwrap();
+    let mailbox = Mailbox::new(&url, &[8; 16], false).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     assert!(mailbox.read(3, deadline).await.is_err());
     assert_eq!(
@@ -714,7 +778,7 @@ async fn an_id_listed_with_another_key_stops_before_the_number() {
     let code = pc::PairingCode::parse(&code).unwrap();
     let session_id = *code.session_id();
     begin_new(session_id).await;
-    let mailbox = Mailbox::new(&url, &session_id, None).unwrap();
+    let mailbox = Mailbox::new(&url, &session_id, false).unwrap();
     // N claims T's own id, with another key.
     let n = tokio::spawn(async move {
         new_flow(
@@ -724,6 +788,7 @@ async fn an_id_listed_with_another_key_stops_before_the_number() {
             session_id,
             (Zeroizing::new(N_SEED), Uuid::from_u128(1)),
             "Kitchen PC".into(),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
         )
         .await
     });
@@ -734,5 +799,409 @@ async fn an_id_listed_with_another_key_stops_before_the_number() {
         "no M4, so no number"
     );
     assert!(n.await.unwrap().is_err());
+    clear_session().unwrap();
+}
+
+// ----- Renewed tokens, leaving part-way, and the remaining checks -----
+
+fn trusted_with(url: &str, list: &SignedRoster) {
+    trusted_at(url);
+    let mut s = load_session().unwrap().unwrap();
+    s.roster_counter = list.counter as i64;
+    s.roster_fingerprint = Some(sign_roster_for_upload(list, &KEY).unwrap().2);
+    store_session(&s).unwrap();
+    saved_list::clear_account_anchor(url, EMAIL).unwrap();
+    saved_list::store_anchor(&s, Some(list)).unwrap();
+}
+
+#[tokio::test]
+async fn removed_meanwhile_stops_the_retry() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut list = first_list();
+    list.devices.push(entry(N_ID, &N_SEED));
+    let (url, relay) = serve(Relay {
+        list: Some(signed(&list)),
+        answers: vec![Answer::ChangedWithout(N_ID)],
+        ..Default::default()
+    });
+    trusted_with(&url, &list);
+    let (number, session_id, _n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    let at = add_device(checked(session_id)).await.unwrap();
+    assert!(
+        matches!(&at, TrustedPairingDto::Stopped { reason } if reason.contains("removed")),
+        "{at:?}"
+    );
+    assert_eq!(relay.lock().unwrap().uploads.len(), 1);
+    clear_session().unwrap();
+}
+
+/// Leaving the pairing screen on N stops it: it doesn't sign in, doesn't tell T that setup
+/// finished, and holds no sign-in at the relay.
+#[tokio::test]
+async fn leaving_on_the_new_device_stops_it() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    forget_pairings().await;
+    let TrustedPairingDto::Showing { code, .. } =
+        start_trusted_at(pc::RelayAddress::from_saved(&url).unwrap())
+            .await
+            .unwrap()
+    else {
+        panic!("no code")
+    };
+    let t_session = load_session().unwrap().unwrap();
+    // N is signed out (the same process stands in for both computers).
+    clear_session().unwrap();
+    read_code(&code).await.unwrap();
+    accept_relay().await.unwrap();
+    let NewPairingDto::Showing { number, .. } =
+        wait_new(|s| matches!(s, NewPairingDto::Showing { .. })).await
+    else {
+        unreachable!()
+    };
+    store_session(&t_session).unwrap();
+    cancel_new().await;
+    assert!(new_status().await.is_none());
+    wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
+    compare_number(&number).await.unwrap();
+    let (sid, key, _) = awaiting_identity().await.unwrap();
+    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    {
+        let r = relay.lock().unwrap();
+        assert_eq!(r.finishes, 0, "N didn't sign in");
+        assert!(!r.slots.contains_key(&6), "no M6");
+    }
+    assert!(matches!(
+        trusted_status().await,
+        Some(TrustedPairingDto::Added {
+            finished: false,
+            ..
+        })
+    ));
+    clear_session().unwrap();
+}
+
+#[tokio::test]
+async fn a_chunked_message_over_four_kib_is_not_read() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let mut sock = sock.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf);
+            let _ = write!(
+                sock,
+                "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+            );
+            for _ in 0..5 {
+                let _ = write!(sock, "400\r\n");
+                let _ = sock.write_all(&[7u8; 0x400]);
+                let _ = write!(sock, "\r\n");
+                let _ = sock.flush();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = write!(sock, "0\r\n\r\n");
+        }
+    });
+    let mailbox = Mailbox::new(&url, &[8; 16], false).unwrap();
+    let r = mailbox
+        .read(3, Instant::now() + Duration::from_secs(5))
+        .await;
+    assert!(r.is_err());
+}
+
+#[tokio::test]
+async fn an_access_token_renewed_during_the_session_is_used() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    let (number, session_id, n) = until_number(&url).await;
+    // T's access token runs out and the sync drain renews it, as it does every 15 minutes.
+    let mut s = load_session().unwrap().unwrap();
+    s.bearer = "t-access-2".into();
+    store_session(&s).unwrap();
+    relay.lock().unwrap().t_bearer = Some("t-access-2".into());
+    compare_number(&number).await.unwrap();
+    let at = add_device(checked(session_id)).await.unwrap();
+    let (listed, granted) = {
+        let r = relay.lock().unwrap();
+        let listed = r
+            .list
+            .as_ref()
+            .unwrap()
+            .0
+            .devices
+            .iter()
+            .any(|d| d.client_id == Uuid::from_u128(N_ID));
+        (listed, r.slots.contains_key(&5))
+    };
+    assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+    assert!(listed && granted);
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Joined(..))));
+    clear_session().unwrap();
+}
+
+/// The five minutes also bound comparing and the upload, by the pairing clock.
+#[tokio::test]
+async fn the_time_limit_holds_for_the_number_and_the_upload() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(relay_with_list());
+    trusted_at(&url);
+    let (number, _, _n) = until_number(&url).await;
+    skew_clock(SESSION_LIMIT);
+    let at = compare_number(&number).await.unwrap();
+    skew_clock(Duration::ZERO);
+    assert!(matches!(at, TrustedPairingDto::Stopped { .. }), "{at:?}");
+
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    let (number, session_id, _n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    skew_clock(SESSION_LIMIT);
+    let at = add_device(checked(session_id)).await.unwrap();
+    skew_clock(Duration::ZERO);
+    assert!(matches!(at, TrustedPairingDto::Stopped { .. }), "{at:?}");
+    assert!(
+        relay.lock().unwrap().uploads.is_empty(),
+        "nothing uploaded late"
+    );
+    clear_session().unwrap();
+}
+
+/// Closing Add device stops T: it answers no message that comes later.
+#[tokio::test]
+async fn closing_add_device_stops_the_handshake() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    forget_pairings().await;
+    let TrustedPairingDto::Showing { code, .. } =
+        start_trusted_at(pc::RelayAddress::from_saved(&url).unwrap())
+            .await
+            .unwrap()
+    else {
+        panic!("no code")
+    };
+    // The relay keeps the session open, as a dishonest one could.
+    relay.lock().unwrap().keep_open = true;
+    cancel_trusted().await;
+    let code = pc::PairingCode::parse(&code).unwrap();
+    let (m1, _waiting) = pc::NewWaiting::start(code).unwrap();
+    relay.lock().unwrap().slots.insert(1, m1);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        !relay.lock().unwrap().slots.contains_key(&2),
+        "no M2 after closing"
+    );
+    clear_session().unwrap();
+}
+
+/// A code read through `accept_relay` is remembered as used.
+#[tokio::test]
+async fn accepting_the_relay_uses_up_the_code() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    clear_session().unwrap();
+    let (url, _relay) = serve(relay_with_list());
+    let waiting = pc::TrustedWaiting::start(pc::RelayAddress::from_saved(&url).unwrap()).unwrap();
+    let text = waiting.code().to_text();
+    read_code(&text).await.unwrap();
+    accept_relay().await.unwrap();
+    cancel_new().await;
+    assert!(read_code(&text).await.unwrap_err().contains("used already"));
+    forget_pairings().await;
+}
+
+/// The identity check names one session.
+#[tokio::test]
+async fn an_identity_check_for_another_session_adds_nothing() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    let (number, _, _n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    assert!(
+        add_device(IdentityChecked::passed([0; 16], public_key(&N_SEED)))
+            .await
+            .is_err()
+    );
+    assert!(relay.lock().unwrap().uploads.is_empty());
+    clear_session().unwrap();
+}
+
+/// What T builds on, read again right before the upload: its tenant and epoch, T itself with
+/// its own key, and no other key for the new device's id.
+#[tokio::test]
+async fn trusted_checks_the_list_it_builds_on() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    type Change = Box<dyn Fn(&mut SignedRoster)>;
+    let cases: Vec<(&str, Change)> = vec![
+        (
+            "another tenant",
+            Box::new(|l| l.tenant_id = Uuid::from_u128(78)),
+        ),
+        ("another epoch", Box::new(|l| l.vault_key_epoch = 1)),
+        (
+            "T missing",
+            Box::new(|l| l.devices.retain(|d| d.client_id != Uuid::from_u128(1))),
+        ),
+        (
+            "N with another key",
+            Box::new(|l| l.devices.push(entry(N_ID, &[8; 32]))),
+        ),
+    ];
+    for (name, change) in cases {
+        let (url, relay) = serve(relay_with_list());
+        trusted_at(&url);
+        let (number, session_id, _n) = until_number(&url).await;
+        compare_number(&number).await.unwrap();
+        let mut moved = first_list();
+        moved.counter = 5;
+        moved.devices.push(entry(9, &[9; 32]));
+        change(&mut moved);
+        relay.lock().unwrap().list = Some(signed(&moved));
+        let at = add_device(checked(session_id)).await;
+        assert!(
+            !matches!(at, Ok(TrustedPairingDto::Added { .. })),
+            "{name}: {at:?}"
+        );
+        assert!(relay.lock().unwrap().uploads.is_empty(), "{name}");
+        clear_session().unwrap();
+    }
+}
+
+/// The relay's sign-in answer against the grant, one difference at a time.
+#[test]
+fn the_sign_in_answer_must_match_the_grant() {
+    let n_key = public_key(&N_SEED);
+    let mut list = first_list();
+    list.devices.push(entry(N_ID, &N_SEED));
+    let make = |list: &SignedRoster, tenant: u128, email: &str| {
+        let (_, signature, _) = sign_roster_for_upload(list, &KEY).unwrap();
+        let sig: [u8; 64] = B64.decode(&signature).unwrap().try_into().unwrap();
+        let grant = pc::Grant {
+            tenant_id: TENANT.to_be_bytes(),
+            email: EMAIL.into(),
+            vault_key: Zeroizing::new(KEY),
+            vault_key_epoch: 0,
+            salt_enc: SALT,
+            roster_signature: sig,
+        };
+        let finished = PairFinished {
+            access_token: Zeroizing::new("a".into()),
+            refresh_token: Zeroizing::new("r".into()),
+            tenant_id: Uuid::from_u128(tenant),
+            email: email.into(),
+            salt_enc: B64.encode(SALT),
+            device_list: serde_json::to_value(list).unwrap(),
+            signature,
+        };
+        (grant, finished)
+    };
+    let id = Uuid::from_u128(N_ID);
+    let (g, f) = make(&list, TENANT, EMAIL);
+    assert!(check_against_grant(&g, &f, id, &n_key).is_ok());
+    let (g, f) = make(&list, TENANT, "PAIRING@example.test");
+    assert!(
+        check_against_grant(&g, &f, id, &n_key).is_ok(),
+        "case doesn't count"
+    );
+
+    let (g, f) = make(&list, 78, EMAIL);
+    assert!(check_against_grant(&g, &f, id, &n_key).is_err(), "tenant");
+    let (g, f) = make(&list, TENANT, "other@example.test");
+    assert!(check_against_grant(&g, &f, id, &n_key).is_err(), "email");
+    let mut other = list.clone();
+    other.tenant_id = Uuid::from_u128(78);
+    let (g, f) = make(&other, TENANT, EMAIL);
+    assert!(
+        check_against_grant(&g, &f, id, &n_key).is_err(),
+        "list's tenant"
+    );
+    let mut other = list.clone();
+    other.vault_key_epoch = 1;
+    let (g, f) = make(&other, TENANT, EMAIL);
+    assert!(
+        check_against_grant(&g, &f, id, &n_key).is_err(),
+        "list's epoch"
+    );
+    let (g, f) = make(&first_list(), TENANT, EMAIL);
+    assert!(
+        check_against_grant(&g, &f, id, &n_key).is_err(),
+        "N not on it"
+    );
+    let (g, f) = make(&list, TENANT, EMAIL);
+    assert!(
+        check_against_grant(&g, &f, id, &[8; 32]).is_err(),
+        "N with another key"
+    );
+}
+
+/// T's access token ran out and nothing renewed it yet: a refused write renews it once and
+/// sends the same message again.
+#[tokio::test]
+async fn a_refused_token_is_renewed_once() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(relay_with_list());
+    trusted_at(&url);
+    let (number, session_id, n) = until_number(&url).await;
+    relay.lock().unwrap().t_bearer = Some("t-access-2".into());
+    compare_number(&number).await.unwrap();
+    let at = add_device(checked(session_id)).await.unwrap();
+    assert!(matches!(at, TrustedPairingDto::Added { .. }), "{at:?}");
+    assert_eq!(load_session().unwrap().unwrap().bearer, "t-access-2");
+    assert!(matches!(n.await.unwrap(), Ok(Flow::Joined(..))));
+    clear_session().unwrap();
+}
+
+/// Leaving while M6 is on its way: the sign-in that came back is ended.
+#[tokio::test]
+async fn leaving_while_setup_finishes_ends_the_sign_in() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut r = relay_with_list();
+    r.hold_m6 = Some(Duration::from_millis(1500));
+    let (url, relay) = serve(r);
+    trusted_at(&url);
+    forget_pairings().await;
+    let TrustedPairingDto::Showing { code, .. } =
+        start_trusted_at(pc::RelayAddress::from_saved(&url).unwrap())
+            .await
+            .unwrap()
+    else {
+        panic!("no code")
+    };
+    let t_session = load_session().unwrap().unwrap();
+    clear_session().unwrap();
+    read_code(&code).await.unwrap();
+    accept_relay().await.unwrap();
+    let NewPairingDto::Showing { number, .. } =
+        wait_new(|s| matches!(s, NewPairingDto::Showing { .. })).await
+    else {
+        unreachable!()
+    };
+    store_session(&t_session).unwrap();
+    wait_trusted(|s| matches!(s, TrustedPairingDto::Comparing)).await;
+    compare_number(&number).await.unwrap();
+    let (sid, key, _) = awaiting_identity().await.unwrap();
+    add_device(IdentityChecked::passed(sid, key)).await.unwrap();
+    for _ in 0..100 {
+        if relay.lock().unwrap().m6_arrived {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(relay.lock().unwrap().m6_arrived, "M6 was sent");
+    cancel_new().await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(
+        relay.lock().unwrap().signed_out,
+        vec!["n-refresh".to_string()],
+        "N's sign-in is ended"
+    );
+    cancel_trusted().await;
     clear_session().unwrap();
 }
