@@ -137,7 +137,7 @@ describe("SearchCommand results", () => {
     searchLibrary.mockResolvedValue({ hits: [], allWordsFirst: true });
     await userEvent.type(screen.getByRole("combobox"), "er");
     finish({ hits: HITS, allWordsFirst: true });
-    await screen.findByText("Try a different search term");
+    await screen.findByText(/No results for/);
     expect(screen.queryByText("Monday sync")).toBeNull();
   });
 });
