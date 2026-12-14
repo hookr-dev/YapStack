@@ -69,9 +69,13 @@ pub async fn signup(
     headers: HeaderMap,
     Json(req): Json<SignupRequest>,
 ) -> Result<Json<TokenResponse>, AppError> {
-    // Per-IP throttle keyed on the trustworthy client IP (nil workspace), applied before
-    // any DB work so a signup flood can't churn the box.
-    if !st.signup_ratelimit.check(Uuid::nil(), &ip) {
+    // Per-network throttle keyed on the trustworthy client IP (nil workspace), applied before
+    // any DB work so a signup flood can't churn the box. An IPv6 client counts as its /64, so
+    // changing address within it doesn't give it a fresh budget.
+    if !st
+        .signup_ratelimit
+        .check(Uuid::nil(), &crate::ratelimit::network_of(&ip))
+    {
         return Err(AppError::RateLimited);
     }
     // Optional invite gate: when `YAPSTACK_SIGNUP_INVITE` is set, require a matching
