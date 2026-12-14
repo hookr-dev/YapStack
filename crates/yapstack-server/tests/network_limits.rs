@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! The sign-up, sign-in and recovery limits count an IPv6 client as its /64: changing address
-//! within it doesn't give a fresh budget. Needs no database: each limit comes before any
-//! database work.
+//! The sign-up, sign-in and recovery limits, and the limit on starting a sign-in, count an IPv6
+//! client as its /64: changing address within it doesn't give a fresh budget. Needs no
+//! database: each limit comes before any database work.
 
 use std::net::SocketAddr;
 
@@ -98,4 +98,19 @@ async fn changing_address_within_a_64_does_not_get_more_recovery_attempts() {
     assert_ne!(recover("2001:db8:1:2::2").await, refused);
     assert_eq!(recover("2001:db8:1:2::3").await, refused);
     assert_ne!(recover("2001:db8:1:3::1").await, refused);
+}
+
+/// Starting a sign-in writes a row, so it is limited too, and an IPv6 client counts as its /64.
+#[tokio::test]
+async fn changing_address_within_a_64_does_not_start_more_sign_ins() {
+    let app = build_router(relay());
+    let body = json!({ "email": "someone@example.com" });
+    let refused = StatusCode::TOO_MANY_REQUESTS;
+    let begin = |ip: &'static str| post_from(&app, "/auth/login/begin", &body, ip);
+    assert_ne!(begin("2001:db8:1:2::1").await, refused);
+    assert_ne!(begin("2001:db8:1:2::2").await, refused);
+    assert_eq!(begin("2001:db8:1:2::3").await, refused);
+    assert_eq!(begin("2001:db8:1:2:abcd::9").await, refused);
+    assert_ne!(begin("2001:db8:1:3::1").await, refused);
+    assert_ne!(begin("198.51.100.7").await, refused);
 }
