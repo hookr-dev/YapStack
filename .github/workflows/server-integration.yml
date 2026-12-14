@@ -14,6 +14,7 @@ on:
       - "Cargo.toml"
       - "rust-toolchain.toml"
       - "deploy/**"
+      - ".dockerignore"
       - ".github/workflows/server-integration.yml"
   push:
     branches: [main]
@@ -25,6 +26,7 @@ on:
       - "Cargo.toml"
       - "rust-toolchain.toml"
       - "deploy/**"
+      - ".dockerignore"
       - ".github/workflows/server-integration.yml"
 
 permissions:
@@ -124,6 +126,9 @@ jobs:
         uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2
         with:
           shared-key: server-integration-ubuntu-latest
+
+      - name: Check what the image build sends to the builder
+        run: deploy/test-build-context.sh
 
       - name: Assert object-store env
         # The two MinIO-backed tests return early (pass) when S3_ENDPOINT is unset.

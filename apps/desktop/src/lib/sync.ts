@@ -104,6 +104,10 @@ export interface DeviceRosterEntry {
   label: string | null;
   /** "macos" | "windows" | "linux" as reported at enrollment; null when unknown. */
   platform: string | null;
+  /** RFC 3339 time of a pull the relay recorded for this device. Re-stamped at most hourly
+   *  and also for pulls the relay refused, so show it only through
+   *  {@link formatDeviceLastSeen}. Null when the relay has none. */
+  lastSeen?: string | null;
 }
 
 /** Devices other than this one that are awaiting approval (§7.5) — the approving side's
@@ -112,9 +116,15 @@ export function pendingPeerDevices(status: SyncStatus | null): DeviceRosterEntry
   return (status?.roster ?? []).filter((d) => d.pending && !d.isSelf);
 }
 
+/** True once the relay's device index lists THIS device as approved. Not the opposite of
+ *  {@link isSelfPending}: when the index can't be read, neither is known. */
+export function isSelfApproved(status: Pick<SyncStatus, "roster"> | null): boolean {
+  return (status?.roster ?? []).some((d) => d.isSelf && !d.pending);
+}
+
 /** True while THIS device is enrolled but not yet approved by an existing device — it
  *  must wait (and cannot turn on sync) until then. */
-export function isSelfPending(status: SyncStatus | null): boolean {
+export function isSelfPending(status: Pick<SyncStatus, "roster"> | null): boolean {
   return (status?.roster ?? []).some((d) => d.isSelf && d.pending);
 }
 
@@ -157,6 +167,8 @@ export interface SyncStatus {
    *  legacy status snapshot (or a synthesized error-fallback state) reads as 0 via `?? 0`
    *  rather than forcing every SyncStatus producer to set it. */
   cryptoQuarantined?: number;
+  /** Names of what stays on this device because it is over the 5 MB a relay accepts. */
+  tooBigToSync?: string[];
   /** S2 — audio-upload lane, DISTINCT from changeset sync. Recordings still to
    *  seal+upload across both priorities (0 == every local recording is backed up). */
   audioUploadOutstanding: number;
@@ -245,6 +257,25 @@ export interface SignupResult {
   deviceFingerprint: string;
 }
 
+/** How a device on a refused list compares with the list this device saved. */
+export type ServedDeviceMark = "known" | "new" | "removed";
+
+export interface ServedDevice {
+  name: string;
+  fingerprint: string;
+  mark: ServedDeviceMark;
+}
+
+/** A device list a sign-in was refused for (`sync_refused_device_list`). */
+export interface RefusedDeviceList {
+  devices: ServedDevice[];
+  /** Names on the saved list that are not on this one. */
+  missing: string[];
+  /** False when the saved list's devices aren't known (saved by an earlier version). */
+  savedMembersKnown: boolean;
+  bringsBackRemoved: boolean;
+}
+
 export interface LoginBeginResult {
   /** True when the served `salt_enc` differs from this known device's cached
    *  baseline — a hostile-relay salt-substitution signal (§3.2 C3). The UI
@@ -312,6 +343,21 @@ export const syncCommands = {
   ): Promise<SyncStatus> =>
     invoke("sync_recover", { serverUrl, email, recoveryCode }),
 
+  /** After a sign-in was refused for the server's device list, take that exact list on the
+   *  next sign-in to the same account (a server restored from a backup). */
+  acceptDeviceList: (bringBackRemoved: boolean): Promise<void> =>
+    invoke("sync_accept_device_list", { bringBackRemoved }),
+
+  /** The device list the last sign-in was refused for, compared with the saved one. */
+  refusedDeviceList: (): Promise<RefusedDeviceList | null> =>
+    invoke("sync_refused_device_list"),
+
+  /** Stop checking the salt this device remembers for an account. A new account on the server
+   *  is then trusted, but a list that brings back a removed device still needs the restore
+   *  prompt, and the same account is still compared with the saved device list. */
+  forgetAccount: (serverUrl: string, email: string): Promise<void> =>
+    invoke("sync_forget_account", { serverUrl, email }),
+
   /** Change the account password (CRYPTO_SPEC §4.3 / A9, SYNC_SPEC §5.6). `currentPassword`
    *  is required unless this device signed in with the recovery code in the last 15
    *  minutes. The salt, vault key and this device's tokens are unchanged; every other
@@ -323,6 +369,10 @@ export const syncCommands = {
    *  cutover (the live DB becomes CRR-tracked, with a `.backup` kept), bind the account,
    *  then start the drain. Long-running on first enable. */
   enable: (): Promise<SyncStatus> => invoke("sync_enable"),
+
+  /** Ask before `enable`: what stays with the old account if turning on sync switches this
+   *  library to another one. Null when it doesn't. */
+  accountSwitch: (): Promise<AccountSwitch | null> => invoke("sync_account_switch"),
 
   /** Approve a pending device by fingerprint: bump the roster counter, re-assert
    *  the live `vault_key_epoch`, re-sign, upload (§7.5.3). */
@@ -386,6 +436,27 @@ export const syncCommands = {
    *  remaining footprint. */
   audioCacheClear: (): Promise<AudioCacheStats> => invoke("audio_cache_clear"),
 };
+
+export interface AccountSwitch {
+  /** Recordings whose audio isn't on this device; null when they couldn't be counted. */
+  recordingsLeft: number | null;
+}
+
+/** What to say before someone confirms an account switch, or null when nothing stays behind. */
+export function recordingsLeftNotice(change: AccountSwitch | null): string | null {
+  if (!change || change.recordingsLeft === 0) return null;
+  const left = change.recordingsLeft;
+  if (left === null) {
+    return "Recordings that aren't on this device stay with the old account. YapStack couldn't count them.";
+  }
+  return left === 1
+    ? "1 recording isn't on this device, so it stays with the old account."
+    : `${left} recordings aren't on this device, so they stay with the old account.`;
+}
+
+/** For when even that can't be checked. It doesn't stop anyone from turning on sync. */
+export const SWITCH_UNKNOWN_NOTICE =
+  "YapStack couldn't check which recordings are on this device. If you're moving from another sync account, the ones that aren't here stay with it.";
 
 /** Fetched-audio cache footprint as reported by `audio_cache_stats` / `audio_cache_clear`. */
 export interface AudioCacheStats {
@@ -581,7 +652,7 @@ export function deriveFetchGlyph(track: TrackFetch | null): FetchGlyph {
     case "on_device":
       return { kind: "blocked", label: "Audio isn't backed up to sync yet" };
     case "unreachable":
-      return { kind: "blocked", label: "Can't reach sync server" };
+      return { kind: "blocked", label: "Can't reach Relay" };
     case "auth_expired":
       return { kind: "blocked", label: AUTH_EXPIRED_FETCH_COPY };
     case "no_space":
@@ -756,6 +827,13 @@ export function isValidServerUrl(url: string): boolean {
   }
 }
 
+/** True when signing in at this address would cross the network unencrypted. */
+export function isUnencryptedServerUrl(url: string): boolean {
+  if (!isValidServerUrl(url)) return false;
+  const { protocol, hostname } = new URL(url.trim());
+  return protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+}
+
 /**
  * Compact "N items remaining" line for the in-flight push indicator (T024). The
  * byte figure is folded in only once it is meaningfully large so the line reads
@@ -812,6 +890,38 @@ export function formatLastSynced(iso: string | null, now: number = Date.now()): 
   if (hours < 24) return `${hours}h ago`;
   const days = Math.round(hours / 24);
   return `${days}d ago`;
+}
+
+/**
+ * When another device last contacted the relay, worded no more precisely than the stamp
+ * allows: the relay re-stamps at most once an hour, so a device that is online right now can
+ * carry a stamp up to an hour old. "Seen", not "synced": the relay also stamps a pull it
+ * refuses. Null when there is nothing to claim.
+ */
+export function formatDeviceLastSeen(
+  iso: string | null | undefined,
+  now: number = Date.now(),
+): string | null {
+  const at = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(at)) return null;
+  const hours = Math.floor((now - at) / 3_600_000);
+  if (hours < 1) return "Seen in the last hour";
+  if (hours < 24) return `Last seen about ${hours === 1 ? "an hour" : `${hours} hours`} ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 14) return `Last seen ${days === 1 ? "a day" : `${days} days`} ago`;
+  if (days < 60) return `Last seen ${Math.floor(days / 7)} weeks ago`;
+  if (days < 365) return `Last seen ${Math.floor(days / 30)} months ago`;
+  return "Last seen over a year ago";
+}
+
+/** True when the address means "this computer", so no other device can reach it. */
+export function isLoopbackUrl(url: string): boolean {
+  try {
+    const host = new URL(url).hostname;
+    return host === "localhost" || host === "[::1]" || /^127(\.\d+){3}$/.test(host);
+  } catch {
+    return false;
+  }
 }
 
 // ----- S2 audio-upload lane display -----

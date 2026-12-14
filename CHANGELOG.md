@@ -7,7 +7,93 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [Unreleased]
 
 ### Fixed
+- **If you host a relay: a device catching up on large changes no longer uses memory without limit.** The relay now sends at most 8 MiB of encrypted changes at a time (more only when a single change is larger), and checks re-sent changes without loading the stored copies. Apps need no update.
+- **If you host a relay: it can now check and clean up its own audio storage.** With the standard Docker setup the relay looked for MinIO at the address meant for your devices, which it couldn't reach, so audio that had been replaced was never deleted. It now uses the internal address. The first cleanup runs a minute after the upgrade and may free space that built up.
+- **If you host a relay: re-uploading a recording no longer takes the existing copy away first.** If the new upload was interrupted, your other devices couldn't play the recording and the relay could later delete the only copy it had. The existing copy now stays until the new one has arrived. Recordings already caught by this go back to the copy that did arrive, about a minute after the upgrade. Apps need no update. (Relay migration 0015.)
+- **If you host a relay: many devices signing in at once no longer stall it.** Each sign-in held one database connection while waiting for a second, so 16 at the same moment could leave the relay unresponsive for up to 30 seconds.
 - **If you host a relay: installing and upgrading with Docker works again.** MinIO's images can no longer be pulled, which stopped both. The relay now uses a maintained fork of MinIO that also fixes published security holes MinIO left open. Your stored audio, settings and ports stay as they are; see "Object storage image" in `docs/self-hosting.md`. The documented upgrade command is corrected too: it stopped at `docker compose pull`.
+
+### Security
+- **If you host a relay: it won't start on the example secrets any more.** A relay still using a `CHANGE-ME-…` value from `.env.example`, or a `JWT_SECRET` under 16 characters, now stops and names the setting; see "Replacing an example secret" in `docs/self-hosting.md`. Building the image no longer copies `.env`, database dumps, storage backups or `.git` into the builder. MinIO's web console now opens only from the host itself (`MINIO_CONSOLE_BIND` changes that); its storage port is unchanged.
+
+## [1.0.0-alpha.14] - 2026-12-14
+
+YapStack now lives where you work: in your Mac's notch or a small pill, and in a menu bar panel you can record from. This release also cleans up your dictation, adds Claude and Gemini, lets AI apps on your computer read your library, makes sync much sturdier, and redesigns settings and first-run setup.
+
+**Before you update:**
+- **Going back to alpha.13 isn't supported.** AI settings move to a new format that earlier versions can't read.
+- **Your dictation slots keep pasting what they paste today.** They're set to the new Verbatim style. Choose Standard on a slot to get cleaned-up text.
+- **AI profiles are gone.** You now choose a provider and a model. Check Settings → AI after updating.
+- **If you use sync, update every device.** Older versions don't notice when the sync server was restored from a backup. The first sync after updating downloads everything once to check, which can take a few minutes for a large library.
+
+### Added
+- **The notch, or a small pill, shows what YapStack is doing.** While you record or dictate it shows an amber dot, your mic level and the time, and it briefly says Saved, Pasted or Update ready. Macs with a notch use the notch; other displays and Windows show a pill under the menu bar or above the taskbar. It appears on the display you're working on, and it's left out of screen recordings and screen sharing. Point at it to see how much Rewind holds, or click it to stop.
+- **A menu bar panel (the tray on Windows).** Click the icon to start or stop a recording, start from earlier, and copy your latest dictations without leaving the app you're in. On a Mac you can paste a dictation straight into the app you were using. Its eye button hides dictation text while you share your screen.
+- **Dictation styles.** Each slot has a style: Verbatim pastes what was recognised; Standard removes "um"s and restarts; Formal also writes "gonna" as "going to" and ends with a period; Casual leaves off the closing period.
+- **Spoken punctuation and layout, in English.** Say "comma", "period", "question mark", "new line" or "bullet point". When the word is part of what you mean, as in "a period of two weeks", it stays a word.
+- **Numbers the way you'd type them, in English.** "Three thirty pm" becomes "3:30 pm" and "five dollars and fifty cents" becomes "$5.50". Small numbers in ordinary sentences stay as words.
+- **Your words.** Save names and terms you want spelled one way, and what dictation mishears for them. They stay on this device and aren't sent with an AI rewrite.
+- **Claude and Gemini** can be connected with an API key, next to OpenAI, OpenRouter and models on your computer.
+- **Let AI apps read your library.** Settings → Agents lets apps such as Claude Code, Codex and Cursor read your library on this computer. It's off until you turn it on, you choose what they can see, and recent activity shows which app asked for what. Anything an app reads may be sent to its own AI provider.
+- **Settings search.** Find any setting by its name, or a word you might use for it, and jump straight to it. Press ⌘F (Ctrl+F on Windows) in Settings.
+- **A recording log** in Settings → Advanced → Diagnostics: a timeline of each recording, without any of your words, with a Copy button for support.
+
+### Changed
+- **Search (⌘K) finds a recording from some of your words,** even when they're spread across a conversation. The best matches come first, and a phrase in double quotes matches exactly. AI chat and connected AI apps search the same way.
+- **First-run setup takes one step at a time** and includes your first dictation. The speech model downloads in the background meanwhile, and setup picks up where you left off after a quit.
+- **Settings is redesigned,** with a sidebar, plainer pages and an Advanced fold for power-user settings. Audio is now called Recording, and Insights is now Live insights. A new About page says what leaves this computer.
+- **AI setup is simpler.** Connect a provider from a gallery, then choose a default model and, if you like, separate models for AI actions, dictation AI rewrite and Live insights. A removed or switched-off provider's choices show as Unavailable; nothing is quietly sent to another provider.
+- **The model picker recommends** the newest version your account has of each model family, says what each is good for, and keeps older models folded away. Your chosen models never change by themselves.
+- **Live insights open from the notch or pill** as a drawer you can fold away, or pull off into a card you can put anywhere.
+- **Rewind is easier to understand.** The panel shows what it holds as a waveform, and its controls say "Start from earlier" in plain words.
+- **The menu bar icon and title bar show what the mic is doing:** Rewind on or paused, recording, dictating, or that YapStack needs you.
+- **Updates download in the background** and can wait until your recording has saved.
+- **Quitting during a recording asks first,** then saves it.
+- **Amber now only means recording or dictating.** Warnings use plain text with an icon, and failures are red.
+- **Errors read as one plain sentence with one button,** with the details behind "Details".
+- **A new Sync page.** It starts by asking whether you already use YapStack on another device. It then shows whether sync is working, your devices and when each was last seen, and your account, and each problem says what to do.
+- **Sync setup warns you about `http://` addresses,** which others on your network can read.
+- **A device only backs up and plays recordings from the folders it records into.**
+- Shorter wording across the app, and the sync server is called the Relay everywhere.
+
+### Removed
+- The floating recording indicator. The notch or pill replaces it.
+- The Transcription settings page. Speech details are now in Settings → Advanced.
+- The speaker diarization switch, which was always off and couldn't be turned on.
+
+### Fixed
+- **Nothing you save while sync is being turned on goes missing,** and the first thing you save after it's on is kept. If you turned on sync in an earlier version, keep the file `yapstack.db.pre-sync-backup`: anything that went missing may still be in it.
+- **A sync setup that's cut short never leaves you with an empty library.** If YapStack can't open your library at all, it tells you why and what to try instead of crashing.
+- **Waiting for approval, or leaving sync off, no longer signs you out** after 15 minutes.
+- **Signing in again starts sync again,** and signing out or turning sync off during setup now sticks.
+- **A very long note no longer holds up everything else.** Notes up to 5 MB sync. The Sync page lists anything bigger, and the rest keeps syncing.
+- **Restoring your sync server from a backup no longer loses changes.** Your devices notice, catch up and send back what the server lost.
+- **Moving to an account on another sync server brings your whole library.** YapStack tells you first if any recordings will stay behind.
+- **A device you removed says so and stops asking the server.**
+- **Sync gives up on a server that stops answering** and tries again later, so signing out or turning sync off never hangs.
+- **Your device list can't be rolled back.** Signing in or approving a device refuses an older list from the server, and shows a way forward if the server really was restored.
+- **Sync stops on a reply from the server that doesn't match** what this device sent, instead of skipping changes.
+- A device asking to join can be reviewed while sync is off on this device.
+- Sync setup no longer moves on before the device is approved when the Relay can't be reached.
+- A new device gets a big library faster, and editing notes, dictations and transcripts no longer slows down as your library grows.
+- **YapStack no longer asks for Screen Recording on every launch** on a Mac. It asks only when you want to record system audio.
+- **Dictation keeps going when you plug in or remove a headset.**
+- **Recordings stay in step with their transcript after a microphone change,** and the mic and system audio stay in step with each other.
+- **On Windows, Rewind works while nothing is playing,** and recordings of system audio alone keep their quiet stretches.
+- One-word dictations such as "yes" and "thanks" are no longer dropped.
+- If a dictation's AI rewrite fails, you're told why, and your words are still delivered as spoken.
+- Chat with current OpenAI models can use YapStack's tools again, such as finding and tagging sessions.
+- AI apps find words with a hyphen, such as "follow-up".
+- "Period" stays a word in phrases about time, such as "a busy period".
+- If a recording is cut off by a crash, the next launch tells you how much was saved.
+- With more than one display, the notch, pill and Live insights follow you to the display you're working on.
+- On Windows, the space around the pill and Live insights no longer blocks clicks to the window behind, and the panel keeps clear of the taskbar.
+
+### Security
+- **AI replies no longer load images from the web.** Hidden instructions in a file or transcript could have used an image address to send out your text.
+- **Failed AI requests no longer put the server's reply in YapStack's log.** It could repeat what you said.
+- **Hide text covers more,** including session titles in the menu bar panel.
+- **While you hide a folder from AI apps,** they also can't read dictations saved as notes you've since deleted, and deleting a hidden folder asks first. This doesn't yet cover a folder deleted on another synced device.
 
 ## [1.0.0-alpha.13] - 2026-11-22
 
