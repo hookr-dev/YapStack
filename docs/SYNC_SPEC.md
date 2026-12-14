@@ -1087,7 +1087,11 @@ onboarding completes.
   challenge is issued ("update the relay"). The compose stack renders `protocol_version =
   2` into `yapstack-relay.toml`.
 - Envelope version byte `0x01`, authenticated as the first AAD field (CRYPTO_SPEC C1).
-- Server migrations are additive; the migrate one-shot re-runs on upgrade.
+- Server migrations are additive; the migrate one-shot re-runs on upgrade. The relay and the
+  one-shot compare every embedded migration with the ledger by number and checksum: a missing
+  one is applied whatever its number (or, for the serving role, refused), a changed one is
+  refused, and ones the relay doesn't know are allowed, so an older relay runs on a newer
+  database (`migrate_flow.rs`).
 
 ---
 

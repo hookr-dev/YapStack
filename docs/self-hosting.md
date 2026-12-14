@@ -74,9 +74,9 @@ script (`deploy/postgres-init/00-yapstack-roles.sh`) creates it with `LOGIN` + t
 it can never own tables or bypass RLS.
 
 Migrations are the **only** step that needs `CREATE` on schema `public`, so they run as
-the owner. The serving role never runs DDL: `db::migrate` reads the applied-migration
-watermark and **skips** the migrator when the schema is already current, so booting as
-`yapstack_app` needs no schema privileges.
+the owner. The serving role never runs DDL: at start it only checks that every migration it
+ships has been applied, unchanged, and refuses to start if not (see
+[If the relay refuses to start](#if-the-relay-refuses-to-start)).
 
 - **Default compose:** a one-shot `migrate` service applies the schema as the DB
   **owner** (`POSTGRES_USER`), then the long-running `server` connects as the non-owner
@@ -117,7 +117,8 @@ docker compose up -d server
 ```
 
 Migrations are additive and re-run safe (sqlx records what has been applied), so a
-second `migrate` run is a no-op. What the current set adds on top of a relay that was
+second `migrate` run is a no-op. If the migrate step fails, stop there: the running relay
+isn't affected until you restart it. What the current set adds on top of a relay that was
 deployed before the device-lifecycle work:
 
 | Migration | Adds | Operator-visible effect |
@@ -149,6 +150,24 @@ Two things to know about `0013`:
   30-day refresh tokens expire, and devices are not forced to re-sign-in.
 
 Access tokens issued before the upgrade stay valid for at most 15 minutes.
+
+### If the relay refuses to start
+
+The relay and the migrate job look up each migration they ship in the database, by number
+and contents. What you see in the log, and what to do:
+
+| Situation | What happens | What you do |
+|---|---|---|
+| New, empty database | the migrate job sets it up and logs `database migrated` | nothing |
+| Upgrade, migrate job not run yet | the relay stops with `the database is missing migration(s) 0015` | run the migrate job, then start the relay |
+| A migration with a lower number than the newest one arrives late | the same as any upgrade | the same: run the migrate job |
+| An older relay on a newer database (during an upgrade, or after going back) | it starts | nothing |
+| Two relays or migrate jobs started together | one migrates, the other waits and then finds nothing to do | nothing |
+| A migration fails half-way | it is undone, and the migrate job stops with `migration 0015 failed and was undone` and the reason. Migrations before it stay, which the previous relay doesn't mind | leave the previous relay running, fix the cause and run the migrate job again |
+| The database was migrated by an unreleased build, and that migration has changed since | the relay and the migrate job stop with `migration 0015 in this database isn't the one this relay ships`, and change nothing | go back to the build that migrated it, or restore the backup from before it and run the migrate job. For a test relay, start with an empty database |
+
+If the unreleased build had the same migration as the release, there is nothing to do.
+A relay that connects as the database owner applies missing migrations itself when it starts.
 
 ### Object storage image
 
