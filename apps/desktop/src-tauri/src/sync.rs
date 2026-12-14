@@ -1538,7 +1538,7 @@ fn clear_session() -> Result<(), String> {
         let _ = rename_account_anchor(&s);
     }
     clear_session_from_store()?;
-    // A signed-out state has no drain; clear any lingering auth-expired/blocked health and
+    // A signed-out state has no drain; clear any lingering auth-expired/failing health and
     // push-progress so a subsequent sign-in does not inherit a stale status or backlog.
     reset_published_lane_state(None);
     let mut g = cred_cache().write().unwrap_or_else(|e| e.into_inner());
@@ -1625,6 +1625,8 @@ pub struct SyncStatusDto {
     /// up-to-date state: a caught-up device can still carry unreadable changesets. A potential
     /// tamper/corruption signal — never auto-dismissed.
     crypto_quarantined: u64,
+    /// Names of what stays on this device because it is over the 5 MB a relay accepts.
+    too_big_to_sync: Vec<String>,
     /// S2 — audio upload lane (DISTINCT from changeset sync). Blobs (recordings) still to
     /// seal+upload to the relay across both priorities (0 == every local recording is backed
     /// up). Surfaced under the "audio-upload" label in the panel; never merged with the
@@ -1853,6 +1855,8 @@ fn prepare_drain_connection(
     // idempotent (skips columns that already exist), and the very next replay_pending
     // cycle then recovers all previously quarantined changes automatically. No separate
     // replay trigger is needed.
+    // Both repairs change tables, so no save may run meanwhile.
+    let _turn = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
     if let Err(e) = schema::apply_out_of_band_alters(conn) {
         // Non-fatal: a failure here leaves the pre-existing (quarantining) behaviour
         // rather than aborting the drain. Log loudly so it is not silent.
@@ -2642,7 +2646,23 @@ fn reset_sync_state_for_new_binding(conn: &Connection) -> Result<(), String> {
     outbox::ensure_outbox_table(conn).map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM _yapstack_outbox", [])
         .map_err(|e| e.to_string())?;
+    yapstack_sync::relay_history::reset(conn).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Hand the whole library to another account: what other devices wrote, and the recordings
+/// already uploaded to the old one. Rows held for an app update are part of the library and
+/// go too; the old account's unreadable changesets are not.
+fn send_library_to_new_account(
+    conn: &Connection,
+    downloaded_audio: &Path,
+) -> Result<(), yapstack_sync::SyncError> {
+    yapstack_sync::relay_history::send_whole_library(conn)?;
+    outbox::clear_crypto_quarantine(conn)?;
+    yapstack_sync::audio::upload_everything_again(
+        conn,
+        &yapstack_sync::audio::downloaded_parts(downloaded_audio),
+    )
 }
 
 /// Bind the live DB to `session_tenant` and reset its sync state on an account SWITCH (item 1).
@@ -2667,6 +2687,10 @@ fn reconcile_account_binding(live_db: &Path, session_tenant: Uuid) -> Result<(),
             session_tenant
         );
         reset_sync_state_for_new_binding(conn)?;
+        if bound.is_some() {
+            send_library_to_new_account(conn, &fetch_cache_dir(live_db))
+                .map_err(|e| e.to_string())?;
+        }
         state::set_meta(conn, K_BOUND_TENANT, &session_tenant.to_string())
             .map_err(|e| e.to_string())?;
     }
@@ -2730,6 +2754,9 @@ fn cutover_with_steps(
     let backup = backup_db_path(live_db);
     remove_db_files(&staging); // clear any partial staging from a prior aborted run
 
+    // Until the row counts are compared again in step 8, or the swap is abandoned.
+    let _renumbering_paused = db_service.pause_renumbering();
+
     at_step(CutoverStep::BeforeVacuum)?;
 
     // Step 2 (spike): VACUUM INTO reads the live DB and writes a fresh compacted copy;
@@ -2783,6 +2810,7 @@ fn cutover_with_steps(
         state::ensure_meta_table(conn).map_err(|e| e.to_string())?;
         state::set_push_watermark(conn, 0).map_err(|e| e.to_string())?;
         state::set_pull_watermark(conn, 0).map_err(|e| e.to_string())?;
+        yapstack_sync::relay_history::reset(conn).map_err(|e| e.to_string())?;
         // Step 3b: the app has been writing to the live DB all along. Carry those writes over
         // while it goes on, then the last few with the write turn held. Every writer of the
         // file takes that turn, so from here until it is released, when this function is done
@@ -3402,14 +3430,17 @@ fn spawn_sse_subscriber(
             let Some(rt) = current_thread_rt("sync sse") else {
                 return;
             };
-            let client = reqwest::Client::new();
             let mut current_bearer = bearer;
             let mut backoff = SSE_BACKOFF_INITIAL;
             // Log only on transitions so a flapping relay does not spam the log (mirrors the
             // drain-health surface discipline). `connected` tracks the last emitted state.
             let mut connected = false;
 
-            while !stop.load(Ordering::SeqCst) {
+            loop {
+                rt.block_on(hold_while_removed(&stop));
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 // Reload the freshest persisted bearer before each (re)connect: the drain
                 // rotates + persists the access token on refresh, and a long-lived stream
                 // established under an old token must reconnect under the new one. Never
@@ -3423,17 +3454,13 @@ fn spawn_sse_subscriber(
                 // Race the (long-lived) stream against the shutdown flag so teardown is prompt:
                 // on stop, the select drops the `stream_wakeups` future, which drops the reqwest
                 // stream and closes the connection — otherwise `join()` would block until the
-                // relay closed a keep-alive stream (possibly never). `None` = shutdown requested.
+                // relay closed a keep-alive stream (possibly never). `None` = shutdown requested, or
+                // this device was removed.
                 let result = rt.block_on(async {
                     tokio::select! {
-                        r = yapstack_sync::transport::stream_wakeups(
-                            &client,
-                            &server_url,
-                            &current_bearer,
-                            on_sse_wake,
-                        ) => Some(r),
+                        r = subscribe_wakeups(&server_url, &current_bearer, on_sse_wake) => Some(r),
                         () = async {
-                            while !stop.load(Ordering::SeqCst) {
+                            while !stop.load(Ordering::SeqCst) && !REMOVED.get() {
                                 tokio::time::sleep(Duration::from_millis(250)).await;
                             }
                         } => None,
@@ -3442,7 +3469,7 @@ fn spawn_sse_subscriber(
 
                 let result = match result {
                     Some(r) => r,
-                    None => break, // shutdown requested mid-stream
+                    None => continue,
                 };
                 if stop.load(Ordering::SeqCst) {
                     break;
@@ -3646,7 +3673,7 @@ impl<T: Clone + Default + PartialEq> PubCell<T> {
 // The drain runs on its own thread; `sync_status` runs on the command thread. This
 // process-global cell is the one-way channel between them: the drain writes its latest
 // health, and `build_status_dto` reads it to surface an auth-expired phase or a
-// distinct oversized/blocked `last_error` — the "existing sync status mechanism" the
+// distinct failing `last_error` — the "existing sync status mechanism" the
 // frontend already renders (phase string + last_error). Never carries token material.
 
 /// The drain's latest self-reported health.
@@ -3659,10 +3686,6 @@ enum DrainHealth {
     /// token) or also rejected — the owner must sign in again. The drain has STOPPED
     /// (it never hot-loops on a dead token).
     AuthExpired,
-    /// A queued entry cannot be pushed (e.g. an unrepairable oversized poison entry).
-    /// Carries a human message for `last_error`. The drain keeps pulling but this entry
-    /// stays put — surfaced ONCE, never a 5s 413 hot-loop.
-    Blocked(String),
     /// [`DRAIN_FAIL_SURFACE_THRESHOLD`] CONSECUTIVE drain cycles hit a (non-fatal) transport
     /// error in push OR pull (F2). Surfaces the VERBATIM latest error as `last_error` so the
     /// frontend's `deriveSyncDisplay` renders the distinct "Sync error" state — before F2 the
@@ -3698,7 +3721,7 @@ enum FailSurface {
 /// whether to surface a failing state, stay quiet, or clear (F2). Pure — extracted so the
 /// "1 blip stays quiet, 2-in-a-row surfaces, a later success clears" contract is unit-tested
 /// without spinning up the drain thread. `cycle_failed` is true for any non-fatal transport
-/// error or a cycle-fatal local fault; the sticky Oversized state manages its own reset.
+/// error or a cycle-fatal local fault.
 fn fail_surface_step(consecutive_errors: &mut u32, cycle_failed: bool) -> FailSurface {
     if cycle_failed {
         *consecutive_errors = consecutive_errors.saturating_add(1);
@@ -3716,7 +3739,7 @@ fn fail_surface_step(consecutive_errors: &mut u32, cycle_failed: bool) -> FailSu
 // ----- Drain progress (T024 push-progress surfacing) -----
 //
 // A second one-way channel from the drain thread to the polled `sync_status`, alongside
-// `DrainHealth`. Where health carries the exceptional states (auth-expired / blocked),
+// `DrainHealth`. Where health carries the exceptional states (auth-expired / failing),
 // this carries the NORMAL push progress the owner had no way to see: how many entries /
 // bytes are still queued, how many have been acked this drain session, whether a push is
 // in flight, and when the outbox was last fully drained. Read straight from the cheap
@@ -3754,6 +3777,8 @@ struct DrainProgress {
     /// the up-to-date state: a device is honestly caught up (watermark at the tip) yet still
     /// flags "N unreadable". Cleared only when a manual retry recovers every changeset.
     crypto_quarantined: u64,
+    /// What this device keeps back because it is too big to push, named for the user.
+    too_big_to_sync: Vec<String>,
 }
 
 /// The drain rebuilds the WHOLE snapshot each cycle; `reset()` is "nothing pending,
@@ -3847,6 +3872,66 @@ static VERSION_ADVISORY: PubCell<Option<VersionAdvisory>> = PubCell::new();
 static RELAY_CAPABILITY: PubCell<Option<yapstack_common::sync::SyncCapabilityLevels>> =
     PubCell::new();
 
+/// Whether the relay's latest device list says another device removed this one. The lanes hold
+/// still while it does. Never saved: a wrong list lasts until the next one, or a restart.
+static REMOVED: PubCell<bool> = PubCell::new();
+
+/// How often a held drain asks for the device list again.
+const REMOVED_RECHECK: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+
+/// Take what a fresh device list says about this device, and hold or resume the lanes.
+fn note_if_removed(devices: &[DeviceInfo], client_id: Uuid) -> bool {
+    // A declined request is told apart from a removal (§15.10).
+    let removed = devices
+        .iter()
+        .any(|d| d.client_id == client_id && d.status == "revoked" && !d.declined);
+    if REMOVED.set_if_changed(removed) {
+        tracing::info!(
+            removed,
+            "sync: the relay's device list changed for this device"
+        );
+        drain_wake().notify_one();
+    }
+    removed
+}
+
+/// Ask the relay whether this device was removed.
+async fn check_if_removed() -> Result<bool, String> {
+    let Some(session) = load_session()? else {
+        return Ok(false);
+    };
+    let list = devices_renewing(&session).await?;
+    Ok(note_if_removed(&list.devices, session.client_id))
+}
+
+/// Keep the SSE lane still while this device is removed, or until it must stop. Waits on the
+/// lane's runtime, which also closes the stream it just dropped.
+async fn hold_while_removed(stop: &AtomicBool) {
+    while REMOVED.get() && !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Keep the drain still while this device is removed, asking for the device list now and then
+/// in case that was wrong. `Err` when the sign-in can't be renewed either.
+async fn hold_drain_while_removed(stop: &AtomicBool) -> Result<(), String> {
+    let mut recheck = tokio::time::Instant::now() + REMOVED_RECHECK;
+    while REMOVED.get() && !stop.load(Ordering::SeqCst) {
+        tokio::select! {
+            () = drain_wake().notified() => {}
+            () = tokio::time::sleep_until(recheck) => {
+                match check_if_removed().await {
+                    Err(e) if e == SIGN_IN_EXPIRED => return Err(e),
+                    Err(e) => tracing::debug!("sync drain: device list: {e}"),
+                    Ok(_) => {}
+                }
+                recheck = tokio::time::Instant::now() + REMOVED_RECHECK;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Clear every lane's published state, so a status poll never shows what a stopped drain,
 /// uploader or cleared session last published. The relay levels are replaced by
 /// `relay_capability` in the same step: a starting drain passes the floor persisted for its
@@ -3861,6 +3946,7 @@ fn reset_published_lane_state(
     RELAY_CAPABILITY.set(relay_capability);
     VERSION_ADVISORY.reset();
     AUDIO_LANE.reset();
+    REMOVED.reset();
 }
 
 /// The levels persisted for `workspace` in the DB at `path`, or `None` when there are none
@@ -4161,23 +4247,7 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
         RefreshFailure::Rejected("no refresh token on this session — sign in again".to_string())
     })?;
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
-    let resp = reqwest::Client::new()
-        .post(&url)
-        .timeout(TIMEOUT)
-        .json(&RefreshRequest {
-            refresh_token: refresh_token.clone(),
-        })
-        .send()
-        .await
-        // A connect/timeout failure means the relay is unreachable — NOT that the token is
-        // bad; the classification mirrors the T025 probe / transport layer (no string parse).
-        .map_err(|e| {
-            if e.is_connect() || e.is_timeout() {
-                RefreshFailure::Network(e.to_string())
-            } else {
-                RefreshFailure::Transient(e.to_string())
-            }
-        })?;
+    let resp = post_refresh(&url, refresh_token.clone(), TIMEOUT).await?;
     match classify_refresh_status(resp.status()) {
         // A declined request is refused with its own code (§15.10).
         Some(RefreshFailure::Rejected(reason)) => {
@@ -4209,6 +4279,65 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
         }
         Some(fail) => Err(fail),
     }
+}
+
+/// The client for requests the sync loop, Turn off sync and the status poll wait on: the
+/// transport's connect and read limits, so a relay that stops answering can't hold them.
+fn relay_client() -> reqwest::Client {
+    yapstack_sync::transport::client_with_limits(relay_limits())
+}
+
+#[cfg(not(test))]
+fn relay_limits() -> yapstack_sync::transport::Timeouts {
+    yapstack_sync::transport::Timeouts::default()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Shorter limits for a test on this thread.
+    static TEST_RELAY_LIMITS: std::cell::Cell<Option<yapstack_sync::transport::Timeouts>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn relay_limits() -> yapstack_sync::transport::Timeouts {
+    TEST_RELAY_LIMITS
+        .with(std::cell::Cell::get)
+        .unwrap_or_default()
+}
+
+/// The SSE wakeup stream, limited: a stream gone silent (no keep-alive within the read limit)
+/// ends, and the lane reconnects instead of waiting on it forever.
+async fn subscribe_wakeups(
+    server_url: &str,
+    bearer: &str,
+    on_wake: impl FnMut(i64),
+) -> Result<(), yapstack_sync::SyncError> {
+    yapstack_sync::transport::stream_wakeups(&relay_client(), server_url, bearer, on_wake).await
+}
+
+/// Send `POST /auth/refresh`, limited so a relay that stops answering doesn't hold the drain.
+/// `timeout` also bounds the whole request, since everyone who needs a fresh token waits on it.
+async fn post_refresh(
+    url: &str,
+    refresh_token: String,
+    timeout: Duration,
+) -> Result<reqwest::Response, RefreshFailure> {
+    relay_client()
+        .post(url)
+        .timeout(timeout)
+        .json(&RefreshRequest { refresh_token })
+        .send()
+        .await
+        // A connect/timeout failure means the relay is unreachable — NOT that the token is
+        // bad; the classification mirrors the T025 probe / transport layer (no string parse).
+        .map_err(|e| {
+            if e.is_connect() || e.is_timeout() {
+                RefreshFailure::Network(e.to_string())
+            } else {
+                RefreshFailure::Transient(e.to_string())
+            }
+        })
 }
 
 /// Classify a refresh response STATUS into the terminal-vs-transient decision (pure, so the
@@ -4331,20 +4460,59 @@ const APPLIED_PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
 /// [`APPLIED_PROGRESS_INTERVAL`] (the store debounces on top). `quarantined`/`replayed` are 0
 /// because neither is known until the cycle ends; the end-of-cycle emit carries the real
 /// totals. Runs on the drain thread between merge transactions, so it must stay cheap.
-fn applied_progress_emitter(app: &tauri::AppHandle) -> impl FnMut(u64) + '_ {
+fn applied_progress_emitter(announce: &impl Fn(SyncAppliedEvent)) -> impl FnMut(u64) + '_ {
     let mut last = Instant::now();
     move |applied| {
         if last.elapsed() < APPLIED_PROGRESS_INTERVAL {
             return;
         }
         last = Instant::now();
-        let ev = SyncAppliedEvent {
+        announce(SyncAppliedEvent {
             applied: applied as usize,
             quarantined: 0,
             replayed: 0,
-        };
+        });
+    }
+}
+
+/// How a running drain tells the frontend that a merge landed.
+fn applied_announcer(app: tauri::AppHandle) -> impl Fn(SyncAppliedEvent) + Send + 'static {
+    move |ev| {
         if let Err(e) = app.emit(SYNC_APPLIED_EVENT, ev) {
-            tracing::warn!("sync drain: progress emit {SYNC_APPLIED_EVENT} failed: {e}");
+            tracing::warn!("sync drain: emit {SYNC_APPLIED_EVENT} failed: {e}");
+        }
+    }
+}
+
+/// Keep the published progress truthful during a long pull: how far behind this device still
+/// is, after each page and from the moment a recovery sends it back to pull again. Puts the
+/// relay's newest change as of that recovery in `recovery_tip`.
+fn cycle_progress<'a>(
+    conn: &'a Connection,
+    published: &'static PubCell<DrainProgress>,
+    last_tip: Option<i64>,
+    recovery_tip: &'a mut Option<i64>,
+    mut on_applied: impl FnMut(u64) + 'a,
+) -> impl FnMut(outbox::Progress) + 'a {
+    move |progress| match progress {
+        outbox::Progress::Applied(rows) => on_applied(rows),
+        outbox::Progress::Pulling { cursor, tip } => {
+            *recovery_tip = tip.or(*recovery_tip);
+            let behind = recovery_tip.or(last_tip).map_or(0, |t| (t - cursor).max(0)) as u64;
+            // This cycle's push has run, so the backlog from before it no longer holds.
+            let prev = published.get();
+            let pending = outbox::pending(conn).unwrap_or(outbox::OutboxPending {
+                entries: prev.pending_entries,
+                bytes: prev.pending_bytes,
+            });
+            published.set(DrainProgress {
+                pending_entries: pending.entries,
+                pending_bytes: pending.bytes,
+                syncing: pending.entries > 0,
+                catching_up: pending.entries == 0 && behind > 0,
+                pull_behind: behind,
+                ..prev
+            });
         }
     }
 }
@@ -4408,7 +4576,8 @@ pub fn start_drain_if_enabled(
         return;
     }
     match spawn_drain(
-        app.clone(),
+        applied_announcer(app.clone()),
+        app_audio_dir(app),
         live_db.to_path_buf(),
         session.server_url,
         session.bearer,
@@ -4434,7 +4603,9 @@ pub fn start_drain_if_enabled(
 // `sync://applied` on; grouping these into a struct would not aid clarity here.
 #[allow(clippy::too_many_arguments)]
 fn spawn_drain(
-    app: tauri::AppHandle,
+    announce: impl Fn(SyncAppliedEvent) + Send + 'static,
+    // The app's own audio folder, one of the folders whose recordings this device uploads.
+    app_audio: Option<PathBuf>,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
@@ -4447,7 +4618,7 @@ fn spawn_drain(
     client_id: Uuid,
 ) -> Result<DrainHandle, String> {
     // A fresh drain starts from a clean health slate (clears any lingering auth-expired
-    // / blocked state from a previously stopped drain, e.g. after a re-login) and a clean
+    // / failing state from a previously stopped drain, e.g. after a re-login) and a clean
     // progress slate (session ack count resets; no stale backlog shown, T024). The relay
     // levels start from what this workspace persisted (ADR 0006 §5.6).
     reset_published_lane_state(persisted_relay_capability(&sync_db, tenant_id));
@@ -4462,6 +4633,7 @@ fn spawn_drain(
     // would race the reuse-detection family revocation (T009). Best-effort: an uploader
     // spawn failure is logged and the changeset drain still starts.
     let (audio_shutdown, audio_join) = match spawn_audio_uploader(
+        app_audio,
         sync_db.clone(),
         server_url.clone(),
         bearer.clone(),
@@ -4635,6 +4807,7 @@ fn spawn_drain(
                         catching_up: p.entries == 0 && initial_behind > 0,
                         pull_behind: initial_behind,
                         crypto_quarantined: outbox::crypto_quarantine_pending(conn).unwrap_or(0),
+                        too_big_to_sync: too_big_to_sync(conn),
                     });
                     p.entries > 0
                 }
@@ -4646,7 +4819,7 @@ fn spawn_drain(
             let mut acked_session: u64 = 0;
             // F2: consecutive cycles that hit a (non-fatal) transport error in either
             // direction. Flips the panel to a distinct failing state past the threshold; any
-            // clean cycle (or a sticky Oversized) resets it.
+            // clean cycle resets it.
             let mut consecutive_errors: u32 = 0;
 
             // Set whenever a cycle merged work; consumed by the next CLEAN (fully-drained) cycle
@@ -4662,6 +4835,15 @@ fn spawn_drain(
             }
 
             while !stop.load(Ordering::SeqCst) {
+                if let Err(e) = rt.block_on(hold_drain_while_removed(&stop)) {
+                    expire_session_terminally();
+                    tracing::warn!("sync drain: this device was removed; stopping drain ({e})");
+                    break;
+                }
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+
                 // R12: BEFORE the (possibly long, multi-page) drain, publish the catching-up
                 // state if the last-known tip already says we are behind on the PULL. Without
                 // this, a big catch-up pull would leave the UI on the PRIOR state (e.g. a stale
@@ -4689,10 +4871,17 @@ fn spawn_drain(
                 // transport error rides on the report rather than aborting the cycle. Only a
                 // cycle-fatal LOCAL (sqlite/replay) fault returns `Err` — never crash the
                 // thread on it; count it toward the failing threshold and retry next cycle.
-                let mut on_applied = applied_progress_emitter(&app);
+                let mut recovery_tip = None;
+                let mut on_progress = cycle_progress(
+                    conn,
+                    &DRAIN_PROGRESS,
+                    last_server_max,
+                    &mut recovery_tip,
+                    applied_progress_emitter(&announce),
+                );
                 let mut report =
                     match rt.block_on(outbox::drain_once_with_progress(
-                        conn, &cipher, &transport, client_id, sv, ev, &mut on_applied,
+                        conn, &cipher, &transport, client_id, sv, ev, &mut on_progress,
                     )) {
                         Ok(r) => r,
                         Err(e) => {
@@ -4720,7 +4909,7 @@ fn spawn_drain(
                                 client_id,
                                 sv,
                                 ev,
-                                &mut on_applied,
+                                &mut on_progress,
                             )) {
                                 Ok(r) => r,
                                 Err(e) => {
@@ -4820,9 +5009,7 @@ fn spawn_drain(
                 // Best-effort emit — a missing webview (not yet mounted) must never wedge the
                 // drain, exactly like `device_broker`'s `devices-changed`.
                 if let Some(ev) = applied_event_for(&report) {
-                    if let Err(e) = app.emit(SYNC_APPLIED_EVENT, ev) {
-                        tracing::warn!("sync drain: emit {SYNC_APPLIED_EVENT} failed: {e}");
-                    }
+                    announce(ev);
                 }
 
                 // ADR 0006 §5: the capability notice for lane status (update required, held
@@ -4862,24 +5049,19 @@ fn spawn_drain(
                     list_watch.tick(&rt, Instant::now());
                 }
 
+                // A refusal can mean this device was removed. Only the device list can tell.
+                let removed = report.is_forbidden()
+                    && rt.block_on(check_if_removed()).unwrap_or_else(|e| {
+                        tracing::debug!("sync drain: device list: {e}");
+                        false
+                    });
+
                 // F2: surface the tolerated push/pull transport errors via the existing
                 // DrainHealth channel — before this the owner had ZERO feedback while a push or
                 // pull silently failed every cycle.
                 match reportable_error(&report) {
-                    // Bug B4: a guaranteed-413 entry too large to push as a single request. Its
-                    // own sticky Blocked state (not a transient flap), surfaced ONCE — the push
-                    // guard already blocked the HTTP call, so no 5s hot-loop.
-                    Some(yapstack_sync::SyncError::Oversized { client_seq, size }) => {
-                        consecutive_errors = 0;
-                        let msg = format!(
-                            "A queued change (#{client_seq}, ~{} MiB on the wire) is too large to sync and was held back.",
-                            size / (1024 * 1024)
-                        );
-                        if DRAIN_HEALTH.set_if_changed(DrainHealth::Blocked(msg.clone())) {
-                            tracing::warn!("sync drain: {msg}");
-                        }
-                    }
-                    // Any other transient relay error (push OR pull): count it, and after a
+                    _ if removed => consecutive_errors = 0,
+                    // A transient relay error (push OR pull): count it, and after a
                     // short run flip the panel to a distinct state carrying the VERBATIM error.
                     // R3: a transport-layer CONNECTIVITY failure (typed
                     // `SyncError::Network`, classified in the transport — never by string
@@ -4900,7 +5082,7 @@ fn spawn_drain(
                             );
                         }
                     }
-                    // A fully clean cycle — clear the run and any prior failing/blocked state.
+                    // A fully clean cycle — clear the run and any prior failing state.
                     // A clean relay cycle still isn't healthy while stashed peer changes keep
                     // failing to apply (FP1): that is a possible corruption signal, distinct from
                     // rows merely waiting for an app update, which stay Ok.
@@ -4915,13 +5097,8 @@ fn spawn_drain(
                     }
                 }
 
-                // R12: fold the tip THIS cycle disclosed (push tip / clean-pull watermark) into
-                // the running last-known tip. `changeset_seq` is dense/monotonic so the tip
-                // only ever advances; a cycle that learned nothing (nothing to push AND the
-                // pull failed) leaves the previous tip intact rather than regressing it.
-                if let Some(m) = report.server_max {
-                    last_server_max = Some(last_server_max.map_or(m, |prev| prev.max(m)));
-                }
+                drop(on_progress);
+                last_server_max = relay_tip_after(recovery_tip.or(last_server_max), &report);
                 // Behind after this cycle: the last-known tip minus the watermark we reached.
                 // A CLEAN full pull drives this to 0; a failed/partial pull leaves the honest
                 // shortfall so we never claim "up to date" over an un-merged peer backlog.
@@ -5000,6 +5177,7 @@ fn spawn_drain(
                             // "N unreadable" warning, refreshed every cycle from the table.
                             crypto_quarantined: outbox::crypto_quarantine_pending(conn)
                                 .unwrap_or(0),
+                            too_big_to_sync: too_big_to_sync(conn),
                         });
                     }
                     Err(e) => tracing::warn!("sync: backlog read failed: {e}"),
@@ -5042,7 +5220,122 @@ fn spawn_drain(
     })
 }
 
+/// The relay tip to measure "behind" against after a cycle (R12). A clean pull drained to the
+/// tip, so it is exact, and lower than before when the relay was restored from a backup. Any
+/// other cycle can only raise it: one that learned nothing keeps the previous tip.
+fn relay_tip_after(previous: Option<i64>, report: &outbox::DrainReport) -> Option<i64> {
+    if report.pull_error.is_none() {
+        return report.server_max;
+    }
+    previous.max(report.server_max)
+}
+
 // ----- Audio upload lane (S2 — independent background uploader) -----
+
+/// The folders this device records into. Read from the library rather than from
+/// `TrustedAudioDirs`, which the lane can start before.
+fn recording_dirs(app_audio: Option<&Path>, conn: &rusqlite::Connection) -> Vec<PathBuf> {
+    let mut dirs = crate::db::recorded_into(conn);
+    dirs.extend(app_audio.map(Path::to_path_buf));
+    dirs
+}
+
+/// The app's own audio folder.
+fn app_audio_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("audio"))
+}
+
+/// What is at `path`: a recording of `owner_id` this device uploads, nothing, or a file it
+/// doesn't, because it isn't in a folder this device records into.
+fn find_recording(dirs: &[PathBuf], path: &str, owner_id: &str) -> yapstack_sync::audio::Found {
+    use crate::own_audio::{is_named_after, locate, Place};
+    let path = Path::new(path);
+    match locate(dirs, path) {
+        Place::Own(_) if is_named_after(path, owner_id) => yapstack_sync::audio::Found::Own,
+        Place::Missing => yapstack_sync::audio::Found::Missing,
+        Place::Own(_) | Place::Elsewhere => {
+            tracing::debug!("not uploading {}", path.display());
+            yapstack_sync::audio::Found::NotOwn
+        }
+    }
+}
+
+fn is_own_recording(dirs: &[PathBuf], path: &str, owner_id: &str) -> bool {
+    find_recording(dirs, path, owner_id) == yapstack_sync::audio::Found::Own
+}
+
+/// Queue every recording of this device's that isn't uploaded yet.
+fn queue_own_recordings(
+    conn: &rusqlite::Connection,
+    dirs: &[PathBuf],
+) -> Result<yapstack_sync::audio::BackfillReport, yapstack_sync::SyncError> {
+    yapstack_sync::audio::backfill_walk(conn, |path: &str, owner: &str| {
+        find_recording(dirs, path, owner)
+    })
+}
+
+/// How the uploader opens a queued recording.
+fn open_for_upload(dirs: &[PathBuf]) -> impl Fn(&str, &str) -> std::io::Result<std::fs::File> + '_ {
+    |path, owner| crate::own_audio::open(dirs, Path::new(path), owner)
+}
+
+/// Upload the next queued recording, opening it only from `dirs`.
+fn upload_next_recording<T: SyncTransport + ?Sized>(
+    rt: &tokio::runtime::Runtime,
+    conn: &rusqlite::Connection,
+    transport: &T,
+    ctx: &yapstack_sync::audio::AudioSealContext,
+    temp_dir: &Path,
+    dirs: &[PathBuf],
+) -> Result<yapstack_sync::audio::DrainStep, yapstack_sync::SyncError> {
+    let open = open_for_upload(dirs);
+    rt.block_on(yapstack_sync::audio::drain_one(
+        conn, transport, ctx, temp_dir, &open,
+    ))
+}
+
+/// The parts of `session_id` this device recorded. A session resumed on two devices has parts
+/// of both.
+fn own_session_parts(
+    conn: &rusqlite::Connection,
+    dirs: &[PathBuf],
+    session_id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, file_path FROM session_audio_parts WHERE session_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([session_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows
+        .filter_map(Result::ok)
+        .filter(|(_, path)| is_own_recording(dirs, path, session_id))
+        .collect())
+}
+
+/// The recording of dictation `dictation_id`, if this device made it.
+fn own_dictation_recording(
+    conn: &rusqlite::Connection,
+    dirs: &[PathBuf],
+    dictation_id: &str,
+) -> Option<String> {
+    conn.query_row(
+        "SELECT wav_file_path FROM dictation_history WHERE id = ?1 AND wav_file_path IS NOT NULL",
+        [dictation_id],
+        |r| r.get::<_, String>(0),
+    )
+    .ok()
+    .filter(|wav| is_own_recording(dirs, wav, dictation_id))
+}
+
+/// Where a downloaded part is kept. The part id is checked first, since it's part of the
+/// file name.
+fn fetch_cache_path(db_path: &Path, part_id: &str, ext: &str) -> Result<PathBuf, String> {
+    uuid16(part_id)?;
+    Ok(fetch_cache_dir(db_path).join(format!("{part_id}.{ext}")))
+}
 
 /// Publish the current audio-lane counts to the status cell (read by `build_status_dto`).
 /// Reads are cheap sqlite `count(*)`s on the local, non-CRR queue table.
@@ -5086,6 +5379,7 @@ fn publish_audio_lane(conn: &rusqlite::Connection) {
 /// race reuse-detection, T009).
 #[allow(clippy::too_many_arguments)]
 fn spawn_audio_uploader(
+    app_audio: Option<PathBuf>,
     sync_db: PathBuf,
     server_url: String,
     bearer: String,
@@ -5154,14 +5448,15 @@ fn spawn_audio_uploader(
             // STEPPED OVER (`skipped`) and leave the pass unmarked, so the next start retries
             // exactly those — one locked row can no longer abandon the whole walk.
             if !stop.load(Ordering::SeqCst) {
-                match audio::backfill_walk(conn, |p| std::path::Path::new(p).exists()) {
+                match queue_own_recordings(conn, &recording_dirs(app_audio.as_deref(), conn)) {
                     Ok(r) => {
-                        if r.enqueued > 0 || r.missing_file > 0 || r.skipped > 0 {
+                        if r.enqueued > 0 || r.missing_file > 0 || r.skipped > 0 || r.not_own > 0 {
                             tracing::info!(
-                                "audio backfill: examined {} part(s), enqueued {}, {} missing here, {} deferred to next start",
+                                "audio backfill: examined {} part(s), enqueued {}, {} missing here, {} outside the recording folders, {} deferred to next start",
                                 r.examined,
                                 r.enqueued,
                                 r.missing_file,
+                                r.not_own,
                                 r.skipped
                             );
                         }
@@ -5183,7 +5478,7 @@ fn spawn_audio_uploader(
                 // poll or the changeset lane). Between blobs, reload the shared bearer only
                 // when it is near expiry — never refresh (rotate) it here.
                 loop {
-                    if stop.load(Ordering::SeqCst) {
+                    if stop.load(Ordering::SeqCst) || REMOVED.get() {
                         break;
                     }
                     if access_token_stale(&current_bearer, 60) {
@@ -5194,9 +5489,14 @@ fn spawn_audio_uploader(
                             }
                         }
                     }
-                    match rt.block_on(audio::drain_one(conn, &transport, &ctx, &temp_dir)) {
+                    let dirs = recording_dirs(app_audio.as_deref(), conn);
+                    match upload_next_recording(&rt, conn, &transport, &ctx, &temp_dir, &dirs) {
                         Ok(DrainStep::Idle) => break,
-                        Ok(DrainStep::Uploaded { .. }) | Ok(DrainStep::DroppedDeleted { .. }) => {
+                        Ok(
+                            DrainStep::Uploaded { .. }
+                            | DrainStep::DroppedDeleted { .. }
+                            | DrainStep::Rechecked { .. },
+                        ) => {
                             publish_audio_lane(conn);
                         }
                         Ok(DrainStep::Failed { part_id, error }) => {
@@ -5430,6 +5730,53 @@ fn sign_roster_for_upload(
     let device_list_value =
         serde_json::to_value(roster).map_err(|e| format!("roster encode: {e}"))?;
     Ok((device_list_value, B64.encode(signature), roster_fp))
+}
+
+/// Plain names for the rows too big to push. Shown to the user, never logged.
+fn too_big_to_sync(conn: &Connection) -> Vec<String> {
+    let held = yapstack_sync::held::held_rows(conn).unwrap_or_else(|e| {
+        tracing::warn!("sync: couldn't read what is too big to sync: {e}");
+        Vec::new()
+    });
+    held.iter()
+        .map(|(table, id)| {
+            let (sql, prefix, unnamed) = match table.as_str() {
+                "sessions" => ("SELECT title FROM sessions WHERE id=?1", "", "A note"),
+                "notes" => (
+                    "SELECT s.title FROM notes x JOIN sessions s ON s.id=x.session_id WHERE x.id=?1",
+                    "",
+                    "A note",
+                ),
+                "note_versions" => (
+                    "SELECT s.title FROM note_versions x JOIN notes n ON n.id=x.note_id \
+                     JOIN sessions s ON s.id=n.session_id WHERE x.id=?1",
+                    "An earlier version of ",
+                    "An earlier version of a note",
+                ),
+                "segments" => (
+                    "SELECT s.title FROM segments x JOIN sessions s ON s.id=x.session_id WHERE x.id=?1",
+                    "The transcript of ",
+                    "A transcript",
+                ),
+                "chat_messages" => (
+                    "SELECT s.title FROM chat_messages x JOIN sessions s ON s.id=x.session_id \
+                     WHERE x.id=?1",
+                    "A chat message in ",
+                    "A chat message",
+                ),
+                "dictation_history" => return "A dictation".to_string(),
+                _ => return "Something in your library".to_string(),
+            };
+            let title = conn
+                .query_row(sql, [id], |r| r.get::<_, String>(0))
+                .unwrap_or_default();
+            // The title can be the part that is too big.
+            match title.trim().chars().take(60).collect::<String>() {
+                t if t.is_empty() => unnamed.to_string(),
+                t => format!("{prefix}“{t}”"),
+            }
+        })
+        .collect()
 }
 
 /// Drain health for a cycle with no relay error, given the stashed rows that failed to apply
@@ -5671,15 +6018,28 @@ async fn send_json<Resp: serde::de::DeserializeOwned>(
     resp.json::<Resp>().await.map_err(|e| e.to_string())
 }
 
+/// A relay ties this install to one account. Say so, instead of the refusal it sends for a
+/// second one. Creating an account can also get a bare 500 for that, which only means it when
+/// this install has had an account before.
+fn explain_second_account(error: String, creating: bool, had_account: bool) -> String {
+    if error.contains("already enrolled under a different account") {
+        "This device already has another account on this server. Sign in to that one, or use \
+         another server."
+            .to_string()
+    } else if creating && had_account && error.starts_with("relay error 500") {
+        "The server couldn't create the account. If this device already has one there, sign in \
+         to that one or use another server."
+            .to_string()
+    } else {
+        error
+    }
+}
+
 /// `GET /devices` with the session bearer (§7.5 step 3).
 async fn http_get_devices(session: &Session) -> Result<DevicesResponse, String> {
     let url = format!("{}/devices", base_url(&session.server_url));
-    send_json(
-        reqwest::Client::new()
-            .get(&url)
-            .bearer_auth(&session.bearer),
-    )
-    .await
+    // Limited: Turn off sync and the status poll wait on this.
+    send_json(relay_client().get(&url).bearer_auth(&session.bearer)).await
 }
 
 /// The relay won't renew the sign-in. The status shows it as the `auth_expired` phase.
@@ -5688,8 +6048,17 @@ const SIGN_IN_EXPIRED: &str = "Your sign-in expired. Sign in again.";
 /// [`http_get_devices`], first renewing an expired sign-in if sync is off. Once sync is on its
 /// drain does that, but a device can wait for approval much longer than an access token lasts.
 async fn devices_for_status(session: &Session) -> Result<DevicesResponse, String> {
+    if session.sync_enabled {
+        http_get_devices(session).await
+    } else {
+        devices_renewing(session).await
+    }
+}
+
+/// [`http_get_devices`], renewing the sign-in if it expired.
+async fn devices_renewing(session: &Session) -> Result<DevicesResponse, String> {
     match http_get_devices(session).await {
-        Err(e) if !session.sync_enabled && e.starts_with("relay error 401") => {
+        Err(e) if e.starts_with("relay error 401") => {
             let bearer = refresh_access_token().await.map_err(|e| match e {
                 RefreshFailure::Rejected(_) => SIGN_IN_EXPIRED.to_string(),
                 RefreshFailure::Network(e) | RefreshFailure::Transient(e) => e,
@@ -5823,7 +6192,6 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     let audio = AUDIO_LANE.get();
     let mut roster = Vec::new();
     let mut last_error = None;
-    let mut removed = false;
     let mut declined = was_declined(session).unwrap_or(false);
     let mut fingerprints: std::collections::HashMap<Uuid, String> =
         std::collections::HashMap::new();
@@ -5837,18 +6205,17 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                 CAPABILITY_RESETS.request_raise_backoff_reset();
                 drain_wake().notify_one();
             }
+            note_if_removed(&devs.devices, session.client_id);
             for d in devs.devices {
                 // A REVOKED row (§15.D) is not a device tile: removed peers vanish from
                 // the list; a removed SELF is surfaced as a distinct flag instead.
                 if d.status == "revoked" {
-                    if d.client_id == session.client_id {
+                    if d.client_id == session.client_id && d.declined {
                         // N ignores a decline when its own key is on the signed list: then
-                        // the relay's answer is wrong (§15.10).
+                        // the relay's answer is wrong (§15.10). Removal is `note_if_removed`.
                         let own = session.device_fingerprint.as_deref().unwrap_or_default();
-                        if d.declined && !on_saved_list(session, own).unwrap_or(false) {
+                        if !on_saved_list(session, own).unwrap_or(false) {
                             declined = true;
-                        } else if !d.declined {
-                            removed = true;
                         }
                     }
                     continue;
@@ -5895,10 +6262,13 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     };
     // T024: read the drain's push-progress snapshot and, when the drain is healthy and a
     // backlog remains, surface a distinct `syncing` phase (the owner had no way to tell a
-    // push was in flight). auth_expired / blocked keep their T023 treatment (they take
+    // push was in flight). auth_expired / failing keep their T023 treatment (they take
     // precedence over syncing — an expired session is not "syncing").
     let progress = DRAIN_PROGRESS.get();
+    let removed = REMOVED.get();
     let (phase, last_error) = match DRAIN_HEALTH.get() {
+        // Being removed explains everything else that fails.
+        _ if removed => (connected_phase, None),
         _ if last_error.as_deref() == Some(SIGN_IN_EXPIRED) => {
             ("auth_expired".to_string(), last_error)
         }
@@ -5906,7 +6276,6 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
             "auth_expired".to_string(),
             Some("Your session expired. Sign in again to resume sync.".to_string()),
         ),
-        DrainHealth::Blocked(msg) => (connected_phase, Some(msg)),
         // R3: a mid-session relay that became UNREACHABLE (typed transport `Network` error,
         // classified at the transport — no string parsing) surfaces as a distinct
         // `unreachable` phase. `deriveSyncDisplay` maps it to the amber "Can't reach relay"
@@ -5947,6 +6316,7 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
         last_success: progress.last_success,
         pull_behind: progress.pull_behind,
         crypto_quarantined: progress.crypto_quarantined,
+        too_big_to_sync: progress.too_big_to_sync,
         audio_upload_outstanding: audio.outstanding,
         audio_backfill_outstanding: audio.backfill_outstanding,
         audio_upload_failed: audio.failed,
@@ -6308,6 +6678,7 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
             last_success: None,
             pull_behind: 0,
             crypto_quarantined: 0,
+            too_big_to_sync: vec![],
             audio_upload_outstanding: 0,
             audio_backfill_outstanding: 0,
             audio_upload_failed: 0,
@@ -6369,6 +6740,54 @@ async fn require_approved(session: &Session) -> Result<(), String> {
     Ok(())
 }
 
+/// What turning on sync would leave behind (see [`account_switch`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSwitchDto {
+    /// Recordings in this library whose audio isn't on this device, so they stay with the old
+    /// account. `None` when they can't be counted.
+    recordings_left: Option<u64>,
+}
+
+/// The switch that turning on sync for `tenant` would make, or `None` when this library isn't
+/// synced with another account. Reads only; [`reconcile_account_binding`] makes the switch.
+fn account_switch(live_db: &Path, tenant: Uuid) -> Result<Option<AccountSwitchDto>, String> {
+    let conn = ad_hoc_conn(live_db)?;
+    if !schema::table_exists(&conn, "_yapstack_sync_meta").map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let bound = state::get_meta(&conn, K_BOUND_TENANT).map_err(|e| e.to_string())?;
+    if bound.is_none_or(|b| b == tenant.to_string()) {
+        return Ok(None);
+    }
+    let cache_dir = fetch_cache_dir(live_db);
+    // `downloaded_parts` reads an unreadable folder as empty, which would count too many.
+    let readable = !cache_dir.exists() || std::fs::read_dir(&cache_dir).is_ok();
+    let recordings_left = readable
+        .then(|| {
+            let downloaded = yapstack_sync::audio::downloaded_parts(&cache_dir);
+            yapstack_sync::audio::recordings_not_here(&conn, &downloaded)
+                .inspect_err(|e| tracing::warn!("sync: counting recordings to leave behind: {e}"))
+                .ok()
+        })
+        .flatten();
+    Ok(Some(AccountSwitchDto { recordings_left }))
+}
+
+/// Ask before `sync_enable`: what the old account keeps if this device switches to the
+/// signed-in one. `None` when turning on sync isn't a switch.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_account_switch(
+    app: tauri::AppHandle,
+) -> Result<Option<AccountSwitchDto>, String> {
+    let session = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    let db_path = live_db_path(&app)?;
+    tokio::task::spawn_blocking(move || account_switch(&db_path, session.tenant_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn sync_enable(
@@ -6404,8 +6823,10 @@ pub async fn sync_enable(
                 .filter(|s| same_account(s, &session))
                 .ok_or_else(|| STOPPED_MEANWHILE.to_string())?;
             reconcile_account_binding(&db_path, current.tenant_id)?;
+            let app_audio = app_audio_dir(&app);
             let mut drain = spawn_drain(
-                app,
+                applied_announcer(app),
+                app_audio,
                 db_path,
                 current.server_url.clone(),
                 current.bearer.clone(),
@@ -6654,19 +7075,11 @@ pub fn audio_enqueue_session(app: tauri::AppHandle, session_id: String) -> Resul
     let conn = ad_hoc_conn(&db_path)?;
     yapstack_sync::audio::ensure_queue_table(&conn).map_err(|e| e.to_string())?;
 
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, file_path FROM session_audio_parts \
-             WHERE session_id = ?1 AND file_path IS NOT NULL AND file_path <> ''",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([&session_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .map_err(|e| e.to_string())?;
-    let parts: Vec<(String, String)> = rows.filter_map(Result::ok).collect();
-    drop(stmt);
+    let parts = own_session_parts(
+        &conn,
+        &recording_dirs(app_audio_dir(&app).as_deref(), &conn),
+        &session_id,
+    )?;
 
     let mut enqueued = 0u32;
     for (part_id, file_path) in parts {
@@ -6746,15 +7159,13 @@ pub fn audio_enqueue_dictation(app: tauri::AppHandle, dictation_id: String) -> R
     let db_path = live_db_path(&app)?;
     let conn = ad_hoc_conn(&db_path)?;
     yapstack_sync::audio::ensure_queue_table(&conn).map_err(|e| e.to_string())?;
-    let wav: Option<String> = conn
-        .query_row(
-            "SELECT wav_file_path FROM dictation_history \
-             WHERE id = ?1 AND wav_file_path IS NOT NULL AND wav_file_path <> ''",
-            [&dictation_id],
-            |r| r.get(0),
-        )
-        .ok();
-    let Some(wav) = wav else { return Ok(0) };
+    let Some(wav) = own_dictation_recording(
+        &conn,
+        &recording_dirs(app_audio_dir(&app).as_deref(), &conn),
+        &dictation_id,
+    ) else {
+        return Ok(0);
+    };
     // session_id == part_id (self): dictation has no owning session.
     match yapstack_sync::audio::enqueue_on_save(&conn, &dictation_id, &wav, &dictation_id) {
         Ok(true) => Ok(1),
@@ -6999,8 +7410,8 @@ pub fn audio_prepare_part(
     };
     drop(conn);
 
+    let cache_path = fetch_cache_path(&db_path, &part_id, &ext)?;
     let cache_dir = fetch_cache_dir(&db_path);
-    let cache_path = cache_dir.join(format!("{part_id}.{ext}"));
 
     // D2 step 1: a present cache file wins outright. Register the cache dir as trusted so the
     // audio-stream:// handler serves it, then hand back the path.
@@ -7172,15 +7583,22 @@ pub fn audio_cache_stats(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, St
 /// in-flight downloads (a sibling dir this command doesn't touch), never in-cache-dir
 /// decrypt temps, and never a file whose part has a live fetch slot (in-flight or
 /// unobserved-terminal — the simplest rule that can't corrupt a running fetch). Source
-/// audio is untouched by construction (the cache dir only ever holds fetched copies).
+/// audio is untouched by construction (the cache dir only ever holds fetched copies). A copy
+/// still to be uploaded, after a switch to another account, stays too.
 /// Returns the remaining footprint (what the skips kept).
 #[tauri::command]
 #[specta::specta]
 pub fn audio_cache_clear(app: tauri::AppHandle) -> Result<AudioCacheStatsDto, String> {
-    let db_path = live_db_path(&app)?;
-    let cache_dir = fetch_cache_dir(&db_path);
-    let _removed =
-        yapstack_sync::audio::cache_clear(&cache_dir, |part| fetch_registry().is_active(part));
+    clear_downloads(&live_db_path(&app)?)
+}
+
+fn clear_downloads(db_path: &Path) -> Result<AudioCacheStatsDto, String> {
+    let cache_dir = fetch_cache_dir(db_path);
+    let to_upload =
+        yapstack_sync::audio::parts_to_upload(&ad_hoc_conn(db_path)?).map_err(|e| e.to_string())?;
+    let _removed = yapstack_sync::audio::cache_clear(&cache_dir, |part| {
+        fetch_registry().is_active(part) || to_upload.contains(part)
+    });
     let s = yapstack_sync::audio::cache_stats(&cache_dir);
     Ok(AudioCacheStatsDto {
         bytes: s.bytes,
@@ -7231,6 +7649,7 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     // §7.1 device identity (persistent, survives sign-out) + §7.5 first-device self-enrolled
     // roster (counter 0, epoch 0). Sourcing from the identity entry means a re-login on this
     // same install later presents the SAME client_id and is recognised, not re-enrolled.
+    let had_account = load_identity()?.is_some();
     let (dev_seed, client_id) = load_or_create_device_identity()?;
     let dev_pub = SigningKey::from_bytes(&dev_seed).verifying_key().to_bytes();
     let dev_pub_b64 = B64.encode(dev_pub);
@@ -7275,7 +7694,9 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     };
 
     let url = format!("{server_url}/auth/signup");
-    let tokens: TokenResponse = send_json(reqwest::Client::new().post(&url).json(&body)).await?;
+    let tokens: TokenResponse = send_json(reqwest::Client::new().post(&url).json(&body))
+        .await
+        .map_err(|e| explain_second_account(e, true, had_account))?;
 
     let device_fingerprint = sha256_fingerprint(&dev_pub);
     let session = Session {
@@ -7412,7 +7833,8 @@ pub async fn sync_login_finish(password: String) -> Result<SyncStatusDto, String
         }
         if !status.is_success() {
             let body = sent.text().await.unwrap_or_default();
-            return Err(format!("relay error {}: {}", status.as_u16(), body.trim()));
+            let error = format!("relay error {}: {}", status.as_u16(), body.trim());
+            return Err(explain_second_account(error, false, true));
         }
         break sent.json().await.map_err(|e| e.to_string())?;
     };
@@ -7519,7 +7941,8 @@ pub async fn sync_recover(
             nonce: nonce_b64,
             proof: proof_b64,
         }))
-        .await?;
+        .await
+        .map_err(|e| explain_second_account(e, false, true))?;
 
     let wrapped_rec = B64
         .decode(resp.wrapped_vault_key_recovery.as_bytes())
@@ -7866,7 +8289,8 @@ mod tests {
 
     use super::*;
 
-    /// The signed-in session is one slot for the whole process. Tests that fill it hold this.
+    /// The signed-in session is one slot for the whole process, and so are the lanes. Tests
+    /// that fill the slot or run the lanes hold this.
     pub(super) static SESSION_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[test]
@@ -8316,6 +8740,30 @@ mod tests {
     }
 
     #[test]
+    fn the_known_relay_tip_drops_only_after_a_clean_pull() {
+        let report = |server_max, pull_failed: bool| outbox::DrainReport {
+            server_max,
+            pull_error: pull_failed.then(|| yapstack_sync::SyncError::Transport("test".into())),
+            ..Default::default()
+        };
+        // A relay restored from a backup has a lower tip; keeping the old one would show
+        // "catching up" for good.
+        assert_eq!(
+            relay_tip_after(Some(100), &report(Some(83), false)),
+            Some(83)
+        );
+        assert_eq!(
+            relay_tip_after(Some(100), &report(Some(83), true)),
+            Some(100)
+        );
+        assert_eq!(relay_tip_after(Some(100), &report(None, true)), Some(100));
+        assert_eq!(
+            relay_tip_after(Some(100), &report(Some(101), true)),
+            Some(101)
+        );
+    }
+
+    #[test]
     fn invalidate_session_credentials_drops_tokens_keeps_identity() {
         // R3 (HIGH): a terminal refresh failure strips ONLY the spent tokens — the session
         // record (so the AuthExpired "sign in again" surface still renders) and the device
@@ -8363,6 +8811,69 @@ mod tests {
         let mut off = stripped;
         off.sync_enabled = false;
         assert!(!keeps_sync_on(Some(&off), tenant, client, true));
+    }
+
+    /// A relay that accepts and never answers holds none of the requests that use
+    /// `relay_client`: the token refresh (retry next cycle, never a sign-out), the device list
+    /// that Turn off sync and the status poll wait on, and the SSE stream.
+    #[test]
+    fn a_silent_relay_holds_none_of_the_loops_requests() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let held: Vec<_> = listener.incoming().collect();
+            drop(held);
+        });
+        TEST_RELAY_LIMITS.with(|l| {
+            l.set(Some(yapstack_sync::transport::Timeouts {
+                connect: Duration::from_millis(500),
+                read: Duration::from_millis(400),
+                upload_idle: Duration::from_millis(400),
+            }));
+        });
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let limit = Duration::from_secs(20);
+        let started = std::time::Instant::now();
+        rt.block_on(async {
+            let url = format!("{base}/auth/refresh");
+            let refresh = tokio::time::timeout(
+                limit,
+                post_refresh(&url, "a-refresh-token".into(), Duration::from_secs(60)),
+            )
+            .await
+            .expect("the refresh waited without a limit");
+            assert!(matches!(refresh, Err(RefreshFailure::Network(_))));
+
+            let session = Session {
+                server_url: base.clone(),
+                email: "a@b.com".into(),
+                vault_key_b64: String::new(),
+                epoch: 0,
+                tenant_id: Uuid::nil(),
+                bearer: "t".into(),
+                refresh_token: None,
+                device_fingerprint: None,
+                sync_enabled: true,
+                client_id: Uuid::nil(),
+                device_sk_b64: String::new(),
+                salt_enc_b64: None,
+                roster_counter: 0,
+                roster_fingerprint: None,
+            };
+            let devices = tokio::time::timeout(limit, http_get_devices(&session))
+                .await
+                .expect("the device list waited without a limit");
+            assert!(devices.is_err());
+
+            let stream = tokio::time::timeout(limit, subscribe_wakeups(&base, "t", |_| {}))
+                .await
+                .expect("the stream waited without a limit");
+            assert!(stream.is_err());
+        });
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]
@@ -8954,6 +9465,112 @@ mod tests {
         );
     }
 
+    /// Once the app can save again, nothing sync does may change the table list: a save that
+    /// meets such a change while it loads a search table fails. So the list right after the
+    /// app opens a synced library must be the one after a full sync, whatever tables a later
+    /// change adds. A new table of sync's own belongs in `schema::ensure_local_tables`.
+    #[test]
+    fn syncing_changes_no_tables_once_the_app_can_save() {
+        syncing_changes_no_tables(false);
+    }
+
+    /// The same for a library an older build set up for sync, before these tables existed.
+    /// This build's own setup makes them, so the first test alone can't show one missing.
+    #[test]
+    fn syncing_an_older_library_changes_no_tables_once_the_app_can_save() {
+        syncing_changes_no_tables(true);
+    }
+
+    fn syncing_changes_no_tables(set_up_by_an_older_build: bool) {
+        let (_dir, path, svc) = migration_chain_fixture(false);
+        perform_cutover(&path, &svc).unwrap();
+        if set_up_by_an_older_build {
+            svc.close_for_swap().unwrap();
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch(
+                    "DROP TABLE _yapstack_outbox; DROP TABLE _yapstack_crypto_quarantine; \
+                     DROP TABLE _yapstack_pending_changes; DROP TABLE _yapstack_audio_upload_queue; \
+                     DROP TABLE IF EXISTS _yapstack_held_rows; DROP TABLE IF EXISTS _yapstack_relay_checkpoints; \
+                     DROP TABLE IF EXISTS _yapstack_unreturned_acks; DROP TABLE IF EXISTS _yapstack_relay_seen;",
+                )
+                .unwrap();
+            svc.reopen().unwrap();
+        }
+        let tables = || {
+            svc.select(
+                "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+                &[],
+            )
+            .unwrap()
+        };
+        let opened = tables();
+
+        let tenant = Uuid::from_u128(7);
+        reconcile_account_binding(&path, tenant).unwrap();
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        prepare_drain_connection(conn, &crate::db_service::SyncTableSetupFailures::new()).unwrap();
+        svc.execute(
+            "INSERT INTO sessions (id, title, source) VALUES ('after', 'saved after', 'Mic')",
+            &[],
+        )
+        .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7; 32],
+            0,
+            tenant,
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        let relay = yapstack_sync::transport::MockRelay::new();
+        let client = state::client_id(conn).unwrap();
+        let rt = current_thread_rt("test").unwrap();
+        for _ in 0..2 {
+            let cycle = rt.block_on(outbox::drain_once(
+                conn,
+                &cipher,
+                &relay,
+                client,
+                SYNC_SCHEMA_VERSION as i32,
+                CRSQLITE_ENGINE_VERSION as i32,
+            ));
+            let cycle = cycle.unwrap();
+            assert!(
+                cycle.push_error.is_none() && cycle.pull_error.is_none(),
+                "{:?} {:?}",
+                cycle.push_error,
+                cycle.pull_error
+            );
+        }
+        outbox::crypto_quarantine_pending(conn).unwrap();
+        yapstack_sync::quarantine::pending_count(conn).unwrap();
+        yapstack_sync::audio::ensure_queue_table(conn).unwrap();
+        yapstack_sync::audio::reset_in_flight(conn).unwrap();
+        yapstack_sync::audio::backfill_walk(conn, |_: &str, _: &str| false).unwrap();
+        yapstack_sync::audio::lane_status(conn).unwrap();
+
+        let name = |row: &crate::db_service::DbRow| {
+            format!(
+                "{} {}",
+                row["type"].as_str().unwrap_or("?"),
+                row["name"].as_str().unwrap_or("?")
+            )
+        };
+        let after = tables();
+        let changed: Vec<String> = after
+            .iter()
+            .filter(|row| !opened.contains(row))
+            .chain(opened.iter().filter(|row| !after.contains(row)))
+            .map(name)
+            .collect();
+        assert_eq!(
+            changed,
+            Vec::<String>::new(),
+            "created or changed after the app opened"
+        );
+    }
+
     /// R8 Mac-shaped divergence: a DB with the 14th column (segments.speaker_id, from
     /// v31 or the pre-v31 renderer patch) must ALSO cut over cleanly. Dynamic
     /// derivation makes this automatic — the same code path adapts to 14 columns.
@@ -9401,8 +10018,15 @@ mod tests {
         reconcile_account_binding(&path, tenant_a).expect("first bind to A");
         {
             let db = CrsqlDb::open(&path).unwrap();
+            assert!(
+                state::get_meta(db.conn(), "relay_recovery_floor")
+                    .unwrap()
+                    .is_none(),
+                "a first sign-in isn't a switch"
+            );
             state::set_pull_watermark(db.conn(), 5000).unwrap();
             state::set_push_watermark(db.conn(), 4200).unwrap();
+            state::set_meta(db.conn(), "pull_anchor", &format!("{tenant_a},1")).unwrap();
         }
 
         // Re-enable / re-boot on the SAME account A: the binding matches → NO reset.
@@ -9435,7 +10059,345 @@ mod tests {
                 0,
                 "account switch must RESET the push watermark"
             );
+            assert!(
+                state::get_meta(db.conn(), "pull_anchor").unwrap().is_none(),
+                "the old account's relay history says nothing about the new one's"
+            );
         }
+    }
+
+    #[test]
+    fn what_is_too_big_to_sync_is_named() {
+        let (_dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).expect("cutover → CRR live DB");
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        conn.execute_batch(
+            "INSERT INTO notes (id, session_id, content) VALUES ('n2', 's2', ''); \
+             INSERT INTO note_versions (id, note_id, content) VALUES ('v2', 'n2', ''); \
+             INSERT INTO sessions (id, title, source) VALUES ('s3', '', 'Mic'); \
+             UPDATE notes SET content = hex(zeroblob(3000000)) WHERE id = 'n2'; \
+             UPDATE note_versions SET content = hex(zeroblob(3000000)) WHERE id = 'v2'; \
+             INSERT INTO notes (id, session_id, content) \
+             VALUES ('n3', 's3', hex(zeroblob(3000000)));",
+        )
+        .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7u8; 32],
+            1,
+            Uuid::nil(),
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        outbox::enqueue_local(conn, &cipher, Uuid::nil(), 1, 1).unwrap();
+        assert_eq!(
+            too_big_to_sync(conn),
+            ["An earlier version of “Second”", "“Second”", "A note"]
+        );
+    }
+
+    #[test]
+    fn a_second_account_on_one_server_is_explained() {
+        let refused = || {
+            "relay error 409: {\"code\":\"conflict\",\"message\":\"client_id is already enrolled \
+             under a different account\"}"
+                .to_string()
+        };
+        let broken = || "relay error 500: {\"code\":\"internal\"}".to_string();
+        for creating in [true, false] {
+            let told = explain_second_account(refused(), creating, true);
+            assert!(
+                told.starts_with("This device already has another account"),
+                "{told}"
+            );
+        }
+        let told = explain_second_account(broken(), true, true);
+        assert!(
+            told.contains("If this device already has one there"),
+            "{told}"
+        );
+        // Anything else is the server's own problem, and stays as it was.
+        assert_eq!(explain_second_account(broken(), true, false), broken());
+        assert_eq!(explain_second_account(broken(), false, true), broken());
+        let taken = "relay error 409: {\"message\":\"email already registered\"}".to_string();
+        assert_eq!(explain_second_account(taken.clone(), true, true), taken);
+    }
+
+    /// One library moves from account A to account B on another relay.
+    #[tokio::test]
+    async fn switching_account_sends_the_whole_library_and_none_of_the_old_upload_state() {
+        use yapstack_sync::audio::{self, AudioSealContext, DrainStep};
+        use yapstack_sync::transport::{MockRelay, SyncTransport};
+        async fn sync(path: &Path, relay: &MockRelay, tenant: Uuid, device: u128) {
+            let db = CrsqlDb::open(path).unwrap();
+            let cipher = ChangesetCipher::new(
+                [7u8; 32],
+                1,
+                tenant,
+                SYNC_SCHEMA_VERSION,
+                CRSQLITE_ENGINE_VERSION,
+            );
+            for _ in 0..3 {
+                let r = outbox::drain_once(
+                    db.conn(),
+                    &cipher,
+                    relay,
+                    Uuid::from_u128(device),
+                    SYNC_SCHEMA_VERSION as i32,
+                    CRSQLITE_ENGINE_VERSION as i32,
+                )
+                .await
+                .unwrap();
+                assert!(r.first_transport_error().is_none(), "{r:?}");
+            }
+        }
+        fn titles(path: &Path) -> Vec<String> {
+            Connection::open(path)
+                .unwrap()
+                .prepare("SELECT title FROM sessions WHERE title <> '' ORDER BY title")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        }
+        fn unreadable_change(seq: i64) -> yapstack_common::sync::PushRequest {
+            yapstack_common::sync::PushRequest {
+                changes: vec![yapstack_common::sync::PushChange {
+                    client_id: Uuid::from_u128(99),
+                    client_seq: seq,
+                    ciphertext: "AAAA".into(),
+                    schema_version: 1,
+                    engine_version: 1,
+                }],
+            }
+        }
+        async fn upload_all(path: &Path, relay: &MockRelay, tenant: Uuid) -> Vec<String> {
+            let db = CrsqlDb::open(path).unwrap();
+            let conn = db.conn();
+            audio::ensure_queue_table(conn).unwrap();
+            audio::backfill_walk(conn, |p: &str, _: &str| Path::new(p).exists()).unwrap();
+            let ctx = AudioSealContext {
+                vault_key: [7u8; 32],
+                tenant_id: *tenant.as_bytes(),
+                epoch: 1,
+            };
+            let temp = path.with_file_name("audio-upload-tmp");
+            let mut sent = Vec::new();
+            loop {
+                let open = |p: &str, _: &str| std::fs::File::open(p);
+                match audio::drain_one(conn, relay, &ctx, &temp, &open)
+                    .await
+                    .unwrap()
+                {
+                    DrainStep::Uploaded { part_id, .. } => sent.push(part_id),
+                    DrainStep::Idle => break,
+                    other => panic!("{other:?}"),
+                }
+            }
+            sent.sort();
+            sent
+        }
+
+        let (tenant_a, tenant_b) = (Uuid::from_u128(0xA), Uuid::from_u128(0xB));
+        let (relay_a, relay_b) = (MockRelay::new(), MockRelay::new());
+        let (dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).unwrap();
+        let (_peer_dir, peer, peer_svc) = cutover_fixture();
+        perform_cutover(&peer, &peer_svc).unwrap();
+        // One recording made here, one made and one only listed by the other device.
+        let [mine, theirs, elsewhere] = [1u128, 2, 3].map(|n| Uuid::from_u128(n).to_string());
+        let wav = dir.path().join("mine.wav");
+        std::fs::write(&wav, b"mine").unwrap();
+        let record = |db: &Path, part: &str, title: &str, file: &str| {
+            let db = CrsqlDb::open(db).unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO sessions (id, title, source) VALUES (?1, ?2, 'Mic')",
+                    [part, title],
+                )
+                .unwrap();
+            db.conn()
+                .execute(
+                    "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, \
+                     format, duration_seconds, sample_rate) VALUES (?1, ?1, 0, ?2, 'wav', 1, 16000)",
+                    [part, file],
+                )
+                .unwrap();
+        };
+        record(&path, &mine, "Mine", wav.to_str().unwrap());
+        record(&peer, &theirs, "Theirs", "/other-device/theirs.wav");
+        record(
+            &peer,
+            &elsewhere,
+            "Elsewhere",
+            "/other-device/elsewhere.wav",
+        );
+
+        assert_eq!(account_switch(&path, tenant_a), Ok(None), "a first account");
+        reconcile_account_binding(&path, tenant_a).unwrap();
+        sync(&peer, &relay_a, tenant_a, 2).await;
+        relay_a.push(unreadable_change(1)).await.unwrap();
+        sync(&path, &relay_a, tenant_a, 1).await;
+        assert_eq!(
+            upload_all(&path, &relay_a, tenant_a).await,
+            std::slice::from_ref(&mine)
+        );
+        let cache = fetch_cache_dir(&path);
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(cache.join(format!("{theirs}.wav")), b"theirs").unwrap();
+
+        // Asked first, the app names the one recording that can't come along.
+        let left = |recordings_left| Ok(Some(AccountSwitchDto { recordings_left }));
+        assert_eq!(account_switch(&path, tenant_a), Ok(None), "no switch");
+        assert_eq!(account_switch(&path, tenant_b), left(Some(1)));
+        let copy = cache.join(format!("{elsewhere}.wav"));
+        std::fs::write(&copy, b"elsewhere").unwrap();
+        assert_eq!(account_switch(&path, tenant_b), left(Some(0)));
+        std::fs::rename(&copy, dir.path().join("elsewhere.wav")).unwrap();
+        // A downloads folder that can't be read: no guess.
+        let aside = dir.path().join("cache-aside");
+        std::fs::rename(&cache, &aside).unwrap();
+        std::fs::write(&cache, b"").unwrap();
+        assert_eq!(account_switch(&path, tenant_b), left(None));
+        std::fs::rename(&cache, dir.path().join("not-a-folder")).unwrap();
+        std::fs::rename(&aside, &cache).unwrap();
+
+        relay_b.push(unreadable_change(1)).await.unwrap();
+        reconcile_account_binding(&path, tenant_b).unwrap();
+        {
+            let db = CrsqlDb::open(&path).unwrap();
+            assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 0);
+            assert!(
+                !audio::backfill_walk_completed(db.conn()).unwrap(),
+                "not all here until this device's recordings are looked up again"
+            );
+        }
+        let download = cache.join(format!("{theirs}.wav"));
+        clear_downloads(&path).unwrap();
+        assert!(
+            download.exists(),
+            "the only copy on its way to the new account"
+        );
+        sync(&path, &relay_b, tenant_b, 1).await;
+        assert_eq!(
+            upload_all(&path, &relay_b, tenant_b).await,
+            [mine, theirs],
+            "every recording on this device"
+        );
+        clear_downloads(&path).unwrap();
+        assert!(!download.exists(), "sent, so it can go");
+        {
+            let db = CrsqlDb::open(&path).unwrap();
+            assert_eq!(outbox::crypto_quarantine_pending(db.conn()).unwrap(), 1);
+        }
+
+        let (_new_dir, new_device, new_svc) = cutover_fixture();
+        perform_cutover(&new_device, &new_svc).unwrap();
+        sync(&new_device, &relay_b, tenant_b, 3).await;
+        assert!(titles(&path).contains(&"Theirs".to_string()));
+        assert_eq!(titles(&new_device), titles(&path));
+    }
+
+    /// A cycle that sends this device back to the start reports the distance from there at
+    /// once, and less after each page, for both ways a recovery begins.
+    #[tokio::test]
+    async fn pulling_everything_again_shows_how_far_there_is_to_go() {
+        use yapstack_common::sync::{PushChange, PushRequest};
+        use yapstack_sync::transport::{MockRelay, SyncTransport};
+        static PUBLISHED: PubCell<DrainProgress> = PubCell::new();
+
+        let (_dir, path, svc) = cutover_fixture();
+        perform_cutover(&path, &svc).unwrap();
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        let relay = MockRelay::new();
+        // What the changes hold doesn't matter here, only how many pages they fill.
+        relay
+            .push(PushRequest {
+                changes: (1..=1_200)
+                    .map(|client_seq| PushChange {
+                        client_id: Uuid::from_u128(9),
+                        client_seq,
+                        ciphertext: "AAAA".into(),
+                        schema_version: 1,
+                        engine_version: 1,
+                    })
+                    .collect(),
+            })
+            .await
+            .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7u8; 32],
+            1,
+            Uuid::nil(),
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        // Runs one cycle from "up to date" and returns what was published during it.
+        let cycle = |last_tip: i64| {
+            let (relay, cipher) = (&relay, &cipher);
+            async move {
+                PUBLISHED.set(DrainProgress {
+                    last_success: Some("before".into()),
+                    ..Default::default()
+                });
+                let mut shown = Vec::new();
+                let mut recovery_tip = None;
+                let mut publish =
+                    cycle_progress(conn, &PUBLISHED, Some(last_tip), &mut recovery_tip, |_| ());
+                let report = outbox::drain_once_with_progress(
+                    conn,
+                    cipher,
+                    relay,
+                    Uuid::from_u128(1),
+                    SYNC_SCHEMA_VERSION as i32,
+                    CRSQLITE_ENGINE_VERSION as i32,
+                    &mut |p| {
+                        publish(p);
+                        if matches!(p, outbox::Progress::Pulling { .. }) {
+                            let now = PUBLISHED.get();
+                            assert!(now.catching_up && !now.syncing, "{now:?}");
+                            shown.push(now.pull_behind as i64);
+                        }
+                    },
+                )
+                .await
+                .unwrap();
+                drop(publish);
+                assert!(report.first_transport_error().is_none(), "{report:?}");
+                (shown, recovery_tip)
+            }
+        };
+        let first = cycle(1_200).await;
+        assert!(first.1.is_none(), "an ordinary pull isn't a recovery");
+        let tip = state::pull_watermark(conn).unwrap();
+        assert!(tip > 1_200, "this device's own changes follow");
+
+        // A library an older build synced has no record of the relay's history.
+        conn.execute(
+            "DELETE FROM _yapstack_sync_meta WHERE key='pull_anchor'",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM _yapstack_relay_checkpoints", [])
+            .unwrap();
+        conn.execute("DELETE FROM temp._yapstack_relay_checked", [])
+            .unwrap();
+        // The last known tip can be one the relay no longer has.
+        let (shown, seen) = cycle(tip + 500).await;
+        assert_eq!(shown, [tip, tip - 500, tip - 1_000]);
+        assert_eq!(seen, Some(tip));
+
+        // A change the relay confirmed and then lost is noticed at the end of a pull.
+        conn.execute(
+            "INSERT INTO _yapstack_unreturned_acks (client_seq, changeset_seq) VALUES (999, ?1)",
+            [tip + 1],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM _yapstack_relay_checkpoints", [])
+            .unwrap();
+        assert_eq!(cycle(tip).await.0, [tip, tip - 500, tip - 1_000]);
     }
 
     /// ADR 0006 §5.4: an account switch resets the push watermark, so the whole history is
@@ -9501,11 +10463,47 @@ mod tests {
         );
     }
 
-    /// A device waiting for approval past its access token's life, against a relay that
-    /// spends a refresh token on use and ends the session when a spent one comes back.
+    /// Where those tests keep the signed-in session, instead of the owner's.
+    fn use_test_store() {
+        static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+        let dir = DIR.get_or_init(|| tempfile::tempdir().unwrap());
+        DEV_STORE_DIR.get_or_init(|| dir.path().to_path_buf());
+        assert_eq!(DEV_STORE_DIR.get().unwrap(), dir.path());
+    }
+
+    /// One request: its head in lower case, and its body.
+    fn read_request(sock: &mut std::io::BufReader<std::net::TcpStream>) -> (String, String) {
+        use std::io::{BufRead, Read};
+        let (mut head, mut length) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            if sock.read_line(&mut line).unwrap() <= 2 {
+                break;
+            }
+            let line = line.to_lowercase();
+            if let Some(n) = line.strip_prefix("content-length:") {
+                length = n.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+        }
+        let mut body = vec![0; length];
+        sock.read_exact(&mut body).unwrap();
+        (head, String::from_utf8(body).unwrap())
+    }
+
+    fn write_reply(sock: &mut std::net::TcpStream, status: &str, body: &str) {
+        use std::io::Write;
+        let _ = write!(
+            sock,
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    }
+
     mod waiting_for_approval {
-        use super::super::*;
-        use std::io::{BufRead, BufReader, Read, Write};
+        use super::*;
+        use std::io::BufReader;
         use std::net::TcpListener;
 
         #[derive(Default)]
@@ -9532,21 +10530,7 @@ mod tests {
                 let mut unanswered = Vec::new();
                 for sock in listener.incoming() {
                     let mut sock = BufReader::new(sock.unwrap());
-                    let (mut head, mut length) = (String::new(), 0);
-                    loop {
-                        let mut line = String::new();
-                        if sock.read_line(&mut line).unwrap() <= 2 {
-                            break;
-                        }
-                        let line = line.to_lowercase();
-                        if let Some(n) = line.strip_prefix("content-length:") {
-                            length = n.trim().parse().unwrap();
-                        }
-                        head.push_str(&line);
-                    }
-                    let mut body = vec![0; length];
-                    sock.read_exact(&mut body).unwrap();
-                    let body = String::from_utf8(body).unwrap();
+                    let (head, body) = read_request(&mut sock);
                     let mut relay = shared.lock().unwrap();
                     let renewing = head.starts_with("post /auth/refresh");
                     if renewing && relay.silent {
@@ -9590,12 +10574,7 @@ mod tests {
                         Some(json) => ("200 OK", json.to_string()),
                         None => ("401 Unauthorized", "{}".to_string()),
                     };
-                    let _ = write!(
-                        sock.get_mut(),
-                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
-                         content-length: {}\r\nconnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
+                    write_reply(sock.get_mut(), status, &body);
                 }
             });
             (url, relay)
@@ -9604,9 +10583,8 @@ mod tests {
         /// One test, because the signed-in session is shared by the whole process.
         #[tokio::test]
         async fn the_sign_in_is_renewed_so_approval_is_noticed_and_sync_can_start() {
-            let _slot = super::SESSION_SLOT.lock().await;
-            let dir = tempfile::tempdir().unwrap();
-            DEV_STORE_DIR.set(dir.path().to_path_buf()).unwrap();
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
             let me = Uuid::from_u128(7);
             let sign_in = |url: String| {
                 let session = Session {
@@ -9720,10 +10698,320 @@ mod tests {
         }
     }
 
+    mod removed_device {
+        use super::*;
+        use std::io::{BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        /// What the relay does with this device.
+        struct Relay {
+            status: &'static str,
+            refuses_reads: bool,
+            refuses_writes: bool,
+            signed_out: bool,
+            changes: Vec<serde_json::Value>,
+            asked: Vec<String>,
+            open_streams: usize,
+        }
+
+        type Shared = Arc<Mutex<Relay>>;
+
+        impl Relay {
+            fn reply(&mut self, path: &str, body: &str) -> (&'static str, serde_json::Value) {
+                use serde_json::json;
+                let refused = match path {
+                    "/sync/pull" | "/sync/completeness" | "/sync/stream" => self.refuses_reads,
+                    "/sync/push" | "/audio/presign" => self.refuses_writes,
+                    _ => false,
+                };
+                if self.signed_out {
+                    return ("401 Unauthorized", json!({}));
+                }
+                if refused {
+                    return ("403 Forbidden", json!({ "code": "forbidden" }));
+                }
+                let max = self.changes.len();
+                let body = match path {
+                    "/auth/refresh" => json!({
+                        "access_token": "access",
+                        "refresh_token": "refresh",
+                        "tenant_id": Uuid::nil(),
+                    }),
+                    "/devices" => json!({ "devices": [{
+                        "client_id": Uuid::from_u128(7),
+                        "ed25519_pub": "",
+                        "label": "This Mac",
+                        "status": self.status,
+                        "added_at": "",
+                    }]}),
+                    "/sync/push" => {
+                        let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+                        let mut acks = Vec::new();
+                        for change in sent["changes"].as_array().unwrap() {
+                            let mut ack = change.clone();
+                            ack["changeset_seq"] = json!(self.changes.len() + 1);
+                            ack["deduplicated"] = json!(false);
+                            ack["committed_at"] = json!("");
+                            self.changes.push(ack.clone());
+                            acks.push(ack);
+                        }
+                        json!({ "acks": acks, "max_changeset_seq": self.changes.len() })
+                    }
+                    "/sync/pull" => json!({
+                        "changes": self.changes,
+                        "next_seq": max,
+                        "has_more": false,
+                    }),
+                    "/sync/completeness" => json!({
+                        "max_changeset_seq": max,
+                        "count": max,
+                        "contiguous": true,
+                        "per_client": [],
+                    }),
+                    _ => return ("404 Not Found", json!({})),
+                };
+                ("200 OK", body)
+            }
+        }
+
+        fn serve(relay: Relay) -> (String, Shared) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let relay = Arc::new(Mutex::new(relay));
+            let shared = relay.clone();
+            std::thread::spawn(move || {
+                for sock in listener.incoming() {
+                    let mut sock = BufReader::new(sock.unwrap());
+                    let (head, body) = read_request(&mut sock);
+                    let path = head.split([' ', '?']).nth(1).unwrap().to_string();
+                    let mut relay = shared.lock().unwrap();
+                    relay.asked.push(path.clone());
+                    if path == "/sync/stream" && !relay.refuses_reads && !relay.signed_out {
+                        // Stays open until the app hangs up.
+                        relay.open_streams += 1;
+                        let shared = shared.clone();
+                        std::thread::spawn(move || {
+                            let _ = sock.get_mut().write_all(
+                                b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n",
+                            );
+                            let _ = sock.read(&mut [0; 1]);
+                            shared.lock().unwrap().open_streams -= 1;
+                        });
+                        continue;
+                    }
+                    let (status, body) = relay.reply(&path, &body);
+                    drop(relay);
+                    write_reply(sock.get_mut(), status, &body.to_string());
+                }
+            });
+            (url, relay)
+        }
+
+        /// This device with sync on, and a recording it hasn't sent yet.
+        struct Device {
+            session: Session,
+            drain: DrainHandle,
+            _dir: tempfile::TempDir,
+        }
+
+        fn start(url: String) -> Device {
+            let (dir, path, svc) = cutover_fixture();
+            // In a folder it records into, named after its session, so it is this device's own.
+            let folder = dir.path().canonicalize().unwrap();
+            let wav = folder.join("22222222222222222222222222222222.0.wav");
+            std::fs::write(&wav, [0; 64]).unwrap();
+            svc.execute(
+                "CREATE TABLE IF NOT EXISTS audio_save_locations (dir TEXT PRIMARY KEY, registered_at TEXT)",
+                &[],
+            )
+            .unwrap();
+            svc.execute(
+                "INSERT INTO audio_save_locations (dir) VALUES (?1)",
+                &[serde_json::json!(folder)],
+            )
+            .unwrap();
+            svc.execute(
+                "INSERT INTO sessions (id, title, source) \
+                 VALUES ('22222222222222222222222222222222', 'Recorded', 'Mic')",
+                &[],
+            )
+            .unwrap();
+            svc.execute(
+                "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, format, \
+                 duration_seconds, sample_rate, created_at) \
+                 VALUES ('11111111111111111111111111111111', \
+                 '22222222222222222222222222222222', 0, ?1, 'wav', 1, 16000, '')",
+                &[serde_json::json!(wav)],
+            )
+            .unwrap();
+            perform_cutover(&path, &svc).unwrap();
+            let session = Session {
+                server_url: url,
+                email: "removed@example.com".into(),
+                vault_key_b64: B64.encode([1u8; 32]),
+                epoch: 0,
+                tenant_id: Uuid::nil(),
+                bearer: "access".into(),
+                refresh_token: Some("refresh".into()),
+                device_fingerprint: None,
+                sync_enabled: true,
+                client_id: Uuid::from_u128(7),
+                device_sk_b64: B64.encode([7u8; 32]),
+                salt_enc_b64: None,
+                roster_counter: 0,
+                roster_fingerprint: None,
+            };
+            store_session(&session).unwrap();
+            let drain = spawn_drain(
+                |_| {},
+                None,
+                path,
+                session.server_url.clone(),
+                session.bearer.clone(),
+                [1; 32],
+                0,
+                session.tenant_id,
+                session.client_id,
+            )
+            .unwrap();
+            Device {
+                session,
+                drain,
+                _dir: dir,
+            }
+        }
+
+        /// Run cycles back to back until `done`.
+        async fn cycle_until(relay: &Shared, what: &str, done: impl Fn(&Relay) -> bool) {
+            let started = Instant::now();
+            while !done(&relay.lock().unwrap()) {
+                assert!(started.elapsed() < Duration::from_secs(30), "never {what}");
+                drain_wake().notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+
+        /// Everything asked for, besides the device list, while cycles are wanted.
+        async fn asked_in_three_seconds(relay: &Shared) -> Vec<String> {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            relay.lock().unwrap().asked.clear();
+            for _ in 0..150 {
+                drain_wake().notify_one();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let mut asked = relay.lock().unwrap().asked.clone();
+            asked.retain(|path| path.starts_with("/sync/") || path.starts_with("/audio/"));
+            asked
+        }
+
+        const NOTHING: [String; 0] = [];
+
+        fn relay() -> Relay {
+            Relay {
+                status: "active",
+                refuses_reads: false,
+                refuses_writes: false,
+                signed_out: false,
+                changes: Vec::new(),
+                asked: Vec::new(),
+                open_streams: 0,
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_removed_device_stops_asking_until_the_list_says_otherwise() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+
+            // A relay that refuses reads too. The drain finds out by itself.
+            let (url, relay) = serve(Relay {
+                status: "revoked",
+                refuses_reads: true,
+                refuses_writes: true,
+                ..relay()
+            });
+            let mut this = start(url);
+            cycle_until(&relay, "refused", |r| {
+                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 0
+            })
+            .await;
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+            let status = build_status_dto(&this.session).await;
+            assert!(status.removed);
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+            assert!(load_session().unwrap().unwrap().sync_enabled);
+
+            // The list was wrong: everything resumes, with nobody looking at the status.
+            {
+                let mut relay = relay.lock().unwrap();
+                (relay.status, relay.refuses_reads, relay.refuses_writes) =
+                    ("active", false, false);
+                relay.asked.clear();
+            }
+            cycle_until(&relay, "resumed", |r| {
+                !r.changes.is_empty()
+                    && r.open_streams == 1
+                    && r.asked.iter().any(|p| p == "/audio/presign")
+            })
+            .await;
+            assert!(!build_status_dto(&this.session).await.removed);
+
+            // Today's relay lets a removed device read for a while, so only the list tells.
+            relay.lock().unwrap().status = "revoked";
+            relay.lock().unwrap().refuses_writes = true;
+            assert!(build_status_dto(&this.session).await.removed);
+            cycle_until(&relay, "hung up", |r| r.open_streams == 0).await;
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+
+            // Its sign-in running out isn't a second problem.
+            relay.lock().unwrap().signed_out = true;
+            cycle_until(&relay, "signed out", |_| {
+                load_session().unwrap().unwrap().refresh_token.is_none()
+            })
+            .await;
+            assert_eq!(asked_in_three_seconds(&relay).await, NOTHING);
+            let status = build_status_dto(&load_session().unwrap().unwrap()).await;
+            assert!(status.removed);
+            assert_eq!(
+                (status.phase.as_str(), status.last_error),
+                ("connected", None)
+            );
+
+            this.drain.stop();
+            clear_session().unwrap();
+            assert!(!REMOVED.get(), "the next sign-in starts afresh");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_refusal_for_another_reason_is_an_error_and_is_retried() {
+            let _slot = SESSION_SLOT.lock().await;
+            use_test_store();
+            let (url, relay) = serve(Relay {
+                refuses_reads: true,
+                refuses_writes: true,
+                ..relay()
+            });
+            let mut this = start(url);
+            cycle_until(&relay, "retried", |r| {
+                r.asked.iter().filter(|p| *p == "/sync/pull").count() > 3
+            })
+            .await;
+            let status = build_status_dto(&this.session).await;
+            assert!(!status.removed);
+            assert!(status.last_error.unwrap().contains("403"));
+            this.drain.stop();
+            clear_session().unwrap();
+        }
+    }
+
     /// Sign-out and turning sync off clear the published relay levels, so the feature gate
     /// never runs on a stopped drain's (or another workspace's) floor.
     #[test]
     fn resetting_lane_state_clears_the_relay_capability() {
+        let _slot = SESSION_SLOT.blocking_lock();
         RELAY_CAPABILITY.set(Some(yapstack_common::sync::SyncCapabilityLevels {
             required_sync_capability: 1,
             requested_sync_capability: 2,
@@ -10386,6 +11674,65 @@ mod tests {
         let err = perform_cutover(&path, &svc).expect_err("the copy fails");
         assert!(err.contains("VACUUM INTO staging"), "{err}");
         assert!(!cutover_staging_path(&path).exists());
+    }
+
+    /// An upgraded library's search index is renumbered on a background thread from
+    /// launch (ADR 0015), and the cutover counts that index's rows too. Both ways in: at
+    /// launch the cutover follows right behind, as in `start_drain_if_enabled`; from
+    /// Settings it can come at any point.
+    #[test]
+    fn cutover_succeeds_while_the_search_index_is_renumbered() {
+        for at_launch in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("yapstack.db");
+            {
+                let conn = Connection::open(&path).unwrap();
+                yapstack_schema::apply_pragmas(&conn).unwrap();
+                let old: Vec<_> = yapstack_schema::migrations()
+                    .into_iter()
+                    .filter(|m| m.version < 33)
+                    .collect();
+                crate::db_service::run_migrations_list(&conn, &old).unwrap();
+                conn.execute_batch(
+                    "CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS
+                         (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999) SELECT i FROM n;
+                     INSERT INTO sessions (id, title, source)
+                         SELECT 's' || i, 'One', 'Mic' FROM n WHERE i < 5000;
+                     INSERT INTO segments (id, session_id, source, text, audio_offset_seconds,
+                         chunk_duration_seconds)
+                     SELECT 'g' || i, 's' || (i / 4), 'Mic', 'item ' || i || ' of the budget', i, 5 FROM n;",
+                )
+                .unwrap();
+            }
+            let svc = Arc::new(crate::db_service::DbService::open(&path).unwrap());
+            let indexed = |range: &str| -> i64 {
+                let sql = format!(
+                    "SELECT count(*) AS n FROM segments_fts \
+                     WHERE segments_fts MATCH 'budget' AND rowid {range} 16777216"
+                );
+                svc.select(&sql, &[]).unwrap()[0]["n"].as_i64().unwrap()
+            };
+            svc.renumber_search_in_background();
+            while !at_launch && indexed(">=") == 0 {
+                std::thread::yield_now();
+            }
+
+            assert_eq!(live_is_crr_prepared(&path), Ok(false));
+            perform_cutover(&path, &svc).expect("cutover");
+            assert!(crr_prepared(&path));
+            let rows = svc
+                .select("SELECT count(*) AS n FROM segments", &[])
+                .unwrap();
+            assert_eq!(rows[0]["n"], serde_json::json!(20000));
+
+            // Renumbering carries on in the database that was swapped in.
+            let started = std::time::Instant::now();
+            while indexed("<") > 0 {
+                assert!(started.elapsed().as_secs() < 120, "renumbering stopped");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert_eq!(indexed(">="), 20000);
+        }
     }
 
     #[test]
@@ -12185,10 +13532,6 @@ mod tests {
             );
         }
 
-        /// Serializes the two tests that mutate the process-global `KICK_ARMED`/kick channel
-        /// so they never race under cargo's in-binary parallel test execution.
-        static KICK_TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
         /// Spawn a debouncer and return once it has claimed `KICK_GEN` (and so armed: both
         /// happen in one critical section). Waiting on `KICK_ARMED` instead is vacuous when an
         /// earlier debouncer already set it, which let the test race the new thread's start.
@@ -12218,7 +13561,7 @@ mod tests {
         #[test]
         fn stale_debouncer_shutdown_disarms_the_live_debouncer() {
             use std::sync::atomic::Ordering;
-            let _serial = KICK_TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = super::SESSION_SLOT.blocking_lock();
             KICK_ARMED.store(false, Ordering::SeqCst);
 
             // The OLD drain's debouncer — still alive in SyncRuntimeState (e.g. after a
@@ -12272,7 +13615,7 @@ mod tests {
         /// it must never panic or set a stray deadline that a later drain would over-fire on.
         #[test]
         fn note_local_write_is_noop_when_unarmed() {
-            let _serial = KICK_TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let _serial = super::SESSION_SLOT.blocking_lock();
             // KICK_ARMED starts false in a unit-test process (no debouncer thread).
             KICK_ARMED.store(false, std::sync::atomic::Ordering::SeqCst);
             *kick_channel()
@@ -12290,6 +13633,7 @@ mod tests {
 
     #[test]
     fn backfill_walk_waits_for_the_first_drain_cycle_then_falls_open() {
+        let _slot = SESSION_SLOT.blocking_lock();
         // Boot stagger: the audio lane's backfill walk holds off until the changeset drain has
         // completed ONE cycle, so it is not competing for the write lock during the boot burst
         // (catch-up merge + capture + self-heal). It is a POLITENESS gate, never a dependency:
@@ -12350,5 +13694,241 @@ mod tests {
         );
         // Leave the global latch open so no other test in this process can be gated by it.
         note_first_drain_cycle_done();
+    }
+}
+
+#[cfg(test)]
+mod recording_folder_tests {
+    use super::*;
+
+    const ID: &str = "11111111-1111-4111-8111-111111111111";
+
+    /// A library with one recording folder (`own`) and one it doesn't record into (`other`).
+    struct Library {
+        _root: tempfile::TempDir,
+        conn: rusqlite::Connection,
+        own: PathBuf,
+        other: PathBuf,
+        parts: u32,
+    }
+
+    impl Library {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let base = root.path().canonicalize().unwrap();
+            let (own, other) = (base.join("own"), base.join("other"));
+            for dir in [&own, &other, &own.join("inner")] {
+                std::fs::create_dir_all(dir).unwrap();
+            }
+            let conn = rusqlite::Connection::open(base.join("t.db")).unwrap();
+            for m in yapstack_schema::migrations() {
+                conn.execute_batch(m.sql).unwrap();
+            }
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS audio_save_locations (dir TEXT PRIMARY KEY, registered_at TEXT)",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO audio_save_locations (dir) VALUES (?1)",
+                [own.to_str().unwrap()],
+            )
+            .unwrap();
+            Library {
+                _root: root,
+                conn,
+                own,
+                other,
+                parts: 0,
+            }
+        }
+
+        fn dirs(&self) -> Vec<PathBuf> {
+            crate::db::recorded_into(&self.conn)
+        }
+
+        /// A part row for `session` at `path`, with a new id.
+        fn part(&mut self, session: &str, path: &str) -> String {
+            self.parts += 1;
+            let id = Uuid::new_v4().to_string();
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO sessions (id, title, source, status) VALUES (?1, 't', 'MicOnly', 'completed')",
+                    [session],
+                )
+                .unwrap();
+            self.conn
+                .execute(
+                    "INSERT INTO session_audio_parts (id, session_id, part_index, file_path, format, duration_seconds, sample_rate, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, 'wav', 1, 16000, 'now')",
+                    rusqlite::params![id, session, self.parts, path],
+                )
+                .unwrap();
+            id
+        }
+    }
+
+    fn write(path: &Path) -> String {
+        std::fs::write(path, b"audio").unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// Only a recording in a folder this device records into, named after its session, is
+    /// queued at start-up, and one outside those folders keeps the walk from counting as done.
+    #[cfg(unix)]
+    #[test]
+    fn only_recordings_in_the_recording_folders_are_queued() {
+        let mut lib = Library::new();
+        let (own, other) = (lib.own.clone(), lib.other.clone());
+        let recording = write(&own.join(format!("{ID}.0.wav")));
+        write(&own.join("song.0.wav"));
+        write(&own.join("inner").join(format!("{ID}.0.wav")));
+        write(&other.join("notes.wav"));
+        write(&other.join(format!("{ID}.0.wav")));
+        std::os::unix::fs::symlink(other.join("notes.wav"), own.join(format!("{ID}.5.wav")))
+            .unwrap();
+        let first = lib.part(ID, &recording);
+        let o = own.display();
+        for (session, path) in [
+            (ID, format!("{o}/../other/notes.wav")),
+            (ID, format!("{o}/../other/{ID}.0.wav")),
+            (ID, format!("{o}/{ID}.5.wav")),
+            (ID, format!("{o}/inner/{ID}.0.wav")),
+            ("song", format!("{o}/song.0.wav")),
+            (ID, format!("{}/{ID}.0.wav", other.display())),
+            (ID, "notes.wav".to_string()),
+            (ID, format!("{o}/{ID}.9.wav")),
+        ] {
+            lib.part(session, &path);
+        }
+        lib.conn
+            .execute(
+                "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, output_action, wav_file_path) \
+                 VALUES (?1, 's', 'n', 'i', 'o', 'paste', ?2)",
+                [ID, other.join("notes.wav").to_str().unwrap()],
+            )
+            .unwrap();
+
+        let report = queue_own_recordings(&lib.conn, &lib.dirs()).unwrap();
+        assert_eq!((report.examined, report.enqueued), (10, 1));
+        assert_eq!(report.missing_file, 2, "{report:?}");
+        assert!(!report.is_complete());
+        let queued: Vec<String> = lib
+            .conn
+            .prepare("SELECT part_id FROM _yapstack_audio_upload_queue")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(queued, [first]);
+    }
+
+    #[test]
+    fn the_uploader_opens_only_recordings_in_the_recording_folders() {
+        let lib = Library::new();
+        let dirs = lib.dirs();
+        let open = open_for_upload(&dirs);
+        let recording = write(&lib.own.join(format!("{ID}.0.wav")));
+        let elsewhere = write(&lib.other.join(format!("{ID}.0.wav")));
+        assert!(open(&recording, ID).is_ok());
+        assert!(open(&elsewhere, ID).is_err());
+        assert!(open(&recording, "22222222-2222-4222-8222-222222222222").is_err());
+    }
+
+    /// The upload loop's own step, with the folders it reads from the library and the app's
+    /// data folder: of two queued recordings it uploads only the one in a recording folder,
+    /// not one in a folder above it.
+    #[test]
+    fn the_upload_loop_uploads_only_recordings_in_the_recording_folders() {
+        let mut lib = Library::new();
+        let app_data = lib.own.parent().unwrap().join("app");
+        std::fs::create_dir_all(app_data.join("audio")).unwrap();
+        let dirs = recording_dirs(Some(&app_data.join("audio")), &lib.conn);
+        yapstack_sync::audio::ensure_queue_table(&lib.conn).unwrap();
+        let mut queued = Vec::new();
+        for (n, dir) in [
+            &app_data.join("audio"),
+            &app_data,
+            &lib.own.parent().unwrap().to_path_buf(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = write(&dir.join(format!("{ID}.{n}.wav")));
+            let part = lib.part(ID, &path);
+            yapstack_sync::audio::enqueue(&lib.conn, &part, &path, ID, 0).unwrap();
+            queued.push(part);
+        }
+
+        let ctx = yapstack_sync::audio::AudioSealContext {
+            vault_key: [7; 32],
+            tenant_id: [7; 16],
+            epoch: 0,
+        };
+        let relay = yapstack_sync::transport::MockRelay::new();
+        let rt = current_thread_rt("test").unwrap();
+        let temp = lib.own.parent().unwrap().join("upload-tmp");
+        let mut uploaded = Vec::new();
+        for _ in 0..10 {
+            match upload_next_recording(&rt, &lib.conn, &relay, &ctx, &temp, &dirs).unwrap() {
+                yapstack_sync::audio::DrainStep::Idle => break,
+                yapstack_sync::audio::DrainStep::Uploaded { part_id, .. } => uploaded.push(part_id),
+                _ => {}
+            }
+        }
+        assert_eq!(uploaded, [queued[0].clone()]);
+    }
+
+    #[test]
+    fn saving_queues_only_this_devices_parts() {
+        let mut lib = Library::new();
+        let recording = write(&lib.own.join(format!("{ID}.0.wav")));
+        let elsewhere = write(&lib.other.join(format!("{ID}.1.wav")));
+        let mine = lib.part(ID, &recording);
+        lib.part(ID, &elsewhere);
+        let parts = own_session_parts(&lib.conn, &lib.dirs(), ID).unwrap();
+        assert_eq!(parts, [(mine, recording.clone())]);
+
+        for (id, path) in [
+            (ID, &elsewhere),
+            ("33333333-3333-4333-8333-333333333333", &recording),
+        ] {
+            lib.conn
+                .execute(
+                    "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, output_action, wav_file_path) \
+                     VALUES (?1, 's', 'n', 'i', 'o', 'paste', ?2)",
+                    [id, path.as_str()],
+                )
+                .unwrap();
+        }
+        assert_eq!(own_dictation_recording(&lib.conn, &lib.dirs(), ID), None);
+        let dictation = write(&lib.own.join("44444444-4444-4444-8444-444444444444.wav"));
+        lib.conn
+            .execute(
+                "INSERT INTO dictation_history (id, slot_id, slot_name, input_text, output_text, output_action, wav_file_path) \
+                 VALUES ('44444444-4444-4444-8444-444444444444', 's', 'n', 'i', 'o', 'paste', ?1)",
+                [&dictation],
+            )
+            .unwrap();
+        assert_eq!(
+            own_dictation_recording(
+                &lib.conn,
+                &lib.dirs(),
+                "44444444-4444-4444-8444-444444444444"
+            ),
+            Some(dictation)
+        );
+    }
+
+    #[test]
+    fn a_downloaded_part_is_named_by_its_id_only() {
+        let db = Path::new("/lib/yapstack.db");
+        assert_eq!(
+            fetch_cache_path(db, ID, "wav").unwrap(),
+            Path::new("/lib/audio-fetch-cache").join(format!("{ID}.wav"))
+        );
+        for id in ["../../notes", "notes", ""] {
+            assert!(fetch_cache_path(db, id, "wav").is_err(), "{id}");
+        }
     }
 }

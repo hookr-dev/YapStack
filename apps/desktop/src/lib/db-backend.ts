@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { LibraryResults, LibrarySearch } from "./types";
 
 /**
  * Thin adapter over the repo-owned Rust DB command backend (`db_service`),
@@ -22,6 +23,8 @@ export interface QueryResult {
 export interface DbConnection {
   execute(query: string, bindValues?: unknown[]): Promise<QueryResult>;
   select<T>(query: string, bindValues?: unknown[]): Promise<T>;
+  /** Keyword search, with the same retries. */
+  search(search: LibrarySearch): Promise<LibraryResults>;
 }
 
 /**
@@ -133,6 +136,9 @@ const connection: DbConnection = {
       query,
       values: bindValues,
     });
+  },
+  async search(search: LibrarySearch): Promise<LibraryResults> {
+    return await invokeWithSwapRetry<LibraryResults>("search_library", { search });
   },
 };
 

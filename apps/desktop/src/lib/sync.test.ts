@@ -8,7 +8,9 @@ import {
   isLoopbackUrl,
   isSelfApproved,
   isValidRecoveryCode,
+  isUnencryptedServerUrl,
   isValidServerUrl,
+  recordingsLeftNotice,
   isCommandNotFound,
   formatSyncProgress,
   formatCatchingUp,
@@ -92,6 +94,37 @@ describe("isValidServerUrl", () => {
   it("rejects junk and non-http schemes", () => {
     expect(isValidServerUrl("not a url")).toBe(false);
     expect(isValidServerUrl("ftp://x")).toBe(false);
+  });
+});
+
+describe("recordingsLeftNotice", () => {
+  it("says nothing when it isn't a switch or everything comes along", () => {
+    expect(recordingsLeftNotice(null)).toBeNull();
+    expect(recordingsLeftNotice({ recordingsLeft: 0 })).toBeNull();
+  });
+  it("counts what stays, or says it couldn't", () => {
+    expect(recordingsLeftNotice({ recordingsLeft: 1 })).toMatch(/^1 recording isn't/);
+    expect(recordingsLeftNotice({ recordingsLeft: 12 })).toMatch(/^12 recordings aren't/);
+    expect(recordingsLeftNotice({ recordingsLeft: null })).toMatch(/couldn't count them/);
+  });
+});
+
+describe("isUnencryptedServerUrl", () => {
+  it("is true for http to another computer", () => {
+    for (const url of ["http://192.168.1.20:8080", "HTTP://nas.local", "http://localhost.example.com"]) {
+      expect(isUnencryptedServerUrl(url), url).toBe(true);
+    }
+  });
+  it("is false for https, this computer, and half-typed addresses", () => {
+    for (const url of [
+      "https://nas.local",
+      "http://localhost:8080",
+      "http://127.0.0.1:8080/",
+      "http://[::1]:8080",
+      "http://",
+    ]) {
+      expect(isUnencryptedServerUrl(url), url).toBe(false);
+    }
   });
 });
 

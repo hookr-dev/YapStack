@@ -35,6 +35,10 @@ fn db() -> Connection {
     conn
 }
 
+fn open(path: &str, _owner_id: &str) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
 fn write_part_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> String {
     let p = dir.join(name);
     std::fs::write(&p, bytes).unwrap();
@@ -59,7 +63,9 @@ async fn drain_all(
 ) -> Vec<DrainStep> {
     let mut steps = Vec::new();
     loop {
-        let step = audio::drain_one(conn, relay, ctx, temp).await.unwrap();
+        let step = audio::drain_one(conn, relay, ctx, temp, &open)
+            .await
+            .unwrap();
         if step == DrainStep::Idle {
             break;
         }
@@ -178,7 +184,7 @@ async fn backfill_walk_is_idempotent_and_low_priority_drains_after_normal() {
     insert_part(&conn, PART_2, SESSION_A, &p2);
     insert_part(&conn, PART_3, SESSION_A, "/does/not/exist.wav");
 
-    let exists = |path: &str| std::path::Path::new(path).exists();
+    let exists = |path: &str, _: &str| std::path::Path::new(path).exists();
     let report = audio::backfill_walk(&conn, exists).unwrap();
     assert_eq!(report.examined, 3);
     assert_eq!(report.enqueued, 2, "only existing files enqueue");
@@ -270,6 +276,29 @@ async fn reset_in_flight_rearms_crashed_entries() {
     assert_eq!(audio::reset_in_flight(&conn).unwrap(), 1);
     assert_eq!(audio::lane_status(&conn).unwrap().pending, 1);
     let _ = (PRIORITY_NORMAL, PRIORITY_BACKFILL);
+}
+
+/// The drain uploads only what `open_recording` gives it, and a refusal is counted as a
+/// failure rather than dropped.
+#[tokio::test]
+async fn drain_uploads_nothing_the_caller_refuses_to_open() {
+    let conn = db();
+    let relay = MockRelay::new();
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_part_file(dir.path(), "notes.wav", b"not a recording");
+    insert_part(&conn, PART_1, SESSION_A, &path);
+    audio::enqueue_on_save(&conn, PART_1, &path, SESSION_A).unwrap();
+
+    let refuse = |asked: &str, owner: &str| {
+        assert_eq!((asked, owner), (path.as_str(), SESSION_A));
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    };
+    let step = audio::drain_one(&conn, &relay, &ctx(), dir.path(), &refuse)
+        .await
+        .unwrap();
+    assert!(matches!(step, DrainStep::Failed { .. }), "{step:?}");
+    assert_eq!(audio::lane_status(&conn).unwrap().failed, 1);
+    assert!(std::path::Path::new(&path).exists());
 }
 
 #[test]
@@ -427,7 +456,7 @@ fn backfill_walk_completes_once_contention_clears() {
         releaser.store(false, std::sync::atomic::Ordering::SeqCst);
     });
 
-    let report = audio::backfill_walk(&conn, |p| std::path::Path::new(p).exists()).unwrap();
+    let report = audio::backfill_walk(&conn, |p, _| std::path::Path::new(p).exists()).unwrap();
     holder.join().unwrap();
     assert_eq!(report.skipped, 0, "contention alone never skips a part");
     assert_eq!(
@@ -460,7 +489,7 @@ fn backfill_walk_skips_an_unqueueable_part_and_stays_incomplete() {
     ))
     .unwrap();
 
-    let report = audio::backfill_walk(&conn, |p| std::path::Path::new(p).exists()).unwrap();
+    let report = audio::backfill_walk(&conn, |p, _| std::path::Path::new(p).exists()).unwrap();
     assert_eq!(report.examined, 2);
     assert_eq!(report.enqueued, 1, "the healthy part is still queued");
     assert_eq!(
@@ -475,9 +504,64 @@ fn backfill_walk_skips_an_unqueueable_part_and_stays_incomplete() {
 
     // Next start: the obstruction is gone, the straggler is picked up, and the pass completes.
     conn.execute_batch("DROP TRIGGER refuse_one;").unwrap();
-    let again = audio::backfill_walk(&conn, |p| std::path::Path::new(p).exists()).unwrap();
+    let again = audio::backfill_walk(&conn, |p, _| std::path::Path::new(p).exists()).unwrap();
     assert_eq!(again.enqueued, 1, "only the straggler was left to queue");
     assert_eq!(again.skipped, 0);
     assert!(audio::backfill_walk_completed(&conn).unwrap());
     assert_eq!(audio::lane_status(&conn).unwrap().pending, 2);
+}
+
+/// The relay's database was restored from a backup, so it forgot which recordings it has.
+#[tokio::test]
+async fn uploads_are_checked_again_after_a_relay_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let conn = db();
+    let relay = MockRelay::new();
+    let ctx = ctx();
+    for (part, name) in [(PART_1, "one.wav"), (PART_2, "two.wav")] {
+        let src = write_part_file(dir.path(), name, name.repeat(500).as_bytes());
+        insert_part(&conn, part, SESSION_A, &src);
+        audio::enqueue_on_save(&conn, part, &src, SESSION_A).unwrap();
+    }
+    drain_all(&conn, &relay, &ctx, dir.path()).await;
+    let lost: String = conn
+        .query_row(
+            "SELECT sha256 FROM _yapstack_audio_upload_queue WHERE part_id=?1",
+            [PART_2],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    relay.restore_to(0);
+    relay.lose_audio_object(&lost);
+    audio::recheck_uploaded(&conn).unwrap();
+    assert_eq!(audio::lane_status(&conn).unwrap().outstanding(), 2);
+
+    let steps = drain_all(&conn, &relay, &ctx, dir.path()).await;
+    assert_eq!(
+        steps,
+        [
+            DrainStep::Rechecked {
+                part_id: PART_1.into(),
+                present: true
+            },
+            DrainStep::Rechecked {
+                part_id: PART_2.into(),
+                present: false
+            },
+            DrainStep::Uploaded {
+                part_id: PART_2.into(),
+                already_exists: false
+            },
+        ],
+        "only the lost recording is uploaded again"
+    );
+    for part in [PART_1, PART_2] {
+        let to = dir.path().join(part);
+        assert!(relay
+            .get_audio_streaming(part, &to, &audio::FetchProgress::default())
+            .await
+            .unwrap());
+    }
+    assert_eq!(audio::lane_status(&conn).unwrap().done, 2);
 }
