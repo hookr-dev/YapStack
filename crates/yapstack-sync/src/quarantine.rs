@@ -32,7 +32,7 @@ use yapstack_common::write_turnstile::WriteTurnstile;
 
 /// Create the local quarantine table. Prefixed `_yapstack_` and never CRRified, so
 /// it never syncs.
-fn ensure_pending_table(conn: &Connection) -> Result<(), SyncError> {
+pub(crate) fn ensure_pending_table(conn: &Connection) -> Result<(), SyncError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS _yapstack_pending_changes (\
             id INTEGER PRIMARY KEY AUTOINCREMENT, \

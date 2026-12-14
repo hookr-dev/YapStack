@@ -181,6 +181,10 @@ app-layer passes reinstate what was stripped after each converged merge:
 | `_yapstack_relay_seen` | hashes of the rows the relay delivered during a recovery; empty otherwise |
 | `_yapstack_audio_upload_queue` | audio upload state machine per part |
 
+Every one of them is created when the app opens a synced library, before it can save
+(`schema::ensure_local_tables`). A save that loads a search table while the table list is
+changing fails, so sync never creates them while the app is in use.
+
 ### 4.3 Schema evolution on a CRR database
 
 Migrations (`yapstack-schema`) carry a `kind` (ADR 0006 §1). On a CRR database the runner

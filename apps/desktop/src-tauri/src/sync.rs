@@ -1881,6 +1881,8 @@ fn prepare_drain_connection(
     // idempotent (skips columns that already exist), and the very next replay_pending
     // cycle then recovers all previously quarantined changes automatically. No separate
     // replay trigger is needed.
+    // Both repairs change tables, so no save may run meanwhile.
+    let _turn = yapstack_common::write_turnstile::WriteTurnstile::process().acquire();
     if let Err(e) = schema::apply_out_of_band_alters(conn) {
         // Non-fatal: a failure here leaves the pre-existing (quarantining) behaviour
         // rather than aborting the drain. Log loudly so it is not silent.
@@ -9230,6 +9232,110 @@ mod tests {
         assert!(
             schema::is_crr(db.conn(), "segments").unwrap(),
             "segments must remain CRR after the wrapped out-of-band alter"
+        );
+    }
+
+    /// Once the app can save again, nothing sync does may change the table list: a save that
+    /// meets such a change while it loads a search table fails. So the list right after the
+    /// app opens a synced library must be the one after a full sync, whatever tables a later
+    /// change adds. A new table of sync's own belongs in `schema::ensure_local_tables`.
+    #[test]
+    fn syncing_changes_no_tables_once_the_app_can_save() {
+        syncing_changes_no_tables(false);
+    }
+
+    /// The same for a library an older build set up for sync, before these tables existed.
+    /// This build's own setup makes them, so the first test alone can't show one missing.
+    #[test]
+    fn syncing_an_older_library_changes_no_tables_once_the_app_can_save() {
+        syncing_changes_no_tables(true);
+    }
+
+    fn syncing_changes_no_tables(set_up_by_an_older_build: bool) {
+        let (_dir, path, svc) = migration_chain_fixture(false);
+        perform_cutover(&path, &svc).unwrap();
+        if set_up_by_an_older_build {
+            svc.close_for_swap().unwrap();
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch(
+                    "DROP TABLE _yapstack_outbox; DROP TABLE _yapstack_crypto_quarantine; \
+                     DROP TABLE _yapstack_pending_changes; DROP TABLE _yapstack_audio_upload_queue;",
+                )
+                .unwrap();
+            svc.reopen().unwrap();
+        }
+        let tables = || {
+            svc.select(
+                "SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name",
+                &[],
+            )
+            .unwrap()
+        };
+        let opened = tables();
+
+        let tenant = Uuid::from_u128(7);
+        reconcile_account_binding(&path, tenant).unwrap();
+        let db = CrsqlDb::open(&path).unwrap();
+        let conn = db.conn();
+        prepare_drain_connection(conn, &crate::db_service::SyncTableSetupFailures::new()).unwrap();
+        svc.execute(
+            "INSERT INTO sessions (id, title, source) VALUES ('after', 'saved after', 'Mic')",
+            &[],
+        )
+        .unwrap();
+        let cipher = ChangesetCipher::new(
+            [7; 32],
+            0,
+            tenant,
+            SYNC_SCHEMA_VERSION,
+            CRSQLITE_ENGINE_VERSION,
+        );
+        let relay = yapstack_sync::transport::MockRelay::new();
+        let client = state::client_id(conn).unwrap();
+        let rt = current_thread_rt("test").unwrap();
+        for _ in 0..2 {
+            let cycle = rt.block_on(outbox::drain_once(
+                conn,
+                &cipher,
+                &relay,
+                client,
+                SYNC_SCHEMA_VERSION as i32,
+                CRSQLITE_ENGINE_VERSION as i32,
+            ));
+            let cycle = cycle.unwrap();
+            assert!(
+                cycle.push_error.is_none() && cycle.pull_error.is_none(),
+                "{:?} {:?}",
+                cycle.push_error,
+                cycle.pull_error
+            );
+        }
+        outbox::crypto_quarantine_pending(conn).unwrap();
+        yapstack_sync::quarantine::pending_count(conn).unwrap();
+        yapstack_sync::audio::ensure_queue_table(conn).unwrap();
+        yapstack_sync::audio::reset_in_flight(conn).unwrap();
+        yapstack_sync::audio::backfill_walk(conn, |_: &str| false).unwrap();
+        yapstack_sync::audio::lane_status(conn).unwrap();
+
+        let name = |row: &crate::db_service::DbRow| {
+            format!(
+                "{} {}",
+                row["type"].as_str().unwrap_or("?"),
+                row["name"].as_str().unwrap_or("?")
+            )
+        };
+        let after = tables();
+        let changed: Vec<String> = after
+            .iter()
+            .filter(|row| !opened.contains(row))
+            .chain(opened.iter().filter(|row| !after.contains(row)))
+            .map(name)
+            .collect();
+        assert_eq!(
+            changed,
+            Vec::<String>::new(),
+            "created or changed after the app opened"
         );
     }
 
