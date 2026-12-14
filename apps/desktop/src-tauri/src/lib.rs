@@ -252,11 +252,9 @@ async fn sync_tray(
     }
     let _ = tray.set_tooltip(Some(format!("{TRAY_TOOLTIP_PREFIX}{words}")));
     if let Ok(icon) = tray_icon(presence.state) {
-        // `set_icon` clears the template flag on macOS, so set both at once.
-        #[cfg(target_os = "macos")]
-        let _ = tray.set_icon_with_as_template(Some(icon), true);
-        #[cfg(not(target_os = "macos"))]
-        let _ = tray.set_icon(Some(icon));
+        // A template icon on macOS, recoloured for a light or dark menu bar; the same as
+        // `set_icon` elsewhere.
+        let _ = tray.set_icon_templated(Some(icon));
     }
 }
 
@@ -948,12 +946,11 @@ pub fn run() {
             let words = presence_words(&presence);
             let menu = build_tray_menu(app.handle(), &words, false, false)?;
 
-            // `icon_as_template` is a no-op off macOS, where the coloured
-            // icon keeps the tray visible on a dark taskbar — the tray is the
-            // only re-entry point after close-to-tray.
+            // `icon_templated` draws a template only on macOS. Elsewhere the
+            // coloured icon keeps the tray visible on a dark taskbar — the tray
+            // is the only re-entry point after close-to-tray.
             let tray = TrayIconBuilder::new()
-                .icon(tray_icon(presence.state)?)
-                .icon_as_template(cfg!(target_os = "macos"))
+                .icon_templated(tray_icon(presence.state)?)
                 .tooltip(format!("{TRAY_TOOLTIP_PREFIX}{words}"))
                 .menu(&menu)
                 .show_menu_on_left_click(false)
