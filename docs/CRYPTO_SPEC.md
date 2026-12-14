@@ -1375,9 +1375,10 @@ session and to N's key, so an Add device window that is left open gives nothing 
 
 A fingerprint or face counts only if the set enrolled on the computer is the one T has saved,
 because someone who knows the login password can add their own. T saves that set when the user
-signs in with the password or the recovery code, and when a paired device is confirmed (§15.4
-step 14). If nothing is saved, for example after an update from an older app, or the set has
-changed, T asks for the account password and then saves the set.
+signs in with the password or the recovery code, when they create a new account, and when a
+paired device is confirmed (§15.4 step 14). If nothing is saved, for example after an update
+from an older app, or the set has changed, T asks for the account password and then saves the
+set. A password that doesn't open T's vault key saves nothing, whatever the relay answered.
 
 ### 15.3 The code
 
