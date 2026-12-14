@@ -38,7 +38,7 @@ import { formatDuration, formatElapsed } from "@/lib/utils";
 import { log } from "@/lib/logger";
 import { ICON_MAP } from "@/lib/folder-constants";
 import type { FolderTreeNode } from "@/lib/folder-tree";
-import { revealAudioFile } from "@/lib/reveal-file";
+import { revealRecording } from "@/lib/reveal-file";
 
 function RecordingBadge() {
   const activeSessionStartTime = useAppStore((s) => s.activeSessionStartTime);
@@ -57,7 +57,7 @@ function RecordingBadge() {
   if (sessionStopping) {
     return (
       <div
-        className="flex items-center gap-2 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 px-3 py-1 text-xs font-medium animate-pulse"
+        className="flex items-center gap-2 rounded-full bg-muted border border-border text-muted-foreground px-3 py-1 text-xs font-medium"
         aria-live="polite"
       >
         <Loader2 className="h-3 w-3 animate-spin" />
@@ -69,10 +69,10 @@ function RecordingBadge() {
   return (
     <button
       onClick={stopActiveSession}
-      className="flex items-center gap-2 rounded-full bg-destructive/10 border border-destructive/20 text-destructive px-3 py-1 text-xs font-medium hover:bg-destructive/20 transition-colors"
+      className="flex items-center gap-2 rounded-full bg-record/10 border border-record/25 text-record px-3 py-1 text-xs font-medium hover:bg-record/15 transition-colors"
     >
-      <span className="h-2 w-2 rounded-full bg-destructive animate-pulse" />
-      <span className="font-mono">{formatElapsed(elapsed)}</span>
+      <span className="h-2 w-2 rounded-full bg-record animate-presence-pulse" />
+      <span className="font-mono tabular-nums">{formatElapsed(elapsed)}</span>
       <Square className="h-3 w-3" />
     </button>
   );
@@ -220,7 +220,7 @@ export function SessionHeader({
         segments: segmentCountForKind(kind),
       });
     } catch {
-      toast.error("Clipboard copy failed");
+      toast.error("Couldn't copy");
     }
   };
 
@@ -338,7 +338,7 @@ export function SessionHeader({
         <button
           className="rounded p-1 text-muted-foreground hover:bg-muted shrink-0"
           onClick={() => navigateTo("note-list")}
-          aria-label="Back to notes"
+          aria-label="Back"
         >
           <ArrowLeft className="h-4 w-4" />
         </button>
@@ -452,7 +452,7 @@ export function SessionHeader({
                 // Reveal the most recent part. The other parts live in the
                 // same directory, so this gets the user there either way.
                 const latest = viewSessionParts[viewSessionParts.length - 1];
-                if (latest) revealAudioFile(latest.file_path);
+                if (latest) revealRecording(latest.file_path);
               }}
             >
               <FolderOpen />
@@ -576,8 +576,7 @@ export function SessionHeader({
           <AlertDialogHeader>
             <AlertDialogTitle>Delete session?</AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete this session and its transcriptions.
-              This action cannot be undone.
+              This can't be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -4,7 +4,6 @@ import { Dialog, DialogOverlay, DialogPortal } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Alert, AlertDescription } from "@/components/ui/alert";
 import { ProgressDots } from "@/components/ProgressDots";
 import {
   Check,
@@ -25,34 +24,48 @@ import {
   formatFingerprint,
   formatRecoveryCode,
   formatSecurityCode,
+  isSelfApproved,
   isSelfPending,
   isValidRecoveryCode,
+  isUnencryptedServerUrl,
   isValidServerUrl,
   normalizeCode,
+  recordingsLeftNotice,
+  SWITCH_UNKNOWN_NOTICE,
   syncCommands,
   type SignupResult,
   type SyncStatus,
 } from "@/lib/sync";
+import { Notice, RawDetails } from "@/components/Notice";
+import { describeSyncError } from "@/lib/syncErrors";
+import { ActionError } from "./ConfirmAction";
 import { DevicesIllustration } from "./DevicesIllustration";
+import { SETUP_QUESTION, SetupChoices, type SetupPath } from "./SetupChoices";
+import { SelfHostingLink } from "./SelfHostingLink";
+import { approvalInstruction, errorText } from "./sync-page";
+import { useKnownDevices, type KnownDevices } from "./useKnownDevices";
+import { DeviceListRefused } from "./DeviceListRefused";
+import { ForgetAccount } from "./ForgetAccount";
 
-type Step = "intro" | "server" | "account" | "approval" | "turn-on" | "done";
+type Step = "question" | "server" | "account" | "approval" | "turn-on" | "done";
 
 /** How often the approval step asks whether the other device has approved us. */
 const APPROVAL_POLL_MS = 3000;
 
 /**
  * Where to start. `"auto"` picks up wherever setup was left (a signed-in device lands on
- * approval or turn-on; a saved server lands on the server step; otherwise the intro).
- * `"sign-in"` is the expired-session re-login: straight to the account step with the
- * email locked, and the wizard closes once signed in.
+ * approval or turn-on), and otherwise asks {@link SETUP_QUESTION}. `"join"` and `"create"`
+ * are that question already answered. `"sign-in"` signs the same account in again: straight
+ * to the account step with the email locked, then sync starts by itself if it was on.
  */
-export type WizardStart = "auto" | "sign-in";
+export type WizardStart = "auto" | "sign-in" | SetupPath;
 
 /**
  * Settings → Sync setup wizard. Same shell and rhythm as first-run onboarding (dots,
  * slide transitions, one idea per step, a big icon, a full-width primary action):
  *
- *   intro → server → account → [approval] → turn on → done
+ *   join:   [question] → server → sign in → [approval] → turn on → done
+ *   create: [question] → server → create account → turn on → done
  *
  * Every step calls the same `syncCommands` the settings page used to reach through
  * dialogs; the wizard is the ONLY place a server is entered or an account signed in.
@@ -63,16 +76,24 @@ export type WizardStart = "auto" | "sign-in";
 export function SyncSetupWizard({
   open,
   onOpenChange,
+  onClosed,
   start = "auto",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Once it's off the page: the place to move focus. */
+  onClosed?: () => void;
   start?: WizardStart;
 }) {
-  const syncConfig = useAppStore((s) => s.syncConfig);
   const syncStatus = useAppStore((s) => s.syncStatus);
+  const setSyncStatus = useAppStore((s) => s.setSyncStatus);
+  const resetProbe = useAppStore((s) => s.resetProbe);
+  const devices = useKnownDevices(syncStatus);
 
-  const [step, setStep] = useState<Step>("intro");
+  const [step, setStep] = useState<Step>("question");
+  const [path, setPath] = useState<SetupPath | "sign-in">("join");
+  const wasOn = useRef(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
   const [direction, setDirection] = useState<"forward" | "backward">("forward");
   // The recovery-code capture owns dismissal: while a fresh code is on screen the
   // wizard cannot be closed.
@@ -83,26 +104,36 @@ export function SyncSetupWizard({
     if (!open) return;
     setDirection("forward");
     setLocked(false);
+    setResumeError(null);
+    resumed.current = false;
+    wasOn.current = !!syncStatus?.syncEnabled;
     if (start === "sign-in") {
+      setPath("sign-in");
       setStep("account");
       return;
     }
+    setPath(start === "auto" ? "join" : start);
     const signedIn = !!syncStatus?.email;
-    if (signedIn && isSelfPending(syncStatus)) setStep("approval");
-    else if (signedIn) setStep("turn-on");
-    else if (isValidServerUrl(syncConfig.serverUrl)) setStep("server");
-    else setStep("intro");
+    if (signedIn) setStep(isSelfApproved(syncStatus) ? "turn-on" : "approval");
+    else if (start === "auto") setStep("question");
+    else setStep("server");
     // Only on open: later status changes are handled by the steps themselves.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const steps = useMemo<Step[]>(() => {
-    if (start === "sign-in") return ["account", "done"];
-    const base: Step[] = ["intro", "server", "account"];
-    if (step === "approval" || isSelfPending(syncStatus)) base.push("approval");
+    if (path === "sign-in") {
+      return step === "approval"
+        ? ["account", "approval", "turn-on", "done"]
+        : step === "turn-on"
+          ? ["account", "turn-on", "done"]
+          : ["account", "done"];
+    }
+    const base: Step[] = start === "auto" ? ["question", "server", "account"] : ["server", "account"];
+    if (step === "approval" || isSelfPending(devices)) base.push("approval");
     base.push("turn-on", "done");
     return base;
-  }, [start, step, syncStatus]);
+  }, [start, path, step, devices]);
 
   const go = (next: Step) => {
     setDirection(steps.indexOf(next) < steps.indexOf(step) ? "backward" : "forward");
@@ -117,30 +148,91 @@ export function SyncSetupWizard({
     onOpenChange(false);
   };
 
-  const afterSignIn = (status: SyncStatus) => {
-    if (start === "sign-in") {
-      go("done");
+  const signInAgain = () => {
+    setPath("sign-in");
+    go("account");
+  };
+
+  const resumed = useRef(false);
+  // Signing in again resumes sync only where it was on: someone who had turned it off is
+  // asked first.
+  const resumes = () => path === "sign-in" && wasOn.current;
+  // Signing in doesn't start sync. False when turning it on would leave recordings with
+  // another account, which the turn-on step says first. Throws if it can't start.
+  const resumeSync = async (): Promise<boolean> => {
+    if (resumed.current) return true;
+    const asksFirst = await syncCommands.accountSwitch().then(
+      (change) => recordingsLeftNotice(change) !== null,
+      () => true,
+    );
+    if (asksFirst) return false;
+    setSyncStatus(await syncCommands.enable());
+    resumed.current = true;
+    return true;
+  };
+  // The new-password step after a recovery can be closed, so sync starts before it.
+  const afterRecovery = async (status: SyncStatus) => {
+    if (!resumes() || isSelfPending(status)) return;
+    try {
+      await resumeSync();
+    } catch (e) {
+      // Tried again, and shown, after the password step.
+      console.warn("[sync] couldn't start after recovery", e);
+    }
+  };
+  const afterSignIn = async (status: SyncStatus) => {
+    // The Relay just answered, so a failed check from the address step ("Use this address
+    // anyway") no longer stands; left in place it would show as unreachable from then on.
+    resetProbe();
+    if (isSelfPending(status)) {
+      go("approval");
       return;
     }
-    go(isSelfPending(status) ? "approval" : "turn-on");
+    if (!resumes()) {
+      // The Relay's list may have failed to load, which says nothing about approval: that
+      // step waits for it.
+      go(isSelfApproved(status) ? "turn-on" : "approval");
+      return;
+    }
+    try {
+      go((await resumeSync()) ? "done" : "turn-on");
+    } catch (e) {
+      setResumeError(errorText(e));
+      go("turn-on");
+    }
   };
 
   let content;
   switch (step) {
-    case "intro":
-      content = <IntroStep onNext={() => go("server")} />;
+    case "question":
+      content = (
+        <QuestionStep
+          onChoose={(chosen) => {
+            setPath(chosen);
+            go("server");
+          }}
+        />
+      );
       break;
     case "server":
       content = (
-        <ServerStep onBack={() => go("intro")} onNext={() => go("account")} />
+        <ServerStep
+          joining={path !== "create"}
+          onBack={start === "auto" ? () => go("question") : undefined}
+          onNext={() => go("account")}
+        />
       );
       break;
     case "account":
       content = (
         <AccountStep
-          reLogin={start === "sign-in"}
-          onBack={start === "sign-in" ? undefined : () => go("server")}
+          key={path}
+          path={path}
+          expired={wasOn.current}
+          onPathChange={setPath}
+          onBack={path === "sign-in" ? undefined : () => go("server")}
           onSignedIn={afterSignIn}
+          onRecovered={afterRecovery}
           onLockChange={setLocked}
         />
       );
@@ -148,42 +240,55 @@ export function SyncSetupWizard({
     case "approval":
       content = (
         <ApprovalStep
+          devices={devices}
           onApproved={() => go("turn-on")}
+          onSignInAgain={signInAgain}
           onCancel={close}
         />
       );
       break;
     case "turn-on":
-      content = <TurnOnStep onDone={() => go("done")} />;
+      content = (
+        <TurnOnStep
+          devices={devices}
+          initialError={resumeError}
+          onSignInAgain={signInAgain}
+          onDone={() => go("done")}
+        />
+      );
       break;
     case "done":
-      content = <DoneStep reLogin={start === "sign-in"} onDone={close} />;
+      content = <DoneStep reLogin={resumes()} onDone={close} />;
       break;
   }
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogPortal>
-        <DialogOverlay className="bg-black/60" />
+        <DialogOverlay className="bg-overlay/60" />
         <DialogPrimitive.Content
-          className="fixed left-[50%] top-[50%] z-50 w-full max-w-md translate-x-[-50%] translate-y-[-50%] border bg-background p-6 shadow-lg sm:rounded-lg duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+          className="fixed left-[50%] top-[50%] z-50 w-full max-h-[calc(100vh-2rem)] max-w-md translate-x-[-50%] translate-y-[-50%] overflow-y-auto overflow-x-hidden border bg-background p-6 shadow-lg sm:rounded-lg duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
           onPointerDownOutside={(e) => {
             if (locked) e.preventDefault();
           }}
           onEscapeKeyDown={(e) => {
             if (locked) e.preventDefault();
           }}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            onClosed?.();
+          }}
         >
           <DialogPrimitive.Title className="sr-only">Set up sync</DialogPrimitive.Title>
           <DialogPrimitive.Description className="sr-only">
-            Connect this device to your sync server and account
+            Connect this device to your Relay and account
           </DialogPrimitive.Description>
           {!locked && (
             <button
               type="button"
               onClick={close}
               aria-label="Close"
-              className="absolute right-3 top-3 rounded-sm opacity-70 transition-opacity hover:opacity-100"
+              className="absolute right-3 top-3 rounded-sm opacity-70 transition-opacity hover:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
             >
               <X className="h-4 w-4" />
             </button>
@@ -191,6 +296,7 @@ export function SyncSetupWizard({
           <ProgressDots current={Math.max(0, steps.indexOf(step))} total={steps.length} />
           <div
             key={step}
+            data-wizard-step={step}
             className={
               direction === "forward"
                 ? "onboarding-slide-forward"
@@ -215,11 +321,24 @@ function StepIcon({ children }: { children: React.ReactNode }) {
   );
 }
 
-function StepHeading({ title, children }: { title: string; children: React.ReactNode }) {
+/** Takes focus when a step arrives with nothing focused in it, so the new step is read out
+ *  and Tab starts from its top. */
+function StepHeading({ title, children }: { title: string; children?: React.ReactNode }) {
+  const ref = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    const step = ref.current?.closest("[data-wizard-step]");
+    if (!step?.contains(document.activeElement)) ref.current?.focus();
+  }, []);
   return (
     <>
-      <h2 className="mb-0.5 text-lg font-semibold">{title}</h2>
-      <p className="mb-6 text-sm text-muted-foreground">{children}</p>
+      <h2
+        ref={ref}
+        tabIndex={-1}
+        className={`text-lg font-semibold outline-none ${children ? "mb-0.5" : "mb-6"}`}
+      >
+        {title}
+      </h2>
+      {children && <p className="mb-6 text-sm text-pretty text-muted-foreground">{children}</p>}
     </>
   );
 }
@@ -246,7 +365,7 @@ function BackNext({
         </Button>
       )}
       <Button className="flex-1" onClick={onNext} disabled={nextDisabled || busy}>
-        {busy ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : null}
+        {busy ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin motion-reduce:animate-none" /> : null}
         {nextLabel}
         {!busy && <ChevronRight className="ml-1.5 h-4 w-4" />}
       </Button>
@@ -266,51 +385,23 @@ function CodeBlock({
 }) {
   return (
     <div className="rounded-lg border bg-muted/40 p-3 text-center">
-      <p className="mb-1 text-[11px] text-muted-foreground">{label}</p>
+      <p className="mb-1 text-2xs text-muted-foreground">{label}</p>
       <p className="font-mono text-base tracking-wide">{code}</p>
-      {footnote && <p className="mt-1.5 text-[11px] text-muted-foreground">{footnote}</p>}
+      {footnote && <p className="mt-1.5 text-2xs text-muted-foreground">{footnote}</p>}
     </div>
   );
 }
 
-function ErrorLine({ error }: { error: string | null }) {
-  if (!error) return null;
+// --- Question ----------------------------------------------------------------------
+
+function QuestionStep({ onChoose }: { onChoose: (path: SetupPath) => void }) {
   return (
-    <Alert variant="destructive">
-      <ShieldAlert className="h-4 w-4" />
-      <AlertDescription>{error}</AlertDescription>
-    </Alert>
-  );
-}
-
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-// --- Intro -------------------------------------------------------------------------
-
-function IntroStep({ onNext }: { onNext: () => void }) {
-  return (
-    <div className="flex flex-col items-center text-center">
-      <DevicesIllustration className="mb-5" />
-      <h2 className="mb-0.5 text-xl font-semibold">Your notes on every device</h2>
-      <p className="mb-6 text-sm text-muted-foreground">
-        Record on one device, read and edit on another. Everything is encrypted
-        here before it leaves, so the server you run only ever holds scrambled
-        data.
-      </p>
-      <div className="mb-8 flex items-center gap-3 text-[11px] text-muted-foreground">
-        <span className="flex items-center gap-1">
-          <ShieldCheck className="h-3 w-3 text-primary" />
-          End-to-end encrypted
-        </span>
-        <span aria-hidden>·</span>
-        <span>Self-hosted</span>
-        <span aria-hidden>·</span>
-        <span>Open source</span>
+    <div className="flex flex-col">
+      <DevicesIllustration className="mb-5 self-start" />
+      <StepHeading title={SETUP_QUESTION} />
+      <div className="divide-y overflow-clip rounded-lg border bg-card px-4">
+        <SetupChoices onChoose={onChoose} />
       </div>
-      <Button className="w-full" onClick={onNext}>
-        Get started
-        <ChevronRight className="ml-1.5 h-4 w-4" />
-      </Button>
     </div>
   );
 }
@@ -318,9 +409,17 @@ function IntroStep({ onNext }: { onNext: () => void }) {
 // --- Server ------------------------------------------------------------------------
 
 /** One field. A probe runs when the field settles (blur, paste, Enter) and when you
- *  press Continue; a successful probe saves the address. Failures show the server's
- *  verbatim reason with a "Use anyway" escape hatch. */
-function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void }) {
+ *  press Continue; a successful probe saves the address. Failures show the reason with a
+ *  "Use anyway" escape hatch. */
+function ServerStep({
+  joining,
+  onBack,
+  onNext,
+}: {
+  joining: boolean;
+  onBack?: () => void;
+  onNext: () => void;
+}) {
   const savedUrl = useAppStore((s) => s.syncConfig.serverUrl);
   const relayConn = useAppStore((s) => s.relayConn);
   const probeRelay = useAppStore((s) => s.probeRelay);
@@ -340,6 +439,8 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
     relayConn.kind === "not-a-relay";
   // A saved, unedited address that has not been probed this visit is still good to go.
   const ready = valid && !testing && (ok || usedAnyway || (!dirty && !failed));
+  // Not while typing: every address starts out looking like another computer's.
+  const unencrypted = (!dirty || ok || failed) && isUnencryptedServerUrl(url);
 
   const probedThisEdit = useRef(false);
   const pendingPaste = useRef(false);
@@ -379,14 +480,20 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
       <StepIcon>
         <Server />
       </StepIcon>
-      <StepHeading title="Where should your devices meet?">
-        Enter the address of the sync server you host. It stores only encrypted
-        data and never sees your notes.
+      <StepHeading title="Connect to your Relay">
+        {joining ? (
+          "On your other device, open Settings > Sync and choose Add device. It shows the address and email to use here."
+        ) : (
+          <>
+            A Relay is a small server you run that passes changes between your devices.{" "}
+            <SelfHostingLink />
+          </>
+        )}
       </StepHeading>
 
       <div className="space-y-2">
         <Label htmlFor="wizard-server-url" className="text-xs text-muted-foreground">
-          Server address
+          Relay address
         </Label>
         <Input
           id="wizard-server-url"
@@ -401,10 +508,10 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
           placeholder="https://sync.example.com"
           className="h-9"
         />
-        <div className="min-h-5 text-[11px]">
+        <div className="min-h-5 text-2xs">
           {testing && (
             <p className="flex items-center gap-1.5 text-muted-foreground">
-              <Loader2 className="h-3 w-3 animate-spin" />
+              <Loader2 className="h-3 w-3 animate-spin motion-reduce:animate-none" />
               Checking…
             </p>
           )}
@@ -413,24 +520,25 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
               className="flex items-center gap-1.5 text-muted-foreground"
               title={`Engine v${relayConn.engineVersion} · protocol v${relayConn.protocolVersion}`}
             >
-              <Check className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <Check className="h-3.5 w-3.5 text-foreground" />
               Connected · {relayConn.latencyMs} ms
               {relayConn.versionAdvisory &&
                 ` · needs YapStack ${relayConn.versionAdvisory.minClientVersion} or newer`}
             </p>
           )}
           {failed && (
-            <div className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/5 p-2.5">
-              <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+            <div className="space-y-1 rounded-md border border-destructive/30 bg-destructive/5 p-2.5">
+              <p className="text-xs font-medium text-destructive">
                 {relayConn.kind === "tls-error"
                   ? "Certificate problem"
                   : relayConn.kind === "not-a-relay"
-                    ? "That isn't a YapStack sync server"
-                    : "Can't reach that server"}
+                    ? "That isn't a YapStack Relay"
+                    : "Can't reach that Relay"}
               </p>
               <p role="alert" className="break-words text-muted-foreground">
-                {relayConn.raw}
+                {describeSyncError(relayConn.raw).reason}
               </p>
+              <RawDetails details={relayConn.raw} />
               {!usedAnyway && (
                 <button
                   type="button"
@@ -443,12 +551,14 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
             </div>
           )}
         </div>
+        {unencrypted && (
+          <p className="flex items-start gap-1.5 text-2xs text-foreground">
+            <ShieldAlert className="mt-px h-3.5 w-3.5 shrink-0" />
+            Others on the network can read your sign-in details over http://, so use https:// if
+            you can.
+          </p>
+        )}
       </div>
-
-      <p className="mt-2 text-[11px] text-muted-foreground">
-        Don't have a server yet? Running one takes a few minutes — see{" "}
-        <span className="font-medium text-foreground">docs/self-hosting.md</span>.
-      </p>
 
       <BackNext onBack={onBack} onNext={next} nextDisabled={!valid} busy={testing} />
     </div>
@@ -457,25 +567,31 @@ function ServerStep({ onBack, onNext }: { onBack: () => void; onNext: () => void
 
 // --- Account -----------------------------------------------------------------------
 
-type AccountMode = "sign-in" | "create";
 type SignInPhase = "email" | "password" | "recovery" | "salt-mismatch" | "set-password";
 type CreatePhase = "credentials" | "recovery" | "confirm";
 
 /**
- * Sign in or create an account on the chosen server. Sign-in is the two-round login
+ * Sign in or create an account on the chosen server, by `path`; a link switches between
+ * the two for someone who answered the first question the other way. Sign-in is the two-round login
  * (CRYPTO_SPEC §3.2): email → salt, then password; a salt mismatch for a known device
  * HARD-STOPS (§3.2 C3). "Forgot" pivots to recovery-code entry (§6). Create forces the
  * recovery code to be copied, acknowledged and re-typed before it can finish (§6.1).
  */
 function AccountStep({
-  reLogin,
+  path,
+  expired,
+  onPathChange,
   onBack,
   onSignedIn,
+  onRecovered,
   onLockChange,
 }: {
-  reLogin: boolean;
+  path: SetupPath | "sign-in";
+  expired: boolean;
+  onPathChange: (path: SetupPath) => void;
   onBack?: () => void;
-  onSignedIn: (status: SyncStatus) => void;
+  onSignedIn: (status: SyncStatus) => Promise<void>;
+  onRecovered: (status: SyncStatus) => Promise<void>;
   onLockChange: (locked: boolean) => void;
 }) {
   const serverUrl = useAppStore((s) => s.syncConfig.serverUrl);
@@ -483,8 +599,9 @@ function AccountStep({
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
   const refreshSyncStatus = useAppStore((s) => s.refreshSyncStatus);
 
-  const [mode, setMode] = useState<AccountMode>("sign-in");
-  const [email, setEmail] = useState(reLogin ? (savedEmail ?? "") : "");
+  const reLogin = path === "sign-in";
+  const mode = path === "create" ? "create" : "sign-in";
+  const [email, setEmail] = useState(path === "create" ? "" : (savedEmail ?? ""));
   const [password, setPassword] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
   const [recoveryCode, setRecoveryCode] = useState("");
@@ -494,7 +611,9 @@ function AccountStep({
   const [newPw, setNewPw] = useState("");
   const [newPw2, setNewPw2] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ title: string; reason: string; refused?: string } | null>(
+    null,
+  );
 
   const [signInPhase, setSignInPhase] = useState<SignInPhase>("email");
   const [createPhase, setCreatePhase] = useState<CreatePhase>("credentials");
@@ -505,23 +624,13 @@ function AccountStep({
 
   const emailValid = /.+@.+\..+/.test(email);
 
-  const switchMode = (next: AccountMode) => {
-    if (busy || result) return;
-    setMode(next);
-    setError(null);
-    setPassword("");
-    setConfirmPw("");
-    setSignInPhase("email");
-    setCreatePhase("credentials");
-  };
-
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (failure: string, fn: () => Promise<void>, refused?: string) => {
     setBusy(true);
     setError(null);
     try {
       await fn();
     } catch (e) {
-      setError(errText(e));
+      setError({ title: failure, reason: errorText(e), refused });
     } finally {
       setBusy(false);
     }
@@ -529,7 +638,7 @@ function AccountStep({
 
   // --- sign in ---
   const begin = () =>
-    run(async () => {
+    run("Couldn't start signing in", async () => {
       const res = await syncCommands.loginBegin(serverUrl, email);
       if (res.saltMismatch) {
         // A security signal, not a retryable error — do not proceed.
@@ -539,38 +648,62 @@ function AccountStep({
       setSignInPhase("password");
     });
   const finish = () =>
-    run(async () => {
+    run("Couldn't sign in", async () => {
       const status = await syncCommands.loginFinish(password);
       setSyncStatus(status);
-      onSignedIn(status);
+      await onSignedIn(status);
     });
   const recover = () =>
-    run(async () => {
+    run("Couldn't sign in with that code", async () => {
       const status = await syncCommands.recover(serverUrl, email, recoveryCode);
       setSyncStatus(status);
-      toast.success("Recovered — you're signed in on this device.");
       // The forgotten password still works until it is changed; offer that now, while
       // the relay's 15-minute recovery window waives the current-password check.
       setRecoveredStatus(status);
+      await onRecovered(status);
       setSignInPhase("set-password");
+    }, "The email or recovery code is wrong.");
+  // The server was set up again from nothing: forget what this device knew, then sign in.
+  const forgetAndBegin = () =>
+    run("Couldn't start signing in", async () => {
+      await syncCommands.forgetAccount(serverUrl, email);
+      const res = await syncCommands.loginBegin(serverUrl, email);
+      setSignInPhase(res.saltMismatch ? "salt-mismatch" : "password");
+    });
+  // The person says the server was restored: take the list the sign-in was refused for.
+  const acceptDeviceList = (bringBackRemoved: boolean) =>
+    run("Couldn't sign in", async () => {
+      await syncCommands.acceptDeviceList(bringBackRemoved);
+      if (signInPhase === "recovery") {
+        const status = await syncCommands.recover(serverUrl, email, recoveryCode);
+        setSyncStatus(status);
+        setRecoveredStatus(status);
+        await onRecovered(status);
+        setSignInPhase("set-password");
+      } else {
+        const status = await syncCommands.loginFinish(password);
+        setSyncStatus(status);
+        await onSignedIn(status);
+      }
     });
   const newPwValid = newPw.length >= 8 && newPw === newPw2;
   const setNewPassword = () =>
-    run(async () => {
+    run("Couldn't change your password", async () => {
       await syncCommands.changePassword(null, newPw);
       toast.success("Password changed.");
-      if (recoveredStatus) onSignedIn(recoveredStatus);
+      if (recoveredStatus) await onSignedIn(recoveredStatus);
     });
-  const keepOldPassword = () => {
-    if (recoveredStatus) onSignedIn(recoveredStatus);
-  };
+  const keepOldPassword = () =>
+    run("Couldn't continue", async () => {
+      if (recoveredStatus) await onSignedIn(recoveredStatus);
+    });
 
   // --- create ---
   const passwordLongEnough = password.length >= 8;
   const passwordsMatch = password === confirmPw;
   const credentialsValid = emailValid && passwordLongEnough && passwordsMatch;
   const create = () =>
-    run(async () => {
+    run("Couldn't create the account", async () => {
       const res = await syncCommands.signup({ serverUrl, email, password });
       setResult(res);
       setCreatePhase("recovery");
@@ -581,19 +714,18 @@ function AccountStep({
     try {
       await navigator.clipboard.writeText(result.recoveryCode);
       setCopied(true);
-      toast.success("Recovery code copied.");
     } catch {
-      toast.error("Could not copy — please write it down instead.");
+      toast.error("Couldn't copy. Write it down instead.");
     }
   };
   const confirmMatches =
     !!result && normalizeCode(confirmEntry) === normalizeCode(result.recoveryCode);
   const finishCreate = () =>
-    run(async () => {
+    run("Couldn't finish", async () => {
       await refreshSyncStatus();
       onLockChange(false);
       const status = useAppStore.getState().syncStatus;
-      if (status) onSignedIn(status);
+      if (status) await onSignedIn(status);
     });
 
   // --- render ---
@@ -604,8 +736,7 @@ function AccountStep({
           <KeyRound />
         </StepIcon>
         <StepHeading title="Set a new password">
-          You're back in. The old password still works until you change it, so
-          choose a new one now — or keep it if you remember it.
+          You're back in. Choose a new password, or keep your current one.
         </StepHeading>
         <div className="space-y-3">
           <div className="space-y-1.5">
@@ -636,17 +767,17 @@ function AccountStep({
               className="h-9"
             />
             {newPw && newPw.length < 8 && (
-              <p className="text-[11px] text-muted-foreground">At least 8 characters.</p>
+              <p className="text-2xs text-muted-foreground">At least 8 characters.</p>
             )}
             {newPw2 && newPw !== newPw2 && (
-              <p className="text-[11px] text-destructive">Passwords don't match.</p>
+              <p className="text-2xs text-destructive">Passwords don't match.</p>
             )}
           </div>
-          <ErrorLine error={error} />
+          <ActionError title={error?.title ?? ""} reason={error?.reason ?? null} />
         </div>
         <div className="mt-auto space-y-2 pt-4">
           <Button className="w-full" disabled={!newPwValid || busy} onClick={setNewPassword}>
-            {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+            {busy && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />}
             Change password
           </Button>
           <Button variant="ghost" className="w-full" disabled={busy} onClick={keepOldPassword}>
@@ -664,14 +795,18 @@ function AccountStep({
           <ShieldAlert />
         </StepIcon>
         <StepHeading title="Stopped for your safety">
-          The server returned a different encryption salt than this device has
+          The Relay returned a different encryption salt than this device has
           seen before for this account. That can mean a compromised or
-          misconfigured server. Don't enter your password — check the server
+          misconfigured Relay. Don't enter your password — check the Relay
           address and contact whoever runs it.
         </StepHeading>
-        <Button variant="outline" className="w-full" onClick={() => setSignInPhase("email")}>
-          Back
-        </Button>
+        <div className="space-y-2">
+          <Button variant="outline" className="w-full" onClick={() => setSignInPhase("email")}>
+            Back
+          </Button>
+          <ForgetAccount busy={busy} onForget={forgetAndBegin} />
+          <ActionError title={error?.title ?? ""} reason={error?.reason ?? null} />
+        </div>
       </div>
     );
   }
@@ -684,7 +819,7 @@ function AccountStep({
         </StepIcon>
         <StepHeading title="Save your recovery code">
           This is the only way back in if you forget your password. There is no
-          reset — not even by the server.
+          reset.
         </StepHeading>
         <div className="space-y-3">
           <CodeBlock label="Recovery code" code={formatRecoveryCode(result.recoveryCode)} />
@@ -721,9 +856,7 @@ function AccountStep({
         <StepIcon>
           <KeyRound />
         </StepIcon>
-        <StepHeading title="Type it back to confirm">
-          Re-enter the recovery code so we know you saved it correctly.
-        </StepHeading>
+        <StepHeading title="Type it back to confirm" />
         <div className="space-y-2">
           <Input
             autoFocus
@@ -734,7 +867,7 @@ function AccountStep({
             className="h-9 font-mono"
           />
           {confirmEntry && !confirmMatches && (
-            <p className="text-[11px] text-destructive">
+            <p className="text-2xs text-destructive">
               That doesn't match. Check the code and try again.
             </p>
           )}
@@ -755,32 +888,15 @@ function AccountStep({
       <StepIcon>
         <ShieldCheck />
       </StepIcon>
-      <StepHeading title={reLogin ? "Sign in again" : "Your account"}>
+      <StepHeading
+        title={reLogin ? "Sign in again" : mode === "create" ? "Create your account" : "Sign in"}
+      >
         {reLogin
-          ? "Your sign-in expired. Enter your password to keep syncing."
-          : "Your password protects your encryption key, so it can't be reset — only recovered with a recovery code."}
+          ? expired && "Your sign-in expired. Enter your password to keep syncing."
+          : mode === "create"
+            ? "You'll use it to add your other devices."
+            : "Use the same account as on your other device."}
       </StepHeading>
-
-      {!reLogin && (
-        <div role="tablist" aria-label="Account" className="mb-4 flex gap-1 rounded-md bg-muted p-0.5">
-          {(["sign-in", "create"] as AccountMode[]).map((m) => (
-            <button
-              key={m}
-              type="button"
-              role="tab"
-              aria-selected={mode === m}
-              onClick={() => switchMode(m)}
-              className={`flex-1 rounded px-2 py-1 text-xs transition-colors ${
-                mode === m
-                  ? "bg-background font-medium text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {m === "sign-in" ? "Sign in" : "Create account"}
-            </button>
-          ))}
-        </div>
-      )}
 
       {mode === "sign-in" ? (
         <div className="space-y-3">
@@ -819,7 +935,7 @@ function AccountStep({
               />
               <button
                 type="button"
-                className="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                className="text-2xs text-muted-foreground underline-offset-2 hover:underline"
                 onClick={() => {
                   setSignInPhase("recovery");
                   setError(null);
@@ -845,13 +961,22 @@ function AccountStep({
                 }
                 className="h-9 font-mono"
               />
-              <p className="text-[11px] text-muted-foreground">
+              <p className="text-2xs text-muted-foreground">
                 The code you saved when you created the account. Your password
                 stays the same afterwards.
               </p>
             </div>
           )}
-          <ErrorLine error={error} />
+          <ActionError
+            title={error?.title ?? ""}
+            reason={error?.reason ?? null}
+            refused={error?.refused}
+          />
+          <DeviceListRefused
+            error={error?.reason ?? null}
+            busy={busy}
+            onAccept={acceptDeviceList}
+          />
         </div>
       ) : (
         <div className="space-y-3">
@@ -882,7 +1007,7 @@ function AccountStep({
               className="h-9"
             />
             <p
-              className={`text-[11px] ${
+              className={`text-2xs ${
                 password && !passwordLongEnough ? "text-destructive" : "text-muted-foreground"
               }`}
             >
@@ -903,10 +1028,14 @@ function AccountStep({
               className="h-9"
             />
             {confirmPw && !passwordsMatch && (
-              <p className="text-[11px] text-destructive">Passwords don't match.</p>
+              <p className="text-2xs text-destructive">Passwords don't match.</p>
             )}
           </div>
-          <ErrorLine error={error} />
+          <ActionError
+            title={error?.title ?? ""}
+            reason={error?.reason ?? null}
+            refused={error?.refused}
+          />
         </div>
       )}
 
@@ -940,78 +1069,137 @@ function AccountStep({
           busy={busy}
         />
       )}
+      {!reLogin && (mode === "create" || signInPhase === "email") && (
+        <p className="mt-4 text-center text-xs/4 text-muted-foreground">
+          {mode === "create" ? "Already have an account?" : "Don't have an account?"}{" "}
+          <button
+            type="button"
+            disabled={busy}
+            className="rounded-sm text-foreground underline underline-offset-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            onClick={() => onPathChange(mode === "create" ? "join" : "create")}
+          >
+            {mode === "create" ? "Sign in" : "Create one"}
+          </button>
+        </p>
+      )}
     </div>
   );
+}
+
+/** Signing in again helps where the Relay turned this device's sign-in down. */
+function needsSignIn(raw: string): boolean {
+  const { kind } = describeSyncError(raw);
+  return kind === "expired" || kind === "auth";
 }
 
 // --- Approval ----------------------------------------------------------------------
 
 /**
- * The joining device's side of the approval ceremony (§7.5). Shows this device's code
+ * The joining device's side of the approval ceremony (§7.5). Until the Relay has listed this
+ * device it only says that it's checking. Shows this device's code
  * and the security code the approver's dialog shows (§7.5.4), names the device that can
  * approve, and polls until the approval lands.
  */
 function ApprovalStep({
+  devices,
   onApproved,
+  onSignInAgain,
   onCancel,
 }: {
+  devices: KnownDevices;
   onApproved: () => void;
+  onSignInAgain: () => void;
   onCancel: () => void;
 }) {
   const syncStatus = useAppStore((s) => s.syncStatus);
   const refreshSyncStatus = useAppStore((s) => s.refreshSyncStatus);
 
-  const pending = isSelfPending(syncStatus);
+  // Only the Relay's list says so. While it can't be read the list is empty, which is not an
+  // approval.
+  const approved = isSelfApproved(syncStatus);
+  const waiting = isSelfPending(devices);
+  // The check worked and this device isn't on the account, so waiting won't end.
+  const notListed =
+    !!syncStatus?.email &&
+    (!!syncStatus.removed || (!syncStatus.lastError && !syncStatus.roster.some((d) => d.isSelf)));
+  const checkFailed = !approved && !isSelfPending(syncStatus) ? syncStatus?.lastError : null;
   useEffect(() => {
-    if (!pending) {
+    if (approved) {
       onApproved();
       return;
     }
     const id = window.setInterval(() => void refreshSyncStatus(), APPROVAL_POLL_MS);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending, refreshSyncStatus]);
+  }, [approved, refreshSyncStatus]);
 
-  const approvers = (syncStatus?.roster ?? []).filter((d) => !d.isSelf && !d.pending);
-  const named = approvers.map((d) => d.label).filter((l): l is string => !!l);
+  if (notListed) {
+    return (
+      <div className="flex flex-col">
+        <StepIcon>
+          <Hourglass />
+        </StepIcon>
+        <StepHeading title="Can't finish setup" />
+        <p role="alert" className="text-sm text-pretty text-muted-foreground">
+          Your Relay doesn't list this device. Sign out, then sign in again.
+        </p>
+        <div className="mt-auto flex pt-4">
+          <Button variant="outline" className="flex-1" onClick={onCancel}>
+            Close
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col">
       <StepIcon>
         <Hourglass />
       </StepIcon>
-      <StepHeading title="Approve this device">
-        {approvers.length === 0
-          ? "No other approved device is on this account yet, so nothing can approve this one. Open YapStack on a device you've used with this account before."
-          : `On ${
-              named.length > 0 ? named.join(" or ") : "a device that's already signed in"
-            }, open Settings → Sync and review the request. Sync starts here the moment it's approved.`}
+      <StepHeading title={waiting ? "Approve this device" : "Checking this device"}>
+        {waiting
+          ? approvalInstruction(devices)
+          : "Sync can be turned on once your Relay confirms this device is approved."}
       </StepHeading>
       <div className="space-y-3">
-        <CodeBlock
-          label="This device"
-          code={
-            syncStatus?.deviceFingerprint
-              ? formatFingerprint(syncStatus.deviceFingerprint)
-              : "—"
-          }
-          footnote={formatSecurityCode(
-            syncStatus?.rosterFingerprint ?? null,
-            syncStatus?.vaultKeyEpoch ?? null,
-          )}
-        />
-        <p className="text-[11px] text-muted-foreground">
-          The approving device shows the same codes. If either differs, don't approve.
-        </p>
-        <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          Waiting — this continues by itself once approved.
-        </p>
+        {waiting && (
+          <>
+            <CodeBlock
+              label="This device"
+              code={
+                syncStatus?.deviceFingerprint
+                  ? formatFingerprint(syncStatus.deviceFingerprint)
+                  : "—"
+              }
+              footnote={formatSecurityCode(
+                syncStatus?.rosterFingerprint ?? null,
+                syncStatus?.vaultKeyEpoch ?? null,
+              )}
+            />
+            <p className="text-xs/4 text-muted-foreground">
+              The other device shows the same codes. If either differs, don't approve.
+            </p>
+          </>
+        )}
+        {checkFailed ? (
+          <ActionError title="Couldn't check for the approval" reason={checkFailed} />
+        ) : (
+          <p className="flex items-center gap-1.5 text-xs/4 text-muted-foreground">
+            <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
+            {waiting ? "This continues by itself once it's approved." : "Asking your Relay."}
+          </p>
+        )}
       </div>
-      <div className="mt-auto pt-4">
-        <Button variant="outline" className="w-full" onClick={onCancel}>
+      <div className="mt-auto flex gap-2 pt-4">
+        <Button variant="outline" className="flex-1" onClick={onCancel}>
           Finish later
         </Button>
+        {checkFailed && needsSignIn(checkFailed) && (
+          <Button className="flex-1" onClick={onSignInAgain}>
+            Sign in again
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -1019,13 +1207,40 @@ function ApprovalStep({
 
 // --- Turn on -----------------------------------------------------------------------
 
-function TurnOnStep({ onDone }: { onDone: () => void }) {
-  const syncStatus = useAppStore((s) => s.syncStatus);
+function TurnOnStep({
+  devices,
+  initialError,
+  onSignInAgain,
+  onDone,
+}: {
+  devices: KnownDevices;
+  initialError: string | null;
+  onSignInAgain: () => void;
+  onDone: () => void;
+}) {
   const setSyncStatus = useAppStore((s) => s.setSyncStatus);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(initialError);
 
-  const hasPeers = (syncStatus?.roster ?? []).some((d) => !d.isSelf && !d.pending);
+  // Turning on sync is what switches accounts, so it waits until this is known.
+  const [checking, setChecking] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    syncCommands
+      .accountSwitch()
+      .then((change) => current && setNotice(recordingsLeftNotice(change)))
+      .catch((e) => {
+        console.warn("[sync] couldn't check for an account switch", e);
+        if (current) setNotice(SWITCH_UNKNOWN_NOTICE);
+      })
+      .finally(() => current && setChecking(false));
+    return () => {
+      current = false;
+    };
+  }, []);
+
+  const hasPeers = devices.roster.some((d) => !d.isSelf && !d.pending);
 
   const enable = async () => {
     setBusy(true);
@@ -1035,8 +1250,7 @@ function TurnOnStep({ onDone }: { onDone: () => void }) {
       setSyncStatus(status);
       onDone();
     } catch (e) {
-      // Surface verbatim — do not fall back.
-      setError(errText(e));
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -1050,15 +1264,21 @@ function TurnOnStep({ onDone }: { onDone: () => void }) {
       <StepHeading title="Turn on sync">
         {hasPeers
           ? "Notes and recordings from your other devices download here, and anything already on this device is merged in."
-          : "This library is prepared for sync and uploaded to your server, encrypted on this device."}{" "}
+          : "This library is uploaded to your Relay."}{" "}
         A full backup of your library is kept first.
       </StepHeading>
-      <ErrorLine error={error} />
-      <div className="mt-auto pt-4">
-        <Button className="w-full" onClick={enable} disabled={busy}>
+      {notice && <Notice tone="neutral" title={notice} />}
+      <ActionError title="Couldn't turn on sync" reason={error} />
+      <div className="mt-auto space-y-2 pt-4">
+        {error && !busy && needsSignIn(error) && (
+          <Button variant="outline" className="w-full" onClick={onSignInAgain}>
+            Sign in again
+          </Button>
+        )}
+        <Button className="w-full" onClick={enable} disabled={busy || checking}>
           {busy ? (
             <>
-              <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+              <Loader2 className="mr-1.5 h-4 w-4 animate-spin motion-reduce:animate-none" />
               Preparing your library…
             </>
           ) : (
@@ -1080,16 +1300,13 @@ function DoneStep({ reLogin, onDone }: { reLogin: boolean; onDone: () => void })
       <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">
         <Check className="h-6 w-6 text-primary" />
       </div>
-      <h2 className="mb-0.5 text-lg font-semibold">
-        {reLogin ? "You're signed in" : "Sync is on"}
-      </h2>
-      <p className="mb-6 text-sm text-muted-foreground">
+      <StepHeading title={reLogin ? "You're signed in" : "Sync is on"}>
         {reLogin
           ? "Syncing picks up where it left off."
           : peers > 0
             ? `This device now keeps in step with your ${peers === 1 ? "other device" : `${peers} other devices`}.`
-            : "To add another device, sign in with the same account there — you'll approve it from here."}
-      </p>
+            : "Choose Add device on the Sync page to add another."}
+      </StepHeading>
       <Button className="w-full" onClick={onDone}>
         Done
       </Button>
