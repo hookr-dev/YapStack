@@ -477,9 +477,13 @@ fn removed_device(w: &mut World, r: &mut Report) -> Result<(), String> {
         json!({ "fingerprint": fingerprint, "password": "not the password" }),
     );
     r.check(
-        ensure(wrong == Err("The password is incorrect.".into()), || {
-            format!("{wrong:?}")
-        }),
+        // The second is #321's wording.
+        ensure(
+            ["The password is incorrect.", "That password is wrong."]
+                .iter()
+                .any(|text| wrong == Err(text.to_string())),
+            || format!("{wrong:?}"),
+        ),
         "removing a device needs the password",
     );
     w.on(a).call(
