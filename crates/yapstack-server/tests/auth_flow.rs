@@ -1965,6 +1965,19 @@ async fn login_finish_as(
     auth_key: &str,
     client_id: uuid::Uuid,
 ) -> (String, i64) {
+    let body = login_finish_body(app, email, auth_key, client_id).await;
+    let access = body["access_token"].as_str().unwrap().to_string();
+    // The served roster's counter is the value the client would re-anchor its cache to.
+    let counter = body["device_list"]["counter"].as_i64().unwrap_or(0);
+    (access, counter)
+}
+
+async fn login_finish_body(
+    app: &axum::Router,
+    email: &str,
+    auth_key: &str,
+    client_id: uuid::Uuid,
+) -> Value {
     let pub_b64 = dev_pub_b64(client_id);
     let (nonce, proof) = pop(app, email, client_id).await;
     let resp = post(
@@ -1982,11 +1995,7 @@ async fn login_finish_as(
     )
     .await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let body = body_json(resp).await;
-    let access = body["access_token"].as_str().unwrap().to_string();
-    // The served roster's counter is the value the client would re-anchor its cache to.
-    let counter = body["device_list"]["counter"].as_i64().unwrap_or(0);
-    (access, counter)
+    body_json(resp).await
 }
 
 /// FINDING #1 (historical) — the cached-counter approval deadlock, end to end against a
@@ -2372,5 +2381,261 @@ async fn a_renewal_waits_for_the_user_row_before_it_holds_its_token() {
     assert!(
         free,
         "the renewal held its token row while it waited for the user row"
+    );
+}
+
+// ------------------------------------------- revocation racing sign-in and renewal
+
+/// Wait until `n` sessions are queued, directly or behind one another, on the transaction
+/// `holder` has open.
+async fn wait_until_queued_behind(pool: &sqlx::PgPool, holder: i32, n: i64) {
+    for _ in 0..500 {
+        let (queued,): (i64,) = sqlx::query_as(
+            "WITH RECURSIVE q(pid) AS ( \
+                 SELECT $1::int UNION \
+                 SELECT a.pid FROM pg_stat_activity a JOIN q ON q.pid = ANY(pg_blocking_pids(a.pid)) \
+             ) SELECT count(*) - 1 FROM q",
+        )
+        .bind(holder)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if queued >= n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("never saw {n} sessions queued");
+}
+
+struct Pair {
+    app: axum::Router,
+    pool: sqlx::PgPool,
+    ws: uuid::Uuid,
+    email: String,
+    auth_key: String,
+    salt_enc: [u8; 16],
+    first: uuid::Uuid,
+    first_access: String,
+    first_refresh: String,
+    second: uuid::Uuid,
+    second_refresh: String,
+}
+
+/// An account with two approved devices, each holding a live refresh token.
+async fn two_active_devices() -> Pair {
+    let st = setup().await;
+    let pool = st.pool.clone();
+    let app = build_router(st);
+    let email = format!("kat-{}@example.com", uuid::Uuid::new_v4());
+    let salt_enc = [0x2bu8; 16];
+    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
+    let first = uuid::Uuid::new_v4();
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body_with_client(&email, &salt_enc, &auth_key, first),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let signup = body_json(resp).await;
+    let (second, _) = enroll_pending(&app, &email, &auth_key).await;
+    let first_access = signup["access_token"].as_str().unwrap().to_string();
+    let (roster, sig) = signed_roster(&[0x33u8; 32], 1, 0);
+    let resp = put_auth(
+        &app,
+        "/devices/roster",
+        &first_access,
+        json!({
+            "device_list": roster, "signature": sig, "counter": 1, "vault_key_epoch": 0,
+            "active_devices": [first, second]
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let sign_in = login_finish_body(&app, &email, &auth_key, second).await;
+    Pair {
+        ws: signup["tenant_id"].as_str().unwrap().parse().unwrap(),
+        first_refresh: signup["refresh_token"].as_str().unwrap().to_string(),
+        app,
+        pool,
+        email,
+        auth_key,
+        salt_enc,
+        first,
+        first_access,
+        second,
+        second_refresh: sign_in["refresh_token"].as_str().unwrap().to_string(),
+    }
+}
+
+/// Hold `client`'s refresh rows so a renewal stops part-way, and return the holding backend.
+async fn hold_refresh_rows(
+    p: &Pair,
+    client: uuid::Uuid,
+) -> (sqlx::Transaction<'_, sqlx::Postgres>, i32) {
+    let mut held = yapstack_server::db::begin_tenant_tx(&p.pool, p.ws)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM refresh_tokens WHERE client_id = $1 FOR UPDATE")
+        .bind(client)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(&mut *held)
+        .await
+        .unwrap();
+    (held, pid)
+}
+
+async fn refresh(app: &axum::Router, token: &str) -> axum::response::Response {
+    post(app, "/auth/refresh", json!({ "refresh_token": token })).await
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_renewal_racing_a_removal_leaves_no_usable_session() {
+    let p = two_active_devices().await;
+    let (held, pid) = hold_refresh_rows(&p, p.second).await;
+
+    let renewal = tokio::spawn({
+        let (app, token) = (p.app.clone(), p.second_refresh.clone());
+        async move { refresh(&app, &token).await }
+    });
+    wait_until_queued_behind(&p.pool, pid, 1).await;
+    let (roster, sig) = signed_roster(&[0x33u8; 32], 2, 0);
+    let removal = tokio::spawn({
+        let (app, access) = (p.app.clone(), p.first_access.clone());
+        let body = json!({
+            "device_list": roster, "signature": sig, "counter": 2, "vault_key_epoch": 0,
+            "active_devices": [p.first], "revoked_devices": [p.second],
+            "current_auth_key": p.auth_key
+        });
+        async move { put_auth(&app, "/devices/roster", &access, body).await }
+    });
+    wait_until_queued_behind(&p.pool, pid, 2).await;
+    held.commit().await.unwrap();
+
+    // The renewal was first, so it succeeds; the removal then has to catch its new token.
+    let renewed = renewal.await.unwrap();
+    assert_eq!(renewed.status(), StatusCode::OK);
+    let renewed = body_json(renewed).await["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(removal.await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        refresh(&p.app, &renewed).await.status(),
+        StatusCode::UNAUTHORIZED,
+        "the token renewed during the removal must be dead"
+    );
+    // A token that outlived a removal on an earlier relay version is refused as well.
+    let mut tx = yapstack_server::db::begin_tenant_tx(&p.pool, p.ws)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE refresh_tokens SET revoked = false WHERE client_id = $1")
+        .bind(p.second)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        refresh(&p.app, &renewed).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        refresh(&p.app, &p.first_refresh).await.status(),
+        StatusCode::OK,
+        "the remaining device stays signed in"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_renewal_racing_a_password_change_leaves_no_usable_session() {
+    let p = two_active_devices().await;
+    let (held, pid) = hold_refresh_rows(&p, p.second).await;
+
+    let renewal = tokio::spawn({
+        let (app, token) = (p.app.clone(), p.second_refresh.clone());
+        async move { refresh(&app, &token).await }
+    });
+    wait_until_queued_behind(&p.pool, pid, 1).await;
+    let change = tokio::spawn({
+        let (app, access) = (p.app.clone(), p.first_access.clone());
+        let body = json!({
+            "current_auth_key": p.auth_key,
+            "auth_key": client_auth_key("new horse battery staple", &p.salt_enc),
+            "wrapped_vault_key_password": B64.encode([0x02u8; 105])
+        });
+        async move { put_auth(&app, "/auth/password", &access, body).await }
+    });
+    wait_until_queued_behind(&p.pool, pid, 2).await;
+    held.commit().await.unwrap();
+
+    let renewed = renewal.await.unwrap();
+    assert_eq!(renewed.status(), StatusCode::OK);
+    let renewed = body_json(renewed).await["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(change.await.unwrap().status(), StatusCode::OK);
+    assert_eq!(
+        refresh(&p.app, &renewed).await.status(),
+        StatusCode::UNAUTHORIZED,
+        "the token renewed during the change must be dead"
+    );
+    assert_eq!(
+        refresh(&p.app, &p.first_refresh).await.status(),
+        StatusCode::OK,
+        "the device that changed the password stays signed in"
+    );
+}
+
+/// The old password is checked, then the password changes before the session is issued.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn an_old_password_sign_in_racing_a_change_is_refused() {
+    let p = two_active_devices().await;
+
+    // Stand in for the change handler, holding the user row as it does until it commits.
+    let mut change = yapstack_server::db::begin_tenant_tx(&p.pool, p.ws)
+        .await
+        .unwrap();
+    let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(&mut *change)
+        .await
+        .unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE lower(email) = lower($1) FOR UPDATE")
+        .bind(&p.email)
+        .execute(&mut *change)
+        .await
+        .unwrap();
+
+    let sign_in = tokio::spawn({
+        let (app, email, auth_key) = (p.app.clone(), p.email.clone(), p.auth_key.clone());
+        async move {
+            post(
+                &app,
+                "/auth/login/finish",
+                json!({ "email": email, "auth_key": auth_key }),
+            )
+            .await
+        }
+    });
+    wait_until_queued_behind(&p.pool, pid, 1).await;
+    sqlx::query("UPDATE users SET verifier = $2 WHERE lower(email) = lower($1)")
+        .bind(&p.email)
+        .bind([9u8; 32].as_slice())
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    change.commit().await.unwrap();
+
+    assert_eq!(
+        sign_in.await.unwrap().status(),
+        StatusCode::UNAUTHORIZED,
+        "a sign-in with the old password must not outlive the change"
     );
 }

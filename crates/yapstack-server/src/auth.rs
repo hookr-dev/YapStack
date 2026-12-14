@@ -417,6 +417,17 @@ pub async fn login_finish(
 
     let mut tx = db::begin_tenant_tx(&st.pool, row.workspace_id).await?;
 
+    // A password change may have committed since the verifier was read. The lock makes one
+    // still in progress finish first, or wait and then revoke the tokens issued below.
+    let (current_verifier,): (Vec<u8>,) =
+        sqlx::query_as("SELECT verifier FROM users WHERE id = $1 FOR SHARE")
+            .bind(row.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if current_verifier != row.verifier {
+        return Err(AppError::Unauthorized);
+    }
+
     // Fetch the signed roster + its signature for bootstrap (§7.5 step 2).
     let roster: Option<(Value, Vec<u8>)> = fetch_roster(&mut tx, row.workspace_id).await?;
 
@@ -777,13 +788,25 @@ pub async fn refresh(
 
     let mut tx = db::begin_tenant_tx(&st.pool, claims.tenant).await?;
 
-    // The user row first, before the token row. The new token's foreign key takes this lock
-    // anyway; taken later, a renewal would hold its token row and wait for a password change
-    // that holds the user row and waits for the token row.
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE")
+    // A password change locks the user row, and a removal the device row, before revoking
+    // tokens. Taking both first means either the revocation is already visible below, or it
+    // waits for this rotation and revokes the new token too. Always user, device, token.
+    // The user row before the token row also keeps a renewal from deadlocking with a password
+    // change, which holds the user row FOR UPDATE and then revokes tokens.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR SHARE")
         .bind(claims.sub)
         .execute(&mut *tx)
         .await?;
+    let status: Option<(String,)> = sqlx::query_as(
+        "SELECT status FROM devices WHERE workspace_id = $1 AND client_id = $2 FOR SHARE",
+    )
+    .bind(claims.tenant)
+    .bind(claims.client_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if status.is_some_and(|(s,)| s == "revoked") {
+        return Err(AppError::Unauthorized);
+    }
 
     // FOR UPDATE serializes concurrent uses of the SAME token within their txs: the
     // row lock is taken here and held to commit alongside the rotate/revoke below.

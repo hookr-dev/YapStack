@@ -479,7 +479,11 @@ roster membership). Since A10, a password holder can no longer mint a token for 
 
 Access JWT 15 min, refresh JWT 30 days, per-device families with rotation and reuse
 detection (a spent token presented again revokes the family, serialised with `FOR
-UPDATE`). The drain refreshes once on a 401 and proactively when `exp` is within 60 s,
+UPDATE`). A refresh also locks the user and device rows `FOR SHARE` before its token, and is
+refused for a `revoked` device. A password change locks the user row and a removal the
+device row before revoking, so a refresh racing either is refused or has its new token
+revoked with the rest. A password sign-in re-reads the verifier under the same user lock
+before issuing tokens. The drain refreshes once on a 401 and proactively when `exp` is within 60 s,
 persisting the rotated pair **before** using it. A rejected refresh strips the
 credentials but keeps the session record, so the UI lands on "Sign in again" rather
 than "off". Signing in again as the same account keeps sync on if the device is still in
