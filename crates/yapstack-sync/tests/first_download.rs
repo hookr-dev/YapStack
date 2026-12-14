@@ -111,13 +111,15 @@ fn upgrade_time() {
         }
     }
     fill(conn, 5000, 0, 50_000);
-    conn.execute_batch(
-        "UPDATE notes SET content = content || printf('%.20000c', 'x');",
-    )
-    .unwrap();
-    let v34 = yapstack_schema::migrations().into_iter().find(|m| m.version == 34).unwrap();
+    conn.execute_batch("UPDATE notes SET content = content || printf('%.20000c', 'x');")
+        .unwrap();
+    let v34 = yapstack_schema::migrations()
+        .into_iter()
+        .find(|m| m.version == 34)
+        .unwrap();
     let started = Instant::now();
-    conn.execute_batch(&format!("BEGIN; {} COMMIT;", v34.sql)).unwrap();
+    conn.execute_batch(&format!("BEGIN; {} COMMIT;", v34.sql))
+        .unwrap();
     println!(
         "v34 on 5,000 notes of 20 KB, 5,000 titles and 50,000 dictations: {:.2} s",
         started.elapsed().as_secs_f64()

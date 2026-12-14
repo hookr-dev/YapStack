@@ -422,6 +422,53 @@ async fn a_synced_row_is_indexed_once_per_searchable_column() {
             "{fts}: {writes} writes"
         );
     }
+
+    let before = writes("notes_fts");
+    b.conn()
+        .execute_batch("UPDATE notes SET updated_at = 'later' WHERE id = 'n1'")
+        .unwrap();
+    assert_eq!(
+        writes("notes_fts"),
+        before,
+        "saving a note's time reindexed it"
+    );
+}
+
+/// A note moved to another session after its text changed is found under the new session,
+/// here and on a device that receives only the move.
+#[tokio::test]
+async fn a_moved_note_is_found_under_its_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let relay = MockRelay::new();
+    let [a, b] = ["a.db", "b.db"].map(|name| {
+        let db = open(&dir.path().join(name));
+        migrate(db.conn(), 1..=i64::MAX);
+        turn_sync_on(db.conn());
+        db
+    });
+    one_of_each(a.conn(), 1);
+    a.conn()
+        .execute_batch("INSERT INTO sessions (id, title, source) VALUES ('s2', 'Other', 'Mic')")
+        .unwrap();
+    sync(a.conn(), &relay, 1).await;
+    sync(b.conn(), &relay, 2).await;
+
+    a.conn()
+        .execute_batch("UPDATE notes SET content = '<p>penguin</p>' WHERE id = 'n1'")
+        .unwrap();
+    sync(a.conn(), &relay, 1).await;
+    sync(b.conn(), &relay, 2).await;
+    a.conn()
+        .execute_batch("UPDATE notes SET session_id = 's2' WHERE id = 'n1'")
+        .unwrap();
+    sync(a.conn(), &relay, 1).await;
+    sync(b.conn(), &relay, 2).await;
+
+    for db in [&a, &b] {
+        let found = hits(db.conn(), "penguin");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("Some(\"s2\")"), "{found:?}");
+    }
 }
 
 /// Counted in SQLite's own steps, so a busy machine can't fail it.
