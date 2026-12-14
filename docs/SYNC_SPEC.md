@@ -647,7 +647,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /health`, `GET /version` | none | liveness, build digest |
-| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `sign_out: 1` (this relay has `POST /auth/sign-out`), `pairing: 1` (this relay has everything pairing needs: the mailbox, the enrolment permission, the pairing upload, `POST /pair/password` and `POST /auth/pair/finish`), optional `billing_url` — the probe sentinel |
+| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `sign_out: 1` (this relay has `POST /auth/sign-out`), optional `billing_url` — the probe sentinel |
 | `POST /auth/signup` | none; per-IP 5/min; optional `X-YapStack-Invite` | create user + workspace + first device + roster |
 | `POST /auth/login/begin` | none; per-IP 120/min | `salt_enc` or a peppered decoy, plus a single-use 5-minute proof-of-possession nonce (A10) |
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
@@ -718,10 +718,15 @@ A permission ends at its use by the sign-in; when the sign-in that owns it ends 
 still open (sign-out, a reused refresh token); at a password change or a recovery (every row
 of the account); when T or N is removed; and 10 minutes after it opened, or after its
 enrolment. Expired rows are deleted whenever a row of the account is made or used, and
-hourly for every account by `yapstack_sweep_pair_permissions()`, a security-definer function
-the serving role may call. Sign-out and reuse detection delete the open rows after revoking
-the tokens. That is the one place a permission row is taken after a token row; no
-transaction holding a permission row waits for a token row, so it can't deadlock.
+every 5 minutes for every account by `yapstack_sweep_pair_permissions()`, a security-definer
+function the serving role may call, so none stays more than 15 minutes. Sign-out, reuse
+detection and a password change revoke tokens before they delete permissions, and take the
+caller's device row before both. The pairing upload takes every device row of its list before
+the permission; after that it only reads the caller's token row, without locking it. A paired sign-in holds the permission and then only inserts its new tokens, which waits
+for no existing token row. So no two of them wait for each other.
+
+The relay doesn't yet say `pairing` in `/sync/info`, so no app offers it. A later change turns
+it on, together with a much higher relay-wide session limit.
 
 ### 9.2 Schema (migrations 0001–0014)
 

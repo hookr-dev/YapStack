@@ -753,9 +753,7 @@ pub async fn change_password(
     // that made the change is kept, so it does not sign this device out; the same device's
     // other sign-ins end too. A token from an older relay names no sign-in, and then all of
     // the calling device's are kept, as before. A re-authenticated caller's own waiver is
-    // also cleared (a stale stamp never outlives a change). Every pairing permission of the
-    // account ends with them, so an enrolment sent before the change is refused after it.
-    crate::pair::end_all(&mut tx, auth.tenant_id).await?;
+    // also cleared (a stale stamp never outlives a change).
     sqlx::query(
         "UPDATE refresh_tokens SET revoked = true \
          WHERE workspace_id = $1 AND NOT revoked \
@@ -766,6 +764,9 @@ pub async fn change_password(
     .bind(auth.sign_in)
     .execute(&mut *tx)
     .await?;
+    // Every pairing permission of the account ends with them, so an enrolment sent before the
+    // change is refused after it. After the tokens, the order sign-out and reuse detection use.
+    crate::pair::end_all(&mut tx, auth.tenant_id).await?;
     sqlx::query(
         "UPDATE devices SET recovered_at = NULL \
          WHERE workspace_id = $1 AND client_id = $2 AND recovered_at IS NOT NULL",

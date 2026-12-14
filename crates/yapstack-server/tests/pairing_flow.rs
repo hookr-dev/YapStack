@@ -593,7 +593,10 @@ async fn a_device_paired_from_an_approved_one_signs_in_once() {
     let r = Relay::new().await;
     let a = r.signup().await;
     let (_, info) = r.call("GET", "/sync/info", None, None, Value::Null).await;
-    assert_eq!(info["pairing"], 1);
+    assert!(
+        info.get("pairing").is_none(),
+        "not offered until pairing is turned on"
+    );
 
     let n = Uuid::new_v4();
     let p = Pairing::new();
@@ -1627,4 +1630,112 @@ async fn the_message_reader_stops_at_4_kib() {
         "{} chunks read",
         pulled.load(Ordering::SeqCst)
     );
+}
+
+/// The upload takes the devices of its list before the permission, as sign-out and opening a
+/// session take the caller's device before they end one. Otherwise each holds what the other
+/// waits for.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn the_upload_holds_the_devices_before_it_waits_for_the_permission() {
+    let r = Relay::new().await;
+    let a = r.signup().await;
+    let n = Uuid::new_v4();
+    let p = Pairing::new();
+    assert_eq!(a.open(&a.tokens, &p).await, StatusCode::OK);
+    let upload = a.upload_for(a.t, n, p).await;
+    let body = upload.body(upload.proof(a.t, a.tenant));
+    let permission = "SELECT 1 FROM pair_permissions WHERE workspace_id = $1 FOR UPDATE";
+    let (held, pid) = hold(&r.owner, permission, a.tenant).await;
+    let put = a.put(&a.tokens, body);
+    let check = async {
+        wait_for_queue(&r.owner, pid, 1).await;
+        let mut tx = r.owner.begin().await.unwrap();
+        let t_free = sqlx::query("SELECT 1 FROM devices WHERE client_id = $1 FOR SHARE NOWAIT")
+            .bind(a.t)
+            .execute(&mut *tx)
+            .await
+            .is_ok();
+        tx.rollback().await.unwrap();
+        held.rollback().await.unwrap();
+        t_free
+    };
+    let ((status, v), t_free) = tokio::join!(put, check);
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(
+        !t_free,
+        "the upload waited for the permission without T's device row"
+    );
+}
+
+/// A password change revokes the tokens before it ends the permissions, the order sign-out and
+/// reuse detection use. Otherwise it and a reused refresh token each hold what the other waits
+/// for.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_password_change_ends_the_tokens_before_the_permissions() {
+    let r = Relay::new().await;
+    let a = r.signup().await;
+    let (t2, _) = a.second_device().await;
+    let p = Pairing::new();
+    assert_eq!(a.open(&a.tokens, &p).await, StatusCode::OK);
+    let token = "SELECT 1 FROM refresh_tokens WHERE client_id = $1 FOR UPDATE";
+    let (held, pid) = hold(&r.owner, token, t2).await;
+    let change = a.change_password(&a.tokens);
+    let check = async {
+        wait_for_queue(&r.owner, pid, 1).await;
+        let mut tx = r.owner.begin().await.unwrap();
+        let free =
+            sqlx::query("SELECT 1 FROM pair_permissions WHERE workspace_id = $1 FOR UPDATE NOWAIT")
+                .bind(a.tenant)
+                .execute(&mut *tx)
+                .await
+                .is_ok();
+        tx.rollback().await.unwrap();
+        held.rollback().await.unwrap();
+        free
+    };
+    let (changed, free) = tokio::join!(change, check);
+    assert_eq!(changed, StatusCode::OK);
+    assert!(
+        free,
+        "the change held the permissions while it waited for a token"
+    );
+    assert!(r.rows(a.tenant).await.is_empty());
+}
+
+/// A cancel that comes while the upload runs either ends the permission first, and the upload
+/// is refused, or waits for it. It never leaves N approved with no permission for its sign-in.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_cancel_during_the_upload_never_leaves_n_without_its_permission() {
+    let r = Relay::new().await;
+    let a = r.signup().await;
+    let n = Uuid::new_v4();
+    let p = Pairing::new();
+    assert_eq!(a.open(&a.tokens, &p).await, StatusCode::OK);
+    let upload = a.upload_for(a.t, n, p).await;
+    let body = upload.body(upload.proof(a.t, a.tenant));
+    // A cancel that has deleted the row and not yet committed.
+    let mut cancel = r.owner.begin().await.unwrap();
+    let (pid,): (i32,) = sqlx::query_as("SELECT pg_backend_pid()")
+        .fetch_one(&mut *cancel)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM pair_permissions WHERE workspace_id = $1")
+        .bind(a.tenant)
+        .execute(&mut *cancel)
+        .await
+        .unwrap();
+    let put = a.put(&a.tokens, body);
+    let commit = async {
+        wait_for_queue(&r.owner, pid, 1).await;
+        cancel.commit().await.unwrap();
+    };
+    let ((status, v), ()) = tokio::join!(put, commit);
+    assert_eq!(
+        (status, v["code"].as_str()),
+        (StatusCode::CONFLICT, Some("pair_session_ended"))
+    );
+    assert_eq!(r.status(n).await, None);
 }

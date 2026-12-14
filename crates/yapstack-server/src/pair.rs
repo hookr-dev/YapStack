@@ -330,13 +330,14 @@ pub(crate) async fn end_open_of_ended_sign_ins(
     Ok(())
 }
 
-/// Deletes expired permissions of every account at start and then every hour.
+/// Deletes expired permissions of every account at start and then every 5 minutes, so none
+/// stays more than 15 minutes.
 pub fn spawn_sweep(state: &AppState) {
     let pool = state.pool.clone();
     tokio::spawn(async move {
-        let mut hourly = tokio::time::interval(std::time::Duration::from_secs(3600));
+        let mut every = tokio::time::interval(std::time::Duration::from_secs(5 * 60));
         loop {
-            hourly.tick().await;
+            every.tick().await;
             match sqlx::query_scalar::<_, i64>("SELECT yapstack_sweep_pair_permissions()")
                 .fetch_one(&pool)
                 .await

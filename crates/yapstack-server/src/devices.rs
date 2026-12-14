@@ -386,8 +386,20 @@ impl Enrolment {
             .await?;
         }
 
+        // Every device of the new list before the permission, as sign-out and opening a session
+        // take the caller's device row before they end a permission.
+        sqlx::query(
+            "SELECT 1 FROM devices WHERE workspace_id = $1 AND client_id = ANY($2) \
+             ORDER BY client_id FOR NO KEY UPDATE",
+        )
+        .bind(auth.tenant_id)
+        .bind(active_devices)
+        .execute(&mut **tx)
+        .await?;
+
         // The caller's open permission, for the sign-in its token names. A sign-in belongs to
-        // one device, so that is also the device that opened it.
+        // one device, so that is also the device that opened it. Locked, so that a cancel or a
+        // sign-out can't end it between here and the update in `enrolled`.
         let opened_at: Option<(chrono::DateTime<chrono::Utc>,)> = sqlx::query_as(
             "SELECT opened_at FROM pair_permissions \
              WHERE session_id = $1 AND workspace_id = $2 AND state = 'open' \
@@ -416,7 +428,7 @@ impl Enrolment {
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         tenant_id: Uuid,
     ) -> Result<(), AppError> {
-        sqlx::query(
+        let enrolled = sqlx::query(
             "UPDATE pair_permissions \
              SET state = 'enrolled', paired_client_id = $3, handshake_hash = $4, \
                  enrolled_at = now() \
@@ -428,6 +440,10 @@ impl Enrolment {
         .bind(self.handshake_hash.as_slice())
         .execute(&mut **tx)
         .await?;
+        // `admit` holds the row, so it is still there.
+        if enrolled.rows_affected() != 1 {
+            return Err(AppError::Internal("pairing permission gone".into()));
+        }
         crate::pair::delete_expired(tx, tenant_id).await
     }
 }
