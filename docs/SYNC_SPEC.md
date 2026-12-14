@@ -938,7 +938,7 @@ row locked, so a removal either waits for the change or is seen by it.
 The relay doesn't yet say `pairing` in `/sync/info`, so no app offers it. A later change turns
 it on, together with a much higher relay-wide session limit.
 
-### 9.2 Schema (migrations 0001–0017)
+### 9.2 Schema (migrations 0001–0018)
 
 `workspaces`, `users` (verifier, salts, both wraps, recovery verifier), `workspace_members`,
 `devices` (pubkey, label, platform, `status` pending|active|revoked, one-shot `recovery_grant_at`, single-use `recovered_at`, `declined_at` and `request_id` (§5.4), unused `state`

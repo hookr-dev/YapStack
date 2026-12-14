@@ -2689,7 +2689,8 @@ const USER_OF: &str = "SELECT 1 FROM users WHERE id = \
                        (SELECT user_id FROM devices WHERE client_id = $1) FOR UPDATE";
 const DEVICE: &str = "SELECT 1 FROM devices WHERE client_id = $1 FOR UPDATE";
 
-/// The removal commits after the password change has begun, but before it changes anything.
+/// The removal and the removed device's password change arrive together, the removal first.
+/// The change waits for it and is refused.
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
 async fn a_device_being_removed_cannot_still_change_the_password() {
@@ -2697,26 +2698,35 @@ async fn a_device_being_removed_cannot_still_change_the_password() {
     let second_access = login_finish_as(&p.app, &p.email, &p.auth_key, p.second)
         .await
         .0;
+    // A roster upload takes the user row first too (CRYPTO_SPEC §15.8), so the removal and
+    // the change meet there: the removal in front, the change behind it.
     let (held, pid) = p.hold(USER_OF, p.first).await;
     let removal = async {
-        wait_until_queued_behind(&p.pool, pid, 1).await;
         let (roster, sig) = signed_roster(&[0x33u8; 32], 2, 0);
         let body = json!({
             "device_list": roster, "signature": sig, "counter": 2, "vault_key_epoch": 0,
             "active_devices": [p.first], "revoked_devices": [p.second],
             "current_auth_key": p.auth_key
         });
-        let resp = put_auth(&p.app, "/devices/roster", &p.first_access, body).await;
-        assert_eq!(resp.status(), StatusCode::OK);
+        put_auth(&p.app, "/devices/roster", &p.first_access, body)
+            .await
+            .status()
+    };
+    let change = async {
+        wait_until_queued_behind(&p.pool, pid, 1).await;
+        p.change_password(&second_access).await
+    };
+    let release = async {
+        wait_until_queued_behind(&p.pool, pid, 2).await;
         held.commit().await.unwrap();
     };
-    // With the check before the lock, the removal queues behind the waiting change and
-    // neither moves again, so fail rather than wait for ever.
-    let (changed, ()) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        tokio::join!(p.change_password(&second_access), removal)
+    // Fail rather than wait for ever if the two ever wait for each other.
+    let (removed, changed, ()) = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        tokio::join!(removal, change, release)
     })
     .await
     .expect("the removal and the password change wait for each other");
+    assert_eq!(removed, StatusCode::OK);
     assert_eq!(changed, StatusCode::FORBIDDEN);
     assert_eq!(
         refresh(&p.app, &p.first_refresh).await.status(),
