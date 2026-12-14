@@ -950,7 +950,8 @@ resumes at turn-on when the Relay has listed this device as approved, else at ap
 the other for a wrong answer.
 
 The server step probes on blur/paste/Enter, shows the typed failure with "Use this
-address anyway", and treats a version gap as advisory. The recovery-code ceremony locks
+address anyway", warns without blocking when the address is `http://` on another computer
+(sign-in details would cross the network unencrypted), and treats a version gap as advisory. The recovery-code ceremony locks
 the dialog until acknowledged. Codes appear in the approval step, the approver's dialog
 and a device's Details. The approval step advances only when the Relay lists this device
 as approved (`isSelfApproved`). An empty or failed list is never an approval, after signing

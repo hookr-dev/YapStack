@@ -6,17 +6,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
-### Fixed
-- **Nothing you save while sync is being turned on goes missing.** Turning sync on rebuilds the library, which takes a few seconds, or minutes for a very large one. Anything saved in that time (a line of a recording's transcript, a dictation, an edit to a note) seemed to save but was then missing from the library. Now it's carried over, and you can keep recording while sync turns on. Right at the end, saving pauses for a moment (a few seconds on a very large library) and then carries on by itself.
-- **An interrupted sync setup never leaves you with an empty library.** If YapStack can't put your library back after turning on sync was cut short (a full disk, say), it no longer opens an empty one in its place. It tries again the next time you open the app.
-- **YapStack tells you when it can't open your library.** If the library is damaged, unreadable or held by another program, the app used to crash at launch. Now a message says what to try, where the library is and why it wouldn't open.
-- **Signing out or turning sync off while it's still being set up now sticks.** Setup carried on in the background, turned sync on anyway and could bring back the account you had just signed out of.
-- **Waiting for approval, or leaving sync off, no longer ends your sign-in.** After 15 minutes the Sync page couldn't check sync any more, and turning sync on failed.
-- **Restoring your sync server from a backup no longer loses changes.** Your devices used to say they were up to date while the changes made since the backup stayed missing from the server, and they could skip new ones. Now each device notices, catches up again and sends back what the server lost, including changes first made on a device you no longer have. Update every device: older versions don't notice. The first sync after this update downloads everything once to check, which can take a few minutes for a large library.
-- **A very long note no longer stops everything else from syncing.** Anything over about 1 MB used to block every later change from that device. Now up to 5 MB syncs, and the Sync page names anything bigger while the rest carries on. Shorten it and it syncs.
-- **Moving to an account on another sync server now brings the whole library.** Notes from your other devices and recordings already uploaded to the old account used to stay behind. Recordings that aren't on this device still do, and YapStack tells you how many before you switch. If this device already has another account on the same server, sync setup says so instead of showing the server's error.
-- **Sync no longer trusts a wrong reply from the server.** If the server confirms something this device didn't send, or leaves out changes, sync stops and shows the problem instead of skipping them.
-
 ## [1.0.0-alpha.13] - 2026-11-22
 
 The biggest update since the first alpha: optional end-to-end-encrypted sync between your devices, transcription on the Neural Engine on Apple silicon Macs, Parakeet as the only speech engine, more accurate transcripts around pauses and rewinds, and long transcripts that open and scroll quickly.

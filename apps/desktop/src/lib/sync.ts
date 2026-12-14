@@ -793,6 +793,13 @@ export function isValidServerUrl(url: string): boolean {
   }
 }
 
+/** True when signing in at this address would cross the network unencrypted. */
+export function isUnencryptedServerUrl(url: string): boolean {
+  if (!isValidServerUrl(url)) return false;
+  const { protocol, hostname } = new URL(url.trim());
+  return protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+}
+
 /**
  * Compact "N items remaining" line for the in-flight push indicator (T024). The
  * byte figure is folded in only once it is meaningfully large so the line reads
