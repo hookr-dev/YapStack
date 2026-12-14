@@ -989,10 +989,9 @@ async fn the_password_is_checked_only_for_the_device_in_the_session() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["wrapped_vault_key_password"], B64.encode([1u8; 105]));
     let wrong = B64.encode([8u8; 32]);
-    assert_eq!(
-        check(&a.tokens, &wrong, &p.session).await.0,
-        StatusCode::UNAUTHORIZED
-    );
+    let (status, v) = check(&a.tokens, &wrong, &p.session).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["code"], "wrong_password");
     // Another device of the account, or another sign-in of the same device.
     assert_eq!(
         check(&t2_tokens, &a.auth_key, &p.session).await.0,
@@ -1016,6 +1015,52 @@ async fn the_password_is_checked_only_for_the_device_in_the_session() {
     assert_eq!(
         check(&a.tokens, &a.auth_key, &late.session).await.0,
         StatusCode::NOT_FOUND
+    );
+}
+
+/// Without a valid sign-in the answer is the usual 401, right password or wrong, so only a
+/// caller who is signed in learns that a password was wrong.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_wrong_password_is_told_apart_only_after_the_token_is_checked() {
+    let r = Relay::new().await;
+    let a = r.signup().await;
+    let p = Pairing::new();
+    assert_eq!(a.open(&a.tokens, &p).await, StatusCode::OK);
+    let keys = yapstack_server::jwt::JwtKeys::new(SECRET.as_bytes());
+    let mut claims = keys.verify_access(access(&a.tokens)).unwrap();
+    claims.iat -= 3600;
+    claims.exp -= 3600;
+    let expired = jsonwebtoken::encode(
+        &jsonwebtoken::Header::default(),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(SECRET.as_bytes()),
+    )
+    .unwrap();
+    let wrong = B64.encode([8u8; 32]);
+    for key in [&a.auth_key, &wrong] {
+        for token in [Some(expired.as_str()), Some("not-a-token"), None] {
+            let body = json!({ "auth_key": key });
+            let (status, v) = r
+                .call("POST", "/pair/password", token, Some(&p.session), body)
+                .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?} {v}");
+            assert_eq!(v["code"], "unauthorized", "{token:?}");
+        }
+    }
+    let body = json!({ "auth_key": wrong });
+    let (status, v) = r
+        .call(
+            "POST",
+            "/pair/password",
+            Some(access(&a.tokens)),
+            Some(&p.session),
+            body,
+        )
+        .await;
+    assert_eq!(
+        (status, &v["code"]),
+        (StatusCode::FORBIDDEN, &json!("wrong_password"))
     );
 }
 
@@ -1059,9 +1104,12 @@ async fn the_password_check_has_the_sign_in_limit() {
         "{finishes:?}"
     );
     assert_eq!(
-        statuses.last(),
-        Some(&StatusCode::TOO_MANY_REQUESTS),
-        "{statuses:?}"
+        statuses,
+        [
+            StatusCode::FORBIDDEN,
+            StatusCode::FORBIDDEN,
+            StatusCode::TOO_MANY_REQUESTS
+        ],
     );
 }
 

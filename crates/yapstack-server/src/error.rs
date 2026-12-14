@@ -38,6 +38,11 @@ pub enum AppError {
     /// started: HTTP 409 `pair_device_removed`.
     #[error("paired device removed")]
     PairDeviceRemoved,
+    /// `POST /pair/password` was given a key that isn't the account password, by a caller whose
+    /// sign-in is valid: HTTP 403 `wrong_password`. Not a 401, which clients answer by renewing
+    /// their token, and only after the token is checked, so it tells nothing to anyone else.
+    #[error("wrong password")]
+    WrongPassword,
     #[error("not found")]
     NotFound,
     /// The single-choke-point quota breach (HTTP 429). Carries the machine-readable
@@ -113,6 +118,11 @@ impl IntoResponse for AppError {
                 "invalid credentials".into(),
             ),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "forbidden".into()),
+            AppError::WrongPassword => (
+                StatusCode::FORBIDDEN,
+                "wrong_password",
+                "wrong password".into(),
+            ),
             AppError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone()),
             AppError::DeviceOtherAccount => (
                 StatusCode::CONFLICT,

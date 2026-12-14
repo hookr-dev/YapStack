@@ -122,6 +122,7 @@ pub async fn open(
 /// `POST /pair/password` — when T asks for the account password, it checks the one typed here
 /// (§15.8). Only for the device that opened this session and is still in it, under the sign-in
 /// limit. The answer is the password wrap, which T opens to compare with its vault key.
+/// A wrong key is 403 `wrong_password`; a token that isn't valid is the usual 401 before that.
 pub async fn password(
     State(st): State<AppState>,
     auth: AuthTenant,
@@ -161,7 +162,7 @@ pub async fn password(
     .await?;
     let computed = st.server_verifier(auth_key, server_salt).await?;
     if !crate::auth::ct_eq(&computed, &verifier) {
-        return Err(AppError::Unauthorized);
+        return Err(AppError::WrongPassword);
     }
     Ok(Json(PairPasswordResponse {
         wrapped_vault_key_password: B64.encode(wrap),
