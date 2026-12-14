@@ -1628,10 +1628,14 @@ Rules for the whole session:
   digits are what keeps that small (§15.6). A wrong digit, a message that does not
   authenticate, an out-of-order message or the time limit ends the session. Neither side
   retries, and a new attempt needs a new code.
-- **T decides when it is over, until M5.** Closing the window, locking the screen, sleep,
-  quitting or the time limit makes T erase its keys. After that T accepts no message and
-  sends none, whatever the relay says. It cannot call back an M5 that is already sent: the
-  relay can deliver that later, and N accepts it until its own limit ends.
+- **T decides when it is over, until the roster upload.** Before T starts uploading the new
+  roster, closing the window, locking the screen, sleep, quitting or the time limit makes T
+  erase its keys. After that T accepts no message and sends none, whatever the relay says.
+  Once the upload has started, closing, locking or sleep no longer stops it: if the relay
+  accepts the roster, T still sends M5, or the refusal, and then erases its keys without
+  waiting for M6. A device on the signed roster is never left without the keys it needs.
+  T cannot call back an M5 that is already sent: the relay can deliver that later, and N
+  accepts it until its own limit ends.
 - **Each message is encrypted once and read once.** A lost reply is retried with the same
   encrypted bytes. M5 and the refusal use the same counter, so T sends one or the other.
 - **The digits never leave the two screens.** T compares them locally and never tells N or
@@ -2085,7 +2089,7 @@ answer. It runs against the real client code.
 | **PC4** The channel depends on `code_secret` | Known-answer test: the same keys with another secret give different M3 to M5. A test that has both private X25519 keys but not the secret must fail to decrypt |
 | **PC5** One handshake per code | Two new devices use one code at the same moment, in both orders. Exactly one gets M2. Repeat with a hostile relay that delivers both M1 messages to T |
 | **PC6** One try at the digits, and a wrong one shares nothing | All 9,999 wrong values against the comparison, and a sample through full sessions. No roster upload, no M5, and the right digits are refused afterwards |
-| **PC7** Closing, locking, sleeping or 5 minutes ends it on T | For each event at each step, a hostile relay keeps the mailbox open and delivers valid messages. T must not continue. Uses an injected clock. The same on N, with its own limit |
+| **PC7** Closing, locking, sleeping or 5 minutes ends it on T | For each event at each step before the roster upload, a hostile relay keeps the mailbox open and delivers valid messages. T must not continue. Uses an injected clock. The same on N, with its own limit. Closing while the upload is on its way: T sends M5 (or the refusal) once the relay answers, and then ends |
 | **PC8** A replaced code wins only by chance, and reading it again adds no more than one guess | An attacker between T and N, allowed to choose values in any order the protocol permits, with a fixed seed. Run 100,000 sessions with the digits cut to two in the test, so there are enough wins to measure, and 1,000,000 with four digits and random hashes in place of handshakes. Success must be within 5 standard deviations of chance. Repeat with N reading the **same** code 60 times in one T session: N must refuse the second reading, also after N restarts. Repeat with 60 **different** attacker codes: success must match 60 guesses. Against a build without the commitment the attacker must win more than 90% of the time, which shows the test can detect the flaw. Separately, a peer that **holds the code** and reveals an `r_T` that does not match its commitment must be refused, and N must show no digits. The normal test run uses fewer sessions with the same limits. The full numbers are run before a release and after any change to §15.5 or §15.6. Repeat with five T sessions and five readings open at once: success must match 25 pairs. The test that fails if the commitment check is deleted is the authenticated false-opening test, which drives N's own verifier. The simulation's branch without a commitment only estimates the chance and does not test N |
 | **PC9** T never signs a key the relay supplied | A hostile relay lists another key for N's `client_id`, and an extra device. The signed roster must hold only the old members and the M3 key. An existing entry for N with another key: no upload at all |
 | **PC10** Nothing from one session works in another | Record a full session and replay each message, `device_sig`, `signin_proof` and `enrol_proof` in a second one. All are refused. **The second one has the same devices, keys, account, counter and email,** so that only the session and the list differ. Enrol the same device twice: the first sign-in proof must not use the second permission. Put an `enrol_proof` beside another validly signed list with the same counter: refused. **Two genuine exchanges with the same session id, tenant and keys,** which differ only in the handshake: neither proof works for the other. The proof and the list's signature held fixed while the list body changes: refused |
