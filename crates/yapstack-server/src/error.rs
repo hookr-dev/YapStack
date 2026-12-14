@@ -18,6 +18,10 @@ pub enum AppError {
     Forbidden,
     #[error("conflict: {0}")]
     Conflict(String),
+    /// Another message is already in this pairing slot, or the session id is in use: HTTP 409
+    /// `already_written`.
+    #[error("already written")]
+    AlreadyWritten,
     #[error("not found")]
     NotFound,
     /// The single-choke-point quota breach (HTTP 429). Carries the machine-readable
@@ -94,6 +98,11 @@ impl IntoResponse for AppError {
             ),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "forbidden".into()),
             AppError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone()),
+            AppError::AlreadyWritten => (
+                StatusCode::CONFLICT,
+                "already_written",
+                "another message is already there".into(),
+            ),
             AppError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".into()),
             AppError::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,

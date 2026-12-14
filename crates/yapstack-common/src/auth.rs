@@ -342,3 +342,7 @@ mod tests {
         assert_eq!(back.tenant_id, Uuid::nil());
     }
 }
+
+/// Carries the pairing session id, as 32 hexadecimal digits, on every `/pair/` request
+/// (CRYPTO_SPEC §15.8). A header, so that proxy access logs don't collect it.
+pub const PAIR_SESSION_HEADER: &str = "x-yapstack-pair-session";

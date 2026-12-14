@@ -86,6 +86,10 @@ pub struct RateLimitConfig {
     /// tunable.
     #[serde(default = "default_signup_per_minute")]
     pub signup_per_minute: u32,
+    /// Max pairing messages read or written per client IP per rolling minute. Both devices
+    /// together need about ten a minute, and they often share an address.
+    #[serde(default = "default_pair_per_minute")]
+    pub pair_per_minute: u32,
 }
 
 impl Default for RateLimitConfig {
@@ -94,12 +98,17 @@ impl Default for RateLimitConfig {
             push_per_minute: default_push_per_minute(),
             login_per_minute: default_login_per_minute(),
             signup_per_minute: default_signup_per_minute(),
+            pair_per_minute: default_pair_per_minute(),
         }
     }
 }
 
 fn default_push_per_minute() -> u32 {
     120
+}
+
+fn default_pair_per_minute() -> u32 {
+    60
 }
 
 fn default_login_per_minute() -> u32 {

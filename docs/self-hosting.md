@@ -149,8 +149,8 @@ audio/snapshot URLs point clients at the public MinIO hostname, and restart. Kee
 request-body limits generous on the `/audio/*` and `/snapshot/*` paths — clients upload
 **directly to MinIO**, but the presign POSTs are small.
 
-**Rate limiting behind the proxy.** The relay throttles `login`, `signup`, and `push`
-per client IP. Behind TLS termination it only sees the proxy's address, so it trusts the
+**Rate limiting behind the proxy.** The relay throttles `login`, `signup`, `push` and
+device pairing per client IP. Behind TLS termination it only sees the proxy's address, so it trusts the
 `X-Forwarded-For` header **only** when the connecting peer is a configured trusted proxy
 — otherwise it fails **closed** (ignores XFF and keys on the peer, so a spoofed header
 can't rotate into fresh buckets). Set `YAPSTACK_TRUSTED_PROXIES` in `.env` to the source
