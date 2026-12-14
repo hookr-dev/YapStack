@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -10,7 +11,7 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Loader2, ShieldCheck, ShieldAlert } from "lucide-react";
+import { Loader2, ShieldAlert } from "lucide-react";
 import { useAppStore } from "@/stores/appStore";
 import {
   syncCommands,
@@ -18,6 +19,8 @@ import {
   formatSecurityCode,
   type DeviceRosterEntry,
 } from "@/lib/sync";
+import { ActionError } from "./ConfirmAction";
+import { errorText, focusSyncHeading } from "./sync-page";
 
 /**
  * Device-authorization ceremony (CRYPTO_SPEC §7.5). An existing (already
@@ -44,8 +47,11 @@ export function DeviceApprovalDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verified, setVerified] = useState(false);
+  // Set before approving: the result takes this dialog off the page with the request.
+  const approving = useRef(false);
 
   const handleApprove = async () => {
+    approving.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -53,7 +59,8 @@ export function DeviceApprovalDialog({
       setSyncStatus(status);
       setOpen(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      approving.current = false;
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -63,6 +70,7 @@ export function DeviceApprovalDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
+        if (busy) return;
         setOpen(next);
         if (!next) {
           setVerified(false);
@@ -71,23 +79,29 @@ export function DeviceApprovalDialog({
       }}
     >
       <DialogTrigger asChild>
-        <Button size="sm" variant="outline">
+        <Button size="compact" aria-label={`Review ${device.label ?? "new device"}`}>
           Review
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent
+        className="sm:max-w-md"
+        onCloseAutoFocus={(e) => {
+          if (!approving.current) return;
+          approving.current = false;
+          e.preventDefault();
+          focusSyncHeading();
+        }}
+      >
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4" />
-            Approve new device
-          </DialogTitle>
-          <DialogDescription>
-            Approve only if you're signing in on that device right now.
+          <DialogTitle>Approve new device</DialogTitle>
+          <DialogDescription className="text-pretty">
+            Approve only if you're signing in on it right now. If you aren't, someone
+            else may have your password: close this and change it.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-1">
           <div className="rounded-lg border bg-muted/50 p-3 text-center">
-            <p className="text-[11px] text-muted-foreground mb-1">
+            <p className="mb-1 text-xs/4 break-words text-muted-foreground">
               {device.label ?? "New device"}
             </p>
             <p className="font-mono text-base tracking-wide">
@@ -100,7 +114,7 @@ export function DeviceApprovalDialog({
             )}
           </div>
           <Alert>
-            <ShieldAlert className="h-4 w-4" />
+            <ShieldAlert aria-hidden />
             <AlertTitle>Check the codes on the new device</AlertTitle>
             <AlertDescription>
               If either code differs, don't approve: the Relay may be tampering with
@@ -118,16 +132,16 @@ export function DeviceApprovalDialog({
               I compared the codes on both devices and they match.
             </span>
           </label>
-          {error && (
-            <Alert variant="destructive">
-              <ShieldAlert className="h-4 w-4" />
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
+          <ActionError title="Couldn't approve it" reason={error} />
         </div>
         <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline" disabled={busy}>
+              Cancel
+            </Button>
+          </DialogClose>
           <Button disabled={!verified || busy} onClick={handleApprove}>
-            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
             Approve device
           </Button>
         </DialogFooter>

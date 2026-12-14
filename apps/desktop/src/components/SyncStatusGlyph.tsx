@@ -122,17 +122,19 @@ const TONE_CLASS: Record<SyncDisplayTone, string> = {
  * `cloud-dot` composes a base `Cloud` with a tiny tone-colored dot for the
  * idle-with-backlog state.
  */
-function SyncGlyphIcon({
+export function SyncGlyphIcon({
   icon,
   tone,
   motion,
+  className,
 }: {
   icon: SyncDisplayIcon;
   tone: SyncDisplayTone;
   motion: boolean;
+  className?: string;
 }) {
   const toneClass = TONE_CLASS[tone];
-  const size = "h-3.5 w-3.5 shrink-0";
+  const size = cn("size-3.5 shrink-0", className);
 
   switch (icon) {
     case "cloud":
@@ -154,7 +156,7 @@ function SyncGlyphIcon({
           className={cn(
             size,
             toneClass,
-            motion && "animate-spin [animation-duration:3s]",
+            motion && "animate-spin [animation-duration:3s] motion-reduce:animate-none",
           )}
           aria-hidden
         />

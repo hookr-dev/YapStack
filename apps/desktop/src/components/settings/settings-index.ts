@@ -241,6 +241,10 @@ export const SETTINGS_INDEX: readonly SettingEntry[] = [
       "audio backup",
       "downloaded audio",
       "connection",
+      "add device",
+      "remove device",
+      "approve",
+      "turn off",
     ],
   },
   {
