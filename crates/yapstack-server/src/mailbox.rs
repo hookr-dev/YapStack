@@ -52,8 +52,21 @@ pub const MAX_SESSIONS_PER_V4_24: usize = 16;
 pub const MAX_WAITING: usize = 8;
 /// While more than 80% of [`MAX_SESSIONS`] are open, the log warns at most this often.
 pub const BUSY_WARNING_EVERY: Duration = Duration::from_secs(10 * 60);
+/// While the relay refuses pairings for [`MAX_SESSIONS`], the log warns at most this often.
+pub const FULL_WARNING_EVERY: Duration = Duration::from_secs(10);
 
 pub type SessionId = [u8; 16];
+
+/// Whether `every` has passed since the time in `last`, which then becomes now.
+fn due(last: &Mutex<Option<Instant>>, every: Duration) -> bool {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if last.is_some_and(|t| now < t + every) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
 
 /// The device that opened a session, from its access token.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,6 +173,8 @@ pub struct Mailbox {
     sessions: Mutex<HashMap<SessionId, Session>>,
     /// When the log last said the relay was nearly full.
     busy_warned_at: Mutex<Option<Instant>>,
+    /// When the log last said the relay refused a pairing for being full.
+    full_warned_at: Mutex<Option<Instant>>,
 }
 
 impl Mailbox {
@@ -220,10 +235,12 @@ impl Mailbox {
             return Err(MailboxError::AddressFull);
         }
         if full {
-            tracing::warn!(
-                limit = MAX_SESSIONS,
-                "pairing refused: the relay holds as many pairing sessions as it may"
-            );
+            if due(&self.full_warned_at, FULL_WARNING_EVERY) {
+                tracing::warn!(
+                    limit = MAX_SESSIONS,
+                    "pairing refused: the relay holds as many pairing sessions as it may"
+                );
+            }
             return Err(MailboxError::Full);
         }
         let expires_at = Instant::now() + SESSION_LIFE;
@@ -246,15 +263,9 @@ impl Mailbox {
 
     /// Tell the operator that the relay is nearly full, once in [`BUSY_WARNING_EVERY`].
     fn warn_busy(&self, open: usize) {
-        let mut warned_at = self
-            .busy_warned_at
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        if warned_at.is_some_and(|t| now < t + BUSY_WARNING_EVERY) {
+        if !due(&self.busy_warned_at, BUSY_WARNING_EVERY) {
             return;
         }
-        *warned_at = Some(now);
         tracing::warn!(
             open,
             limit = MAX_SESSIONS,
@@ -392,6 +403,7 @@ fn end_expired(sessions: &mut HashMap<SessionId, Session>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_log::{read_log, warnings};
 
     const ID: SessionId = [7; 16];
     const HERE: Address = Address(1);
@@ -425,47 +437,6 @@ mod tests {
         let (mailbox, t) = (Arc::new(Mailbox::default()), someone());
         mailbox.open(ID, t, HERE).unwrap();
         (mailbox, t)
-    }
-
-    std::thread_local! {
-        static THREAD_LOG: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    /// Where the log goes in tests: a buffer for each thread, so a test reads only its own.
-    struct ThreadLog;
-
-    impl std::io::Write for ThreadLog {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            THREAD_LOG.with(|l| l.borrow_mut().extend_from_slice(bytes));
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// Start reading this thread's log. One subscriber for every thread: a scoped one would
-    /// miss events whose callsite another thread had already marked as unwanted.
-    fn read_log() {
-        static INSTALL: std::sync::Once = std::sync::Once::new();
-        INSTALL.call_once(|| {
-            let subscriber = tracing_subscriber::fmt()
-                .with_writer(|| ThreadLog)
-                .with_ansi(false)
-                .finish();
-            tracing::subscriber::set_global_default(subscriber).unwrap();
-        });
-        THREAD_LOG.with(|l| l.borrow_mut().clear());
-    }
-
-    /// The warnings in this thread's log that contain `text`.
-    fn warnings(text: &str) -> usize {
-        THREAD_LOG.with(|l| {
-            String::from_utf8_lossy(&l.borrow())
-                .lines()
-                .filter(|l| l.contains("WARN") && l.contains(text))
-                .count()
-        })
     }
 
     /// Let spawned reads start and timers that are due run.
@@ -657,7 +628,8 @@ mod tests {
     }
 
     /// The operator sees a relay filling up: one warning past 80%, again only after
-    /// [`BUSY_WARNING_EVERY`], and one for each pairing the full relay refuses.
+    /// [`BUSY_WARNING_EVERY`], and one for the pairings the full relay refuses in each
+    /// [`FULL_WARNING_EVERY`].
     #[tokio::test(start_paused = true)]
     async fn the_log_warns_as_the_relay_fills_up() {
         read_log();
@@ -678,7 +650,11 @@ mod tests {
             let refused = mailbox.open(id(MAX_SESSIONS + n), someone(), at(MAX_SESSIONS + n));
             assert_eq!(refused, Err(MailboxError::Full));
         }
-        assert_eq!(warnings(full), 3);
+        assert_eq!(warnings(full), 1);
+        tokio::time::advance(FULL_WARNING_EVERY).await;
+        let refused = mailbox.open(id(MAX_SESSIONS + 3), someone(), at(MAX_SESSIONS + 3));
+        assert_eq!(refused, Err(MailboxError::Full));
+        assert_eq!(warnings(full), 2);
         // The sessions expire; filling up again within the quiet time says nothing more.
         tokio::time::sleep(SESSION_LIFE).await;
         settle().await;

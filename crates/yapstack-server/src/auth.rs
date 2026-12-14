@@ -216,10 +216,12 @@ pub async fn login_begin(
     ClientIp(ip): ClientIp,
     Json(req): Json<LoginBeginRequest>,
 ) -> Result<Json<LoginBeginResponse>, AppError> {
-    // Bounded on the general per-IP bucket (it now writes a nonce row per call), and the
-    // stored email is length-capped (RFC 5321 maximum) so an unauthenticated caller cannot
-    // grow `login_nonces` with megabyte strings. Applied before any lookup — no oracle.
-    if !st.ratelimit.check(Uuid::nil(), &ip) {
+    // Bounded on the per-network bucket of routes without a sign-in (it writes a nonce row
+    // per call; an IPv6
+    // client counts as its /64), and the stored email is length-capped (RFC 5321 maximum) so
+    // an unauthenticated caller cannot grow `login_nonces` with megabyte strings. Applied
+    // before any lookup — no oracle.
+    if !st.anonymous_ratelimit.check(Uuid::nil(), &ip) {
         return Err(AppError::RateLimited);
     }
     if req.email.len() > 254 {
@@ -564,7 +566,7 @@ pub async fn recover(
     // brute-forceable, but rate-limit anyway). A stable per-network bucket (nil workspace),
     // an IPv6 client counting as its /64.
     if !st
-        .ratelimit
+        .anonymous_ratelimit
         .check(Uuid::nil(), &crate::ratelimit::network_of(&ip))
     {
         return Err(AppError::RateLimited);
