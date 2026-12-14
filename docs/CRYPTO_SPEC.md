@@ -2218,7 +2218,7 @@ Each step is its own pull request and is reviewed before the next one that depen
    and #324 only for building against.
 8. Desktop: pairing, on Mac and Windows together, with the `http` warning from #316. #298 merges before
    this, so that the sync setup tests run on Windows. Drafts, stacked: #342 (the engine), #347
-   (the staged record and the start-up rules), #349 (the identity check); the screens follow.
+   (the staged record and the start-up rules), #349 (the identity check), #350 (the commands and screens).
 
 Phones follow only after key rotation and a replaceable recovery code (PD8).
 
