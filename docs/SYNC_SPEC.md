@@ -334,7 +334,10 @@ a password sign-in, when the salt is the forgotten one (an old list's vault key 
 with the old salt). A recovery code unwraps the vault key without the salt, so there the relay
 can choose both. Whatever the path, a list with a device that any anchor for this address and
 email saw removed, forgotten or not, gets the restore prompt below and needs its separate
-confirmation. This is what stops a relay that shows the salt screen on purpose and then serves
+confirmation. That includes a newer list after the device was approved again from another
+device: a removed device keeps the vault key until rotation (CRYPTO_SPEC §4.4) and can sign
+such a list itself, so the two look the same. The prompt then says the device was removed
+earlier and is on the list again, without mentioning a backup. This is what stops a relay that shows the salt screen on purpose and then serves
 an old list. A
 first-time device accepts the served salt (TOFU, residual §3.3).
 

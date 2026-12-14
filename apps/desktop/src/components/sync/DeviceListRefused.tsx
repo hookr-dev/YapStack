@@ -14,14 +14,22 @@ function isDeviceListRefused(error: string | null): boolean {
   );
 }
 
+/** The list is newer and only brings back a removed device: a re-approval looks the same, so
+ *  this is not about a backup. A removed device still holds the vault key and can sign a list
+ *  itself, so it is asked about all the same. */
+function isRemovedDeviceBack(error: string | null): boolean {
+  return !!error && error.includes("brings back a device that was removed");
+}
+
 const MARK: Record<ServedDeviceMark, string | null> = {
   known: null,
   new: "not on this device's list",
-  removed: "was removed",
+  removed: "removed earlier, on the list again",
 };
 
-/** Shown under such an error. A server restored from a backup gives the same result, so the
- *  person who knows that can take the list the server has now, after seeing what it changes. */
+/** Shown under such an error. A server restored from a backup, or a removed device approved
+ *  again, gives the same result, so the person who knows that can take the list the server has
+ *  now, after seeing what it changes. */
 export function DeviceListRefused({
   error,
   busy,
@@ -47,11 +55,13 @@ export function DeviceListRefused({
     };
   }, [refused, error]);
   if (!refused) return null;
+  const readded = isRemovedDeviceBack(error);
   return (
     <div className="space-y-2 text-[11px] text-muted-foreground">
       <p>
-        This can happen after the server is restored from a backup. If it wasn't, stop and
-        ask whoever runs it.
+        {readded
+          ? "That's expected if someone approved it again from another device. If nobody did, stop."
+          : "This can happen after the server is restored from a backup. If it wasn't, stop and ask whoever runs it."}
       </p>
       {served && (
         <div className="space-y-1">
@@ -97,7 +107,7 @@ export function DeviceListRefused({
         disabled={busy || !served || (served.bringsBackRemoved && !bringBack)}
         onClick={() => onAccept(bringBack)}
       >
-        It was restored. Use this list
+        {readded ? "Use this list" : "It was restored. Use this list"}
       </Button>
     </div>
   );

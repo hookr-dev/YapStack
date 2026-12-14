@@ -272,9 +272,15 @@ describe("SyncSetupWizard — sign in", () => {
   });
 
   it.each([
-    "The device list on your sync server is older than the one this device last checked.",
-    "The device list on your sync server brings back a device that was removed from this account.",
-  ])("makes bringing back a removed device an explicit choice (%s)", async (refusal) => {
+    [
+      "The device list on your sync server is older than the one this device last checked.",
+      "It was restored. Use this list",
+    ],
+    [
+      "The device list on your sync server brings back a device that was removed from this account.",
+      "Use this list",
+    ],
+  ])("makes bringing back a removed device an explicit choice (%s)", async (refusal, button) => {
     const { dialog } = atAccount();
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     invokeMock.mockImplementation(async (cmd: string) => {
@@ -293,8 +299,13 @@ describe("SyncSetupWizard — sign in", () => {
     await userEvent.click(within(dialog()).getByRole("button", { name: /Continue/ }));
     await userEvent.type(await within(dialog()).findByLabelText(/Password for/), "hunter22");
     await userEvent.click(within(dialog()).getByRole("button", { name: /Sign in/ }));
-    expect(await within(dialog()).findByText("(was removed)")).toBeInTheDocument();
-    const use = within(dialog()).getByRole("button", { name: "It was restored. Use this list" });
+    expect(
+      await within(dialog()).findByText("(removed earlier, on the list again)"),
+    ).toBeInTheDocument();
+    expect(within(dialog()).queryByText(/restored from a backup/) === null).toBe(
+      button === "Use this list",
+    );
+    const use = within(dialog()).getByRole("button", { name: button });
     expect(use).toBeDisabled();
     await userEvent.click(within(dialog()).getByRole("checkbox", { name: /brings back a device/ }));
     expect(use).toBeEnabled();

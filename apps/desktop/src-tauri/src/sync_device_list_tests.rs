@@ -876,3 +876,36 @@ async fn a_new_account_still_on_its_first_list_needs_the_prompt() {
     );
     clear_session().unwrap();
 }
+
+/// A removed device approved again from another device: the newer list brings it back. This
+/// install saw the removal, and can't tell this from the removed device signing a list itself
+/// (it still holds the vault key), so it asks, with wording that doesn't mention a backup.
+#[tokio::test]
+async fn a_device_approved_again_is_asked_about_once() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2, 3])),
+        ..Default::default()
+    });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    signed_in(&url, &list(5, &[1, 2, 3]));
+    sync_remove_device(device_fingerprint(3), PASSWORD.into())
+        .await
+        .unwrap();
+    clear_session().unwrap();
+
+    relay.lock().unwrap().list = Some(list(7, &[1, 2, 3]));
+    let refused = sign_in(&url).await.err().expect("asked first");
+    assert_eq!(
+        refused,
+        saved_list::ListRefused::BringsBackRemoved.sentence()
+    );
+    let shown = sync_refused_device_list().unwrap();
+    assert!(shown.brings_back_removed && shown.missing.is_empty());
+    sync_accept_device_list(true).unwrap();
+    sign_in(&url).await.unwrap();
+    let now = load_account_anchor(&url, EMAIL).unwrap().unwrap();
+    assert_eq!(now.roster_counter, 7);
+    assert!(now.removed.is_empty(), "asked about once");
+    clear_session().unwrap();
+}
