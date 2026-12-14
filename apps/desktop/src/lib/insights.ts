@@ -1,6 +1,7 @@
 /**
  * Live insights — user-defined LLM extractions that run against the live
- * session transcript and render their output in the floating Insight overlay.
+ * session transcript and render their output in a drawer under the ambient
+ * notch or pill, or in a card the user tore off.
  *
  * An Insight has two orthogonal axes:
  *   - **Type** — *what* it extracts (its system prompt). Templates (Rolling
@@ -16,6 +17,8 @@
  * vocabulary (Insight, Insight type / template, cadence, Insight trigger,
  * Insight tick, Insight fire, Insight result, Insight overlay, Insight backfill).
  */
+
+import type { ModelChoice } from "./ai";
 
 /** Cadence preset for an Insight's trigger — a *rhythm*, orthogonal to content.
  *  The three named tiers form a monotonic tempo scale and resolve to a fixed
@@ -59,7 +62,7 @@ export interface Insight {
   id: string; // uuid
   name: string; // user label, duplicates allowed
   type: InsightType; // what it extracts (template origin of the prompt)
-  profileId: string | null; // → AI Profile id; null = unconfigured
+  model: ModelChoice; // "inherit" follows the Live insights default
   prompt: string; // user-editable system prompt
   trigger: InsightTrigger; // cadence — when this Insight fires
 }
@@ -298,19 +301,19 @@ export function buildInsight(name: string): Insight {
     id: crypto.randomUUID(),
     name: name.trim() || "New Insight",
     type: "custom",
-    profileId: null,
+    model: "inherit",
     prompt: "",
     trigger: { preset: "balanced", ...TRIGGER_PRESETS.balanced },
   };
 }
 
-/** Whether the Insight overlay should be visible right now. The overlay must
+/** Whether live insights should show right now, docked or torn off. They
  *  ONLY show when the feature is on, a session is live, AND the Current Insight
  *  resolves to a slot that still exists. Checking `currentInsightId !== null`
  *  alone is not enough: an Insight deleted mid-session would leave a "zombie"
- *  overlay the engine can never feed — it gates off on the same missing
+ *  surface the engine can never feed — it gates off on the same missing
  *  condition. Keep this in lockstep with the engine gate in `useInsightEngine`. */
-export function shouldShowInsightOverlay(params: {
+export function shouldShowInsight(params: {
   enabled: boolean;
   liveTranscriptionActive: boolean;
   currentInsightId: string | null;

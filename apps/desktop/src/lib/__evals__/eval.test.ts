@@ -53,11 +53,8 @@ vi.mock("@/lib/db", () => {
     removeSessionTag: get("removeSessionTag"),
     getSessionTagIds: get("getSessionTagIds"),
     getSessionTagRows: get("getSessionTagRows"),
-    searchSegments: get("searchSegments"),
-    searchNotes: get("searchNotes"),
-    searchSessionsByTitle: get("searchSessionsByTitle"),
+    searchLibrary: get("searchLibrary"),
     searchFolders: get("searchFolders"),
-    searchDictations: get("searchDictations"),
     listDictationHistory: get("listDictationHistory"),
     updateSegmentText: get("updateSegmentText"),
   };
