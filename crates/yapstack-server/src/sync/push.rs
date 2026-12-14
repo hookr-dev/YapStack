@@ -32,6 +32,7 @@ use axum::http::HeaderMap;
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use yapstack_common::sync::{
     PushAck, PushRequest, PushResponse, BATCH_CAPABILITY_HEADER, MAX_PUSH_BYTES, MAX_PUSH_CHANGES,
@@ -112,37 +113,51 @@ pub async fn push(
             .fetch_one(&mut *tx)
             .await?;
 
-    // (3) Idempotency: which (client_id, client_seq) pairs already exist, and with what
-    // stored ciphertext? Race-free under the lock. One query via parallel arrays. We fetch
-    // the stored ciphertext too so the dedup branch can tell a benign retry (identical bytes)
-    // from a counter REGRESSION (a DB restore re-mints a reused seq with DIFFERENT content —
-    // G3): the latter must be rejected loudly, never silently deduplicated.
+    // (3) Idempotency: which changes already exist, and is the stored ciphertext the same?
+    // Race-free under the lock. Postgres does the comparison (and only reads a stored value
+    // of the same length), so a retry never loads stored ciphertext here. The dedup branch
+    // needs the answer to tell a benign retry (identical bytes) from a counter REGRESSION (a
+    // DB restore re-mints a reused seq with DIFFERENT content — G3): the latter must be
+    // rejected loudly, never silently deduplicated.
     let client_ids: Vec<Uuid> = req.changes.iter().map(|c| c.client_id).collect();
     let client_seqs: Vec<i64> = req.changes.iter().map(|c| c.client_seq).collect();
-    let existing_rows: Vec<(Uuid, i64, i64, Vec<u8>)> = sqlx::query_as(
-        "SELECT client_id, client_seq, changeset_seq, ciphertext FROM changesets \
-         WHERE workspace_id = $1 \
-           AND (client_id, client_seq) IN \
-               (SELECT * FROM unnest($2::uuid[], $3::bigint[]))",
+    let lengths: Vec<i64> = decoded.iter().map(|b| b.len() as i64).collect();
+    let hashes: Vec<Vec<u8>> = decoded.iter().map(|b| Sha256::digest(b).to_vec()).collect();
+    let stored_rows: Vec<(i64, i64, bool)> = sqlx::query_as(
+        "SELECT i.ord, c.changeset_seq, \
+                CASE WHEN octet_length(c.ciphertext) = i.len \
+                     THEN sha256(c.ciphertext) = i.hash ELSE false END \
+         FROM unnest($2::uuid[], $3::bigint[], $4::bigint[], $5::bytea[]) \
+              WITH ORDINALITY AS i(client_id, client_seq, len, hash, ord) \
+         JOIN changesets c ON c.workspace_id = $1 \
+              AND c.client_id = i.client_id AND c.client_seq = i.client_seq",
     )
     .bind(auth.tenant_id)
     .bind(&client_ids)
     .bind(&client_seqs)
+    .bind(&lengths)
+    .bind(&hashes)
     .fetch_all(&mut *tx)
     .await?;
-    let mut existing: HashMap<(Uuid, i64), (i64, Vec<u8>)> = existing_rows
+    // Position in the batch (from 1) → the stored seq, and whether the content matches.
+    let stored: HashMap<i64, (i64, bool)> = stored_rows
         .into_iter()
-        .map(|(cid, cseq, seq, ct)| ((cid, cseq), (seq, ct)))
+        .map(|(ord, seq, same)| (ord, (seq, same)))
         .collect();
 
     // (5-prep) Walk the batch in order, assigning seqs to genuinely-new pairs. Also
     // dedup WITHIN the batch (a repeated pair gets the same ack).
     let mut acks: Vec<PushAck> = Vec::with_capacity(req.changes.len());
-    let mut new_rows: Vec<(i64, Uuid, i64, Vec<u8>, i32, i32)> = Vec::new();
+    let mut new_rows: Vec<(i64, usize)> = Vec::new();
+    let mut new_pairs: HashMap<(Uuid, i64), (i64, usize)> = HashMap::new();
     let mut added_bytes: u64 = 0;
-    for (c, bytes) in req.changes.iter().zip(decoded) {
+    for (i, c) in req.changes.iter().enumerate() {
         let key = (c.client_id, c.client_seq);
-        if let Some((seq, stored_ct)) = existing.get(&key) {
+        let existing = stored.get(&(i as i64 + 1)).copied().or_else(|| {
+            let (seq, first) = new_pairs.get(&key)?;
+            Some((*seq, decoded[*first] == decoded[i]))
+        });
+        if let Some((seq, same_content)) = existing {
             // G3 — the pair already exists. IDENTICAL ciphertext is a benign idempotent retry
             // (dedup ack, unchanged behavior). DIFFERENT ciphertext can NEVER be a retry: the
             // same (client_id, client_seq) is carrying new content, which only happens when a
@@ -150,7 +165,7 @@ pub async fn push(
             // data. Silently deduplicating it would swallow that write (the confirmed bug), so
             // reject the whole batch with a 409 and let the client fail loudly and reseed.
             // Never log or echo ciphertext.
-            if stored_ct.as_slice() != bytes.as_slice() {
+            if !same_content {
                 return Err(AppError::Conflict(format!(
                     "client_seq regression: (client_id, client_seq)=({}, {}) already stored \
                      with different content; the client counter regressed and must reseed",
@@ -160,23 +175,16 @@ pub async fn push(
             acks.push(PushAck {
                 client_id: c.client_id,
                 client_seq: c.client_seq,
-                changeset_seq: *seq,
+                changeset_seq: seq,
                 deduplicated: true,
             });
             continue;
         }
         let seq = next_seq;
         next_seq += 1;
-        added_bytes = added_bytes.saturating_add(bytes.len() as u64);
-        new_rows.push((
-            seq,
-            c.client_id,
-            c.client_seq,
-            bytes.clone(),
-            c.schema_version,
-            c.engine_version,
-        ));
-        existing.insert(key, (seq, bytes)); // catch intra-batch repeats (with content)
+        added_bytes = added_bytes.saturating_add(decoded[i].len() as u64);
+        new_rows.push((seq, i));
+        new_pairs.insert(key, (seq, i)); // catch intra-batch repeats (with content)
         acks.push(PushAck {
             client_id: c.client_id,
             client_seq: c.client_seq,
@@ -194,7 +202,8 @@ pub async fn push(
     }
 
     // (5) Insert the new changesets with their assigned dense seqs.
-    for (seq, cid, cseq, ct, sv, ev) in &new_rows {
+    for (seq, i) in &new_rows {
+        let c = &req.changes[*i];
         sqlx::query(
             "INSERT INTO changesets \
              (workspace_id, changeset_seq, client_id, client_seq, ciphertext, schema_version, engine_version) \
@@ -202,11 +211,11 @@ pub async fn push(
         )
         .bind(auth.tenant_id)
         .bind(seq)
-        .bind(cid)
-        .bind(cseq)
-        .bind(ct)
-        .bind(sv)
-        .bind(ev)
+        .bind(c.client_id)
+        .bind(c.client_seq)
+        .bind(&decoded[*i])
+        .bind(c.schema_version)
+        .bind(c.engine_version)
         .execute(&mut *tx)
         .await?;
     }

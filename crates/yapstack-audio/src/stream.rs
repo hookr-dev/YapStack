@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use cpal::traits::DeviceTrait;
 use cpal::{SampleFormat, StreamConfig, SupportedStreamConfig};
@@ -46,6 +47,16 @@ impl SendStream {
 // Single-owner, never concurrently accessed. Only moved and dropped.
 unsafe impl Send for SendStream {}
 
+/// How long ago the first sample of this delivery was captured. `None` when the
+/// timestamps make no sense: WASAPI can flag one as wrong, and cpal drops the flag.
+fn capture_age(info: &cpal::InputCallbackInfo) -> Option<Duration> {
+    let timestamp = info.timestamp();
+    timestamp
+        .callback
+        .duration_since(&timestamp.capture)
+        .filter(|age| *age < Duration::from_secs(1))
+}
+
 /// Builds a cpal input stream for any device + sample format combination,
 /// writing audio data into the given ring buffer.
 pub(crate) fn build_capture_stream(
@@ -62,7 +73,8 @@ pub(crate) fn build_capture_stream(
             let err_flag = Arc::clone(stream_error);
             device.build_input_stream(
                 stream_config,
-                move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                move |data: &[f32], info: &cpal::InputCallbackInfo| {
+                    buf.begin_delivery(data.len(), capture_age(info));
                     buf.write(data);
                 },
                 move |err| {
@@ -77,7 +89,8 @@ pub(crate) fn build_capture_stream(
             let err_flag = Arc::clone(stream_error);
             device.build_input_stream(
                 stream_config,
-                move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                move |data: &[i16], info: &cpal::InputCallbackInfo| {
+                    buf.begin_delivery(data.len(), capture_age(info));
                     buf.write_i16(data);
                 },
                 move |err| {
@@ -92,7 +105,8 @@ pub(crate) fn build_capture_stream(
             let err_flag = Arc::clone(stream_error);
             device.build_input_stream(
                 stream_config,
-                move |data: &[u16], _: &cpal::InputCallbackInfo| {
+                move |data: &[u16], info: &cpal::InputCallbackInfo| {
+                    buf.begin_delivery(data.len(), capture_age(info));
                     buf.write_u16(data);
                 },
                 move |err| {
