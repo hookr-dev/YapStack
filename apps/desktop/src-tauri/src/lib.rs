@@ -500,6 +500,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sync::sync_pair_accept,
             sync::sync_pair_new_status,
             sync::sync_pair_new_cancel,
+            sync::sync_pair_start_as_new_device,
             sync::sync_paired_question,
             sync::sync_paired_yes,
             sync::sync_paired_no,

@@ -418,6 +418,7 @@ fn n_identity() -> PairingIdentity {
         seed: Zeroizing::new(N_SEED),
         client_id: Uuid::from_u128(N_ID),
         existed: false,
+        started_with: None,
     }
 }
 
@@ -884,6 +885,7 @@ async fn an_id_listed_with_another_key_stops_before_the_number() {
                 seed: Zeroizing::new(N_SEED),
                 client_id: Uuid::from_u128(1),
                 existed: true,
+                started_with: Some(Uuid::from_u128(1)),
             },
             "Kitchen PC".into(),
             Arc::new(std::sync::atomic::AtomicBool::new(false)),

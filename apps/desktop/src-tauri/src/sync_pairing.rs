@@ -504,7 +504,7 @@ impl std::fmt::Debug for NewPairingDto {
             Self::Showing { .. } => "Showing",
             Self::Joined { .. } => "Joined",
             Self::KnowsAnotherAccount { .. } => "KnowsAnotherAccount",
-            Self::OtherAccount => "OtherAccount",
+            Self::OtherAccount { .. } => "OtherAccount",
             Self::Stopped { .. } => "Stopped",
         })
     }
@@ -1197,7 +1197,12 @@ pub enum NewPairingDto {
         email: String,
     },
     /// The other computer couldn't add this device: its id belongs to another account here.
-    OtherAccount,
+    /// With `own_id`, the id is this device's own, and "Start again as a new device" is the
+    /// way on. Otherwise the id was made for pairing and is replaced already, so a new code
+    /// works.
+    OtherAccount {
+        own_id: bool,
+    },
     Stopped {
         reason: String,
     },
@@ -1226,6 +1231,20 @@ pub(super) struct PairingIdentity {
     pub client_id: Uuid,
     /// N had this identity before; otherwise it was made for this pairing.
     pub existed: bool,
+    /// The device's own id when pairing began, also when it pairs as a new device: the
+    /// starting point that Yes and the start-up rules check (§15.4).
+    pub started_with: Option<Uuid>,
+}
+
+/// Set by "Start again as a new device": the next pairing uses an id made for it in place of
+/// the device's own, which Yes then replaces. Cleared with the id made for pairing.
+static AS_NEW_DEVICE: AtomicBool = AtomicBool::new(false);
+
+/// "Start again as a new device" (PC15), after the other computer said this device's own id
+/// belongs to another account. A fresh id is made for the next pairing.
+pub(super) fn start_as_new_device() {
+    forget_pairing_identity();
+    AS_NEW_DEVICE.store(true, Ordering::SeqCst);
 }
 
 static NEW: tokio::sync::Mutex<Option<NewSession>> = tokio::sync::Mutex::const_new(None);
@@ -1273,7 +1292,9 @@ pub(super) async fn read_code(text: &str) -> Result<NewPairingDto, String> {
 fn pairing_identity() -> Result<PairingIdentity, String> {
     // A key that is there but can't be read is a fault to show, not a reason to become a new
     // device.
-    if let Some(id) = load_identity()? {
+    let own = load_identity()?;
+    let started_with = own.as_ref().map(|id| id.client_id);
+    if let Some(id) = own.filter(|_| !AS_NEW_DEVICE.load(Ordering::SeqCst)) {
         forget_pairing_identity();
         let seed = id
             .seed()
@@ -1282,6 +1303,7 @@ fn pairing_identity() -> Result<PairingIdentity, String> {
             seed: Zeroizing::new(seed),
             client_id: id.client_id,
             existed: true,
+            started_with,
         });
     }
     // An id and key made for an earlier attempt are used again, so that the entry the other
@@ -1297,6 +1319,7 @@ fn pairing_identity() -> Result<PairingIdentity, String> {
             seed: Zeroizing::new(seed),
             client_id: id.client_id,
             existed: false,
+            started_with,
         });
     }
     let mut seed = Zeroizing::new([0u8; 32]);
@@ -1314,6 +1337,7 @@ fn pairing_identity() -> Result<PairingIdentity, String> {
         seed,
         client_id,
         existed: false,
+        started_with,
     })
 }
 
@@ -1323,6 +1347,7 @@ const PAIRING_IDENTITY_ENTRY: &str = "pairing-identity-v1";
 /// Forget the id and key made for pairing: Yes copied them, No drops them, or the device has
 /// its own.
 pub(super) fn forget_pairing_identity() {
+    AS_NEW_DEVICE.store(false, Ordering::SeqCst);
     let _ = store_delete(PAIRING_IDENTITY_ENTRY, DELETE_REASON_PAIRING_RECORD);
 }
 
@@ -1348,6 +1373,7 @@ pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
                 return;
             }
         };
+        let existed = identity.existed;
         let result = new_flow(
             code,
             &mailbox,
@@ -1388,7 +1414,14 @@ pub(super) async fn accept_relay() -> Result<NewPairingDto, String> {
                     email,
                 }
             }
-            Ok(Flow::OtherAccount) => n.shown = NewPairingDto::OtherAccount,
+            Ok(Flow::OtherAccount) => {
+                // An id made for pairing that another account knows is no use: the next
+                // attempt makes a new one.
+                if !existed {
+                    forget_pairing_identity();
+                }
+                n.shown = NewPairingDto::OtherAccount { own_id: existed }
+            }
             Err(why) => n.shown = NewPairingDto::Stopped { reason: why.0 },
         }
     });
@@ -1417,6 +1450,7 @@ pub(super) async fn new_flow(
         seed,
         client_id,
         existed,
+        started_with,
     } = identity;
     let server_url = code.relay().as_str().to_string();
     let (m1, waiting) = pc::NewWaiting::start(code)?;
@@ -1503,7 +1537,7 @@ pub(super) async fn new_flow(
         roster,
         number: number.clone(),
         name: name.clone(),
-        started_with: existed.then_some(client_id),
+        started_with,
         new_identity: !existed,
         confirmed: false,
         renewed_at: unix_now(),

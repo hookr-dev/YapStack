@@ -189,6 +189,28 @@ describe("pairing this computer", () => {
     expect(await screen.findByLabelText("Code")).toBeInTheDocument();
   });
 
+  it("its own id on another account offers to start again as a new device", async () => {
+    let state: NewPairing | null = { phase: "otherAccount", ownId: true };
+    commands({
+      sync_pair_new_status: () => state,
+      sync_pair_start_as_new_device: () => {
+        state = null;
+      },
+    });
+    renderWizard();
+    await userEvent.click(await screen.findByRole("button", { name: "Start again as a new device" }));
+    expect(invokeMock).toHaveBeenCalledWith("sync_pair_start_as_new_device");
+    expect(await screen.findByLabelText("Code")).toBeInTheDocument();
+  });
+
+  it("an id made for pairing on another account is replaced, and a new code is asked for", async () => {
+    commands({ sync_pair_new_status: () => ({ phase: "otherAccount", ownId: false }) });
+    renderWizard();
+    expect(await screen.findByText(/This computer now uses a new id/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Code")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start again as a new device" })).not.toBeInTheDocument();
+  });
+
   it("closing while it talks to the other computer stops the pairing", async () => {
     commands({ sync_pair_new_status: () => ({ phase: "showing", number: "1735", name: "Studio Mac" }) });
     const { unmount } = render(<SyncSetupWizard open onOpenChange={onOpenChange} start="pair" />);

@@ -6750,6 +6750,14 @@ pub async fn sync_pair_new_status() -> Option<pairing::NewPairingDto> {
     pairing::new_status().await
 }
 
+/// N: "Start again as a new device", after the other computer said this device's own id
+/// belongs to another account. The next code pairs it under a new id, which Yes keeps.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_pair_start_as_new_device() {
+    pairing::start_as_new_device()
+}
+
 /// N: stop.
 #[tauri::command]
 #[specta::specta]

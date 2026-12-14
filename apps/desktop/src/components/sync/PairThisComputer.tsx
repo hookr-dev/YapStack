@@ -113,20 +113,25 @@ export function PairThisComputer({
   }
 
   switch (state?.phase) {
-    case undefined:
-    case "stopped":
     case "otherAccount":
+      if (state.ownId) {
+        return <StartAsNewDevice onStarted={() => void startOver()} />;
+      }
       return (
         <PasteCode
           busy={busy}
           error={error}
-          stopped={
-            state?.phase === "stopped"
-              ? state.reason
-              : state?.phase === "otherAccount"
-                ? "Your other computer couldn't add this one: it's known to another account on that Relay."
-                : null
-          }
+          stopped="Your other computer couldn't add this one: its id is known to another account on that Relay. This computer now uses a new id, so make a new code and paste it here."
+          onSubmit={(text) => void run(() => syncCommands.pairReadCode(text))}
+        />
+      );
+    case undefined:
+    case "stopped":
+      return (
+        <PasteCode
+          busy={busy}
+          error={error}
+          stopped={state?.phase === "stopped" ? state.reason : null}
           onSubmit={(text) => void run(() => syncCommands.pairReadCode(text))}
         />
       );
@@ -333,6 +338,37 @@ function Question({
           </Button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function StartAsNewDevice({ onStarted }: { onStarted: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const start = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await syncCommands.pairStartAsNewDevice();
+      onStarted();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col">
+      <StepHeading title="This computer is known to another account">
+        Your other computer couldn't add it, because its id belongs to another account on that
+        Relay. Start again as a new device to join this account under a new id. The other
+        account then no longer recognises this computer.
+      </StepHeading>
+      <ActionError title="Couldn't start again" reason={error} />
+      <Button className="mt-2 w-full" disabled={busy} onClick={() => void start()}>
+        {busy && <Loader2 className="animate-spin motion-reduce:animate-none" aria-hidden />}
+        Start again as a new device
+      </Button>
     </div>
   );
 }

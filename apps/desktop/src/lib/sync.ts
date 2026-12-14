@@ -142,7 +142,12 @@ export type NewPairing =
   | { phase: "showing"; number: string; name: string }
   | { phase: "joined"; number: string; name: string; email: string; relay: string }
   | { phase: "knowsAnotherAccount"; relay: string; serverUrl: string; email: string }
-  | { phase: "otherAccount" }
+  | {
+      phase: "otherAccount";
+      /** The id is this computer's own: "Start again as a new device" is the way on.
+       *  Otherwise the id was made for pairing and is replaced already. */
+      ownId: boolean;
+    }
   | { phase: "stopped"; reason: string };
 
 /** The question a paired computer asks before anything syncs (step 14). */
@@ -471,6 +476,10 @@ export const syncCommands = {
 
   /** New computer: where the pairing is; null when none is open. */
   pairNewStatus: (): Promise<NewPairing | null> => invoke("sync_pair_new_status"),
+
+  /** New computer: pair under a new id next time, after its own id was found on another
+   *  account. Yes then replaces the old id. */
+  pairStartAsNewDevice: (): Promise<void> => invoke("sync_pair_start_as_new_device"),
 
   /** New computer: stop the pairing. */
   pairNewCancel: (): Promise<void> => invoke("sync_pair_new_cancel"),
