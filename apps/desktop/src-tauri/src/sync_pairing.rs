@@ -875,7 +875,15 @@ pub(super) async fn add_device(checked: IdentityChecked) -> Result<TrustedPairin
         let mut slot = TRUSTED.lock().await;
         if slot.as_ref().is_some_and(|t| t.session_id == session_id) {
             if let Some(t) = slot.take() {
-                t.end();
+                if matches!(t.shown, TrustedPairingDto::OtherAccount) {
+                    // The session stays open so the new device can read the refusal, as when
+                    // Add device stays open. The relay ends it at its limit.
+                    if let Some(h) = &t.handshake {
+                        h.abort();
+                    }
+                } else {
+                    t.end();
+                }
             }
         }
     }

@@ -1163,6 +1163,37 @@ async fn closing_while_adding_lets_the_add_finish() {
     clear_session().unwrap();
 }
 
+/// Closing Add device while the upload is on its way, and the relay says the device belongs
+/// to another account: T ends, but the session stays open so the new device reads the refusal.
+#[tokio::test]
+async fn closing_while_adding_still_lets_the_refusal_be_read() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut r = relay_with_list();
+    r.answers = vec![Answer::Code("device_other_account")];
+    r.hold = Some(("PUT /devices/roster", Duration::from_millis(1000)));
+    let (url, relay) = serve(r);
+    trusted_at(&url);
+    let (number, session_id, n) = until_number(&url).await;
+    compare_number(&number).await.unwrap();
+    let add = tokio::spawn(add_device(checked(session_id)));
+    for _ in 0..100 {
+        if relay.lock().unwrap().held {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(relay.lock().unwrap().held, "the upload is on its way");
+    cancel_trusted().await;
+    let at = add.await.unwrap().unwrap();
+    assert_eq!(at, TrustedPairingDto::OtherAccount);
+    assert!(trusted_status().await.is_none(), "T ended");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!relay.lock().unwrap().cancelled, "the session stays open");
+    assert!(matches!(n.await.unwrap(), Ok(Flow::OtherAccount)));
+    forget_pairings().await;
+    clear_session().unwrap();
+}
+
 /// Closing Add device before the upload: nothing is uploaded, and T ends (§15.4).
 #[tokio::test]
 async fn closing_before_the_upload_stops_the_add() {
