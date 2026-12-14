@@ -70,7 +70,7 @@ deliberately **no `[limits]` section and no admin key**.
 | `MINIO_API_BIND` | *(empty)* | Host address the S3 API port listens on. Empty = all of them, which devices on your network need. Set `127.0.0.1` when a proxy on this host fronts it. |
 | `MINIO_CONSOLE_BIND` | `127.0.0.1` | Host address the console port listens on. |
 | `MINIO_PUBLIC_ENDPOINT` | `http://localhost:9000` | Public URL baked into presigned audio/snapshot URLs — set to your TLS storage hostname behind a proxy. |
-| `MINIO_ENDPOINT` | `http://minio:9000` | In-network endpoint the server signs against. |
+| `MINIO_ENDPOINT` | `http://minio:9000` | Where the relay itself reaches MinIO, to check uploads and delete unused audio. |
 | `MINIO_BUCKET` | `yapstack` | Bucket holding encrypted audio + bootstrap snapshots. |
 | `DATABASE_URL` | `yapstack_app` DSN | Serving connection. Unset = compose serves as the non-owner `yapstack_app` role (migrations run as the owner in the one-shot `migrate` service); override only if you know why (see self-hosting doc). |
 | `YAPSTACK_GC_ENABLED` | `true` | Audio-blob GC master switch (`1`/`true`/`on` vs `0`/`false`/`off`). |

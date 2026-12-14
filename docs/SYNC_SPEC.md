@@ -740,10 +740,26 @@ dictation_history.id`.
   phantom done), streaming PUT with pinned length. States `pending → sealing →
   uploading → done | failed`; in-flight rows re-arm and failed rows retry at start and
   via **Retry** in settings. Deleted parts drop silently.
-- The relay: within-tenant dedup on ciphertext hash, mapping-count refcount, a
+- Replacing a recording: every attempt seals afresh, so a retried upload has a new hash and
+  nothing announces its PUT. The relay keeps serving the part's existing blob and holds the
+  new one as pending (`audio_objects.pending_sha256`). It switches, and releases the old
+  blob, when it next looks (a `GET /audio/part/{id}`, another presign, or the GC sweep) and
+  finds the new object in storage. If storage can't be asked, nothing changes. A replacement
+  that hasn't arrived after 7 days is dropped. A part's first upload is mapped directly.
+- Before 0015 a re-upload request released the existing blob at once, so a released blob can
+  be a part's only copy. Each GC sweep therefore starts by checking every part that still has
+  released blobs: if the one it serves isn't in storage, it goes back to the newest one that
+  is. The history is exact: a replacement created its blob row and released the old one in one
+  transaction, so `created_at` equals the old one's `released_at`. If storage can't be asked,
+  those blobs aren't deleted.
+- The relay: within-tenant dedup on ciphertext hash, mapping-count refcount (served and pending references alike, changed under the part's row
+  lock), a
   `released_at` stamp when refcount hits 0, and a GC sweep (default every 24 h,
   7-day grace, storage object deleted **before** the row, then
-  `tenant_usage.storage_bytes` decremented in the same transaction, floored at 0).
+  `tenant_usage.storage_bytes` decremented in the same transaction, floored at 0). Its own
+  HEAD and DELETE go to `[storage].endpoint`; client PUT and GET URLs are signed for
+  `public_endpoint`. A failed HEAD is "not known", never "absent", where acting on it would
+  replace something stored.
 
 ### 7.3 Server completeness invariant (owner)
 
@@ -815,7 +831,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `GET /sync/completeness` | access JWT | `max`, `count`, `contiguous`, per-client tails |
 | `GET /sync/stream` | access JWT | SSE `wakeup` events carrying only the seq |
 | `POST /audio/presign?sha256&size&part_id&session_id` | access JWT | dedup + refcount + existence-checked presigned PUT |
-| `GET /audio/part/{part_id}` | access JWT | 302 to a presigned GET, never gated |
+| `GET /audio/part/{part_id}` | access JWT | 302 to a presigned GET, never gated; settles a pending replacement first (§7.2) |
 | `POST /snapshot/presign`, `GET /snapshot` | access JWT (presign: **active** device) | snapshot bootstrap seam (no client caller); same capability read gate as pull; presign refuses content (`X-YapStack-Snapshot-Capability`) above the floor |
 | `PUT /admin/v1/tenants/{id}/limits`, `GET …/usage` | Ed25519-signed control-plane requests | mounted only when `[limits].admin_public_key` is set |
 
@@ -828,7 +844,7 @@ device status. Pull and the snapshot routes are gated by sync capability instead
 access token outlives a revocation by at most its 15-minute TTL (reads only; writes are
 refused immediately).
 
-### 9.2 Schema (migrations 0001–0014)
+### 9.2 Schema (migrations 0001–0015)
 
 `workspaces`, `users` (verifier, salts, both wraps, recovery verifier), `workspace_members`,
 `devices` (pubkey, label, platform, `status` pending|active|revoked, one-shot `recovery_grant_at`, single-use `recovered_at`, unused `state`
@@ -853,6 +869,9 @@ are in [`self-hosting.md`](self-hosting.md#upgrading).
 `devices.capability_seen_at` (`timestamptz`, NULL until the first pull on this relay), and
 creates the RLS'd per-tenant floor row `tenant_sync_capability (workspace_id,
 required_sync_capability, requested_sync_capability)`.
+
+`0015` adds the nullable `audio_objects.pending_sha256` and `pending_at` (§7.2) and a partial
+index over pending rows.
 
 ### 9.3 Sync capability gate
 
