@@ -29,11 +29,14 @@
 //! This is the exact D8 failure that `audio::presign` already fixes with a metadata-only
 //! HEAD (audio.rs:17-26, 214-224); the structurally identical snapshot path never got it.
 
+mod support;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use serde_json::{json, Value};
+use support::StubStorage;
 use tower::ServiceExt;
 use uuid::Uuid;
 use yapstack_server::{build_router, AppState, Config};
@@ -42,17 +45,21 @@ use yapstack_server::{build_router, AppState, Config};
 
 /// A well-formed but deliberately-unreachable object-store endpoint. `storage::presign`
 /// only signs a URL string from these fields — it never connects — so no MinIO is needed.
-const FAKE_STORAGE_TOML: &str = "\n[storage]\nendpoint = \"http://127.0.0.1:1\"\n\
-     region = \"us-east-1\"\nbucket = \"yapstack\"\n\
-     access_key_id = \"minioadmin\"\nsecret_access_key = \"minioadmin\"\n";
+const FAKE_STORAGE: &str = "http://127.0.0.1:1";
 
 async fn setup_with_storage() -> AppState {
+    setup_with_storage_at(FAKE_STORAGE).await
+}
+
+async fn setup_with_storage_at(endpoint: &str) -> AppState {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL for --ignored tests");
     let pool = yapstack_server::db::connect(&url).await.unwrap();
     yapstack_server::db::migrate(&pool).await.unwrap();
     let toml = format!(
         "database_url = \"{url}\"\njwt_secret = \"test-secret\"\n\
-         server_pepper = \"test-pepper\"\n{FAKE_STORAGE_TOML}"
+         server_pepper = \"test-pepper\"\n\n\
+         [storage]\nendpoint = \"{endpoint}\"\nregion = \"us-east-1\"\n\
+         bucket = \"yapstack\"\naccess_key_id = \"k\"\nsecret_access_key = \"s\"\n"
     );
     let cfg = Config::from_toml_str(&toml).unwrap();
     AppState::new(pool, cfg)
@@ -153,13 +160,13 @@ fn presign_body(sha256_hex: &str, generation: u64) -> Value {
 /// A device that cannot re-publish a generation whose bytes never landed is stuck.
 /// The D8 fix (mirror `audio::presign`: HEAD the object; when absent, allow a fresh
 /// upload_url / a hash overwrite) makes the retry recoverable. This asserts the
-/// RECOVERABLE outcome, so it FAILS on the current tree (409) and PASSES after the fix —
-/// and it needs no live object store because the fix treats an unreachable HEAD as
-/// "object absent".
+/// RECOVERABLE outcome. Storage must actually answer "absent": while it can't be asked, the
+/// retry is told to come back (`snapshot_is_not_replaced_while_storage_cannot_be_checked`).
 #[tokio::test]
 #[ignore = "requires a live Postgres via DATABASE_URL"]
 async fn snapshot_dead_put_must_be_retryable_not_409_forever() {
-    let app = build_router(setup_with_storage().await);
+    let stub = StubStorage::start().await;
+    let app = build_router(setup_with_storage_at(&stub.endpoint).await);
     let tok = signup(&app).await;
 
     let h1 = "a".repeat(64); // 64 lowercase hex → parses as a sha256
@@ -197,6 +204,33 @@ async fn snapshot_dead_put_must_be_retryable_not_409_forever() {
         "the retry must hand back a fresh upload_url so the seed can finish publishing \
          generation 5; body {v}"
     );
+}
+
+/// A published snapshot must survive a storage outage: not being able to check for it is no
+/// reason to point its generation at an upload that hasn't happened.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn snapshot_is_not_replaced_while_storage_cannot_be_checked() {
+    let stub = StubStorage::start().await;
+    let app = build_router(setup_with_storage_at(&stub.endpoint).await);
+    let tok = signup(&app).await;
+    let (h1, h2) = ("a".repeat(64), "b".repeat(64));
+
+    let resp = post(&app, "/snapshot/presign", Some(&tok), presign_body(&h1, 5)).await;
+    let key = body_json(resp).await["object_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    stub.put(&key);
+
+    stub.set_failing(true);
+    let resp = post(&app, "/snapshot/presign", Some(&tok), presign_body(&h2, 5)).await;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    stub.set_failing(false);
+    let v = body_json(get(&app, "/snapshot", &tok).await).await;
+    assert_eq!(v["present"], true, "the published snapshot is still served");
+    assert!(v["download_url"].as_str().unwrap().contains(&h1));
 }
 
 /// SECONDARY RED GATE (needs only Postgres — no MinIO).
