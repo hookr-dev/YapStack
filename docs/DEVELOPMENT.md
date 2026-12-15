@@ -363,7 +363,7 @@ S3_ACCESS_KEY=minioadmin S3_SECRET_KEY=minioadmin \
   cargo test -p yapstack-server -- --include-ignored
 ```
 
-Without `S3_ENDPOINT`, the two object-store tests (`gc_deletes_object_and_row_live`, `audio_presign_reports_already_exists_only_when_object_present`) print `SKIP:` and pass without running; CI treats that as a failure. MinIO no longer publishes container images or binaries, so CI builds the last upstream release from source (`go install github.com/minio/minio@RELEASE.2025-10-15T17-29-55Z`).
+Without `S3_ENDPOINT`, the two object-store tests (`gc_deletes_object_and_row_live`, `audio_presign_reports_already_exists_only_when_object_present`) print `SKIP:` and pass without running; CI treats that as a failure. CI runs them against the storage image `deploy/docker-compose.yml` pins.
 
 ## Models Directory
 
