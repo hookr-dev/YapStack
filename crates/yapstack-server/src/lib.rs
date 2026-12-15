@@ -106,15 +106,15 @@ pub fn build_router(state: AppState) -> Router {
         // Blobs are addressed by the session_audio_parts row UUID (part_id); presign gains
         // the D8 existence check. Client wiring lands with the S1 upload queue.
         .route("/audio/presign", post(audio::presign))
-        .route("/audio/part/:part_id", get(audio::get_by_part))
+        .route("/audio/part/{part_id}", get(audio::get_by_part))
         // --- R2 snapshot bootstrap (blind opaque blob, §9-style) ---
         .route("/snapshot/presign", post(snapshot::presign))
         .route("/snapshot", get(snapshot::head));
 
     if state.admin_enabled() {
         router = router
-            .route("/admin/v1/tenants/:id/limits", put(admin::put_limits))
-            .route("/admin/v1/tenants/:id/usage", get(admin::get_usage));
+            .route("/admin/v1/tenants/{id}/limits", put(admin::put_limits))
+            .route("/admin/v1/tenants/{id}/usage", get(admin::get_usage));
     }
 
     // Relay blob GC (hardening item 5): a background sweep, NOT an admin endpoint (the admin
