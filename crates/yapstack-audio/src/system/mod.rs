@@ -15,8 +15,21 @@ use crate::DeviceStreamConfig;
 
 type Result<T> = std::result::Result<T, AudioError>;
 
+/// Time the PC has been awake. Sleep is left out because the mic buffer doesn't
+/// advance during it either, and the two must cover the same stretch.
+#[cfg(target_os = "windows")]
+fn awake_time() -> std::time::Duration {
+    let mut ticks_100ns = 0u64;
+    // SAFETY: writes one u64 to a valid pointer; fails only on a null one.
+    let _ = unsafe {
+        windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime(&mut ticks_100ns)
+    };
+    std::time::Duration::from_nanos(ticks_100ns * 100)
+}
+
 pub struct SystemAudioCapture {
     stream: Option<SendStream>,
+    buffer: Option<Arc<AudioRingBuffer>>,
     is_running: bool,
     stream_error: Arc<AtomicBool>,
     /// The output device ID used for the current/last loopback capture.
@@ -31,6 +44,7 @@ impl SystemAudioCapture {
     pub fn new() -> Self {
         Self {
             stream: None,
+            buffer: None,
             is_running: false,
             stream_error: Arc::new(AtomicBool::new(false)),
             last_device_id: None,
@@ -100,12 +114,16 @@ impl SystemAudioCapture {
         )?;
 
         stream.play()?;
+        // WASAPI loopback delivers nothing while nothing plays.
+        #[cfg(target_os = "windows")]
+        buffer.start_silence_fill(awake_time);
         info!(
             "system audio capture started via cpal loopback (device: {})",
             device_name
         );
 
         self.stream = Some(SendStream::new(stream));
+        self.buffer = Some(buffer);
         self.is_running = true;
         // Persist resolved device identity so the default-device watchdog can
         // compare it against the current default output on each health tick.
@@ -132,6 +150,9 @@ impl SystemAudioCapture {
 
         if let Some(stream) = self.stream.take() {
             drop(stream);
+        }
+        if let Some(buffer) = self.buffer.take() {
+            buffer.stop_silence_fill();
         }
 
         self.is_running = false;

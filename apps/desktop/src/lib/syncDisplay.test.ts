@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   deriveSyncDisplay,
+  deriveSyncHealth,
   SMALL_N,
   type SyncDisplayInput,
 } from "./syncDisplay";
@@ -22,7 +23,7 @@ function status(partial: Partial<SyncStatus> = {}): SyncStatus {
     pendingEntries: 0,
     pendingBytes: 0,
     ackedThisSession: 0,
-    lastSuccess: null,
+    lastSuccess: NOW.toISOString(),
     pullBehind: 0,
     cryptoQuarantined: 0,
     audioUploadOutstanding: 0,
@@ -47,6 +48,21 @@ function derive(partial: Partial<SyncDisplayInput>): ReturnType<typeof deriveSyn
   });
 }
 
+describe("deriveSyncDisplay — a device removed from the account (§5.7)", () => {
+  const peer = { fingerprint: "PEER", isSelf: false, pending: true, label: "Laptop", platform: null };
+
+  it("says only that, whatever else the status or the probe reports", () => {
+    for (const partial of [
+      { status: status({ removed: true }) },
+      { status: status({ removed: true, roster: [peer] }) },
+      { status: status({ removed: true, phase: "auth_expired", lastError: "403" }) },
+      { status: status({ removed: true }), conn: { kind: "not-a-relay" } as RelayConnState },
+    ]) {
+      expect(derive(partial)).toMatchObject({ state: "removed", tone: "attention" });
+    }
+  });
+});
+
 describe("deriveSyncDisplay — device approval ceremony (§7.5)", () => {
   const self = { fingerprint: "SELF", isSelf: true, pending: false, label: null, platform: null };
   const peer = { fingerprint: "PEER", isSelf: false, pending: true, label: "Laptop", platform: null };
@@ -58,7 +74,7 @@ describe("deriveSyncDisplay — device approval ceremony (§7.5)", () => {
     });
     expect(d.state).toBe("waiting-approval");
     expect(d.label).toBe("Waiting for approval");
-    expect(d.tone).toBe("amber");
+    expect(d.tone).toBe("attention");
     expect(d.icon).toBe("device-alert");
     expect(d.motion).toBe(false);
   });
@@ -100,6 +116,19 @@ describe("deriveSyncDisplay — device approval ceremony (§7.5)", () => {
   });
 });
 
+describe("deriveSyncHealth — requests from other devices don't hide it", () => {
+  it("reports an unreachable relay while a device waits for approval", () => {
+    const waiting = status({
+      phase: "unreachable",
+      roster: [{ fingerprint: "PEER", isSelf: false, pending: true, label: "Laptop", platform: null }],
+    });
+    expect(derive({ status: waiting }).state).toBe("approval-needed");
+    expect(
+      deriveSyncHealth({ conn: IDLE, status: waiting, signedIn: true, syncEnabled: true, now: NOW }).state,
+    ).toBe("unreachable");
+  });
+});
+
 describe("deriveSyncDisplay — off", () => {
   it("is off when signed out (even with everything else 'live')", () => {
     const d = derive({
@@ -133,8 +162,8 @@ describe("deriveSyncDisplay — connection health short-circuits sync phase", ()
         status: status({ phase: "syncing", pendingEntries: 99 }),
       });
       expect(d.state).toBe("unreachable");
-      expect(d.label).toBe("Can't reach relay");
-      expect(d.tone).toBe("amber");
+      expect(d.label).toBe("Can't reach Relay");
+      expect(d.tone).toBe("attention");
       expect(d.icon).toBe("cloud-off");
       expect(d.motion).toBe(false);
     },
@@ -169,8 +198,8 @@ describe("deriveSyncDisplay — connection health short-circuits sync phase", ()
       }),
     });
     expect(d.state).toBe("unreachable");
-    expect(d.label).toBe("Can't reach relay");
-    expect(d.tone).toBe("amber");
+    expect(d.label).toBe("Can't reach Relay");
+    expect(d.tone).toBe("attention");
     expect(d.icon).toBe("cloud-off");
     expect(d.tooltip).toBe("Can't reach relay.example.com");
   });
@@ -196,7 +225,7 @@ describe("deriveSyncDisplay — auth expired", () => {
     const d = derive({ status: status({ phase: "auth_expired" }) });
     expect(d.state).toBe("auth-expired");
     expect(d.label).toBe("Sign in again to sync");
-    expect(d.tone).toBe("amber");
+    expect(d.tone).toBe("attention");
     expect(d.icon).toBe("cloud-alert");
   });
 
@@ -212,7 +241,7 @@ describe("deriveSyncDisplay — error", () => {
   it("phase error → error", () => {
     const d = derive({ status: status({ phase: "error", lastError: "kaput" }) });
     expect(d.state).toBe("error");
-    expect(d.label).toBe("Sync error — needs attention");
+    expect(d.label).toBe("Sync error");
     expect(d.tone).toBe("destructive");
     expect(d.icon).toBe("cloud-alert");
     expect(d.motion).toBe(false);
@@ -263,6 +292,26 @@ describe("deriveSyncDisplay — syncing + motion gate", () => {
 });
 
 describe("deriveSyncDisplay — catching up (R12, pull behind)", () => {
+  it("counts down while an up-to-date device pulls everything again", () => {
+    const lastSuccess = new Date().toISOString();
+    const labels = [1200, 700, 200, 0].map(
+      (pullBehind) =>
+        derive({
+          status: status({
+            phase: pullBehind > 0 ? "catching_up" : "connected",
+            pullBehind,
+            lastSuccess,
+          }),
+        }).label,
+    );
+    expect(labels.slice(0, 3)).toEqual([
+      "Syncing — catching up (1200 changes to go)",
+      "Syncing — catching up (700 changes to go)",
+      "Syncing — catching up (200 changes to go)",
+    ]);
+    expect(labels[3]).toMatch(/^Up to date/);
+  });
+
   it("phase catching_up maps to the active syncing visual with (N to go) copy", () => {
     const d = derive({
       status: status({
@@ -276,7 +325,7 @@ describe("deriveSyncDisplay — catching up (R12, pull behind)", () => {
     expect(d.icon).toBe("refresh");
     expect(d.motion).toBe(true);
     expect(d.label).toBe("Syncing — catching up (1650 changes to go)");
-    expect(d.tooltip).toBe("Syncing — catching up (1650 changes to go)");
+    expect(d.tooltip).toBeUndefined();
   });
 
   it("singular copy for a single changeset behind", () => {
@@ -353,11 +402,11 @@ describe("deriveSyncDisplay — crypto-quarantine honesty (§11.3, the FINDING)"
       }),
     });
     expect(d.state).toBe("quarantined");
-    expect(d.tone).toBe("amber");
+    expect(d.tone).toBe("attention");
     expect(d.icon).toBe("cloud-alert");
     expect(d.motion).toBe(false);
     expect(d.label).toBe("Synced — 3 changes unreadable");
-    expect(d.tooltip).toBe("Synced — 3 changes unreadable");
+    expect(d.tooltip).toBeUndefined();
     // Belt-and-suspenders: it is categorically not the green caught-up.
     expect(d.state).not.toBe("caught-up");
     expect(d.icon).not.toBe("cloud-check");
@@ -437,12 +486,21 @@ describe("deriveSyncDisplay — crypto-quarantine honesty (§11.3, the FINDING)"
       }),
     });
     expect(d.state).toBe("quarantined");
-    expect(d.tone).toBe("amber");
+    expect(d.tone).toBe("attention");
     expect(d.label).toBe("Synced — 2 changes unreadable");
   });
 });
 
 describe("deriveSyncDisplay — pending", () => {
+  it.each([{ kind: "relay-needs-update" as const }, { kind: "waiting-for-devices" as const, blockers: [] }])(
+    "a push held by $kind reads as queued, not as syncing",
+    (capabilityNotice) => {
+      const d = derive({ status: status({ phase: "syncing", pendingEntries: 9, capabilityNotice }) });
+      expect(d.state).toBe("pending");
+      expect(d.motion).toBe(false);
+    },
+  );
+
   it("idle with a backlog → pending", () => {
     const d = derive({ status: status({ phase: "connected", pendingEntries: 2 }) });
     expect(d.state).toBe("pending");
@@ -493,16 +551,38 @@ describe("deriveSyncDisplay — caught-up gating", () => {
     expect(d.label).toBe("Up to date · synced 3m ago");
   });
 
-  it("omits the suffix when never synced", () => {
+  it("reads 'Starting sync', not 'Up to date', until the first cycle finishes", () => {
     const d = derive({ status: status({ phase: "connected", lastSuccess: null }) });
-    expect(d.label).toBe("Up to date");
+    expect(d.state).toBe("starting");
+    expect(d.label).toBe("Starting sync");
+    expect(d.motion).toBe(false);
+  });
+
+  it("is NOT caught-up while the relay refuses this version's pulls", () => {
+    const d = derive({ status: status({ capabilityNotice: { kind: "update-required" } }) });
+    expect(d.state).toBe("update-needed");
+    expect(d.label).toBe("Update YapStack to keep syncing");
+    expect(d.icon).toBe("cloud-alert");
+  });
+
+  it("an unreachable relay or an expired sign-in outranks the update", () => {
+    const capabilityNotice = { kind: "update-required" } as const;
+    expect(derive({ status: status({ phase: "unreachable", capabilityNotice }) }).state).toBe("unreachable");
+    expect(derive({ status: status({ phase: "auth_expired", capabilityNotice }) }).state).toBe("auth-expired");
   });
 });
 
 describe("deriveSyncDisplay — null status guard", () => {
-  it("does not crash when status is null (neutral caught-up)", () => {
-    const d = derive({ status: null });
-    expect(d.state).toBe("caught-up");
-    expect(d.label).toBe("Up to date");
+  it("doesn't claim 'Up to date' before the first status arrives", () => {
+    expect(derive({ status: null }).state).toBe("starting");
+  });
+});
+
+describe("deriveSyncDisplay — something too big to sync", () => {
+  it("doesn't say everything is up to date", () => {
+    const d = derive({ status: status({ phase: "connected", tooBigToSync: ["“Planning”"] }) });
+    expect(d.state).toBe("too-big");
+    expect(d.tone).toBe("attention");
+    expect(d.label).toBe("Synced — 1 item too big");
   });
 });

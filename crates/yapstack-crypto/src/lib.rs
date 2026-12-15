@@ -14,6 +14,8 @@ pub mod aead;
 pub mod audio_stream;
 pub mod hkdf;
 pub mod kdf;
+pub mod pairing;
+pub mod roster;
 pub mod sign;
 
 /// Envelope version byte (§11.1). `0x01` for this spec. Also the FIRST AAD field
