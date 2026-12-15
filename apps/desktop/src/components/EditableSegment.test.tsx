@@ -58,6 +58,11 @@ describe("EditableSegment", () => {
     expect(screen.getByText("Hello world")).toBeInTheDocument();
   });
 
+  it("draws a mic segment in the chat bubble colour", () => {
+    render(<EditableSegment segment={makeSegment()} />);
+    expect(screen.getByText("Hello world").className).toContain("bg-chat-bubble");
+  });
+
   it("formats timestamp correctly", () => {
     render(<EditableSegment segment={makeSegment({ audio_offset_seconds: 65 })} />);
     expect(screen.getByText("1:05")).toBeInTheDocument();

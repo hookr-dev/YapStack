@@ -11,6 +11,13 @@ async healthCheck() : Promise<HealthStatus> {
 async backendReady() : Promise<boolean> {
     return await TAURI_INVOKE("backend_ready");
 },
+/**
+ * Hands over the recording the last run left unfinished, once per launch: a
+ * second call returns `None`.
+ */
+async takeInterruptedRecording() : Promise<InterruptedRecording | null> {
+    return await TAURI_INVOKE("take_interrupted_recording");
+},
 async listAudioDevices() : Promise<Result<AudioDeviceInfoDto[], CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("list_audio_devices") };
@@ -76,6 +83,18 @@ async peekCaptureEnergy(windowSecs: number) : Promise<Result<CaptureEnergyDto, C
 }
 },
 /**
+ * The audio Rewind holds, reduced to `bins` peak levels for a waveform.
+ * Empty when nothing has been captured.
+ */
+async getRewindWaveform(bins: number) : Promise<Result<RewindWaveformDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_rewind_waveform", { bins }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Glob-deletes every `{session_id}.*.wav` / `.mp3` under `audio_dir`. Used
  * for sessions that pre-date the v15 `session_audio_parts` migration (where
  * the FE has no per-part path to delete) and as the fallback path inside
@@ -97,19 +116,20 @@ async deleteSessionWav(sessionId: string, audioSaveLocation: string | null) : Pr
 }
 },
 /**
- * Deletes the listed absolute audio file paths after verifying each lives
- * in a directory the trusted-audio-dirs set knows about. Used by
- * `appStore.deleteSession` to clean up a session's parts — parts may live
- * in directories across the session's lifetime if the user changed
- * `audioSaveLocation` between recording runs, and every directory we've
- * ever written a part to is in the set.
+ * Deletes the listed recordings. Used by `appStore.deleteSession` to clean up
+ * a session's parts, which may live in several folders if the user changed
+ * `audioSaveLocation` between recording runs.
  *
- * Returns `Err(CommandError)` if any path could not be deleted, listing
- * every failed path so the caller can log/toast a useful diagnostic.
+ * Each is deleted only if it's in a folder this device records into and named
+ * after its owner.
+ *
+ * A path that leads to no recording here is skipped: the note was recorded
+ * elsewhere. Returns `Err(CommandError)` listing every recording that is
+ * still here, or may be on a disk that isn't connected, so the caller can say so.
  */
-async deleteAudioFiles(paths: string[]) : Promise<Result<null, CommandError>> {
+async deleteAudioFiles(files: RecordingFile[]) : Promise<Result<null, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { paths }) };
+    return { status: "ok", data: await TAURI_INVOKE("delete_audio_files", { files }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -279,6 +299,23 @@ async clipboardPaste(text: string, autoPaste: boolean) : Promise<Result<null, Co
     else return { status: "error", error: e  as any };
 }
 },
+async polishText(text: string, style: PolishStyleDto) : Promise<PolishedTextDto> {
+    return await TAURI_INVOKE("polish_text", { text, style });
+},
+/**
+ * Replaces the personal words every later dictation is polished with.
+ */
+async setPolishLexicon(words: PersonalWordDto[]) : Promise<void> {
+    await TAURI_INVOKE("set_polish_lexicon", { words });
+},
+/**
+ * Writes each personal word found in `text` in its saved spelling and
+ * leaves every other character as it was. Used on an AI rewrite, which
+ * never receives the personal words.
+ */
+async restorePolishSpellings(text: string) : Promise<string> {
+    return await TAURI_INVOKE("restore_polish_spellings", { text });
+},
 /**
  * Reduce the system output volume by `amount` (0.0..=1.0) of its current
  * level — i.e. land on `current * (1 - amount)`. Snapshots the prior
@@ -318,6 +355,50 @@ async requestScreenCapturePermission() : Promise<Result<ScreenCapturePermissionD
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * macOS reads the mic's authorization directly. Windows has no
+ * non-prompting check, so it reports from the last capture error.
+ */
+async checkMicrophonePermission() : Promise<Result<PermissionStatusDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_microphone_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether macOS lets YapStack send keystrokes. The OS reports only trusted
+ * or not, so "not trusted" is `NotDetermined`.
+ */
+async checkAccessibilityPermission() : Promise<Result<PermissionStatusDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_accessibility_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether macOS lets YapStack drive System Events, which paste goes
+ * through. Never prompts; the first paste does.
+ */
+async checkAutomationPermission() : Promise<Result<PermissionStatusDto, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("check_automation_permission") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async openPrivacySettings(pane: PrivacyPane) : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("open_privacy_settings", { pane }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async getAutostartEnabled() : Promise<Result<boolean, CommandError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_autostart_enabled") };
@@ -350,30 +431,69 @@ async hideOverlayPanel(label: string) : Promise<Result<null, CommandError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async getShellPresence() : Promise<ShellPresence> {
+    return await TAURI_INVOKE("get_shell_presence");
+},
 /**
- * Global cursor position in physical pixels, in screen coordinate space.
- * Used by the Insight overlay to implement region-based click-through:
- * the JS polls this and toggles click-through based on whether the cursor
- * falls inside the overlay's header strip or its body.
+ * Replaces the main window's leased claims. `generation` must increase on
+ * every call; the window renews the same set on a heartbeat while it is
+ * non-empty.
  */
-async getCursorPosition() : Promise<Result<[number, number], CommandError>> {
+async claimShellPresence(generation: number, claims: PresenceClaim[]) : Promise<void> {
+    await TAURI_INVOKE("claim_shell_presence", { generation, claims });
+},
+async hideTrayPanel() : Promise<void> {
+    await TAURI_INVOKE("hide_tray_panel");
+},
+/**
+ * Fits the panel to its content's `height` in logical points, re-hung off
+ * the tray icon so a panel rising from a bottom taskbar keeps its bottom edge.
+ */
+async fitTrayPanel(height: number) : Promise<void> {
+    await TAURI_INVOKE("fit_tray_panel", { height });
+},
+/**
+ * Pastes `text` into the app the user was in before opening the panel. The
+ * panel never activates YapStack, so hiding it hands key focus back to that
+ * app's window, and the dictation paste then lands there.
+ */
+async pasteFromPanel(text: string) : Promise<Result<PanelPaste, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("get_cursor_position") };
+    return { status: "ok", data: await TAURI_INVOKE("paste_from_panel", { text }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
 },
 /**
- * Toggle click-through (mouse-event pass-through) on an overlay window.
- * On macOS we *must* call `set_ignores_mouse_events` on the underlying
- * NSPanel — Tauri's JS `setIgnoreCursorEvents` routes through the
- * pre-conversion NSWindow handle and silently no-ops after
- * `tauri-nspanel` swaps in its panel subclass.
+ * Places the ambient window as a `width` × `height` envelope in logical
+ * points, hung from a display's notch, menu bar or taskbar, and shows it.
+ * A surface appears on the display the user works on and stays there while
+ * shown. An empty envelope hides it. `levels` says whether the fitted face
+ * draws the live level, which streams only while it does. `hit` is the rect
+ * the page draws in, in the window's top-left space: the window takes
+ * clicks and reports hover only there, and a fit whose `hit` is exactly a
+ * notch is the bare notch at rest. Returns the display this fit was placed
+ * for; when it is not the one the page drew for, the window stays hidden.
  */
-async setOverlayIgnoreCursorEvents(label: string, ignore: boolean) : Promise<Result<null, CommandError>> {
+async fitAmbient(width: number, height: number, levels: boolean, hit: WindowRect | null) : Promise<Result<AmbientDisplay, CommandError>> {
     try {
-    return { status: "ok", data: await TAURI_INVOKE("set_overlay_ignore_cursor_events", { label, ignore }) };
+    return { status: "ok", data: await TAURI_INVOKE("fit_ambient", { width, height, levels, hit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The display the user works on, where the surface would appear now. Main
+ * asks as a dictation starts on macOS: a notch shows the dictation in its
+ * wings, any other display uses the dictation pill. Reads the screens only;
+ * the window and its placement are untouched. Elsewhere there is no notch,
+ * so main never asks and this reports an error.
+ */
+async activeAmbientDisplay() : Promise<Result<AmbientDisplay, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("active_ambient_display") };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -429,6 +549,18 @@ async revealLogDir() : Promise<Result<null, CommandError>> {
 }
 },
 /**
+ * Every recording-journal entry still in the rotating log files, oldest
+ * first. The Diagnostics recording log groups them by session.
+ */
+async readRecordingJournal() : Promise<Result<RecordingJournalEntry[], CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("read_recording_journal") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
  * Forward a frontend log event into the unified `tracing` subscriber so it
  * lands on stderr, the rolling daily log file, AND the in-memory ring
  * buffer (and therefore the LogsPanel + any saved-machine-log archive).
@@ -452,8 +584,7 @@ async logFrontend(level: FrontendLogLevel, module: string | null, message: strin
 }
 },
 /**
- * `db.execute(sql, params)` — write path. Rejects on SQL error so the
- * frontend's `.catch()` on idempotent runtime patches keeps working.
+ * `db.execute(sql, params)` — write path. Rejects on SQL error.
  */
 async dbExecute(query: string, values: JsonValue[]) : Promise<Result<DbExecuteResult, string>> {
     try {
@@ -469,6 +600,17 @@ async dbExecute(query: string, values: JsonValue[]) : Promise<Result<DbExecuteRe
 async dbSelect(query: string, values: JsonValue[]) : Promise<Result<(Partial<{ [key in string]: JsonValue }>)[], string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("db_select", { query, values }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sessions and dictations that match any word of the query, best first.
+ */
+async searchLibrary(search: LibrarySearch) : Promise<Result<LibraryResults, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("search_library", { search }) };
 } catch (e) {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
@@ -571,6 +713,18 @@ async syncChangePassword(currentPassword: string | null, newPassword: string) : 
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * Ask before `sync_enable`: what the old account keeps if this device switches to the
+ * signed-in one. `None` when turning on sync isn't a switch.
+ */
+async syncAccountSwitch() : Promise<Result<AccountSwitchDto | null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_account_switch") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async syncEnable() : Promise<Result<SyncStatusDto, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("sync_enable") };
@@ -643,11 +797,12 @@ async syncRemoveDevice(fingerprint: string, password: string) : Promise<Result<S
 }
 },
 /**
- * Explicitly forget an account (item 1): clears its per-account anchor — the tenant binding
- * and §3.2-C3 / §7.4 anti-substitution baselines that routine sign-out preserves. After this,
- * the next sign-in for this account is treated as a first-time (TOFU) device. Distinct from
- * `sync_sign_out`, which keeps the anchor. UI wiring (a "Forget this account" action) is out
- * of prototype scope; the command + logic are implemented here and registered in lib.rs.
+ * "Forget this account on this device", after the relay seems to have been set up again: the
+ * salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten: a
+ * first list, or one of the same tenant (or salt, with a password), is still compared with
+ * the saved list, and a list that brings back a removed device always needs the restore
+ * prompt (`saved_list::store_signed_in`). Distinct from `sync_sign_out`, which keeps the
+ * anchor as it is.
  */
 async syncForgetAccount(serverUrl: string, email: string) : Promise<Result<null, string>> {
     try {
@@ -656,6 +811,194 @@ async syncForgetAccount(serverUrl: string, email: string) : Promise<Result<null,
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * After a sign-in was refused because the server's device list is older than or different
+ * from the saved one, the person can say they restored the server from a backup. The next
+ * sign-in to that account then takes exactly that list and saves it as the account's only
+ * baseline. Any other list is still compared as before. A list that brings back a device
+ * this install saw removed needs `bring_back_removed` (CRYPTO_SPEC §7.4 exception).
+ */
+async syncAcceptDeviceList(bringBackRemoved: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_accept_device_list", { bringBackRemoved }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The device list the last sign-in was refused for, compared with the one this device saved:
+ * which devices are new and which come back after they were removed. `None` if there is none.
+ */
+async syncRefusedDeviceList() : Promise<RefusedDeviceListDto | null> {
+    return await TAURI_INVOKE("sync_refused_device_list");
+},
+/**
+ * Decline a device that asks to join (CRYPTO_SPEC §15.10), naming the request the person
+ * saw. It gives nobody access, so it needs no password.
+ */
+async syncDeclineDevice(fingerprint: string, requestId: string) : Promise<Result<SyncStatusDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_decline_device", { fingerprint, requestId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Dismiss the notice that a device was added (CRYPTO_SPEC §15.9).
+ */
+async syncDismissAddedDevice(fingerprint: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_dismiss_added_device", { fingerprint }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether the signed-in relay offers pairing, needs an update for it, or can't be reached.
+ */
+async syncPairingOffered() : Promise<Result<PairingOfferDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pairing_offered") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: make a code for a new device (step 2).
+ */
+async syncPairStart() : Promise<Result<TrustedPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_start") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: where its side is. `None` when no pairing is open.
+ */
+async syncPairStatus() : Promise<TrustedPairingDto | null> {
+    return await TAURI_INVOKE("sync_pair_status");
+},
+/**
+ * T: the number typed from the new device (step 9). One try.
+ */
+async syncPairCompare(number: string) : Promise<Result<TrustedPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_compare", { number }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: how the identity check will be made (PD1). `None` when nothing waits for it.
+ */
+async syncPairIdentityCheck() : Promise<IdentityCheckDto | null> {
+    return await TAURI_INVOKE("sync_pair_identity_check");
+},
+/**
+ * T: check with a fingerprint or face, then add the device.
+ */
+async syncPairAddWithBiometrics() : Promise<Result<TrustedPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_add_with_biometrics") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: check with the account password, then add the device.
+ */
+async syncPairAddWithPassword(password: string) : Promise<Result<TrustedPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_add_with_password", { password }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: stop. Before M5 nothing is sent; after it, nothing can be called back.
+ */
+async syncPairCancel() : Promise<void> {
+    await TAURI_INVOKE("sync_pair_cancel");
+},
+/**
+ * N: read a pasted code. Nothing is sent until the relay it names is accepted.
+ */
+async syncPairReadCode(text: string) : Promise<Result<NewPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_read_code", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * N: accept the relay the code names and start.
+ */
+async syncPairAccept() : Promise<Result<NewPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_accept") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * N: where its side is. `None` when no pairing is open.
+ */
+async syncPairNewStatus() : Promise<NewPairingDto | null> {
+    return await TAURI_INVOKE("sync_pair_new_status");
+},
+/**
+ * N: stop.
+ */
+async syncPairNewCancel() : Promise<void> {
+    await TAURI_INVOKE("sync_pair_new_cancel");
+},
+/**
+ * N: "Start again as a new device", after the other computer said this device's own id
+ * belongs to another account. The next code pairs it under a new id, which Yes keeps.
+ */
+async syncPairStartAsNewDevice() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_start_as_new_device") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * N: the question in step 14, while a paired session waits for it.
+ */
+async syncPairedQuestion() : Promise<StagedQuestionDto | null> {
+    return await TAURI_INVOKE("sync_paired_question");
+},
+/**
+ * N: Yes. The session is published; sync is then turned on as after a sign-in.
+ */
+async syncPairedYes() : Promise<Result<null, PairedYesRefusedDto>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_paired_yes") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * N: No. Ends the sign-in at the relay and clears what was staged, also when it can't be
+ * reached.
+ */
+async syncPairedNo() : Promise<void> {
+    await TAURI_INVOKE("sync_paired_no");
 },
 /**
  * S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
@@ -780,7 +1123,8 @@ async audioCacheStats() : Promise<Result<AudioCacheStatsDto, string>> {
  * in-flight downloads (a sibling dir this command doesn't touch), never in-cache-dir
  * decrypt temps, and never a file whose part has a live fetch slot (in-flight or
  * unobserved-terminal — the simplest rule that can't corrupt a running fetch). Source
- * audio is untouched by construction (the cache dir only ever holds fetched copies).
+ * audio is untouched by construction (the cache dir only ever holds fetched copies). A copy
+ * still to be uploaded, after a switch to another account, stays too.
  * Returns the remaining footprint (what the skips kept).
  */
 async audioCacheClear() : Promise<Result<AudioCacheStatsDto, string>> {
@@ -807,6 +1151,80 @@ async writeTextFile(path: string, contents: string) : Promise<Result<null, Comma
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+/**
+ * The setup text for `client`, pointing at the bundled server.
+ */
+async getAgentSnippet(client: AgentClient) : Promise<Result<AgentSnippet, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_snippet", { client }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Launches the server as `client` would, runs `initialize` and
+ * `tools/list`, and reports what happened. Reads no library data.
+ */
+async testAgentConnection(client: AgentClient) : Promise<Result<HandshakeVerdict, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("test_agent_connection", { client }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getAgentAccess() : Promise<Result<AgentAccess, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_access") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * The master switch. Off by default; a running server notices within 2 s.
+ */
+async setAgentAccessEnabled(enabled: boolean) : Promise<Result<AgentAccess, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_agent_access_enabled", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Sets the default view (`client` empty), or one app's own view. An app's
+ * `view` left empty makes it use the default again. A view has at least
+ * one kind: an app that should see nothing is disconnected instead.
+ */
+async setAgentView(client: AgentClient | null, view: AgentView | null) : Promise<Result<AgentAccess, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_agent_view", { client, view }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Recent requests from connected apps, without queries or content.
+ */
+async getAgentActivity() : Promise<Result<AgentActivity, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_activity") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async clearAgentActivity() : Promise<Result<null, CommandError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("clear_agent_activity") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -820,6 +1238,89 @@ async writeTextFile(path: string, contents: string) : Promise<Result<null, Comma
 
 /** user-defined types **/
 
+/**
+ * What turning on sync would leave behind (see [`account_switch`]).
+ */
+export type AccountSwitchDto = {
+/**
+ * Recordings in this library whose audio isn't on this device, so they stay with the old
+ * account. `None` when they can't be counted.
+ */
+recordingsLeft: number | null }
+/**
+ * A device that appeared on a verified list since the one before it, until the person
+ * dismisses it.
+ */
+export type AddedDevice = { name: string; fingerprint: string }
+/**
+ * The switch and the views, as Settings → Agents shows them.
+ */
+export type AgentAccess = { enabled: boolean; defaultView: AgentView;
+/**
+ * Apps with their own view; every other app uses the default.
+ */
+clients: ClientView[] }
+export type AgentActivity = {
+/**
+ * Newest first.
+ */
+recent: AgentRequest[];
+/**
+ * Client ids with a request in the last 7 days, most recent first.
+ */
+clientsThisWeek: string[] }
+/**
+ * An AI app YapStack writes setup text for. Its serde name is the
+ * `--client` id the server keys this app's view on
+ * (`yapstack_library::agents::KNOWN_CLIENTS`, plus "other").
+ */
+export type AgentClient = "claude-code" | "claude-desktop" | "codex" | "cursor" | "vscode" | "windsurf" | "gemini-cli" | "other"
+/**
+ * One request, by name only: never a query or library text.
+ */
+export type AgentRequest = { at: string; client: string; kind: RequestKind; name: string; ok: boolean; results: number }
+/**
+ * What Settings → Agents shows for one app.
+ */
+export type AgentSnippet = { kind: "ready"; serverPath: string; text: string } |
+/**
+ * macOS is running the app from a randomized copy (App Translocation)
+ * or straight off the disk image. That path disappears, so a snippet
+ * with it would break: the person moves the app to Applications first.
+ */
+{ kind: "moveToApplications"; serverPath: string }
+/**
+ * What one app may read, as the frontend sees it. Mirrors
+ * `yapstack_library::View`, whose snake_case serde form is the `agents.json`
+ * file format, so the camelCase IPC shape needs its own type.
+ */
+export type AgentView = { transcripts: boolean; notes: boolean; dictations: boolean;
+/**
+ * Dictations pasted or copied into another app.
+ */
+dictationsSentElsewhere: boolean;
+/**
+ * The words as heard, before clean-up.
+ */
+rawDictationText: boolean; hiddenFolders: string[] }
+/**
+ * Which edge of the window is pinned: the top edge hangs down from the
+ * screen top or the menu bar; the bottom edge rests on a bottom taskbar.
+ */
+export type AmbientAnchor = "top" | "bottom"
+/**
+ * What a display offers the ambient surface.
+ */
+export type AmbientDisplay =
+/**
+ * A notched screen. The size is the black shape that covers the
+ * hardware notch, bezel overlap included, in points.
+ */
+{ kind: "notch"; width: number; height: number } |
+/**
+ * No notch: a floating pill hung off the menu bar or the taskbar.
+ */
+{ kind: "pill"; anchor: AmbientAnchor }
 /**
  * Fetched-audio cache footprint for the sync panel row ("Fetched audio: N MB — Clear").
  */
@@ -887,6 +1388,7 @@ export type AudioPreparePartDto =
  * Any other fetch/IO fault, surfaced verbatim (never auto-routed).
  */
 { state: "error"; message: string }
+export type AudioSourceLabel = "Mic" | "System"
 export type BufferStatusDto = { mic: RingBufferInfoDto | null; system: RingBufferInfoDto | null }
 /**
  * One device holding up a floor raise, as lane status shows it.
@@ -905,6 +1407,7 @@ export type CaptureEnergyDto = { mic_rms: number | null; system_rms: number | nu
 export type CaptureSourceDto = "MicOnly" | "SystemOnly" | "Mixed"
 export type CaptureStateDto = "Idle" | "Capturing" | "Error"
 export type CaptureStatusDto = { state: CaptureStateDto; mic_active: boolean; system_audio_active: boolean; error_message: string | null }
+export type ClientView = { client: AgentClient; view: AgentView }
 /**
  * Unified error type for all Tauri commands.
  *
@@ -925,7 +1428,27 @@ export type DeviceRosterEntryDto = { fingerprint: string; isSelf: boolean; pendi
  * "macos" | "windows" | "linux" as the device reported at enrollment; None when
  * unknown (a device enrolled before platforms were recorded).
  */
-platform: string | null }
+platform: string | null;
+/**
+ * RFC 3339 time of a pull the relay recorded for this device; None when it has none.
+ * The relay re-stamps at most hourly (SYNC_SPEC §9.3) and also stamps a pull it then
+ * refuses, so this is contact to within an hour, not proof the device synced.
+ */
+lastSeen: string | null;
+/**
+ * A waiting device's request, for Decline to name (CRYPTO_SPEC §15.10).
+ */
+requestId: string | null;
+/**
+ * Decline is offered: the device waits, the relay has the route, and the device list this
+ * install saved doesn't already list it.
+ */
+canDecline: boolean;
+/**
+ * The number shown when this install paired the device (CRYPTO_SPEC §15.4 step 11).
+ * None for a device it didn't pair.
+ */
+pairedNumber: string | null }
 export type DeviceTypeDto = "Input" | "Output"
 /**
  * Engine capabilities + supported languages for Settings.
@@ -942,8 +1465,97 @@ export type EngineKindDto = "Parakeet"
  * Lowercase serde matches the JS-side string literals.
  */
 export type FrontendLogLevel = "error" | "warn" | "info" | "debug" | "trace"
+export type HandshakeVerdict =
+/**
+ * The server answered and listed its tools.
+ */
+{ verdict: "answers"; tools: number } |
+/**
+ * The server answered, but agent access is off on this computer.
+ */
+{ verdict: "accessOff" } |
+/**
+ * Nothing to launch at this path.
+ */
+{ verdict: "missing"; path: string } |
+/**
+ * The command exited (or couldn't start) before it answered.
+ */
+{ verdict: "exited"; code: number | null; stderr: string } |
+/**
+ * Something answered, but not a YapStack server.
+ */
+{ verdict: "notYapStack" } |
+/**
+ * No answer within the timeout.
+ */
+{ verdict: "noAnswer" }
 export type HealthStatus = { status: string; version: string }
+/**
+ * How the check will be made, for the screen.
+ */
+export type IdentityCheckDto = {
+/**
+ * The device to add, as T shows it.
+ */
+name: string;
+/**
+ * A fingerprint or face can be used. Otherwise the account password.
+ */
+biometrics: boolean }
+/**
+ * This device's most recent recording that was still running when the app last
+ * stopped, found by the boot sweep. `saved_seconds` is how much of it was kept.
+ */
+export type InterruptedRecording = { session_id: string; saved_seconds: number }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+/**
+ * One result. A session has at most one per kind: its best passage
+ * stands for its transcript.
+ */
+export type LibraryHit = { kind: SearchKind;
+/**
+ * Null for a dictation that isn't linked to a session.
+ */
+sessionId: string | null; title: string | null; dictationId: string | null; slotName: string | null;
+/**
+ * The speaker of a transcript hit: where it was heard, and who it was.
+ */
+source: string | null; speakerId: number | null; snippet: SnippetPart[];
+/**
+ * Whether the session, or the dictation, has every word of the query.
+ */
+allWords: boolean }
+export type LibraryResults = {
+/**
+ * Best first.
+ */
+hits: LibraryHit[];
+/**
+ * Whether every hit with all the words comes before any with only some. Not so
+ * for a longer query, whose hits are one list.
+ */
+allWordsFirst: boolean }
+/**
+ * What to search. Limiting the sessions in any way leaves dictations out.
+ */
+export type LibrarySearch = { query: string;
+/**
+ * Empty means every kind.
+ */
+kinds: SearchKind[];
+/**
+ * Only sessions in this folder or one below it.
+ */
+folderId: string | null; pinned: boolean | null;
+/**
+ * Only these sessions.
+ */
+sessionIds: string[] | null;
+/**
+ * At most 100.
+ */
+limit: number; snippetChars: number }
 /**
  * Routing identity of a live-transcription runtime. `Session` is the
  * long-running recording flow that writes session audio parts; `Dictation`
@@ -1075,6 +1687,68 @@ export type LogLevel = "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
  */
 export type LoginBeginResultDto = { saltMismatch: boolean }
 export type MixConfigDto = { mic_gain: number; system_gain: number; normalize: boolean }
+/**
+ * Where N's side of a pairing is, for the screen.
+ * Has no derived `Debug`: it carries the number. Fields with more than one word are renamed
+ * one by one, as on [`TrustedPairingDto`].
+ */
+export type NewPairingDto =
+/**
+ * The code was read. N shows the relay and waits for the person to accept it.
+ */
+{ phase: "read"; relay: string; plainHttp: boolean } |
+/**
+ * Talking to the other computer.
+ */
+{ phase: "connecting" } |
+/**
+ * The number to type on the other computer, and this device's name as it will show there.
+ */
+{ phase: "showing"; number: string; name: string } |
+/**
+ * Signed in, checked, and staged; the question in step 14 comes next.
+ */
+{ phase: "joined"; number: string; name: string; email: string; relay: string } |
+/**
+ * A saved anchor at this address and email names another account (CRYPTO_SPEC §15.4).
+ * Nothing was staged. The way out is "Forget this account on this device", then a new
+ * code.
+ */
+{ phase: "knowsAnotherAccount"; relay: string; serverUrl: string; email: string } |
+/**
+ * The other computer couldn't add this device: its id belongs to another account here.
+ * With `own_id`, the id is this device's own, and "Start again as a new device" is the
+ * way on. Otherwise the id was made for pairing and is replaced already, so a new code
+ * works.
+ */
+{ phase: "otherAccount"; ownId: boolean } | { phase: "stopped"; reason: string }
+/**
+ * A Yes that was refused, for the screen.
+ */
+export type PairedYesRefusedDto = { reason: string;
+/**
+ * This device knows another account at this address: forgetting it here is the way on,
+ * because a new code would stop at the same place.
+ */
+forgetFirst: boolean }
+/**
+ * Whether a relay offers pairing, for the "Add device" screen (§15.11).
+ */
+export type PairingOfferDto = "offered" |
+/**
+ * The relay answered, without pairing: it needs an update.
+ */
+"notOffered" |
+/**
+ * The relay couldn't be reached, so nobody knows.
+ */
+"unreachable"
+export type PanelPaste = "pasted" |
+/**
+ * Copied only: macOS won't let YapStack send the paste keystroke until
+ * it is allowed in Accessibility.
+ */
+"needs_accessibility"
 export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 /**
  * Parakeet model variant: the int8 ONNX bundle, or the CoreML build that
@@ -1082,6 +1756,68 @@ export type ParakeetModelInfoDto = { variant: ParakeetVariantDto; downloaded: bo
  */
 export type ParakeetVariantDto = "TdtV3Int8" | "TdtV3CoreMl"
 export type PermissionStatusDto = "Granted" | "Denied" | "NotDetermined" | "Unavailable"
+export type PersonalWordDto = { spelling: string; soundsLike: string[] }
+/**
+ * A dictation slot's style. `docs/DICTATION_STYLES.md` defines each one.
+ */
+export type PolishStyleDto = "verbatim" | "standard" | "formal" | "casual"
+export type PolishedTextDto =
+/**
+ * Nothing worth delivering: empty, punctuation or only hesitations.
+ */
+{ kind: "nonActionable" } | { kind: "text"; text: string }
+/**
+ * The one thing the user can do about a `NeedsYou` state.
+ */
+export type PresenceAction = { kind: PresenceActionKind; label: string }
+export type PresenceActionKind = "retry_speech" | "open_audio_settings"
+export type PresenceClaim = "speech_loading" | "speech_failed"
+/**
+ * The four states the tray draws as four glyph shapes, in precedence order
+ * from highest: `NeedsYou` > `Capture` > `RewindOn` > `Idle`.
+ */
+export type PresenceState = "idle" | "rewind_on" | "capture" | "needs_you"
+export type PrivacyPane = "Microphone" | "ScreenRecording" | "Accessibility" | "Automation"
+/**
+ * A recording's file and the id of the session or dictation it belongs to.
+ */
+export type RecordingFile = { owner_id: string; path: string }
+export type RecordingJournalEntry = { ts_ms: number; session_id: string;
+/**
+ * Time since the recording started. `None` for events written outside
+ * the recording, such as `Interrupted`.
+ */
+elapsed_ms: number | null; event: RecordingJournalEvent }
+export type RecordingJournalEvent = { kind: "started"; source: CaptureSourceDto; part_index: number } | { kind: "rewind_saved"; seconds: number } | { kind: "device_switched"; input: AudioSourceLabel; device: string | null } |
+/**
+ * A device change ended on the device already in use.
+ */
+{ kind: "device_kept"; input: AudioSourceLabel; device: string | null } |
+/**
+ * The stream stalled and was restarted on the same device.
+ */
+{ kind: "stream_restarted"; input: AudioSourceLabel; attempt: number } | { kind: "restart_failed"; input: AudioSourceLabel; attempt: number; gave_up: boolean } |
+/**
+ * The first live chunk that left captured audio waiting behind it.
+ */
+{ kind: "fell_behind"; seconds: number } | { kind: "chunk_failed" } | { kind: "stopped"; reason: StopReason } | { kind: "audio_saved"; format: AudioExportFormatDto; seconds: number; encode_ms: number } | { kind: "audio_save_failed" } | { kind: "no_audio" } |
+/**
+ * Found at launch: the app ended while this recording was running.
+ */
+{ kind: "interrupted" }
+/**
+ * The list a sign-in was refused for, compared with the saved one, for the person to decide.
+ */
+export type RefusedDeviceListDto = { devices: ServedDevice[];
+/**
+ * Names on the saved list that are not on this one.
+ */
+missing: string[];
+/**
+ * False when the saved list's devices are not known (saved by an earlier version). Then
+ * every device is marked `known` and nothing is `missing`.
+ */
+savedMembersKnown: boolean; bringsBackRemoved: boolean }
 /**
  * The workspace's sync capability levels as lane status shows them.
  */
@@ -1131,6 +1867,7 @@ normalizedUrl: string;
  * Advisory — the probe still succeeds ("update this app", never blocking, §0.3).
  */
 versionAdvisory: VersionAdvisory | null }
+export type RequestKind = "tool" | "prompt" | "resource"
 export type ResumeConfig = {
 /**
  * The index of the new part being recorded — equals the count of
@@ -1143,8 +1880,47 @@ part_index: number;
  * `audio_offset_seconds` so persisted Segments stay continuous.
  */
 offset_base_seconds: number }
+export type RewindWaveformDto = {
+/**
+ * Peak levels (0..1), oldest first. Mic and system audio merge by
+ * taking the louder of the two in each bin.
+ */
+bins: number[];
+/**
+ * Seconds of audio the bins span.
+ */
+seconds: number }
 export type RingBufferInfoDto = { capacity_samples: number; samples_written: number; available_samples: number; capacity_seconds: number; available_seconds: number; sample_rate: number; channels: number }
 export type ScreenCapturePermissionDto = "Granted" | "NotDetermined" | "Unavailable"
+export type SearchKind = "title" | "note" | "transcript" | "dictation"
+export type ServedDevice = { name: string; fingerprint: string; mark: ServedDeviceMark }
+/**
+ * How a device on a refused list compares with the list this install saved.
+ */
+export type ServedDeviceMark =
+/**
+ * On the saved list too.
+ */
+"known" |
+/**
+ * Not on the saved list, and not known as removed.
+ */
+"new" |
+/**
+ * It left a list this install saved, and this list brings it back.
+ */
+"removed"
+export type ShellPresence = {
+/**
+ * Increases by one on every emitted change. A window keeps the value
+ * with the highest `seq` it has seen, so a getter reply that races the
+ * event can't roll it back.
+ */
+seq: number; state: PresenceState; title: string; detail: string | null;
+/**
+ * Whether any audio is being saved, read from capture truth alone.
+ */
+kept: string; action: PresenceAction | null }
 /**
  * Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
  */
@@ -1153,8 +1929,22 @@ export type SignupArgs = { serverUrl: string; email: string; password: string }
  * One-time `sync_signup` result (mirrors `SignupResult` in `lib/sync.ts`).
  */
 export type SignupResultDto = { recoveryCode: string; deviceFingerprint: string }
+export type SnippetPart = { text: string;
+/**
+ * Whether this part is a word that matched.
+ */
+matched: boolean }
 export type SortformerModelInfoDto = { variant: SortformerVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 export type SortformerVariantDto = "V2_1"
+/**
+ * The question in step 14, for the screen.
+ */
+export type StagedQuestionDto = { number: string; name: string; email: string; relay: string;
+/**
+ * The address the account is saved under, for "Forget that account".
+ */
+serverUrl: string }
+export type StopReason = "requested" | "device_lost" | "engine_failed"
 /**
  * A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.
  */
@@ -1211,6 +2001,10 @@ pullBehind: number;
  */
 cryptoQuarantined: number;
 /**
+ * Names of what stays on this device because it is over the 5 MB a relay accepts.
+ */
+tooBigToSync: string[];
+/**
  * S2 — audio upload lane (DISTINCT from changeset sync). Blobs (recordings) still to
  * seal+upload to the relay across both priorities (0 == every local recording is backed
  * up). Surfaced under the "audio-upload" label in the panel; never merged with the
@@ -1240,6 +2034,14 @@ audioBackfillComplete: boolean;
  */
 removed: boolean;
 /**
+ * CRYPTO_SPEC §15.10: this device waited, and another device declined its request.
+ */
+declined: boolean;
+/**
+ * CRYPTO_SPEC §15.9: devices that appeared on a verified device list, until dismissed.
+ */
+addedDevices: AddedDevice[];
+/**
  * ADR 0006 §5: a sync capability notice for lane status, or `None`.
  */
 capabilityNotice: SyncCapabilityNoticeDto | null;
@@ -1262,6 +2064,39 @@ syncTableSetupFailures: string[];
 relayCapability: RelayCapabilityDto | null }
 export type TranscriptionStatusDto = { initialized: boolean }
 /**
+ * Where T's side of a pairing is, for the screen.
+ * Has no derived `Debug`: it carries the code and the number.
+ *
+ * `rename_all` on an enum renames only the variants, so each field with more than one word
+ * is renamed on its own; `wire_tests` pins the JSON the screens read.
+ */
+export type TrustedPairingDto =
+/**
+ * Showing the code. `relay` is the address as N will show it.
+ */
+{ phase: "showing"; code: string; relay: string; plainHttp: boolean; secondsLeft: number } |
+/**
+ * The new device shows a number; T asks for it.
+ */
+{ phase: "comparing" } |
+/**
+ * The number matched. T makes the identity check, naming this device.
+ */
+{ phase: "checking"; name: string } |
+/**
+ * Adding the device to the signed list and sending what it needs.
+ */
+{ phase: "adding"; name: string } |
+/**
+ * Added. `finished` once the new device said it is set up; `not_finished` when T stopped
+ * waiting without hearing so (step 13), and then offers Pair again and Remove.
+ */
+{ phase: "added"; name: string; number: string; fingerprint: string; finished: boolean; notFinished: boolean } |
+/**
+ * The new device belongs to another account at this relay.
+ */
+{ phase: "otherAccount" } | { phase: "stopped"; reason: string }
+/**
  * Advisory that this client is behind the relay's published minimum (mirrors
  * `RelayVersionAdvisory` in `lib/sync.ts`). Rides on probe SUCCESS, never a failure.
  */
@@ -1274,6 +2109,10 @@ minClientVersion: string;
  * Verbatim human-readable advisory line.
  */
 raw: string }
+/**
+ * A rect in the window's own top-left space, in logical points.
+ */
+export type WindowRect = { x: number; y: number; width: number; height: number }
 
 /** tauri-specta globals **/
 
