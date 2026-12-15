@@ -7,7 +7,7 @@
 //!
 //! The relay can't read the messages and learns nothing from them. What it has to hold is the
 //! cost: a stranger who doesn't know a session id stores nothing here, and everything that is
-//! stored is bounded by the constants below (about 24 MiB when full).
+//! stored is bounded by the constants below (about 96 MiB when full).
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -25,7 +25,13 @@ pub const LIFE_AFTER_LAST: Duration = Duration::from_secs(60);
 /// How long a read waits for a message.
 pub const READ_WAIT: Duration = Duration::from_secs(25);
 /// All sessions on this relay.
-pub const MAX_SESSIONS: usize = 1000;
+///
+/// A session holds at most six 4 KiB messages, so a full relay holds about 96 MiB. A pairing
+/// lasts a minute or two, so 4,096 at once is about 2,000 new devices a minute, far more than
+/// a relay is expected to see. Filling it takes 1,024 accounts, each with an approved device
+/// and a live sign-in (four sessions an account), from 256 or more separate networks: the
+/// limits below keep one IPv4 /24 or one IPv6 /48 to 16 sessions.
+pub const MAX_SESSIONS: usize = 4096;
 /// Sessions of one account at the same time, one for each device that shows a code.
 pub const MAX_SESSIONS_PER_ACCOUNT: usize = 4;
 /// Sessions opened from one address at the same time, so that a few addresses can't hold the
@@ -39,10 +45,28 @@ pub const MAX_SESSIONS_PER_ADDRESS: usize = 4;
 /// separate /48s to fill it, while a provider that puts many customers in one /48 still lets
 /// 16 of them pair at once, each for a few minutes.
 pub const MAX_SESSIONS_PER_PREFIX: [(u32, usize); 2] = [(56, 8), (48, 16)];
+/// IPv4 sessions from one /24 at the same time, on top of the per-address limit. A rented
+/// range is often a /24, which would otherwise hold 1,024. 16, as for an IPv6 /48.
+pub const MAX_SESSIONS_PER_V4_24: usize = 16;
 /// Reads waiting on one session at the same time. Two devices need two.
 pub const MAX_WAITING: usize = 8;
+/// While more than 80% of [`MAX_SESSIONS`] are open, the log warns at most this often.
+pub const BUSY_WARNING_EVERY: Duration = Duration::from_secs(10 * 60);
+/// While the relay refuses pairings for [`MAX_SESSIONS`], the log warns at most this often.
+pub const FULL_WARNING_EVERY: Duration = Duration::from_secs(10);
 
 pub type SessionId = [u8; 16];
+
+/// Whether `every` has passed since the time in `last`, which then becomes now.
+fn due(last: &Mutex<Option<Instant>>, every: Duration) -> bool {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if last.is_some_and(|t| now < t + every) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
 
 /// The device that opened a session, from its access token.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,11 +100,18 @@ impl Address {
         format!("{:032x}", self.0)
     }
 
-    /// The first `bits` bits are the same, and both are IPv6. An IPv4 address is one address
-    /// and has no wider prefix here.
+    fn is_v4(self) -> bool {
+        (self.0 >> 32) == 0xffff
+    }
+
+    /// The first `bits` bits are the same, and both are IPv6.
     fn same_prefix(self, other: Address, bits: u32) -> bool {
-        let v6 = |a: Address| (a.0 >> 32) != 0xffff;
-        v6(self) && v6(other) && (self.0 ^ other.0) >> (128 - bits) == 0
+        !self.is_v4() && !other.is_v4() && (self.0 ^ other.0) >> (128 - bits) == 0
+    }
+
+    /// Both are IPv4 addresses in the same /24.
+    fn same_v4_24(self, other: Address) -> bool {
+        self.is_v4() && other.is_v4() && (self.0 ^ other.0) >> 8 == 0
     }
 }
 
@@ -140,6 +171,10 @@ struct Session {
 #[derive(Default)]
 pub struct Mailbox {
     sessions: Mutex<HashMap<SessionId, Session>>,
+    /// When the log last said the relay was nearly full.
+    busy_warned_at: Mutex<Option<Instant>>,
+    /// When the log last said the relay refused a pairing for being full.
+    full_warned_at: Mutex<Option<Instant>>,
 }
 
 impl Mailbox {
@@ -192,7 +227,20 @@ impl Mailbox {
                 return Err(MailboxError::AddressFull);
             }
         }
+        let of_v4_24 = sessions
+            .values()
+            .filter(|s| s.address.same_v4_24(address))
+            .count();
+        if of_v4_24 >= MAX_SESSIONS_PER_V4_24 {
+            return Err(MailboxError::AddressFull);
+        }
         if full {
+            if due(&self.full_warned_at, FULL_WARNING_EVERY) {
+                tracing::warn!(
+                    limit = MAX_SESSIONS,
+                    "pairing refused: the relay holds as many pairing sessions as it may"
+                );
+            }
             return Err(MailboxError::Full);
         }
         let expires_at = Instant::now() + SESSION_LIFE;
@@ -207,7 +255,22 @@ impl Mailbox {
             },
         );
         self.end_expired_at(expires_at);
+        if sessions.len() * 5 > MAX_SESSIONS * 4 {
+            self.warn_busy(sessions.len());
+        }
         Ok(())
+    }
+
+    /// Tell the operator that the relay is nearly full, once in [`BUSY_WARNING_EVERY`].
+    fn warn_busy(&self, open: usize) {
+        if !due(&self.busy_warned_at, BUSY_WARNING_EVERY) {
+            return;
+        }
+        tracing::warn!(
+            open,
+            limit = MAX_SESSIONS,
+            "pairing sessions are above 80% of the relay's limit"
+        );
     }
 
     #[must_use]
@@ -340,13 +403,19 @@ fn end_expired(sessions: &mut HashMap<SessionId, Session>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_log::{read_log, warnings};
 
     const ID: SessionId = [7; 16];
     const HERE: Address = Address(1);
 
-    /// Address number `n`, each a different one.
+    /// Address number `n`, each a different one in a /24 of its own.
     fn at(n: usize) -> Address {
-        Address::of(&format!("10.{}.{}.{}", n >> 16, (n >> 8) & 255, n & 255))
+        Address::of(&format!(
+            "{}.{}.{}.1",
+            10 + (n >> 16),
+            (n >> 8) & 255,
+            n & 255
+        ))
     }
 
     fn someone() -> Opener {
@@ -558,6 +627,45 @@ mod tests {
         mailbox.open(id(1), someone(), at(1)).unwrap();
     }
 
+    /// The operator sees a relay filling up: one warning past 80%, again only after
+    /// [`BUSY_WARNING_EVERY`], and one for the pairings the full relay refuses in each
+    /// [`FULL_WARNING_EVERY`].
+    #[tokio::test(start_paused = true)]
+    async fn the_log_warns_as_the_relay_fills_up() {
+        read_log();
+        let (busy, full) = ("above 80%", "pairing refused");
+        let mailbox = Arc::new(Mailbox::default());
+        let id = |n: usize| (n as u128).to_be_bytes();
+        let fill = |from: usize, to: usize| {
+            for n in from..to {
+                mailbox.open(id(n), someone(), at(n)).unwrap();
+            }
+        };
+        let eighty = MAX_SESSIONS * 4 / 5;
+        fill(0, eighty);
+        assert_eq!(warnings(busy), 0);
+        fill(eighty, MAX_SESSIONS);
+        assert_eq!(warnings(busy), 1);
+        for n in 0..3 {
+            let refused = mailbox.open(id(MAX_SESSIONS + n), someone(), at(MAX_SESSIONS + n));
+            assert_eq!(refused, Err(MailboxError::Full));
+        }
+        assert_eq!(warnings(full), 1);
+        tokio::time::advance(FULL_WARNING_EVERY).await;
+        let refused = mailbox.open(id(MAX_SESSIONS + 3), someone(), at(MAX_SESSIONS + 3));
+        assert_eq!(refused, Err(MailboxError::Full));
+        assert_eq!(warnings(full), 2);
+        // The sessions expire; filling up again within the quiet time says nothing more.
+        tokio::time::sleep(SESSION_LIFE).await;
+        settle().await;
+        fill(10_000, 10_000 + MAX_SESSIONS);
+        assert_eq!(warnings(busy), 1);
+        tokio::time::sleep(SESSION_LIFE).await;
+        settle().await;
+        fill(20_000, 20_000 + MAX_SESSIONS);
+        assert_eq!(warnings(busy), 2);
+    }
+
     /// Opening again and again keeps no place on a full relay.
     #[tokio::test(start_paused = true)]
     async fn a_device_that_opens_again_on_a_full_relay_gives_up_its_place() {
@@ -654,9 +762,39 @@ mod tests {
         mailbox
             .open(id(42), someone(), Address::of("198.51.100.7"))
             .unwrap();
-        // IPv4 addresses aren't grouped: they all share the IPv4 range in IPv6 form.
+        // IPv4 addresses aren't counted in an IPv6 prefix: they all share the IPv4 range in
+        // IPv6 form.
         for n in 0..20 {
             mailbox.open(id(100 + n), someone(), at(n)).unwrap();
         }
+    }
+
+    /// One IPv4 /24 holds at most 16 sessions, whichever of its addresses they come from. The
+    /// next /24 still gets in.
+    #[tokio::test(start_paused = true)]
+    async fn an_ipv4_24_holds_only_its_share() {
+        let mailbox = Arc::new(Mailbox::default());
+        let id = |n: usize| (n as u128).to_be_bytes();
+        let mut opened = 0;
+        for host in 0..=255 {
+            let address = Address::of(&format!("203.0.113.{host}"));
+            for k in 0..MAX_SESSIONS_PER_ADDRESS {
+                if mailbox.open(id(host * 8 + k), someone(), address).is_ok() {
+                    opened += 1;
+                }
+            }
+        }
+        assert_eq!(opened, MAX_SESSIONS_PER_V4_24);
+        assert_eq!(
+            mailbox.open(id(9999), someone(), Address::of("::ffff:203.0.113.200")),
+            Err(MailboxError::AddressFull)
+        );
+        mailbox
+            .open(id(10_000), someone(), Address::of("203.0.114.1"))
+            .unwrap();
+        mailbox
+            .open(id(10_001), someone(), Address::of("2001:db8::1"))
+            .unwrap();
+        assert_eq!(held(&mailbox), MAX_SESSIONS_PER_V4_24 + 2);
     }
 }
