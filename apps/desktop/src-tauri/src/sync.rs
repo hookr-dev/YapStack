@@ -3954,6 +3954,20 @@ async fn hold_drain_while_removed(stop: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
+/// [`hold_drain_while_removed`], and when the sign-in can't be renewed either, end the session
+/// and remember the removal, so a restart without a sign-in still says it was removed. `Err`
+/// means the drain stops.
+async fn hold_drain_or_end_while_removed(stop: &AtomicBool) -> Result<(), String> {
+    let held = hold_drain_while_removed(stop).await;
+    if held.is_err() {
+        if let Ok(Some(s)) = load_session() {
+            let _ = mark_removed(&s);
+        }
+        expire_session_terminally();
+    }
+    held
+}
+
 /// Clear every lane's published state, so a status poll never shows what a stopped drain,
 /// uploader or cleared session last published. The relay levels are replaced by
 /// `relay_capability` in the same step: a starting drain passes the floor persisted for its
@@ -4857,12 +4871,7 @@ fn spawn_drain(
             }
 
             while !stop.load(Ordering::SeqCst) {
-                if let Err(e) = rt.block_on(hold_drain_while_removed(&stop)) {
-                    // Remembered, so a restart without a sign-in still says it was removed.
-                    if let Ok(Some(s)) = load_session() {
-                        let _ = mark_removed(&s);
-                    }
-                    expire_session_terminally();
+                if let Err(e) = rt.block_on(hold_drain_or_end_while_removed(&stop)) {
                     tracing::warn!("sync drain: this device was removed; stopping drain ({e})");
                     break;
                 }

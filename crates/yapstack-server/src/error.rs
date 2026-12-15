@@ -63,7 +63,7 @@ pub enum AppError {
     SignInDeclined,
     /// A device that another device removed renews its sign-in: a 401 like any other dead
     /// sign-in, with the code `device_removed`. Only after the token's signature is checked, so
-    /// it tells nothing to anyone but the device itself.
+    /// only someone holding a refresh token issued to that device learns it.
     #[error("sign-in removed")]
     SignInRemoved,
     #[error("not found")]

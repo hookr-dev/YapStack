@@ -1258,6 +1258,43 @@ async fn a_renewal_refused_after_removal_while_asleep_says_removed() {
     clear_session().unwrap();
 }
 
+/// A relay that refuses a removed device's renewal without saying why: the held drain ends,
+/// and the device still says it was removed, also after a restart.
+#[tokio::test]
+async fn a_held_drain_that_cannot_renew_remembers_the_removal() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[2])),
+        devices: vec![(1, "revoked"), (2, "active")],
+        refresh_refused: Some("unauthorized"),
+        ..Default::default()
+    });
+    start_clean(&url);
+    reset_published_lane_state(None);
+    let mut s = signed_in_as_one(&url, &list(5, &[2]));
+    s.sync_enabled = true;
+    store_session(&s).unwrap();
+    assert!(check_if_removed().await.unwrap(), "the list says removed");
+
+    // The access token runs out while the drain holds.
+    relay.lock().unwrap().devices_expired = true;
+    let stop = AtomicBool::new(false);
+    assert!(hold_drain_or_end_while_removed(&stop).await.is_err());
+    assert!(device_notices::was_removed(&s).unwrap());
+    assert!(load_session().unwrap().unwrap().refresh_token.is_none());
+    let status = sync_status().await.unwrap();
+    assert!(status.removed, "{} {:?}", status.phase, status.last_error);
+    assert_eq!(status.last_error, None);
+
+    // Started again.
+    reset_published_lane_state(None);
+    let status = sync_status().await.unwrap();
+    assert!(status.removed, "{} {:?}", status.phase, status.last_error);
+    assert_ne!(status.phase, "auth_expired");
+    clear_session().unwrap();
+    reset_published_lane_state(None);
+}
+
 /// A sign-in that ran out for any other reason still says to sign in again, sync on or off.
 #[tokio::test]
 async fn an_ordinary_expiry_still_says_sign_in_again() {

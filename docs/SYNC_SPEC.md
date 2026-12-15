@@ -491,8 +491,9 @@ until the next one: the held drain asks again every minute, even with no status 
 running. When its sign-in can't be renewed either, the drain ends.
 
 Once its access token has run out, a removed device can't read the list. The relay then
-refuses its renewal with the code `device_removed` in the 401 of `POST /auth/refresh`, only
-after the refresh token's signature is checked. The app saves that, and also that a held
+refuses its renewal with the code `device_removed` in the 401 of `POST /auth/refresh`. It
+checks the refresh token's signature first, so only someone holding a refresh token issued to
+that device learns it. The app saves that, and also that a held
 drain ended because the renewal failed, so after a restart or a long sleep the status still
 reports `removed` and not "sign in again". A list that names this device without `revoked`,
 or a new sign-in, clears it. Any other refused renewal stays `auth_expired`.
