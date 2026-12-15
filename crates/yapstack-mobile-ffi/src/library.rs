@@ -81,7 +81,8 @@ const LIST_PAGE: u32 = 100;
 #[uniffi::export]
 impl LibraryDatabase {
     /// Opens the database at `path`, creating it and its folder if needed, and
-    /// applies every migration it doesn't have yet.
+    /// applies every migration it doesn't have yet. A library from before v33
+    /// has its search index renumbered on a background thread afterwards.
     #[uniffi::constructor]
     pub fn open(path: String) -> Result<Arc<Self>, LibraryError> {
         let path = Path::new(&path);
@@ -91,10 +92,19 @@ impl LibraryDatabase {
         let mut conn = Connection::open(path)?;
         yapstack_schema::apply_pragmas(&conn)?;
         migrate(&mut conn)?;
-        Ok(Arc::new(LibraryDatabase {
+        let renumber = yapstack_schema::search_index::needs_renumber(&conn)?;
+        let db = Arc::new(LibraryDatabase {
             reader: Library::new(path),
             writer: Mutex::new(conn),
-        }))
+        });
+        if renumber {
+            let weak = Arc::downgrade(&db);
+            // Search is complete meanwhile, only slower, so the open doesn't wait.
+            let _ = std::thread::Builder::new()
+                .name("search-renumber".into())
+                .spawn(move || renumber_search(&weak));
+        }
+        Ok(db)
     }
 
     /// Every session, newest first.
@@ -216,6 +226,30 @@ fn unix_seconds(iso: &str) -> Result<i64, LibraryError> {
         .map_err(|e| LibraryError::new(format!("unreadable session start {iso:?}: {e}")))
 }
 
+/// Rows renumbered per step, as the desktop's background renumbering takes.
+const SEARCH_RENUMBER_ROWS: usize = 500;
+/// The pause between steps, so other writes take the writer in between.
+const SEARCH_RENUMBER_PAUSE: std::time::Duration = std::time::Duration::from_millis(30);
+
+/// Moves the search rows a library had before v33 onto the v33 numbering
+/// (ADR 0015), one step at a time, each holding the writer only for itself. It
+/// stops when the work is done, the database closes, or a step fails; the next
+/// open carries on from where it stopped.
+fn renumber_search(db: &std::sync::Weak<LibraryDatabase>) {
+    loop {
+        let Some(db) = db.upgrade() else { return };
+        let more = match db.writer.lock() {
+            Ok(conn) => yapstack_schema::search_index::renumber_step(&conn, SEARCH_RENUMBER_ROWS),
+            Err(_) => return,
+        };
+        drop(db);
+        match more {
+            Ok(true) => std::thread::sleep(SEARCH_RENUMBER_PAUSE),
+            Ok(false) | Err(_) => return,
+        }
+    }
+}
+
 /// Applies the migrations `conn` hasn't recorded, each in its own transaction
 /// with its bookkeeping row, in the table shape the desktop keeps. The phone
 /// only ever opens databases this function created, so any failure stops the
@@ -265,6 +299,48 @@ pub(crate) mod tests {
         let path = dir.path().join("Library").join("yapstack.db");
         let db = LibraryDatabase::open(path.to_string_lossy().into_owned()).unwrap();
         (dir, db)
+    }
+
+    #[test]
+    fn search_rows_from_before_v33_are_renumbered() {
+        let (dir, db) = open_temp();
+        db.insert_recorded_session(crate::write::RecordedSession {
+            id: "a".into(),
+            title: "Planning".into(),
+            started_at: 1_796_392_800,
+            duration_seconds: 60.0,
+            pinned: false,
+            segments: vec![crate::write::TranscriptSegment {
+                id: "s1".into(),
+                text: "the quarterly budget".into(),
+                offset_seconds: 0.0,
+                duration_seconds: 60.0,
+            }],
+        })
+        .unwrap();
+        // Put the row back in block 0, where a library from before v33 keeps it.
+        db.writer
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM segments_fts WHERE segment_id = 's1'; \
+                 INSERT INTO segments_fts (rowid, segment_id, session_id, text) \
+                 VALUES (1, 's1', 'a', 'the quarterly budget');",
+            )
+            .unwrap();
+        let path = dir.path().join("Library").join("yapstack.db");
+        drop(db);
+
+        // Opening it again renumbers in the background.
+        let db = LibraryDatabase::open(path.to_string_lossy().into_owned()).unwrap();
+        let needs =
+            || yapstack_schema::search_index::needs_renumber(&db.writer.lock().unwrap()).unwrap();
+        let started = std::time::Instant::now();
+        while needs() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(db.search("quarterly".into()).unwrap().len(), 1);
     }
 
     #[test]

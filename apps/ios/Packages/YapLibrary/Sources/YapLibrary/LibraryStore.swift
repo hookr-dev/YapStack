@@ -153,7 +153,8 @@ public final class LibraryStore: Sendable {
         try kinds.remove(sessionID)
     }
 
-    /// One segment holding the whole transcript: the on-device recognizer gives no timings.
+    /// One segment holding the whole transcript: transcription hands back text only, without the
+    /// timings that would split it. Chat cuts a long one inside the segment (`chat_context`).
     static func session(_ recording: Recording, transcript: String) -> RecordedSession {
         RecordedSession(
             id: recording.sessionID,

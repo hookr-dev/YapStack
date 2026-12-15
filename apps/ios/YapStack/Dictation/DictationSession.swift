@@ -222,15 +222,22 @@ final class DictationSession {
         let isPrivate = startedInPrivateField(id)
         Task {
             let url = audioURL(for: id)
-            let outcome: DictationResult.Outcome
             do throws(TranscriptionFailure) {
-                outcome = .transcribed(try await transcription.transcribe(audioAt: url, lane: .urgent))
-                try? FileManager.default.removeItem(at: url)
+                let text = try await transcription.transcribe(audioAt: url, lane: .urgent)
+                // The audio goes only once the keyboard can have the text. If the result can't be
+                // written, the recording goes to the library instead, so the dictation isn't lost.
+                if post(DictationResult(requestID: id, outcome: .transcribed(text))) {
+                    try? FileManager.default.removeItem(at: url)
+                } else if !isPrivate {
+                    _ = save(take, at: url)
+                } else {
+                    _ = drop(url)
+                }
             } catch {
                 let isSilent = error == .noSpeech && take.peak < InKeyboardOutcome.voicedPeak
-                outcome = .failed(.transcription(error, audio: isSilent || isPrivate ? drop(url) : save(take, at: url)))
+                let audio = isSilent || isPrivate ? drop(url) : save(take, at: url)
+                post(DictationResult(requestID: id, outcome: .failed(.transcription(error, audio: audio))))
             }
-            post(DictationResult(requestID: id, outcome: outcome))
             guard state == .finishing(requestID: id) else { return }
             becomeReady()
         }
@@ -272,10 +279,21 @@ final class DictationSession {
         becomeReady()
     }
 
-    private func post(_ result: DictationResult) {
-        try? exchange?.mailbox.post(result)
+    /// Leaves the result for the keyboard. False when it couldn't be written, which is logged.
+    @discardableResult
+    private func post(_ result: DictationResult) -> Bool {
+        guard let exchange else { return false }
+        do {
+            try exchange.mailbox.post(result)
+        } catch {
+            Self.log.error("dictation result not written: \((error as NSError).domain, privacy: .public) \((error as NSError).code, privacy: .public)")
+            return false
+        }
         DarwinNotificationObserver.post(DictationSignal.resultPosted)
+        return true
     }
+
+    private static let log = Logger(subsystem: "dev.yapstack.app", category: "dictation-session")
 
     private static let audioPrefix = "dictation-"
 
