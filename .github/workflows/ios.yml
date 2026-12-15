@@ -79,6 +79,13 @@ jobs:
             package="$(dirname "$manifest")"
             if grep -q '\.macOS(' "$manifest"; then
               echo "::group::swift test $package"
+              # Binary targets download from GitHub; retry a dropped download
+              # here rather than fail the tests on it.
+              for attempt in 1 2 3; do
+                swift package --package-path "$package" resolve && break
+                [ "$attempt" -lt 3 ] || exit 1
+                sleep 15
+              done
               swift test --package-path "$package"
               echo "::endgroup::"
               ran=$((ran + 1))
@@ -150,8 +157,8 @@ jobs:
           xcodegen generate
 
       - name: Pick a simulator
-        # The first available iPhone on the newest iOS runtime the pinned Xcode
-        # can run (images also carry runtimes for newer Xcodes). The FFI only
+        # A numbered iPhone (Pro first) on the newest iOS runtime the pinned
+        # Xcode can run (images also carry runtimes for newer Xcodes). The FFI only
         # ships an arm64 simulator slice, so build for one device rather than
         # the generic destination (which adds x86_64).
         id: sim
@@ -165,13 +172,17 @@ jobs:
                 | .v = (.key | capture("iOS-(?<v>[0-9]+(-[0-9]+)*)").v | split("-") | map(tonumber))
                 | select(.v <= $max))
             | sort_by(.v) | reverse
-            | map(.value[] | select(.name | startswith("iPhone"))) | first | .udid // empty')"
+            | map(.value[] | select(.name | test("^iPhone [0-9]+")))
+            | (map(select(.name | test(" Pro$"))) + .) | first | .udid // empty')"
           if [ -z "$udid" ]; then
             echo "::error::No available iPhone simulator for iOS $sdk or older on this image."
             xcrun simctl list devices available
             exit 1
           fi
           xcrun simctl list devices available | grep "$udid"
+          # Boot it now: a cold boot during the test run can outlast the test
+          # runner's connection timeout.
+          xcrun simctl bootstatus "$udid" -b
           echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
 
       - name: SwiftPM cache
@@ -184,6 +195,19 @@ jobs:
           key: swiftpm-sim-${{ steps.xcode.outputs.version }}-${{ hashFiles('apps/ios/Packages/*/Package.swift', 'apps/ios/Packages/*/Package.resolved') }}
           restore-keys: |
             swiftpm-sim-${{ steps.xcode.outputs.version }}-
+
+      - name: Resolve Swift packages
+        # Retry dropped binary-target downloads instead of failing the build.
+        working-directory: apps/ios
+        run: |
+          for _ in 1 2 3; do
+            xcodebuild -resolvePackageDependencies \
+              -project YapStack.xcodeproj -scheme YapStack \
+              -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+              -skipPackagePluginValidation -skipMacroValidation && exit 0
+            sleep 15
+          done
+          exit 1
 
       - name: Build the app, its extensions and tests
         # The YapStack scheme builds the app with every extension the branch
