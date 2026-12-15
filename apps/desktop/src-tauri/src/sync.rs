@@ -121,6 +121,11 @@ const SESSION_STORE_DOMAIN: &[u8] = b"yapstack.session.store.v2";
 /// (SSE wakeups + local-write kicks only ADD earlier cycles, never replace it), so a
 /// dead SSE stream or a missed kick degrades to at-worst this latency — never to no sync.
 const DRAIN_INTERVAL: Duration = Duration::from_secs(5);
+/// How long the drain's idle wait (at most [`DRAIN_INTERVAL`]) has to last by the wall clock
+/// before we take it that the computer slept through it. Measured by the wall clock because
+/// the monotonic clock stops during sleep on macOS but not on Windows; a sleeping computer
+/// moves the wall clock on both.
+const RESUME_GAP: Duration = Duration::from_secs(30);
 
 /// Trailing debounce for the local-write kick (deliverable 2). On each committed local
 /// write (`db_service::db_execute`) the kick deadline is pushed to `now + KICK_DEBOUNCE`;
@@ -3198,6 +3203,31 @@ fn should_wake(event_seq: i64, watermark: i64) -> bool {
     watermark == i64::MIN || event_seq > watermark
 }
 
+/// Wall-clock time (epoch ms) the drain began its idle wait; 0 while a cycle runs or no drain
+/// is running. Lets the status say "catching up" as soon as the computer wakes, before the
+/// drain has had its first cycle.
+static DRAIN_IDLE_SINCE_MS: AtomicI64 = AtomicI64::new(0);
+
+fn wall_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Whether an idle wait that began at `since_ms` (0 = not waiting) has lasted so much longer
+/// than it can that the computer must have slept, or lost its connection for as long.
+fn slept_through_wait(since_ms: i64, now_ms: i64) -> bool {
+    since_ms > 0 && now_ms.saturating_sub(since_ms) > RESUME_GAP.as_millis() as i64
+}
+
+/// Whether the drain still can't vouch that this device has everything on the relay, after a
+/// cycle whose pull ended with `pull_error`. Once the computer wakes or the relay drops out,
+/// the tip it knew may be stale, so only a pull that reaches the tip settles it.
+fn tip_unconfirmed_after(was: bool, pull_error: Option<&yapstack_sync::SyncError>) -> bool {
+    match pull_error {
+        None => false,
+        Some(e) => was || e.is_network(),
+    }
+}
+
 // ----- Boot stagger: the audio backfill walk waits out the drain's first cycle -----
 //
 // At boot EVERYTHING starts at once: the changeset drain's catch-up merge + capture, the CRR
@@ -4527,11 +4557,13 @@ fn cycle_progress<'a>(
                 entries: prev.pending_entries,
                 bytes: prev.pending_bytes,
             });
+            // There is more to pull, so this device is behind even when the tip it knew is
+            // stale and the count reads 0.
             published.set(DrainProgress {
                 pending_entries: pending.entries,
                 pending_bytes: pending.bytes,
                 syncing: pending.entries > 0,
-                catching_up: pending.entries == 0 && behind > 0,
+                catching_up: pending.entries == 0,
                 pull_behind: behind,
                 ..prev
             });
@@ -4856,6 +4888,11 @@ fn spawn_drain(
                 pull_watermark_pub().store(wm, Ordering::Release);
             }
 
+            // Set after the computer wakes or the relay drops out: the tip we know may be
+            // stale, so until a pull reaches the relay's tip again the status says "catching
+            // up", never "up to date".
+            let mut tip_unconfirmed = false;
+
             while !stop.load(Ordering::SeqCst) {
                 if let Err(e) = rt.block_on(hold_drain_while_removed(&stop)) {
                     expire_session_terminally();
@@ -4864,6 +4901,21 @@ fn spawn_drain(
                 }
                 if stop.load(Ordering::SeqCst) {
                     break;
+                }
+
+                // After a wake or reconnect, say so before the first page lands, and ask the
+                // relay for its tip so the count is right. A failed ask leaves the count
+                // unknown; this cycle's pull surfaces the failure.
+                if tip_unconfirmed {
+                    let prev = DRAIN_PROGRESS.get();
+                    DRAIN_PROGRESS.set(DrainProgress {
+                        catching_up: prev.pending_entries == 0,
+                        ..prev
+                    });
+                    match rt.block_on(transport.completeness()) {
+                        Ok(c) => last_server_max = Some(c.max_changeset_seq),
+                        Err(e) => tracing::debug!("sync: relay tip unknown after resume: {e}"),
+                    }
                 }
 
                 // R12: BEFORE the (possibly long, multi-page) drain, publish the catching-up
@@ -5121,6 +5173,7 @@ fn spawn_drain(
 
                 drop(on_progress);
                 last_server_max = relay_tip_after(recovery_tip.or(last_server_max), &report);
+                tip_unconfirmed = tip_unconfirmed_after(tip_unconfirmed, report.pull_error.as_ref());
                 // Behind after this cycle: the last-known tip minus the watermark we reached.
                 // A CLEAN full pull drives this to 0; a failed/partial pull leaves the honest
                 // shortfall so we never claim "up to date" over an un-merged peer backlog.
@@ -5192,8 +5245,9 @@ fn spawn_drain(
                             last_success,
                             // Catching-up is a PULL-side state; a pending PUSH backlog
                             // (`syncing`) takes visual precedence, so only flag it when the
-                            // outbox is empty but the pull is still behind.
-                            catching_up: p.entries == 0 && pull_behind > 0,
+                            // outbox is empty but the pull is still behind (or, after a wake
+                            // or reconnect, hasn't yet reached the tip).
+                            catching_up: p.entries == 0 && (pull_behind > 0 || tip_unconfirmed),
                             pull_behind,
                             // Item 1: the durable crypto-quarantine total drives the persistent
                             // "N unreadable" warning, refreshed every cycle from the table.
@@ -5215,13 +5269,19 @@ fn spawn_drain(
                 // A wake stored during the cycle above returns this immediately (coalesced to
                 // one follow-up). `stop` is re-checked at the loop head; `DrainHandle::stop`
                 // also notifies to break this wait promptly.
+                DRAIN_IDLE_SINCE_MS.store(wall_ms(), Ordering::Release);
                 rt.block_on(async {
                     tokio::select! {
                         () = drain_wake().notified() => {}
                         () = tokio::time::sleep(DRAIN_INTERVAL) => {}
                     }
                 });
+                if slept_through_wait(DRAIN_IDLE_SINCE_MS.swap(0, Ordering::AcqRel), wall_ms()) {
+                    tracing::info!("sync: resumed after a pause; checking the relay for changes");
+                    tip_unconfirmed = true;
+                }
             }
+            DRAIN_IDLE_SINCE_MS.store(0, Ordering::Release);
             // The drain is gone (stopped, or terminal auth expiry). Release the boot-stagger
             // latch so the audio lane never waits out its budget for a cycle that will never
             // come.
@@ -5671,7 +5731,7 @@ fn check_roster_names_account(roster: &SignedRoster, tenant_id: Uuid) -> Result<
     let first = roster.counter == 0 && roster.tenant_id.is_nil();
     if roster.tenant_id != tenant_id && !first {
         return Err(
-            "The device list on your sync server belongs to another account. Nothing was saved."
+            "The device list on your Relay belongs to another account. Nothing was saved."
                 .to_string(),
         );
     }
@@ -5941,7 +6001,7 @@ async fn refresh_login_nonce(pending: &PendingLogin) -> Result<Vec<u8>, String> 
         .map_err(|_| "relay salt_enc: invalid base64".to_string())?;
     if served_salt != pending.salt_enc {
         return Err(
-            "The server returned a different encryption salt mid sign-in — stopping for \
+            "Your Relay returned a different encryption salt mid sign-in — stopping for \
              your safety."
                 .to_string(),
         );
@@ -5999,12 +6059,12 @@ async fn send_json<Resp: serde::de::DeserializeOwned>(
 /// this install has had an account before.
 fn explain_second_account(error: String, creating: bool, had_account: bool) -> String {
     if error.contains("already enrolled under a different account") {
-        "This device already has another account on this server. Sign in to that one, or use \
-         another server."
+        "This device already has another account on this Relay. Sign in to that one, or use \
+         another Relay."
             .to_string()
     } else if creating && had_account && error.starts_with("relay error 500") {
-        "The server couldn't create the account. If this device already has one there, sign in \
-         to that one or use another server."
+        "Your Relay couldn't create the account. If this device already has one there, sign in \
+         to that one or use another Relay."
             .to_string()
     } else {
         error
@@ -6246,7 +6306,11 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     // backlog remains, surface a distinct `syncing` phase (the owner had no way to tell a
     // push was in flight). auth_expired / failing keep their T023 treatment (they take
     // precedence over syncing — an expired session is not "syncing").
-    let progress = DRAIN_PROGRESS.get();
+    let mut progress = DRAIN_PROGRESS.get();
+    // The computer slept through the drain's idle wait and its first cycle since hasn't
+    // started: what it last published can't be vouched for.
+    progress.catching_up |=
+        slept_through_wait(DRAIN_IDLE_SINCE_MS.load(Ordering::Acquire), wall_ms());
     let removed = REMOVED.get();
     let (phase, last_error) = match DRAIN_HEALTH.get() {
         // Being removed explains everything else that fails.
@@ -6432,7 +6496,7 @@ fn compute_version_advisory(
         Some(VersionAdvisory {
             min_client_version: min_client_version.to_string(),
             raw: format!(
-                "This app is version {app_version}; the relay requires at least \
+                "This app is version {app_version}; your Relay requires at least \
                  {min_client_version}. Update YapStack to keep syncing."
             ),
         })
@@ -8855,6 +8919,51 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_far_longer_than_the_drain_interval_means_the_computer_slept() {
+        let now = 1_000_000_000;
+        assert!(!slept_through_wait(0, now), "not waiting");
+        assert!(
+            !slept_through_wait(now - 5_000, now),
+            "an ordinary idle wait"
+        );
+        assert!(!slept_through_wait(now, now));
+        assert!(
+            slept_through_wait(now - 8 * 3_600_000, now),
+            "a night asleep"
+        );
+        assert!(
+            !slept_through_wait(now + 60_000, now),
+            "the clock moved back"
+        );
+    }
+
+    /// After a wake the status says "catching up" until a pull reaches the relay's tip; a
+    /// device idling with everything never leaves "up to date".
+    #[test]
+    fn after_a_wake_only_a_pull_that_reaches_the_tip_counts_as_up_to_date() {
+        use yapstack_sync::SyncError;
+        let offline = SyncError::Network("connection refused".into());
+        let refused = SyncError::Transport("500".into());
+
+        // Normal idle: clean cycles keep it confirmed.
+        assert!(!tip_unconfirmed_after(false, None));
+        assert!(!tip_unconfirmed_after(false, None));
+
+        // Woke: the network isn't back yet, then a pull fails part-way, then one reaches the tip.
+        let mut unconfirmed = true;
+        unconfirmed = tip_unconfirmed_after(unconfirmed, Some(&offline));
+        assert!(unconfirmed);
+        unconfirmed = tip_unconfirmed_after(unconfirmed, Some(&refused));
+        assert!(unconfirmed);
+        unconfirmed = tip_unconfirmed_after(unconfirmed, None);
+        assert!(!unconfirmed);
+
+        // Losing the relay counts like a wake; any other error on a confirmed device doesn't.
+        assert!(tip_unconfirmed_after(false, Some(&offline)));
+        assert!(!tip_unconfirmed_after(false, Some(&refused)));
+    }
+
+    #[test]
     fn the_known_relay_tip_drops_only_after_a_clean_pull() {
         let report = |server_max, pull_failed: bool| outbox::DrainReport {
             server_max,
@@ -10428,7 +10537,8 @@ mod tests {
     }
 
     /// A cycle that sends this device back to the start reports the distance from there at
-    /// once, and less after each page, for both ways a recovery begins.
+    /// once, and less after each page, for both ways a recovery begins. An ordinary catch-up
+    /// from a stale tip (after a night asleep) still reads as catching up on every page.
     #[tokio::test]
     async fn pulling_everything_again_shows_how_far_there_is_to_go() {
         use yapstack_common::sync::{PushChange, PushRequest};
@@ -10497,8 +10607,11 @@ mod tests {
                 (shown, recovery_tip)
             }
         };
-        let first = cycle(1_200).await;
+        // The tip this device knew before it slept says it had everything; each page still
+        // reads as catching up (checked in `cycle`), just without a count.
+        let first = cycle(0).await;
         assert!(first.1.is_none(), "an ordinary pull isn't a recovery");
+        assert_eq!(first.0, [0, 0], "two more pages after the first");
         let tip = state::pull_watermark(conn).unwrap();
         assert!(tip > 1_200, "this device's own changes follow");
 

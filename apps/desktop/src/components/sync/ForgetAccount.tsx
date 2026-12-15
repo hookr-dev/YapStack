@@ -15,7 +15,7 @@ export function ForgetAccount({
   if (!asked) {
     return (
       <Button variant="ghost" className="w-full" disabled={busy} onClick={() => setAsked(true)}>
-        The server was set up again
+        The Relay was set up again
       </Button>
     );
   }
@@ -23,7 +23,7 @@ export function ForgetAccount({
     <div className="space-y-2 rounded-md border p-3 text-xs text-muted-foreground">
       <p>
         Only if whoever runs it set it up again from nothing. This device then stops checking
-        the salt it remembers for this account, and trusts a new account on the server when you
+        the salt it remembers for this account, and trusts a new account on the Relay when you
         sign in. If it is the same account after all, its saved device list still counts. Your
         notes on this device stay.
       </p>

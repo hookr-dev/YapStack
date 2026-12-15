@@ -312,6 +312,28 @@ describe("deriveSyncDisplay — catching up (R12, pull behind)", () => {
     expect(labels[3]).toMatch(/^Up to date/);
   });
 
+  it("after a wake, says catching up until the pull reaches the tip, then up to date", () => {
+    // What the drain publishes from waking to the tip: no count until the Relay reports its
+    // tip, a count once it does, then plain idle. Each status still carries the pre-sleep
+    // lastSuccess, so only the phase keeps it off "Up to date".
+    const lastSuccess = NOW.toISOString();
+    const labels = [
+      status({ phase: "catching_up", pullBehind: 0, lastSuccess }),
+      status({ phase: "catching_up", pullBehind: 2400, lastSuccess }),
+      status({ phase: "catching_up", pullBehind: 0, lastSuccess }),
+      status({ phase: "connected", pullBehind: 0, lastSuccess }),
+    ].map((s) => derive({ status: s }));
+    expect(labels.slice(0, 3).map((d) => d.state)).toEqual([
+      "catching-up",
+      "catching-up",
+      "catching-up",
+    ]);
+    expect(labels[0].label).toBe("Syncing — catching up");
+    expect(labels[1].label).toBe("Syncing — catching up (2400 changes to go)");
+    expect(labels[3].state).toBe("caught-up");
+    expect(labels[3].label).toMatch(/^Up to date/);
+  });
+
   it("phase catching_up maps to the active syncing visual with (N to go) copy", () => {
     const d = derive({
       status: status({
