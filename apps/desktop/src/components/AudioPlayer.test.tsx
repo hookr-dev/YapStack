@@ -45,7 +45,7 @@ describe("AudioPlayer", () => {
     const playBtn = screen.getAllByRole("button")[0];
     await userEvent.click(playBtn);
     expect(toast.error).toHaveBeenCalledWith(
-      "Couldn't play audio — file missing or unreadable",
+      "Couldn't play this audio. The file is missing or unreadable.",
     );
   });
 

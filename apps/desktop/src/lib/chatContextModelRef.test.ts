@@ -114,6 +114,12 @@ describe("chat_context_settings model refs", () => {
     expect(await db.getChatContextModelRef("ctx-new")).toBeNull();
   });
 
+  it("lists every chat's override", async () => {
+    const db = await import("./db");
+    await db.backfillChatContextModelRefs(MAP);
+    expect(await db.listChatContextModelRefs()).toEqual([FAST, LOCAL]);
+  });
+
   it("moves only the overrides that name a renamed provider", async () => {
     const db = await import("./db");
     await db.backfillChatContextModelRefs(MAP);

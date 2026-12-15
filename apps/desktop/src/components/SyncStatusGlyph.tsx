@@ -62,7 +62,7 @@ export function SyncStatusGlyph() {
     if (!engaged || pendingPeers === 0) return;
     toast("A new device is requesting access", {
       id: "sync-device-approval",
-      description: "Approve it only if you just signed in there yourself.",
+      description: "Approve only if you just signed in there.",
       duration: Infinity,
       action: { label: "Review", onClick: openSyncSettings },
     });
@@ -92,7 +92,7 @@ export function SyncStatusGlyph() {
         <button
           type="button"
           onClick={openSyncSettings}
-          aria-label={display.tooltip}
+          aria-label={display.tooltip ?? display.label}
           className="flex shrink-0 items-center rounded-md p-1.5 text-muted-foreground transition-all duration-150 hover:bg-sidebar-accent/50 hover:text-foreground"
         >
           <SyncGlyphIcon
@@ -102,7 +102,7 @@ export function SyncStatusGlyph() {
           />
         </button>
       </TooltipTrigger>
-      <TooltipContent>{display.tooltip}</TooltipContent>
+      <TooltipContent>{display.tooltip ?? display.label}</TooltipContent>
     </Tooltip>
   );
 }
@@ -112,7 +112,7 @@ export function SyncStatusGlyph() {
 const TONE_CLASS: Record<SyncDisplayTone, string> = {
   muted: "text-muted-foreground",
   active: "text-primary",
-  amber: "text-amber-600 dark:text-amber-400",
+  attention: "text-foreground",
   destructive: "text-destructive",
 };
 
@@ -122,17 +122,19 @@ const TONE_CLASS: Record<SyncDisplayTone, string> = {
  * `cloud-dot` composes a base `Cloud` with a tiny tone-colored dot for the
  * idle-with-backlog state.
  */
-function SyncGlyphIcon({
+export function SyncGlyphIcon({
   icon,
   tone,
   motion,
+  className,
 }: {
   icon: SyncDisplayIcon;
   tone: SyncDisplayTone;
   motion: boolean;
+  className?: string;
 }) {
   const toneClass = TONE_CLASS[tone];
-  const size = "h-3.5 w-3.5 shrink-0";
+  const size = cn("size-3.5 shrink-0", className);
 
   switch (icon) {
     case "cloud":
@@ -154,7 +156,7 @@ function SyncGlyphIcon({
           className={cn(
             size,
             toneClass,
-            motion && "animate-spin [animation-duration:3s]",
+            motion && "animate-spin [animation-duration:3s] motion-reduce:animate-none",
           )}
           aria-hidden
         />
