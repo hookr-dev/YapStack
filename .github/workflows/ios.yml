@@ -165,9 +165,14 @@ jobs:
           xcodegen generate
 
       - name: Pick and boot a simulator
-        # A numbered iPhone (Pro first) on the pinned iOS runtime. It boots
-        # while the app builds, so a cold boot (about four minutes here) can't
-        # outlast the test runner's connection timeout or hold up the build.
+        # A numbered iPhone (Pro first) on the pinned iOS runtime, booted
+        # before the build so a cold boot (about four minutes here) can't
+        # outlast the test runner's connection timeout. Booting it alongside
+        # the build was tried: the device stalled or dropped out of
+        # xcodebuild's destinations. The wait polls rather than using simctl
+        # bootstatus, which has both given up early and hung for the job's
+        # whole timeout on this image; a boot that stalls for five minutes is
+        # restarted once.
         # The runtime is pinned like Xcode: on the xcode-27 image the iOS 27.2
         # runtime fails to boot ("Malformed bundle"), hangs for up to 20
         # minutes and then drops out of xcodebuild's destinations. The FFI only
@@ -188,8 +193,24 @@ jobs:
           fi
           xcrun simctl list devices available | grep "$udid"
           xcrun simctl boot "$udid"
-          echo "udid=$udid" >> "$GITHUB_OUTPUT"
-          echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
+          booted() { xcrun simctl list devices | grep "$udid" | grep -q '(Booted)'; }
+          for attempt in 1 2; do
+            for _ in $(seq 1 60); do
+              if booted; then
+                echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              sleep 5
+            done
+            if [ "$attempt" -eq 1 ]; then
+              echo "::warning::Simulator $udid still not booted after five minutes; restarting it."
+              xcrun simctl shutdown "$udid" || true
+              xcrun simctl boot "$udid"
+            fi
+          done
+          echo "::error::Simulator $udid did not boot."
+          xcrun simctl list devices
+          exit 1
 
       - name: SwiftPM cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -231,29 +252,6 @@ jobs:
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
             -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
-
-      - name: Wait for the simulator
-        env:
-          UDID: ${{ steps.sim.outputs.udid }}
-        # Polls rather than using simctl bootstatus, which has both given up
-        # early and hung for the job's whole timeout on this image. A boot
-        # that stalls for five minutes is restarted once.
-        run: |
-          booted() { xcrun simctl list devices | grep "$UDID" | grep -q '(Booted)'; }
-          for attempt in 1 2; do
-            for _ in $(seq 1 60); do
-              booted && exit 0
-              sleep 5
-            done
-            if [ "$attempt" -eq 1 ]; then
-              echo "::warning::Simulator $UDID still not booted after five minutes; restarting it."
-              xcrun simctl shutdown "$UDID" || true
-              xcrun simctl boot "$UDID"
-            fi
-          done
-          echo "::error::Simulator $UDID did not boot."
-          xcrun simctl list devices
-          exit 1
 
       - name: Run the scheme's tests
         # The scheme's unit tests: the app's own (YapStackTests, where present)
