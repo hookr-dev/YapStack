@@ -8,7 +8,7 @@ import { syncCommands, type RefusedDeviceList, type ServedDeviceMark } from "@/l
 function isDeviceListRefused(error: string | null): boolean {
   return (
     !!error &&
-    /^The device list on your sync server ((is older than|doesn't match) the one this device last checked|brings back a device that was removed from this account)\./.test(
+    /^The device list on your Relay ((is older than|doesn't match) the one this device last checked|brings back a device that was removed from this account)\./.test(
       error,
     )
   );
@@ -61,11 +61,11 @@ export function DeviceListRefused({
       <p>
         {readded
           ? "That's expected if someone approved it again from another device. If nobody did, stop."
-          : "This can happen after the server is restored from a backup. If it wasn't, stop and ask whoever runs it."}
+          : "This can happen after the Relay is restored from a backup. If it wasn't, stop and ask whoever runs it."}
       </p>
       {served && (
         <div className="space-y-1">
-          <p>Devices on the server's list:</p>
+          <p>Devices on the Relay's list:</p>
           <ul className="space-y-0.5">
             {served.devices.map((d) => (
               <li key={d.fingerprint} className="text-foreground">

@@ -18,8 +18,8 @@ const STAGED_DOMAIN: &[u8] = b"yapstack.pairing.staged.v1";
 const STAGED_LIFETIME_SECS: i64 = 30 * 24 * 60 * 60;
 
 pub(super) const SIGN_IN_AGAIN: &str =
-    "Your sync server refused this device's sign-in. Sign in again, or make a new code.";
-pub(super) const OFFLINE: &str = "Couldn't reach your sync server. Try again when you're online.";
+    "Your Relay refused this device's sign-in. Sign in again, or make a new code.";
+pub(super) const OFFLINE: &str = "Couldn't reach your Relay. Try again when you're online.";
 pub(super) const PAIR_AGAIN: &str =
     "This pairing can't be finished any more. Make a new code on your other computer.";
 pub(super) const KNOWS_ANOTHER_ACCOUNT: &str = "This device knows another account at this address.";

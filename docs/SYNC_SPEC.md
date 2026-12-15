@@ -719,6 +719,17 @@ Two one-way cells feed `sync_status`:
   `catching_up` + `pull_behind` (from the last-known relay tip, seeded by one
   completeness call at spawn and replaced by the cursor after a clean pull; updated after each page, and when a recovery
   moves the cursor back, §6.4.1), `last_success`, `crypto_quarantined` (durable count).
+  Every page that has more after it sets `catching_up`, even when a stale tip makes
+  `pull_behind` 0.
+
+After the computer wakes (the drain's idle wait, at most 5 s, lasted over 30 s by the wall
+clock) or a pull fails to reach the relay, the tip is unconfirmed: each cycle publishes
+`catching_up` before its first page, and `catching_up` stays set until a pull finishes
+clean. After a wake the drain asks `/sync/completeness` for a fresh tip once, skipping
+cycles that follow a pull that couldn't reach the relay, so an offline device doesn't wait
+out the connect timeout twice per cycle. `sync_status` also reports
+`catching_up` while the idle wait has overrun that way, covering the seconds before the
+first cycle after a wake.
 
 After a cycle that applied peer rows the drain emits `sync://applied`; the store
 debounces and refreshes lists and the open session (§8), skipping while a segment or
