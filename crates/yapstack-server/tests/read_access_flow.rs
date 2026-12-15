@@ -266,11 +266,11 @@ const ROUTES: &[(&str, &str, Access)] = &[
     ("GET", "/sync/completeness", ActiveOnly),
     ("GET", "/sync/stream", ActiveOnly),
     ("POST", "/audio/presign", ActiveOnly),
-    ("GET", "/audio/part/:part_id", ActiveOnly),
+    ("GET", "/audio/part/{part_id}", ActiveOnly),
     ("POST", "/snapshot/presign", ActiveOnly),
     ("GET", "/snapshot", ActiveOnly),
-    ("PUT", "/admin/v1/tenants/:id/limits", NoDevice),
-    ("GET", "/admin/v1/tenants/:id/usage", NoDevice),
+    ("PUT", "/admin/v1/tenants/{id}/limits", NoDevice),
+    ("GET", "/admin/v1/tenants/{id}/usage", NoDevice),
 ];
 
 /// The content reads, which are also checked against a removal in progress.
@@ -333,7 +333,7 @@ async fn every_route_is_classified_and_content_needs_an_active_device() {
     for path in READS {
         assert!(ROUTES.iter().any(|(m, p, access)| *m == "GET"
             && *access == ActiveOnly
-            && path.starts_with(p.split(':').next().unwrap())));
+            && path.starts_with(p.split('{').next().unwrap())));
     }
 
     let st = setup().await;
@@ -399,7 +399,7 @@ async fn every_route_is_classified_and_content_needs_an_active_device() {
                     "sha256": "00".repeat(32), "size": 10, "generation": 1, "baseline_seq": 1
                 })),
             ),
-            (_, "/audio/part/:part_id") => (READS[4].to_string(), None),
+            (_, "/audio/part/{part_id}") => (READS[4].to_string(), None),
             _ => ((*route).to_string(), None),
         };
         for (who, token) in [
