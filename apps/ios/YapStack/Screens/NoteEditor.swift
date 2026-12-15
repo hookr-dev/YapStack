@@ -11,7 +11,7 @@ import YapLibrary
 final class NoteDraft {
     enum SaveState: Equatable {
         case saved
-        case failed(String)
+        case failed(LibraryFailure)
     }
 
     let sessionID: String
@@ -74,7 +74,7 @@ final class NoteDraft {
             saveState = .saved
             onSaved()
         } catch {
-            saveState = .failed(error.localizedDescription)
+            saveState = .failed(LibraryFailure(error))
             // A transient failure (a busy database) retries with backoff; the text stays on screen.
             guard retries < Self.maxRetries else { return }
             let delay = min(Self.retryBase * (1 << retries), Self.retryMax)
@@ -167,8 +167,8 @@ struct NoteEditor: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if case .failed(let detail) = draft.saveState {
-                    Label("Couldn't save note: \(detail)", systemImage: "exclamationmark.circle")
+                if case .failed(let failure) = draft.saveState {
+                    Label(failure.noteSaveMessage, systemImage: "exclamationmark.circle")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.failure)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -445,5 +445,15 @@ enum NoteStyler {
         let traits = current.fontDescriptor.symbolicTraits.union(trait)
         guard let descriptor = current.fontDescriptor.withSymbolicTraits(traits) else { return current }
         return UIFont(descriptor: descriptor, size: 0)
+    }
+}
+
+private extension LibraryFailure {
+    /// The note stays on screen, and the next change saves again.
+    var noteSaveMessage: String {
+        switch self {
+        case .storageFull: "Couldn't save note. Free some space on this iPhone; your text stays here."
+        case .newerVersion, .other: "Couldn't save note. Your text stays here, and YapStack tries again as you type."
+        }
     }
 }

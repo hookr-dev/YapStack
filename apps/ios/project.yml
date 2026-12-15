@@ -89,6 +89,9 @@ targets:
         CFBundleDisplayName: YapStack
         # The keyboard records through a web view when no warm session is running.
         NSMicrophoneUsageDescription: YapStack records your voice to transcribe it on this iPhone.
+        # The AI rewrite reaches a server on the user's computer by its local address, as the app does.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.keyboard-service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController

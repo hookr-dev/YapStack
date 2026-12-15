@@ -161,7 +161,12 @@ private struct ChatThread: View {
     }
 
     private func cutNote(_ context: ChatSessionContext) -> String {
-        if let cut = context.transcriptCutAt, context.segmentsLeftOut > 0 {
+        if context.transcriptCutAt != nil, context.transcript.isEmpty {
+            return context.notesTruncated
+                ? "This chat reads the start of the notes. The rest doesn't fit this model."
+                : "This chat reads the notes only. The transcript doesn't fit this model."
+        }
+        if let cut = context.transcriptCutAt {
             return "This chat reads the transcript up to \(cut.clockText). The rest doesn't fit this model."
         }
         return "This chat reads the start of the notes. The rest doesn't fit this model."

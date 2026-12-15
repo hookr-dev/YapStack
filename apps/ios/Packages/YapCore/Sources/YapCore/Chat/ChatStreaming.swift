@@ -47,7 +47,18 @@ extension OpenAICompatibleClient {
         } catch {
             throw Self.failure(error)
         }
-        try Self.check(status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        var errorBody = Data()
+        if !(200..<300).contains(status) {
+            // The body of a failed request says why, such as Gemini's revoked key.
+            do {
+                for try await byte in bytes {
+                    errorBody.append(byte)
+                    if errorBody.count >= 16_384 { break }
+                }
+            } catch {}
+        }
+        try Self.check(status: status, kind: provider.kind, body: errorBody)
 
         var received = false
         do {

@@ -20,9 +20,13 @@ pub struct ChatContext {
     pub notes: String,
     /// The notes alone passed the budget and were cut.
     pub notes_truncated: bool,
-    /// Segments left off the end of the transcript to fit; 0 when all fit.
+    /// Segments left wholly off the end of the transcript to fit. A segment cut
+    /// short partway counts as in the transcript, so this can be 0 while
+    /// `transcript_cut_at_seconds` says the transcript was cut.
     pub segments_left_out: u32,
-    /// Seconds into the recording where the transcript stops, when cut.
+    /// Seconds into the recording where the transcript stops, set whenever any
+    /// of it was left out, even all of it: the start of the first segment left
+    /// out, or within the segment cut short, from the share of its text kept.
     pub transcript_cut_at_seconds: Option<f64>,
     /// The segments the transcript holds, for resolving `[[seg:ID]]` citations.
     pub cited: Vec<CitedSegment>,
@@ -80,8 +84,8 @@ impl LibraryDatabase {
                 .ok_or_else(|| LibraryError::new("This session isn't in the library."))?;
             // The desktop's AI gate: hidden and deleted segments never reach a model.
             let mut stmt = conn.prepare(
-                "SELECT id, source, speaker_id, text, audio_offset_seconds FROM segments \
-                 WHERE session_id = ?1 AND deleted_at IS NULL AND hidden != 1 \
+                "SELECT id, source, speaker_id, text, audio_offset_seconds, chunk_duration_seconds \
+                 FROM segments WHERE session_id = ?1 AND deleted_at IS NULL AND hidden != 1 \
                  ORDER BY audio_offset_seconds ASC",
             )?;
             let rows = stmt.query_map([&session_id], |r| {
@@ -91,6 +95,7 @@ impl LibraryDatabase {
                     speaker_id: r.get(2)?,
                     text: r.get(3)?,
                     offset: r.get(4)?,
+                    duration: r.get(5)?,
                 })
             })?;
             let segments = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -99,15 +104,32 @@ impl LibraryDatabase {
         let notes = self.note_markdown(session_id)?.unwrap_or_default();
         let lines: Vec<String> = segments.iter().map(Segment::line).collect();
         let fitted = fit(&lines, &notes, budget_chars as usize);
+        let mut kept: Vec<String> = lines[..fitted.lines_kept].to_vec();
+        let mut in_transcript = fitted.lines_kept;
+        // Where the transcript stops: at the start of the first segment left out, or partway
+        // through the one cut short, at the share of its text kept.
+        let mut cut_at = segments.get(fitted.lines_kept).map(|s| s.offset);
+        if let Some(prefix_chars) = fitted.partial_chars {
+            let segment = &segments[fitted.lines_kept];
+            let line = &lines[fitted.lines_kept];
+            let text_chars = segment.text.chars().count();
+            let text_kept = prefix_chars.saturating_sub(line.chars().count() - text_chars);
+            if text_kept > 0 {
+                kept.push(line.chars().take(prefix_chars).collect());
+                in_transcript += 1;
+                let share = text_kept as f64 / text_chars as f64;
+                cut_at = Some(segment.offset + segment.duration.max(0.0) * share);
+            }
+        }
         Ok(ChatContext {
             title,
             pinned,
-            transcript: lines[..fitted.lines_kept].join("\n"),
+            transcript: kept.join("\n"),
             notes: fitted.notes,
             notes_truncated: fitted.notes_truncated,
-            segments_left_out: (segments.len() - fitted.lines_kept) as u32,
-            transcript_cut_at_seconds: segments.get(fitted.lines_kept).map(|s| s.offset),
-            cited: segments[..fitted.lines_kept]
+            segments_left_out: (segments.len() - in_transcript) as u32,
+            transcript_cut_at_seconds: cut_at,
+            cited: segments[..in_transcript]
                 .iter()
                 .map(|s| CitedSegment {
                     id: s.id.clone(),
@@ -211,6 +233,7 @@ struct Segment {
     speaker_id: Option<i64>,
     text: String,
     offset: f64,
+    duration: f64,
 }
 
 impl Segment {
@@ -243,13 +266,18 @@ struct Fitted {
     notes: String,
     notes_truncated: bool,
     lines_kept: usize,
+    /// Characters kept from the start of the line after the last whole one,
+    /// when that line didn't fit but some of it did.
+    partial_chars: Option<usize>,
 }
 
 /// Fits the notes and the transcript into `budget` characters. The notes go
 /// first, whole unless they alone pass the budget. The transcript fills what is
-/// left with whole lines from the start, joined by newlines, and stops at the
-/// first line that doesn't fit, so what the model reads is an unbroken opening
-/// stretch of the recording.
+/// left with whole lines from the start, joined by newlines. The first line
+/// that doesn't fit is cut at a sentence or word boundary to fill the rest and
+/// nothing after it is kept, so what the model reads is an unbroken opening
+/// stretch of the recording, and a recording saved as one long segment still
+/// sends its start.
 fn fit(lines: &[String], notes: &str, budget: usize) -> Fitted {
     let notes_chars = notes.chars().count();
     let (notes, notes_truncated) = if notes_chars > budget {
@@ -259,9 +287,13 @@ fn fit(lines: &[String], notes: &str, budget: usize) -> Fitted {
     };
     let mut left = budget - notes_chars.min(budget);
     let mut kept = 0;
+    let mut partial_chars = None;
     for line in lines {
-        let cost = line.chars().count() + usize::from(kept > 0);
+        let separator = usize::from(kept > 0);
+        let cost = line.chars().count() + separator;
         if cost > left {
+            let room = left.saturating_sub(separator);
+            partial_chars = Some(prefix_at_boundary(line, room)).filter(|&n| n > 0);
             break;
         }
         left -= cost;
@@ -271,7 +303,49 @@ fn fit(lines: &[String], notes: &str, budget: usize) -> Fitted {
         notes,
         notes_truncated,
         lines_kept: kept,
+        partial_chars,
     }
+}
+
+/// How many characters from the start of `text`, at most `max_chars`, end at
+/// a boundary: after the last sentence end in the second half of that stretch,
+/// else after the last whole word in it, else (text written without spaces,
+/// such as Japanese) at `max_chars`, moved back so a combining mark stays with
+/// its letter. Trailing spaces aren't counted.
+fn prefix_at_boundary(text: &str, max_chars: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    if max_chars >= chars.len() {
+        return chars.len();
+    }
+    let ends_sentence = |i: usize| match chars[i] {
+        '.' | '!' | '?' => chars.get(i + 1).is_none_or(|c| c.is_whitespace()),
+        '\u{3002}' | '\u{FF01}' | '\u{FF1F}' => true,
+        _ => false,
+    };
+    let second_half = max_chars / 2..max_chars;
+    let cut = if let Some(end) = second_half.clone().rev().find(|&i| ends_sentence(i)) {
+        end + 1
+    } else if chars[max_chars].is_whitespace() {
+        max_chars
+    } else if let Some(space) = second_half.rev().find(|&i| chars[i].is_whitespace()) {
+        space
+    } else {
+        let mut cut = max_chars;
+        while cut > 0 && joins_previous(chars[cut]) {
+            cut -= 1;
+        }
+        cut
+    };
+    chars[..cut]
+        .iter()
+        .rposition(|c| !c.is_whitespace())
+        .map_or(0, |i| i + 1)
+}
+
+/// Combining marks, the zero-width joiner and variation selectors, which
+/// belong to the character before them.
+fn joins_previous(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
 }
 
 #[cfg(test)]
@@ -292,7 +366,8 @@ mod tests {
             Fitted {
                 notes: "notes".into(),
                 notes_truncated: false,
-                lines_kept: 2
+                lines_kept: 2,
+                partial_chars: None,
             }
         );
     }
@@ -313,9 +388,44 @@ mod tests {
 
     #[test]
     fn the_transcript_stops_at_the_first_line_that_does_not_fit() {
-        // The short third line would fit, but nothing after a gap is kept.
+        // The second line is cut to fill the budget; the short third line would
+        // fit too, but nothing after a cut is kept.
         let fitted = fit(&lines(&["aaaa", "bbbbbbbbbb", "c"]), "", 8);
         assert_eq!(fitted.lines_kept, 1);
+        assert_eq!(fitted.partial_chars, Some(3));
+    }
+
+    #[test]
+    fn one_line_over_the_budget_keeps_its_start() {
+        // A long recording saved as one segment, as this iPhone saves them.
+        let sentence = "We went over the launch plan and the budget for next quarter. ";
+        let text = sentence.repeat(6_500 / sentence.len() + 1);
+        let line = format!("[seg:s1 0:00] (You) {}", &text[..6_500]);
+        let fitted = fit(std::slice::from_ref(&line), "", 6_000);
+        assert_eq!(fitted.lines_kept, 0);
+        let kept = fitted.partial_chars.expect("a prefix is kept");
+        assert!(kept > 5_900 && kept <= 6_000, "kept {kept}");
+        // It ends after a whole sentence.
+        assert!(line[..kept].ends_with("next quarter."));
+    }
+
+    #[test]
+    fn a_cut_line_ends_at_a_sentence_or_a_word() {
+        // A sentence end in the second half of the room wins.
+        assert_eq!(prefix_at_boundary("One two. Three four five", 12), 8);
+        // Otherwise the last whole word.
+        assert_eq!(prefix_at_boundary("One. Two three four five", 16), 14);
+        // A word that ends right at the limit is kept.
+        assert_eq!(prefix_at_boundary("one two three", 7), 7);
+        // Text without spaces is cut at the limit, or after a full stop of its own.
+        assert_eq!(prefix_at_boundary("日本語のテキスト", 3), 3);
+        assert_eq!(prefix_at_boundary("今日は晴れ。明日は雨です", 9), 6);
+        // A space before the second half isn't used, so a label doesn't take the room.
+        assert_eq!(prefix_at_boundary("(You) ééééééééééééééé", 16), 16);
+        // A combining mark stays with its letter.
+        assert_eq!(prefix_at_boundary("a\u{301}a\u{301}a\u{301}", 3), 2);
+        assert_eq!(prefix_at_boundary("short", 10), 5);
+        assert_eq!(prefix_at_boundary("anything", 0), 0);
     }
 
     #[test]
@@ -339,6 +449,7 @@ mod tests {
             speaker_id,
             text: "Hello.".into(),
             offset,
+            duration: 1.0,
         };
         assert_eq!(seg("Mic", None, 0.0).line(), "[seg:s1 0:00] (You) Hello.");
         assert_eq!(
@@ -420,6 +531,72 @@ mod tests {
         assert_eq!(ctx.segments_left_out, 1);
         assert_eq!(ctx.transcript_cut_at_seconds, Some(12.0));
         assert_eq!(ctx.cited.len(), 1);
+    }
+
+    #[test]
+    fn one_long_segment_sends_its_start_and_says_where_it_stops() {
+        let (_dir, db) = open_temp();
+        let sentence = "We went over the launch plan and the budget for next quarter. ";
+        let text = sentence.repeat(6_500 / sentence.len() + 1)[..6_500].to_owned();
+        let mut recorded = session("a", &[]);
+        recorded.duration_seconds = 400.0;
+        recorded.segments = vec![TranscriptSegment {
+            id: "s1".into(),
+            text: text.clone(),
+            offset_seconds: 0.0,
+            duration_seconds: 400.0,
+        }];
+        db.insert_recorded_session(recorded).unwrap();
+
+        let ctx = db.chat_context("a".into(), 6_000).unwrap();
+        assert!(ctx
+            .transcript
+            .starts_with("[seg:s1 0:00] (You) We went over"));
+        assert!(ctx.transcript.chars().count() <= 6_000);
+        assert!(ctx.transcript.ends_with("next quarter."));
+        assert_eq!(ctx.segments_left_out, 0);
+        let cut = ctx.transcript_cut_at_seconds.expect("the cut is reported");
+        // About 5,980 of 6,500 characters, so about 368 of 400 seconds.
+        assert!(cut > 350.0 && cut < 400.0, "cut at {cut}");
+        assert_eq!(ctx.cited.len(), 1);
+    }
+
+    #[test]
+    fn text_without_spaces_still_sends_its_start() {
+        for text in [
+            "今日は会議で来年の予算を話し合いました".repeat(400),
+            "é".repeat(7_000),
+            "a\u{301}".repeat(3_500),
+        ] {
+            let (_dir, db) = open_temp();
+            let mut recorded = session("a", &[]);
+            recorded.segments = vec![TranscriptSegment {
+                id: "s1".into(),
+                text,
+                offset_seconds: 0.0,
+                duration_seconds: 400.0,
+            }];
+            db.insert_recorded_session(recorded).unwrap();
+
+            let ctx = db.chat_context("a".into(), 6_000).unwrap();
+            let kept = ctx.transcript.chars().count();
+            assert!(kept > 5_000 && kept <= 6_000, "kept {kept}");
+            assert!(!ctx.transcript.ends_with('a'), "a mark left its letter");
+            assert!(ctx.transcript_cut_at_seconds.unwrap() > 300.0);
+        }
+    }
+
+    #[test]
+    fn a_transcript_with_no_room_says_it_stops_at_the_start() {
+        let (_dir, db) = open_temp();
+        db.insert_recorded_session(session("a", &[("s1", "First words here.", 3.0)]))
+            .unwrap();
+        // Room for the segment's label but none of its words.
+        let ctx = db.chat_context("a".into(), 22).unwrap();
+        assert_eq!(ctx.transcript, "");
+        assert_eq!(ctx.segments_left_out, 1);
+        assert_eq!(ctx.transcript_cut_at_seconds, Some(3.0));
+        assert!(ctx.cited.is_empty());
     }
 
     #[test]

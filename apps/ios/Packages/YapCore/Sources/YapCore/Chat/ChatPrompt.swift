@@ -38,9 +38,11 @@ public enum ChatPrompt {
         if !transcript.isEmpty {
             prompt += contentScaleGuidance(transcript) + "\n\n"
             prompt += "## Session Transcript\n\(transcript)\n\n"
-            if let cut = context.transcriptCutAt, context.segmentsLeftOut > 0 {
+            if let cut = context.transcriptCutAt {
                 prompt += "(The transcript above stops at \(cut.clockText). The rest of the recording was left out to fit; say so if the question needs it.)\n\n"
             }
+        } else if context.transcriptCutAt != nil {
+            prompt += "(The recording's transcript was left out to fit; say so if the question needs it.)\n\n"
         }
         if !context.notes.isEmpty {
             prompt += "## Notes\n\(context.notes)\n\n"

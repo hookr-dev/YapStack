@@ -16,7 +16,6 @@ struct HomeView: View {
     #endif
 
     var body: some View {
-        @Bindable var model = model
         NavigationStack(path: $path) {
             LibraryList(filter: $filter) { path = [$0] }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -89,9 +88,11 @@ struct HomeView: View {
         #endif
         .fullScreenCover(isPresented: meetingRecorderShown) {
             RecorderView { isMeetingMinimized = true }
+                .captureProblemAlert()
         }
         .sheet(item: capture(of: .voiceNote)) { _ in
             RecorderView()
+                .captureProblemAlert()
                 .presentationDetents([.fraction(0.64)])
                 .presentationBackground(.canvas)
                 .interactiveDismissDisabled()
@@ -99,13 +100,7 @@ struct HomeView: View {
         .onChange(of: model.capture?.id) {
             isMeetingMinimized = false
         }
-        .alert(item: $model.problem) { problem in
-            Alert(
-                title: Text(problem.title),
-                message: Text(problem.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
+        .captureProblemAlert()
     }
 
     private var meetingRecorderShown: Binding<Bool> {
@@ -201,5 +196,28 @@ private struct LiveCapsule: View {
         }
         .buttonStyle(PressStyle())
         .accessibilityLabel("Return to the meeting recording")
+    }
+}
+
+extension View {
+    /// The capture model's problem as an alert. Home and the recorder both carry it: while the
+    /// recorder covers Home, only the recorder can present one.
+    func captureProblemAlert() -> some View {
+        modifier(CaptureProblemAlert())
+    }
+}
+
+private struct CaptureProblemAlert: ViewModifier {
+    @Environment(CaptureModel.self) private var model
+
+    func body(content: Content) -> some View {
+        @Bindable var model = model
+        content.alert(item: $model.problem) { problem in
+            Alert(
+                title: Text(problem.title),
+                message: Text(problem.message),
+                dismissButton: .default(Text("OK"))
+            )
+        }
     }
 }

@@ -41,6 +41,38 @@ struct RecordingStoreTests {
         #expect(try store.recoverInterrupted().isEmpty)
     }
 
+    @Test func aRecordingClosedMidTranscriptIsRetriedAtLaunchOnce() throws {
+        try store.upsert(Recording(kind: .meeting, startedAt: Date(), duration: 600, state: .transcribing))
+
+        var recovered = try #require(store.recoverInterrupted().first)
+        #expect(recovered.retriesAtLaunch)
+
+        // The launch transcribes it again, and the app closes mid-transcript a second time.
+        recovered.retriedAtLaunch = true
+        recovered.state = .transcribing
+        try store.upsert(recovered)
+
+        let again = try #require(store.recoverInterrupted().first)
+        #expect(again.state == .transcriptionFailed(.appClosed))
+        #expect(!again.retriesAtLaunch)
+        #expect(try store.load().first?.retriedAtLaunch == true)
+    }
+
+    @Test func otherFailuresAreNotRetriedAtLaunch() {
+        for failure in TranscriptionFailure.allCases where failure != .appClosed {
+            #expect(!Recording(kind: .voiceNote, startedAt: Date(), state: .transcriptionFailed(failure)).retriesAtLaunch)
+        }
+    }
+
+    @Test func anIndexFromBeforeLaunchRetriesReadsAsNotRetried() throws {
+        let json = """
+        [{"id":"8F14E45F-CEEA-467A-9B6F-BD8B2C7E2A11","kind":"meeting","startedAt":"2026-12-01T10:00:00Z",
+          "duration":12,"state":{"transcriptionFailed":{"_0":"appClosed"}}}]
+        """
+        let recordings = try JSONDecoder.capture.decode([Recording].self, from: Data(json.utf8))
+        #expect(recordings.first?.retriedAtLaunch == false)
+    }
+
     @Test func everyFailureSaysTheAudioIsSaved() {
         for failure in TranscriptionFailure.allCases {
             #expect(RecordingState.transcriptionFailed(failure).statusLine.contains("Audio saved"))

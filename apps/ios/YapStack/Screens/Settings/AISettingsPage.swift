@@ -198,6 +198,7 @@ struct ProviderDetailView: View {
     @State private var newLabel = ""
     @State private var renameTaken = false
     @State private var isConfirmingRemove = false
+    @State private var removeFailed = false
 
     var body: some View {
         if let provider = ai.config.provider(id: id) {
@@ -268,11 +269,20 @@ struct ProviderDetailView: View {
         }
         .confirmationDialog("Remove \(provider.label)?", isPresented: $isConfirmingRemove, titleVisibility: .visible) {
             Button("Remove", role: .destructive) {
-                ai.remove(id)
-                dismiss()
+                do {
+                    try ai.remove(id)
+                    dismiss()
+                } catch {
+                    removeFailed = true
+                }
             }
         } message: {
             Text(removeMessage(provider))
+        }
+        .alert("Couldn't remove \(provider.label)", isPresented: $removeFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("The Keychain didn’t delete its key. Try again.")
         }
     }
 

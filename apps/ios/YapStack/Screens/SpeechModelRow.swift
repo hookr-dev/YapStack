@@ -65,7 +65,9 @@ extension ModelManifest {
 extension ModelInstallFailure {
     func message(manifest: ModelManifest) -> String {
         switch self {
-        case .unreachable: "Couldn't reach \(manifest.host). Check your connection, then try again."
+        case .unreachable: "Couldn't download the speech model. Check your connection, then try again."
+        case .interrupted: "The download paused when YapStack left the screen or lost its connection. Try again to continue where it stopped."
+        case .connectionLost: "The download stopped when YapStack left the screen or lost its connection. Try again."
         case .notEnoughSpace: "Not enough free space. The speech model needs \(manifest.sizeText)."
         case .damaged: "The download was damaged. Try again."
         case .couldNotSave: "Couldn't save the download on this iPhone. Try again."

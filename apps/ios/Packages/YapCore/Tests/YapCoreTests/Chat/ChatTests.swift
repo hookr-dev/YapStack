@@ -78,6 +78,21 @@ final class MemoryChatStorage: ChatStorage, @unchecked Sendable {
         #expect(prompt.contains("(The transcript above stops at 1:02:05."))
     }
 
+    @Test func aTranscriptCutInsideItsOnlySegmentStillSaysWhereItStops() {
+        let context = ChatSessionContext(
+            title: "Long", transcript: "[seg:s1 0:00] (You) We went over the plan.", notes: "", segmentsLeftOut: 0, transcriptCutAt: 368
+        )
+        #expect(context.isCut)
+        #expect(ChatPrompt.system(context).contains("(The transcript above stops at 6:08."))
+    }
+
+    @Test func aTranscriptLeftOutEntirelyIsNamedInThePrompt() {
+        let context = ChatSessionContext(title: "Long", transcript: "", notes: "Long notes", segmentsLeftOut: 1, transcriptCutAt: 0)
+        let prompt = ChatPrompt.system(context)
+        #expect(!prompt.contains("stops at"))
+        #expect(prompt.contains("(The recording's transcript was left out to fit;"))
+    }
+
     @Test func contentScaleMatchesTheDesktopRatios() {
         let words = { (n: Int) in Array(repeating: "word", count: n).joined(separator: " ") }
         #expect(ChatPrompt.contentScaleGuidance(words(400)).contains("at most 160 words"))
@@ -159,7 +174,24 @@ struct ChatStreamingTests {
         #expect(messages == [["role": "system", "content": "System."], ["role": "user", "content": "When?"]])
     }
 
-    @Test(arguments: [(401, AIRequestFailure.keyRejected), (404, .modelNotFound), (500, .server(status: 500))])
+    @Test func aRevokedGeminiKeyIsRejectedWhileStreaming() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/chat/completions", .json(
+            #"[{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}]"#,
+            status: 400
+        ))
+        let provider = AIProvider(kind: .gemini, label: "Gemini", baseURL: server.baseURL)
+        do {
+            for try await _ in Self.client.streamChat(provider: provider, key: "k", model: "m", system: "", turns: []) {}
+            Issue.record("Expected a failure")
+        } catch let failure as AIRequestFailure {
+            #expect(failure == .keyRejected)
+        }
+    }
+
+    @Test(arguments: [(401, AIRequestFailure.keyRejected), (404, .modelNotFound), (500, .server(status: 500, message: "no"))])
     func failuresAreClassified(status: Int, expected: AIRequestFailure) async throws {
         let server = try StubHTTPServer()
         try await server.start()

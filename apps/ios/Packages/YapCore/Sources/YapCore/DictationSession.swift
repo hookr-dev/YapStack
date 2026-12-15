@@ -60,10 +60,17 @@ public struct DictationExchange: Sendable {
         origin = SharedFile(url: directory.appending(path: "pending-origin.json"))
     }
 
-    /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access.
+    /// Nil when the App Group is unreachable, as it is to a keyboard without Full Access. Opening
+    /// the exchange sweeps results nobody took (`DictationMailbox.sweep`).
     public init?(fileManager: FileManager = .default) {
         guard let container = AppGroup.containerURL(fileManager: fileManager) else { return nil }
         self.init(directory: container.appending(path: "Dictation", directoryHint: .isDirectory))
+        sweepResults()
+    }
+
+    /// Deletes results nobody took, keeping the one the keyboard is still waiting on.
+    public func sweepResults(now: Date = Date()) {
+        mailbox.sweep(keeping: pendingRequest.read(), now: now)
     }
 
     /// Leaves a result for the next keyboard that appears, as the app's session does: the keyboard

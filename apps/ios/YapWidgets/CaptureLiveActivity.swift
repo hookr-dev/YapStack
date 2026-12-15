@@ -146,6 +146,8 @@ private struct ActivityTitle: View {
             Text("Ready · ends in \(Text(timerInterval: Date()...until, countsDown: true))")
         case (_, .ready(nil)):
             Text("Ready · until you end it")
+        case (_, .saved(_, .transcribing)) where presentation.isStale:
+            Text("Open YapStack to transcribe")
         case (_, .saved(_, .transcribing)):
             Text("Transcribing")
         case (_, .saved(_, .ready)):
@@ -282,6 +284,8 @@ private struct CompactLeading: View {
             case (_, .paused):
                 Circle().strokeBorder(.white.opacity(0.6), lineWidth: 1.5).frame(width: 7, height: 7)
                 Image(systemName: "pause.fill").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
+            case (_, .saved(_, .transcribing)) where presentation.isStale:
+                Image(systemName: "waveform").foregroundStyle(.white.opacity(0.6))
             case (_, .saved(_, .transcribing)):
                 Image(systemName: "waveform").foregroundStyle(.white).symbolEffect(.variableColor.iterative)
             case (_, .saved), (_, .ready):
@@ -323,6 +327,8 @@ private struct Minimal: View {
             Image(systemName: "pause.fill").font(.system(size: 11, weight: .bold)).foregroundStyle(.white)
         case .ready:
             Mark(height: 14)
+        case .saved(_, .transcribing) where presentation.isStale:
+            Image(systemName: "waveform").foregroundStyle(.white.opacity(0.6))
         case .saved(_, .transcribing):
             Image(systemName: "waveform").foregroundStyle(.white).symbolEffect(.variableColor.iterative)
         case .saved:
