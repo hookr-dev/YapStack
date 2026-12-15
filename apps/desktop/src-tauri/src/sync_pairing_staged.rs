@@ -433,8 +433,8 @@ pub(super) async fn answer_yes() -> Result<(), YesStopped> {
     // Signed in now. A record that can't be deleted is deleted at the next start, because its
     // session is the live one.
     let _ = delete_staged();
-    // A new device that joined is a new request, not a declined one (§15.10).
-    let _ = clear_declined(&r.session.server_url, &r.session.email);
+    // A new device that joined is a new request, not a declined or removed one (§15.10).
+    let _ = clear_refusals(&r.session.server_url, &r.session.email);
     // A paired device that is confirmed saves the enrolled set (PD1).
     super::pairing_check::save_enrolled_set();
     Ok(())

@@ -37,6 +37,8 @@ struct Relay {
     signed_out: Vec<String>,
     /// `POST /auth/refresh` is refused with this code.
     refresh_refused: Option<&'static str>,
+    /// `GET /devices` is refused with a 401, as for an access token that ran out.
+    devices_expired: bool,
 }
 
 /// The request id the fake relay gives device `id`.
@@ -122,6 +124,11 @@ impl Relay {
                     Some(("409 Conflict", serde_json::json!({ "code": code })))
                 }
             }
+        } else if request.starts_with("GET /devices") && self.devices_expired {
+            Some((
+                "401 Unauthorized",
+                serde_json::json!({ "code": "unauthorized" }),
+            ))
         } else if request.starts_with("GET /devices") {
             let devices: Vec<_> = self
                 .devices
@@ -984,7 +991,7 @@ fn signed_in_as_one(url: &str, saved: &SignedRoster) -> Session {
 
 fn start_clean(url: &str) {
     saved_list::clear_account_anchor(url, EMAIL).unwrap();
-    device_notices::clear_declined(url, EMAIL).unwrap();
+    device_notices::clear_refusals(url, EMAIL).unwrap();
     let s = session(url, EMAIL, &list(0, &[]));
     for fp in device_notices::added_devices(&s).unwrap() {
         store_session(&s).unwrap();
@@ -1157,6 +1164,133 @@ async fn a_refused_renewal_says_declined_until_the_next_sign_in() {
     relay.lock().unwrap().list = Some(list(6, &[2]));
     sign_in(&url).await.unwrap();
     assert!(!device_notices::was_declined(&s).unwrap(), "a new request");
+    clear_session().unwrap();
+}
+
+/// A removed device whose sign-in can't be renewed when the app starts is told it was removed,
+/// also after its spent sign-in is gone, until it signs in again.
+#[tokio::test]
+async fn a_removed_device_says_so_after_a_restart_with_an_expired_sign_in() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[2])),
+        refresh_refused: Some("device_removed"),
+        devices_expired: true,
+        ..Default::default()
+    });
+    start_clean(&url);
+    REMOVED.reset();
+    let s = signed_in_as_one(&url, &list(5, &[2]));
+    let status = sync_status().await.unwrap();
+    assert!(status.removed, "{} {:?}", status.phase, status.last_error);
+    assert_ne!(status.phase, "auth_expired");
+    assert_eq!(status.last_error, None);
+    assert!(device_notices::was_removed(&s).unwrap());
+
+    // Started again, with the spent sign-in gone.
+    REMOVED.reset();
+    store_session(&invalidate_session_credentials(
+        load_session().unwrap().unwrap(),
+    ))
+    .unwrap();
+    let status = sync_status().await.unwrap();
+    assert!(
+        status.removed && status.last_error.is_none(),
+        "{} {:?}",
+        status.phase,
+        status.last_error
+    );
+
+    // Signing in again asks to join again.
+    clear_session().unwrap();
+    {
+        let mut r = relay.lock().unwrap();
+        r.refresh_refused = None;
+        r.devices_expired = false;
+        r.devices = vec![(1, "pending"), (2, "active")];
+        r.list = Some(list(6, &[2]));
+    }
+    let status = sign_in(&url).await.unwrap();
+    assert!(!status.removed, "{} {:?}", status.phase, status.last_error);
+    assert!(!device_notices::was_removed(&s).unwrap(), "a new request");
+    clear_session().unwrap();
+    REMOVED.reset();
+}
+
+/// A device that slept past its access token while another device removed it learns that from
+/// the refused renewal when it wakes, and says so rather than "sign in again".
+#[tokio::test]
+async fn a_renewal_refused_after_removal_while_asleep_says_removed() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[2])),
+        refresh_refused: Some("device_removed"),
+        devices_expired: true,
+        ..Default::default()
+    });
+    start_clean(&url);
+    reset_published_lane_state(None);
+    let mut s = signed_in_as_one(&url, &list(5, &[2]));
+    s.sync_enabled = true;
+    store_session(&s).unwrap();
+    // What the drain does on waking: renew, and stop when the relay refuses.
+    assert!(matches!(
+        refresh_access_token().await,
+        Err(RefreshFailure::Rejected(_))
+    ));
+    expire_session_terminally();
+    let status = sync_status().await.unwrap();
+    assert!(status.removed, "{} {:?}", status.phase, status.last_error);
+    assert_ne!(status.phase, "auth_expired");
+    assert_eq!(status.last_error, None);
+
+    // A list that names this device as still on the account outweighs it.
+    {
+        let mut r = relay.lock().unwrap();
+        r.devices_expired = false;
+        r.devices = vec![(1, "active"), (2, "active")];
+    }
+    store_session(&s).unwrap();
+    reset_published_lane_state(None);
+    let status = sync_status().await.unwrap();
+    assert!(!status.removed, "{} {:?}", status.phase, status.last_error);
+    assert!(!device_notices::was_removed(&s).unwrap());
+    clear_session().unwrap();
+}
+
+/// A sign-in that ran out for any other reason still says to sign in again, sync on or off.
+#[tokio::test]
+async fn an_ordinary_expiry_still_says_sign_in_again() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(Relay {
+        list: Some(list(5, &[2])),
+        refresh_refused: Some("unauthorized"),
+        devices_expired: true,
+        ..Default::default()
+    });
+    start_clean(&url);
+    REMOVED.reset();
+    reset_published_lane_state(None);
+    let mut s = signed_in_as_one(&url, &list(5, &[2]));
+    let status = sync_status().await.unwrap();
+    assert!(
+        !status.removed && !status.declined,
+        "{} {:?}",
+        status.phase,
+        status.last_error
+    );
+    assert_eq!(status.phase, "auth_expired");
+    assert_eq!(status.last_error.as_deref(), Some(SIGN_IN_EXPIRED));
+
+    s.sync_enabled = true;
+    store_session(&s).unwrap();
+    assert!(refresh_access_token().await.is_err());
+    expire_session_terminally();
+    let status = sync_status().await.unwrap();
+    assert!(!status.removed, "{} {:?}", status.phase, status.last_error);
+    assert_eq!(status.phase, "auth_expired");
+    assert!(!device_notices::was_removed(&s).unwrap());
+    reset_published_lane_state(None);
     clear_session().unwrap();
 }
 

@@ -163,12 +163,18 @@ pub(super) async fn decline_device(
 pub(super) const DECLINED_ON_ANOTHER_DEVICE: &str =
     "It was declined on another device. To join, it has to ask again.";
 
+/// The `code` of a relay refusal's body, if it has one.
+fn refusal_code(body: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()?
+        .get("code")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// Whether a relay refusal says the request was declined.
 pub(super) fn refused_as_declined(body: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v.get("code")?.as_str().map(|c| c == "device_declined"))
-        .unwrap_or(false)
+    refusal_code(body).as_deref() == Some("device_declined")
 }
 
 // ----- A declined device -----
@@ -209,21 +215,60 @@ pub(super) fn clear_declined(server_url: &str, email: &str) -> Result<(), String
 
 const DECLINED_PREFIX: &str = "declined-v1:";
 
-/// Forgetting an account on this device also forgets that it was declined there and which
-/// devices it noticed.
-pub(super) fn forget_notices(server_url: &str, email: &str) -> Result<(), String> {
+// ----- A removed device -----
+
+/// Remembers that this device was removed by another device (SYNC_SPEC §15.D), so that the
+/// page still says so once its sign-in can't be renewed, and after a restart.
+pub(super) fn mark_removed(s: &Session) -> Result<(), String> {
+    store_set(
+        &account_entry(REMOVED_PREFIX, &s.server_url, &s.email),
+        &s.client_id.to_string(),
+    )
+}
+
+pub(super) fn was_removed(s: &Session) -> Result<bool, String> {
+    Ok(
+        store_get(&account_entry(REMOVED_PREFIX, &s.server_url, &s.email))?
+            .is_some_and(|id| id == s.client_id.to_string()),
+    )
+}
+
+pub(super) fn clear_removed(server_url: &str, email: &str) -> Result<(), String> {
+    store_delete(
+        &account_entry(REMOVED_PREFIX, server_url, email),
+        DELETE_REASON_OVERWRITE,
+    )
+}
+
+const REMOVED_PREFIX: &str = "removed-v1:";
+
+/// A new sign-in is a new request: it was neither declined nor removed.
+pub(super) fn clear_refusals(server_url: &str, email: &str) -> Result<(), String> {
     clear_declined(server_url, email)?;
+    clear_removed(server_url, email)
+}
+
+/// Forgetting an account on this device also forgets that it was declined or removed there
+/// and which devices it noticed.
+pub(super) fn forget_notices(server_url: &str, email: &str) -> Result<(), String> {
+    clear_refusals(server_url, email)?;
     store_delete(
         &account_entry(ADDED_PREFIX, server_url, email),
         DELETE_REASON_OVERWRITE,
     )
 }
 
-/// The relay refused a renewal. If it says the request was declined, and the signed list
-/// doesn't hold this device's own key, remember that.
+/// The relay refused a renewal. If it says another device removed this one, remember that.
+/// If it says the request was declined, and the signed list doesn't hold this device's own
+/// key, remember that.
 pub(super) fn note_refused_renewal(s: &Session, body: &str) {
-    if !refused_as_declined(body) {
-        return;
+    match refusal_code(body).as_deref() {
+        Some("device_removed") => {
+            let _ = mark_removed(s);
+            return;
+        }
+        Some("device_declined") => {}
+        _ => return,
     }
     let listed = s
         .device_fingerprint

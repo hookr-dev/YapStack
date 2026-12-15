@@ -61,6 +61,11 @@ pub enum AppError {
     /// an older app looks at, with the code `device_declined`.
     #[error("sign-in declined")]
     SignInDeclined,
+    /// A device that another device removed renews its sign-in: a 401 like any other dead
+    /// sign-in, with the code `device_removed`. Only after the token's signature is checked, so
+    /// it tells nothing to anyone but the device itself.
+    #[error("sign-in removed")]
+    SignInRemoved,
     #[error("not found")]
     NotFound,
     /// The single-choke-point quota breach (HTTP 429). Carries the machine-readable
@@ -191,6 +196,11 @@ impl IntoResponse for AppError {
                 StatusCode::UNAUTHORIZED,
                 "device_declined",
                 "this device's request was declined".into(),
+            ),
+            AppError::SignInRemoved => (
+                StatusCode::UNAUTHORIZED,
+                "device_removed",
+                "this device was removed".into(),
             ),
             AppError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".into()),
             AppError::RateLimited => (
