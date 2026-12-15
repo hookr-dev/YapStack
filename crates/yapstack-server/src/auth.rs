@@ -170,9 +170,12 @@ pub async fn signup(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query(
+    // `client_id` is a global PK. The workspace is brand new, so a row that is already there
+    // belongs to another account: this install signed up before. Refuse it the way a second
+    // sign-in is refused (SYNC_SPEC §6.1); dropping `tx` undoes the account rows above.
+    let device = sqlx::query(
         "INSERT INTO devices (client_id, workspace_id, user_id, ed25519_pub, label, platform) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (client_id) DO NOTHING",
     )
     .bind(req.device_list.client_id)
     .bind(workspace_id)
@@ -182,6 +185,11 @@ pub async fn signup(
     .bind(&req.device_list.platform)
     .execute(&mut *tx)
     .await?;
+    if device.rows_affected() == 0 {
+        return Err(AppError::Conflict(
+            "client_id is already enrolled under a different account".into(),
+        ));
+    }
 
     sqlx::query(
         "INSERT INTO device_roster (workspace_id, device_list, signature, counter, vault_key_epoch) \
