@@ -131,7 +131,11 @@ pub async fn password(
     Json(req): Json<PairPasswordRequest>,
 ) -> Result<Json<PairPasswordResponse>, AppError> {
     let id = session_id(&headers)?;
-    if !st.login_ratelimit.check(auth.tenant_id, &ip) {
+    // Per account and network: an IPv6 client counts as its /64, as at password sign-in.
+    if !st
+        .login_ratelimit
+        .check(auth.tenant_id, &crate::ratelimit::network_of(&ip))
+    {
         return Err(AppError::RateLimited);
     }
     let auth_key = Zeroizing::new(
@@ -181,7 +185,11 @@ pub async fn finish(
     ClientIp(ip): ClientIp,
     Json(req): Json<PairFinishRequest>,
 ) -> Result<Json<PairFinishResponse>, AppError> {
-    if !st.login_ratelimit.check(Uuid::nil(), &ip) {
+    // Per network, as at password sign-in: an IPv6 client counts as its /64.
+    if !st
+        .login_ratelimit
+        .check(Uuid::nil(), &crate::ratelimit::network_of(&ip))
+    {
         return Err(AppError::RateLimited);
     }
     let refused = || AppError::Unauthorized;
