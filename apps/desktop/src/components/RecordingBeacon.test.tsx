@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
@@ -23,6 +23,11 @@ vi.mock("@/lib/tauri", () => tauriCommandsMock());
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useAppStore.setState({
+    sessionStopping: false,
+    currentView: "note-list",
+    selectedSessionId: null,
+  });
 });
 
 describe("RecordingBeacon", () => {
@@ -53,6 +58,28 @@ describe("RecordingBeacon", () => {
     expect(openSession).toHaveBeenCalledWith("session-1");
   });
 
+  it("marks a live recording with the capture color, never the error color", () => {
+    useAppStore.setState({
+      activeSessionId: "session-1",
+      activeSessionStartTime: Date.now(),
+    });
+    render(<RecordingBeacon />);
+    const beacon = screen.getByRole("button", { name: /Recording/ });
+    expect(beacon.className).toContain("bg-capture/10");
+    expect(beacon.innerHTML).not.toContain("destructive");
+  });
+
+  it("shows saving as a neutral state without the capture color", () => {
+    useAppStore.setState({
+      activeSessionId: "session-1",
+      activeSessionStartTime: Date.now(),
+      sessionStopping: true,
+    });
+    render(<RecordingBeacon />);
+    const beacon = screen.getByRole("button", { name: "Saving…" });
+    expect(beacon.outerHTML).not.toContain("capture");
+  });
+
   it("displays elapsed time", () => {
     useAppStore.setState({
       activeSessionId: "session-1",
@@ -60,5 +87,18 @@ describe("RecordingBeacon", () => {
     });
     render(<RecordingBeacon />);
     expect(screen.getByText("02:30")).toBeInTheDocument();
+  });
+
+  it("hides while the active session is the open view, and comes back elsewhere", () => {
+    useAppStore.setState({
+      activeSessionId: "session-1",
+      activeSessionStartTime: Date.now(),
+      currentView: "note-detail",
+      selectedSessionId: "session-1",
+    });
+    const { container } = render(<RecordingBeacon />);
+    expect(container.firstChild).toBeNull();
+    act(() => useAppStore.setState({ selectedSessionId: "session-2" }));
+    expect(screen.getByText("Recording")).toBeInTheDocument();
   });
 });

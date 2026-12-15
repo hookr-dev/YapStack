@@ -5,7 +5,7 @@ YapStack includes the following third-party material. Each entry names where it 
 ## Provider logo marks (@lobehub/icons-static-svg 1.107.0)
 
 - **Used in:** `apps/desktop/src/components/ai/providerMarks.ts` (path data) and the iPhone app's `ProviderMark*` template imagesets in `apps/ios/YapStack/Colors.xcassets`.
-- **Marks:** OpenAI (`openai.svg`), OpenRouter (`openrouter.svg`), Ollama (`ollama.svg`), LM Studio (`lmstudio.svg`). Drawn in one colour and tinted with the app's own text tokens.
+- **Marks:** OpenAI (`openai.svg`), Anthropic (`anthropic.svg`), Google Gemini (`gemini.svg`), OpenRouter (`openrouter.svg`), Ollama (`ollama.svg`), LM Studio (`lmstudio.svg`). Drawn in one colour and tinted with the app's own text tokens.
 - **Source:** https://github.com/lobehub/lobe-icons (npm `@lobehub/icons-static-svg@1.107.0`).
 - **Licence:** MIT. The licence covers the SVG files. The marks themselves are trademarks of their owners and are used only to identify the provider a user connected.
 

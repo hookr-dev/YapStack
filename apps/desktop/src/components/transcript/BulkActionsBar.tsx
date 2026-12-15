@@ -49,7 +49,7 @@ export function BulkActionsBar({
         segments: selected.length,
       });
     } catch {
-      toast.error("Clipboard copy failed");
+      toast.error("Couldn't copy");
     }
   };
 
