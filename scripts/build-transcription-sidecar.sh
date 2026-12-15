@@ -13,36 +13,10 @@ set -euo pipefail
 # which is the naming convention Tauri expects for bundled sidecars.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-BINARIES_DIR="$PROJECT_ROOT/apps/desktop/src-tauri/binaries"
+# shellcheck source=scripts/staging.sh
+source "$SCRIPT_DIR/staging.sh"
 
 RELEASE=true
-
-# Default: detect host triple
-detect_host_triple() {
-    local os arch
-    os="$(uname -s)"
-    arch="$(uname -m)"
-
-    case "$os" in
-        Darwin)
-            case "$arch" in
-                arm64) echo "aarch64-apple-darwin" ;;
-                x86_64) echo "x86_64-apple-darwin" ;;
-                *) echo "unknown-apple-darwin" ;;
-            esac
-            ;;
-        Linux)
-            echo "x86_64-unknown-linux-gnu"
-            ;;
-        MINGW*|MSYS*|CYGWIN*)
-            echo "x86_64-pc-windows-msvc"
-            ;;
-        *)
-            echo "unknown-unknown-unknown"
-            ;;
-    esac
-}
 
 # Parse flags
 POSITIONAL=()
@@ -60,23 +34,6 @@ else
 fi
 
 mkdir -p "$BINARIES_DIR"
-
-# Copy to a temp name and rename into place, so the destination is always a
-# new inode. A plain `cp` over an existing Mach-O rewrites the same inode, and
-# macOS keeps the old code signature cached for it (especially while the old
-# binary is still running, e.g. in an open `tauri dev`), so the new binary is
-# SIGKILLed at exec. The EXIT trap removes a half-written temp file if the
-# script fails or is interrupted mid-copy.
-staging_tmp=""
-trap 'if [ -n "$staging_tmp" ]; then rm -f "$staging_tmp"; fi' EXIT
-install_file() {
-    local src="$1" dest="$2" mode="$3"
-    staging_tmp="$dest.tmp.$$"
-    cp "$src" "$staging_tmp"
-    chmod "$mode" "$staging_tmp"
-    mv -f "$staging_tmp" "$dest"
-    staging_tmp=""
-}
 
 # Launch a staged binary with a model path that can't exist: it exits right
 # away with an error (exit 1 is expected). 126/127 mean it couldn't be
@@ -156,10 +113,10 @@ for target in "${TARGETS[@]}"; do
 
     # Determine source binary path
     if [[ "$target" == *"windows"* ]]; then
-        src="$PROJECT_ROOT/target/$target/$PROFILE_DIR/yapstack-transcription-sidecar.exe"
+        src="$TARGET_DIR/$target/$PROFILE_DIR/yapstack-transcription-sidecar.exe"
         dest="$BINARIES_DIR/yapstack-transcription-sidecar-${target}.exe"
     else
-        src="$PROJECT_ROOT/target/$target/$PROFILE_DIR/yapstack-transcription-sidecar"
+        src="$TARGET_DIR/$target/$PROFILE_DIR/yapstack-transcription-sidecar"
         dest="$BINARIES_DIR/yapstack-transcription-sidecar-${target}"
     fi
 
@@ -188,7 +145,7 @@ for target in "${TARGETS[@]}"; do
     #                next to it after `cargo build`
     #                resolved via @executable_path
     if [[ "$target" == *"apple"* ]] && [[ "$FEATURES" == *"webgpu"* ]]; then
-        dawn_src="$PROJECT_ROOT/target/$target/$PROFILE_DIR/libwebgpu_dawn.dylib"
+        dawn_src="$TARGET_DIR/$target/$PROFILE_DIR/libwebgpu_dawn.dylib"
         dawn_dest="$BINARIES_DIR/libwebgpu_dawn.dylib"
         if [ ! -f "$dawn_src" ]; then
             echo "ERROR: libwebgpu_dawn.dylib not found at $dawn_src" \
@@ -218,14 +175,14 @@ for target in "${TARGETS[@]}"; do
     # (tauri.windows.conf.json bundle.resources). No rpath dance: Windows
     # resolves DLLs from the exe's own directory first.
     if [[ "$target" == *"windows"* ]] && [[ "$FEATURES" == *"webgpu"* ]]; then
-        dawn_src="$PROJECT_ROOT/target/$target/$PROFILE_DIR/webgpu_dawn.dll"
+        dawn_src="$TARGET_DIR/$target/$PROFILE_DIR/webgpu_dawn.dll"
         if [ ! -f "$dawn_src" ]; then
             echo "ERROR: webgpu_dawn.dll not found at $dawn_src" \
                  "(expected because webgpu feature is enabled)"
             exit 1
         fi
         shopt -s nullglob
-        for dll in "$PROJECT_ROOT/target/$target/$PROFILE_DIR"/*.dll; do
+        for dll in "$TARGET_DIR/$target/$PROFILE_DIR"/*.dll; do
             install_file "$dll" "$BINARIES_DIR/$(basename "$dll")" 755
             echo "Copied $(basename "$dll") to $BINARIES_DIR"
         done
@@ -243,8 +200,8 @@ for target in "${TARGETS[@]}"; do
     # instead: `find_sidecar_path` picks it up first, and cargo never
     # writes to that path, so the mirror survives workspace rebuilds.
     if ! $RELEASE && [[ "$target" != *"windows"* ]]; then
-        dev_runtime_dest="$PROJECT_ROOT/target/debug/yapstack-transcription-sidecar-${target}"
-        if [ -d "$PROJECT_ROOT/target/debug" ]; then
+        dev_runtime_dest="$TARGET_DIR/debug/yapstack-transcription-sidecar-${target}"
+        if [ -d "$TARGET_DIR/debug" ]; then
             install_file "$dest" "$dev_runtime_dest" 755
             echo "Mirrored to $dev_runtime_dest (dev runtime path)"
             # Mirror the Dawn dylib next to it so the @executable_path
@@ -252,7 +209,7 @@ for target in "${TARGETS[@]}"; do
             # target/<triple>/debug/, not target/debug/).
             if [[ "$target" == *"apple"* ]] && [[ "$FEATURES" == *"webgpu"* ]]; then
                 install_file "$BINARIES_DIR/libwebgpu_dawn.dylib" \
-                   "$PROJECT_ROOT/target/debug/libwebgpu_dawn.dylib" 644
+                   "$TARGET_DIR/debug/libwebgpu_dawn.dylib" 644
                 echo "Mirrored Dawn dylib to target/debug/ (dev runtime path)"
             fi
             if [[ "$(uname -s)" == "Darwin" ]] && [[ "$target" == *"apple"* ]]; then

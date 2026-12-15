@@ -1,8 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 use super::error::{validate_session_id, CommandError};
-use crate::{audio_dir_trusted, is_allowed_audio_path, TrustedAudioDirs};
+use crate::own_audio::{self, Place};
+use crate::trusted_audio_dirs;
 
 /// Glob-deletes every `{session_id}.*.wav` / `.mp3` under `audio_dir`. Used
 /// for sessions that pre-date the v15 `session_audio_parts` migration (where
@@ -35,8 +36,22 @@ pub async fn delete_session_wav(
         app_data_dir.join("audio")
     };
 
+    delete_legacy_recordings(&trusted_audio_dirs(&app_handle), &audio_dir, &session_id)
+}
+
+/// The core of [`delete_session_wav`].
+fn delete_legacy_recordings(
+    dirs: &[PathBuf],
+    audio_dir: &Path,
+    session_id: &str,
+) -> Result<(), CommandError> {
+    // Only the app's ids name recordings: a file of the person's own could share a name
+    // like `song`.
+    if !own_audio::is_id(session_id) {
+        return Ok(());
+    }
     // A missing audio dir is a no-op — the cleanup target is gone.
-    // Important: `audio_dir_trusted` canonicalizes the path and fails closed
+    // Important: the trust check looks at the folder itself and fails closed
     // when the dir doesn't exist, so we have to short-circuit *before* the
     // trust check or this idempotent path becomes unreachable. (We also
     // can't fold this into the `read_dir` arm below — that would let a
@@ -46,7 +61,7 @@ pub async fn delete_session_wav(
         return Ok(());
     }
 
-    if !audio_dir_trusted(&app_handle, &audio_dir) {
+    if !own_audio::is_own_dir(dirs, audio_dir) {
         return Err(CommandError::InvalidInput {
             message: format!(
                 "audio dir {} is not in the trusted set",
@@ -61,7 +76,7 @@ pub async fn delete_session_wav(
     // exist + be trusted, so a `read_dir` error here is real (permissions,
     // I/O) and worth surfacing — the previous `Err(_) => return Ok(())`
     // swallowed it.
-    let entries = std::fs::read_dir(&audio_dir).map_err(|e| CommandError::Internal {
+    let entries = std::fs::read_dir(audio_dir).map_err(|e| CommandError::Internal {
         message: format!("read_dir({}) failed: {e}", audio_dir.display()),
     })?;
     let prefix = format!("{session_id}.");
@@ -98,45 +113,34 @@ pub async fn delete_session_wav(
     }
 }
 
-/// Deletes the listed absolute audio file paths after verifying each lives
-/// in a directory the trusted-audio-dirs set knows about. Used by
-/// `appStore.deleteSession` to clean up a session's parts — parts may live
-/// in directories across the session's lifetime if the user changed
-/// `audioSaveLocation` between recording runs, and every directory we've
-/// ever written a part to is in the set.
+/// A recording's file and the id of the session or dictation it belongs to.
+#[derive(Debug, Clone, serde::Deserialize, specta::Type)]
+pub struct RecordingFile {
+    pub owner_id: String,
+    pub path: String,
+}
+
+/// Deletes the listed recordings. Used by `appStore.deleteSession` to clean up
+/// a session's parts, which may live in several folders if the user changed
+/// `audioSaveLocation` between recording runs.
 ///
-/// Returns `Err(CommandError)` if any path could not be deleted, listing
-/// every failed path so the caller can log/toast a useful diagnostic.
+/// Each is deleted only if it's in a folder this device records into and named
+/// after its owner.
+///
+/// A path that leads to no recording here is skipped: the note was recorded
+/// elsewhere. Returns `Err(CommandError)` listing every recording that is
+/// still here, or may be on a disk that isn't connected, so the caller can say so.
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_audio_files(
     app_handle: tauri::AppHandle,
-    paths: Vec<String>,
+    files: Vec<RecordingFile>,
 ) -> Result<(), CommandError> {
-    let mut failures: Vec<String> = Vec::new();
-    for raw in paths {
-        let abs = PathBuf::from(&raw);
-        if !abs.is_absolute() {
-            failures.push(format!("{raw} (not absolute)"));
-            continue;
-        }
-        // Authorize by parent directory rather than the file itself so a row
-        // that points at an already-deleted file still passes — the trust
-        // check shouldn't fail closed just because the target is missing.
-        let Some(parent) = abs.parent() else {
-            failures.push(format!("{raw} (no parent dir)"));
-            continue;
-        };
-        if !audio_dir_trusted(&app_handle, parent) {
-            failures.push(format!("{raw} (outside trusted dirs)"));
-            continue;
-        }
-        match std::fs::remove_file(&abs) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => failures.push(format!("{raw}: {e}")),
-        }
-    }
+    let saved = app_handle
+        .try_state::<crate::DbPath>()
+        .map(|db| crate::db::saved_audio_locations(db.as_path()))
+        .unwrap_or_default();
+    let failures = delete_recordings(&trusted_audio_dirs(&app_handle), &saved, &files);
     if failures.is_empty() {
         Ok(())
     } else {
@@ -148,6 +152,38 @@ pub async fn delete_audio_files(
             ),
         })
     }
+}
+
+/// `saved` are the folders of `audio_save_locations`. One that can't be reached (an unplugged
+/// disk) is reported, so a recording isn't left behind unnoticed; the app's own audio folder
+/// isn't, since a device that has never recorded has none yet.
+fn delete_recordings(dirs: &[PathBuf], saved: &[PathBuf], files: &[RecordingFile]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for RecordingFile { owner_id, path } in files {
+        let abs = Path::new(path);
+        let Some(dir) = abs.parent() else { continue };
+        if !abs.is_absolute() || !own_audio::is_named_after(abs, owner_id) {
+            tracing::info!("not deleting {path}: not the recording of {owner_id}");
+            continue;
+        }
+        if !own_audio::is_own_dir(dirs, dir) {
+            if saved
+                .iter()
+                .any(|folder| own_audio::names_folder(folder, dir))
+            {
+                failures.push(format!("{path} (its folder isn't available)"));
+            } else if own_audio::locate(dirs, abs) == Place::Elsewhere {
+                failures.push(format!("{path} (this device doesn't record there)"));
+            }
+            continue;
+        }
+        match std::fs::remove_file(abs) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => failures.push(format!("{path}: {e}")),
+        }
+    }
+    failures
 }
 
 /// Pure core of [`audio_files_exist`]. For each input path returns `true` iff
@@ -164,18 +200,11 @@ pub async fn delete_audio_files(
 fn audio_files_exist_in(trusted_dirs: &[PathBuf], paths: &[String]) -> Vec<bool> {
     paths
         .iter()
-        .map(|raw| {
-            let abs = PathBuf::from(raw);
-            if !abs.is_absolute() {
-                return false;
-            }
-            // `is_allowed_audio_path` canonicalizes the file, so it already
-            // fails closed on a missing file; the explicit `metadata` mirrors
-            // the protocol handler's second gate and keeps the intent legible.
-            trusted_dirs
-                .iter()
-                .any(|dir| is_allowed_audio_path(dir, &abs))
-                && std::fs::metadata(&abs).is_ok()
+        .map(|path| {
+            matches!(
+                own_audio::locate(trusted_dirs, Path::new(path)),
+                Place::Own(_)
+            )
         })
         .collect()
 }
@@ -193,22 +222,13 @@ fn audio_files_exist_in(trusted_dirs: &[PathBuf], paths: &[String]) -> Vec<bool>
 #[tauri::command]
 #[specta::specta]
 pub async fn audio_files_exist(app_handle: tauri::AppHandle, paths: Vec<String>) -> Vec<bool> {
-    let trusted: Vec<PathBuf> = app_handle
-        .try_state::<TrustedAudioDirs>()
-        .and_then(|state| {
-            state
-                .lock()
-                .ok()
-                .map(|guard| guard.iter().cloned().collect())
-        })
-        .unwrap_or_default();
-    audio_files_exist_in(&trusted, &paths)
+    audio_files_exist_in(&trusted_audio_dirs(&app_handle), &paths)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::audio::CaptureSourceDto;
-    use super::audio_files_exist_in;
+    use super::{audio_files_exist_in, delete_recordings, RecordingFile};
     use std::path::PathBuf;
     use yapstack_common::types::CaptureSource;
 
@@ -288,5 +308,108 @@ mod tests {
         let trusted: Vec<PathBuf> = Vec::new();
         let out = audio_files_exist_in(&trusted, &[file.to_string_lossy().into_owned()]);
         assert_eq!(out, vec![false]);
+    }
+
+    #[test]
+    fn deleting_a_note_deletes_only_its_own_recordings() {
+        let root = tempfile::tempdir().unwrap();
+        let (own, elsewhere) = (root.path().join("audio"), root.path().join("elsewhere"));
+        std::fs::create_dir(&own).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+        let dirs = [own.clone()];
+
+        let mine = file(own.join(format!("{SESSION}.0.mp3")));
+        assert!(delete_recordings(&dirs, &[], std::slice::from_ref(&mine)).is_empty());
+        assert!(!own.join(format!("{SESSION}.0.mp3")).exists());
+        assert!(
+            delete_recordings(&dirs, &[], &[mine]).is_empty(),
+            "already gone"
+        );
+
+        let recording = elsewhere.join(format!("{SESSION}.0.wav"));
+        let kept = [
+            recording.clone(),
+            elsewhere.join("notes.txt"),
+            own.join("notes.txt"),
+            own.join(format!("{OTHER}.0.wav")),
+            own.join("../elsewhere/notes.txt"),
+        ];
+        let files = kept.clone().map(file);
+        let failures = delete_recordings(&dirs, &[], &files);
+        assert_eq!(failures.len(), 1, "a recording is left: {failures:?}");
+        assert!(failures[0].starts_with(recording.to_str().unwrap()));
+        for path in kept {
+            assert!(path.exists(), "{}", path.display());
+        }
+    }
+
+    const SESSION: &str = "11111111-1111-4111-8111-111111111111";
+    const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn file(path: PathBuf) -> RecordingFile {
+        std::fs::write(&path, b"x").unwrap();
+        named(&path)
+    }
+
+    fn named(path: &std::path::Path) -> RecordingFile {
+        RecordingFile {
+            owner_id: SESSION.into(),
+            path: path.to_string_lossy().into_owned(),
+        }
+    }
+
+    #[test]
+    fn only_recordings_named_by_an_id_are_deleted_by_name() {
+        let root = tempfile::tempdir().unwrap();
+        let audio = root.path().canonicalize().unwrap();
+        for name in [
+            "song.wav",
+            "song.0.wav",
+            &format!("{SESSION}.wav"),
+            &format!("{SESSION}.1.mp3"),
+        ] {
+            std::fs::write(audio.join(name), b"x").unwrap();
+        }
+        let dirs = [audio.clone()];
+        super::delete_legacy_recordings(&dirs, &audio, "song").unwrap();
+        super::delete_legacy_recordings(&dirs, &audio, SESSION).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&audio)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["song.0.wav", "song.wav"]);
+    }
+
+    /// A saved folder on a disk that isn't connected, its recording left behind: say so,
+    /// also when the folder was chosen through a link, and so is saved by another name.
+    #[cfg(unix)]
+    #[test]
+    fn a_recording_on_a_disk_that_isnt_connected_is_reported() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        let disk = base.join("disk");
+        std::fs::create_dir(&disk).unwrap();
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(&disk, &alias).unwrap();
+        let saved = alias.canonicalize().unwrap();
+        let recording = file(alias.join(format!("{SESSION}.0.wav")));
+        std::fs::rename(&disk, base.join("unplugged")).unwrap();
+        let dirs = [base.join("audio"), saved.clone()];
+        assert_eq!(delete_recordings(&dirs, &[saved], &[recording]).len(), 1);
+        assert!(base
+            .join("unplugged")
+            .join(format!("{SESSION}.0.wav"))
+            .exists());
+    }
+
+    /// A computer that has never recorded, whose app folder has the very path another
+    /// computer's rows name (the same user name): nothing to delete, and nothing to report.
+    #[test]
+    fn a_device_that_has_never_recorded_has_nothing_to_report() {
+        let root = tempfile::tempdir().unwrap();
+        let audio = root.path().canonicalize().unwrap().join("audio");
+        let recording = named(&audio.join(format!("{SESSION}.0.wav")));
+        assert!(delete_recordings(std::slice::from_ref(&audio), &[], &[recording]).is_empty());
     }
 }

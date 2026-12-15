@@ -12,6 +12,7 @@ use crate::config::{Config, StorageConfig};
 use crate::error::AppError;
 use crate::extract::TrustedProxies;
 use crate::jwt::JwtKeys;
+use crate::mailbox::Mailbox;
 use crate::ratelimit::RateLimiter;
 use crate::sse::SseHub;
 
@@ -25,12 +26,21 @@ pub struct AppState {
     pub limits: Arc<dyn TenantLimitSource>,
     /// In-process SSE wakeup fan-out (wakeup-only; pull is source of truth).
     pub sse: Arc<SseHub>,
-    /// Per-(tenant, ip) push rate limiter (SYNC_SPEC §9.4).
+    /// Per-(tenant, network) limiter for signed-in writes: push (SYNC_SPEC §9.4), password
+    /// change and decline.
     pub ratelimit: Arc<RateLimiter>,
+    /// Per-network limiter for routes that need no sign-in and aren't a sign-in themselves:
+    /// starting a sign-in and recovery. Its own, so that while its map is full only new
+    /// callers of those routes wait, never a signed-in device.
+    pub anonymous_ratelimit: Arc<RateLimiter>,
     /// Per-IP throttle on `POST /auth/login/finish` (nil workspace key).
     pub login_ratelimit: Arc<RateLimiter>,
     /// Per-IP throttle on `POST /auth/signup` (nil workspace key).
     pub signup_ratelimit: Arc<RateLimiter>,
+    /// Messages between two devices that are pairing. In memory only.
+    pub mailbox: Arc<Mailbox>,
+    /// Per-IP throttle on reading and writing pairing messages (nil workspace key).
+    pub pair_ratelimit: Arc<RateLimiter>,
     /// Bounds concurrent Argon2id verifier hashes (sized to the core count) so a
     /// login/signup flood cannot drive the box into CPU exhaustion. See
     /// [`AppState::server_verifier`].
@@ -56,9 +66,16 @@ impl AppState {
             )),
             None => Arc::new(AllowAll),
         };
-        let ratelimit = Arc::new(RateLimiter::new(config.ratelimit.push_per_minute));
-        let login_ratelimit = Arc::new(RateLimiter::new(config.ratelimit.login_per_minute));
-        let signup_ratelimit = Arc::new(RateLimiter::new(config.ratelimit.signup_per_minute));
+        let ratelimit =
+            Arc::new(RateLimiter::new(config.ratelimit.push_per_minute).named("signed-in"));
+        let anonymous_ratelimit =
+            Arc::new(RateLimiter::new(config.ratelimit.push_per_minute).named("anonymous"));
+        let login_ratelimit =
+            Arc::new(RateLimiter::new(config.ratelimit.login_per_minute).named("sign-in"));
+        let signup_ratelimit =
+            Arc::new(RateLimiter::new(config.ratelimit.signup_per_minute).named("sign-up"));
+        let pair_ratelimit =
+            Arc::new(RateLimiter::new(config.ratelimit.pair_per_minute).named("pairing"));
         // Bound concurrent Argon2id hashes to the core count: the verifier is a
         // deliberately expensive CPU hash, so unbounded concurrent hashing under a flood
         // is the DoS. At least one permit even if the count probe fails.
@@ -76,8 +93,11 @@ impl AppState {
             limits,
             sse: Arc::new(SseHub::new()),
             ratelimit,
+            anonymous_ratelimit,
             login_ratelimit,
             signup_ratelimit,
+            mailbox: Arc::default(),
+            pair_ratelimit,
             hash_sem,
             trusted_proxies,
             signup_invite,
