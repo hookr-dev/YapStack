@@ -1,6 +1,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 import { commands, type LogEntry } from "./types";
+import { unwrapCommand } from "./command-error";
 
 export type { LogEntry };
 
@@ -21,25 +22,19 @@ export const LOG_FETCH_STEP = 250;
 
 /** Last N entries from the backend ring buffer. */
 export async function getRecentLogs(limit?: number): Promise<LogEntry[]> {
-  const res = await commands.getRecentLogs(limit ?? null);
-  if (res.status === "ok") return res.data;
-  throw new Error(res.error.message);
+  return unwrapCommand(await commands.getRecentLogs(limit ?? null));
 }
 
 export async function clearLogs(): Promise<void> {
-  const res = await commands.clearLogs();
-  if (res.status !== "ok") throw new Error(res.error.message);
+  unwrapCommand(await commands.clearLogs());
 }
 
 export async function getLogDir(): Promise<string> {
-  const res = await commands.getLogDir();
-  if (res.status === "ok") return res.data;
-  throw new Error(res.error.message);
+  return unwrapCommand(await commands.getLogDir());
 }
 
 export async function revealLogDir(): Promise<void> {
-  const res = await commands.revealLogDir();
-  if (res.status !== "ok") throw new Error(res.error.message);
+  unwrapCommand(await commands.revealLogDir());
 }
 
 /** Subscribe to live log events. Returns an unsubscribe fn. */

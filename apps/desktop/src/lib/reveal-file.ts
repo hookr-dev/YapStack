@@ -1,5 +1,6 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
+import { commands } from "@/lib/tauri";
 
 /**
  * Reveal an audio file (or any file path) in the OS file manager. On macOS
@@ -17,4 +18,11 @@ export async function revealAudioFile(path: string): Promise<void> {
     console.error("Failed to reveal file:", e);
     toast.error("Couldn't reveal file");
   }
+}
+
+/** Reveal a recording, if it's in a folder this device records into. */
+export async function revealRecording(path: string): Promise<void> {
+  const [here] = await commands.audioFilesExist([path]);
+  if (here) await revealAudioFile(path);
+  else toast.error("This recording isn't available here");
 }

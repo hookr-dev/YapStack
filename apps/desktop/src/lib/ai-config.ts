@@ -7,6 +7,8 @@
  */
 import {
   PROVIDER_KINDS,
+  isDefaultAddress,
+  isKnownKind,
   findProvider,
   sameModelRef,
   uniqueProviderLabel,
@@ -252,6 +254,27 @@ export function choiceUsesProvider(
 }
 
 /**
+ * Labels a provider of `kind` at `baseUrl` can't take because `choices` still
+ * name them: taking one would resume those choices at an address they weren't
+ * made for. A cloud account or local server at its kind's default address can
+ * take the label back, unless the provider that had it was removed at another address.
+ */
+export function reservedLabels(
+  config: AIConfig,
+  choices: (SlotModelChoice | null)[],
+  kind: AIProviderKind,
+  baseUrl: string,
+): string[] {
+  const named = choices.flatMap((c) =>
+    typeof c === "object" && c !== null && c.kind === kind ? [c.label] : [],
+  );
+  if (!isDefaultAddress(kind, baseUrl)) return named;
+  return named.filter((label) =>
+    config.removedAtOtherAddress?.some((r) => r.kind === kind && r.label === label),
+  );
+}
+
+/**
  * Point a choice that names provider `from` at provider `to`. Renaming a
  * provider is the one user action that rewrites stored choices, and only on
  * this device.
@@ -299,11 +322,19 @@ export type ModelResolution =
 export const NOT_SET_UP_MESSAGE =
   "No AI model is set up. Open Settings → AI to choose a default model.";
 
+/**
+ * A kind's name, or the raw kind when this build doesn't know it: a reference
+ * synced from a newer build or another platform still reads Unavailable.
+ */
+function kindName(kind: string): string {
+  return isKnownKind(kind) ? PROVIDER_KINDS[kind].name : kind;
+}
+
 /** Why a reference can't run on this device, in the words every surface shows. */
 export function unavailableMessage(ref: ModelRef): string {
   const model = ref.model || "This choice";
   const why = ref.label
-    ? `no ${PROVIDER_KINDS[ref.kind].name} provider named "${ref.label}" is set up on this computer`
+    ? `no ${kindName(ref.kind)} provider named "${ref.label}" is set up on this computer`
     : "its provider was removed";
   return `${model} is unavailable: ${why}. Open Settings → AI to pick a model.`;
 }

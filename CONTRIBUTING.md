@@ -39,7 +39,7 @@ Prerequisites: Rust per [`rust-toolchain.toml`](rust-toolchain.toml) (installed 
 2. **Branch** from `main`. Naming: `feat/<short-name>`, `fix/<short-name>`, `chore/<short-name>`, `refactor/<short-name>`, `docs/<short-name>`.
 3. **Make one focused change.** One logical change per PR.
 4. **Run `pnpm check` locally** before opening the PR. CI additionally runs the Rust checks on Windows; see [`AGENTS.md` § Keeping CI green](AGENTS.md#keeping-ci-green).
-5. **Update [`CHANGELOG.md`](CHANGELOG.md)** under `## [Unreleased]` if your change is user-visible. See [`AGENTS.md` § Changelog discipline](AGENTS.md#changelog-discipline) for what counts.
+5. **Add a changelog fragment** in [`changelog.d/`](changelog.d/README.md) if your change is user-visible. Don't edit `CHANGELOG.md` directly. See [`AGENTS.md` § Changelog discipline](AGENTS.md#changelog-discipline) for what counts.
 6. **Open the PR.** The template will prompt for summary, motivation, and a test plan.
 
 CI must be green before review. Failing PRs go back in the queue.
@@ -50,7 +50,7 @@ A change is done when **all** of the following hold:
 
 - [ ] `pnpm check` passes locally and in CI.
 - [ ] Tests cover behaviour changes (a test that fails before, passes after).
-- [ ] `CHANGELOG.md` updated for user-visible changes.
+- [ ] `changelog.d/` fragment added for user-visible changes.
 - [ ] Public-API surface changes have matching docs updates.
 - [ ] No new files in `.gitignore`-blocked categories accidentally tracked (`.env`, `*.db`, `*.p12`, etc.).
 - [ ] Schema migrations carry an [ADR](docs/adr/).

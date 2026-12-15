@@ -25,6 +25,11 @@ pub struct AccessClaims {
     /// because a login/recover without a valid proof of possession (A10) binds no device.
     #[serde(default)]
     pub client_id: Option<Uuid>,
+    /// The sign-in this token belongs to: the refresh family that issued it. Ending that
+    /// sign-in ends what a route that checks it lets the token do, even within its 15
+    /// minutes. Tokens from before this field have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sid: Option<Uuid>,
     pub typ: String, // "access"
     pub iat: i64,
     pub exp: i64,
@@ -57,9 +62,10 @@ impl JwtKeys {
         }
     }
 
-    /// Issue a 15-minute access token bound to `(user, tenant, client_id)`. The
-    /// `client_id` is the calling device (supplied from server-validated state, never
-    /// the request body) so downstream handlers can identify WHICH device is calling.
+    /// Issue a 15-minute access token bound to `(user, tenant, client_id)` and to the
+    /// sign-in (refresh family) `sid`. The `client_id` is the calling device (supplied from
+    /// server-validated state, never the request body) so downstream handlers can identify
+    /// WHICH device is calling.
     ///
     /// # Errors
     /// Propagates a `jsonwebtoken` encoding error (unreachable for HS256).
@@ -68,12 +74,14 @@ impl JwtKeys {
         user: Uuid,
         tenant: Uuid,
         client_id: Option<Uuid>,
+        sid: Uuid,
     ) -> Result<String, jsonwebtoken::errors::Error> {
         let now = Utc::now().timestamp();
         let claims = AccessClaims {
             sub: user,
             tenant,
             client_id,
+            sid: Some(sid),
             typ: "access".to_string(),
             iat: now,
             exp: now + ACCESS_TTL_SECS,
@@ -146,12 +154,29 @@ mod tests {
         let user = Uuid::new_v4();
         let tenant = Uuid::new_v4();
         let client = Uuid::new_v4();
-        let token = keys.issue_access(user, tenant, Some(client)).unwrap();
+        let sign_in = Uuid::new_v4();
+        let token = keys
+            .issue_access(user, tenant, Some(client), sign_in)
+            .unwrap();
         let claims = keys.verify_access(&token).unwrap();
         assert_eq!(claims.sub, user);
         assert_eq!(claims.tenant, tenant);
         assert_eq!(claims.client_id, Some(client));
+        assert_eq!(claims.sid, Some(sign_in));
         assert_eq!(claims.typ, "access");
+    }
+
+    /// Tokens issued before `sid` existed stay valid until they expire.
+    #[test]
+    fn an_access_token_without_a_sign_in_still_verifies() {
+        let keys = JwtKeys::new(b"test-secret");
+        let now = Utc::now().timestamp();
+        let old = serde_json::json!({
+            "sub": Uuid::new_v4(), "tenant": Uuid::new_v4(), "client_id": Uuid::new_v4(),
+            "typ": "access", "iat": now, "exp": now + ACCESS_TTL_SECS
+        });
+        let token = encode(&Header::default(), &old, &keys.enc).unwrap();
+        assert_eq!(keys.verify_access(&token).unwrap().sid, None);
     }
 
     #[test]
@@ -167,7 +192,7 @@ mod tests {
         // A refresh token MUST NOT validate as an access token.
         assert!(keys.verify_access(&refresh).is_err());
         // And vice versa.
-        let access = keys.issue_access(u, t, None).unwrap();
+        let access = keys.issue_access(u, t, None, Uuid::new_v4()).unwrap();
         assert!(keys.verify_refresh(&access).is_err());
     }
 
@@ -176,7 +201,7 @@ mod tests {
         let keys = JwtKeys::new(b"secret-a");
         let other = JwtKeys::new(b"secret-b");
         let token = keys
-            .issue_access(Uuid::new_v4(), Uuid::new_v4(), None)
+            .issue_access(Uuid::new_v4(), Uuid::new_v4(), None, Uuid::new_v4())
             .unwrap();
         assert!(other.verify_access(&token).is_err());
     }

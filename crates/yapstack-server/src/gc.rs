@@ -14,6 +14,17 @@
 //! object still succeeds). The REVERSE order (row first) would drop the only pointer to the
 //! object and orphan its bytes in storage forever. So: object, then row.
 //!
+//! ## Pending replacements
+//! The sweep first settles replacements nobody has looked at since they were uploaded (see
+//! [`crate::audio`]), and drops those that never arrived within [`PENDING_TTL_DAYS`].
+//!
+//! ## Recordings replaced before migration 0015
+//! Relays used to release a part's blob as soon as a re-upload was *requested*, so the
+//! released blob can be the only copy. Before deleting anything the sweep finds the blobs a
+//! part used to have, and if the one it serves now never arrived, goes back to the newest
+//! one that did ([`restore_replaced`]). This is done here and not in the migration because
+//! only storage knows which upload arrived, and because it needs no role that bypasses RLS.
+//!
 //! ## RLS-preserving cross-tenant scan
 //! `audio_blobs` is FORCE-RLS (tenant-scoped on `app.tenant_id`), and the relay connects as
 //! the non-owner `yapstack_app` role that can never bypass RLS. The sweep therefore does NOT
@@ -26,14 +37,17 @@
 //! capabilities and are never logged. The per-sweep summary logs COUNTS and total BYTES only
 //! — never object keys, hashes, or URLs.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::audio;
 use crate::config::StorageConfig;
 use crate::db;
+use crate::error::AppError;
 use crate::state::AppState;
 use crate::storage;
 
@@ -41,6 +55,10 @@ use crate::storage;
 /// Long enough that short-lived processes (integration tests that mount the router) exit
 /// before it ever fires; short enough that a real relay reclaims space the same day it starts.
 const INITIAL_DELAY: Duration = Duration::from_secs(60);
+
+/// How long a replacement recording may take to arrive before the relay stops waiting. Its
+/// upload URL lasts 15 minutes, so this only has to outlast a very slow upload.
+const PENDING_TTL_DAYS: i64 = 7;
 
 /// Outcome of one sweep (a whole pass over every tenant), for the summary log + tests.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +104,10 @@ pub async fn run_sweep(
         .await?;
 
     for (workspace_id,) in workspaces {
+        // First, while every blob a part used to have is still known.
+        let undecided = restore_replaced(pool, storage_cfg, workspace_id).await?;
+        settle_replacements(pool, storage_cfg, workspace_id, now).await?;
+
         // Snapshot the eligible set for this tenant under its RLS guard, then release the tx
         // so we never hold a transaction open across the network DELETE.
         let eligible: Vec<Eligible> = {
@@ -106,6 +128,10 @@ pub async fn run_sweep(
         };
 
         for blob in eligible {
+            if undecided.contains(&blob.hash) {
+                stats.skipped += 1;
+                continue;
+            }
             let key = storage::object_key(workspace_id, &hex::encode(&blob.hash));
 
             // PHASE 1: delete the object. On any error keep the row and retry next sweep.
@@ -159,6 +185,120 @@ pub async fn run_sweep(
     }
 
     Ok(stats)
+}
+
+/// Go back to an earlier blob for every part whose current one never arrived. Returns the
+/// released blobs this could not decide about, which must not be deleted yet.
+///
+/// A replacement created its blob row and released the old one in one transaction, so the new
+/// row's `created_at` is exactly the old one's `released_at`. Following that backwards gives
+/// every blob the part has had, however many attempts died in a row.
+async fn restore_replaced(
+    pool: &PgPool,
+    storage_cfg: &StorageConfig,
+    workspace_id: Uuid,
+) -> Result<HashSet<Vec<u8>>, sqlx::Error> {
+    let mut tx = db::begin_tenant_tx(pool, workspace_id).await?;
+    let rows: Vec<(Uuid, Vec<u8>, Vec<u8>)> = sqlx::query_as(
+        "WITH RECURSIVE history AS ( \
+             SELECT o.part_id, o.ciphertext_sha256 AS served, b.ciphertext_sha256, \
+                    b.refcount, b.created_at \
+             FROM audio_objects o JOIN audio_blobs b ON b.workspace_id = o.workspace_id \
+              AND b.ciphertext_sha256 IN (o.ciphertext_sha256, o.pending_sha256) \
+             WHERE o.workspace_id = $1 \
+           UNION \
+             SELECT h.part_id, h.served, b.ciphertext_sha256, b.refcount, b.created_at \
+             FROM history h JOIN audio_blobs b ON b.released_at = h.created_at \
+             WHERE b.workspace_id = $1 AND b.refcount <= 0 \
+         ) \
+         SELECT part_id, served, ciphertext_sha256 FROM history \
+         WHERE refcount <= 0 ORDER BY part_id, created_at DESC",
+    )
+    .bind(workspace_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let mut undecided = HashSet::new();
+    for part in rows.chunk_by(|a, b| a.0 == b.0) {
+        let (part_id, served, _) = &part[0];
+        let earlier = part.iter().map(|(_, _, hash)| hash);
+        let restored = async {
+            let Some(found) =
+                newest_if_missing(storage_cfg, workspace_id, served, earlier.clone()).await?
+            else {
+                return Ok(());
+            };
+            audio::restore_earlier(pool, workspace_id, *part_id, served, found).await
+        };
+        if let Err(e) = restored.await {
+            tracing::warn!(
+                workspace = %workspace_id,
+                error = %e,
+                "gc: could not check a replaced recording; keeping its earlier copies for now"
+            );
+            undecided.extend(earlier.cloned());
+        }
+    }
+    Ok(undecided)
+}
+
+/// The first of `earlier` that is in storage, if `served` is not.
+async fn newest_if_missing<'a>(
+    storage_cfg: &StorageConfig,
+    workspace_id: Uuid,
+    served: &[u8],
+    earlier: impl Iterator<Item = &'a Vec<u8>>,
+) -> Result<Option<&'a Vec<u8>>, AppError> {
+    let key = |hash: &[u8]| storage::object_key(workspace_id, &hex::encode(hash));
+    if storage::object_exists(storage_cfg, &key(served)).await? {
+        return Ok(None);
+    }
+    for hash in earlier {
+        if storage::object_exists(storage_cfg, &key(hash)).await? {
+            return Ok(Some(hash));
+        }
+    }
+    Ok(None)
+}
+
+/// Switch every part whose pending replacement has arrived, and give up on the ones that
+/// never did. If storage can't be asked, the part is left for the next sweep.
+async fn settle_replacements(
+    pool: &PgPool,
+    storage_cfg: &StorageConfig,
+    workspace_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db::begin_tenant_tx(pool, workspace_id).await?;
+    let waiting: Vec<(Uuid, Vec<u8>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT part_id, pending_sha256, pending_at FROM audio_objects \
+         WHERE workspace_id = $1 AND pending_sha256 IS NOT NULL",
+    )
+    .bind(workspace_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let expired = now - chrono::Duration::days(PENDING_TTL_DAYS);
+    for (part_id, pending, pending_at) in waiting {
+        let arrived =
+            audio::settle_pending(pool, storage_cfg, workspace_id, part_id, &pending).await;
+        let settled = match arrived {
+            Ok(false) if pending_at < expired => {
+                audio::abandon_pending(pool, workspace_id, part_id, &pending).await
+            }
+            other => other.map(|_| ()),
+        };
+        if let Err(e) = settled {
+            tracing::warn!(
+                workspace = %workspace_id,
+                error = %e,
+                "gc: could not settle a replacement recording; leaving it for next sweep"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Spawn the periodic GC background task (wired from [`crate::build_router`]). No-op unless
