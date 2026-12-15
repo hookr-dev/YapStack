@@ -4,8 +4,12 @@ name: iOS
 # app with its extensions built and tested on the iOS Simulator.
 #
 # Pull requests run on any base branch, so a stacked PR picks this up once its
-# branch contains the file. The paths cover the app, the Rust crates its FFI
-# builds from (scripts/build-ios-ffi.sh) and this file.
+# branch contains the file. The workflow is path-filtered and advisory (not part
+# of the required ci-ok check). As in scripts/check-changed.mjs, a path that can
+# break a job must be listed: the app; the Rust crates, Cargo files and cargo
+# config its FFI builds from (scripts/build-ios-ffi.sh); and every file outside
+# apps/ios the iOS tests read (the polish vectors and dictation styles, the
+# desktop's model catalogue and its vectors, the desktop's Parakeet model pin).
 
 on:
   pull_request:
@@ -16,8 +20,13 @@ on:
       - crates/yapstack-schema/**
       - crates/yapstack-library/**
       - scripts/build-ios-ffi.sh
+      - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - .cargo/**
+      - docs/DICTATION_STYLES.md
+      - apps/desktop/src/lib/model-catalogue*.json
+      - crates/yapstack-transcription/src/model.rs
       - .github/workflows/ios.yml
   push:
     branches: [main]
@@ -33,6 +42,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # A cache segment that stalls fails over to a cold build instead of hanging
+  # (the default allows an hour).
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: 5
   # The app deploys to iOS 26 but builds against the iOS 27 SDK: it adopts
   # iOS 27 APIs behind #available (AVAudioSession.didBecomeInactiveNotification),
   # which Xcode 26 can't compile. The xcode-27 image carries Xcode 27 and its
@@ -63,8 +75,11 @@ jobs:
           # step once the Rust target dir is in it.
           echo "packages=$(find apps/ios/Packages -maxdepth 2 \( -name Package.swift -o -name Package.resolved \) | sort | xargs cat | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      - name: SwiftPM cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore the SwiftPM cache
+        # Saved only by pushes to main (below), so PR runs don't add entries
+        # that crowd main's Rust caches out of the repository's cache quota.
+        id: swiftpm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/Library/Caches/org.swift.swiftpm
@@ -102,6 +117,15 @@ jobs:
             exit 1
           fi
 
+      - name: Save the SwiftPM cache
+        if: github.event_name == 'push' && steps.swiftpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/org.swift.swiftpm
+          key: swiftpm-host-${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.packages }}
+
   simulator:
     name: App (iOS Simulator)
     runs-on: xcode-27
@@ -127,10 +151,6 @@ jobs:
         run: |
           xcodebuild -version
           echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')-$(xcrun clang --print-resource-dir | shasum -a 256 | cut -c1-8)" >> "$GITHUB_OUTPUT"
-          # The SwiftPM cache key, hashed here rather than with hashFiles(),
-          # which walks the whole workspace and times out in the cache's post
-          # step once the Rust target dir is in it.
-          echo "packages=$(find apps/ios/Packages -maxdepth 2 \( -name Package.swift -o -name Package.resolved \) | sort | xargs cat | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -212,19 +232,11 @@ jobs:
           xcrun simctl list devices
           exit 1
 
-      - name: SwiftPM cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/Library/org.swift.swiftpm
-            ${{ runner.temp }}/SourcePackages
-          key: swiftpm-sim-${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.packages }}
-          restore-keys: |
-            swiftpm-sim-${{ steps.xcode.outputs.version }}-
-
       - name: Resolve Swift packages
-        # Retry dropped binary-target downloads instead of failing the build.
+        # Not cached: the checkouts and binary artifacts come to about 1.4 GB,
+        # slower to restore than to fetch, and the cache crowded main's Rust
+        # caches out of the repository's quota. Retry dropped binary-target
+        # downloads instead of failing the build.
         working-directory: apps/ios
         run: |
           for _ in 1 2 3; do
