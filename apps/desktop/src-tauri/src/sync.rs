@@ -2599,7 +2599,10 @@ fn remove_db_files(db: &Path) {
 }
 
 /// How long the cutover waits for reads already running when it starts the swap. An agent's
-/// call opens with a 2-second lock wait and then has a 3-second budget.
+/// call holds nothing the cutover waits on until its first read has its lock, which can take
+/// up to the 10-second `yapstack_schema::BUSY_TIMEOUT`; from then on it has a 2-second lock
+/// wait and a 3-second budget. A call still waiting for that first lock when the hold starts
+/// waits for the hold instead and then finds the journal.
 const READERS_FINISH_WITHIN: Duration = Duration::from_secs(6);
 
 /// Wait up to `wait` until no other connection has `db` open, then keep every other one out
@@ -2967,9 +2970,10 @@ fn cutover_with_steps(
             remove_journal(live_db);
             let _ = db_service.reopen();
             remove_db_files(&staging);
-            return Err(format!(
-                "cutover could not quiesce the database: another program is still reading it ({e})"
-            ));
+            tracing::error!(
+                "sync: cutover could not quiesce the database: another program is still reading it ({e})"
+            );
+            return Err(LIBRARY_IN_USE.to_string());
         }
     };
 
@@ -3103,11 +3107,14 @@ fn rename_when_free(from: &Path, to: &Path, while_held: &dyn Fn()) -> std::io::R
 
 /// What to tell the user about a rename that failed with `e`. `detail` is for the log when
 /// there is something they can do about it.
+/// What the setup dialog says when another program has the library open at the swap.
+const LIBRARY_IN_USE: &str =
+    "Another program is using your library. Close it, then turn on sync again.";
+
 fn swap_error(e: &std::io::Error, detail: String) -> String {
     if held_by_another_program(e) {
         tracing::error!("sync: {detail}");
-        return "Another program is using your library. Close it, then turn on sync again."
-            .to_string();
+        return LIBRARY_IN_USE.to_string();
     }
     detail
 }
@@ -10138,8 +10145,8 @@ mod tests {
         let mut aborted = 0;
         while let Err(e) = perform_cutover(&path, &svc) {
             assert!(
-                e.starts_with("cutover could not quiesce"),
-                "only the checkpoint may abort: {e}"
+                e.starts_with("cutover could not quiesce") || e == LIBRARY_IN_USE,
+                "only the checkpoint or a reader that stays open may abort: {e}"
             );
             aborted += 1;
             assert!(aborted < 20, "the cutover never got past the reader: {e}");
@@ -10195,6 +10202,29 @@ mod tests {
                 .unwrap()[0]["c"],
             serde_json::json!(2)
         );
+    }
+
+    /// A reader that stays open past the wait stops the cutover with the plain line, and the
+    /// library is left as it was.
+    #[test]
+    fn a_reader_that_stays_open_stops_the_cutover_with_a_plain_line() {
+        let (_dir, path, svc) = cutover_fixture();
+        let reader = std::cell::RefCell::new(None);
+        let err = cutover_with_steps(&path, &svc, &|step| {
+            if step == CutoverStep::CaughtUp {
+                *reader.borrow_mut() = Some(hold_open(&path));
+            }
+            Ok(())
+        })
+        .expect_err("the reader never closes");
+        assert_eq!(err, LIBRARY_IN_USE);
+        drop(reader.take());
+        assert!(!crr_prepared(&path), "the live file is untouched");
+        assert!(!cutover_journal_path(&path).exists());
+        assert!(!cutover_staging_path(&path).exists());
+        assert_eq!(library_value(&svc, "SELECT count(*) FROM sessions"), 2);
+        perform_cutover(&path, &svc).expect("works once the reader is gone");
+        assert!(crr_prepared(&path));
     }
 
     #[test]
