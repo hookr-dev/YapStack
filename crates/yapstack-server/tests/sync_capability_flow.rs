@@ -129,7 +129,10 @@ async fn add_device(
     .execute(&st.pool)
     .await
     .unwrap();
-    let tok = st.jwt.issue_access(t.user, t.tenant, Some(id)).unwrap();
+    let tok = st
+        .jwt
+        .issue_access(t.user, t.tenant, Some(id), Uuid::new_v4())
+        .unwrap();
     (id, tok)
 }
 
@@ -664,10 +667,10 @@ async fn raise_cannot_slip_between_a_pulls_check_and_its_read() {
         assert_eq!(push_status, StatusCode::OK);
     }
 
-    // And the same level-0 client pulling now is refused rather than handed the gated row.
-    let no_device = st.jwt.issue_access(t.user, t.tenant, None).unwrap();
+    // And a level-0 device pulling now is refused rather than handed the gated row.
+    let (_, old_app) = add_device(&st, &t, "old", "active", None, 0).await;
     assert_eq!(
-        pull_at(&app, &no_device, None).await.status(),
+        pull_at(&app, &old_app, None).await.status(),
         StatusCode::UPGRADE_REQUIRED
     );
 }

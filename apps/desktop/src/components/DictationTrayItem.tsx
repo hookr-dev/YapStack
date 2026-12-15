@@ -34,7 +34,7 @@ export function DictationTrayItem({ entry }: { entry: DbDictationHistory }) {
           <span className="flex-1 truncate text-left">
             {entry.output_text}
           </span>
-          <span className="shrink-0 text-[10px] tabular-nums opacity-60">
+          <span className="shrink-0 text-2xs tabular-nums opacity-60">
             {formatRelativeTime(entry.created_at)}
           </span>
         </button>
