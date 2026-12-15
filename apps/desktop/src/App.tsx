@@ -20,6 +20,7 @@ import { InsightCard } from "@/components/insight/InsightCard";
 import { QuitConfirmDialog } from "@/components/QuitConfirmDialog";
 import { FirstCloseNotice, type FirstCloseChoice } from "@/components/FirstCloseNotice";
 import { isMac } from "@/lib/utils";
+import { syncCommands } from "@/lib/sync";
 import { WINDOWS } from "@/lib/events";
 
 const WINDOW_POS_KEY = "yapstack-window-position";
@@ -63,6 +64,18 @@ function MainApp() {
 
   // Apply theme on mount and when setting changes
   useEffect(() => applyTheme(theme, syncWindowBackground), [theme]);
+
+  // A paired computer whose question was put off with "Not now" is asked again when the
+  // app opens (CRYPTO_SPEC §15.4): Settings > Sync opens setup, which resumes at it.
+  useEffect(() => {
+    void (async () => {
+      const question = await syncCommands.pairedQuestion().catch(() => null);
+      if (!question) return;
+      const { setSettingsRequest, navigateTo } = useAppStore.getState();
+      setSettingsRequest("sync-setup");
+      navigateTo("settings");
+    })();
+  }, []);
 
   // Restore window position on mount, save on move/resize
   useEffect(() => {

@@ -1,15 +1,22 @@
-import { ChevronRight, CloudUpload, MonitorSmartphone, type LucideIcon } from "lucide-react";
+import { ChevronRight, CloudUpload, KeyRound, Link2, type LucideIcon } from "lucide-react";
 
 export const SETUP_QUESTION = "Do you already use YapStack on another device?";
 
-/// Whether this computer joins an account that already exists, or starts one.
-export type SetupPath = "join" | "create";
+/// Whether this computer joins an account that already exists, with a code from a device on
+/// it or with the password, or starts one.
+export type SetupPath = "pair" | "join" | "create";
 
 const CHOICES: { path: SetupPath; icon: LucideIcon; title: string; detail: string }[] = [
   {
+    path: "pair",
+    icon: Link2,
+    title: "Yes, with a code",
+    detail: "Make one on that device under Settings > Sync > Add device.",
+  },
+  {
     path: "join",
-    icon: MonitorSmartphone,
-    title: "Yes, add this computer",
+    icon: KeyRound,
+    title: "Yes, with the password",
     detail: "Sign in to the account that device syncs with.",
   },
   {

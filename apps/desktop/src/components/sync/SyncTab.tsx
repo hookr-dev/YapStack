@@ -32,7 +32,7 @@ import { describeSyncError } from "@/lib/syncErrors";
 import { ActionError, ConfirmAction, InlineError } from "./ConfirmAction";
 import { SelfHostingLink } from "./SelfHostingLink";
 import { SETUP_QUESTION, SetupChoices } from "./SetupChoices";
-import { SyncDevices } from "./SyncDevices";
+import { AddedDevices, SyncDevices } from "./SyncDevices";
 import { SyncSetupWizard, type WizardStart } from "./SyncSetupWizard";
 import { SyncStatusCard, type SyncStage } from "./SyncStatusCard";
 import { errorText, focusSyncHeading, hostOf } from "./sync-page";
@@ -112,8 +112,26 @@ export function SyncTab() {
 
   const devices = useKnownDevices(syncStatus);
 
+  // A paired computer that hasn't answered the question yet (CRYPTO_SPEC §15.4 step 14).
+  const [pairedWaiting, setPairedWaiting] = useState(false);
+  useEffect(() => {
+    if (signedIn || wizard.open) return;
+    let live = true;
+    syncCommands
+      .pairedQuestion()
+      .then((q) => live && setPairedWaiting(!!q))
+      .catch(() => live && setPairedWaiting(false));
+    return () => {
+      live = false;
+    };
+  }, [signedIn, wizard.open]);
+
   const removeDevice = async (device: DeviceRosterEntry, password: string) => {
     setSyncStatus(await syncCommands.removeDevice(device.fingerprint, password));
+  };
+  const dismissAdded = async (fingerprint: string) => {
+    await syncCommands.dismissAddedDevice(fingerprint);
+    await refreshSyncStatus();
   };
   const turnOff = async () => {
     setSyncStatus(await syncCommands.disable());
@@ -177,6 +195,19 @@ export function SyncTab() {
         {syncStatus?.lastError && (
           <StatusCheckFailed reason={syncStatus.lastError} onRetry={refreshSyncStatus} />
         )}
+        {pairedWaiting && (
+          <SettingsSection>
+            <SettingRow
+              label="Finish adding this computer"
+              description="It was paired with your other computer and waits for your answer. Nothing syncs until then."
+              control={
+                <Button size="compact" onClick={() => openWizard("pair")}>
+                  Continue
+                </Button>
+              }
+            />
+          </SettingsSection>
+        )}
         <SettingsSection
           id="sync"
           title={
@@ -198,7 +229,7 @@ export function SyncTab() {
   const health = deriveSyncHealth({ conn: relayConn, status: syncStatus, signedIn, syncEnabled });
   // Only an approved device may approve or remove others.
   const onRemoveDevice =
-    devices.removed || isSelfPending(devices) ? undefined : removeDevice;
+    devices.removed || devices.declined || isSelfPending(devices) ? undefined : removeDevice;
   const signOutButton = (
     <SignOut
       label="Sign out"
@@ -223,6 +254,10 @@ export function SyncTab() {
         onOpenWizard={openWizard}
         onRemoveDevice={onRemoveDevice}
       />
+
+      {syncStatus && (
+        <AddedDevices status={syncStatus} onDismiss={dismissAdded} onRemove={onRemoveDevice} />
+      )}
 
       {syncStatus && (
         <SyncDevices
@@ -297,6 +332,7 @@ export function SyncTab() {
 function stageOf(status: SyncStatus | null, devices: KnownDevices): SyncStage {
   if (!status) return "checking";
   if (devices.removed) return "removed";
+  if (devices.declined) return "declined";
   if (status.syncEnabled) return "on";
   if (status.phase === "auth_expired") return "expired";
   if (isSelfPending(devices)) return "waiting";

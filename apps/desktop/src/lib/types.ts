@@ -797,11 +797,12 @@ async syncRemoveDevice(fingerprint: string, password: string) : Promise<Result<S
 }
 },
 /**
- * Explicitly forget an account (item 1): clears its per-account anchor — the tenant binding
- * and §3.2-C3 / §7.4 anti-substitution baselines that routine sign-out preserves. After this,
- * the next sign-in for this account is treated as a first-time (TOFU) device. Distinct from
- * `sync_sign_out`, which keeps the anchor. UI wiring (a "Forget this account" action) is out
- * of prototype scope; the command + logic are implemented here and registered in lib.rs.
+ * "Forget this account on this device", after the relay seems to have been set up again: the
+ * salt this device knows no longer stops a sign-in. The anchors stay, marked forgotten: a
+ * first list, or one of the same tenant (or salt, with a password), is still compared with
+ * the saved list, and a list that brings back a removed device always needs the restore
+ * prompt (`saved_list::store_signed_in`). Distinct from `sync_sign_out`, which keeps the
+ * anchor as it is.
  */
 async syncForgetAccount(serverUrl: string, email: string) : Promise<Result<null, string>> {
     try {
@@ -815,7 +816,8 @@ async syncForgetAccount(serverUrl: string, email: string) : Promise<Result<null,
  * After a sign-in was refused because the server's device list is older than or different
  * from the saved one, the person can say they restored the server from a backup. The next
  * sign-in to that account then takes exactly that list and saves it as the account's only
- * baseline. Any other list is still compared as before.
+ * baseline. Any other list is still compared as before. A list that brings back a device
+ * this install saw removed needs `bring_back_removed` (CRYPTO_SPEC §7.4 exception).
  */
 async syncAcceptDeviceList(bringBackRemoved: boolean) : Promise<Result<null, string>> {
     try {
@@ -831,6 +833,172 @@ async syncAcceptDeviceList(bringBackRemoved: boolean) : Promise<Result<null, str
  */
 async syncRefusedDeviceList() : Promise<RefusedDeviceListDto | null> {
     return await TAURI_INVOKE("sync_refused_device_list");
+},
+/**
+ * Decline a device that asks to join (CRYPTO_SPEC §15.10), naming the request the person
+ * saw. It gives nobody access, so it needs no password.
+ */
+async syncDeclineDevice(fingerprint: string, requestId: string) : Promise<Result<SyncStatusDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_decline_device", { fingerprint, requestId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Dismiss the notice that a device was added (CRYPTO_SPEC §15.9).
+ */
+async syncDismissAddedDevice(fingerprint: string) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_dismiss_added_device", { fingerprint }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Whether the signed-in relay offers pairing, needs an update for it, or can't be reached.
+ */
+async syncPairingOffered() : Promise<Result<PairingOfferDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pairing_offered") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: make a code for a new device (step 2).
+ */
+async syncPairStart() : Promise<Result<TrustedPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_start") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: where its side is. `None` when no pairing is open.
+ */
+async syncPairStatus() : Promise<TrustedPairingDto | null> {
+    return await TAURI_INVOKE("sync_pair_status");
+},
+/**
+ * T: the number typed from the new device (step 9). One try.
+ */
+async syncPairCompare(number: string) : Promise<Result<TrustedPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_compare", { number }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: how the identity check will be made (PD1). `None` when nothing waits for it.
+ */
+async syncPairIdentityCheck() : Promise<IdentityCheckDto | null> {
+    return await TAURI_INVOKE("sync_pair_identity_check");
+},
+/**
+ * T: check with a fingerprint or face, then add the device.
+ */
+async syncPairAddWithBiometrics() : Promise<Result<TrustedPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_add_with_biometrics") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: check with the account password, then add the device.
+ */
+async syncPairAddWithPassword(password: string) : Promise<Result<TrustedPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_add_with_password", { password }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * T: stop. Before M5 nothing is sent; after it, nothing can be called back.
+ */
+async syncPairCancel() : Promise<void> {
+    await TAURI_INVOKE("sync_pair_cancel");
+},
+/**
+ * N: read a pasted code. Nothing is sent until the relay it names is accepted.
+ */
+async syncPairReadCode(text: string) : Promise<Result<NewPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_read_code", { text }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * N: accept the relay the code names and start.
+ */
+async syncPairAccept() : Promise<Result<NewPairingDto, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_accept") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * N: where its side is. `None` when no pairing is open.
+ */
+async syncPairNewStatus() : Promise<NewPairingDto | null> {
+    return await TAURI_INVOKE("sync_pair_new_status");
+},
+/**
+ * N: stop.
+ */
+async syncPairNewCancel() : Promise<void> {
+    await TAURI_INVOKE("sync_pair_new_cancel");
+},
+/**
+ * N: "Start again as a new device", after the other computer said this device's own id
+ * belongs to another account. The next code pairs it under a new id, which Yes keeps.
+ */
+async syncPairStartAsNewDevice() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_pair_start_as_new_device") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * N: the question in step 14, while a paired session waits for it.
+ */
+async syncPairedQuestion() : Promise<StagedQuestionDto | null> {
+    return await TAURI_INVOKE("sync_paired_question");
+},
+/**
+ * N: Yes. The session is published; sync is then turned on as after a sign-in.
+ */
+async syncPairedYes() : Promise<Result<null, PairedYesRefusedDto>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("sync_paired_yes") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * N: No. Ends the sign-in at the relay and clears what was staged, also when it can't be
+ * reached.
+ */
+async syncPairedNo() : Promise<void> {
+    await TAURI_INVOKE("sync_paired_no");
 },
 /**
  * S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
@@ -955,7 +1123,8 @@ async audioCacheStats() : Promise<Result<AudioCacheStatsDto, string>> {
  * in-flight downloads (a sibling dir this command doesn't touch), never in-cache-dir
  * decrypt temps, and never a file whose part has a live fetch slot (in-flight or
  * unobserved-terminal — the simplest rule that can't corrupt a running fetch). Source
- * audio is untouched by construction (the cache dir only ever holds fetched copies).
+ * audio is untouched by construction (the cache dir only ever holds fetched copies). A copy
+ * still to be uploaded, after a switch to another account, stays too.
  * Returns the remaining footprint (what the skips kept).
  */
 async audioCacheClear() : Promise<Result<AudioCacheStatsDto, string>> {
@@ -1072,12 +1241,17 @@ async clearAgentActivity() : Promise<Result<null, CommandError>> {
 /**
  * What turning on sync would leave behind (see [`account_switch`]).
  */
-export type AccountSwitchDto = { 
+export type AccountSwitchDto = {
 /**
  * Recordings in this library whose audio isn't on this device, so they stay with the old
  * account. `None` when they can't be counted.
  */
 recordingsLeft: number | null }
+/**
+ * A device that appeared on a verified list since the one before it, until the person
+ * dismisses it.
+ */
+export type AddedDevice = { name: string; fingerprint: string }
 /**
  * The switch and the views, as Settings → Agents shows them.
  */
@@ -1254,7 +1428,27 @@ export type DeviceRosterEntryDto = { fingerprint: string; isSelf: boolean; pendi
  * "macos" | "windows" | "linux" as the device reported at enrollment; None when
  * unknown (a device enrolled before platforms were recorded).
  */
-platform: string | null }
+platform: string | null;
+/**
+ * RFC 3339 time of a pull the relay recorded for this device; None when it has none.
+ * The relay re-stamps at most hourly (SYNC_SPEC §9.3) and also stamps a pull it then
+ * refuses, so this is contact to within an hour, not proof the device synced.
+ */
+lastSeen: string | null;
+/**
+ * A waiting device's request, for Decline to name (CRYPTO_SPEC §15.10).
+ */
+requestId: string | null;
+/**
+ * Decline is offered: the device waits, the relay has the route, and the device list this
+ * install saved doesn't already list it.
+ */
+canDecline: boolean;
+/**
+ * The number shown when this install paired the device (CRYPTO_SPEC §15.4 step 11).
+ * None for a device it didn't pair.
+ */
+pairedNumber: string | null }
 export type DeviceTypeDto = "Input" | "Output"
 /**
  * Engine capabilities + supported languages for Settings.
@@ -1297,6 +1491,18 @@ export type HandshakeVerdict =
  */
 { verdict: "noAnswer" }
 export type HealthStatus = { status: string; version: string }
+/**
+ * How the check will be made, for the screen.
+ */
+export type IdentityCheckDto = {
+/**
+ * The device to add, as T shows it.
+ */
+name: string;
+/**
+ * A fingerprint or face can be used. Otherwise the account password.
+ */
+biometrics: boolean }
 /**
  * This device's most recent recording that was still running when the app last
  * stopped, found by the boot sweep. `saved_seconds` is how much of it was kept.
@@ -1481,6 +1687,62 @@ export type LogLevel = "ERROR" | "WARN" | "INFO" | "DEBUG" | "TRACE"
  */
 export type LoginBeginResultDto = { saltMismatch: boolean }
 export type MixConfigDto = { mic_gain: number; system_gain: number; normalize: boolean }
+/**
+ * Where N's side of a pairing is, for the screen.
+ * Has no derived `Debug`: it carries the number. Fields with more than one word are renamed
+ * one by one, as on [`TrustedPairingDto`].
+ */
+export type NewPairingDto =
+/**
+ * The code was read. N shows the relay and waits for the person to accept it.
+ */
+{ phase: "read"; relay: string; plainHttp: boolean } |
+/**
+ * Talking to the other computer.
+ */
+{ phase: "connecting" } |
+/**
+ * The number to type on the other computer, and this device's name as it will show there.
+ */
+{ phase: "showing"; number: string; name: string } |
+/**
+ * Signed in, checked, and staged; the question in step 14 comes next.
+ */
+{ phase: "joined"; number: string; name: string; email: string; relay: string } |
+/**
+ * A saved anchor at this address and email names another account (CRYPTO_SPEC §15.4).
+ * Nothing was staged. The way out is "Forget this account on this device", then a new
+ * code.
+ */
+{ phase: "knowsAnotherAccount"; relay: string; serverUrl: string; email: string } |
+/**
+ * The other computer couldn't add this device: its id belongs to another account here.
+ * With `own_id`, the id is this device's own, and "Start again as a new device" is the
+ * way on. Otherwise the id was made for pairing and is replaced already, so a new code
+ * works.
+ */
+{ phase: "otherAccount"; ownId: boolean } | { phase: "stopped"; reason: string }
+/**
+ * A Yes that was refused, for the screen.
+ */
+export type PairedYesRefusedDto = { reason: string;
+/**
+ * This device knows another account at this address: forgetting it here is the way on,
+ * because a new code would stop at the same place.
+ */
+forgetFirst: boolean }
+/**
+ * Whether a relay offers pairing, for the "Add device" screen (§15.11).
+ */
+export type PairingOfferDto = "offered" |
+/**
+ * The relay answered, without pairing: it needs an update.
+ */
+"notOffered" |
+/**
+ * The relay couldn't be reached, so nobody knows.
+ */
+"unreachable"
 export type PanelPaste = "pasted" |
 /**
  * Copied only: macOS won't let YapStack send the paste keystroke until
@@ -1516,6 +1778,10 @@ export type PresenceClaim = "speech_loading" | "speech_failed"
  */
 export type PresenceState = "idle" | "rewind_on" | "capture" | "needs_you"
 export type PrivacyPane = "Microphone" | "ScreenRecording" | "Accessibility" | "Automation"
+/**
+ * A recording's file and the id of the session or dictation it belongs to.
+ */
+export type RecordingFile = { owner_id: string; path: string }
 export type RecordingJournalEntry = { ts_ms: number; session_id: string;
 /**
  * Time since the recording started. `None` for events written outside
@@ -1540,25 +1806,21 @@ export type RecordingJournalEvent = { kind: "started"; source: CaptureSourceDto;
  */
 { kind: "interrupted" }
 /**
- * A recording's file and the id of the session or dictation it belongs to.
- */
-export type RecordingFile = { owner_id: string; path: string }
-/**
- * The workspace's sync capability levels as lane status shows them.
- */
-/**
  * The list a sign-in was refused for, compared with the saved one, for the person to decide.
  */
-export type RefusedDeviceListDto = { devices: ServedDevice[]; 
+export type RefusedDeviceListDto = { devices: ServedDevice[];
 /**
  * Names on the saved list that are not on this one.
  */
-missing: string[]; 
+missing: string[];
 /**
  * False when the saved list's devices are not known (saved by an earlier version). Then
  * every device is marked `known` and nothing is `missing`.
  */
 savedMembersKnown: boolean; bringsBackRemoved: boolean }
+/**
+ * The workspace's sync capability levels as lane status shows them.
+ */
 export type RelayCapabilityDto = {
 /**
  * The floor: the relay refuses a push of rows above this level.
@@ -1631,6 +1893,23 @@ seconds: number }
 export type RingBufferInfoDto = { capacity_samples: number; samples_written: number; available_samples: number; capacity_seconds: number; available_seconds: number; sample_rate: number; channels: number }
 export type ScreenCapturePermissionDto = "Granted" | "NotDetermined" | "Unavailable"
 export type SearchKind = "title" | "note" | "transcript" | "dictation"
+export type ServedDevice = { name: string; fingerprint: string; mark: ServedDeviceMark }
+/**
+ * How a device on a refused list compares with the list this install saved.
+ */
+export type ServedDeviceMark =
+/**
+ * On the saved list too.
+ */
+"known" |
+/**
+ * Not on the saved list, and not known as removed.
+ */
+"new" |
+/**
+ * It left a list this install saved, and this list brings it back.
+ */
+"removed"
 export type ShellPresence = {
 /**
  * Increases by one on every emitted change. A window keeps the value
@@ -1645,23 +1924,6 @@ kept: string; action: PresenceAction | null }
 /**
  * Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
  */
-export type ServedDevice = { name: string; fingerprint: string; mark: ServedDeviceMark }
-/**
- * How a device on a refused list compares with the list this install saved.
- */
-export type ServedDeviceMark = 
-/**
- * On the saved list too.
- */
-"known" | 
-/**
- * Not on the saved list, and not known as removed.
- */
-"new" | 
-/**
- * It left a list this install saved, and this list brings it back.
- */
-"removed"
 export type SignupArgs = { serverUrl: string; email: string; password: string }
 /**
  * One-time `sync_signup` result (mirrors `SignupResult` in `lib/sync.ts`).
@@ -1674,6 +1936,14 @@ export type SnippetPart = { text: string;
 matched: boolean }
 export type SortformerModelInfoDto = { variant: SortformerVariantDto; downloaded: boolean; display_name: string; approximate_size_bytes: number }
 export type SortformerVariantDto = "V2_1"
+/**
+ * The question in step 14, for the screen.
+ */
+export type StagedQuestionDto = { number: string; name: string; email: string; relay: string;
+/**
+ * The address the account is saved under, for "Forget that account".
+ */
+serverUrl: string }
 export type StopReason = "requested" | "device_lost" | "engine_failed"
 /**
  * A sync capability notice (ADR 0006 §5.4, §5.7), tagged on `kind`.
@@ -1764,6 +2034,14 @@ audioBackfillComplete: boolean;
  */
 removed: boolean;
 /**
+ * CRYPTO_SPEC §15.10: this device waited, and another device declined its request.
+ */
+declined: boolean;
+/**
+ * CRYPTO_SPEC §15.9: devices that appeared on a verified device list, until dismissed.
+ */
+addedDevices: AddedDevice[];
+/**
  * ADR 0006 §5: a sync capability notice for lane status, or `None`.
  */
 capabilityNotice: SyncCapabilityNoticeDto | null;
@@ -1785,6 +2063,39 @@ syncTableSetupFailures: string[];
  */
 relayCapability: RelayCapabilityDto | null }
 export type TranscriptionStatusDto = { initialized: boolean }
+/**
+ * Where T's side of a pairing is, for the screen.
+ * Has no derived `Debug`: it carries the code and the number.
+ *
+ * `rename_all` on an enum renames only the variants, so each field with more than one word
+ * is renamed on its own; `wire_tests` pins the JSON the screens read.
+ */
+export type TrustedPairingDto =
+/**
+ * Showing the code. `relay` is the address as N will show it.
+ */
+{ phase: "showing"; code: string; relay: string; plainHttp: boolean; secondsLeft: number } |
+/**
+ * The new device shows a number; T asks for it.
+ */
+{ phase: "comparing" } |
+/**
+ * The number matched. T makes the identity check, naming this device.
+ */
+{ phase: "checking"; name: string } |
+/**
+ * Adding the device to the signed list and sending what it needs.
+ */
+{ phase: "adding"; name: string } |
+/**
+ * Added. `finished` once the new device said it is set up; `not_finished` when T stopped
+ * waiting without hearing so (step 13), and then offers Pair again and Remove.
+ */
+{ phase: "added"; name: string; number: string; fingerprint: string; finished: boolean; notFinished: boolean } |
+/**
+ * The new device belongs to another account at this relay.
+ */
+{ phase: "otherAccount" } | { phase: "stopped"; reason: string }
 /**
  * Advisory that this client is behind the relay's published minimum (mirrors
  * `RelayVersionAdvisory` in `lib/sync.ts`). Rides on probe SUCCESS, never a failure.
