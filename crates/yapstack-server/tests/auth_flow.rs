@@ -1137,6 +1137,108 @@ async fn recovery_cannot_arm_a_grant_on_another_accounts_device() {
     assert!(grant.is_none(), "victim row must not be armed");
 }
 
+/// An install that already has an account and creates a second one on the same relay sends
+/// the same `client_id`, a global primary key. The relay refuses with the 409 a second
+/// sign-in gets (SYNC_SPEC §6.1 step 3), not a 500, and creates nothing: the email stays
+/// free and the first account keeps its device.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn second_signup_from_the_same_install_is_refused_not_a_server_error() {
+    let st = setup().await;
+    let app = build_router(st);
+    let salt_enc = [0x27u8; 16];
+    let client = uuid::Uuid::new_v4();
+    let first_email = format!("kat-{}@example.com", uuid::Uuid::new_v4());
+    let first_auth = client_auth_key("first horse battery staple", &salt_enc);
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body_with_client(&first_email, &salt_enc, &first_auth, client),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let second_email = format!("kat-{}@example.com", uuid::Uuid::new_v4());
+    let second_auth = client_auth_key("second horse battery staple", &salt_enc);
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body_with_client(&second_email, &salt_enc, &second_auth, client),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let body = body_json(resp).await;
+    assert_eq!(body["code"], "conflict");
+    assert_eq!(
+        body["message"],
+        "client_id is already enrolled under a different account"
+    );
+
+    // Nothing of the refused account was kept: its email can sign up from a new install.
+    let resp = post(
+        &app,
+        "/auth/signup",
+        signup_body(&second_email, &salt_enc, &second_auth),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // The first account still signs in on that install.
+    let (nonce, proof) = pop(&app, &first_email, client).await;
+    let resp = post(
+        &app,
+        "/auth/login/finish",
+        json!({
+            "email": first_email,
+            "auth_key": first_auth,
+            "client_id": client,
+            "ed25519_pub": dev_pub_b64(client),
+            "nonce": nonce,
+            "proof": proof
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+}
+
+/// Two sign-ups from one install at the same moment, for two emails (a double submit or a
+/// retry): one account is created and the other gets the same 409, never a 500.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn concurrent_signups_from_the_same_install_create_one_account() {
+    let st = setup().await;
+    let app = build_router(st);
+    let salt_enc = [0x28u8; 16];
+    let client = uuid::Uuid::new_v4();
+    let auth = client_auth_key("racing horse battery staple", &salt_enc);
+    // Two rounds: the relay allows 5 sign-ups a minute from one network.
+    for round in 0..2 {
+        let a = format!("kat-{}@example.com", uuid::Uuid::new_v4());
+        let b = format!("kat-{}@example.com", uuid::Uuid::new_v4());
+        let (ra, rb) = tokio::join!(
+            post(
+                &app,
+                "/auth/signup",
+                signup_body_with_client(&a, &salt_enc, &auth, client)
+            ),
+            post(
+                &app,
+                "/auth/signup",
+                signup_body_with_client(&b, &salt_enc, &auth, client)
+            ),
+        );
+        let mut statuses = [ra.status(), rb.status()];
+        statuses.sort();
+        // Only the first round creates the account; later rounds are both refused.
+        let first = if round == 0 {
+            StatusCode::OK
+        } else {
+            StatusCode::CONFLICT
+        };
+        assert_eq!(statuses, [first, StatusCode::CONFLICT], "round {round}");
+    }
+}
+
 /// CRYPTO_SPEC §4.3 / A9: `PUT /auth/password` replaces the verifier (fresh server salt)
 /// and the password wrap while RETAINING `salt_enc`; it requires the current auth key
 /// unless the caller recovered with the code in the last 15 minutes; a pending device
