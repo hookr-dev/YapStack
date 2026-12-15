@@ -16,6 +16,9 @@ use uuid::Uuid;
 pub const MAX_PUSH_CHANGES: usize = 1000;
 /// Max total ciphertext bytes accepted in one `POST /sync/push` (SYNC_SPEC §9.1, §16).
 pub const MAX_PUSH_BYTES: usize = 5 * 1024 * 1024;
+/// Max total ciphertext bytes in one `GET /sync/pull` page. A page always carries at least
+/// one change, however large.
+pub const MAX_PULL_BYTES: usize = 8 * 1024 * 1024;
 
 // ------------------------------------------------------------------ push
 

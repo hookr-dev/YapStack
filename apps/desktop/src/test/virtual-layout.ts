@@ -68,6 +68,8 @@ export function installVirtualLayout({
       Object.getOwnPropertyDescriptor(target, name),
     );
   const savedRO = window.ResizeObserver;
+  const savedRAF = window.requestAnimationFrame;
+  const savedCAF = window.cancelAnimationFrame;
 
   const scrollTops = new WeakMap<Element, number>();
   const pendingScroll = new Set<Element>();
@@ -233,15 +235,45 @@ export function installVirtualLayout({
   }
   window.ResizeObserver = LayoutResizeObserver as unknown as typeof ResizeObserver;
 
+  // Animation frames still waiting to run, so `settle` can wait for the
+  // virtualizer's frame-by-frame scroll reconcile to finish instead of
+  // guessing how many frames fit in a fixed wait.
+  const pendingFrames = new Set<number>();
+  window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+    const id = savedRAF.call(window, (t: number) => {
+      pendingFrames.delete(id);
+      cb(t);
+    });
+    pendingFrames.add(id);
+    return id;
+  };
+  window.cancelAnimationFrame = (id: number) => {
+    pendingFrames.delete(id);
+    savedCAF.call(window, id);
+  };
+
   const getViewport = () => {
     const el = document.querySelector<HTMLElement>(VIEWPORT_SELECTOR);
     if (!el) throw new Error("no scroll viewport mounted");
     return el;
   };
 
+  // Waits `ms`, then on until no animation frame or scroll event is pending.
+  // Each jsdom frame is a timer of its own (since jsdom 31, a full 1000/60 ms
+  // after the request), so a fixed wait alone fits fewer frames on a slow
+  // machine than on a fast one. Capped, for anything that asks for a frame
+  // every frame.
+  const SETTLE_CAP_MS = 2000;
   const settle = async (ms = 50) => {
     const { act } = await import("@testing-library/react");
     await act(() => new Promise((r) => setTimeout(r, ms)));
+    const start = Date.now();
+    while (
+      (pendingFrames.size > 0 || pendingScroll.size > 0) &&
+      Date.now() - start < SETTLE_CAP_MS
+    ) {
+      await act(() => new Promise((r) => setTimeout(r, 1000 / 60)));
+    }
   };
 
   return {
@@ -280,6 +312,8 @@ export function installVirtualLayout({
         else delete (target as unknown as Record<string, unknown>)[name];
       }
       window.ResizeObserver = savedRO;
+      window.requestAnimationFrame = savedRAF;
+      window.cancelAnimationFrame = savedCAF;
     },
   };
 }

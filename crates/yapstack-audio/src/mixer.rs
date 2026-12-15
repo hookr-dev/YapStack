@@ -54,7 +54,9 @@ pub fn limit_in_place(samples: &mut [f32]) -> f32 {
     factor
 }
 
-/// Resample audio using sinc interpolation (delegates to `yapstack_common::audio::resample`).
+/// Resample audio using sinc interpolation, to exactly `round(len * to / from)`
+/// samples. `yapstack_common::audio::resample` drops its filter tail, which is
+/// a gap in every piece of a recording that is resampled piece by piece.
 ///
 /// Returns `Ok(Cow::Borrowed)` when `from_rate == to_rate` (zero-copy).
 /// Typically used to resample system audio to match the mic's sample rate
@@ -64,7 +66,12 @@ pub fn resample(
     from_rate: u32,
     to_rate: u32,
 ) -> Result<Cow<'_, [f32]>, yapstack_common::audio::ResampleError> {
-    yapstack_common::audio::resample(samples, from_rate, to_rate)
+    if from_rate == 0 || to_rate == 0 || samples.is_empty() || from_rate == to_rate {
+        return Ok(Cow::Borrowed(samples));
+    }
+    yapstack_common::audio::MonoResampler::new(from_rate, to_rate)?
+        .process(samples)
+        .map(Cow::Owned)
 }
 
 /// Converts interleaved multi-channel audio to mono by averaging channels per frame.
