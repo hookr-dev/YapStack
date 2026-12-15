@@ -13,6 +13,29 @@ struct DictationInsertionTests {
         #expect(DictationInsertion("hello", before: before).inserted == "hello")
     }
 
+    @Test func chineseAndJapaneseDictationsJoinWithoutASpace() {
+        #expect(DictationInsertion("明日も晴れ。", before: "今日は晴れです。").inserted == "明日も晴れ。")
+        #expect(DictationInsertion("カメラを持ってきて", before: "ありがとう").inserted == "カメラを持ってきて")
+        #expect(DictationInsertion("明天也是晴天。", before: "今天天气很好，").inserted == "明天也是晴天。")
+        #expect(DictationInsertion("明天见", before: "OK").inserted == "明天见")
+        #expect(DictationInsertion("OK", before: "好的！").inserted == "OK")
+    }
+
+    @Test(arguments: ["Quote \u{201E}", "\u{300C}"])
+    func moreOpenersTakeNoSpace(_ before: String) {
+        #expect(DictationInsertion("hello", before: before).inserted == "hello")
+    }
+
+    @Test func urlEmailAndUsernameFieldsGetNoSpace() {
+        #expect(DictationInsertion("gmail.com", before: "john@", separatesWords: false).inserted == "gmail.com")
+        #expect(DictationInsertion("smith", before: "john", separatesWords: false).inserted == "smith")
+    }
+
+    @Test(arguments: ["john@", "#", "notes/"])
+    func noSpaceAfterAnAtHashOrSlash(_ before: String) {
+        #expect(DictationInsertion("word", before: before).inserted == "word")
+    }
+
     @Test func aClosingStraightQuoteStillGetsASpace() {
         #expect(DictationInsertion("Then", before: "He said \"hi\"").inserted == " Then")
     }
@@ -83,6 +106,12 @@ struct UnfinishedRunMarkerTests {
         #expect(marker.takeStale() == nil)
         marker.end()
         #expect(UnfinishedRunMarker(defaults: defaults, key: "run", processID: 11).takeStale() == nil)
+    }
+
+    @Test func endingLeavesAnotherProcesssMarkAlone() {
+        UnfinishedRunMarker(defaults: defaults, key: "run", processID: 10).begin(at: started)
+        UnfinishedRunMarker(defaults: defaults, key: "run", processID: 11).end()
+        #expect(UnfinishedRunMarker(defaults: defaults, key: "run", processID: 12).takeStale()?.processID == 10)
     }
 
     @Test func aCrashedDictationAndOneMoreFailureHoldOff() throws {

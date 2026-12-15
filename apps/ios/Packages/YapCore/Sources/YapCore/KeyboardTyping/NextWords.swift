@@ -345,16 +345,28 @@ public struct NextWordPredictor: Sendable {
     }
 
     /// A space when the cursor follows punctuation or a word, so a next word never runs into it.
-    /// None at the start, after whitespace, or just inside an opening bracket or quote.
+    /// None at the start, after whitespace, just inside an opening bracket or quote, or after
+    /// Chinese or Japanese text, which doesn't separate words with spaces.
     public static func spaceNeeded(before: String) -> String {
-        guard let last = before.last, !last.isWhitespace, !opensText(last, after: before.dropLast().last) else { return "" }
+        guard let last = before.last, !last.isWhitespace, !opensText(last, after: before.dropLast().last),
+              !writesWithoutSpaces(last)
+        else { return "" }
         return " "
+    }
+
+    /// Han, Hiragana, Katakana, CJK punctuation and full-width forms.
+    public static func writesWithoutSpaces(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        switch scalar.value {
+        case 0x3000...0x303F, 0x3040...0x30FF, 0x31F0...0x31FF, 0xFF00...0xFFEF: return true
+        default: return scalar.properties.isIdeographic
+        }
     }
 
     /// Brackets and curly quotes say which way they face. A straight quote opens when it starts
     /// the text or follows whitespace or another opener.
     private static func opensText(_ character: Character, after previous: Character?) -> Bool {
-        if "([{\u{201C}\u{2018}\u{00AB}\u{00BF}\u{00A1}".contains(character) { return true }
+        if "([{\u{201C}\u{2018}\u{201E}\u{00AB}\u{00BF}\u{00A1}\u{300C}\u{300E}".contains(character) { return true }
         guard character == "\"" || character == "'" else { return false }
         guard let previous else { return true }
         return previous.isWhitespace || "([{".contains(previous)

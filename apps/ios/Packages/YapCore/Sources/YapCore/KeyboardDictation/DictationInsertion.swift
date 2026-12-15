@@ -9,10 +9,16 @@ public struct DictationInsertion: Equatable, Sendable {
     /// What goes into the field, and what Undo takes out.
     public let inserted: String
 
-    public init(_ text: String, before: String) {
+    /// `separatesWords` is false in URL, email and username fields, where a space would break
+    /// what was dictated ("john@" then "gmail.com").
+    public init(_ text: String, before: String, separatesWords: Bool = true) {
         self.text = text
-        let startsApart = text.first.map { $0.isWhitespace || Self.attachesToPrevious($0) } ?? true
-        inserted = (startsApart ? "" : NextWordPredictor.spaceNeeded(before: before)) + text
+        let startsApart = text.first.map {
+            $0.isWhitespace || Self.attachesToPrevious($0) || NextWordPredictor.writesWithoutSpaces($0)
+        } ?? true
+        let joinsPrevious = before.last.map { "@#/".contains($0) } ?? false
+        let spaced = separatesWords && !startsApart && !joinsPrevious
+        inserted = (spaced ? NextWordPredictor.spaceNeeded(before: before) : "") + text
     }
 
     /// Closing punctuation belongs against the word before it.

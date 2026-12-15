@@ -169,6 +169,9 @@ final class KeyboardViewController: UIInputViewController {
         stopLevel()
         // The microphone never outlives the keyboard on screen, as when the screen locks. What it
         // captured is still transcribed, then handed to the next appearance (`finishHere`).
+        // Off screen, iOS may suspend and reclaim the process before that finishes, which is
+        // no crash, so the run's mark goes now.
+        if ownDictation != nil { runMarker?.end() }
         ownDictation?.stopNow()
         Task { await OtherAudioPause.shared.releaseAny("keyboard hidden") }
         holdRewrite()
@@ -1195,7 +1198,9 @@ final class KeyboardViewController: UIInputViewController {
     private func insert(_ text: String, notice: AINotice? = nil) {
         TypingSuggestions.session.settle()
         run.breakRun()
-        let insertion = DictationInsertion(text, before: textDocumentProxy.documentContextBeforeInput ?? "")
+        let insertion = DictationInsertion(
+            text, before: textDocumentProxy.documentContextBeforeInput ?? "", separatesWords: !suggestionPolicy.isURLOrEmail
+        )
         textDocumentProxy.insertText(insertion.inserted)
         lastInserted = InsertedDictation(insertion, document: textDocumentProxy.documentIdentifier, edits: edits)
         state.aiNotice = notice

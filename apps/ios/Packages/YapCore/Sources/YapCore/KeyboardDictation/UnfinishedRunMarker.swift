@@ -25,17 +25,20 @@ public struct UnfinishedRunMarker {
         defaults.set(data, forKey: key)
     }
 
+    /// Clears this process's mark. Another process's mark is its own run's, still going or stale.
     public func end() {
+        guard mark?.processID == processID else { return }
         defaults.removeObject(forKey: key)
+    }
+
+    private var mark: Mark? {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder.shared.decode(Mark.self, from: $0) }
     }
 
     /// The mark another process left and never cleared, taken so it is counted once.
     public func takeStale() -> Mark? {
-        guard let data = defaults.data(forKey: key),
-              let mark = try? JSONDecoder.shared.decode(Mark.self, from: data),
-              mark.processID != processID
-        else { return nil }
-        end()
+        guard let mark, mark.processID != processID else { return nil }
+        defaults.removeObject(forKey: key)
         return mark
     }
 }
