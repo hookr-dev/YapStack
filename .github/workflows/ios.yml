@@ -33,10 +33,12 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # apps/ios/project.yml targets iOS 26 and the packages use swift-tools 6.2, so
-  # Xcode 26. Pinned rather than the image default, as in ci-checks.yml, so a
+  # The app deploys to iOS 26 but builds against the iOS 27 SDK: it adopts
+  # iOS 27 APIs behind #available (AVAudioSession.didBecomeInactiveNotification),
+  # which Xcode 26 can't compile. The xcode-27 image carries Xcode 27 and its
+  # simulators. Pinned rather than the image default, as in ci-checks.yml, so a
   # runner-image Xcode bump can't change the toolchain under the build.
-  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
   # The model-backed speech test (YapSpeechTests) only runs when
   # YAPSTACK_SPEECH_MODELS names a folder holding the model. CI never sets it,
   # so no model is downloaded here.
@@ -44,7 +46,7 @@ env:
 jobs:
   packages:
     name: Swift packages (macOS host)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -91,7 +93,7 @@ jobs:
 
   simulator:
     name: App (iOS Simulator)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       XCODEGEN_VERSION: 2.48.0
@@ -122,11 +124,13 @@ jobs:
           key: ${{ steps.xcode.outputs.version }}
 
       - name: Build the Rust FFI
-        # The XCFrameworks and generated Swift bindings are gitignored. The
-        # polish build feeds YapPolish; branches that add YapLibrary also need
-        # the full build.
+        # The XCFrameworks and generated Swift bindings are gitignored. Each
+        # package that wraps the FFI gets its build: polish for YapPolish, full
+        # for YapLibrary. A branch with neither package skips this.
         run: |
-          scripts/build-ios-ffi.sh polish
+          if [ -f apps/ios/Packages/YapPolish/Package.swift ]; then
+            scripts/build-ios-ffi.sh polish
+          fi
           if [ -f apps/ios/Packages/YapLibrary/Package.swift ]; then
             scripts/build-ios-ffi.sh full
           fi
@@ -183,7 +187,11 @@ jobs:
 
       - name: Build the app, its extensions and tests
         # The YapStack scheme builds the app with every extension the branch
-        # has (keyboard, widgets) and the test bundles. No signing in CI.
+        # has (keyboard, widgets) and the test bundles. No certificate or
+        # team: products are signed ad hoc ("Sign to Run Locally"), which the
+        # simulator accepts and which keeps the entitlements, so tests that use
+        # the app group's keychain work. CODE_SIGNING_ALLOWED=NO drops the
+        # entitlements and those tests fail with errSecMissingEntitlement.
         working-directory: apps/ios
         run: |
           xcodebuild build-for-testing \
@@ -192,7 +200,7 @@ jobs:
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
             -skipPackagePluginValidation -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
 
       - name: Run the scheme's tests
         # The scheme's unit tests: the app's own (YapStackTests, where present)
@@ -211,7 +219,7 @@ jobs:
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
             -resultBundlePath "$RUNNER_TEMP/YapStack.xcresult" \
             "${skip[@]}" \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
 
       - name: Upload the test results
         if: failure()
