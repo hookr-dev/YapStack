@@ -12,6 +12,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use super::error::CommandError;
 use crate::logging::{LogBuffer, LogEntry};
+use crate::recording_journal::{self, RecordingJournalEntry};
 
 /// Level passed by the frontend logger. Mirrors `tracing::Level` so the
 /// in-process subscriber can route the event identically to a native call.
@@ -49,13 +50,30 @@ pub async fn clear_logs(buffer: State<'_, Arc<LogBuffer>>) -> Result<(), Command
 #[tauri::command]
 #[specta::specta]
 pub async fn get_log_dir(app: AppHandle) -> Result<String, CommandError> {
-    let dir = app
-        .path()
+    Ok(log_dir(&app)?.to_string_lossy().into_owned())
+}
+
+/// Every recording-journal entry still in the rotating log files, oldest
+/// first. The Diagnostics recording log groups them by session.
+#[tauri::command]
+#[specta::specta]
+pub async fn read_recording_journal(
+    app: AppHandle,
+) -> Result<Vec<RecordingJournalEntry>, CommandError> {
+    let dir = log_dir(&app)?;
+    tokio::task::spawn_blocking(move || recording_journal::read(&dir))
+        .await
+        .map_err(|e| CommandError::Internal {
+            message: format!("failed to read the recording journal: {e}"),
+        })
+}
+
+fn log_dir(app: &AppHandle) -> Result<std::path::PathBuf, CommandError> {
+    app.path()
         .app_log_dir()
         .map_err(|e| CommandError::Internal {
             message: format!("failed to resolve log dir: {e}"),
-        })?;
-    Ok(dir.to_string_lossy().into_owned())
+        })
 }
 
 /// Forward a frontend log event into the unified `tracing` subscriber so it
@@ -113,12 +131,7 @@ pub async fn log_frontend(
 #[tauri::command]
 #[specta::specta]
 pub async fn reveal_log_dir(app: AppHandle) -> Result<(), CommandError> {
-    let dir = app
-        .path()
-        .app_log_dir()
-        .map_err(|e| CommandError::Internal {
-            message: format!("failed to resolve log dir: {e}"),
-        })?;
+    let dir = log_dir(&app)?;
 
     let target = latest_log_file(&dir).unwrap_or(dir);
 

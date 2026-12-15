@@ -8,7 +8,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts};
 use axum::http::request::Parts;
 use uuid::Uuid;
 
@@ -23,12 +23,14 @@ pub struct AuthTenant {
     pub tenant_id: Uuid,
     /// The calling DEVICE bound into the access token at login (never request-supplied).
     /// `None` for a login/recover that carried no valid proof of possession (an older client);
-    /// such a token can read but never write. Handlers that must
+    /// such a token can see the device list, but not read or write content. Handlers that must
     /// know which device is calling (e.g. `PUT /devices/roster`, §7.5) read this.
     pub client_id: Option<Uuid>,
+    /// The sign-in (refresh family) the token was issued for. `None` for tokens from before
+    /// relays put it in, which [`crate::auth::require_live_sign_in`] refuses.
+    pub sign_in: Option<Uuid>,
 }
 
-#[axum::async_trait]
 impl FromRequestParts<AppState> for AuthTenant {
     type Rejection = AppError;
 
@@ -47,7 +49,26 @@ impl FromRequestParts<AppState> for AuthTenant {
             user_id: claims.sub,
             tenant_id: claims.tenant,
             client_id: claims.client_id,
+            sign_in: claims.sid,
         })
+    }
+}
+
+/// `Option<AuthTenant>`: `None` when the request carries no valid access token, for the
+/// handlers that also serve callers without one (the pairing mailbox). Any rejection maps
+/// to `None`, which is what axum 0.7's blanket `Option<T>` extractor did.
+impl OptionalFromRequestParts<AppState> for AuthTenant {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        st: &AppState,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        Ok(
+            <Self as FromRequestParts<AppState>>::from_request_parts(parts, st)
+                .await
+                .ok(),
+        )
     }
 }
 
@@ -88,7 +109,6 @@ impl ClientIp {
     }
 }
 
-#[axum::async_trait]
 impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     type Rejection = std::convert::Infallible;
 

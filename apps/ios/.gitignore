@@ -6,3 +6,6 @@ YapKeyboard/Info.plist
 YapKeyboard/YapKeyboard.entitlements
 .build/
 DerivedData/
+# Built by scripts/build-ios-ffi.sh.
+Packages/YapPolish/YapStackMobileFFI.xcframework/
+Packages/YapPolish/Sources/YapPolish/yapstack_mobile_ffi.swift
