@@ -628,6 +628,8 @@ async function pumpUntil(label: string, done: () => boolean, stepMs = 50, maxSte
 
 describe("NoteDetailView audio auto-fetch (S3.5, honest player rendering)", () => {
   afterEach(() => {
+    // Same reason as ChatView's touch long-press tests: flush before going real.
+    if (vi.isFakeTimers()) vi.runOnlyPendingTimers();
     vi.useRealTimers();
   });
 
