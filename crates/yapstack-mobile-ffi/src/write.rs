@@ -329,7 +329,11 @@ mod tests {
         db.insert_recorded_session(recording("a", "T", DEC_4_2026_14H, "words"))
             .unwrap();
         assert_eq!(db.note_markdown("a".into()).unwrap(), None);
-        desktop_note(&db, "a", "<h2>Plan</h2><ul><li><p>Ship Monday</p></li></ul>");
+        desktop_note(
+            &db,
+            "a",
+            "<h2>Plan</h2><ul><li><p>Ship Monday</p></li></ul>",
+        );
         assert_eq!(
             db.note_markdown("a".into()).unwrap().as_deref(),
             Some("## Plan\n\n- Ship Monday")
