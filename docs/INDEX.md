@@ -20,6 +20,7 @@ Fast router for humans and AI agents. One line per doc — load this file first 
 - [`API_REFERENCE.md`](API_REFERENCE.md) — exact function signatures, struct fields, error variants, Tauri command shapes. Read before adding or modifying public APIs.
 - [`GLOSSARY.md`](GLOSSARY.md) — domain terms (session, segment, part, dictation, diarization, etc.).
 - [`SYNC_SPEC.md`](SYNC_SPEC.md) — the sync system as built: user contract, device lifecycle, drain, audio lane, relay endpoints, invariants→tests, the divergence register (docs vs code), and the open owner decisions. Start here for any sync work.
+- [`STATE_MACHINES.md`](STATE_MACHINES.md) — who owns each async lifecycle (session, Rewind, dictation, engine setup, sync lanes, update install), the events that cross Rust ↔ renderer, the tests that pin each, and the writer/reader of every shared key and file.
 - [`CRYPTO_SPEC.md`](CRYPTO_SPEC.md) — normative cryptographic design for E2E sync: envelopes, AAD discipline, key hierarchy, device roster, KAT vectors. Read before any sync/crypto work.
 - [`self-hosting.md`](self-hosting.md) — run the sync relay yourself: install, hardening, TLS, backups.
 - [`../deploy/README.md`](../deploy/README.md) — relay day-two operations quick reference (start/stop, env knobs, keep-host-awake, backup).
@@ -28,8 +29,10 @@ Fast router for humans and AI agents. One line per doc — load this file first 
 
 - [`DEVELOPMENT.md`](DEVELOPMENT.md) — build issues, feature flags, sidecar compilation, test infra, model paths.
 - [`FRONTEND.md`](FRONTEND.md) — Tailwind tokens, shadcn inventory, framework stack, shortcuts, UX patterns.
+- [`DESIGN.md`](DESIGN.md) — the locked desktop design system: tokens, roles, scales, and how to change a token.
 - [`PRINCIPLES.md`](PRINCIPLES.md) — design, testing, and coding posture. Read before refactoring.
 - [`AGENT_GUIDE.md`](AGENT_GUIDE.md) — navigation tips and common task recipes for AI agents.
+- [`WORKFLOW.md`](WORKFLOW.md) — plan to merged PR: stacked PRs, integration fold, review, owner rulings, shared-machine hygiene.
 - [`LINEAR_TICKETS.md`](LINEAR_TICKETS.md) — ticket structure for agent pickup.
 - [`RELEASE.md`](RELEASE.md) — release runbook: version bump locations, CHANGELOG roll, tag/push, signing, draft publish, hotfix path.
 
@@ -54,5 +57,6 @@ Fast router for humans and AI agents. One line per doc — load this file first 
 ## Plans (transient)
 
 - [`plans/`](plans/) — historical implementation plans, mostly archived. Browse only when researching prior approaches.
+- The December 2026 product direction and its six plans are in their own pull request, #185. Schema ownership is ADR 0014.
 - [`plans/RELAY_COMPACTION.md`](plans/RELAY_COMPACTION.md) — **proposal** (2026-09-16): relay history compaction and snapshot bootstrap, awaiting owner ratification.
 - Sync plans — all executed and folded into [`SYNC_SPEC.md`](SYNC_SPEC.md) §13: [`plans/SYNC_REMEDIATION.md`](plans/SYNC_REMEDIATION.md), [`plans/SYNC_PAGE_REDESIGN.md`](plans/SYNC_PAGE_REDESIGN.md) (superseded by the setup wizard), [`plans/AUDIO_ROUND_TRIP.md`](plans/AUDIO_ROUND_TRIP.md), [`plans/LIVE_SESSION_STATE.md`](plans/LIVE_SESSION_STATE.md).

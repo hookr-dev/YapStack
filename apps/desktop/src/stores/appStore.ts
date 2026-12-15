@@ -3,8 +3,16 @@ import { persist } from "zustand/middleware";
 import { listen } from "@tauri-apps/api/event";
 import { getVersion } from "@tauri-apps/api/app";
 import { commands } from "@/lib/tauri";
+import { pasteBlockedBy } from "@/lib/os-permissions";
 import { commandErrorMessage } from "@/lib/command-error";
+import { keepSubfoldersHidden } from "@/lib/agents";
 import { log } from "@/lib/logger";
+import {
+  deriveScreenCapturePermission,
+  effectiveCaptureSource,
+  includesSystemAudio,
+  type ScreenCapturePermission,
+} from "@/lib/screen-capture-permission";
 
 /** Backend event fired by the sync drain after it merges peer changes (R6 item 2). */
 const SYNC_APPLIED_EVENT = "sync://applied";
@@ -57,6 +65,12 @@ import type {
   EngineDescriptorDto,
   ParakeetModelInfoDto,
   SortformerModelInfoDto,
+  PermissionStatusDto,
+  CommandError,
+  Result,
+  PolishStyleDto,
+  InterruptedRecording,
+  RecordingFile,
 } from "@/lib/tauri";
 import {
   createSession as dbCreateSession,
@@ -84,7 +98,7 @@ import {
   updateFolderParent as dbUpdateFolderParent,
   listFolders,
   listSessionAudioParts,
-  listAllAudioPartPaths,
+  listAllAudioPartFiles,
   addSessionToFolder as dbAddSessionToFolder,
   removeSessionFromFolder as dbRemoveSessionFromFolder,
   removeSessionFromAllFolders as dbRemoveSessionFromAllFolders,
@@ -107,8 +121,9 @@ import {
 import type { DbDictationHistory, DbTag } from "@/lib/db";
 import { findBranchConflicts, buildFolderTree, buildChildMap, type FolderTreeNode } from "@/lib/folder-tree";
 import type { DbSession, DbSegment, DbFolder, DbAudioPart } from "@/lib/db";
-import type { SessionPartReadyEvent } from "@/lib/events";
+import type { InsightPlacement, SessionPartReadyEvent } from "@/lib/events";
 import { toast } from "sonner";
+import { toastNotice } from "@/components/toast-notice";
 import { DEFAULT_AI_CONFIG } from "@/lib/ai";
 import {
   DEFAULT_INSIGHTS_SETTINGS,
@@ -116,7 +131,7 @@ import {
   type LiveInsightResult,
   type LiveInsightStatus,
 } from "@/lib/insights";
-import type { AIConfig } from "@/lib/ai";
+import type { AIConfig, ModelRef, SlotModelChoice } from "@/lib/ai";
 import { normalizeSpeakerNames, type SpeakerKey } from "@/lib/speakers";
 import {
   DEFAULT_SYNC_SERVER_URL,
@@ -127,9 +142,12 @@ import {
   type SyncStatus,
 } from "@/lib/sync";
 import {
+  EMPTY_PROFILE_ERA_AI_CONFIG,
   migrateLegacyAISettings,
+  migrateProfilesToModelRefs,
   type LegacyAISettings,
   type LegacyDictationSlot,
+  type ProfileEraAIConfig,
 } from "@/lib/ai-config";
 import {
   trackSessionCreated,
@@ -154,12 +172,23 @@ export interface DictationSlot {
   id: string;
   name: string;
   enabled: boolean;
-  /** Profile to use for AI cleanup. null = no cleanup. */
-  profileId: string | null;
+  /** How much the on-device rules rewrite the text (docs/DICTATION_STYLES.md). */
+  style: DictationStyle;
+  /** The AI rewrite's model. "off" never sends dictated text to a model. */
+  model: SlotModelChoice;
   prompt: string;
   outputAction: DictationOutputAction;
   defaultBinding?: string;
 }
+
+/** A word or phrase dictation writes as `spelling`, also when the recognizer hears one of `soundsLike`. */
+export interface PersonalWord {
+  id: string;
+  spelling: string;
+  soundsLike: string[];
+}
+
+export type DictationStyle = PolishStyleDto;
 
 export type DictationActivationMode = "hold" | "toggle";
 
@@ -259,30 +288,33 @@ Rules:
 export const DEFAULT_DICTATION_SLOTS: DictationSlot[] = [
   {
     id: "1",
-    name: "Raw Dictation",
+    name: "Dictate",
     enabled: true,
-    profileId: null,
+    style: "standard",
+    model: "off",
     prompt: "",
     outputAction: "paste",
-    defaultBinding: "Control+Shift+D",
+    defaultBinding: "CommandOrControl+Shift+D",
   },
   {
     id: "2",
     name: "Clean & Focus",
     enabled: true,
-    profileId: null,
+    style: "standard",
+    model: "off",
     prompt: CLEAN_FOCUS_PROMPT,
     outputAction: "paste",
-    defaultBinding: "Control+Shift+C",
+    defaultBinding: "CommandOrControl+Shift+C",
   },
   {
     id: "3",
     name: "Engineer",
     enabled: true,
-    profileId: null,
+    style: "standard",
+    model: "off",
     prompt: ENGINEER_PROMPT,
     outputAction: "paste",
-    defaultBinding: "Control+Shift+X",
+    defaultBinding: "CommandOrControl+Shift+X",
   },
 ];
 
@@ -295,9 +327,28 @@ export const DEFAULT_DICTATION_SETTINGS: DictationSettings = {
 /**
  * One-shot deep links into Settings. `"sync"` lands on the Sync tab; `"sync-setup"`
  * lands there AND opens the setup wizard (from first-run onboarding or the not-set-up
- * hero); `"ai-add-connection"` opens the AI connection editor.
+ * hero); `"ai"` lands on the AI page; `"audio"`, `"diagnostics"` and `"about"`
+ * land on the Audio, Advanced and About pages.
  */
-export type SettingsRequest = "ai-add-connection" | "sync" | "sync-setup" | null;
+export type SettingsRequest =
+  | "ai"
+  | "about"
+  | "sync"
+  | "sync-setup"
+  | "audio"
+  | "diagnostics"
+  | null;
+
+/// "auto" shows setup until it is finished, resuming where it was left. The
+/// "open-at-" values open it for this launch at its first screen (About) or at
+/// the first step with something off ("Finish setup", a stopped paste).
+export type WelcomeVisibility = "auto" | "closed" | "open-at-start" | "open-at-blocked";
+
+export interface OsPermissions {
+  microphone: PermissionStatusDto;
+  accessibility: PermissionStatusDto;
+  automation: PermissionStatusDto;
+}
 
 export interface OnboardingState {
   completedFlows: Record<string, string>; // flowId → ISO timestamp
@@ -342,16 +393,28 @@ export interface Settings {
   bufferMaxSeconds: number;
   theme: ThemeMode;
   sidebarCollapsed: boolean;
-  /** AI Connection + Profile config (replaces the pre-refactor single-provider shape). */
+  /** AI providers and the default model choices. */
   aiConfig: AIConfig;
+  /**
+   * Profile id → model reference, written by the v35 migration and removed
+   * once the `chat_context_settings.model_ref` backfill has run. Keyless.
+   */
+  chatOverrideBackfill?: Record<string, ModelRef>;
   shortcutBindings: Record<string, string>;
   audioSaveLocation: string | null;
   audioExportFormat: "wav" | "mp3";
   mp3Bitrate: number;
   dictation: DictationSettings;
+  /** Words dictation always writes one way. Device-local; never sent to an AI provider. */
+  personalWords: PersonalWord[];
   /** Live insights — overlay-driven LLM extractions on a cadence trigger. */
   insights: InsightsSettings;
-  showRecordingIndicator: boolean;
+  /// Draw transcript and dictation text in the menu bar panel as neutral
+  /// bars, for screen sharing. Persisted so it doesn't reset on restart.
+  hideText: boolean;
+  /// Whether the one-time "still running" notice has been shown on closing
+  /// the main window with Rewind on.
+  closeNoticeShown: boolean;
   /// Opt out of anonymous usage analytics. Default true (ON), matching the
   /// behavior before the toggle existed. Device-local by design: consent is
   /// per-machine and must never travel over sync (SYNC_SPEC §4.5).
@@ -366,12 +429,16 @@ export interface Settings {
   /// 0 = no reduction, 1 = mute. Default 0.8.
   dictationDuckAmount: number;
   onboarding: OnboardingState;
+  /// The app has shown the macOS Screen Recording prompt before. macOS only
+  /// reports granted or not, so this is what tells "denied" from "not asked".
+  screenCapturePermissionRequested: boolean;
 }
 
 /// A switch to the recommended Parakeet model failed and the previous one
-/// stays: the warning toast's title and the Settings line.
+/// stays: the title and body of the toast and of the Settings notice.
 export const COREML_SWITCH_FAILED =
-  "Couldn't set up the Neural Engine model. Using the previous model.";
+  "Couldn't switch to the faster, battery-saving speech setup.";
+export const SWITCH_FAILED_BODY = "Transcription still works.";
 
 export type EnginePhase =
   | "idle"
@@ -399,6 +466,16 @@ interface AppState {
   // Capture (pushed from backend events)
   captureStatus: CaptureStatusDto | null;
   bufferInfo: BufferStatusDto | null;
+  /// Read once at launch without prompting; null until then.
+  screenCapturePermission: ScreenCapturePermission | null;
+  /// Read without prompting by `refreshPermissions`; null until the first read.
+  osPermissions: OsPermissions | null;
+  /// A paste this launch found Accessibility or Automation off and copied
+  /// instead. In memory only.
+  pasteBlocked: boolean;
+  /// Why the last Rewind start failed, shown where it was asked for; null
+  /// once a start is attempted again.
+  rewindError: string | null;
 
   // Navigation
   currentView: "note-list" | "note-detail" | "settings";
@@ -422,7 +499,9 @@ interface AppState {
   // events fire through `onLiveSegment`, which would fail the segments FK.
   // Track the dictation id so `onLiveSegment` can skip DB persistence for it.
   dictationSessionId: string | null;
-  setDictationSessionId: (id: string | null) => void;
+  /** The slot the live dictation runs, so Settings can refuse to delete it. */
+  dictationSlotId: string | null;
+  setLiveDictation: (live: { sessionId: string; slotId: string } | null) => void;
   activeSessionSegments: DbSegment[];
   activeSessionStartTime: number | null;
   /** Parts of the active session, hydrated on resume so the player and
@@ -557,16 +636,25 @@ interface AppState {
   /** The Current Insight: the slot whose output is rendering in the overlay
    *  right now. Distinct from `settings.insights.defaultInsightId` — the
    *  Default is persisted and drives session-start; Current is ephemeral
-   *  and mutated only by overlay interactions (header dropdown picks,
-   *  × button). Initialized from the Default at session start; cleared on
-   *  session end. Setting to `null` mid-session hides the overlay for that
+   *  and mutated only by the live surfaces (header picks, "Off for this
+   *  recording"). Initialized from the Default at session start; cleared on
+   *  session end. Setting to `null` mid-session hides insights for that
    *  session only — Default is untouched. */
   currentInsightId: string | null;
   setCurrentInsightId: (id: string | null) => void;
+  /** Whether live insights hang from the ambient surface or sit in a card
+   *  the user tore off. Runtime only; a relaunch docks them again. */
+  insightPlacement: InsightPlacement;
+  setInsightPlacement: (placement: InsightPlacement) => void;
 
   // Update availability (runtime, not persisted)
   updateAvailable: { version: string; body: string | undefined } | null;
   updateDismissedVersion: string | null;
+  /** The available update has finished downloading in the background. */
+  updateReady: boolean;
+  /** The user chose to update once the current recording has saved.
+   *  In memory only: the next launch's check finds the update again. */
+  updateAfterRecording: boolean;
 
   // Settings (persisted)
   settings: Settings;
@@ -603,12 +691,15 @@ interface AppState {
   // parakeetModels/sortformerStatus are the per-variant download status.
   engineCatalogue: EngineDescriptorDto[];
   parakeetModels: ParakeetModelInfoDto[];
+  /// The variant autoSetup set up: the backend's recommendation for this
+  /// host, or the selected variant when that lookup failed.
+  recommendedParakeetVariant: ParakeetVariantDto | null;
   sortformerStatus: SortformerModelInfoDto | null;
   /// What the sidecar reported about the live model right after the
   /// transcription client initialized — resolved acceleration provider
   /// and the variant directory it loaded from. Populated by the
   /// `transcription-engine-loaded` event listener; cleared when the
-  /// engine is shut down. Lets `StatusPopover` show "Parakeet · WebGPU"
+  /// engine is shut down. Lets Diagnostics show "Parakeet · WebGPU"
   /// (or "· CPU" after fallback) keyed to ground truth.
   loadedEngineInfo: {
     engine: EngineKindDto;
@@ -623,6 +714,17 @@ interface AppState {
 
   // Setters (called by event listeners)
   setCaptureStatus: (status: CaptureStatusDto) => void;
+  /// Shows the macOS Screen Recording prompt when `source` needs system audio
+  /// and the app has never asked. Call only from an explicit user action.
+  requestScreenCaptureIfUndetermined: (source: CaptureSourceDto) => void;
+  /// Re-reads the mic, Accessibility, Automation and Screen Recording
+  /// permissions without prompting.
+  refreshPermissions: () => Promise<void>;
+  /// Reopens capture with the current settings, then re-reads permissions.
+  /// Opening the mic is what asks macOS for it, and what clears a Windows
+  /// privacy block once the switch is back on. Skipped during a recording.
+  restartCapture: () => Promise<void>;
+  setPasteBlocked: (blocked: boolean) => void;
   setBufferInfo: (info: BufferStatusDto) => void;
   setModelDownloadProgress: (p: number | null) => void;
 
@@ -636,6 +738,11 @@ interface AppState {
   // Actions
   /// `retry`: an explicit user Retry, which ignores `coreMlSwitchFailure`.
   autoSetup: (opts?: { retry?: boolean }) => Promise<void>;
+  /// Starts Rewind capture with the saved mic, source and length. A failure
+  /// lands in `rewindError`.
+  startRewind: () => Promise<void>;
+  /// Stops Rewind capture. Toasts a failure; resolves whether it stopped.
+  pauseRewind: () => Promise<boolean>;
   loadSessions: () => Promise<void>;
   loadFolders: () => Promise<void>;
   /**
@@ -657,13 +764,24 @@ interface AppState {
   ) => void;
   /**
    * One-shot signal from anywhere in the app to land the user on a specific
-   * Settings location. Consumed by SettingsPanel + AITab + ConnectionsSection
+   * Settings location. Consumed by SettingsPanel and SyncTab
    * on mount, then cleared. `"sync"` (from the ambient sidebar glyph) opens the
    * Sync tab and is cleared by SettingsPanel itself. Single-value rather than a
    * queue — only the most recent intent matters. Cleared after consumption.
    */
   settingsRequest: SettingsRequest;
   setSettingsRequest: (request: SettingsRequest) => void;
+  /** This launch's override of setup: `"auto"` shows it until
+   *  `completedFlows.initial` is set; the others come from About, "Finish
+   *  setup", a stopped paste and "Not now". Never persisted. */
+  welcomeVisibility: WelcomeVisibility;
+  setWelcomeVisibility: (visibility: WelcomeVisibility) => void;
+
+  /// The recording the last run left unfinished, until the person opens or
+  /// dismisses its notice. Memory only: the backend hands it over once per launch.
+  interruptedRecording: InterruptedRecording | null;
+  takeInterruptedRecording: () => Promise<void>;
+  dismissInterruptedRecording: () => void;
   setListFilter: (filter: ListFilter) => void;
   refreshDevices: () => Promise<void>;
   /**
@@ -689,10 +807,6 @@ interface AppState {
   /// keeping the record, when the running engine can't be shut down (live
   /// transcription is running).
   retryCoreMlSwitch: () => Promise<void>;
-  /// Toggle speaker diarization. When flipped on for the first time and
-  /// Sortformer is missing, downloads it. Re-inits the client so the new
-  /// flag takes effect on the next transcribe call.
-  setDiarizationEnabled: (enabled: boolean) => Promise<void>;
   /// Rename a speaker for a single session. Pass an empty/whitespace `name`
   /// to clear the override and fall back to the default `Speaker N` label.
   setSpeakerName: (sessionId: string, speakerKey: SpeakerKey, name: string) => void;
@@ -883,6 +997,12 @@ function reportSessionStartFailure(error: unknown): void {
   });
 }
 
+/** Throws if a recording is left behind, so each caller can say so. */
+async function deleteRecordings(files: RecordingFile[]): Promise<void> {
+  const result = await commands.deleteAudioFiles(files);
+  if (result.status === "error") throw result.error;
+}
+
 /**
  * Cleans up audio files given a pre-fetched list of part paths. Caller
  * must read the paths *before* dropping the session row, since the
@@ -900,7 +1020,7 @@ async function deleteSessionAudio(
 ): Promise<void> {
   try {
     if (paths.length > 0) {
-      await commands.deleteAudioFiles(paths);
+      await deleteRecordings(paths.map((path) => ({ owner_id: sessionId, path })));
     } else {
       await commands.deleteSessionWav(sessionId, audioSaveLocation);
     }
@@ -932,12 +1052,15 @@ const defaultSettings: Settings = {
   audioExportFormat: "mp3",
   mp3Bitrate: 64,
   dictation: DEFAULT_DICTATION_SETTINGS,
+  personalWords: [],
   insights: DEFAULT_INSIGHTS_SETTINGS,
-  showRecordingIndicator: true,
+  hideText: false,
+  closeNoticeShown: false,
   analyticsEnabled: true,
   dictationDuckEnabled: false,
   dictationDuckAmount: 0.8,
   onboarding: { completedFlows: {} },
+  screenCapturePermissionRequested: false,
 };
 
 const defaultSyncConfig: SyncConfig = {
@@ -966,6 +1089,7 @@ const EMPTY_SYNC_STATUS: SyncStatus = {
   lastSuccess: null,
   pullBehind: 0,
   cryptoQuarantined: 0,
+  tooBigToSync: [],
   audioUploadOutstanding: 0,
   audioBackfillOutstanding: 0,
   audioUploadFailed: 0,
@@ -1117,6 +1241,10 @@ function createAppStore() {
       initializingParakeet: null,
       captureStatus: null,
       bufferInfo: null,
+      screenCapturePermission: null,
+      osPermissions: null,
+      pasteBlocked: false,
+      rewindError: null,
       currentView: "note-list",
       selectedSessionId: null,
       listFilter: { type: "all" },
@@ -1128,6 +1256,7 @@ function createAppStore() {
       sessionFolderMap: {},
       activeSessionId: null,
       dictationSessionId: null,
+      dictationSlotId: null,
       activeSessionSegments: [],
       activeSessionStartTime: null,
       activeSessionParts: [],
@@ -1168,12 +1297,16 @@ function createAppStore() {
       liveInsightStatus: "idle",
       liveInsightError: null,
       currentInsightId: null,
+      insightPlacement: "docked",
+      setInsightPlacement: (placement) => set({ insightPlacement: placement }),
       setLiveInsightResult: (result) => set({ liveInsightResult: result }),
       setLiveInsightStatus: (status) => set({ liveInsightStatus: status }),
       setLiveInsightError: (error) => set({ liveInsightError: error }),
       setCurrentInsightId: (id) => set({ currentInsightId: id }),
       updateAvailable: null,
       updateDismissedVersion: null,
+      updateReady: false,
+      updateAfterRecording: false,
       settings: defaultSettings,
       syncConfig: defaultSyncConfig,
       syncStatus: null,
@@ -1181,6 +1314,7 @@ function createAppStore() {
       devices: [],
       engineCatalogue: [],
       parakeetModels: [],
+      recommendedParakeetVariant: null,
       sortformerStatus: null,
       loadedEngineInfo: null,
       showHiddenSegments: false,
@@ -1189,9 +1323,49 @@ function createAppStore() {
 
       // Setters
       setCaptureStatus: (status) => set({ captureStatus: status }),
+
+      requestScreenCaptureIfUndetermined: (source) => {
+        if (
+          !includesSystemAudio(source) ||
+          get().screenCapturePermission !== "NotDetermined"
+        ) {
+          return;
+        }
+        commands.requestScreenCapturePermission().catch(() => {});
+        set((state) => ({
+          screenCapturePermission: "Requested",
+          settings: { ...state.settings, screenCapturePermissionRequested: true },
+        }));
+      },
+
+      refreshPermissions: async () => {
+        const read = async (
+          check: () => Promise<Result<PermissionStatusDto, CommandError>>,
+        ): Promise<PermissionStatusDto> => {
+          const r = await check();
+          return r.status === "ok" ? r.data : "Unavailable";
+        };
+        const [microphone, accessibility, automation, screen] = await Promise.all([
+          read(commands.checkMicrophonePermission),
+          read(commands.checkAccessibilityPermission),
+          read(commands.checkAutomationPermission),
+          commands.checkScreenCapturePermission(),
+        ]);
+        set((state) => ({
+          osPermissions: { microphone, accessibility, automation },
+          pasteBlocked: state.pasteBlocked && pasteBlockedBy(accessibility, automation),
+          // Only a grant is news: "not granted" after asking stays Denied
+          // (UX8a), and the launch-time read already set the rest.
+          ...(screen.status === "ok" && screen.data === "Granted"
+            ? { screenCapturePermission: "Granted" as const }
+            : {}),
+        }));
+      },
+      setPasteBlocked: (pasteBlocked) => set({ pasteBlocked }),
       setBufferInfo: (info) => set({ bufferInfo: info }),
       setModelDownloadProgress: (p) => set({ modelDownloadProgress: p }),
-      setDictationSessionId: (id) => set({ dictationSessionId: id }),
+      setLiveDictation: (live) =>
+        set({ dictationSessionId: live?.sessionId ?? null, dictationSlotId: live?.slotId ?? null }),
       setLivePhase: (phase) => {
         const active = phase === "Running";
         set({ livePhase: phase, liveTranscriptionActive: active });
@@ -1406,7 +1580,7 @@ function createAppStore() {
             }
             reportDbFailure(
               "onLiveSegment/persist",
-              "Failed to save transcript segment",
+              "Couldn't save transcript segment",
               e,
               { id: "segment-write-error" },
             );
@@ -1689,21 +1863,26 @@ function createAppStore() {
             throw new Error("Audio capture is not active");
           }
 
+          const source = effectiveCaptureSource(
+            settings.captureSource,
+            get().screenCapturePermission,
+          );
+          get().requestScreenCaptureIfUndetermined(settings.captureSource);
+
           const sessionId = crypto.randomUUID();
 
           // Attribute the recording to THIS device (LIVE_SESSION_STATE D2); null when
           // sync is not configured → single-device semantics unchanged.
           await dbCreateSession(
             sessionId,
-            settings.captureSource,
+            source,
             get().syncStatus?.deviceFingerprint ?? null,
           );
 
           const config: LiveTranscriptionConfig = {
             backfill_seconds: backfillSeconds ?? 0,
-            source: settings.captureSource,
-            mix_config:
-              settings.captureSource === "Mixed" ? settings.mixConfig : null,
+            source,
+            mix_config: source === "Mixed" ? settings.mixConfig : null,
             language: settings.language,
             session_id: sessionId,
             audio_save_location: settings.audioSaveLocation,
@@ -1731,7 +1910,7 @@ function createAppStore() {
           }
 
           trackSessionCreated({
-            source: settings.captureSource,
+            source,
             backfill_seconds: backfillSeconds ?? 0,
             trigger: trigger ?? "unknown",
           });
@@ -1786,11 +1965,11 @@ function createAppStore() {
           return;
         }
         if (enginePhase !== "ready") {
-          toast.error("Transcription engine is not ready.");
+          toast.error("Speech recognition isn't ready yet.");
           return;
         }
         if (captureStatus?.state !== "Capturing") {
-          toast.error("Audio capture is not active.");
+          toast.error("The mic isn't on yet.");
           return;
         }
 
@@ -1802,7 +1981,7 @@ function createAppStore() {
           return null;
         });
         if (!session) {
-          toast.error("Could not load session.");
+          toast.error("Couldn't load session.");
           return;
         }
         // Defense-in-depth against the resume race (LIVE_SESSION_STATE resume-race
@@ -1852,10 +2031,16 @@ function createAppStore() {
         );
         const nextPartIndex = existingParts.length;
 
+        const source = effectiveCaptureSource(
+          settings.captureSource,
+          get().screenCapturePermission,
+        );
+        get().requestScreenCaptureIfUndetermined(settings.captureSource);
+
         const config: LiveTranscriptionConfig = {
           backfill_seconds: 0,
-          source: settings.captureSource,
-          mix_config: settings.captureSource === "Mixed" ? settings.mixConfig : null,
+          source,
+          mix_config: source === "Mixed" ? settings.mixConfig : null,
           language: settings.language,
           session_id: sessionId,
           audio_save_location: settings.audioSaveLocation,
@@ -1874,7 +2059,7 @@ function createAppStore() {
         if (result.status === "error") {
           // No DB rollback needed — we deferred the status flip until after
           // backend success.
-          toast.error(`Could not resume session: ${commandErrorMessage(result.error)}`);
+          toast.error(`Couldn't resume session: ${commandErrorMessage(result.error)}`);
           return;
         }
 
@@ -1958,7 +2143,7 @@ function createAppStore() {
             viewSessionParts: parts,
           });
         } catch (e) {
-          reportDbFailure("openSession", "Failed to open session", e);
+          reportDbFailure("openSession", "Couldn't open session", e);
         }
       },
 
@@ -2010,7 +2195,7 @@ function createAppStore() {
             set({ sessions, sessionFolderMap: restMap, sessionTagMap: restTagMap });
           }
         } catch (e) {
-          reportDbFailure("deleteSession", "Failed to delete session", e);
+          reportDbFailure("deleteSession", "Couldn't delete session", e);
         }
       },
 
@@ -2034,7 +2219,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "markSessionCompleted",
-            "Failed to mark session completed",
+            "Couldn't mark session completed",
             e,
           );
         }
@@ -2052,6 +2237,17 @@ function createAppStore() {
       setSettingsRequest: (request) => {
         set({ settingsRequest: request });
       },
+      welcomeVisibility: "auto",
+      setWelcomeVisibility: (welcomeVisibility) => set({ welcomeVisibility }),
+
+      interruptedRecording: null,
+      takeInterruptedRecording: async () => {
+        // The boot sweep fills the backend's inbox during setup.
+        await waitForBackendReady();
+        const interrupted = await commands.takeInterruptedRecording();
+        if (interrupted) set({ interruptedRecording: interrupted });
+      },
+      dismissInterruptedRecording: () => set({ interruptedRecording: null }),
 
       setSyncConfig: (partial) => {
         set({ syncConfig: { ...get().syncConfig, ...partial } });
@@ -2069,6 +2265,18 @@ function createAppStore() {
         // clears the email deliberately through its OWN path (handleSignOut →
         // setSyncConfig({ email: null })), not through a status poll.
         const prev = get().syncConfig;
+        // Unreadable changes stay held while sync is off, but only a running drain counts
+        // them, so the status says 0. Keep the last count for the same account.
+        const held = get().syncStatus;
+        if (
+          status?.email &&
+          !status.syncEnabled &&
+          held?.email === status.email &&
+          held.serverUrl === status.serverUrl &&
+          (held.cryptoQuarantined ?? 0) > (status.cryptoQuarantined ?? 0)
+        ) {
+          status = { ...status, cryptoQuarantined: held.cryptoQuarantined };
+        }
         set({
           syncStatus: status,
           ...(status
@@ -2214,10 +2422,32 @@ function createAppStore() {
         }));
         toast.info(
           newDefault
-            ? `Selected microphone disappeared — using ${newDefault.name}`
-            : "Selected microphone disappeared — using system default",
+            ? `Mic disconnected. Using ${newDefault.name}.`
+            : "Mic disconnected. Using the system default.",
           { id: "mic-disappeared" },
         );
+      },
+
+      startRewind: async () => {
+        set({ rewindError: null });
+        const { selectedMicDeviceId, captureSource, bufferMaxSeconds } = get().settings;
+        const result = await commands.startCapture(
+          selectedMicDeviceId,
+          captureSource,
+          bufferMaxSeconds,
+        );
+        if (result.status === "error") {
+          set({ rewindError: `Couldn't start Rewind: ${commandErrorMessage(result.error)}` });
+        }
+      },
+
+      pauseRewind: async () => {
+        const result = await commands.stopCapture();
+        if (result.status === "error") {
+          toast.error(`Couldn't pause Rewind: ${commandErrorMessage(result.error)}`);
+          return false;
+        }
+        return true;
       },
 
       autoSetup: (opts) => {
@@ -2243,17 +2473,25 @@ function createAppStore() {
 
           const { settings } = get();
 
-          // Request Screen Recording TCC up front — on macOS 14.2+ this gates
-          // the Core Audio tap cpal uses for system audio loopback. Fire the
-          // prompt before startCapture so users see it during onboarding instead
-          // of later, silently failing.
-          commands.requestScreenCapturePermission().catch(() => {});
+          // Read the Screen Recording permission (it gates the Core Audio tap
+          // behind system audio on macOS 14.2+) without prompting. Rewind runs
+          // mic-only until it is granted; the prompt waits for an explicit
+          // action that needs system audio.
+          const permissionRes = await commands.checkScreenCapturePermission();
+          const permission =
+            permissionRes.status === "ok"
+              ? deriveScreenCapturePermission(
+                  permissionRes.data,
+                  settings.screenCapturePermissionRequested,
+                )
+              : null;
+          set({ screenCapturePermission: permission });
 
           // Track 1 — Start capture (fire and forget, errors surface via capture-status events)
           commands
             .startCapture(
               settings.selectedMicDeviceId,
-              settings.captureSource,
+              effectiveCaptureSource(settings.captureSource, permission),
               settings.bufferMaxSeconds,
             )
             .then((result) => {
@@ -2290,6 +2528,7 @@ function createAppStore() {
               recommendedRes.status === "ok"
                 ? recommendedRes.data
                 : settings.selectedParakeetVariant;
+            set({ recommendedParakeetVariant: recommended });
             // The model this host ran before `recommended` (int8, on a Mac
             // moving to CoreML). It stays the engine until `recommended` has
             // loaded once, and is deleted after that (ADR 0008).
@@ -2378,7 +2617,7 @@ function createAppStore() {
               );
             }
 
-            // Persist whichever variant we ended up using so StatusPopover,
+            // Persist whichever variant we ended up using so Diagnostics,
             // pressure-event tagging, and the next autoSetup pass all see
             // a coherent view.
             if (variant !== settings.selectedParakeetVariant) {
@@ -2405,14 +2644,28 @@ function createAppStore() {
                 `couldn't switch to Parakeet ${recommended}; staying on ${variant}:`,
                 switchFailure,
               );
-              toast.warning(
-                COREML_SWITCH_FAILED,
-                {
-                  id: "parakeet-model-switch",
-                  description: switchFailure,
-                  duration: Infinity,
-                },
-              );
+              const showSwitchFailed = (details: string): void =>
+                toastNotice(
+                  {
+                    tone: "neutral",
+                    title: COREML_SWITCH_FAILED,
+                    body: SWITCH_FAILED_BODY,
+                    action: {
+                      label: "Try again",
+                      run: () =>
+                        get()
+                          .retryCoreMlSwitch()
+                          .catch((e) =>
+                            showSwitchFailed(
+                              e instanceof Error ? e.message : String(e),
+                            ),
+                          ),
+                    },
+                    details,
+                  },
+                  { id: "parakeet-model-switch" },
+                );
+              showSwitchFailed(switchFailure);
             } else if (previous !== null && variant === recommended) {
               // `recommended` loaded and warmed up: `previous` is dead weight.
               const del = await commands.deleteParakeetModel(previous);
@@ -2542,55 +2795,6 @@ function createAppStore() {
         await get().autoSetup({ retry: true });
       },
 
-      setDiarizationEnabled: async (enabled: boolean) => {
-        // Diarization is intentionally locked off pending session-stable
-        // speaker IDs. Sortformer::diarize() resets state per call, so the
-        // speaker_id values it returns are chunk-local — the same person
-        // can flip between Speaker 0 / Speaker 1 across chunk boundaries,
-        // and the transcript UI groups + renames by that numeric id. The
-        // entire IPC + sidecar + DB plumbing stays in place so re-enabling
-        // is a one-line change once the chunk-local issue is resolved
-        // (streaming Sortformer state, post-session pass on the full WAV,
-        // or an embedding-based session registry — see the doc comment on
-        // ParakeetBackend::run_diarization).
-        //
-        // Force enabled = false. We never persist `true` from this path.
-        // Any caller that explicitly tries to enable gets a clear error.
-        if (enabled) {
-          throw new Error(
-            "Speaker diarization is currently disabled — chunk-local speaker " +
-              "IDs cause unstable labels across the session. Re-enable will " +
-              "land once session-stable IDs are wired up.",
-          );
-        }
-        const settings = get().settings;
-        if (!settings.diarizationEnabled) return;
-
-        get().updateSettings({ diarizationEnabled: false });
-
-        if (settings.selectedEngine === "Parakeet") {
-          set({
-            enginePhase: "initializing",
-            initializingParakeet: {
-              variant: settings.selectedParakeetVariant,
-              startedAt: Date.now(),
-            },
-            loadedEngineInfo: null,
-          });
-          await commands.shutdownTranscriptionClient();
-          const r = await commands.initTranscriptionClient(
-            "Parakeet",
-            settings.selectedParakeetVariant,
-            false,
-          );
-          if (r.status === "error") {
-            set({ enginePhase: "error", engineError: commandErrorMessage(r.error) });
-            throw new Error(commandErrorMessage(r.error));
-          }
-          set({ enginePhase: "ready", engineError: null });
-        }
-      },
-
       updateSettings: (partial) => {
         set((state) => ({
           settings: { ...state.settings, ...partial },
@@ -2606,7 +2810,6 @@ function createAppStore() {
 
         const trackedKeys = [
           "captureSource", "theme", "language", "bufferMaxSeconds",
-          "showRecordingIndicator",
         ] as const;
         for (const key of trackedKeys) {
           if (key in partial) {
@@ -2614,38 +2817,41 @@ function createAppStore() {
           }
         }
 
+        if (partial.captureSource !== undefined) {
+          get().requestScreenCaptureIfUndetermined(partial.captureSource);
+        }
+
         const needsRestart =
           partial.captureSource !== undefined ||
           partial.selectedMicDeviceId !== undefined ||
           partial.bufferMaxSeconds !== undefined;
 
-        // Don't restart capture during an active live transcription session —
-        // it would corrupt the in-progress recording.
-        if (
-          needsRestart &&
-          get().captureStatus?.state === "Capturing" &&
-          get().activeSessionId === null
-        ) {
-          const next = get().settings;
-          commands
-            .stopCapture()
-            .then(() =>
-              commands.startCapture(
-                next.selectedMicDeviceId,
-                next.captureSource,
-                next.bufferMaxSeconds,
-              ),
-            )
-            .catch((e) => {
-              console.error("Failed to restart capture after settings change:", e);
-              toast.error("Failed to restart capture");
-            });
+        if (needsRestart && get().captureStatus?.state === "Capturing") {
+          void get().restartCapture();
         }
+      },
+
+      restartCapture: async () => {
+        // A restart during a live session would corrupt the recording.
+        if (get().activeSessionId !== null) return;
+        const { settings, screenCapturePermission } = get();
+        try {
+          await commands.stopCapture();
+          await commands.startCapture(
+            settings.selectedMicDeviceId,
+            effectiveCaptureSource(settings.captureSource, screenCapturePermission),
+            settings.bufferMaxSeconds,
+          );
+        } catch (e) {
+          console.error("Failed to restart capture:", e);
+          toast.error("Couldn't restart capture");
+        }
+        await get().refreshPermissions();
       },
 
       clearAllSessions: async () => {
         if (get().activeSessionId) {
-          toast.error("Cannot clear sessions while recording is active");
+          toast.error("Stop recording before deleting all sessions.");
           return;
         }
         try {
@@ -2655,18 +2861,18 @@ function createAppStore() {
           // unknown locations. Sessions with zero parts (manual notes,
           // legacy single-file dictations) still need the glob cleanup.
           const audioSaveLocation = get().settings.audioSaveLocation;
-          let allPaths: string[] = [];
+          let allFiles: RecordingFile[] = [];
           try {
-            allPaths = await listAllAudioPartPaths();
+            allFiles = await listAllAudioPartFiles();
           } catch (e) {
             console.error("Failed to list audio parts before clear:", e);
           }
           // Capture session ids while the table still has them.
           const sessionIds = get().sessions.map((s) => s.id);
           await deleteAllSessions();
-          if (allPaths.length > 0) {
+          if (allFiles.length > 0) {
             try {
-              await commands.deleteAudioFiles(allPaths);
+              await deleteRecordings(allFiles);
             } catch (e) {
               console.error("Failed to delete bulk audio files:", e);
               toast.error("Some audio files were not deleted");
@@ -2693,7 +2899,7 @@ function createAppStore() {
             viewSessionSegments: [],
           });
         } catch (e) {
-          reportDbFailure("clearAllSessions", "Failed to clear sessions", e);
+          reportDbFailure("clearAllSessions", "Couldn't delete sessions", e);
         }
       },
 
@@ -2706,7 +2912,7 @@ function createAppStore() {
           const folders = await listFolders();
           set({ folders, ...deriveFolderState(folders) });
         } catch (e) {
-          reportDbFailure("createFolder", "Failed to create folder", e);
+          reportDbFailure("createFolder", "Couldn't create folder", e);
         }
       },
 
@@ -2716,12 +2922,13 @@ function createAppStore() {
           const folders = await listFolders();
           set({ folders, ...deriveFolderState(folders) });
         } catch (e) {
-          reportDbFailure("updateFolder", "Failed to update folder", e);
+          reportDbFailure("updateFolder", "Couldn't update folder", e);
         }
       },
 
       deleteFolder: async (id: string) => {
         try {
+          await keepSubfoldersHidden(get().folders, id);
           await dbDeleteFolder(id);
           const folders = await listFolders();
           const { listFilter } = get();
@@ -2732,7 +2939,7 @@ function createAppStore() {
           set({ folders, listFilter: newFilter, ...deriveFolderState(folders) });
           await get().loadSessionFolders();
         } catch (e) {
-          reportDbFailure("deleteFolder", "Failed to delete folder", e);
+          reportDbFailure("deleteFolder", "Couldn't delete folder", e);
         }
       },
 
@@ -2742,7 +2949,7 @@ function createAppStore() {
           const folders = await listFolders();
           set({ folders, ...deriveFolderState(folders) });
         } catch (e) {
-          reportDbFailure("moveFolder", "Failed to move folder", e);
+          reportDbFailure("moveFolder", "Couldn't move folder", e);
         }
       },
 
@@ -2772,7 +2979,7 @@ function createAppStore() {
           const freshFolders = await listFolders();
           set({ folders: freshFolders, ...deriveFolderState(freshFolders) });
         } catch (e) {
-          reportDbFailure("reorderFolders", "Failed to reorder folders", e);
+          reportDbFailure("reorderFolders", "Couldn't reorder folders", e);
         }
       },
 
@@ -2785,7 +2992,7 @@ function createAppStore() {
           const sessions = await listSessions();
           set({ sessions });
         } catch (e) {
-          reportDbFailure("togglePin", "Failed to toggle pin", e);
+          reportDbFailure("togglePin", "Couldn't pin", e);
         }
       },
 
@@ -2805,7 +3012,7 @@ function createAppStore() {
           const name = get().folders.find(f => f.id === folderId)?.name ?? "folder";
           toast.success(isRemoving ? `Removed from ${name}` : `Added to ${name}`);
         } catch (e) {
-          reportDbFailure("toggleSessionFolder", "Failed to update folder", e);
+          reportDbFailure("toggleSessionFolder", "Couldn't update folder", e);
         }
       },
 
@@ -2819,7 +3026,7 @@ function createAppStore() {
           const name = get().folders.find(f => f.id === folderId)?.name ?? "folder";
           toast.success(`Added to ${name}`);
         } catch (e) {
-          reportDbFailure("addSessionToFolder", "Failed to add to folder", e);
+          reportDbFailure("addSessionToFolder", "Couldn't add to folder", e);
         }
       },
 
@@ -2832,7 +3039,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "removeSessionFromAllFolders",
-            "Failed to remove from folders",
+            "Couldn't remove from folders",
             e,
           );
         }
@@ -2847,7 +3054,7 @@ function createAppStore() {
           await dbUpdateSegmentText(segmentId, newText);
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("editSegmentText", "Failed to edit segment", e);
+          reportDbFailure("editSegmentText", "Couldn't edit segment", e);
         } finally {
           if (get().editingSegmentId === segmentId) {
             // Through the setter, not a bare set(): closing the guard is what
@@ -2862,7 +3069,7 @@ function createAppStore() {
           await dbSoftDeleteSegment(segmentId);
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("deleteSegment", "Failed to delete segment", e);
+          reportDbFailure("deleteSegment", "Couldn't delete segment", e);
         }
       },
 
@@ -2873,7 +3080,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "toggleSegmentHidden",
-            "Failed to toggle segment visibility",
+            "Couldn't change segment visibility",
             e,
           );
         }
@@ -2960,7 +3167,7 @@ function createAppStore() {
           });
           await get().refreshViewSessionSegments();
         } catch (e) {
-          reportDbFailure("deleteSegments", "Failed to delete segments", e);
+          reportDbFailure("deleteSegments", "Couldn't delete segments", e);
         }
       },
 
@@ -2972,7 +3179,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "setSegmentsHidden",
-            "Failed to update segment visibility",
+            "Couldn't update segment visibility",
             e,
           );
         }
@@ -3194,7 +3401,7 @@ function createAppStore() {
             // before the DB row goes away — otherwise the path is gone and
             // we have no recovery handle.
             try {
-              await commands.deleteAudioFiles([entry.wav_file_path]);
+              await deleteRecordings([{ owner_id: id, path: entry.wav_file_path }]);
             } catch (cleanupErr) {
               console.error(
                 `Failed to delete dictation audio for ${id}:`,
@@ -3211,7 +3418,7 @@ function createAppStore() {
         } catch (e) {
           reportDbFailure(
             "deleteDictationHistoryEntry",
-            "Failed to delete entry",
+            "Couldn't delete entry",
             e,
           );
         }
@@ -3224,14 +3431,14 @@ function createAppStore() {
           // delete above; one Tauri call for the whole sweep. Awaited so a
           // failure surfaces before the DB rows are dropped (otherwise the
           // paths are gone and any orphans are silent).
-          const paths = get()
-            .dictationHistory.map((e) => e.wav_file_path)
-            .filter((p): p is string => !!p);
-          if (paths.length > 0) {
+          const files = get().dictationHistory.flatMap((e) =>
+            e.wav_file_path ? [{ owner_id: e.id, path: e.wav_file_path }] : [],
+          );
+          if (files.length > 0) {
             try {
-              await commands.deleteAudioFiles(paths);
+              await deleteRecordings(files);
             } catch (cleanupErr) {
-              console.error("Failed to delete dictation audio batch:", cleanupErr, paths);
+              console.error("Failed to delete dictation audio batch:", cleanupErr, files);
               toast.error("Some dictation audio files were not deleted", {
                 id: "dictation-audio-cleanup-batch",
               });
@@ -3240,7 +3447,7 @@ function createAppStore() {
           await dbClearDictationHistory();
           set({ dictationHistory: [] });
         } catch (e) {
-          reportDbFailure("clearDictationHistory", "Failed to clear history", e);
+          reportDbFailure("clearDictationHistory", "Couldn't clear history", e);
         }
       },
 
@@ -3308,13 +3515,13 @@ function createAppStore() {
             viewSessionSegments: [],
           });
         } catch (e) {
-          reportDbFailure("createManualNote", "Failed to create note", e);
+          reportDbFailure("createManualNote", "Couldn't create note", e);
         }
       },
     }),
     {
       name: "yapstack-settings",
-      version: 33,
+      version: 38,
       partialize: (state) => ({
         settings: state.settings,
         // Non-secret sync handles only (server URL, enabled flag, cursor,
@@ -3428,7 +3635,7 @@ function createAppStore() {
         // (v8 originally backfilled state.settings.ai with DEFAULT_AI_SETTINGS.
         // After the Connection/Profile refactor the legacy `ai` field is no
         // longer read; v25 below populates `aiConfig` from whatever `ai`
-        // value exists, falling back to DEFAULT_AI_CONFIG when absent.
+        // value exists, falling back to an empty config when absent.
         // Pre-v8 users therefore start the new AI flow empty, which is the
         // greenfield default — they were on a years-old persisted state.)
         if (version < 9 && state.settings) {
@@ -3458,12 +3665,6 @@ function createAppStore() {
                 slot.outputAction = "paste";
               }
             }
-          }
-        }
-        if (version < 13 && state.settings) {
-          const old = state.settings as Record<string, unknown>;
-          if (old.showRecordingIndicator === undefined) {
-            old.showRecordingIndicator = true;
           }
         }
         if (version < 14 && state.settings) {
@@ -3575,19 +3776,18 @@ function createAppStore() {
             | { slots?: LegacyDictationSlot[] }
             | undefined;
           if (legacy && dict?.slots) {
-            const { config, updatedSlots } = migrateLegacyAISettings(
+            const { config, slotProfileIds } = migrateLegacyAISettings(
               legacy,
               dict.slots,
             );
             old.aiConfig = config;
-            // Mutate each slot in place to add `profileId` while leaving the
-            // legacy `aiEnabled` field intact (consumers swap in Commit 6).
+            // Add `profileId` while leaving the legacy `aiEnabled` field intact.
             dict.slots = dict.slots.map((s, i) => ({
               ...s,
-              profileId: updatedSlots[i]?.profileId ?? null,
+              profileId: slotProfileIds[i] ?? null,
             }));
           } else if (!old.aiConfig) {
-            old.aiConfig = DEFAULT_AI_CONFIG;
+            old.aiConfig = structuredClone(EMPTY_PROFILE_ERA_AI_CONFIG);
           }
         }
         if (version < 26 && state.settings) {
@@ -3691,6 +3891,92 @@ function createAppStore() {
           if (old.selectedEngine !== "Parakeet") old.selectedEngine = "Parakeet";
           if (old.selectedParakeetVariant === "TdtV3")
             old.selectedParakeetVariant = "TdtV3Int8";
+        }
+        if (version < 34 && state.settings) {
+          // Every earlier build asked for Screen Recording on each launch, so
+          // an upgrading Mac user has been asked already.
+          (state.settings as Record<string, unknown>).screenCapturePermissionRequested = true;
+        }
+        const alreadyProviders =
+          state.settings !== undefined &&
+          Array.isArray(
+            (state.settings as { aiConfig?: { providers?: unknown } }).aiConfig?.providers,
+          );
+        if (version < 35 && state.settings && !alreadyProviders) {
+          // Providers and portable model references replace Connections,
+          // Profiles and Assignments (ADR 0012). Slots with no Profile become
+          // AI off; Insights with no Profile follow the default. Skipped when
+          // the state already has providers: a persist version left below 35
+          // by a bad merge must not re-run this on migrated state.
+          const old = state.settings as Record<string, unknown>;
+          const dict = old.dictation as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          const insights = old.insights as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          const slots = dict?.slots ?? [];
+          const insightSlots = insights?.slots ?? [];
+          const profileIdOf = (s: Record<string, unknown>) =>
+            typeof s.profileId === "string" ? s.profileId : null;
+          const migrated = migrateProfilesToModelRefs(
+            (old.aiConfig as ProfileEraAIConfig | undefined) ??
+              EMPTY_PROFILE_ERA_AI_CONFIG,
+            slots.map(profileIdOf),
+            insightSlots.map(profileIdOf),
+          );
+          old.aiConfig = migrated.config;
+          // Copies, not in-place edits: an earlier step may have seeded these
+          // slots from the module-level defaults by reference.
+          if (dict?.slots) {
+            dict.slots = slots.map(({ profileId: _, ...s }, i) => ({
+              ...s,
+              model: migrated.slotChoices[i],
+            }));
+          }
+          if (insights?.slots) {
+            insights.slots = insightSlots.map(({ profileId: _, ...s }, i) => ({
+              ...s,
+              model: migrated.insightChoices[i],
+            }));
+          }
+          if (Object.keys(migrated.chatOverrideRefs).length > 0) {
+            old.chatOverrideBackfill = migrated.chatOverrideRefs;
+          }
+        }
+        if (version < 36 && state.settings) {
+          // Dictation styles (docs/DICTATION_STYLES.md). Every existing slot
+          // becomes Verbatim, which keeps today's output; new installs start
+          // on Standard from the defaults.
+          const dict = state.settings.dictation as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          if (dict?.slots) {
+            dict.slots = dict.slots.map((slot) => ({ ...slot, style: "verbatim" }));
+          }
+        }
+        if (version < 37 && state.settings) {
+          // The floating recording indicator is gone: the notch, menu-bar
+          // pill or taskbar pill is the one recording indicator, always on.
+          delete (state.settings as Record<string, unknown>).showRecordingIndicator;
+        }
+        if (version < 38 && state.settings) {
+          // The built-in slots shipped "Control+Shift+…" defaults, but global
+          // shortcut registration folded Control into CommandOrControl, so on
+          // macOS they fired on ⌘. Registration now keeps ⌃ distinct; store
+          // the defaults as the ⌘ (Ctrl elsewhere) shortcut they always were.
+          // Overrides in shortcutBindings were always recorded as
+          // CommandOrControl and stay as they are.
+          const dict = state.settings.dictation as
+            | { slots?: Array<Record<string, unknown>> }
+            | undefined;
+          if (dict?.slots) {
+            dict.slots = dict.slots.map((slot) =>
+              typeof slot.defaultBinding === "string" && slot.defaultBinding.startsWith("Control+")
+                ? { ...slot, defaultBinding: `CommandOrControl+${slot.defaultBinding.slice("Control+".length)}` }
+                : slot,
+            );
+          }
         }
         return state as unknown as { settings: Settings };
       },
