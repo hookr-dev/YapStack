@@ -1,6 +1,6 @@
 [package]
 name = "yapstack-desktop"
-version = "1.0.0-alpha.13"
+version = "1.0.0-alpha.14"
 edition = "2021"
 license.workspace = true
 repository.workspace = true
@@ -15,20 +15,23 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 yapstack-audio = { path = "../../../crates/yapstack-audio" }
 yapstack-common = { path = "../../../crates/yapstack-common" }
-yapstack-polish = { path = "../../../crates/yapstack-polish" }
 yapstack-schema = { path = "../../../crates/yapstack-schema" }
+yapstack-polish = { path = "../../../crates/yapstack-polish" }
 yapstack-transcription = { path = "../../../crates/yapstack-transcription" }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-appender = "0.2"
 thiserror = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+# The agent server's settings file and activity log formats (ADR 0009).
+yapstack-library = { path = "../../../crates/yapstack-library" }
 # Backs the repo-owned `db_service` command pool (Option A′ stage 2) that
 # replaced tauri-plugin-sql, plus `db`'s ad-hoc startup writers. `bundled`
 # pins the SQLite build. Same 0.32 that yapstack-sync uses, so the
 # `rusqlite::Connection` type unifies across the `sync` feature boundary.
 rusqlite = { version = "0.32", features = ["bundled"] }
 hound = { workspace = true }
+same-file = "1"
 tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-shell = "2"
@@ -77,11 +80,18 @@ keyring = { version = "3", features = ["apple-native", "windows-native"], option
 rand = { version = "0.8", optional = true }
 base64 = { version = "0.22", optional = true }
 uuid = { version = "1", features = ["serde", "v4"], optional = true }
+# Pairing (CRYPTO_SPEC §15.12): the vault key and tokens N holds before it stages them.
+zeroize = { version = "1", features = ["serde"], optional = true }
+# Constant-time comparison for the pairing identity check. Already in the tree through
+# yapstack-crypto.
+subtle = { version = "2", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 # Device fingerprint (SHA-256(ed25519_pub)[..10] → base32, CRYPTO_SPEC §7.5.5) and
 # recovery-code base32 decode (§6.1). `ed25519-dalek` mints the per-install device
 # identity keypair (§7.1); the vault-derived roster signing key lives in yapstack-crypto.
 sha2 = { workspace = true, optional = true }
+# Reads anchors that earlier versions saved under the Unicode form of a host.
+idna = { version = "1", optional = true }
 data-encoding = { version = "2", optional = true }
 ed25519-dalek = { version = "2", optional = true }
 # The user-facing computer name for the device roster label (§7.5): the name a person
@@ -97,8 +107,15 @@ sync = [
     "dep:rand",
     "dep:base64",
     "dep:uuid",
+    "dep:zeroize",
+    "dep:subtle",
+    # macOS only: Touch ID for the pairing identity check (CRYPTO_SPEC PD1).
+    "dep:objc2",
+    "dep:objc2-foundation",
+    "dep:objc2-local-authentication",
     "dep:reqwest",
     "dep:sha2",
+    "dep:idna",
     "dep:data-encoding",
     "dep:ed25519-dalek",
     "dep:whoami",
@@ -111,7 +128,9 @@ sync = [
 ]
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 tempfile = { workspace = true }
+toml = "0.9"
 
 [target."cfg(target_os = \"windows\")".dependencies]
 # Windows credential shim (R5). `keyring` 3.x's Windows backend hardcodes
@@ -132,13 +151,15 @@ windows-sys = { version = "0.61", features = [
 # WASAPI FFI for the dictation volume duck (IAudioEndpointVolume on the
 # default render endpoint). Same crate/version tauri and yapstack-audio
 # already pull on Windows, so Cargo deduplicates the build.
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    # SHAppBarMessage, for the taskbar edge the tray panel hangs off.
+    "Win32_UI_Shell",
 ] }
 
 # Unix free-space probe (statvfs) for the audio-fetch disk precheck. rust-lang's `libc` is
@@ -149,6 +170,14 @@ libc = { version = "0.2", optional = true }
 
 [target."cfg(target_os = \"macos\")".dependencies]
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
+# Blocks for the ambient surface's pointer monitors. Already in the tree
+# through objc2-app-kit; same version so cargo deduplicates it.
+block2 = "0.6"
 # CoreAudio FFI for the dictation duck feature (system_volume module).
 # Same version pinned in yapstack-audio so cargo deduplicates the build.
 coreaudio-sys = { version = "0.2", default-features = false, features = ["core_audio"] }
+# Touch ID for the pairing identity check (CRYPTO_SPEC PD1). The objc2 family is already in
+# the tree through tauri; same versions so cargo deduplicates them.
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true, default-features = false, features = ["std", "NSString", "NSData", "NSError"] }
+objc2-local-authentication = { version = "0.3", optional = true, default-features = false, features = ["std", "LAContext", "block2"] }

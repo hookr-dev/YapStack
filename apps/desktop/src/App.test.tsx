@@ -1,4 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   tauriCoreMock,
@@ -14,6 +15,11 @@ import {
   tauriDialogMock,
 } from "@/test/tauri-mocks";
 import { setupMatchMedia } from "@/test/match-media";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { exit } from "@tauri-apps/plugin-process";
+import { invoke } from "@tauri-apps/api/core";
+import { commands } from "@/lib/tauri";
+import { useAppStore } from "@/stores/appStore";
 import App from "./App";
 
 vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
@@ -27,6 +33,7 @@ vi.mock("@tauri-apps/plugin-global-shortcut", () => tauriGlobalShortcutMock());
 vi.mock("@tauri-apps/plugin-opener", () => tauriOpenerMock());
 vi.mock("@tauri-apps/plugin-dialog", () => tauriDialogMock());
 vi.mock("@/lib/tauri", () => tauriCommandsMock());
+vi.mock("@tauri-apps/plugin-process", () => ({ exit: vi.fn() }));
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -62,8 +69,97 @@ describe("App", () => {
     await renderApp();
     expect(
       screen.getByText(
-        "Waiting for engine and audio capture to be ready...",
+        "Getting ready…",
       ),
     ).toBeInTheDocument();
+  });
+});
+
+describe("a pairing question put off with Not now", () => {
+  it("comes back in setup when the app opens", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "sync_paired_question"
+        ? { number: "1735", name: "Studio Mac", email: "a@example.com", relay: "r", serverUrl: "https://r" }
+        : null,
+    );
+    useAppStore.setState({ settingsRequest: null, currentView: "note-list" });
+    await renderApp();
+    await vi.waitFor(() => expect(useAppStore.getState().currentView).toBe("settings"));
+    expect(
+      await screen.findByRole("heading", { name: /Does its device list show Studio Mac/ }),
+    ).toBeInTheDocument();
+    vi.mocked(invoke).mockResolvedValue(null);
+  });
+});
+
+describe("closing the main window", () => {
+  const close = async () => {
+    const win = getCurrentWindow();
+    const handler = vi.mocked(win.onCloseRequested).mock.calls[0][0];
+    await act(async () => {
+      await handler({ preventDefault: vi.fn() } as never);
+    });
+    return win;
+  };
+
+  const rewindOn = (closeNoticeShown: boolean) =>
+    useAppStore.setState((s) => ({
+      captureStatus: { ...s.captureStatus!, state: "Capturing" },
+      settings: { ...s.settings, closeNoticeShown },
+    }));
+
+  it("explains once that YapStack keeps running while Rewind is on", async () => {
+    const user = userEvent.setup();
+    await renderApp();
+    rewindOn(false);
+    const win = await close();
+    expect(win.hide).not.toHaveBeenCalled();
+    expect(screen.getByText("YapStack is still running")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Got it" }));
+    expect(win.hide).toHaveBeenCalled();
+    expect(useAppStore.getState().settings.closeNoticeShown).toBe(true);
+
+    vi.mocked(win.hide).mockClear();
+    await close();
+    expect(win.hide).toHaveBeenCalled();
+    expect(screen.queryByText("YapStack is still running")).not.toBeInTheDocument();
+  });
+
+  it("keeps the window up when Rewind fails to pause", async () => {
+    vi.mocked(commands.stopCapture).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Audio", message: "busy" },
+    });
+    const user = userEvent.setup();
+    await renderApp();
+    rewindOn(false);
+    const win = await close();
+    vi.mocked(win.hide).mockClear();
+    await user.click(screen.getByRole("button", { name: "Pause Rewind" }));
+    await act(async () => {});
+    expect(commands.stopCapture).toHaveBeenCalled();
+    expect(win.hide).not.toHaveBeenCalled();
+  });
+
+  it("pauses Rewind or quits from the notice", async () => {
+    const user = userEvent.setup();
+    await renderApp();
+    rewindOn(false);
+    await close();
+    await user.click(screen.getByRole("button", { name: "Pause Rewind" }));
+    expect(commands.stopCapture).toHaveBeenCalled();
+
+    rewindOn(false);
+    await close();
+    await user.click(screen.getByRole("button", { name: "Quit YapStack" }));
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
+  it("just hides when Rewind is off", async () => {
+    await renderApp();
+    useAppStore.setState((s) => ({ settings: { ...s.settings, closeNoticeShown: false } }));
+    const win = await close();
+    expect(win.hide).toHaveBeenCalled();
   });
 });
