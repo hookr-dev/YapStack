@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use serde::Serialize;
 
+pub mod agents;
 mod dictations;
 mod excerpt;
 #[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
-pub mod fts;
+mod fts;
 pub mod markdown;
 mod notes;
 mod search;
@@ -28,9 +29,10 @@ mod view;
 
 pub use yapstack_schema::paths;
 
+pub use agents::{Access, Off};
 pub use dictations::{Dictation, DictationAction, DictationQuery};
 pub use notes::{Note, NotesPage, NotesQuery};
-pub use search::{HitKind, Matched, SearchHit, SearchQuery};
+pub use search::{search, HitKind, Matched, SearchHit, SearchQuery};
 pub use sessions::{SessionCard, SessionQuery, SessionStatus, SessionType};
 pub use status::Status;
 pub use time::{Order, Window};
@@ -144,15 +146,17 @@ impl Library {
     }
 
     fn open(&self) -> Result<Connection> {
-        if !self.db_path.is_file() {
-            return Err(Error::NoLibrary(self.db_path.clone()));
-        }
+        // The cutover renames the file away before it renames the new one in,
+        // so the journal check comes first.
         if self
             .db_path
             .with_file_name(paths::CUTOVER_JOURNAL_FILE)
             .exists()
         {
             return Err(Error::Updating);
+        }
+        if !self.db_path.is_file() {
+            return Err(Error::NoLibrary(self.db_path.clone()));
         }
         let conn = yapstack_schema::open_read_only(&self.db_path).map_err(|e| match e {
             yapstack_schema::OpenError::SchemaTooNew { .. } => Error::SchemaTooNew,
@@ -189,6 +193,9 @@ mod tests {
         let fx = Fixture::new();
         std::fs::write(fx.path().with_file_name(paths::CUTOVER_JOURNAL_FILE), b"{}").unwrap();
         assert!(matches!(fx.library().open(), Err(Error::Updating)));
+        // Mid-swap, the old file is already renamed away.
+        let mid_swap = Library::new(fx.path().with_file_name("renamed-away.db"));
+        assert!(matches!(mid_swap.open(), Err(Error::Updating)));
     }
 
     #[test]

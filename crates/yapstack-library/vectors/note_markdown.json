@@ -38,13 +38,13 @@
   {
     "name": "link",
     "markdown": "See [the doc](https://example.com/a?b=1&c=2) now",
-    "html": "<p>See <a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-primary underline\" href=\"https://example.com/a?b=1&amp;c=2\">the doc</a> now</p>",
+    "html": "<p>See <a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-note-accent underline\" href=\"https://example.com/a?b=1&amp;c=2\">the doc</a> now</p>",
     "segments": {}
   },
   {
     "name": "bold link label",
     "markdown": "[**Spec**](https://example.com/spec)",
-    "html": "<p><a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-primary underline\" href=\"https://example.com/spec\"><strong>Spec</strong></a></p>",
+    "html": "<p><a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-note-accent underline\" href=\"https://example.com/spec\"><strong>Spec</strong></a></p>",
     "segments": {}
   },
   {
