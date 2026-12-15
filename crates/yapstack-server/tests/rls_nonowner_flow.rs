@@ -236,6 +236,33 @@ async fn recover_succeeds_under_app_role() {
     );
 }
 
+/// A second signup from one install, with the first account's device row hidden by row-level
+/// security: still the 409 a second sign-in gets, not a 500.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn second_signup_from_the_same_install_is_refused_under_app_role() {
+    let _owner = owner_pool().await;
+    let app = build_router(AppState::new(app_role_pool().await, test_config()));
+    let salt_enc = [0x23u8; 16];
+    let auth_key = client_auth_key("correct horse battery staple", &salt_enc);
+    let first = signup_body(
+        &format!("nonowner-{}@example.com", uuid::Uuid::new_v4()),
+        &salt_enc,
+        &auth_key,
+    );
+    let resp = post(&app, "/auth/signup", first.clone()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let mut second = first;
+    second["email"] = json!(format!("nonowner-{}@example.com", uuid::Uuid::new_v4()));
+    let resp = post(&app, "/auth/signup", second).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body_json(resp).await["message"],
+        "client_id is already enrolled under a different account"
+    );
+}
+
 // ============================================================================
 // Finding #3 — Hardened non-owner deployment cannot boot: sqlx migrate needs CREATE
 // on schema public. `db::migrate` (main.rs runs it unconditionally every boot) calls
