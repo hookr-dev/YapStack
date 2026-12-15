@@ -13,16 +13,25 @@
 //! here, not wired in v1.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
 const CHANNEL_CAPACITY: usize = 64;
 
-/// Per-tenant broadcast of the latest committed `changeset_seq`.
+/// What an open stream hears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamEvent {
+    /// The tenant's latest committed `changeset_seq`.
+    Changeset(i64),
+    /// These devices were removed: their streams end.
+    Removed(Arc<[Uuid]>),
+}
+
+/// Per-tenant broadcast of [`StreamEvent`]s.
 pub struct SseHub {
-    channels: Mutex<HashMap<Uuid, broadcast::Sender<i64>>>,
+    channels: Mutex<HashMap<Uuid, broadcast::Sender<StreamEvent>>>,
 }
 
 impl Default for SseHub {
@@ -39,7 +48,7 @@ impl SseHub {
         }
     }
 
-    fn sender(&self, tenant: Uuid) -> broadcast::Sender<i64> {
+    fn sender(&self, tenant: Uuid) -> broadcast::Sender<StreamEvent> {
         let mut map = self.channels.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(tenant)
             .or_insert_with(|| broadcast::channel(CHANNEL_CAPACITY).0)
@@ -48,14 +57,23 @@ impl SseHub {
 
     /// Subscribe a streaming client to a tenant's wakeups.
     #[must_use]
-    pub fn subscribe(&self, tenant: Uuid) -> broadcast::Receiver<i64> {
+    pub fn subscribe(&self, tenant: Uuid) -> broadcast::Receiver<StreamEvent> {
         self.sender(tenant).subscribe()
     }
 
     /// Publish a wakeup after a successful push commit. Best-effort: if no subscribers,
     /// the send is a no-op. NEVER carries content.
     pub fn wake(&self, tenant: Uuid, changeset_seq: i64) {
-        let _ = self.sender(tenant).send(changeset_seq);
+        let _ = self
+            .sender(tenant)
+            .send(StreamEvent::Changeset(changeset_seq));
+    }
+
+    /// End the open streams of devices that are being removed.
+    pub fn end_streams(&self, tenant: Uuid, devices: &[Uuid]) {
+        let _ = self
+            .sender(tenant)
+            .send(StreamEvent::Removed(devices.into()));
     }
 }
 
@@ -80,7 +98,7 @@ mod tests {
 
         assert_eq!(
             ra.try_recv().unwrap(),
-            7,
+            StreamEvent::Changeset(7),
             "A's subscriber receives A's wake"
         );
         assert!(
@@ -98,8 +116,8 @@ mod tests {
         let mut rx = hub.subscribe(t);
         hub.wake(t, 41);
         hub.wake(t, 42);
-        assert_eq!(rx.try_recv().unwrap(), 41);
-        assert_eq!(rx.try_recv().unwrap(), 42);
+        assert_eq!(rx.try_recv().unwrap(), StreamEvent::Changeset(41));
+        assert_eq!(rx.try_recv().unwrap(), StreamEvent::Changeset(42));
     }
 
     /// A wake with no subscriber is a no-op (best-effort), never a panic — the relay must

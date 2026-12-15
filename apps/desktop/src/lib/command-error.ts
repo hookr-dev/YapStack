@@ -23,3 +23,11 @@ export function commandErrorMessage(error: unknown): string {
   }
   return String(error ?? "unknown error");
 }
+
+/** A command's data, or its error message thrown as an Error. */
+export function unwrapCommand<T>(
+  res: { status: "ok"; data: T } | { status: "error"; error: unknown },
+): T {
+  if (res.status === "ok") return res.data;
+  throw new Error(commandErrorMessage(res.error));
+}

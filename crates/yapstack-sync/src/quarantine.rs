@@ -32,7 +32,7 @@ use yapstack_common::write_turnstile::WriteTurnstile;
 
 /// Create the local quarantine table. Prefixed `_yapstack_` and never CRRified, so
 /// it never syncs.
-fn ensure_pending_table(conn: &Connection) -> Result<(), SyncError> {
+pub(crate) fn ensure_pending_table(conn: &Connection) -> Result<(), SyncError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS _yapstack_pending_changes (\
             id INTEGER PRIMARY KEY AUTOINCREMENT, \
@@ -343,6 +343,20 @@ pub fn replay_pending(conn: &Connection) -> Result<ReplayReport, SyncError> {
     }
     persist_replay_outcome(conn, &report)?;
     Ok(report)
+}
+
+/// Every stashed row, in arrival order.
+pub(crate) fn stashed_rows(conn: &Connection) -> Result<Vec<ChangeRow>, SyncError> {
+    ensure_pending_table(conn)?;
+    let blobs: Vec<Vec<u8>> = conn
+        .prepare("SELECT row_blob FROM _yapstack_pending_changes ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut rows = Vec::new();
+    for blob in blobs {
+        rows.extend(Changeset::decode(&blob)?.rows);
+    }
+    Ok(rows)
 }
 
 /// Count of changes currently quarantined (diagnostics / completeness).

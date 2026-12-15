@@ -40,18 +40,15 @@ export function FloatingChatBar() {
   );
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  const aiConfig = useAppStore((s) => s.settings.aiConfig);
+  // The chat composer needs at least one provider to function. With a provider
+  // but no usable model the chat UI still shows; the send error says what to
+  // do. Hard-blocking only with no providers keeps the empty state focused on
+  // the first-run path.
+  const hasAnyProvider = useAppStore((s) => s.settings.aiConfig.providers.length > 0);
   const setSettingsRequest = useAppStore((s) => s.setSettingsRequest);
   const navigateTo = useAppStore((s) => s.navigateTo);
   const setPlaybackTime = useAppStore((s) => s.setPlaybackTime);
   const incrementNoteRefresh = useAppStore((s) => s.incrementNoteRefresh);
-  // The chat composer needs at least one Connection to function. Profile
-  // assignment is a softer requirement — if a Connection exists but no
-  // Profile is assigned, we still surface the chat UI; the send error
-  // path (commit 6) explains what to do. Hard-blocking only when the user
-  // has no Connections at all keeps the empty-state focused on the
-  // first-run path.
-  const hasAnyConnection = aiConfig.connections.length > 0;
 
   const sources = useMemo(() => ctx?.sources ?? [], [ctx?.sources]);
   const toggleSource = ctx?.toggleSource;
@@ -121,7 +118,7 @@ export function FloatingChatBar() {
         toast.success("Saved to notes");
       } catch (e) {
         console.error("Failed to save to notes:", e);
-        toast.error("Failed to save to notes");
+        toast.error("Couldn't save to notes");
       }
     },
     [isSessionContext, sessionId, incrementNoteRefresh],
@@ -130,12 +127,12 @@ export function FloatingChatBar() {
   // Guard: no context provided
   if (!ctx) return null;
 
-  // Greenfield empty state: no Connections at all. Inline prompt with a
-  // CTA that deep-links into Settings → AI → Connections with the editor
-  // dialog already open, via the one-shot settingsRequest signal.
-  if (!hasAnyConnection) {
+  // Greenfield empty state: no providers at all. Inline prompt with a
+  // CTA that deep-links into Settings → AI, where every provider kind has a
+  // Connect button.
+  if (!hasAnyProvider) {
     const startSetup = () => {
-      setSettingsRequest("ai-add-connection");
+      setSettingsRequest("ai");
       navigateTo("settings");
     };
     return (
@@ -143,14 +140,14 @@ export function FloatingChatBar() {
         <div className="flex items-center gap-2 px-3 py-2.5">
           <Settings className="h-4 w-4 text-muted-foreground/60 shrink-0" />
           <span className="text-xs text-muted-foreground">
-            Connect an AI provider to start chatting.
+            Connect a provider to chat.
           </span>
           <button
             type="button"
             onClick={startSetup}
             className="ml-auto rounded-md border border-border bg-muted/50 px-2 py-1 text-[11px] font-medium hover:bg-muted transition-colors"
           >
-            Add Connection
+            Set up AI
           </button>
         </div>
       </div>

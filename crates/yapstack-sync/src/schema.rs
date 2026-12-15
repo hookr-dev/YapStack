@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! R3 CRR schema migration + R7 alter-wrapping.
 //!
-//! Transforms the real local schema (apps/desktop/src-tauri/src/db.rs + the db.ts
-//! out-of-band ALTERs) into a cr-sqlite-compatible one and converts each sync table
+//! Transforms the real local schema (the migrations in apps/desktop/src-tauri/src/db.rs)
+//! into a cr-sqlite-compatible one and converts each sync table
 //! to a CRR. Per T001/T003 `is_table_compatible` (tableinfo.rs:909-1001) rejects a
 //! table with ANY checked FK, ANY non-PK UNIQUE index, or a NOT-NULL-no-default
 //! non-PK column, and a single-col TEXT PK must be rebuilt `NOT NULL PRIMARY KEY`.
@@ -227,7 +227,7 @@ fn derive_rebuild_body(conn: &Connection, table: &str) -> Result<String, SyncErr
 }
 
 /// True if `table` currently exists in the schema.
-pub(crate) fn table_exists(conn: &Connection, table: &str) -> Result<bool, SyncError> {
+pub fn table_exists(conn: &Connection, table: &str) -> Result<bool, SyncError> {
     let n: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
         [table],
@@ -406,6 +406,20 @@ pub fn ensure_sync_tables_crr(conn: &Connection) -> Result<Vec<&'static str>, Sy
         return Ok(Vec::new());
     }
     crrify_present_tables(conn, SYNC_TABLES)
+}
+
+/// Create every table sync keeps for itself in the library file (`_yapstack_*`), before the
+/// app can save. SQLite reloads the search tables whenever the table list changes, and a save
+/// fails ("vtable constructor failed") if the list changes again during that, so creating
+/// these one by one as sync starts could lose a save. A new local table belongs here too.
+pub fn ensure_local_tables(conn: &Connection) -> Result<(), SyncError> {
+    crate::state::ensure_meta_table(conn)?;
+    crate::outbox::ensure_outbox_table(conn)?;
+    crate::outbox::ensure_crypto_quarantine_table(conn)?;
+    crate::quarantine::ensure_pending_table(conn)?;
+    crate::held::ensure_table(conn)?;
+    crate::relay_history::ensure_tables(conn)?;
+    crate::audio::ensure_queue_table(conn)
 }
 
 /// The `crsql_begin_alter` / `crsql_commit_alter` dance around an OPTIONAL schema
@@ -719,9 +733,10 @@ pub fn column_exists(conn: &Connection, table: &str, col: &str) -> Result<bool, 
     Ok(found)
 }
 
-/// The exact db.ts startup ALTERs (T001 Deliverable, db.ts:191-210): `(table, col,
-/// coldef)`. Each is applied through `crsql_alter` (R7) so a device that CRRified at
-/// the base schema version migrates without clock desync.
+/// The columns migrations v13, v14, v16 and v31 add to sync tables: `(table, col,
+/// coldef)`. A device that cut over to CRRs before those migrations ran gets each one
+/// through `crsql_alter` (R7), so it migrates without clock desync. `speaker_id` is
+/// listed only for those devices; v31 declares it for everyone else.
 pub const OUT_OF_BAND_ALTERS: &[(&str, &str, &str)] = &[
     ("segments", "speaker_id", "speaker_id INTEGER"),
     (

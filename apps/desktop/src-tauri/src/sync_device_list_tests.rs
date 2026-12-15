@@ -1,0 +1,1354 @@
+//! The device list this install saved, against a relay that answers whatever a test tells it
+//! to. Everything here goes through the commands the app calls.
+
+use super::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+
+const KEY: [u8; 32] = [9; 32];
+const EMAIL: &str = "device-list@example.test";
+const PASSWORD: &str = "correct horse";
+const SALT: [u8; 16] = [3; 16];
+const RECOVERY: [u8; 20] = [6; 20];
+
+type Hook = Box<dyn FnMut() + Send>;
+
+#[derive(Default)]
+struct Relay {
+    list: Option<SignedRoster>,
+    devices: Vec<(u128, &'static str)>,
+    /// Answers to uploads, oldest first. Nothing left means every upload is accepted.
+    uploads: Vec<Upload>,
+    uploaded: Vec<u64>,
+    /// Runs once, while a list, an upload or a sign-in is being answered.
+    meanwhile: Option<Hook>,
+    /// The salt and tenant the account has, if not `SALT` and 77.
+    salt: Option<[u8; 16]>,
+    tenant: Option<u128>,
+    /// `GET /sync/info` lists `decline: 1`.
+    declines: bool,
+    /// Devices whose request was declined, by id. Listed as `revoked` with `declined: true`.
+    declined: Vec<u128>,
+    /// The `code` of a 409 to answer `POST /devices/decline` with, if any.
+    decline_refused: Option<&'static str>,
+    /// What `POST /devices/decline` was sent: client id and request id.
+    decline_calls: Vec<(Uuid, Uuid)>,
+    /// Refresh tokens `POST /auth/sign-out` was sent.
+    signed_out: Vec<String>,
+    /// `POST /auth/refresh` is refused with this code.
+    refresh_refused: Option<&'static str>,
+}
+
+/// The request id the fake relay gives device `id`.
+fn request_of(id: u128) -> Uuid {
+    Uuid::from_u128(1000 + id)
+}
+
+enum Upload {
+    /// Stored, but the reply never arrives.
+    ReplyLost,
+    /// Another device's list was stored first.
+    Conflict(SignedRoster),
+    /// Refused with this code, and nothing is stored.
+    Refused(&'static str),
+}
+
+fn device(id: u128) -> RosterDeviceEntry {
+    RosterDeviceEntry {
+        client_id: Uuid::from_u128(id),
+        ed25519_pub: B64.encode([id as u8; 32]),
+        label: format!("Device {id}"),
+        added_at: "2026-01-01T00:00:00Z".into(),
+    }
+}
+
+fn list(counter: u64, members: &[u128]) -> SignedRoster {
+    SignedRoster {
+        version: 1,
+        tenant_id: Uuid::from_u128(77),
+        vault_key_epoch: 0,
+        counter,
+        devices: members.iter().copied().map(device).collect(),
+    }
+}
+
+fn fingerprint_of(roster: &SignedRoster) -> String {
+    sign_roster_for_upload(roster, &KEY).unwrap().2
+}
+
+fn device_fingerprint(id: u128) -> String {
+    sha256_fingerprint(&[id as u8; 32])
+}
+
+impl Relay {
+    fn answer(&mut self, request: &str, body: &str) -> Option<(&'static str, serde_json::Value)> {
+        let signed = |roster: &SignedRoster| {
+            let (device_list, signature, _) = sign_roster_for_upload(roster, &KEY).unwrap();
+            serde_json::json!({
+                "device_list": device_list, "signature": signature,
+                "counter": roster.counter, "vault_key_epoch": 0,
+            })
+        };
+        let ok = |json| Some(("200 OK", json));
+        let salt = self.salt.unwrap_or(SALT);
+        let runs_hook = !request.contains(" /devices ")
+            && !request.contains("/login/begin")
+            && !request.contains("/sync/info");
+        // The answer is fixed first, so the hook is what happens while it travels.
+        let reply = if request.starts_with("GET /devices/roster") {
+            ok(signed(self.list.as_ref().unwrap()))
+        } else if request.starts_with("PUT /devices/roster") {
+            let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+            let stored: SignedRoster = serde_json::from_value(sent["device_list"].clone()).unwrap();
+            self.uploaded.push(stored.counter);
+            let accepted = ok(serde_json::json!({
+                "counter": stored.counter, "vault_key_epoch": 0,
+            }));
+            let next = (!self.uploads.is_empty()).then(|| self.uploads.remove(0));
+            match next {
+                None => {
+                    self.list = Some(stored);
+                    accepted
+                }
+                Some(Upload::ReplyLost) => {
+                    self.list = Some(stored);
+                    None
+                }
+                Some(Upload::Conflict(other)) => {
+                    self.list = Some(other);
+                    Some(("409 Conflict", serde_json::json!({})))
+                }
+                Some(Upload::Refused(code)) => {
+                    Some(("409 Conflict", serde_json::json!({ "code": code })))
+                }
+            }
+        } else if request.starts_with("GET /devices") {
+            let devices: Vec<_> = self
+                .devices
+                .iter()
+                .map(|(id, status)| {
+                    let d = device(*id);
+                    let declined = self.declined.contains(id);
+                    serde_json::json!({
+                        "client_id": d.client_id, "ed25519_pub": d.ed25519_pub,
+                        "label": d.label, "added_at": d.added_at,
+                        "status": if declined { "revoked" } else { status },
+                        "declined": declined, "request_id": request_of(*id),
+                    })
+                })
+                .collect();
+            ok(serde_json::json!({ "devices": devices }))
+        } else if request.starts_with("GET /sync/info") {
+            let mut info = serde_json::json!({
+                "protocol_version": 1, "min_client_version": "0.0.0", "engine_version": "x",
+            });
+            if self.declines {
+                info["decline"] = 1.into();
+            }
+            ok(info)
+        } else if request.starts_with("POST /devices/decline") {
+            let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+            let id = |k: &str| Uuid::parse_str(sent[k].as_str().unwrap()).unwrap();
+            self.decline_calls.push((id("client_id"), id("request_id")));
+            match self.decline_refused {
+                Some(code) => Some(("409 Conflict", serde_json::json!({ "code": code }))),
+                None => {
+                    let declined = id("client_id").as_u128();
+                    self.declined.push(declined);
+                    ok(serde_json::json!({}))
+                }
+            }
+        } else if request.starts_with("POST /auth/sign-out") {
+            let sent: serde_json::Value = serde_json::from_str(body).unwrap();
+            self.signed_out
+                .push(sent["refresh_token"].as_str().unwrap().to_string());
+            ok(serde_json::json!({}))
+        } else if request.starts_with("POST /auth/refresh") {
+            match self.refresh_refused {
+                Some(code) => Some(("401 Unauthorized", serde_json::json!({ "code": code }))),
+                None => ok(serde_json::json!({ "access_token": "a2", "refresh_token": "r2" })),
+            }
+        } else if request.starts_with("POST /auth/login/begin") {
+            ok(serde_json::json!({
+                "salt_enc": B64.encode(salt), "nonce": B64.encode([1u8; 32]),
+            }))
+        } else if request.starts_with("POST /auth/recover") {
+            let (recovery_key, _) = recovery_key_and_auth(&RECOVERY);
+            let wrap = wrap_vault_key(&recovery_key, &KEY, WRAP_VAULT_REC_DOMAIN).unwrap();
+            let mut json = signed(self.list.as_ref().unwrap());
+            let more = serde_json::json!({
+                "access_token": "a", "refresh_token": "r",
+                "tenant_id": Uuid::from_u128(self.tenant.unwrap_or(77)),
+                "wrapped_vault_key_recovery": B64.encode(wrap), "salt_enc": B64.encode(salt),
+            });
+            json.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            ok(json)
+        } else if request.starts_with("POST /auth/login/finish") {
+            let stretch = yapstack_crypto::kdf::client_stretch(PASSWORD.as_bytes(), &salt).unwrap();
+            let (_, master) = yapstack_crypto::kdf::split_keys(&stretch);
+            let master: [u8; 32] = master.as_slice().try_into().unwrap();
+            let wrap = wrap_vault_key(&master, &KEY, WRAP_VAULT_PW_DOMAIN).unwrap();
+            let mut json = signed(self.list.as_ref().unwrap());
+            let more = serde_json::json!({
+                "access_token": "a", "refresh_token": "r",
+                "tenant_id": Uuid::from_u128(self.tenant.unwrap_or(77)),
+                "wrapped_vault_key_password": B64.encode(wrap), "salt_enc": B64.encode(salt),
+            });
+            json.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            ok(json)
+        } else {
+            Some(("404 Not Found", serde_json::json!({})))
+        };
+        if runs_hook {
+            if let Some(mut hook) = self.meanwhile.take() {
+                hook();
+            }
+        }
+        reply
+    }
+}
+
+fn serve(relay: Relay) -> (String, Arc<Mutex<Relay>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let relay = Arc::new(Mutex::new(relay));
+    let shared = relay.clone();
+    std::thread::spawn(move || {
+        for sock in listener.incoming() {
+            let mut sock = BufReader::new(sock.unwrap());
+            let (mut request, mut length) = (String::new(), 0);
+            sock.read_line(&mut request).unwrap();
+            loop {
+                let mut line = String::new();
+                if sock.read_line(&mut line).unwrap() <= 2 {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            sock.read_exact(&mut body).unwrap();
+            let body = String::from_utf8(body).unwrap();
+            let Some((status, json)) = shared.lock().unwrap().answer(&request, &body) else {
+                continue;
+            };
+            let json = json.to_string();
+            let _ = write!(
+                sock.get_mut(),
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n{json}",
+                json.len()
+            );
+        }
+    });
+    (url, relay)
+}
+
+/// Signed in on device 1, with `saved` as the last list it checked.
+fn signed_in(url: &str, saved: &SignedRoster) {
+    let session = session(url, EMAIL, saved);
+    store_session(&session).unwrap();
+    saved_list::store_anchor(&session, Some(saved)).unwrap();
+}
+
+fn session(url: &str, email: &str, saved: &SignedRoster) -> Session {
+    Session {
+        server_url: url.into(),
+        email: email.into(),
+        vault_key_b64: B64.encode(KEY),
+        epoch: 0,
+        tenant_id: Uuid::from_u128(77),
+        bearer: "b".into(),
+        refresh_token: None,
+        device_fingerprint: None,
+        sync_enabled: false,
+        client_id: Uuid::from_u128(1),
+        device_sk_b64: B64.encode([1u8; 32]),
+        salt_enc_b64: Some(B64.encode(SALT)),
+        roster_counter: saved.counter as i64,
+        roster_fingerprint: Some(fingerprint_of(saved)),
+    }
+}
+
+/// What the session and the account's anchor say, in that order.
+fn saved(url: &str) -> [(i64, Option<String>); 2] {
+    let s = load_session_from_store().unwrap().unwrap();
+    let a = load_account_anchor(url, EMAIL).unwrap().unwrap();
+    [
+        (s.roster_counter, s.roster_fingerprint),
+        (a.roster_counter, a.roster_fingerprint),
+    ]
+}
+
+fn both(roster: &SignedRoster) -> [(i64, Option<String>); 2] {
+    let one = (roster.counter as i64, Some(fingerprint_of(roster)));
+    [one.clone(), one]
+}
+
+/// Another command in this app saves `roster` while a reply is on its way.
+fn another_command_saves(roster: SignedRoster) -> Option<Hook> {
+    Some(Box::new(move || {
+        let (c, fp) = (roster.counter as i64, fingerprint_of(&roster));
+        let s = update_session(|s| {
+            s.roster_counter = c;
+            s.roster_fingerprint = Some(fp);
+            s.bearer = "renewed meanwhile".into();
+        })
+        .unwrap();
+        persist_account_anchor(&s).unwrap();
+    }))
+}
+
+async fn sign_in(url: &str) -> Result<SyncStatusDto, String> {
+    sign_in_as(url, EMAIL).await
+}
+
+async fn sign_in_as(url: &str, email: &str) -> Result<SyncStatusDto, String> {
+    assert!(
+        !sync_login_begin(url.into(), email.into())
+            .await?
+            .salt_mismatch
+    );
+    sync_login_finish(PASSWORD.into()).await
+}
+
+fn served(relay: &Arc<Mutex<Relay>>) -> SignedRoster {
+    relay.lock().unwrap().list.clone().unwrap()
+}
+
+/// The name earlier versions gave an anchor: the address almost as typed and the email in ASCII
+/// lower case.
+fn earlier_name(server_url: &str, email: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(base_url(server_url).as_bytes());
+    h.update([0u8]);
+    h.update(email.to_ascii_lowercase().as_bytes());
+    let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    format!("{KEYCHAIN_ACCOUNT_ANCHOR_PREFIX}{digest}")
+}
+
+fn anchor(tenant: u128, salt: [u8; 16], saved: &SignedRoster) -> AccountAnchor {
+    AccountAnchor {
+        tenant_id: Uuid::from_u128(tenant),
+        epoch: 0,
+        salt_enc_b64: Some(B64.encode(salt)),
+        roster_counter: saved.counter as i64,
+        roster_fingerprint: Some(fingerprint_of(saved)),
+        members: None,
+        removed: Vec::new(),
+        forgotten: false,
+    }
+}
+
+fn store_under(name: &str, a: &AccountAnchor) {
+    store_set(name, &serde_json::to_string(a).unwrap()).unwrap();
+}
+
+/// Another valid list at the counter this device saved is refused by every command that reads
+/// one, and what was saved stays.
+#[tokio::test]
+async fn another_list_at_the_saved_counter_is_refused() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let known = list(7, &[1, 2]);
+    let mut faults = Vec::new();
+    for command in ["approve", "remove", "sign in"] {
+        let (url, relay) = serve(Relay {
+            list: Some(list(7, &[1, 2, 4])),
+            devices: vec![(3, "pending")],
+            ..Default::default()
+        });
+        signed_in(&url, &known);
+        let result = match command {
+            "approve" => sync_approve_device(device_fingerprint(3)).await,
+            "remove" => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+            _ => sign_in(&url).await,
+        };
+        let uploaded = !relay.lock().unwrap().uploaded.is_empty();
+        if result.is_ok() || uploaded || saved(&url) != both(&known) {
+            faults.push(command);
+        }
+    }
+    clear_session().unwrap();
+    assert!(faults.is_empty(), "went ahead: {faults:?}");
+}
+
+/// What is saved never goes back, whichever command finishes last.
+#[tokio::test]
+async fn a_slower_command_does_not_put_an_older_list_back() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let newer = list(9, &[1, 2, 5]);
+    let mut faults = Vec::new();
+    for command in ["approve", "remove", "sign in"] {
+        let (url, relay) = serve(Relay {
+            list: Some(list(6, &[1, 2])),
+            devices: vec![(3, "pending")],
+            ..Default::default()
+        });
+        signed_in(&url, &list(5, &[1, 2]));
+        relay.lock().unwrap().meanwhile = another_command_saves(newer.clone());
+        let _ = match command {
+            "approve" => sync_approve_device(device_fingerprint(3)).await,
+            "remove" => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+            _ => sign_in(&url).await,
+        };
+        let bearer = load_session_from_store().unwrap().unwrap().bearer;
+        if saved(&url) != both(&newer) || (command != "sign in" && bearer != "renewed meanwhile") {
+            faults.push((command, saved(&url)[0].0, saved(&url)[1].0));
+        }
+    }
+    clear_session().unwrap();
+    assert!(faults.is_empty(), "saved went back: {faults:?}");
+}
+
+/// A lost upload reply, and another device's upload that won the same counter, are ordinary:
+/// the next read finds a newer list and the command goes on.
+#[tokio::test]
+async fn a_lost_reply_or_a_concurrent_upload_moves_on() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let known = list(7, &[1, 2]);
+
+    let (url, relay) = serve(Relay {
+        list: Some(known.clone()),
+        devices: vec![(3, "pending")],
+        uploads: vec![Upload::ReplyLost],
+        ..Default::default()
+    });
+    signed_in(&url, &known);
+    assert!(sync_approve_device(device_fingerprint(3)).await.is_err());
+    assert_eq!(saved(&url), both(&known), "nothing saved without a reply");
+    sync_remove_device(device_fingerprint(2), PASSWORD.into())
+        .await
+        .unwrap();
+    assert_eq!(served(&relay).counter, 9);
+    assert_eq!(saved(&url), both(&served(&relay)));
+
+    let (url, relay) = serve(Relay {
+        list: Some(known.clone()),
+        devices: vec![(3, "pending")],
+        uploads: vec![Upload::Conflict(list(8, &[1, 2, 5]))],
+        ..Default::default()
+    });
+    signed_in(&url, &known);
+    sync_approve_device(device_fingerprint(3)).await.unwrap();
+    assert_eq!(served(&relay).counter, 9);
+    assert_eq!(saved(&url), both(&served(&relay)));
+    clear_session().unwrap();
+}
+
+/// A server restored from a backup and then changed serves another list at the saved counter.
+/// The person is told, nothing changes, and after signing in again they can take exactly that
+/// list. No other list is taken that way.
+#[tokio::test]
+async fn after_a_restore_the_person_can_take_the_servers_list() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(9, &[1, 2, 4])),
+        devices: vec![(3, "pending")],
+        ..Default::default()
+    });
+    signed_in(&url, &list(9, &[1, 2]));
+    let refused = sync_approve_device(device_fingerprint(3))
+        .await
+        .err()
+        .expect("refused");
+    assert!(refused.contains("doesn't match"), "{refused}");
+    assert!(refused.contains("sign out and sign in again"), "{refused}");
+
+    clear_session().unwrap();
+    let refused = sign_in(&url).await.err().expect("refused");
+    assert_eq!(refused, saved_list::ListRefused::Different.sentence());
+    assert!(load_session_from_store().unwrap().is_none());
+
+    // Taken only for the list it was refused for.
+    sync_accept_device_list(false).unwrap();
+    relay.lock().unwrap().list = Some(list(9, &[1, 2, 6]));
+    assert!(sign_in(&url).await.is_err());
+
+    relay.lock().unwrap().list = Some(list(9, &[1, 2, 4]));
+    assert!(
+        sign_in(&url).await.is_err(),
+        "refused again until accepted again"
+    );
+    sync_accept_device_list(false).unwrap();
+    sign_in(&url).await.unwrap();
+    assert_eq!(saved(&url), both(&list(9, &[1, 2, 4])));
+    sync_approve_device(device_fingerprint(3)).await.unwrap();
+    assert_eq!(saved(&url), both(&served(&relay)));
+    clear_session().unwrap();
+    assert!(
+        sync_accept_device_list(false).is_err(),
+        "nothing to accept without a refused sign-in"
+    );
+}
+
+/// An anchor saved under another spelling of the address or email is found.
+#[tokio::test]
+async fn an_anchor_under_another_spelling_is_found() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let known = list(7, &[1, 2]);
+
+    // An install that is signed in, with the anchor only under the earlier name.
+    let email = "DÉVICE-list@example.test";
+    let (url, relay) = serve(Relay {
+        list: Some(list(7, &[1, 2, 4])),
+        devices: vec![(3, "pending")],
+        ..Default::default()
+    });
+    let s = session(&url, email, &known);
+    store_session(&s).unwrap();
+    store_under(&earlier_name(&url, email), &anchor(77, SALT, &known));
+    // The session alone would allow it; the earlier anchor doesn't.
+    let mut only_session = s.clone();
+    only_session.roster_counter = 6;
+    store_session(&only_session).unwrap();
+    assert!(sync_approve_device(device_fingerprint(3)).await.is_err());
+    // It keeps working: the honest list is taken and saved under the current name.
+    relay.lock().unwrap().list = Some(known.clone());
+    sync_approve_device(device_fingerprint(3)).await.unwrap();
+    let now = load_account_anchor(&url, email).unwrap().unwrap();
+    assert_eq!(now.roster_counter, 8);
+
+    // Signed out, then signed in with other capitals and a final slash.
+    let (url, relay) = serve(Relay {
+        list: Some(list(7, &[1, 2, 4])),
+        ..Default::default()
+    });
+    signed_in(&url, &known);
+    clear_session().unwrap();
+    let refused = sign_in_as(&format!("{url}/"), "Device-List@Example.TEST")
+        .await
+        .err()
+        .expect("refused");
+    assert_eq!(refused, saved_list::ListRefused::Different.sentence());
+    relay.lock().unwrap().list = Some(list(8, &[1, 2, 4]));
+    sign_in_as(&format!("{url}/"), "Device-List@Example.TEST")
+        .await
+        .unwrap();
+    clear_session().unwrap();
+}
+
+/// The spellings of one relay and email that earlier versions saved anchors under.
+#[test]
+fn the_spellings_of_one_account() {
+    let _slot = tests::SESSION_SLOT.blocking_lock();
+    let other = [4u8; 16];
+    for (typed, email, now, now_email) in [
+        (
+            "https://Relay-A.example.COM.:443/",
+            "Ünal@Example.com",
+            "https://relay-a.example.com",
+            "ünal@example.com",
+        ),
+        (
+            "https://bücher-a.example/sync/",
+            "a@example.com",
+            "https://BÜCHER-a.example/sync",
+            "A@EXAMPLE.COM",
+        ),
+        // An install whose address has a non-ASCII capital keeps finding its anchor.
+        (
+            "https://BÜCHER-c.example",
+            "c@example.com",
+            "https://BÜCHER-c.example",
+            "c@example.com",
+        ),
+        (
+            "http://relay-b.example:80",
+            "ÉMILE@example.com",
+            "http://relay-b.example/",
+            "émile@example.com",
+        ),
+    ] {
+        saved_list::clear_account_anchor(now, now_email).unwrap();
+        store_under(
+            &earlier_name(typed, email),
+            &anchor(77, SALT, &list(1, &[1])),
+        );
+        assert!(
+            saved_list::salt_is_unexpected(now, now_email, &other).unwrap(),
+            "{typed}"
+        );
+        assert!(
+            !saved_list::salt_is_unexpected(now, now_email, &SALT).unwrap(),
+            "{typed}"
+        );
+        saved_list::clear_account_anchor(now, now_email).unwrap();
+        assert!(
+            !saved_list::salt_is_unexpected(now, now_email, &other).unwrap(),
+            "{typed}"
+        );
+    }
+}
+
+/// Two anchors for one account with different salts can't both be right: sign-in stops. A relay
+/// that was set up again has another account, with its own salt, and either is accepted.
+#[test]
+fn anchors_that_disagree() {
+    let _slot = tests::SESSION_SLOT.blocking_lock();
+    let (url, email) = ("https://anchors-disagree.example", "a@example.com");
+    let other = [4u8; 16];
+    saved_list::clear_account_anchor(url, email).unwrap();
+    store_under(
+        &earlier_name(&format!("{url}:443"), email),
+        &anchor(77, SALT, &list(1, &[1])),
+    );
+    store_under(
+        &earlier_name(&format!("{url}."), email),
+        &anchor(88, other, &list(1, &[1])),
+    );
+    assert!(!saved_list::salt_is_unexpected(url, email, &SALT).unwrap());
+    assert!(!saved_list::salt_is_unexpected(url, email, &other).unwrap());
+    assert!(saved_list::salt_is_unexpected(url, email, &[5; 16]).unwrap());
+    store_under(
+        &earlier_name(&format!("{url}/"), email),
+        &anchor(77, other, &list(1, &[1])),
+    );
+    assert!(saved_list::salt_is_unexpected(url, email, &SALT).unwrap());
+    saved_list::clear_account_anchor(url, email).unwrap();
+}
+
+/// A list signed for another account than the one the relay signs this device in to is not
+/// saved, because what it is compared with is looked up by that account.
+#[tokio::test]
+async fn a_list_for_another_account_is_refused_at_sign_in() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let mut elsewhere = list(1, &[1, 2]);
+    elsewhere.tenant_id = Uuid::from_u128(88);
+    let (url, relay) = serve(Relay {
+        list: Some(elsewhere),
+        ..Default::default()
+    });
+    // The dev store outlives a run, and a port can come back: start from nothing saved.
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    let _ = clear_session();
+    assert!(
+        sign_in(&url).await.is_err(),
+        "nothing saved to compare with"
+    );
+    assert!(load_session_from_store().unwrap().is_none());
+
+    // The first list of an account is signed before the relay assigns the tenant.
+    let mut first = list(0, &[2]);
+    first.tenant_id = Uuid::nil();
+    relay.lock().unwrap().list = Some(first);
+    sign_in(&url).await.unwrap();
+    clear_session().unwrap();
+
+    // Only an account's first list names no tenant.
+    let mut later = list(2, &[2]);
+    later.tenant_id = Uuid::nil();
+    relay.lock().unwrap().list = Some(later);
+    assert!(sign_in(&url).await.is_err());
+
+    // Every saved anchor of the address counts for it, also one of another tenant.
+    let (url, relay) = serve(Relay {
+        list: Some(list(3, &[1, 2])),
+        ..Default::default()
+    });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    store_under(
+        &saved_list::anchor_account_name(&url, EMAIL),
+        &anchor(88, SALT, &list(3, &[1, 2])),
+    );
+    let mut first = list(0, &[2]);
+    first.tenant_id = Uuid::nil();
+    relay.lock().unwrap().list = Some(first);
+    assert!(sign_in(&url).await.is_err());
+}
+
+/// A token renewed while a command waits for the relay is kept when the command saves.
+#[tokio::test]
+async fn a_token_renewed_meanwhile_is_kept() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    for command in ["approve", "remove"] {
+        let (url, relay) = serve(Relay {
+            list: Some(list(6, &[1, 2])),
+            devices: vec![(3, "pending")],
+            ..Default::default()
+        });
+        signed_in(&url, &list(5, &[1, 2]));
+        relay.lock().unwrap().meanwhile = Some(Box::new(|| {
+            update_session(|s| s.bearer = "renewed meanwhile".into()).unwrap();
+        }));
+        let result = match command {
+            "approve" => sync_approve_device(device_fingerprint(3)).await,
+            _ => sync_remove_device(device_fingerprint(2), PASSWORD.into()).await,
+        };
+        assert!(result.is_ok(), "{command}");
+        let s = load_session_from_store().unwrap().unwrap();
+        assert_eq!(s.bearer, "renewed meanwhile", "{command}");
+        assert_eq!(saved(&url), both(&served(&relay)), "{command}");
+    }
+    clear_session().unwrap();
+}
+
+/// Before the person takes a refused list, they see its devices: which are new, and which come
+/// back after this device saw them removed. Bringing one back is their explicit choice.
+#[tokio::test]
+async fn the_restore_prompt_shows_what_changes() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2, 3])),
+        ..Default::default()
+    });
+    signed_in(&url, &list(5, &[1, 2, 3]));
+    sync_remove_device(device_fingerprint(3), PASSWORD.into())
+        .await
+        .unwrap();
+    assert_eq!(served(&relay).counter, 6);
+
+    // Restored to before the removal, then changed: device 3 is back, 4 is new, 2 is gone.
+    relay.lock().unwrap().list = Some(list(6, &[1, 3, 4]));
+    clear_session().unwrap();
+    assert!(sign_in(&url).await.is_err());
+    let shown = sync_refused_device_list().expect("a refused list");
+    let marks: Vec<_> = shown
+        .devices
+        .iter()
+        .map(|d| (d.name.as_str(), d.mark))
+        .collect();
+    use saved_list::ServedDeviceMark::{Known, New, Removed};
+    assert_eq!(
+        marks,
+        [
+            ("Device 1", Known),
+            ("Device 3", Removed),
+            ("Device 4", New)
+        ]
+    );
+    assert_eq!(shown.missing, ["Device 2"]);
+    assert!(shown.saved_members_known && shown.brings_back_removed);
+
+    assert!(
+        sync_accept_device_list(false).is_err(),
+        "not without consent"
+    );
+    assert!(sign_in(&url).await.is_err(), "still refused");
+    sync_accept_device_list(true).unwrap();
+    sign_in(&url).await.unwrap();
+    let now = load_account_anchor(&url, EMAIL).unwrap().unwrap();
+    assert_eq!(now.roster_counter, 6);
+    // Device 3 came back by the person's choice; device 2 left this list.
+    let removed: Vec<_> = now.removed.iter().map(|d| d.label.as_str()).collect();
+    assert_eq!(removed, ["Device 2"]);
+    clear_session().unwrap();
+
+    // An anchor from an earlier version doesn't know the saved list's devices.
+    let (url, _relay) = serve(Relay {
+        list: Some(list(4, &[1, 2])),
+        ..Default::default()
+    });
+    store_under(
+        &saved_list::anchor_account_name(&url, EMAIL),
+        &anchor(77, SALT, &list(4, &[1])),
+    );
+    assert!(sign_in(&url).await.is_err());
+    let shown = sync_refused_device_list().unwrap();
+    assert!(!shown.saved_members_known && !shown.brings_back_removed);
+    assert!(shown.devices.iter().all(|d| d.mark == Known) && shown.missing.is_empty());
+}
+
+/// A relay can show the "set up again" screen whenever it likes, by serving another salt. If the
+/// person then forgets the account and signs in with the password, and the relay serves the
+/// real account with an old list, the list is still compared with the saved one and its
+/// removed devices. A relay that was really set up again has another tenant and salt, and a
+/// list past its first is taken.
+#[tokio::test]
+async fn forgetting_after_a_fake_salt_keeps_the_saved_list() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2, 3])),
+        ..Default::default()
+    });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    signed_in(&url, &list(5, &[1, 2, 3]));
+    // Device 3 was stolen and removed.
+    sync_remove_device(device_fingerprint(3), PASSWORD.into())
+        .await
+        .unwrap();
+    clear_session().unwrap();
+
+    relay.lock().unwrap().salt = Some([8; 16]);
+    let begun = sync_login_begin(url.clone(), EMAIL.into()).await.unwrap();
+    assert!(begun.salt_mismatch);
+    // "The server was set up again", then "Forget this account on this device".
+    sync_forget_account(url.clone(), EMAIL.into()).unwrap();
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.salt = None;
+        relay.list = Some(list(5, &[1, 2, 3]));
+    }
+    assert!(sign_in(&url).await.is_err(), "the old list is refused");
+    let shown = sync_refused_device_list().expect("the restore prompt");
+    let device_3 = shown.devices.iter().find(|d| d.name == "Device 3").unwrap();
+    assert_eq!(device_3.mark, saved_list::ServedDeviceMark::Removed);
+    assert!(
+        sync_accept_device_list(false).is_err(),
+        "not without consent"
+    );
+    assert!(load_session_from_store().unwrap().is_none());
+
+    // The signup list names no tenant, so the relay can give any tenant with it. The salt is
+    // still the real one, or the vault key that signed the list would not unwrap.
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.tenant = Some(99);
+        relay.list = Some(SignedRoster {
+            tenant_id: Uuid::nil(),
+            ..list(0, &[1, 3])
+        });
+    }
+    assert!(sign_in(&url).await.is_err(), "the signup list is refused");
+    assert!(load_session_from_store().unwrap().is_none());
+
+    // A relay that was really set up again: another tenant, salt and list.
+    let fresh = SignedRoster {
+        tenant_id: Uuid::from_u128(78),
+        ..list(1, &[1])
+    };
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.salt = Some([8; 16]);
+        relay.tenant = Some(78);
+        relay.list = Some(fresh.clone());
+    }
+    let begun = sync_login_begin(url.clone(), EMAIL.into()).await.unwrap();
+    assert!(
+        !begun.salt_mismatch,
+        "the forgotten salt no longer stops it"
+    );
+    sync_login_finish(PASSWORD.into()).await.unwrap();
+    let now = load_account_anchor(&url, EMAIL).unwrap().unwrap();
+    assert_eq!(
+        (now.tenant_id, now.roster_counter),
+        (Uuid::from_u128(78), 1)
+    );
+    assert!(!now.forgotten && now.removed.is_empty());
+    clear_session().unwrap();
+}
+
+async fn recover(url: &str) -> Result<SyncStatusDto, String> {
+    let code = data_encoding::BASE32_NOPAD.encode(&RECOVERY);
+    sync_recover(url.into(), EMAIL.into(), code).await
+}
+
+/// A recovery code unwraps the vault key without the salt, so a relay can answer it with any
+/// tenant and salt. After a fake salt and Forget, it still can't bring back a removed device
+/// without the restore prompt, with an unnamed first list or a list it names for another
+/// tenant. A relay that was really set up again is still taken.
+#[tokio::test]
+async fn recovery_after_forget_does_not_bring_back_a_removed_device() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2, 3])),
+        ..Default::default()
+    });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    signed_in(&url, &list(5, &[1, 2, 3]));
+    sync_remove_device(device_fingerprint(3), PASSWORD.into())
+        .await
+        .unwrap();
+    clear_session().unwrap();
+    relay.lock().unwrap().salt = Some([8; 16]);
+    assert!(
+        sync_login_begin(url.clone(), EMAIL.into())
+            .await
+            .unwrap()
+            .salt_mismatch
+    );
+    sync_forget_account(url.clone(), EMAIL.into()).unwrap();
+
+    use saved_list::ServedDeviceMark::Removed;
+    let first = SignedRoster {
+        tenant_id: Uuid::nil(),
+        ..list(0, &[1, 3])
+    };
+    let named = SignedRoster {
+        tenant_id: Uuid::from_u128(99),
+        ..list(9, &[1, 3])
+    };
+    for (name, served) in [("first list", first), ("list of tenant 99", named)] {
+        {
+            let mut relay = relay.lock().unwrap();
+            relay.tenant = Some(99);
+            relay.list = Some(served);
+        }
+        assert!(recover(&url).await.is_err(), "{name}");
+        let shown = sync_refused_device_list().expect("the restore prompt");
+        let device_3 = shown.devices.iter().find(|d| d.name == "Device 3").unwrap();
+        assert_eq!(device_3.mark, Removed, "{name}");
+        assert!(sync_accept_device_list(false).is_err(), "{name}");
+        assert!(load_session_from_store().unwrap().is_none(), "{name}");
+    }
+
+    // Really set up again: another tenant and salt, and the removed device is not on it.
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.tenant = Some(78);
+        relay.list = Some(SignedRoster {
+            tenant_id: Uuid::from_u128(78),
+            ..list(1, &[1, 4])
+        });
+    }
+    recover(&url).await.unwrap();
+    let s = load_session_from_store().unwrap().unwrap();
+    assert_eq!(s.tenant_id, Uuid::from_u128(78));
+    clear_session().unwrap();
+}
+
+/// A server set up again whose account still has its first list: that list can't show its
+/// account, so it is compared with the forgotten one and refused, and the person can take it.
+#[tokio::test]
+async fn a_new_account_still_on_its_first_list_needs_the_prompt() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2])),
+        ..Default::default()
+    });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    signed_in(&url, &list(5, &[1, 2]));
+    clear_session().unwrap();
+    sync_forget_account(url.clone(), EMAIL.into()).unwrap();
+    {
+        let mut relay = relay.lock().unwrap();
+        relay.salt = Some([8; 16]);
+        relay.tenant = Some(78);
+        relay.list = Some(SignedRoster {
+            tenant_id: Uuid::nil(),
+            ..list(0, &[1])
+        });
+    }
+    assert!(sign_in(&url).await.is_err());
+    let shown = sync_refused_device_list().unwrap();
+    assert!(!shown.brings_back_removed);
+    sync_accept_device_list(false).unwrap();
+    sign_in(&url).await.unwrap();
+    let now = load_account_anchor(&url, EMAIL).unwrap().unwrap();
+    assert_eq!(
+        (now.tenant_id, now.roster_counter),
+        (Uuid::from_u128(78), 0)
+    );
+    clear_session().unwrap();
+}
+
+/// A removed device approved again from another device: the newer list brings it back. This
+/// install saw the removal, and can't tell this from the removed device signing a list itself
+/// (it still holds the vault key), so it asks, with wording that doesn't mention a backup.
+#[tokio::test]
+async fn a_device_approved_again_is_asked_about_once() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2, 3])),
+        ..Default::default()
+    });
+    saved_list::clear_account_anchor(&url, EMAIL).unwrap();
+    signed_in(&url, &list(5, &[1, 2, 3]));
+    sync_remove_device(device_fingerprint(3), PASSWORD.into())
+        .await
+        .unwrap();
+    clear_session().unwrap();
+
+    relay.lock().unwrap().list = Some(list(7, &[1, 2, 3]));
+    let refused = sign_in(&url).await.err().expect("asked first");
+    assert_eq!(
+        refused,
+        saved_list::ListRefused::BringsBackRemoved.sentence()
+    );
+    let shown = sync_refused_device_list().unwrap();
+    assert!(shown.brings_back_removed && shown.missing.is_empty());
+    sync_accept_device_list(true).unwrap();
+    sign_in(&url).await.unwrap();
+    let now = load_account_anchor(&url, EMAIL).unwrap().unwrap();
+    assert_eq!(now.roster_counter, 7);
+    assert!(now.removed.is_empty(), "asked about once");
+    clear_session().unwrap();
+}
+
+// ----- Declining, a declined device, signing out, and the added-device notice -----
+
+/// Signed in on device 1 with `saved` as its list, its own key known.
+fn signed_in_as_one(url: &str, saved: &SignedRoster) -> Session {
+    let mut s = session(url, EMAIL, saved);
+    s.device_fingerprint = Some(device_fingerprint(1));
+    s.refresh_token = Some("r".into());
+    store_session(&s).unwrap();
+    saved_list::store_anchor(&s, Some(saved)).unwrap();
+    s
+}
+
+fn start_clean(url: &str) {
+    saved_list::clear_account_anchor(url, EMAIL).unwrap();
+    device_notices::clear_declined(url, EMAIL).unwrap();
+    let s = session(url, EMAIL, &list(0, &[]));
+    for fp in device_notices::added_devices(&s).unwrap() {
+        store_session(&s).unwrap();
+        device_notices::dismiss_added(&fp.fingerprint).unwrap();
+    }
+    device_notices::forget_relay_routes();
+}
+
+fn listed(status: &SyncStatusDto, id: u128) -> Option<&DeviceRosterEntryDto> {
+    status
+        .roster
+        .iter()
+        .find(|d| d.fingerprint == device_fingerprint(id))
+}
+
+/// Decline is offered for a waiting device only when the relay has it and the device isn't on
+/// the list this install saved.
+#[tokio::test]
+async fn decline_is_offered_only_where_it_works() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2])),
+        devices: vec![(1, "active"), (2, "pending"), (3, "pending")],
+        declines: true,
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in_as_one(&url, &list(5, &[1, 2]));
+
+    let status = sync_status().await.unwrap();
+    let three = listed(&status, 3).unwrap();
+    assert!(three.can_decline);
+    assert_eq!(three.request_id, Some(request_of(3).to_string()));
+    assert!(
+        !listed(&status, 2).unwrap().can_decline,
+        "on the saved list"
+    );
+    assert!(!listed(&status, 1).unwrap().can_decline, "not waiting");
+
+    relay.lock().unwrap().declines = false;
+    device_notices::forget_relay_routes();
+    let status = sync_status().await.unwrap();
+    assert!(!listed(&status, 3).unwrap().can_decline, "an older relay");
+    clear_session().unwrap();
+}
+
+/// A decline names the request the person saw, and a refusal says why in words.
+#[tokio::test]
+async fn decline_names_the_request_and_says_why_it_was_refused() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2])),
+        devices: vec![(1, "active"), (2, "pending"), (3, "pending")],
+        declines: true,
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in_as_one(&url, &list(5, &[1, 2]));
+
+    let refused = [
+        (
+            "request_changed",
+            "It asked again since you looked. Check the list again.",
+        ),
+        (
+            "already_approved",
+            "It was already approved on another device.",
+        ),
+        (
+            "recovering",
+            "It signed in with the recovery code, so it can't be declined.",
+        ),
+    ];
+    for (code, said) in refused {
+        relay.lock().unwrap().decline_refused = Some(code);
+        let error = sync_decline_device(device_fingerprint(3), request_of(3).to_string())
+            .await
+            .err()
+            .expect(code);
+        assert_eq!(error, said);
+    }
+    relay.lock().unwrap().decline_refused = Some("device_declined");
+    assert!(
+        sync_decline_device(device_fingerprint(3), request_of(3).to_string())
+            .await
+            .is_ok(),
+        "declined already"
+    );
+
+    relay.lock().unwrap().decline_refused = None;
+    relay.lock().unwrap().decline_calls.clear();
+    let status = sync_decline_device(device_fingerprint(3), request_of(3).to_string())
+        .await
+        .unwrap();
+    assert_eq!(
+        relay.lock().unwrap().decline_calls,
+        [(Uuid::from_u128(3), request_of(3))]
+    );
+    assert!(listed(&status, 3).is_none(), "the request is gone");
+
+    // Device 2 is on the saved list: it isn't declined, whatever the page sent.
+    relay.lock().unwrap().decline_calls.clear();
+    let error = sync_decline_device(device_fingerprint(2), request_of(2).to_string())
+        .await
+        .err()
+        .unwrap();
+    assert!(error.contains("Remove it instead"), "{error}");
+    assert!(relay.lock().unwrap().decline_calls.is_empty());
+    clear_session().unwrap();
+}
+
+/// This device's request was declined: it says so, unless its own key is on the saved list,
+/// where the relay's answer is wrong. A removal is still a removal.
+#[tokio::test]
+async fn a_declined_device_is_told_unless_its_key_is_on_the_list() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[2])),
+        devices: vec![(1, "pending"), (2, "active")],
+        declined: vec![1],
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in_as_one(&url, &list(5, &[2]));
+    let status = sync_status().await.unwrap();
+    assert!(status.declined && !status.removed);
+
+    signed_in_as_one(&url, &list(5, &[1, 2]));
+    let status = sync_status().await.unwrap();
+    assert!(!status.declined, "its own key is on the list");
+
+    relay.lock().unwrap().declined.clear();
+    relay.lock().unwrap().devices = vec![(1, "revoked"), (2, "active")];
+    let status = sync_status().await.unwrap();
+    assert!(status.removed && !status.declined);
+    clear_session().unwrap();
+}
+
+/// A device that slept through the decline learns it from the refused renewal, and keeps
+/// knowing it until it signs in again.
+#[tokio::test]
+async fn a_refused_renewal_says_declined_until_the_next_sign_in() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[2])),
+        refresh_refused: Some("unauthorized"),
+        ..Default::default()
+    });
+    start_clean(&url);
+    let s = signed_in_as_one(&url, &list(5, &[2]));
+    assert!(refresh_access_token().await.is_err());
+    assert!(
+        !device_notices::was_declined(&s).unwrap(),
+        "another refusal"
+    );
+
+    relay.lock().unwrap().refresh_refused = Some("device_declined");
+    signed_in_as_one(&url, &list(5, &[1, 2]));
+    assert!(refresh_access_token().await.is_err());
+    assert!(
+        !device_notices::was_declined(&s).unwrap(),
+        "its key is on the list"
+    );
+
+    let s = signed_in_as_one(&url, &list(5, &[2]));
+    assert!(refresh_access_token().await.is_err());
+    assert!(device_notices::was_declined(&s).unwrap());
+
+    clear_session().unwrap();
+    relay.lock().unwrap().list = Some(list(6, &[2]));
+    sign_in(&url).await.unwrap();
+    assert!(!device_notices::was_declined(&s).unwrap(), "a new request");
+    clear_session().unwrap();
+}
+
+/// Signing out ends the sign-in at the relay, and never waits for it.
+#[tokio::test]
+async fn signing_out_ends_the_sign_in_at_the_relay() {
+    let (url, relay) = serve(Relay::default());
+    let mut s = session(&url, EMAIL, &list(0, &[]));
+    s.refresh_token = Some("the token".into());
+    device_notices::sign_out_at_relay(&s);
+    for _ in 0..100 {
+        if !relay.lock().unwrap().signed_out.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(relay.lock().unwrap().signed_out, ["the token"]);
+
+    // A relay that never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    s.server_url = format!("http://{}", silent.local_addr().unwrap());
+    let started = Instant::now();
+    device_notices::sign_out_at_relay(&s);
+    assert!(started.elapsed() < Duration::from_millis(500));
+}
+
+/// A device added elsewhere is noticed once, until dismissed. Nothing is shown on a first read,
+/// for a device this one approved, or for this device itself.
+#[tokio::test]
+async fn a_device_added_elsewhere_is_noticed_once() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(6, &[1, 2, 3])),
+        ..Default::default()
+    });
+    start_clean(&url);
+    let s = signed_in_as_one(&url, &list(5, &[1, 2]));
+    device_notices::read_list().await.unwrap();
+    device_notices::read_list().await.unwrap();
+    let added = device_notices::added_devices(&s).unwrap();
+    let names: Vec<_> = added.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["Device 3"]);
+    assert_eq!(sync_status().await.unwrap().added_devices, added);
+    sync_dismiss_added_device(device_fingerprint(3)).unwrap();
+    assert!(device_notices::added_devices(&s).unwrap().is_empty());
+
+    // An anchor from before devices were saved: the first read only saves them.
+    start_clean(&url);
+    let s = signed_in_as_one(&url, &list(5, &[1]));
+    store_under(
+        &saved_list::anchor_account_name(&url, EMAIL),
+        &anchor(77, SALT, &list(5, &[1])),
+    );
+    device_notices::read_list().await.unwrap();
+    assert!(device_notices::added_devices(&s).unwrap().is_empty());
+
+    // This device approves device 4 itself.
+    relay.lock().unwrap().devices =
+        vec![(1, "active"), (2, "active"), (3, "active"), (4, "pending")];
+    sync_approve_device(device_fingerprint(4)).await.unwrap();
+    device_notices::read_list().await.unwrap();
+    assert!(device_notices::added_devices(&s).unwrap().is_empty());
+
+    // This device on a list that didn't have it.
+    start_clean(&url);
+    let s = signed_in_as_one(&url, &list(6, &[2]));
+    relay.lock().unwrap().list = Some(list(7, &[1, 2]));
+    device_notices::read_list().await.unwrap();
+    assert!(device_notices::added_devices(&s).unwrap().is_empty());
+    clear_session().unwrap();
+}
+
+#[test]
+fn the_list_is_read_at_the_start_and_every_fifteen_minutes() {
+    let mut watch = device_notices::ListWatch::new();
+    let start = Instant::now();
+    assert!(watch.due(start));
+    assert!(!watch.due(start + Duration::from_secs(60)));
+    assert!(watch.due(start + device_notices::LIST_WATCH_INTERVAL));
+}
+
+/// Taking a refused list to sign in is a new request too.
+#[tokio::test]
+async fn signing_in_with_a_refused_list_is_a_new_request() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(Relay {
+        list: Some(list(4, &[2])),
+        ..Default::default()
+    });
+    start_clean(&url);
+    let s = signed_in_as_one(&url, &list(5, &[2]));
+    device_notices::mark_declined(&s).unwrap();
+    clear_session().unwrap();
+    assert!(sign_in(&url).await.is_err(), "older than the saved list");
+    assert!(device_notices::was_declined(&s).unwrap());
+    sync_accept_device_list(false).unwrap();
+    sign_in(&url).await.unwrap();
+    assert!(!device_notices::was_declined(&s).unwrap());
+    clear_session().unwrap();
+}
+
+/// Approving a request that was declined meanwhile says so in words, and isn't retried.
+#[tokio::test]
+async fn approving_a_declined_request_says_so() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1])),
+        devices: vec![(1, "active"), (3, "pending")],
+        uploads: vec![Upload::Refused("device_declined")],
+        ..Default::default()
+    });
+    start_clean(&url);
+    signed_in_as_one(&url, &list(5, &[1]));
+    let error = sync_approve_device(device_fingerprint(3))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error, device_notices::DECLINED_ON_ANOTHER_DEVICE);
+    assert_eq!(relay.lock().unwrap().uploaded.len(), 1, "not retried");
+    clear_session().unwrap();
+}
+
+/// A device added while this one was signed out is noticed at the next sign-in, as after a
+/// password change on another device. A first sign-in on this install shows nothing.
+#[tokio::test]
+async fn a_device_added_while_signed_out_is_noticed_at_sign_in() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, relay) = serve(Relay {
+        list: Some(list(5, &[1, 2])),
+        ..Default::default()
+    });
+    start_clean(&url);
+    clear_session().unwrap();
+    sign_in(&url).await.unwrap();
+    let s = load_session().unwrap().unwrap();
+    assert!(
+        device_notices::added_devices(&s).unwrap().is_empty(),
+        "first sign-in"
+    );
+    device_notices::read_list().await.unwrap();
+
+    clear_session().unwrap();
+    relay.lock().unwrap().list = Some(list(6, &[1, 2, 3]));
+    sign_in(&url).await.unwrap();
+    let s = load_session().unwrap().unwrap();
+    let names: Vec<_> = device_notices::added_devices(&s)
+        .unwrap()
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    assert_eq!(names, ["Device 3"]);
+    clear_session().unwrap();
+}
+
+/// Forgetting the account forgets that it was declined and what it noticed.
+#[tokio::test]
+async fn forgetting_the_account_forgets_its_notices() {
+    let _slot = tests::SESSION_SLOT.lock().await;
+    let (url, _relay) = serve(Relay {
+        list: Some(list(6, &[1, 2, 3])),
+        ..Default::default()
+    });
+    start_clean(&url);
+    let s = signed_in_as_one(&url, &list(5, &[1, 2]));
+    device_notices::read_list().await.unwrap();
+    device_notices::mark_declined(&s).unwrap();
+    assert!(!device_notices::added_devices(&s).unwrap().is_empty());
+    saved_list::forget_account_anchor(&url, EMAIL).unwrap();
+    assert!(device_notices::added_devices(&s).unwrap().is_empty());
+    assert!(!device_notices::was_declined(&s).unwrap());
+    clear_session().unwrap();
+}
+
+/// A relay that stops answering doesn't hold up the sync loop: the read runs on its own, and
+/// a second one doesn't start while it does.
+#[test]
+fn the_list_read_never_holds_up_the_sync_loop() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _slot = rt.block_on(tests::SESSION_SLOT.lock());
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", silent.local_addr().unwrap());
+    signed_in_as_one(&url, &list(5, &[1, 2]));
+    let mut watch = device_notices::ListWatch::new();
+    let started = Instant::now();
+    watch.tick(&rt, started);
+    assert!(started.elapsed() < Duration::from_millis(500));
+    assert!(watch.reading());
+    // Due again, but the first read is still waiting.
+    watch.tick(&rt, started + device_notices::LIST_WATCH_INTERVAL);
+    assert!(watch.reading());
+    clear_session().unwrap();
+}
