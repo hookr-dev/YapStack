@@ -125,7 +125,7 @@ impl PairStop {
 
 const MAKE_A_NEW_CODE: &str = "Pairing stopped. Make a new code on your other computer.";
 const TIMED_OUT: &str = "Pairing took too long. Make a new code on your other computer.";
-const UNREACHABLE: &str = "Couldn't reach your sync server. Check your connection and try again.";
+const UNREACHABLE: &str = "Couldn't reach your Relay. Check your connection and try again.";
 const ACCOUNT_UNREADABLE: &str =
     "This device's account details couldn't be read. Sign out of sync and sign in again.";
 
@@ -218,7 +218,7 @@ impl Mailbox {
                     code = %relay_said(status, &body),
                     "pairing: the relay refused to open the session"
                 );
-                PairStop::new("Your sync server refused to start pairing. Try again later.")
+                PairStop::new("Your Relay refused to start pairing. Try again later.")
             }
         })
     }
@@ -257,7 +257,7 @@ impl Mailbox {
                     "pairing: the relay refused the password check"
                 );
                 return PasswordAnswer::Stop(
-                    "Your sync server refused the password check. Try again later.".to_string(),
+                    "Your Relay refused the password check. Try again later.".to_string(),
                 );
             }
             429 => {
@@ -679,7 +679,7 @@ pub(super) async fn start_trusted_at(address: RelayAddress) -> Result<TrustedPai
     }
     if !relay_offers_pairing(&session.server_url).await {
         return Err(
-            "Your sync server doesn't support pairing yet. Sign in with your password on the \
+            "Your Relay doesn't support pairing yet. Sign in with your password on the \
              new computer instead."
                 .to_string(),
         );
@@ -1239,7 +1239,7 @@ async fn put_paired_roster(session: &Session, body: &serde_json::Value) -> Resul
         _ => {
             tracing::warn!(code = %code, "pairing: the relay refused the new device list");
             Upload::Refused(PairStop::new(
-                "Your sync server refused to add the device. Try again later.",
+                "Your Relay refused to add the device. Try again later.",
             ))
         }
     })
