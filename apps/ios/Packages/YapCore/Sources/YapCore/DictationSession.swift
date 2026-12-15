@@ -42,8 +42,8 @@ public struct RecentDictation: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Where the app and the keyboard exchange dictation state in the App Group. Each file has one
-/// writer: the keyboard writes the pending request, the app writes everything else.
+/// Where the app and the keyboard exchange dictation state in the App Group. The keyboard writes
+/// the pending request and adds its own dictations to Recents; the app writes everything else.
 public struct DictationExchange: Sendable {
     public let session: SharedFile<DictationSessionState>
     public let pendingRequest: SharedFile<UUID>
@@ -88,9 +88,18 @@ public struct DictationExchange: Sendable {
     /// Replaces the text of the Recents entry from `createdAt`, as when a held dictation is
     /// rewritten later. Nothing changes when there is no such entry. The files keep whole
     /// seconds, so times match to the second.
-    public func replaceRecent(createdAt: Date, with text: String) throws {
-        guard var items = recent.read(), let index = items.firstIndex(where: { abs($0.createdAt.timeIntervalSince(createdAt)) < 1 }) else { return }
+    @discardableResult
+    public func replaceRecent(createdAt: Date, with text: String) throws -> Bool {
+        guard var items = recent.read(), let index = items.firstIndex(where: { abs($0.createdAt.timeIntervalSince(createdAt)) < 1 }) else { return false }
         items[index] = RecentDictation(text: text, createdAt: createdAt)
         try recent.write(items)
+        return true
+    }
+
+    /// Adds the dictation from `createdAt`, or replaces its text if Recents has it. The keyboard
+    /// adds a dictation when it inserts it and the app again when it saves it, so it stays one entry.
+    public func rememberOrReplace(_ text: String, createdAt: Date) throws {
+        guard try !replaceRecent(createdAt: createdAt, with: text) else { return }
+        try remember(text, now: createdAt)
     }
 }

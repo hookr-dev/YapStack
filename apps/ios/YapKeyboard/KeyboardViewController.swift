@@ -64,6 +64,13 @@ final class KeyboardViewController: UIInputViewController {
     /// Set while `viewWillAppear` restores the face, so that height change never animates.
     private var appliesLayoutInstantly = false
     private static let holdOffKey = "inKeyboardFailureHoldOff"
+    /// Set in the App Group while the keyboard dictates, so a keyboard that died mid-dictation
+    /// counts toward the hold-off at the next start.
+    private static let runMarkerKey = "inKeyboardDictationRunning"
+    /// The session state the app left unanswered, which no longer counts as a warm session.
+    private var unansweredSession = UnansweredSession()
+    /// The last dictation inserted, for Undo.
+    private var lastInserted: InsertedDictation?
     /// How long a warm session has to confirm a request before the keyboard says it isn't running.
     private static let acknowledgementWindow: Duration = .milliseconds(300)
 
@@ -107,7 +114,11 @@ final class KeyboardViewController: UIInputViewController {
 
         observers = [
             DarwinNotificationObserver(name: DictationSignal.sessionChanged) { [weak self] in
-                Task { @MainActor in self?.syncSession() }
+                Task { @MainActor in
+                    // Only the app posts this, so it is running and its session file is current.
+                    self?.unansweredSession.appAnswered()
+                    self?.syncSession()
+                }
             },
             DarwinNotificationObserver(name: DictationSignal.resultPosted) { [weak self] in
                 Task { @MainActor in self?.collectResult() }
@@ -158,6 +169,9 @@ final class KeyboardViewController: UIInputViewController {
         stopLevel()
         // The microphone never outlives the keyboard on screen, as when the screen locks. What it
         // captured is still transcribed, then handed to the next appearance (`finishHere`).
+        // Off screen, iOS may suspend and reclaim the process before that finishes, which is
+        // no crash, so the run's mark goes now.
+        if ownDictation != nil { runMarker?.end() }
         ownDictation?.stopNow()
         Task { await OtherAudioPause.shared.releaseAny("keyboard hidden") }
         holdRewrite()
@@ -725,7 +739,9 @@ final class KeyboardViewController: UIInputViewController {
         let startedPrivate = suggestionPolicy.isPrivateField
         isRouting = true
         Task { @MainActor in
-            let warm = if case .ready = exchange.session.read() { true } else { false }
+            let session = unansweredSession.live(exchange.session.read())
+            let warm = if case .ready = session { true } else { false }
+            if !warm { countUnfinishedDictation() }
             let readiness = warm ? InKeyboardReadiness.unknown : await inKeyboardReadiness()
             isRouting = false
             state.dictatesHere = readiness.blocker == nil
@@ -763,6 +779,7 @@ final class KeyboardViewController: UIInputViewController {
         state.source = .app
         state.liveText = LiveText()
         let request = DictationRequest()
+        let sessionAtTap = exchange.session.read()
         writePending(request, startedPrivate: startedPrivate, opensApp: false)
         acknowledgement = Task { @MainActor [weak self] in
             // The keyboard pauses other audio, since YapStack in the background can't.
@@ -773,6 +790,11 @@ final class KeyboardViewController: UIInputViewController {
             acknowledgement = nil
             exchange.pendingRequest.clear()
             state.phase = .failed(.appNotRunning)
+            // A killed app leaves its Ready behind. Until the app says otherwise, the next tap
+            // picks its route as if there were no session; the file stays, in case the app is
+            // only slow.
+            unansweredSession.markUnanswered(sessionAtTap)
+            updateAvailability(nil)
             await OtherAudioPause.shared.release(request.id, "app not running")
         }
     }
@@ -795,6 +817,19 @@ final class KeyboardViewController: UIInputViewController {
         return readiness
     }
 
+    private var runMarker: UnfinishedRunMarker? {
+        KeyboardPreference.shared.map { UnfinishedRunMarker(defaults: $0, key: Self.runMarkerKey) }
+    }
+
+    /// A dictation another keyboard process started and never ended: the keyboard died during it,
+    /// which counts as a failure from when it started.
+    private func countUnfinishedDictation() {
+        guard let stale = runMarker?.takeStale() else { return }
+        var holdOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey)
+        holdOff.recordFailure(at: stale.startedAt)
+        holdOff.save(to: .standard, key: Self.holdOffKey)
+    }
+
     private func dictateHere(startedPrivate: Bool) {
         suggestions.release()
         memory.sample("dictation start")
@@ -815,6 +850,7 @@ final class KeyboardViewController: UIInputViewController {
             state.phase = .finishing(elapsed: elapsed)
         }
         ownDictation = dictation
+        runMarker?.begin()
         state.source = .keyboard
         state.liveText = LiveText()
         state.clearLevels()
@@ -828,6 +864,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func finishHere(_ outcome: InKeyboardOutcome, of dictation: InKeyboardDictation, origin: DictationOrigin) {
+        runMarker?.end()
         var holdOff = FailureHoldOff.load(from: .standard, key: Self.holdOffKey)
         defer { holdOff.save(to: .standard, key: Self.holdOffKey) }
         holdOff.record(outcome)
@@ -845,6 +882,8 @@ final class KeyboardViewController: UIInputViewController {
             deliver(text, startedPrivate: origin.startedInPrivateField)
         case .noSpeech:
             state.phase = .failed(.dictation(.transcription(.noSpeech, audio: .nothingToSave)))
+        case .noWords:
+            state.phase = .failed(Self.noWordsFailure(origin))
         case let .failed(failure):
             state.phase = .failed(.inKeyboard(failure, audioSaved: !origin.startedInPrivateField))
         case .discarded:
@@ -868,10 +907,17 @@ final class KeyboardViewController: UIInputViewController {
             }
         case let .failed(failure):
             Self.failureWhileAway = .inKeyboard(failure, audioSaved: !origin.startedInPrivateField)
+        case .noWords:
+            Self.failureWhileAway = Self.noWordsFailure(origin)
         case .noSpeech, .discarded:
             return
         }
         DarwinNotificationObserver.post(DictationSignal.resultPosted)
+    }
+
+    /// Sound the recognizer found no words in. Its audio is saved unless the field was private.
+    private static func noWordsFailure(_ origin: DictationOrigin) -> KeyboardFailure {
+        .dictation(.transcription(.noSpeech, audio: origin.startedInPrivateField ? .nothingToSave : .saved))
     }
 
     private func dictateInApp(_ request: DictationRequest) {
@@ -943,7 +989,7 @@ final class KeyboardViewController: UIInputViewController {
             state.availability = .cold
             return
         }
-        let session = exchange.session.read()
+        let session = unansweredSession.live(exchange.session.read())
         updateAvailability(session)
         guard let pending = exchange.pendingRequest.read() else { return }
         guard session?.requestID == pending else {
@@ -1125,12 +1171,15 @@ final class KeyboardViewController: UIInputViewController {
         remember(rewrite.input, ai: .skipped)
     }
 
-    /// Hands the dictation to the app for the library's history. A dictation keeps its id when it
-    /// waits in the strip and is rewritten later, so it is still one row. Private fields leave no
-    /// record (`DictationRecord` refuses them).
+    /// Hands the dictation to the app for the library's history, and puts it in Recents now rather
+    /// than when the app next opens. A dictation keeps its id and time when it waits in the strip
+    /// and is rewritten later, so it is still one row and one Recents entry. Private fields leave
+    /// no record (`DictationRecord` refuses them).
     private func remember(_ input: RewriteInput, ai: AIStep) {
         guard let record = DictationRecord(input, ai: ai, fieldNowPrivate: suggestionPolicy.isPrivateField) else { return }
         try? DictationOutbox.shared()?.post(record)
+        try? exchange?.rememberOrReplace(record.output, createdAt: record.createdAt)
+        loadRecent()
         DarwinNotificationObserver.post(DictationSignal.dictationRecorded)
     }
 
@@ -1144,10 +1193,16 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: Insertion
 
+    /// Every route trims its text, so a space goes first when the cursor follows a word or
+    /// punctuation (`DictationInsertion`).
     private func insert(_ text: String, notice: AINotice? = nil) {
         TypingSuggestions.session.settle()
         run.breakRun()
-        textDocumentProxy.insertText(text)
+        let insertion = DictationInsertion(
+            text, before: textDocumentProxy.documentContextBeforeInput ?? "", separatesWords: !suggestionPolicy.isURLOrEmail
+        )
+        textDocumentProxy.insertText(insertion.inserted)
+        lastInserted = InsertedDictation(insertion, document: textDocumentProxy.documentIdentifier, edits: edits)
         state.aiNotice = notice
         state.phase = .inserted(text: text)
         dismissReceipt(after: Self.receiptDuration)
@@ -1157,16 +1212,19 @@ final class KeyboardViewController: UIInputViewController {
     /// How long "N words · Undo" stays when nothing is typed.
     private static let receiptDuration: Duration = .seconds(6)
 
-    /// Deletes only what this keyboard inserted: if the text before the cursor no longer ends with
-    /// it, the user has edited or moved, and the text stays.
+    /// Deletes only what this keyboard inserted, its leading space included. Once the user has
+    /// typed, moved or switched fields since (`InsertedDictation.mayUndo`), the text stays.
     private func undo() {
         guard case let .inserted(text) = state.phase else { return }
-        guard textDocumentProxy.documentContextBeforeInput?.hasSuffix(text) == true else {
+        guard let lastInserted, lastInserted.insertion.text == text, lastInserted.mayUndo(
+            before: textDocumentProxy.documentContextBeforeInput, document: textDocumentProxy.documentIdentifier, edits: edits
+        ) else {
             state.phase = .kept
             dismissReceipt(after: .seconds(3))
             return
         }
-        for _ in text { textDocumentProxy.deleteBackward() }
+        self.lastInserted = nil
+        for _ in lastInserted.insertion.inserted { textDocumentProxy.deleteBackward() }
         state.play(.undone)
         state.phase = .undone(text: text)
         dismissReceipt(after: Self.receiptDuration)

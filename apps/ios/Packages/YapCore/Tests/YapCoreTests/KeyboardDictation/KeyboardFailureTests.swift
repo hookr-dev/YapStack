@@ -32,7 +32,8 @@ struct KeyboardFailureTests {
     @Test func anUnavailableMicrophoneOpensTheAppToDictateThere() {
         let failure = KeyboardFailure.dictation(.microphoneUnavailable)
         #expect(failure.stripLabel == "Mic unavailable")
-        #expect(failure.sentence == "YapStack couldn't use the microphone. Dictate in YapStack instead.")
+        #expect(failure.sentence == "Couldn't use the microphone. Open YapStack to dictate.")
+        #expect(KeyboardFailure.inKeyboard(.microphone, audioSaved: false).sentence == "The keyboard couldn't use the microphone. Open YapStack to dictate.")
         #expect(failure.action == .dictateInApp)
     }
 
@@ -64,6 +65,17 @@ struct KeyboardFailureTests {
         #expect(failure.stripLabel == "Needs microphone")
         #expect(failure.sentence == "The keyboard needs microphone access. Open YapStack to dictate there.")
         #expect(failure.action == .dictateInApp)
+    }
+
+    @Test func soundWithoutWordsDoesNotClaimThereWasNoSpeech() {
+        let failure = KeyboardFailure.dictation(.transcription(.noSpeech, audio: .saved))
+        #expect(failure.stripLabel == "No words found")
+        #expect(failure.sentence == "Couldn't make out any words. The audio is saved in YapStack.")
+        #expect(failure.action == .openApp)
+    }
+
+    @Test(arguments: every) func namesTheProductAtMostOnce(_ failure: KeyboardFailure) {
+        #expect(failure.sentence.components(separatedBy: "YapStack").count <= 2, "\(failure.sentence)")
     }
 
     @Test func theHoldOffReadsAsTemporary() {
