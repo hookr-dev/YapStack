@@ -88,6 +88,31 @@ struct AISettingsTests {
         #expect(refreshed.checkFailure == "Couldn't list models from 127.0.0.1:\(server.port).")
     }
 
+    @Test func aKeyTheKeychainWontReadIsNotCalledRejected() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/models", .json(#"{"data":[{"id":"gpt-5.4-mini"}]}"#))
+        let failing = FailingKeyStore(status: errSecInteractionNotAllowed)
+        let ai = AISettings(configFile: nil, slotsFile: nil, keys: failing, onDeviceReason: { nil })
+        let provider = AIProvider(id: "p", kind: .openai, label: "OpenAI", baseURL: server.baseURL)
+        ai.seed(AIConfig(providers: [provider]))
+
+        await ai.refresh("p")
+
+        let checked = try #require(ai.config.provider(id: "p"))
+        #expect(checked.checkFailure == "Couldn't read OpenAI's key from the Keychain (\(errSecInteractionNotAllowed)).")
+        #expect(server.requests.isEmpty)
+    }
+
+    @Test func aKeyTheKeychainWontDeleteKeepsTheProvider() throws {
+        let ai = AISettings(configFile: nil, slotsFile: nil, keys: FailingKeyStore(status: errSecInteractionNotAllowed))
+        ai.seed(AIConfig(providers: [AIProvider(id: "p", kind: .openai, label: "OpenAI", baseURL: "https://api.openai.com/v1")]))
+
+        #expect(throws: KeychainError(status: errSecInteractionNotAllowed)) { try ai.remove("p") }
+        #expect(ai.config.provider(id: "p") != nil)
+    }
+
     private func waitForChecks(_ ai: AISettings) async {
         for provider in ai.config.providers where ai.checking.contains(provider.id) { await ai.refresh(provider.id) }
     }
@@ -238,7 +263,7 @@ struct AISettingsTests {
         ai.setSlotModel("3", .inherit)
         #expect(ai.uses(of: provider) == ["Default model"])
 
-        ai.remove("p")
+        try ai.remove("p")
 
         #expect(try keys.key(for: "p") == nil)
         #expect(ai.config.defaultModel == ref)
@@ -359,4 +384,13 @@ struct ProviderKeychainTests {
         try store.removeKey(for: "p")
         #expect(try store.key(for: "p") == nil)
     }
+}
+
+/// A Keychain that refuses every read and delete, as a locked or misconfigured one does.
+private struct FailingKeyStore: ProviderKeyStore {
+    let status: OSStatus
+
+    func key(for providerID: String) throws(KeychainError) -> String? { throw KeychainError(status: status) }
+    func setKey(_ key: String, for providerID: String) throws(KeychainError) { throw KeychainError(status: status) }
+    func removeKey(for providerID: String) throws(KeychainError) { throw KeychainError(status: status) }
 }

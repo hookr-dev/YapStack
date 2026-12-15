@@ -86,7 +86,6 @@ struct YapStackApp: App {
                     length: sessionLength,
                     isListening: router.dictation.state?.requestID != nil
                 ) { self.coach = nil }
-                .presentationDetents([.height(DictationReadyCoach.height(for: coach))])
                 .presentationBackground(.canvas)
                 .presentationDragIndicator(coach == .full ? .visible : .hidden)
             }

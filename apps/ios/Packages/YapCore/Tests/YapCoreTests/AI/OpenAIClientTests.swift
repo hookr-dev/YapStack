@@ -185,6 +185,35 @@ struct OpenAIClientTests {
         }
     }
 
+    /// Gemini answers a revoked key with 400, as it does when listing models.
+    @Test func aRevokedGeminiKeyIsRejectedNotAServerError() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/chat/completions", .json(
+            #"[{"error":{"code":400,"message":"API key expired. Please renew the API key.","status":"INVALID_ARGUMENT"}}]"#, status: 400
+        ))
+        let provider = AIProvider(kind: .gemini, label: "Gemini", baseURL: server.baseURL)
+
+        await #expect(throws: AIRequestFailure.keyRejected) {
+            try await client.complete(provider: provider, key: "k", model: "m", instructions: "i", text: "t")
+        }
+    }
+
+    @Test func aServerErrorCarriesTheServersExplanation() async throws {
+        let server = try StubHTTPServer()
+        try await server.start()
+        defer { server.stop() }
+        server.route("/v1/chat/completions", .json(#"{"error":{"message":"Context length exceeded","type":"invalid_request_error"}}"#, status: 400))
+        let provider = AIProvider(kind: .openai, label: "OpenAI", baseURL: server.baseURL)
+
+        await #expect(throws: AIRequestFailure.server(status: 400, message: "Context length exceeded")) {
+            try await client.complete(provider: provider, key: "k", model: "m", instructions: "i", text: "t")
+        }
+        #expect(AIRequestFailure.server(status: 400, message: "Context length exceeded").message
+            == "The AI server returned an error (400): Context length exceeded")
+    }
+
     @Test func anEmptyAnswerIsAFailure() async throws {
         let server = try StubHTTPServer()
         try await server.start()

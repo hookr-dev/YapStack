@@ -15,11 +15,30 @@ struct DictationReadyCoach: View {
 
     static let counter = ShowingCounter(key: "dictationReadyCoachShowings", fullShowings: 3)
 
+    /// The content's own height, measured, so the sheet fits it at every text size.
+    @State private var contentHeight: CGFloat?
+    @State private var bottomInset: CGFloat = 0
+
+    /// Sized to its content so it sits low and leaves the app visible above it. At large text
+    /// sizes the sheet stops at the system's limit and the content scrolls.
     var body: some View {
-        switch detail {
-        case .full: full
-        case .compact: compact
+        ScrollView {
+            Group {
+                switch detail {
+                case .full: full
+                case .compact: compact
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
+        .presentationDetents([.height(sheetHeight)])
+    }
+
+    private var sheetHeight: CGFloat {
+        guard let contentHeight else { return detail == .full ? 470 : 112 }
+        return contentHeight + bottomInset
     }
 
     private var full: some View {
@@ -45,7 +64,6 @@ struct DictationReadyCoach: View {
                 .buttonStyle(FillCapsuleStyle())
                 .frame(maxWidth: .infinity)
         }
-        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 24)
         .padding(.bottom, 8)
     }
@@ -73,6 +91,7 @@ struct DictationReadyCoach: View {
         }
         .padding(.leading, 20)
         .padding(.trailing, 10)
+        .padding(.vertical, 12)
     }
 
     private var statusLine: String {
@@ -98,11 +117,6 @@ struct DictationReadyCoach: View {
     /// "15 minutes", "1 hour".
     static func spoken(_ duration: TimeInterval) -> String {
         Duration.seconds(duration).formatted(.units(allowed: [.hours, .minutes], width: .wide))
-    }
-
-    /// The sheet height for each detail, so it sits low and leaves the app visible above it.
-    static func height(for detail: ShowingCounter.Detail) -> CGFloat {
-        detail == .full ? 470 : 112
     }
 }
 

@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import os
 import UIKit
 import YapCore
 import YapLibrary
@@ -19,20 +20,20 @@ struct ActiveCapture: Identifiable {
     var id: UUID { recording.id }
 }
 
-enum CaptureProblem: String, Identifiable {
+enum CaptureProblem: Identifiable, Equatable {
     case microphoneDenied
     case recorderFailed
     case storageFailed
-    case libraryFailed
+    case library(LibraryFailure)
 
-    var id: String { rawValue }
+    var id: String { "\(title) \(message)" }
 
     var title: String {
         switch self {
         case .microphoneDenied: "Microphone access is off"
         case .recorderFailed: "Couldn't start recording"
         case .storageFailed: "Couldn't save the recording list"
-        case .libraryFailed: "Couldn't open your library"
+        case let .library(failure): failure.title
         }
     }
 
@@ -41,9 +42,52 @@ enum CaptureProblem: String, Identifiable {
         case .microphoneDenied: "Allow YapStack to use the microphone in Settings, then try again."
         case .recorderFailed: "Another app may be using the microphone. Try again in a moment."
         case .storageFailed: "Your audio is still on this iPhone. Free some space, then reopen YapStack."
-        case .libraryFailed: "Your recordings and transcripts are still on this iPhone. Free some space, then reopen YapStack."
+        case let .library(failure): failure.message
         }
     }
+}
+
+/// Why the library database failed, sorted into what the user can do about it. The database's
+/// own words go to the log, not the screen.
+enum LibraryFailure: Error, Equatable {
+    /// A newer version of YapStack saved the library.
+    case newerVersion
+    case storageFull
+    case other
+
+    init(_ error: any Error) {
+        let detail = if case let LibraryError.Failed(message) = error { message } else { String(describing: error) }
+        Logger(subsystem: "dev.yapstack.app", category: "library").error("\(detail, privacy: .public)")
+        self = if detail.contains("newer than this version") {
+            .newerVersion
+        } else if detail.localizedCaseInsensitiveContains("disk is full") || detail.localizedCaseInsensitiveContains("no space left") {
+            .storageFull
+        } else {
+            .other
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .newerVersion: "Update YapStack"
+        case .storageFull: "iPhone storage is full"
+        case .other: "Something went wrong with your library"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .newerVersion: "A newer version of YapStack saved your library. Update YapStack to open it."
+        case .storageFull: "Your recordings and transcripts are still on this iPhone. Free some space, then reopen YapStack."
+        case .other: "Your recordings and transcripts are still on this iPhone. Reopen YapStack to try again."
+        }
+    }
+}
+
+/// What a library search found, and why it found nothing in the library when that failed.
+struct LibrarySearch {
+    var matches: [(item: LibraryEntry, snippet: String?)]
+    var failure: LibraryFailure?
 }
 
 /// The on-device speech model's download, which the user starts after seeing its size and host.
@@ -100,6 +144,8 @@ final class CaptureModel {
     let journal: RecordingJournal
     /// Nil when the database couldn't open; transcripts then stay in the index until it can.
     let library: LibraryStore?
+    /// Why the database couldn't open, when `library` is nil.
+    private(set) var libraryOpenFailure: LibraryFailure?
 
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var saveTimer: Timer?
@@ -111,7 +157,11 @@ final class CaptureModel {
     @ObservationIgnored private var isStarting = false
     @ObservationIgnored private var transcriptionQueue: [Recording.ID] = []
     @ObservationIgnored private var isDrainingQueue = false
-    private let notice = InterruptionNotice()
+    @ObservationIgnored private let watch: InterruptionWatch
+    @ObservationIgnored private let backgroundTime: any BackgroundTime
+    /// Recordings whose transcription failed after iOS took the app's background time: they run
+    /// again when the app is back on screen.
+    @ObservationIgnored private var awaitingForeground: [Recording.ID] = []
     @ObservationIgnored private var activity = CaptureActivity()
     /// Stopped recordings whose Live Activity waits for the transcript.
     @ObservationIgnored private var savedActivities: [Recording.ID: CaptureActivity] = [:]
@@ -123,21 +173,38 @@ final class CaptureModel {
     private static let saveTickInterval: TimeInterval = 15
     static let silentLevels = [Double](repeating: 0, count: 32)
 
-    init(directory: URL, databaseURL: URL, speechInstaller: ModelInstaller, transcription: TranscriptionScheduler) {
+    init(
+        directory: URL, databaseURL: URL, speechInstaller: ModelInstaller, transcription: TranscriptionScheduler,
+        notice: any RecordingNotice = InterruptionNotice(), backgroundTime: any BackgroundTime = SystemBackgroundTime()
+    ) {
         store = RecordingStore(directory: directory)
         journal = RecordingJournal(directory: directory)
-        library = try? LibraryStore(databaseURL: databaseURL, recordings: store)
+        var openFailure: LibraryFailure?
+        do {
+            library = try LibraryStore(databaseURL: databaseURL, recordings: store)
+        } catch {
+            library = nil
+            openFailure = LibraryFailure(error)
+        }
         self.speechInstaller = speechInstaller
         self.transcription = transcription
+        self.backgroundTime = backgroundTime
         speechModel = speechInstaller.isInstalled ? .ready : .notDownloaded
-        notice.withdraw()
+        watch = InterruptionWatch(notice: notice)
+        // A fresh process holds no microphone, so nothing is recording: clear what a previous one
+        // left behind, as `CaptureActivity.endLeftovers()` does for its Live Activity.
+        watch.recorderStopped()
+        MeetingControl.isRecording = false
+        libraryOpenFailure = openFailure
         dictationObserver = DarwinNotificationObserver(name: DictationSignal.dictationRecorded) { [weak self] in
             Task { @MainActor in self?.reloadLibrary() }
         }
+        var retries: [Recording] = []
         do {
             for var recording in try store.recoverInterrupted() {
                 guard recording.state == .interrupted else {
                     log(.transcriptionFailed(.appClosed), recording.id)
+                    if recording.retriesAtLaunch { retries.append(recording) }
                     continue
                 }
                 log(.foundAfterUnexpectedExit, recording.id)
@@ -150,10 +217,16 @@ final class CaptureModel {
         } catch {
             problem = .storageFailed
         }
-        if library == nil { problem = .libraryFailed }
+        if let libraryOpenFailure { problem = .library(libraryOpenFailure) }
         // The first launch with the database moves every finished transcript out of the index;
         // later launches finish any move a previous run was stopped in.
         moveTranscribedIntoLibrary()
+        // iOS may have stopped the app mid-transcript in the background; try each such recording
+        // once more. One that closes the app again stays failed.
+        for var recording in retries {
+            recording.retriedAtLaunch = true
+            enqueueTranscription(recording)
+        }
         _ = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -161,10 +234,17 @@ final class CaptureModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.releaseSpeechModel() }
         }
+        _ = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.becameActive() }
+        }
     }
 
     func authorizeNotices() async {
-        await notice.authorize()
+        await InterruptionNotice().authorize()
     }
 
     var elapsed: TimeInterval { recorder?.currentTime ?? 0 }
@@ -215,7 +295,7 @@ final class CaptureModel {
         activity.start(kind: kind.activityKind, startedAt: recording.startedAt, phase: .live(since: Date()))
         MeetingControl.isRecording = kind == .meeting
         observeInterruptions()
-        notice.arm()
+        watch.recorderRunning()
         saveTimer = Timer.scheduledTimer(withTimeInterval: Self.saveTickInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.saveTick() }
         }
@@ -231,6 +311,7 @@ final class CaptureModel {
         guard let recorder, capture?.pause == nil else { return }
         recorder.pause()
         capture?.pause = .user
+        watch.recorderStopped()
         activity.update(.paused(elapsed: elapsed))
         log(.pausedByUser, capture?.recording.id)
         play(.pauseToggled)
@@ -253,6 +334,7 @@ final class CaptureModel {
         }
         interruptionBegan = nil
         capture?.pause = nil
+        watch.recorderRunning()
         envelope = LevelEnvelope()
         activity.update(.live(since: Date().addingTimeInterval(-elapsed)))
         log(.resumed, capture?.recording.id)
@@ -316,6 +398,8 @@ final class CaptureModel {
     }
 
     func transcribeAgain(_ recording: Recording) {
+        var recording = recording
+        recording.retriedAtLaunch = false
         enqueueTranscription(recording)
     }
 
@@ -326,6 +410,10 @@ final class CaptureModel {
         case .notDownloaded, .downloadFailed: break
         }
         speechModel = .downloading(fraction: 0)
+        // Leaving the app gives the download iOS's short background time; past that it pauses,
+        // and trying again continues it.
+        let grant = backgroundTime.begin("Download speech model") {}
+        defer { grant.end() }
         do {
             try await speechInstaller.install { fraction in
                 Task { @MainActor [weak self] in
@@ -365,7 +453,7 @@ final class CaptureModel {
         do {
             try library?.setPinned(isPinned, sessionID: item.id)
         } catch {
-            problem = .libraryFailed
+            problem = .library(LibraryFailure(error))
         }
         reloadLibrary()
     }
@@ -378,7 +466,7 @@ final class CaptureModel {
         do {
             try library?.delete(sessionID: item.id)
         } catch {
-            problem = .libraryFailed
+            problem = .library(LibraryFailure(error))
         }
         reloadLibrary()
     }
@@ -392,13 +480,24 @@ final class CaptureModel {
     }
 
     /// Full-text search over the library, plus a plain match over recordings not in it yet. Each
-    /// match carries the words around it.
-    func search(_ query: String) async -> [(item: LibraryEntry, snippet: String?)] {
+    /// match carries the words around it. A failed library search keeps the plain matches and
+    /// says why the rest are missing.
+    func search(_ query: String) async -> LibrarySearch {
         let pending = LibrarySections.pendingMatches(items, query: query).map { (item: $0, snippet: String?.none) }
-        guard let library else { return pending }
-        let matches = await Task.detached { try? library.search(query) }.value ?? []
-        let byID = Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return pending + matches.compactMap { match in byID[match.sessionId].map { (item: $0, snippet: match.snippet) } }
+        guard let library else { return LibrarySearch(matches: pending, failure: libraryOpenFailure ?? .other) }
+        let found: Result<[SearchMatch], LibraryFailure> = await Task.detached {
+            do { return .success(try library.search(query)) } catch { return .failure(LibraryFailure(error)) }
+        }.value
+        switch found {
+        case let .success(matches):
+            let byID = Dictionary(saved.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return LibrarySearch(
+                matches: pending + matches.compactMap { match in byID[match.sessionId].map { (item: $0, snippet: match.snippet) } },
+                failure: nil
+            )
+        case let .failure(failure):
+            return LibrarySearch(matches: pending, failure: failure)
+        }
     }
 
     func journalEntries() -> [JournalEntry] {
@@ -425,12 +524,27 @@ final class CaptureModel {
         }
     }
 
+    /// Runs under a background-time grant, so leaving the app doesn't stop a short transcript.
+    /// When iOS takes the time back first, the Live Activity says to open the app, and a
+    /// transcript that fails because of it runs again once the app is back on screen.
     private func transcribe(_ recording: Recording) async {
+        let expiry = Expiry()
+        let grant = backgroundTime.begin("Transcribe recording") { [weak self] in
+            expiry.happened = true
+            self?.ranOutOfBackgroundTime()
+        }
+        defer { grant.end() }
         let state: RecordingState
         do {
             state = .transcribed(text: try await transcription.transcribe(audioAt: store.audioURL(for: recording), lane: .backlog))
             log(.transcribed, recording.id)
         } catch {
+            if expiry.happened, error != .speechModelMissing, recordings.contains(where: { $0.id == recording.id }) {
+                // Still `transcribing` in the index: a launch retries it if iOS ends the app first.
+                awaitingForeground.append(recording.id)
+                if UIApplication.shared.applicationState == .active { becameActive() }
+                return
+            }
             state = .transcriptionFailed(error)
             log(.transcriptionFailed(error), recording.id)
             if error != .speechModelMissing { play(.failed) }
@@ -447,6 +561,26 @@ final class CaptureModel {
         )
     }
 
+    /// Set when iOS took back the background time a transcription held.
+    private final class Expiry {
+        var happened = false
+    }
+
+    private func ranOutOfBackgroundTime() {
+        for activity in savedActivities.values { activity.markStale() }
+    }
+
+    /// Back on screen: the waiting cards say "Transcribing" again, and what iOS stopped runs again.
+    func becameActive() {
+        for activity in savedActivities.values { activity.refresh() }
+        let waiting = awaitingForeground
+        awaitingForeground = []
+        for id in waiting {
+            guard let recording = recordings.first(where: { $0.id == id }) else { continue }
+            enqueueTranscription(recording)
+        }
+    }
+
     private func releaseSpeechModel() {
         Task {
             guard await transcription.unloadIfIdle() else { return }
@@ -459,7 +593,7 @@ final class CaptureModel {
         recording.duration = recorder.currentTime
         capture?.recording = recording
         save(recording)
-        notice.arm()
+        watch.tick()
     }
 
     /// Feeds the recorder's average power, an RMS level in dBFS, through the shared envelope.
@@ -488,7 +622,7 @@ final class CaptureModel {
             NotificationCenter.default.removeObserver(interruptionObserver)
         }
         interruptionObserver = nil
-        notice.withdraw()
+        watch.recorderStopped()
         MeetingControl.isRecording = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         recorder = nil
@@ -515,6 +649,7 @@ final class CaptureModel {
         case .pause:
             interruptionBegan = (elapsed, Date())
             capture?.pause = .interruption
+            watch.recorderStopped()
             activity.update(.paused(elapsed: elapsed))
             log(.pausedByInterruption, capture?.recording.id)
             play(.interrupted)
@@ -540,7 +675,7 @@ final class CaptureModel {
         do {
             try library.save(recording)
         } catch {
-            problem = .libraryFailed
+            problem = .library(LibraryFailure(error))
             return false
         }
         recordings = (try? store.load()) ?? recordings.filter { $0.id != recording.id }
@@ -553,7 +688,7 @@ final class CaptureModel {
         do {
             try library.importTranscribed()
         } catch {
-            problem = .libraryFailed
+            problem = .library(LibraryFailure(error))
         }
         recordings = (try? store.load()) ?? recordings
         reloadLibrary()
@@ -562,7 +697,7 @@ final class CaptureModel {
     /// Creates a typed note and returns its id, or nil when the library couldn't take it.
     func createTypedNote() -> LibraryEntry.ID? {
         guard let library else {
-            problem = .libraryFailed
+            problem = .library(libraryOpenFailure ?? .other)
             return nil
         }
         do {
@@ -570,7 +705,7 @@ final class CaptureModel {
             reloadLibrary()
             return id
         } catch {
-            problem = .libraryFailed
+            problem = .library(LibraryFailure(error))
             return nil
         }
     }
@@ -579,7 +714,7 @@ final class CaptureModel {
         do {
             try library?.rename(sessionID: item.id, to: title)
         } catch {
-            problem = .libraryFailed
+            problem = .library(LibraryFailure(error))
         }
         reloadLibrary()
     }
@@ -592,7 +727,7 @@ final class CaptureModel {
             saved = try library.items()
             dictations = try library.dictations()
         } catch {
-            problem = .libraryFailed
+            problem = .library(LibraryFailure(error))
         }
     }
 
@@ -622,7 +757,7 @@ final class CaptureModel {
         do {
             try library?.deleteDictation(id)
         } catch {
-            problem = .libraryFailed
+            problem = .library(LibraryFailure(error))
         }
         reloadLibrary()
     }

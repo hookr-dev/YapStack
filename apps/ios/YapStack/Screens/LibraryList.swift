@@ -49,6 +49,8 @@ struct LibraryList: View {
     @State private var query = ""
     /// Nil until the current query's search returns.
     @State private var results: [(item: LibraryEntry, snippet: String?)]?
+    /// Why the current query's library search failed.
+    @State private var searchFailure: LibraryFailure?
     @State private var pendingDelete: LibraryEntry?
 
     private var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -67,6 +69,7 @@ struct LibraryList: View {
         .task(id: SearchKey(query: query, items: items)) {
             guard isSearching else {
                 results = nil
+                searchFailure = nil
                 return
             }
             // Typing settles before the search runs.
@@ -74,7 +77,8 @@ struct LibraryList: View {
             guard !Task.isCancelled else { return }
             let found = await model.search(query)
             guard !Task.isCancelled else { return }
-            results = found
+            results = found.matches
+            searchFailure = found.failure
         }
         #if DEBUG
         .task {
@@ -111,6 +115,15 @@ struct LibraryList: View {
                items.contains(where: { $0.pendingRecording?.state == .transcriptionFailed(.speechModelMissing) }) {
                 SpeechModelRow()
                     .listRowInsets(EdgeInsets(top: 20, leading: 16, bottom: 4, trailing: 16))
+                    .listRowSeparator(.hidden)
+            }
+
+            // With matches from recordings not in the library yet, say why the rest are missing.
+            if isSearching, let searchFailure, !sections.isEmpty {
+                Label("Search isn't working. \(searchFailure.message)", systemImage: "exclamationmark.circle")
+                    .font(.footnote)
+                    .foregroundStyle(.failure)
+                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 4, trailing: 16))
                     .listRowSeparator(.hidden)
             }
 
@@ -165,6 +178,12 @@ struct LibraryList: View {
                     Text(filter.emptyTitle)
                         .font(.subheadline)
                         .foregroundStyle(.inkSecondary)
+                } else if let searchFailure {
+                    ContentUnavailableView(
+                        "Search isn't working",
+                        systemImage: "exclamationmark.magnifyingglass",
+                        description: Text(searchFailure.message)
+                    )
                 } else if results != nil {
                     ContentUnavailableView.search(text: query)
                 }
