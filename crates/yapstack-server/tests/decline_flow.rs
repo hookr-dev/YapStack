@@ -764,7 +764,6 @@ async fn declines_are_advertised_and_rate_limited() {
     let a = Account::with(setup_with("push_per_minute = 2\n").await).await;
     let (_, v) = send(&a.app, "GET", "/sync/info", None, None).await;
     assert_eq!(v["decline"], 1);
-    assert!(v.get("pairing").is_none());
 
     let id = Uuid::new_v4();
     for expected in [

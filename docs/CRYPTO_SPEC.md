@@ -1914,8 +1914,9 @@ SHA-256 of the canonical bytes (§7.2) of the list in the same upload.
   families. In every commit order, the tests check the permission, the token family, the
   device's status and what an issued access token can still do, each on its own. `POST /pair/session`, an upload with `paired_device` and `pair/finish` all lock
   the user row first, and check the caller's sign-in, the permission and the device's status
-  only after that. Removal takes no user lock, so `pair/session` and `pair/finish` lock the
-  device row before the permission row. So a password change or a sign-out either commits before the check, which
+  only after that. Every roster upload, a removal too, takes the user row `FOR SHARE` first.
+  `pair/session` and `pair/finish` lock the device row before the permission row, the order
+  a removal and a sign-out use when they end a permission. So a password change or a sign-out either commits before the check, which
   then fails, or waits until the row is written and then deletes it. Password change and recovery get a small fix to follow
   the same order. Locking only the device row is not enough: a sign-in or an enrolment could
   then survive a password change that runs at the same moment.

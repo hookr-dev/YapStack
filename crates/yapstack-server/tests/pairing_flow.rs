@@ -491,6 +491,50 @@ impl Account {
         (id, tokens)
     }
 
+    /// The request id the device list shows for `device` now.
+    async fn request_of(&self, device: Uuid) -> Value {
+        let (status, list) = self
+            .r()
+            .call(
+                "GET",
+                "/devices",
+                Some(access(&self.tokens)),
+                None,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        list["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["client_id"] == json!(device))
+            .unwrap()["request_id"]
+            .clone()
+    }
+
+    /// `decliner` declines `request` of `device` (CRYPTO_SPEC §15.10).
+    async fn decline(&self, decliner: &Value, device: Uuid, request: Value) -> (StatusCode, Value) {
+        let body = json!({ "client_id": device, "request_id": request });
+        self.r()
+            .call(
+                "POST",
+                "/devices/decline",
+                Some(access(decliner)),
+                None,
+                body,
+            )
+            .await
+    }
+
+    async fn is_declined(&self, device: Uuid) -> bool {
+        sqlx::query_scalar("SELECT declined_at IS NOT NULL FROM devices WHERE client_id = $1")
+            .bind(device)
+            .fetch_one(&self.r().owner)
+            .await
+            .unwrap()
+    }
+
     async fn recover(&self, device: Uuid) -> StatusCode {
         let (_, v) = self
             .r()
@@ -562,6 +606,7 @@ async fn hold(
     (tx, pid)
 }
 
+const ROSTER: &str = "SELECT 1 FROM device_roster WHERE workspace_id = $1 FOR UPDATE";
 const USER_OF: &str =
     "SELECT 1 FROM users WHERE id = (SELECT user_id FROM devices WHERE client_id = $1) FOR UPDATE";
 const DEVICE: &str = "SELECT 1 FROM devices WHERE client_id = $1 FOR UPDATE";
@@ -592,12 +637,6 @@ macro_rules! in_order {
 async fn a_device_paired_from_an_approved_one_signs_in_once() {
     let r = Relay::new().await;
     let a = r.signup().await;
-    let (_, info) = r.call("GET", "/sync/info", None, None, Value::Null).await;
-    assert!(
-        info.get("pairing").is_none(),
-        "not offered until pairing is turned on"
-    );
-
     let n = Uuid::new_v4();
     let p = Pairing::new();
     assert_eq!(a.open(&a.tokens, &p).await, StatusCode::OK);
@@ -620,6 +659,48 @@ async fn a_device_paired_from_an_approved_one_signs_in_once() {
     // Once.
     assert_eq!(a.finish(n, &p).await.0, StatusCode::UNAUTHORIZED);
     assert!(r.rows(a.tenant).await.is_empty());
+}
+
+/// What the app reads (`sync_pairing_offered`): `pairing` at the top level of `/sync/info`, a
+/// number of at least 1. The whole answer is pinned, so a renamed or moved field fails here.
+/// Needs no database.
+#[tokio::test]
+async fn sync_info_offers_pairing_as_the_app_reads_it() {
+    let url = "postgres://nobody@127.0.0.1:1/none";
+    let config = Config::from_toml_str(&format!(
+        "database_url = \"{url}\"\njwt_secret = \"{SECRET}\"\n\
+         server_pepper = \"a-test-pepper-of-a-realistic-length\"\n"
+    ))
+    .unwrap();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy(url)
+        .unwrap();
+    let st = AppState::new(pool, config);
+    let request = Request::builder()
+        .uri("/sync/info")
+        .body(Body::empty())
+        .unwrap();
+    let resp = build_router(st.clone()).oneshot(request).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let info: Value = serde_json::from_slice(&bytes).unwrap();
+    let s = &st.config.sync;
+    assert_eq!(
+        info,
+        json!({
+            "protocol_version": s.protocol_version,
+            "min_client_version": s.min_client_version,
+            "engine_version": s.engine_version,
+            "sign_out": 1,
+            "decline": 1,
+            "pairing": 1,
+        })
+    );
+    let offered = info
+        .get("pairing")
+        .and_then(Value::as_u64)
+        .is_some_and(|v| v >= 1);
+    assert!(offered);
 }
 
 /// The relay computes the list's bytes itself, and takes the counter, epoch and members from
@@ -959,6 +1040,118 @@ async fn two_sign_ins_at_once_give_one_device_one_set_of_tokens() {
             .await
             .unwrap();
     assert_eq!(families, 1);
+}
+
+// ------------------------------------------------------------------------ pairing and Decline
+
+/// PC23: a declined device can be paired, which clears the decline, and an ordinary approval
+/// of a third device afterwards succeeds. An ordinary approval of the declined one is refused.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_declined_device_can_be_paired_and_later_approvals_still_work() {
+    let r = Relay::new().await;
+    let a = r.signup().await;
+    let n = Uuid::new_v4();
+    let waiting = a.sign_in(n).await;
+    let request = a.request_of(n).await;
+    let (status, v) = a.decline(&a.tokens, n, request).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert!(a.is_declined(n).await);
+    assert_eq!(a.renew(&waiting).await, StatusCode::UNAUTHORIZED);
+
+    let list = a.next_list(&[n]).await;
+    let approval = json!({
+        "device_list": serde_json::to_value(&list).unwrap(),
+        "signature": B64.encode([5u8; 64]), "counter": list.counter, "vault_key_epoch": 0,
+        "active_devices": list.devices.iter().map(|d| d.client_id).collect::<Vec<_>>()
+    });
+    let (status, v) = a.put(&a.tokens, approval).await;
+    assert_eq!(
+        (status, &v["code"]),
+        (StatusCode::CONFLICT, &json!("device_declined"))
+    );
+
+    a.pair(n).await;
+    assert_eq!(r.status(n).await.as_deref(), Some("active"));
+    assert!(!a.is_declined(n).await);
+    // Approves a third device the ordinary way, and checks that it worked.
+    a.second_device().await;
+}
+
+/// A decline and the pairing upload for the same waiting device, in both orders (§15.10). Both
+/// take the roster row first, so one waits for the other. A decline that commits first doesn't
+/// stop the pairing, which may add a declined device; one that comes second finds the device
+/// approved. Either way N is added once, its row and the list agree, and its sign-in works.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_decline_during_the_enrolment_leaves_the_device_added() {
+    for decline_first in [true, false] {
+        let r = Relay::new().await;
+        let a = r.signup().await;
+        let n = Uuid::new_v4();
+        let waiting = a.sign_in(n).await;
+        let request = a.request_of(n).await;
+        let p = Pairing::new();
+        assert_eq!(a.open(&a.tokens, &p).await, StatusCode::OK);
+        let upload = a.upload_for(a.t, n, p).await;
+        let body = upload.body(upload.proof(a.t, a.tenant));
+        let before = a.counter().await;
+
+        let decline = a.decline(&a.tokens, n, request);
+        let enrol = a.put(&a.tokens, body);
+        let ((declined, d), (enrolled, v)) = if decline_first {
+            in_order!(a, ROSTER, a.tenant, decline, enrol)
+        } else {
+            let (e, d) = in_order!(a, ROSTER, a.tenant, enrol, decline);
+            (d, e)
+        };
+        assert_eq!(enrolled, StatusCode::OK, "{decline_first}: {v}");
+        if decline_first {
+            assert_eq!(declined, StatusCode::OK, "{d}");
+            assert_eq!(a.renew(&waiting).await, StatusCode::UNAUTHORIZED);
+        } else {
+            assert_eq!(
+                (declined, &d["code"]),
+                (StatusCode::CONFLICT, &json!("already_approved"))
+            );
+        }
+        assert_eq!(r.status(n).await.as_deref(), Some("active"));
+        assert!(!a.is_declined(n).await);
+        assert_eq!(a.counter().await, before + 1);
+        assert_eq!(r.rows(a.tenant).await, [("enrolled".to_string(), Some(n))]);
+        let (status, v) = a.finish(n, &p).await;
+        assert_eq!(status, StatusCode::OK, "{decline_first}: {v}");
+    }
+}
+
+/// After the upload has added N, before and after its sign-in, a decline is refused as for any
+/// approved device, and changes nothing.
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn a_decline_after_the_enrolment_is_refused() {
+    let r = Relay::new().await;
+    let a = r.signup().await;
+    let n = Uuid::new_v4();
+    a.sign_in(n).await;
+    let request = a.request_of(n).await;
+    let p = Pairing::new();
+    assert_eq!(a.open(&a.tokens, &p).await, StatusCode::OK);
+    let (status, v) = a.enrol(&a.tokens, a.t, n, p).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    let (status, v) = a.decline(&a.tokens, n, request.clone()).await;
+    assert_eq!(
+        (status, &v["code"]),
+        (StatusCode::CONFLICT, &json!("already_approved"))
+    );
+    let (status, tokens) = a.finish(n, &p).await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    let (status, v) = a.decline(&a.tokens, n, request).await;
+    assert_eq!(
+        (status, &v["code"]),
+        (StatusCode::CONFLICT, &json!("already_approved"))
+    );
+    assert_eq!(r.status(n).await.as_deref(), Some("active"));
+    assert_eq!(a.renew(&tokens).await, StatusCode::OK);
 }
 
 // ------------------------------------------------------------------------ the password check
