@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import os
+import Security
 
 /// The AI settings and the dictation slots on this iPhone, and every change to them. Only the
 /// app writes them. Both files sit in the App Group so the keyboard can read them, and keys sit
@@ -160,11 +161,21 @@ public final class AISettings {
             failure = onDeviceReason()
             if failure == nil { models = [OnDeviceModel.modelID] }
         } else {
-            let key = try? keys.key(for: id)
-            do throws(ModelListError) {
-                models = try await client.listModels(kind: provider.kind, baseURL: provider.baseURL, key: key)
+            // A key the Keychain won't give back is its own failure, never a rejected key.
+            do throws(KeychainError) {
+                let key = try keys.key(for: id)
+                do throws(ModelListError) {
+                    models = try await client.listModels(kind: provider.kind, baseURL: provider.baseURL, key: key)
+                } catch {
+                    failure = error.summary(kind: provider.kind, baseURL: provider.baseURL)
+                }
             } catch {
-                failure = error.summary(kind: provider.kind, baseURL: provider.baseURL)
+                Logger(subsystem: "dev.yapstack.app", category: "ai-settings").error(
+                    "Keychain read failed: \(error.status, privacy: .public)"
+                )
+                failure = error.status == errSecInteractionNotAllowed
+                    ? "Couldn't read \(provider.label)'s key. Unlock your iPhone and try again."
+                    : "Couldn't read \(provider.label)'s key from the Keychain. Try again."
             }
         }
         update(id) {
@@ -209,9 +220,10 @@ public final class AISettings {
     }
 
     /// Removes a provider and its key. Stored choices that name it are kept and read Unavailable;
-    /// nothing is re-pointed to another provider.
-    public func remove(_ id: String) {
-        try? keys.removeKey(for: id)
+    /// nothing is re-pointed to another provider. When the Keychain won't delete the key, the
+    /// provider stays, so no key is left behind without one.
+    public func remove(_ id: String) throws(KeychainError) {
+        try keys.removeKey(for: id)
         config.providers.removeAll { $0.id == id }
         saveConfig()
     }

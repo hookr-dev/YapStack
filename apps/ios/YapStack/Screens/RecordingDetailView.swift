@@ -158,6 +158,7 @@ private struct SavedSessionDetail: View {
     @State private var draftFailed = false
     @State private var tab = Tab.transcript
     @State private var exporting: MarkdownFile?
+    @State private var exportFailed = false
     @State private var chatting = false
     let item: LibraryEntry
 
@@ -248,7 +249,14 @@ private struct SavedSessionDetail: View {
             document: exporting,
             contentType: .markdownText,
             defaultFilename: LibraryStore.exportFileName(title: item.title)
-        ) { _ in }
+        ) { result in
+            if case let .failure(error) = result, (error as? CocoaError)?.code != .userCancelled { exportFailed = true }
+        }
+        .alert("Couldn't export Markdown", isPresented: $exportFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Try again in a moment.")
+        }
         .sheet(isPresented: $chatting) {
             if let library = model.library {
                 ChatSheet(item: item, library: library)
@@ -319,7 +327,10 @@ private struct SavedSessionDetail: View {
     private func export() {
         draft?.flush()
         guard let library = model.library,
-              let markdown = try? library.exportMarkdown(of: item.id, title: item.title) else { return }
+              let markdown = try? library.exportMarkdown(of: item.id, title: item.title) else {
+            exportFailed = true
+            return
+        }
         exporting = MarkdownFile(text: markdown)
     }
 

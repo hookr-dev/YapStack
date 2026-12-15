@@ -46,7 +46,8 @@ public enum AIRequestFailure: Error, Equatable, Sendable {
     case unreachable
     case modelNotFound
     case timedOut
-    case server(status: Int)
+    /// Any other status, with the server's own explanation when it sent one.
+    case server(status: Int, message: String? = nil)
     case emptyResponse
     case onDeviceUnavailable(String)
     case other(String)
@@ -57,7 +58,8 @@ public enum AIRequestFailure: Error, Equatable, Sendable {
         case .unreachable: "Couldn't reach the AI server."
         case .modelNotFound: "The model wasn't found."
         case .timedOut: "The request timed out."
-        case let .server(status): "The AI server returned an error (\(status))."
+        case let .server(status, message?): "The AI server returned an error (\(status)): \(message)"
+        case let .server(status, nil): "The AI server returned an error (\(status))."
         case .emptyResponse: "The model returned no text."
         case let .onDeviceUnavailable(reason): reason
         case let .other(reason): reason
@@ -114,9 +116,7 @@ public struct OpenAICompatibleClient: Sendable {
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { throw ModelListError(.keyRejected, "HTTP \(status)") }
-        // Gemini answers a bad key with 400 INVALID_ARGUMENT, not 401.
-        if status == 400, kind == .gemini,
-           String(decoding: data, as: UTF8.self).range(of: "api key", options: .caseInsensitive) != nil {
+        if Self.isGeminiKeyRejection(status: status, kind: kind, body: data) {
             throw ModelListError(.keyRejected, "HTTP 400")
         }
         if status == 404 { throw ModelListError(.notCompatible, "HTTP 404") }
@@ -157,7 +157,7 @@ public struct OpenAICompatibleClient: Sendable {
         } catch {
             throw Self.failure(error)
         }
-        try Self.check(status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+        try Self.check(status: (response as? HTTPURLResponse)?.statusCode ?? 0, kind: provider.kind, body: data)
         struct Completion: Decodable {
             struct Message: Decodable { let content: String? }
             struct Choice: Decodable { let message: Message? }
@@ -194,11 +194,29 @@ public struct OpenAICompatibleClient: Sendable {
         return request
     }
 
-    /// A chat response's HTTP status, as the failure it means.
-    static func check(status: Int) throws(AIRequestFailure) {
+    /// A chat response's HTTP status and body, as the failure it means.
+    static func check(status: Int, kind: AIProviderKind, body: Data) throws(AIRequestFailure) {
         if status == 401 || status == 403 { throw .keyRejected }
+        if isGeminiKeyRejection(status: status, kind: kind, body: body) { throw .keyRejected }
         if status == 404 { throw .modelNotFound }
-        guard (200..<300).contains(status) else { throw .server(status: status) }
+        guard (200..<300).contains(status) else { throw .server(status: status, message: serverMessage(body)) }
+    }
+
+    /// Gemini answers a bad or revoked key with 400 INVALID_ARGUMENT, not 401.
+    static func isGeminiKeyRejection(status: Int, kind: AIProviderKind, body: Data) -> Bool {
+        status == 400 && kind == .gemini
+            && String(decoding: body, as: UTF8.self).range(of: "api key", options: .caseInsensitive) != nil
+    }
+
+    /// The explanation in an error body: OpenAI's `{"error":{"message":…}}`, Gemini's list of
+    /// those, or a bare `{"error":"…"}`. Cut short, since it's shown as is.
+    static func serverMessage(_ body: Data) -> String? {
+        var object = try? JSONSerialization.jsonObject(with: body)
+        if let list = object as? [Any] { object = list.first }
+        let error = (object as? [String: Any])?["error"]
+        let text = ((error as? [String: Any])?["message"] as? String) ?? (error as? String)
+        guard let message = text?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty else { return nil }
+        return message.count > 300 ? String(message.prefix(300)) + "…" : message
     }
 
     /// A transport error, as the failure it means.

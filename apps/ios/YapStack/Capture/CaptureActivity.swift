@@ -2,11 +2,21 @@ import ActivityKit
 import Foundation
 import YapCore
 
+/// The card a stopped recording keeps while its transcript is on the way.
+@MainActor
+protocol TranscriptCard: AnyObject {
+    /// Tells iOS to treat the card as stale from `date`, and returns once iOS has the update.
+    func markStale(at date: Date) async
+    /// Pushes the current phase again with its usual stale date.
+    func refresh()
+    func end(_ phase: CaptureActivityAttributes.Phase?, dismissal: ActivityUIDismissalPolicy)
+}
+
 /// One Live Activity for one stretch of microphone use. Phases update when they change; the
 /// level reaches the activity only as coarse bars, once per `levelWindow` at most and only when
 /// they changed, because ActivityKit throttles frequent updates and caps each one at 4 KB.
 @MainActor
-final class CaptureActivity {
+final class CaptureActivity: TranscriptCard {
     typealias Phase = CaptureActivityAttributes.Phase
 
     /// One bar per window: 24 bars show the last 48 s.
@@ -33,6 +43,17 @@ final class CaptureActivity {
     func update(_ phase: Phase) {
         guard phase != self.phase else { return }
         self.phase = phase
+        push()
+    }
+
+    /// Marks the card stale from `date`: the app may be suspended by then and can't finish what
+    /// the card says it's doing. `refresh()` takes it back when the app returns.
+    func markStale(at date: Date) async {
+        guard let activityID, let phase else { return }
+        await Self.activity(activityID)?.update(content(phase, staleDate: date))
+    }
+
+    func refresh() {
         push()
     }
 
@@ -63,24 +84,32 @@ final class CaptureActivity {
         }
     }
 
-    private func content(_ phase: Phase) -> ActivityContent<CaptureActivityAttributes.ContentState> {
+    private func content(_ phase: Phase, staleDate: Date? = nil) -> ActivityContent<CaptureActivityAttributes.ContentState> {
         ActivityContent(
             state: CaptureActivityAttributes.ContentState(phase: phase, bars: levels.bars),
-            staleDate: Self.staleDate(phase)
+            staleDate: staleDate ?? Self.staleDate(phase, now: Date())
         )
     }
 
     /// When the system should stop trusting the card. A ready session ends at `until`; if the app
     /// isn't alive to end it then, the card turns stale instead of saying "ready" forever. A session
     /// set to last until the user ends it has no stale date: iOS ends the activity at its eight-hour
-    /// limit, and the next launch sweeps it (`endLeftovers`).
-    static func staleDate(_ phase: Phase) -> Date? {
-        if case let .ready(until) = phase { until } else { nil }
+    /// limit, and the next launch sweeps it (`endLeftovers`). A transcript in progress turns stale
+    /// well after it should have landed, in case iOS ended the app without warning.
+    static func staleDate(_ phase: Phase, now: Date) -> Date? {
+        switch phase {
+        case let .ready(until): until
+        case let .saved(duration, .transcribing): now.addingTimeInterval(max(transcribingFloor, duration))
+        case .live, .paused, .saved: nil
+        }
     }
 
-    private func push() {
+    /// The shortest wait before a transcript in progress turns stale.
+    static let transcribingFloor: TimeInterval = 10 * 60
+
+    private func push(staleDate: Date? = nil) {
         guard let activityID, let phase else { return }
-        let content = content(phase)
+        let content = content(phase, staleDate: staleDate)
         Task { await Self.activity(activityID)?.update(content) }
     }
 

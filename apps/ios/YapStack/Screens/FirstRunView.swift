@@ -164,7 +164,7 @@ private struct SpeechModelStep: View {
                 Button(network.kind == .cellular ? "Wait for Wi‑Fi" : "Later", action: next)
             }
         case .downloading(let fraction):
-            Hero(symbol: "arrow.down.to.line", title: "Downloading the speech model", lead: "Keep YapStack open, or come back later.", top: 56)
+            Hero(symbol: "arrow.down.to.line", title: "Downloading the speech model", lead: "Keep YapStack open until it finishes.", top: 56)
             Progress(fraction: fraction, caption: manifest.progressText(fraction))
             Spacer()
             Actions {

@@ -44,6 +44,7 @@ struct YapStackApp: App {
             transcription: transcription
         )
         router = CaptureRouter(capture: model, dictation: DictationSession(transcription: transcription))
+        model.isDictationPending = { [router] in router.dictation.state?.requestID != nil }
         CaptureCommands.handler = router
         _model = State(initialValue: model)
         let files = AISettings.sharedFiles()
@@ -86,7 +87,6 @@ struct YapStackApp: App {
                     length: sessionLength,
                     isListening: router.dictation.state?.requestID != nil
                 ) { self.coach = nil }
-                .presentationDetents([.height(DictationReadyCoach.height(for: coach))])
                 .presentationBackground(.canvas)
                 .presentationDragIndicator(coach == .full ? .visible : .hidden)
             }

@@ -82,10 +82,13 @@ public struct Recording: Codable, Sendable, Identifiable, Equatable {
     public var state: RecordingState
     public var isPinned: Bool
     public let origin: RecordingOrigin
+    /// Set when a launch transcribes it again because the app closed mid-transcript. A second
+    /// close leaves it failed, so a crash in the engine can't loop.
+    public var retriedAtLaunch: Bool
 
     public init(
         id: UUID = UUID(), kind: RecordingKind, startedAt: Date, duration: TimeInterval = 0, state: RecordingState = .capturing,
-        isPinned: Bool = false, origin: RecordingOrigin = .app
+        isPinned: Bool = false, origin: RecordingOrigin = .app, retriedAtLaunch: Bool = false
     ) {
         self.id = id
         self.kind = kind
@@ -94,14 +97,16 @@ public struct Recording: Codable, Sendable, Identifiable, Equatable {
         self.state = state
         self.isPinned = isPinned
         self.origin = origin
+        self.retriedAtLaunch = retriedAtLaunch
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, startedAt, duration, state, isPinned, origin
+        case id, kind, startedAt, duration, state, isPinned, origin, retriedAtLaunch
     }
 
     /// Indexes written before pinning existed have no `isPinned`; those recordings are unpinned.
     /// Indexes written before keyboard recordings have no `origin`; those came from the app.
+    /// Indexes written before launch retries have no `retriedAtLaunch`; none was retried.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -111,12 +116,19 @@ public struct Recording: Codable, Sendable, Identifiable, Equatable {
         state = try container.decode(RecordingState.self, forKey: .state)
         isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         origin = try container.decodeIfPresent(RecordingOrigin.self, forKey: .origin) ?? .app
+        retriedAtLaunch = try container.decodeIfPresent(Bool.self, forKey: .retriedAtLaunch) ?? false
     }
 
     public var audioFileName: String { "\(id.uuidString).caf" }
 }
 
 extension Recording {
+    /// Found mid-transcript at launch (`RecordingStore.recoverInterrupted`) and not retried yet:
+    /// iOS may have stopped the app in the background, so the next launch tries once more.
+    public var retriesAtLaunch: Bool {
+        state == .transcriptionFailed(.appClosed) && !retriedAtLaunch
+    }
+
     /// Voice notes are titled by their first words; everything else by kind and time.
     public var title: String {
         if kind == .voiceNote, case .transcribed(let text) = state {
