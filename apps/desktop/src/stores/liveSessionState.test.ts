@@ -502,3 +502,26 @@ describe("resume guard (resume-race defense-in-depth)", () => {
     expect(commands.startLiveTranscription).not.toHaveBeenCalled();
   });
 });
+
+describe("createAndStartSession", () => {
+  it("transcribes the new session once, from the Rewind backfill asked for", async () => {
+    vi.clearAllMocks();
+    useAppStore.setState({
+      enginePhase: "ready",
+      activeSessionId: null,
+      creatingSession: false,
+      captureStatus: {
+        ...useAppStore.getState().captureStatus,
+        state: "Capturing",
+        mic_active: true,
+        system_audio_active: true,
+      } as never,
+    });
+    await useAppStore.getState().createAndStartSession(30);
+
+    expect(commands.startLiveTranscription).toHaveBeenCalledTimes(1);
+    const [config] = vi.mocked(commands.startLiveTranscription).mock.calls[0];
+    expect(config.source_kind).toBe("session");
+    expect(config.backfill_seconds).toBe(30);
+  });
+});

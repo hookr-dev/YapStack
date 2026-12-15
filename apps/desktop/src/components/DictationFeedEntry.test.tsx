@@ -94,10 +94,11 @@ describe("DictationFeedEntry — sync-fetch state on the play control", () => {
     });
     render(<DictationFeedEntry entry={makeEntry()} />);
     // Still "Play audio" (clicking re-runs the fetch loudly and toasts the reason),
-    // but the reason is on the control and the tone is a warning.
+    // but the reason is on the control and the tone is a warning: full ink, not
+    // amber (amber means capture).
     const play = await screen.findByTitle("relay refused the blob");
     expect(play).toBeEnabled();
-    expect(play.className).toContain("amber");
+    expect(play.className).toContain("text-foreground");
   });
 
   it("does not spin for a quiet not-on-server re-probe (it is a wait, not a fetch)", async () => {

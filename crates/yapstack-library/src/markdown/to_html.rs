@@ -327,7 +327,7 @@ fn serialize(runs: &[Run], out: &mut String) {
 fn open_tag(m: &Mark) -> String {
     match m {
         Mark::Link(href) => format!(
-            "<a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-primary underline\" href=\"{}\">",
+            "<a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-note-accent underline\" href=\"{}\">",
             attr(href)
         ),
         Mark::Bold => "<strong>".into(),
@@ -799,7 +799,7 @@ mod tests {
         }
     }
 
-    const LINK_OPEN: &str = "<a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-primary underline\" href=\"";
+    const LINK_OPEN: &str = "<a target=\"_blank\" rel=\"noopener noreferrer nofollow\" class=\"text-note-accent underline\" href=\"";
 
     #[test]
     fn many_unclosed_delimiters_finish_quickly() {
