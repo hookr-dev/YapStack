@@ -152,3 +152,20 @@ public struct DictationOutbox: Sendable {
         directory.appending(path: "\(id.uuidString).json", directoryHint: .notDirectory)
     }
 }
+
+/// Counts runs in a row that had a failure. It reports once, on the run that reaches `threshold`,
+/// so one bad run stays quiet and a lasting one is said once until a clean run resets it.
+public struct ConsecutiveFailures: Equatable, Sendable {
+    public let threshold: Int
+    public private(set) var count = 0
+
+    public init(threshold: Int = 2) {
+        self.threshold = threshold
+    }
+
+    /// Records one run. True only for the run whose failure makes `threshold` in a row.
+    public mutating func record(failed: Bool) -> Bool {
+        count = failed ? count + 1 : 0
+        return count == threshold
+    }
+}

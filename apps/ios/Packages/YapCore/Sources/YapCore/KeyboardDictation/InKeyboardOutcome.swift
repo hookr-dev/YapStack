@@ -4,6 +4,7 @@ import Foundation
 /// app, which lists it as a keyboard recording and transcribes it.
 public enum InKeyboardFailure: Equatable, Sendable {
     case microphone
+    /// The recognizer, or writing the audio, threw.
     case recognition
     /// The page stopped the microphone itself, or another app took it.
     case stoppedEarly
@@ -12,17 +13,21 @@ public enum InKeyboardFailure: Equatable, Sendable {
 /// How one dictation recorded inside the keyboard ended.
 public enum InKeyboardOutcome: Equatable, Sendable {
     case text(String)
+    /// Silence: nothing worth keeping.
     case noSpeech
+    /// Sound, but the recognizer heard no words. The audio stays sealed for the app, which may
+    /// still make out speech the keyboard's recognizer missed.
+    case noWords
     case failed(InKeyboardFailure)
     case discarded
 
     /// A capture whose loudest sample stays under this holds no speech worth keeping.
     public static let voicedPeak: Float = 0.02
 
-    /// After the user's Stop. Sound with no text is a recognition failure; silence is no speech.
+    /// After the user's Stop. Silence is no speech; sound without text is no words, not a failure.
     public static func finished(text: String, peak: Float) -> InKeyboardOutcome {
         if !text.isEmpty { return .text(text) }
-        return peak < voicedPeak ? .noSpeech : .failed(.recognition)
+        return peak < voicedPeak ? .noSpeech : .noWords
     }
 
     /// The microphone failed. With nothing captured the keyboard couldn't use it; otherwise the
@@ -35,18 +40,20 @@ public enum InKeyboardOutcome: Equatable, Sendable {
     public var keepsAudio: Bool {
         switch self {
         case .text, .noSpeech, .discarded, .failed(.microphone): false
-        case .failed: true
+        case .noWords, .failed: true
         }
     }
 }
 
 extension FailureHoldOff {
-    /// Text forgets the failures, a failure counts one, and anything else leaves the hold-off alone.
+    /// Text forgets the failures. Only the keyboard's own faults count: a microphone it couldn't
+    /// open and a recognizer that threw. A call or route change stopping the take early, and a
+    /// take with no words, leave the hold-off alone.
     public mutating func record(_ outcome: InKeyboardOutcome, at now: Date = Date()) {
         switch outcome {
         case .text: recordSuccess()
-        case .failed: recordFailure(at: now)
-        case .noSpeech, .discarded: break
+        case .failed(.microphone), .failed(.recognition): recordFailure(at: now)
+        case .failed(.stoppedEarly), .noSpeech, .noWords, .discarded: break
         }
     }
 }

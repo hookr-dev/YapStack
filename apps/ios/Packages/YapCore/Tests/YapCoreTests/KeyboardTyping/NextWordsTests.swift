@@ -243,6 +243,7 @@ struct NextWordPredictorTests {
         #expect(NextWordPredictor.insertion(of: "you", before: "see ") == "you ")
         #expect(NextWordPredictor.insertion(of: "Thanks", before: "Hi.") == " Thanks ")
         #expect(NextWordPredictor.insertion(of: "I", before: "") == "I ")
+        #expect(NextWordPredictor.insertion(of: "see", before: "(") == "see ")
     }
 
     @Test func theBundledTableIsWellFormedAndSmall() throws {

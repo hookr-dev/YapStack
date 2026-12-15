@@ -345,8 +345,19 @@ public struct NextWordPredictor: Sendable {
     }
 
     /// A space when the cursor follows punctuation or a word, so a next word never runs into it.
+    /// None at the start, after whitespace, or just inside an opening bracket or quote.
     public static func spaceNeeded(before: String) -> String {
-        before.last.map { $0.isWhitespace ? "" : " " } ?? ""
+        guard let last = before.last, !last.isWhitespace, !opensText(last, after: before.dropLast().last) else { return "" }
+        return " "
+    }
+
+    /// Brackets and curly quotes say which way they face. A straight quote opens when it starts
+    /// the text or follows whitespace or another opener.
+    private static func opensText(_ character: Character, after previous: Character?) -> Bool {
+        if "([{\u{201C}\u{2018}\u{00AB}\u{00BF}\u{00A1}".contains(character) { return true }
+        guard character == "\"" || character == "'" else { return false }
+        guard let previous else { return true }
+        return previous.isWhitespace || "([{".contains(previous)
     }
 
     static func cased(_ word: String, mode: AutoCapitalization.Mode, before: String) -> String {

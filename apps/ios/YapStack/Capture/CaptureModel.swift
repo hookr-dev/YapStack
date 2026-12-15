@@ -24,6 +24,7 @@ enum CaptureProblem: String, Identifiable {
     case recorderFailed
     case storageFailed
     case libraryFailed
+    case dictationsNotSaved
 
     var id: String { rawValue }
 
@@ -33,6 +34,7 @@ enum CaptureProblem: String, Identifiable {
         case .recorderFailed: "Couldn't start recording"
         case .storageFailed: "Couldn't save the recording list"
         case .libraryFailed: "Couldn't open your library"
+        case .dictationsNotSaved: "Some dictations aren't in your history"
         }
     }
 
@@ -42,6 +44,7 @@ enum CaptureProblem: String, Identifiable {
         case .recorderFailed: "Another app may be using the microphone. Try again in a moment."
         case .storageFailed: "Your audio is still on this iPhone. Free some space, then reopen YapStack."
         case .libraryFailed: "Your recordings and transcripts are still on this iPhone. Free some space, then reopen YapStack."
+        case .dictationsNotSaved: "They're still on this iPhone, and YapStack will keep trying. Free some space if this keeps happening."
         }
     }
 }
@@ -596,15 +599,21 @@ final class CaptureModel {
         }
     }
 
+    /// Imports in a row that left a dictation in the outbox.
+    private var dictationImportFailures = ConsecutiveFailures()
+
     /// Saves the keyboard's dictations. Recents hold what was inserted, so they fill from the same
-    /// records, and the keyboard reloads them. A record that won't save stays in the outbox and
-    /// never blocks the rest of the library.
+    /// records, and the keyboard reloads them. The keyboard already added most of them to Recents
+    /// when it inserted them, so a record replaces its entry rather than adding a second. A record
+    /// that won't save stays in the outbox and never blocks the rest of the library; when that
+    /// keeps happening, the user is told once.
     private func importDictations(into library: LibraryStore) {
         guard let outbox = DictationOutbox.shared() else { return }
         let report = library.importDictations(from: outbox)
+        if dictationImportFailures.record(failed: report.failed > 0) { problem = .dictationsNotSaved }
         guard !report.added.isEmpty || !report.updated.isEmpty else { return }
         for record in report.added {
-            try? DictationExchange()?.remember(record.output, now: record.createdAt)
+            try? DictationExchange()?.rememberOrReplace(record.output, createdAt: record.createdAt)
         }
         for record in report.updated {
             try? DictationExchange()?.replaceRecent(createdAt: record.createdAt, with: record.output)

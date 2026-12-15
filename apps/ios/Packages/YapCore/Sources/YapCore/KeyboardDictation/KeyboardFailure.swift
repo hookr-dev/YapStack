@@ -24,8 +24,10 @@ public enum KeyboardFailure: Equatable, Sendable {
         switch self {
         case .appNotRunning: "YapStack isn't running."
         case .dictation(.captureInProgress): "YapStack is recording."
-        case .dictation(.microphoneUnavailable): "YapStack couldn't use the microphone."
+        case .dictation(.microphoneUnavailable): "Couldn't use the microphone."
         case .dictation(.interrupted): "The microphone was interrupted."
+        // Sound was kept, so "no speech" would contradict the saved recording.
+        case .dictation(.transcription(.noSpeech, audio: .saved)): "Couldn't make out any words."
         case let .dictation(.transcription(failure, _)): "\(failure.reason)."
         case .inKeyboard(.microphone, _): "The keyboard couldn't use the microphone."
         case .inKeyboard(.recognition, _): "The keyboard couldn't transcribe that."
@@ -36,13 +38,16 @@ public enum KeyboardFailure: Equatable, Sendable {
 
     public var detail: String {
         switch self {
+        // The headline already names YapStack.
+        case .dictation(.transcription(.appClosed, audio: .saved)): "The audio is saved."
+        case .dictation(.transcription(.appClosed, audio: .nothingToSave)): "Open it to try again."
         case .dictation(let failure) where failure.audio == .saved: "The audio is saved in YapStack."
         case .dictation(let failure) where failure.audio == .notSaved: "The audio couldn't be saved."
         case .appNotRunning: "Open it, then come back."
         case .dictation(.captureInProgress): "Stop that recording to dictate."
         case .dictation(.transcription(.noSpeech, _)), .dictation(.transcription(.recognitionFailed, _)), .dictation(.interrupted): "Try again."
         case .dictation(.transcription): "Open YapStack to fix it."
-        case .dictation(.microphoneUnavailable), .inKeyboard(.microphone, _): "Dictate in YapStack instead."
+        case .dictation(.microphoneUnavailable), .inKeyboard(.microphone, _): "Open YapStack to dictate."
         case .inKeyboard(_, audioSaved: true): "The audio is saved in YapStack."
         case .inKeyboard(_, audioSaved: false): "Try again."
         case .cannotDictateHere: "Open YapStack to dictate there."
@@ -60,6 +65,7 @@ public enum KeyboardFailure: Equatable, Sendable {
         case .dictation(.captureInProgress): "Already recording"
         case .dictation(.interrupted): "Mic interrupted"
         case .dictation(.microphoneUnavailable), .inKeyboard(.microphone, _): "Mic unavailable"
+        case .dictation(.transcription(.noSpeech, audio: .saved)): "No words found"
         case .dictation(.transcription(.noSpeech, _)): "No speech"
         case .dictation(.transcription(.recognitionFailed, _)), .inKeyboard(.recognition, _): "Couldn't transcribe"
         case .dictation(.transcription(.speechModelMissing, _)): "No speech model"

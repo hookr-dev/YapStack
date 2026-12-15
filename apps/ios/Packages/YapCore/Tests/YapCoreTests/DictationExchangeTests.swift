@@ -31,6 +31,17 @@ struct DictationExchangeTests {
         let nextDay = now.addingTimeInterval(RecentDictation.lifetime + 5 * 60)
         #expect(RecentDictation.pruned(recent, now: nextDay).map(\.text) == (6..<12).reversed().map { "note \($0)" })
     }
+
+    @Test func theKeyboardsEntryAndTheAppsImportStayOneRecent() throws {
+        let createdAt = now.addingTimeInterval(0.4)
+        try exchange.rememberOrReplace("See you soon.", createdAt: createdAt)
+        #expect(exchange.recent.read()?.map(\.text) == ["See you soon."])
+        // The app saves the same dictation later, as rewritten.
+        try exchange.rememberOrReplace("See you soon!", createdAt: createdAt)
+        #expect(exchange.recent.read()?.map(\.text) == ["See you soon!"])
+        try exchange.rememberOrReplace("Another one.", createdAt: createdAt.addingTimeInterval(60))
+        #expect(exchange.recent.read()?.count == 2)
+    }
 }
 
 struct DarwinNotifyStateTests {
