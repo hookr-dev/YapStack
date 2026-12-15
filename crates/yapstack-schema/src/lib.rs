@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags};
 
 mod migrations;
 pub mod paths;
+pub mod search_index;
 
 pub use migrations::{migrations, Migration, MigrationKind, SchemaObject};
 

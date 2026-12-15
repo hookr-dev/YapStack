@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build all sidecar workers for one or more target triples.
-#
-# Today this only fans out to the transcription sidecar; the embedding
-# sidecar will be added here once it lands.
+# Build every binary the app bundles beside itself (tauri.conf.json
+# bundle.externalBin) for one or more target triples: the transcription
+# sidecar and the yapstack-mcp agent server.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 "$SCRIPT_DIR/build-transcription-sidecar.sh" "$@"
+"$SCRIPT_DIR/build-mcp-server.sh" "$@"

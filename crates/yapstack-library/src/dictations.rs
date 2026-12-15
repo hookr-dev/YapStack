@@ -123,6 +123,7 @@ mod tests {
     use super::*;
     use crate::fixture::Fixture;
     use crate::sql::assert_no_full_scan;
+    use crate::SearchQuery;
 
     fn library() -> Fixture {
         let fx = Fixture::new();
@@ -219,6 +220,38 @@ mod tests {
             ..View::default()
         };
         assert!(ids(&fx, &view).is_empty());
+    }
+
+    #[test]
+    fn a_note_dictation_whose_session_is_gone_hides_while_any_folder_is_hidden() {
+        let fx = library();
+        fx.folder("p", "Personal", None);
+        fx.file("ns", "p");
+        let all = View {
+            dictations_sent_elsewhere: true,
+            ..View::default()
+        };
+        let hiding = View {
+            hidden_folders: vec!["p".into()],
+            ..all.clone()
+        };
+        fx.exec("DELETE FROM sessions WHERE id = 'ns'");
+
+        assert_eq!(ids(&fx, &hiding), ["c", "p"]);
+        let lib = fx.library();
+        let status = lib.status(&hiding).unwrap();
+        assert_eq!(status.dictations, Some(2));
+        let found = |view: &View| {
+            let q = SearchQuery {
+                query: "offline".into(),
+                ..SearchQuery::default()
+            };
+            lib.search(view, &q).unwrap().items.len()
+        };
+        assert_eq!(found(&hiding), 0);
+
+        assert_eq!(ids(&fx, &all), ["n", "c", "p"]);
+        assert_eq!(found(&all), 1);
     }
 
     #[test]

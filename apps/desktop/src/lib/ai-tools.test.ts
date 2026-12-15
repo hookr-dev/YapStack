@@ -15,6 +15,9 @@ vi.mock("@/lib/db", () => ({
   addSessionToFolder: vi.fn(),
   removeSessionFromFolder: vi.fn(),
   listFolders: vi.fn().mockResolvedValue([]),
+  listAllSessionFolders: vi.fn().mockResolvedValue([]),
+  getSessionsByIds: vi.fn().mockResolvedValue([]),
+  searchLibrary: vi.fn(),
 }));
 
 vi.mock("@/lib/folder-tree", () => ({
@@ -37,7 +40,8 @@ import {
   getRegisteredTools,
   executeTool,
 } from "./ai-tools";
-import type { DbSegment } from "./db";
+import { searchLibrary, type DbSegment } from "./db";
+import type { LibraryHit } from "./types";
 import { useAppStore } from "@/stores/appStore";
 
 function makeSegment(overrides: Partial<DbSegment> & { id: string }): DbSegment {
@@ -168,5 +172,68 @@ describe("local-write refresh signals are emitted by the tool itself (atomic wit
     await executeTool("save_to_notes", { content: "summary", mode: "replace" }, sctx);
     expect(useAppStore.getState().noteRefreshCounter).toBeGreaterThan(before);
     expect(useAppStore.getState().noteRefreshSessionId).toBe("s1");
+  });
+});
+
+describe("search_sessions", () => {
+  const hit = (h: Partial<LibraryHit> & Pick<LibraryHit, "kind">): LibraryHit => ({
+    sessionId: "s1",
+    title: "Weekly",
+    dictationId: null,
+    slotName: null,
+    source: null,
+    speakerId: null,
+    snippet: [
+      { text: "the ", matched: false },
+      { text: "budget", matched: true },
+    ],
+    allWords: true,
+    ...h,
+  });
+  const search = async (allowedSessionIds: string[]) => {
+    const done = await executeTool(
+      "search_sessions",
+      {
+        query: "budget launch",
+        filters: { folder_id: "f1", pinned: null },
+        limit: null,
+      },
+      { scope: "retrieval", allowedSessionIds },
+    );
+    if (!done) throw new Error("search_sessions is not registered");
+    return done;
+  };
+
+  it("keeps the ranked order and one result per session, naming the speaker", async () => {
+    useAppStore.setState((s) => ({
+      settings: { ...s.settings, speakerNames: { s1: { 2: "Ana" } } },
+    }));
+    vi.mocked(searchLibrary).mockResolvedValue({
+      allWordsFirst: true,
+      hits: [
+        hit({ kind: "transcript", source: "System", speakerId: 2 }),
+        hit({ kind: "title" }),
+        hit({ kind: "note", sessionId: "s2", title: "", allWords: false }),
+      ],
+    });
+    const { result, observation } = await search(["s1", "s2"]);
+    expect(observation?.affectedIds).toEqual(["s1", "s2"]);
+    expect(result).toContain("source=segment matched=all words\n  snippet: (Ana) the budget");
+    expect(result).toContain('title="Untitled"');
+    expect(result).toContain("source=note matched=some words");
+  });
+
+  it("searches only the chat's sessions", async () => {
+    vi.mocked(searchLibrary).mockResolvedValue({ hits: [], allWordsFirst: true });
+    await search(["s1"]);
+    expect(searchLibrary).toHaveBeenLastCalledWith(
+      "budget launch",
+      expect.objectContaining({
+        kinds: ["title", "note", "transcript"],
+        sessionIds: ["s1"],
+        folderId: "f1",
+        pinned: null,
+      }),
+    );
   });
 });
