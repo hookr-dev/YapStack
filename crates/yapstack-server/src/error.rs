@@ -18,6 +18,49 @@ pub enum AppError {
     Forbidden,
     #[error("conflict: {0}")]
     Conflict(String),
+    /// Another message is already in this pairing slot, or the session id is in use: HTTP 409
+    /// `already_written`.
+    #[error("already written")]
+    AlreadyWritten,
+    /// A pairing upload names a device id that belongs to another account: HTTP 409
+    /// `device_other_account`.
+    #[error("device of another account")]
+    DeviceOtherAccount,
+    /// A pairing upload names one of this account's devices with another key: HTTP 409
+    /// `device_key_mismatch`.
+    #[error("device key mismatch")]
+    DeviceKeyMismatch,
+    /// A pairing upload has no open permission for the caller's sign-in: HTTP 409
+    /// `pair_session_ended`.
+    #[error("pairing session ended")]
+    PairSessionEnded,
+    /// A pairing upload would make active a device that was removed after the pairing
+    /// started: HTTP 409 `pair_device_removed`.
+    #[error("paired device removed")]
+    PairDeviceRemoved,
+    /// `POST /pair/password` was given a key that isn't the account password, by a caller whose
+    /// sign-in is valid: HTTP 403 `wrong_password`. Not a 401, which clients answer by renewing
+    /// their token, and only after the token is checked, so it tells nothing to anyone else.
+    #[error("wrong password")]
+    WrongPassword,
+    /// An approval names a device whose request was declined: HTTP 409 `device_declined`.
+    #[error("device declined")]
+    DeviceDeclined,
+    /// A decline names a device that is already approved: HTTP 409 `already_approved`.
+    #[error("already approved")]
+    AlreadyApproved,
+    /// A decline names a device that just signed in with the recovery code: HTTP 409
+    /// `recovering`.
+    #[error("recovering")]
+    Recovering,
+    /// A decline names an earlier request of a device that has asked again since: HTTP 409
+    /// `request_changed`.
+    #[error("request changed")]
+    RequestChanged,
+    /// A declined device renews its sign-in: a 401 like any other dead sign-in, which is all
+    /// an older app looks at, with the code `device_declined`.
+    #[error("sign-in declined")]
+    SignInDeclined,
     #[error("not found")]
     NotFound,
     /// The single-choke-point quota breach (HTTP 429). Carries the machine-readable
@@ -93,7 +136,62 @@ impl IntoResponse for AppError {
                 "invalid credentials".into(),
             ),
             AppError::Forbidden => (StatusCode::FORBIDDEN, "forbidden", "forbidden".into()),
+            AppError::WrongPassword => (
+                StatusCode::FORBIDDEN,
+                "wrong_password",
+                "wrong password".into(),
+            ),
             AppError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone()),
+            AppError::DeviceOtherAccount => (
+                StatusCode::CONFLICT,
+                "device_other_account",
+                "this device belongs to another account".into(),
+            ),
+            AppError::DeviceKeyMismatch => (
+                StatusCode::CONFLICT,
+                "device_key_mismatch",
+                "this device is registered with another key".into(),
+            ),
+            AppError::PairSessionEnded => (
+                StatusCode::CONFLICT,
+                "pair_session_ended",
+                "this pairing has ended".into(),
+            ),
+            AppError::PairDeviceRemoved => (
+                StatusCode::CONFLICT,
+                "pair_device_removed",
+                "this device was removed after the pairing started".into(),
+            ),
+            AppError::AlreadyWritten => (
+                StatusCode::CONFLICT,
+                "already_written",
+                "another message is already there".into(),
+            ),
+            AppError::DeviceDeclined => (
+                StatusCode::CONFLICT,
+                "device_declined",
+                "this device's request was declined".into(),
+            ),
+            AppError::AlreadyApproved => (
+                StatusCode::CONFLICT,
+                "already_approved",
+                "this device is already approved".into(),
+            ),
+            AppError::Recovering => (
+                StatusCode::CONFLICT,
+                "recovering",
+                "this device signed in with the recovery code".into(),
+            ),
+            AppError::RequestChanged => (
+                StatusCode::CONFLICT,
+                "request_changed",
+                "this device has asked again".into(),
+            ),
+            AppError::SignInDeclined => (
+                StatusCode::UNAUTHORIZED,
+                "device_declined",
+                "this device's request was declined".into(),
+            ),
             AppError::NotFound => (StatusCode::NOT_FOUND, "not_found", "not found".into()),
             AppError::RateLimited => (
                 StatusCode::TOO_MANY_REQUESTS,
