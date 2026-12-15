@@ -165,39 +165,39 @@ jobs:
           xcodegen generate
 
       - name: Pick and boot a simulator
-        # A numbered iPhone (Pro first) from each iOS runtime the pinned Xcode
-        # can run, newest first (images also carry runtimes for newer Xcodes), booted
-        # now so a cold boot can't outlast the test runner's connection
-        # timeout. A runtime whose device doesn't reach Booted is passed over: the
-        # image's iOS 27.2 runtime has failed to boot ("Malformed bundle"),
-        # after which xcodebuild no longer lists the device. The FFI only
+        # A numbered iPhone (Pro first) on the pinned iOS runtime, booted now
+        # so a cold boot can't outlast the test runner's connection timeout.
+        # The runtime is pinned like Xcode: on the xcode-27 image the iOS 27.2
+        # runtime fails to boot ("Malformed bundle"), hangs for up to 20
+        # minutes and then drops out of xcodebuild's destinations. The FFI only
         # ships an arm64 simulator slice, so build for one device rather than
         # the generic destination (which adds x86_64).
         id: sim
+        env:
+          SIM_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-0
         run: |
-          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
-          echo "iOS Simulator SDK $sdk"
-          candidates="$(xcrun simctl list devices available --json | jq -r --arg sdk "$sdk" '
-            ($sdk | split(".") | map(tonumber)) as $max
-            | .devices | to_entries
-            | map(select(.key | test("SimRuntime\\.iOS-"))
-                | .v = (.key | capture("iOS-(?<v>[0-9]+(-[0-9]+)*)").v | split("-") | map(tonumber))
-                | select(.v <= $max))
-            | sort_by(.v) | reverse
-            | map(.value | map(select(.name | test("^iPhone [0-9]+")))
-                | sort_by(if (.name | test(" Pro$")) then 0 else 1 end) | .[:1])
-            | flatten | .[].udid')"
-          for udid in $candidates; do
-            xcrun simctl list devices available | grep "$udid"
-            xcrun simctl bootstatus "$udid" -b || true
+          udid="$(xcrun simctl list devices available --json | jq -r --arg runtime "$SIM_RUNTIME" '
+            .devices[$runtime] // [] | map(select(.name | test("^iPhone [0-9]+")))
+            | sort_by(if (.name | test(" Pro$")) then 0 else 1 end) | first | .udid // empty')"
+          if [ -z "$udid" ]; then
+            echo "::error::No iPhone simulator on $SIM_RUNTIME on this image."
+            xcrun simctl list runtimes
+            xcrun simctl list devices available
+            exit 1
+          fi
+          xcrun simctl list devices available | grep "$udid"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" || true
+          # bootstatus can stop watching before the boot finishes.
+          for _ in $(seq 1 24); do
             if xcrun simctl list devices | grep "$udid" | grep -q '(Booted)'; then
               echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            echo "::warning::Simulator $udid did not boot; trying the next one."
+            sleep 5
           done
-          echo "::error::No iPhone simulator for iOS $sdk or older booted on this image."
-          xcrun simctl list devices available
+          echo "::error::Simulator $udid did not boot."
+          xcrun simctl list devices
           exit 1
 
       - name: SwiftPM cache
