@@ -1,0 +1,223 @@
+name: iOS
+
+# The iPhone app in apps/ios: its Swift packages' tests on the Mac host, and the
+# app with its extensions built and tested on the iOS Simulator.
+#
+# Pull requests run on any base branch, so a stacked PR picks this up once its
+# branch contains the file. The paths cover the app, the Rust crates its FFI
+# builds from (scripts/build-ios-ffi.sh) and this file.
+
+on:
+  pull_request:
+    paths: &ios-paths
+      - apps/ios/**
+      - crates/yapstack-mobile-ffi/**
+      - crates/yapstack-polish/**
+      - crates/yapstack-schema/**
+      - crates/yapstack-library/**
+      - scripts/build-ios-ffi.sh
+      - Cargo.lock
+      - rust-toolchain.toml
+      - .github/workflows/ios.yml
+  push:
+    branches: [main]
+    paths: *ios-paths
+
+concurrency:
+  group: ios-${{ github.head_ref || github.ref_name }}
+  # Supersede stale PR runs only; every push to main runs to completion.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # apps/ios/project.yml targets iOS 26 and the packages use swift-tools 6.2, so
+  # Xcode 26. Pinned rather than the image default, as in ci-checks.yml, so a
+  # runner-image Xcode bump can't change the toolchain under the build.
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  # The model-backed speech test (YapSpeechTests) only runs when
+  # YAPSTACK_SPEECH_MODELS names a folder holding the model. CI never sets it,
+  # so no model is downloaded here.
+
+jobs:
+  packages:
+    name: Swift packages (macOS host)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Xcode fingerprint for cache key
+        # See the Rust (macos-latest) job in ci-checks.yml.
+        id: xcode
+        run: |
+          xcodebuild -version
+          swift --version
+          echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')-$(xcrun clang --print-resource-dir | shasum -a 256 | cut -c1-8)" >> "$GITHUB_OUTPUT"
+
+      - name: SwiftPM cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/org.swift.swiftpm
+          key: swiftpm-host-${{ steps.xcode.outputs.version }}-${{ hashFiles('apps/ios/Packages/*/Package.swift', 'apps/ios/Packages/*/Package.resolved') }}
+          restore-keys: |
+            swiftpm-host-${{ steps.xcode.outputs.version }}-
+
+      - name: Run package tests
+        # Every local package that declares a macOS platform runs `swift test`
+        # here. iOS-only packages (YapPolish and YapLibrary wrap the Rust FFI's
+        # iOS XCFrameworks) run in the simulator job through the app scheme.
+        run: |
+          ran=0
+          for manifest in apps/ios/Packages/*/Package.swift; do
+            package="$(dirname "$manifest")"
+            if grep -q '\.macOS(' "$manifest"; then
+              echo "::group::swift test $package"
+              swift test --package-path "$package"
+              echo "::endgroup::"
+              ran=$((ran + 1))
+            else
+              echo "Skipping $package on the host: it is iOS-only and runs in the simulator job."
+            fi
+          done
+          if [ "$ran" -eq 0 ]; then
+            echo "::error::No package under apps/ios/Packages declares a macOS platform."
+            exit 1
+          fi
+
+  simulator:
+    name: App (iOS Simulator)
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      XCODEGEN_VERSION: 2.48.0
+      XCODEGEN_SHA256: 620c9f0dc10849f94728ab5df52d225ebab8187439dd6fee1925e59e80dff892
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+
+      - name: Install Rust with the iOS targets
+        # rust-toolchain.toml pins the channel; the FFI builds for the device
+        # and the Apple-silicon simulator.
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal \
+            --target aarch64-apple-ios,aarch64-apple-ios-sim
+          rustc --version
+
+      - name: Xcode fingerprint for cache key
+        # See the Rust (macos-latest) job in ci-checks.yml.
+        id: xcode
+        run: |
+          xcodebuild -version
+          echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')-$(xcrun clang --print-resource-dir | shasum -a 256 | cut -c1-8)" >> "$GITHUB_OUTPUT"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-ios
+          key: ${{ steps.xcode.outputs.version }}
+
+      - name: Build the Rust FFI
+        # The XCFrameworks and generated Swift bindings are gitignored. The
+        # polish build feeds YapPolish; branches that add YapLibrary also need
+        # the full build.
+        run: |
+          scripts/build-ios-ffi.sh polish
+          if [ -f apps/ios/Packages/YapLibrary/Package.swift ]; then
+            scripts/build-ios-ffi.sh full
+          fi
+
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          echo "$RUNNER_TEMP/xcodegen/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Generate the Xcode project
+        working-directory: apps/ios
+        run: |
+          xcodegen --version
+          xcodegen generate
+
+      - name: Pick a simulator
+        # The first available iPhone on the newest iOS runtime the pinned Xcode
+        # can run (images also carry runtimes for newer Xcodes). The FFI only
+        # ships an arm64 simulator slice, so build for one device rather than
+        # the generic destination (which adds x86_64).
+        id: sim
+        run: |
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
+          echo "iOS Simulator SDK $sdk"
+          udid="$(xcrun simctl list devices available --json | jq -r --arg sdk "$sdk" '
+            ($sdk | split(".") | map(tonumber)) as $max
+            | .devices | to_entries
+            | map(select(.key | test("SimRuntime\\.iOS-"))
+                | .v = (.key | capture("iOS-(?<v>[0-9]+(-[0-9]+)*)").v | split("-") | map(tonumber))
+                | select(.v <= $max))
+            | sort_by(.v) | reverse
+            | map(.value[] | select(.name | startswith("iPhone"))) | first | .udid // empty')"
+          if [ -z "$udid" ]; then
+            echo "::error::No available iPhone simulator for iOS $sdk or older on this image."
+            xcrun simctl list devices available
+            exit 1
+          fi
+          xcrun simctl list devices available | grep "$udid"
+          echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
+
+      - name: SwiftPM cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/org.swift.swiftpm
+            ${{ runner.temp }}/SourcePackages
+          key: swiftpm-sim-${{ steps.xcode.outputs.version }}-${{ hashFiles('apps/ios/Packages/*/Package.swift', 'apps/ios/Packages/*/Package.resolved') }}
+          restore-keys: |
+            swiftpm-sim-${{ steps.xcode.outputs.version }}-
+
+      - name: Build the app, its extensions and tests
+        # The YapStack scheme builds the app with every extension the branch
+        # has (keyboard, widgets) and the test bundles. No signing in CI.
+        working-directory: apps/ios
+        run: |
+          xcodebuild build-for-testing \
+            -project YapStack.xcodeproj -scheme YapStack -configuration Debug \
+            -destination "${{ steps.sim.outputs.destination }}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Run the scheme's tests
+        # The scheme's unit tests: the app's own (YapStackTests, where present)
+        # and the packages', including the iOS-only ones. UI tests are skipped:
+        # they drive the app's interface and are left to local runs.
+        working-directory: apps/ios
+        run: |
+          skip=()
+          if [ -d YapStackUITests ]; then
+            skip+=(-skip-testing:YapStackUITests)
+          fi
+          xcodebuild test-without-building \
+            -project YapStack.xcodeproj -scheme YapStack -configuration Debug \
+            -destination "${{ steps.sim.outputs.destination }}" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
+            -resultBundlePath "$RUNNER_TEMP/YapStack.xcresult" \
+            "${skip[@]}" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload the test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-xcresult
+          path: ${{ runner.temp }}/YapStack.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
