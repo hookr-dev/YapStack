@@ -2598,6 +2598,28 @@ fn remove_db_files(db: &Path) {
     remove_sidecars(db);
 }
 
+/// How long the cutover waits for reads already running when it starts the swap. An agent's
+/// call opens with a 2-second lock wait and then has a 3-second budget.
+const READERS_FINISH_WITHIN: Duration = Duration::from_secs(6);
+
+/// Wait up to `wait` until no other connection has `db` open, then keep every other one out
+/// until the returned connection is dropped. Every connection to a WAL database holds a shared
+/// lock on the file for as long as it is open, between statements too; a connection in
+/// exclusive locking mode needs the file to itself before it can read, and then keeps that
+/// lock. It changes nothing in the file. Dropping it deletes `db`'s `-wal` by name.
+fn keep_readers_out(db: &Path, wait: Duration) -> rusqlite::Result<Connection> {
+    let only = Connection::open_with_flags(
+        db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    only.busy_timeout(wait)?;
+    only.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
+    only.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
+    Ok(only)
+}
+
 /// Remove only the `-wal`/`-shm` sidecars for `db` (best-effort).
 fn remove_sidecars(db: &Path) {
     for ext in ["-wal", "-shm"] {
@@ -2891,12 +2913,6 @@ fn cutover_with_steps(
         return Err(format!("cutover could not quiesce the DB pool: {e}"));
     }
 
-    // Step 5: remove stale sidecars for both files. Safe now: `close_for_swap` and the
-    // staging prep BOTH confirmed a FULL checkpoint (0 frames), so the main files are
-    // self-contained and the -wal/-shm hold nothing (F2).
-    remove_sidecars(live_db);
-    remove_sidecars(&staging);
-
     // Step 5b: preserve any pre-existing backup by MOVING it aside with a timestamp
     // suffix — NEVER delete a backup without positive proof it is stale (F1.3). Disk is
     // cheap; a user's transcripts are not. The "kept forever, never auto-deleted" promise
@@ -2941,13 +2957,45 @@ fn cutover_with_steps(
         ));
     }
 
+    // Step 5d: the journal turns new reads away; wait for the ones already running. An agent
+    // that opened the file before the journal was written would otherwise go on reading
+    // across the swap: on macOS and Linux nothing stops the rename, and it fails with "disk
+    // I/O error" or reads the old file through the new file's -wal.
+    let readers_out = match keep_readers_out(live_db, READERS_FINISH_WITHIN) {
+        Ok(held) => held,
+        Err(e) => {
+            remove_journal(live_db);
+            let _ = db_service.reopen();
+            remove_db_files(&staging);
+            return Err(format!(
+                "cutover could not quiesce the database: another program is still reading it ({e})"
+            ));
+        }
+    };
+
+    // Windows will not rename a file that is open, even by this process, so there the hold
+    // ends here; a reader that opens the file from now on makes the rename wait, as before.
+    // Elsewhere it lasts through the rename below, so such a reader waits on the lock and then
+    // finds the journal.
+    let readers_out = (!cfg!(windows)).then_some(readers_out);
+
+    // Step 5e: remove stale sidecars for both files. Safe now: `close_for_swap` and the
+    // staging prep BOTH confirmed a FULL checkpoint (0 frames), so the main files are
+    // self-contained and the -wal/-shm hold nothing (F2), and no reader has them.
+    remove_sidecars(live_db);
+    remove_sidecars(&staging);
+
     // Step 6a: rename live→backup, then fsync the directory so the rename is durable, then
     // advance the journal phase. Recovery treats SwapStarted-with-live-missing identically
     // to BackupMoved, so a crash before the phase write is still handled safely.
     let while_held = || {
         let _ = at_step(CutoverStep::RenameHeld);
     };
-    if let Err(e) = rename_when_free(live_db, &backup, &while_held) {
+    let moved = rename_when_free(live_db, &backup, &while_held);
+    // Closed before anything opens the library again, or that would wait on this hold. Its
+    // -wal is already gone from the live path, so the -wal it deletes on close is nobody's.
+    drop(readers_out);
+    if let Err(e) = moved {
         remove_journal(live_db);
         let _ = db_service.reopen();
         remove_db_files(&staging);
@@ -10107,6 +10155,48 @@ mod tests {
         assert_eq!(after.items.len(), 2);
     }
 
+    /// A reader that opened the library before the cutover journal was written keeps the
+    /// swap waiting until it closes, idle between statements or not, and a reader that opens
+    /// while the hold lasts gets no rows.
+    #[test]
+    fn the_swap_waits_for_a_reader_that_is_already_open() {
+        let (_dir, path, svc) = cutover_fixture();
+        svc.close_for_swap().unwrap();
+        let reader = yapstack_schema::open_read_only(&path).unwrap();
+        let err = keep_readers_out(&path, Duration::from_millis(100))
+            .expect_err("an open reader keeps the swap out");
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+
+        let closes = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(reader);
+        });
+        let held = keep_readers_out(&path, Duration::from_secs(5))
+            .expect("the swap goes ahead once the reader closes");
+        closes.join().unwrap();
+
+        let late = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        late.busy_timeout(Duration::from_millis(100)).unwrap();
+        assert!(late
+            .query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+            .is_err());
+        drop(late);
+        drop(held);
+        svc.reopen().unwrap();
+        assert_eq!(
+            svc.select("SELECT count(*) AS c FROM sessions", &[])
+                .unwrap()[0]["c"],
+            serde_json::json!(2)
+        );
+    }
+
     #[test]
     fn cutover_discards_legacy_copy_and_zeroes_watermarks() {
         let (_dir, path, svc) = cutover_fixture();
@@ -11578,19 +11668,27 @@ mod tests {
     }
 
     /// Another program has the library, or the copy about to replace it, open at the swap.
-    /// Windows refuses the rename; it's tried again, and works once the program lets go.
+    /// The swap waits for the library to be closed on every platform. Windows also refuses to
+    /// rename the copy; that rename is tried again, and works once the program lets go.
     #[test]
     fn the_swap_waits_for_another_program_to_let_go() {
         for during in [CutoverStep::CaughtUp, CutoverStep::BetweenRenames] {
             let (_dir, path, svc) = cutover_fixture();
             let holder = std::cell::RefCell::new(None);
+            let lets_go = std::cell::RefCell::new(None);
             let refused = std::cell::Cell::new(false);
             cutover_with_steps(&path, &svc, &|step| {
                 if step == during {
-                    *holder.borrow_mut() = Some(match during {
-                        CutoverStep::CaughtUp => hold_open(&path),
-                        _ => hold_open(&cutover_staging_path(&path)),
-                    });
+                    match during {
+                        CutoverStep::CaughtUp => {
+                            let reader = hold_open(&path);
+                            *lets_go.borrow_mut() = Some(std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(300));
+                                drop(reader);
+                            }));
+                        }
+                        _ => *holder.borrow_mut() = Some(hold_open(&cutover_staging_path(&path))),
+                    }
                 }
                 if step == CutoverStep::RenameHeld {
                     refused.set(true);
@@ -11599,7 +11697,14 @@ mod tests {
                 Ok(())
             })
             .unwrap_or_else(|e| panic!("{during:?}: {e}"));
-            assert_eq!(refused.get(), cfg!(windows), "{during:?}");
+            if let Some(reader) = lets_go.take() {
+                reader.join().unwrap();
+            }
+            assert_eq!(
+                refused.get(),
+                cfg!(windows) && during == CutoverStep::BetweenRenames,
+                "{during:?}"
+            );
             assert!(crr_prepared(&path));
             let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
             assert_eq!(sessions, 2);
