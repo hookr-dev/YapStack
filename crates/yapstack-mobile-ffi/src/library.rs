@@ -131,10 +131,7 @@ impl LibraryDatabase {
     /// Full-text search over transcripts, notes and titles, one match per
     /// session. Empty when the query has no searchable words.
     pub fn search(&self, query: String) -> Result<Vec<SearchMatch>, LibraryError> {
-        if yapstack_library::fts::all_words(&query).is_none() {
-            return Ok(Vec::new());
-        }
-        let page = self.reader.search(
+        let page = match self.reader.search(
             &View::default(),
             &SearchQuery {
                 query,
@@ -142,7 +139,12 @@ impl LibraryDatabase {
                 limit: Some(SEARCH_LIMIT),
                 ..Default::default()
             },
-        )?;
+        ) {
+            Ok(page) => page,
+            // Nothing to look for (only punctuation), as the desktop treats it.
+            Err(yapstack_library::Error::Invalid(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
         let mut seen = HashSet::new();
         Ok(page
             .items
@@ -302,6 +304,14 @@ pub(crate) mod tests {
         drop(LibraryDatabase::open(path.clone()).unwrap());
         let db = LibraryDatabase::open(path).unwrap();
         assert!(db.sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_query_with_no_searchable_words_finds_nothing_quietly() {
+        let (_dir, db) = open_temp();
+        for query in ["", "   ", "  -- ", "\"\"", "?!", "\u{201C} \u{201D}"] {
+            assert!(db.search(query.into()).unwrap().is_empty(), "{query:?}");
+        }
     }
 
     #[test]
