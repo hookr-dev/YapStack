@@ -112,6 +112,32 @@ describe("SearchCommand results", () => {
     expect(screen.queryByText(/No results/)).toBeNull();
   });
 
+  it("clears the failure message once a search works again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    searchLibrary.mockRejectedValueOnce("disk I/O error");
+    await type("budget");
+    await screen.findByText("Search didn't work");
+    await userEvent.type(screen.getByRole("combobox"), "s");
+    await screen.findByText("Monday sync");
+    expect(screen.queryByText("Search didn't work")).toBeNull();
+  });
+
+  it("ignores a failure from a search the person has typed past", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    let fail: (reason: unknown) => void = () => {};
+    searchLibrary.mockImplementationOnce(
+      () => new Promise((_, reject) => (fail = reject)),
+    );
+    await type("old");
+    await waitFor(() => expect(searchLibrary).toHaveBeenCalledWith("old"));
+    await userEvent.type(screen.getByRole("combobox"), "er");
+    await screen.findByText("Monday sync");
+    fail("disk I/O error");
+    await waitFor(() => expect(consoleError).toHaveBeenCalled());
+    expect(screen.queryByText("Search didn't work")).toBeNull();
+    expect(screen.getByText("Monday sync")).toBeTruthy();
+  });
+
   it("marks the words that matched", async () => {
     await type("budget");
     await screen.findByText("Monday sync");
