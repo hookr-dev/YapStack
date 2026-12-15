@@ -2,8 +2,9 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 
 // Mock db.ts to prevent Tauri import chain
 vi.mock("@/lib/db", () => ({}));
-// Mock openai to prevent network imports
-vi.mock("openai", () => ({
+// Mock the openai client to prevent network calls; keep its real error classes.
+vi.mock("openai", async () => ({
+  ...(await vi.importActual<typeof import("openai")>("openai")),
   default: vi.fn(),
 }));
 // Mock the Tauri HTTP plugin — AI requests go through it to bypass CORS.
@@ -13,6 +14,13 @@ vi.mock("@tauri-apps/plugin-http", () => ({
 }));
 
 import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import {
+  APIConnectionError,
+  APIConnectionTimeoutError,
+  AuthenticationError,
+  InternalServerError,
+  NotFoundError,
+} from "openai";
 
 import {
   chatContextKey,
@@ -21,9 +29,14 @@ import {
   assembleNoteContext,
   formatSegmentSpeaker,
   markdownToBasicHtml,
-  fetchCustomModels,
-  shouldAutoRefreshModels,
+  fetchModelList,
+  kindForKey,
+  streamChatWithTools,
+  chatWireApiFor,
+  describeModelListError,
+  ModelListError,
   isVisibleSegment,
+  describeAIRequestError,
   type ChatContext,
 } from "./ai";
 import type { DbSegment } from "./db";
@@ -328,6 +341,35 @@ describe("markdownToBasicHtml", () => {
     expect(html).not.toContain("javascript:");
   });
 
+  it("shows an image's alt text, or its address, and never loads it", () => {
+    expect(markdownToBasicHtml("See ![Q4 chart](https://evil.example/?q=secret) here")).toBe(
+      "<p>See Q4 chart here</p>\n",
+    );
+    expect(markdownToBasicHtml("![](https://evil.example/a.png)")).toBe(
+      "<p>https://evil.example/a.png</p>\n",
+    );
+  });
+
+  it.each([
+    '<img src="https://evil.example/a.png" srcset="https://evil.example/b.png 2x">',
+    '<video poster="https://evil.example/a.png" src="https://evil.example/v.mp4"></video>',
+    '<picture><source srcset="https://evil.example/a.png"></picture>',
+    '<input type="image" src="https://evil.example/a.png">',
+    '<p style="background: url(https://evil.example/a.png)">hi</p>',
+    "<p>hi</p><style>p { background: url(https://evil.example/a.png) }</style>",
+    '<svg><image href="https://evil.example/a.png" /></svg>',
+    '<table background="https://evil.example/a.png"><tr><td>hi</td></tr></table>',
+  ])("keeps no address that loads by itself: %s", (html) => {
+    expect(markdownToBasicHtml(html)).not.toContain("evil.example");
+  });
+
+  it("keeps links, tables and task lists", () => {
+    const html = markdownToBasicHtml("[a](https://b.example)\n\n- [x] done\n\n| h |\n|:-:|\n| c |");
+    expect(html).toContain('<a href="https://b.example">a</a>');
+    expect(html).toContain('type="checkbox"');
+    expect(html).toContain('<td align="center">c</td>');
+  });
+
   it("preserves safe HTML from markdown", () => {
     const html = markdownToBasicHtml("**safe** and *italic*");
     expect(html).toContain("<strong>safe</strong>");
@@ -335,167 +377,167 @@ describe("markdownToBasicHtml", () => {
   });
 });
 
-describe("fetchCustomModels", () => {
+describe("fetchModelList", () => {
   const mockFetch = vi.mocked(tauriFetch);
+  const ok = (data: unknown) =>
+    ({ ok: true, status: 200, json: async () => data }) as unknown as Response;
 
   afterEach(() => {
     mockFetch.mockReset();
   });
 
-  it("appends /models to baseUrl and returns string ids", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        data: [{ id: "qwen2.5-7b" }, { id: "llama-3.1-8b" }],
-      }),
-    } as unknown as Response);
-
-    const ids = await fetchCustomModels("http://127.0.0.1:8080/v1");
-    expect(ids).toEqual(["qwen2.5-7b", "llama-3.1-8b"]);
-    expect(mockFetch).toHaveBeenCalledWith("http://127.0.0.1:8080/v1/models");
+  it("lists string ids from <address>/models", async () => {
+    mockFetch.mockResolvedValue(ok({ data: [{ id: "a" }, { id: 42 }, { notId: "x" }, { id: "b" }] }));
+    await expect(fetchModelList("llamacpp", "http://127.0.0.1:8080/v1/")).resolves.toEqual(["a", "b"]);
+    expect(mockFetch.mock.calls[0]![0]).toBe("http://127.0.0.1:8080/v1/models");
   });
 
-  it("strips trailing slash before appending /models", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [] }),
-    } as unknown as Response);
-
-    await fetchCustomModels("http://127.0.0.1:8080/v1/");
-    expect(mockFetch).toHaveBeenCalledWith("http://127.0.0.1:8080/v1/models");
+  it("sends the key as a bearer token, and no header for a blank key", async () => {
+    mockFetch.mockResolvedValue(ok({ data: [] }));
+    await fetchModelList("openai", "https://api.openai.com/v1", "sk-test-key");
+    expect(mockFetch.mock.calls[0]![1]).toMatchObject({
+      headers: { Authorization: "Bearer sk-test-key" },
+    });
+    await fetchModelList("custom", "http://x/v1", "   ");
+    expect(mockFetch.mock.calls[1]![1]).toMatchObject({ headers: undefined });
   });
 
-  it("throws HTTP status on non-OK response", async () => {
-    mockFetch.mockResolvedValue({
-      ok: false,
-      status: 404,
-    } as unknown as Response);
-
-    await expect(fetchCustomModels("http://x/v1")).rejects.toThrow("HTTP 404");
+  it("sends an Anthropic key the way Anthropic's model list takes it, asking for every page", async () => {
+    mockFetch.mockResolvedValue(ok({ data: [{ id: "claude-haiku-5-5" }] }));
+    await fetchModelList("anthropic", "https://api.anthropic.com/v1", "sk-ant-key");
+    expect(mockFetch.mock.calls[0]![0]).toBe("https://api.anthropic.com/v1/models?limit=1000");
+    expect(mockFetch.mock.calls[0]![1]).toMatchObject({
+      headers: { "x-api-key": "sk-ant-key", "anthropic-version": "2023-06-01" },
+    });
   });
 
-  it("throws on unexpected response shape", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ models: [] }),
-    } as unknown as Response);
+  it("lists Gemini models by the bare id chat takes, and leaves other kinds' ids alone", async () => {
+    mockFetch.mockResolvedValue(ok({ data: [{ id: "models/gemini-4-neon" }, { id: "gemini-4-carbon" }] }));
+    await expect(fetchModelList("gemini", "https://g/v1beta/openai", "AIza-k")).resolves.toEqual([
+      "gemini-4-neon",
+      "gemini-4-carbon",
+    ]);
+    await expect(fetchModelList("custom", "http://x/v1")).resolves.toEqual([
+      "models/gemini-4-neon",
+      "gemini-4-carbon",
+    ]);
+  });
 
-    await expect(fetchCustomModels("http://x/v1")).rejects.toThrow(
-      "Unexpected response shape",
+  it("reads Gemini's 400 for a bad key as a rejected key, and any other 400 as a failure", async () => {
+    const bad = (body: string) =>
+      ({ ok: false, status: 400, text: async () => body }) as unknown as Response;
+    mockFetch.mockResolvedValue(
+      bad('{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}'),
     );
+    const rejected = await fetchModelList("gemini", "https://g/v1beta/openai", "AIza-bad").catch((e: unknown) => e);
+    expect((rejected as ModelListError).failure).toBe("key-rejected");
+
+    mockFetch.mockResolvedValue(bad('{"error":{"message":"Bad request"}}'));
+    const other = await fetchModelList("gemini", "https://g/v1beta/openai", "AIza-k").catch((e: unknown) => e);
+    expect((other as ModelListError).failure).toBe("other");
+
+    mockFetch.mockResolvedValue(bad("Please pass a valid API key"));
+    const custom = await fetchModelList("custom", "http://x/v1").catch((e: unknown) => e);
+    expect((custom as ModelListError).failure).toBe("other");
   });
 
-  it("filters out entries without a string id", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        data: [{ id: "a" }, { id: 42 }, { notId: "x" }, { id: "b" }],
-      }),
-    } as unknown as Response);
-
-    const ids = await fetchCustomModels("http://x/v1");
-    expect(ids).toEqual(["a", "b"]);
-  });
-
-  it("sends Bearer auth header when apiKey is provided (required by OpenAI)", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [{ id: "gpt-4o-mini" }] }),
-    } as unknown as Response);
-
-    await fetchCustomModels("https://api.openai.com/v1", "sk-test-key");
-    expect(mockFetch).toHaveBeenCalledWith(
-      "https://api.openai.com/v1/models",
-      { headers: { Authorization: "Bearer sk-test-key" } },
-    );
-  });
-
-  it("treats whitespace-only apiKey as no auth", async () => {
-    mockFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [] }),
-    } as unknown as Response);
-
-    await fetchCustomModels("http://x/v1", "   ");
-    expect(mockFetch).toHaveBeenCalledWith("http://x/v1/models");
+  it.each([
+    ["key-rejected", () => mockFetch.mockResolvedValue({ ok: false, status: 401 } as Response)],
+    ["key-rejected", () => mockFetch.mockResolvedValue({ ok: false, status: 403 } as Response)],
+    ["not-compatible", () => mockFetch.mockResolvedValue({ ok: false, status: 404 } as Response)],
+    ["not-compatible", () => mockFetch.mockResolvedValue(ok({ models: [] }))],
+    [
+      "not-compatible",
+      () =>
+        mockFetch.mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => {
+            throw new SyntaxError("<html>");
+          },
+        } as unknown as Response),
+    ],
+    ["unreachable", () => mockFetch.mockRejectedValue(new Error("Connection refused"))],
+    ["other", () => mockFetch.mockResolvedValue({ ok: false, status: 500 } as Response)],
+  ])("classifies a %s failure", async (failure, arrange) => {
+    arrange();
+    const err = await fetchModelList("custom", "http://x/v1").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ModelListError);
+    expect((err as ModelListError).failure).toBe(failure);
   });
 });
 
-describe("shouldAutoRefreshModels", () => {
-  const base = {
-    baseUrl: "https://api.openai.com/v1",
-    baseUrlBaseline: "https://api.openai.com/v1",
-    apiKey: "sk-key",
-    apiKeyBaseline: "sk-key",
-  };
+describe("streamChatWithTools", () => {
+  // Anthropic's OpenAI-compatible endpoint rejects some Chat Completions
+  // fields (temperature below 1, top_p, non-strict response_format, forced
+  // tool_choice), so a new field must be checked against it before it ships.
+  it("sends Anthropic only the fields its compatible endpoint accepts", async () => {
+    const OpenAIActual = (await vi.importActual<typeof import("openai")>("openai")).default;
+    const mockFetch = vi.mocked(tauriFetch);
+    mockFetch.mockReset();
+    mockFetch.mockResolvedValue(
+      new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } }),
+    );
+    const client = new OpenAIActual({
+      apiKey: "sk-ant-k",
+      baseURL: "https://api.anthropic.com/v1",
+      dangerouslyAllowBrowser: true,
+      fetch: tauriFetch,
+    });
+    const tool = { type: "function" as const, function: { name: "t", parameters: { type: "object" } } };
+    const events = [];
+    for await (const e of streamChatWithTools(client, "claude-haiku-5-5", [{ role: "user", content: "hi" }], [tool], chatWireApiFor("anthropic"))) {
+      events.push(e);
+    }
+    expect(events).toEqual([{ type: "done" }]);
+    const body = JSON.parse(String(mockFetch.mock.calls[0]![1]!.body)) as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(["messages", "model", "stream", "tool_choice", "tools"]);
+    expect(body.tool_choice).toBe("auto");
+  });
+});
 
-  it("never refreshes while a fetch is already in flight", () => {
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "create",
-        hasLocalModels: false,
-        fetching: true,
-      }),
-    ).toBe(false);
+describe("kindForKey", () => {
+  it.each([
+    ["sk-proj-abc", "openai"],
+    ["sk-ant-api03-abc", "anthropic"],
+    ["sk-or-v1-abc", "openrouter"],
+    ["  AIzaSyAbc ", "gemini"],
+    ["gsk_abc", undefined],
+    ["", undefined],
+  ] as const)("reads %s as %s", (key, kind) => {
+    expect(kindForKey(key)).toBe(kind);
+  });
+});
+
+describe("describeModelListError", () => {
+  it.each([
+    ["key-rejected", "openai", "https://api.openai.com/v1", "Key rejected. Check the key and try again."],
+    ["unreachable", "ollama", "http://127.0.0.1:11434/v1", "Can't reach 127.0.0.1:11434. Is Ollama running?"],
+    ["unreachable", "openrouter", "https://openrouter.ai/api/v1", "Can't reach openrouter.ai. Check the address and your connection."],
+    ["not-compatible", "custom", "http://127.0.0.1:9000/v1", "127.0.0.1:9000 didn't answer like an OpenAI-compatible server."],
+    ["timed-out", "lmstudio", "http://127.0.0.1:1234/v1", "127.0.0.1:1234 took too long to answer."],
+  ] as const)("words a %s failure for %s", (failure, kind, baseUrl, summary) => {
+    const d = describeModelListError(new ModelListError(failure, "raw"), kind, baseUrl);
+    expect(d).toEqual({ summary });
   });
 
-  it("on create, refreshes only when no catalog was fetched in the dialog", () => {
+  it("keeps the raw reason as detail only when the failure has no name", () => {
     expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "create",
-        hasLocalModels: false,
-        fetching: false,
-      }),
-    ).toBe(true);
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "create",
-        hasLocalModels: true,
-        fetching: false,
-      }),
-    ).toBe(false);
+      describeModelListError(new ModelListError("other", "HTTP 502"), "custom", "http://h:1/v1"),
+    ).toEqual({ summary: "Couldn't list models from h:1.", detail: "HTTP 502" });
   });
+});
 
-  it("on edit, refreshes when the base URL changed", () => {
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "edit",
-        hasLocalModels: true,
-        fetching: false,
-        baseUrl: "http://localhost:1234/v1",
-      }),
-    ).toBe(true);
-  });
-
-  // Regression: fixing only the API key (base URL unchanged) must still
-  // re-validate, otherwise a stale fetchError / model list sticks around.
-  it("on edit, refreshes when only the API key changed", () => {
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "edit",
-        hasLocalModels: true,
-        fetching: false,
-        apiKey: "sk-corrected-key",
-      }),
-    ).toBe(true);
-  });
-
-  // Regression: a manual Refresh in the dialog moves the baselines forward, so
-  // saving must NOT fire a redundant second fetch (which on a flaky endpoint
-  // could overwrite the just-fetched good catalog with an error).
-  it("on edit, does not refresh when nothing changed since the baseline", () => {
-    expect(
-      shouldAutoRefreshModels({
-        ...base,
-        mode: "edit",
-        hasLocalModels: true,
-        fetching: false,
-      }),
-    ).toBe(false);
+describe("describeAIRequestError", () => {
+  it.each([
+    [new AuthenticationError(401, undefined, "bad key", new Headers()), "The API key was rejected."],
+    [new NotFoundError(404, undefined, "no model", new Headers()), "The model wasn't found."],
+    [new APIConnectionTimeoutError(), "The request timed out."],
+    [new APIConnectionError({ message: "refused" }), "Couldn't reach the AI server."],
+    [new InternalServerError(500, undefined, "boom", new Headers()), "The AI server returned an error (500)."],
+    [new SyntaxError('Unexpected token, "the merger" is not valid JSON'), "The AI server's reply couldn't be read."],
+    [new Error("No AI Profile assigned. Open Settings → AI to set one up."), "No AI Profile assigned. Open Settings → AI to set one up."],
+  ])("describes %s", (err, reason) => {
+    expect(describeAIRequestError(err)).toBe(reason);
   });
 });

@@ -13,6 +13,8 @@ settings:
 packages:
   YapCore:
     path: Packages/YapCore
+  YapPolish:
+    path: Packages/YapPolish
 targets:
   YapStack:
     type: application
@@ -130,3 +132,4 @@ schemes:
       targets:
         - package: YapCore/YapCoreTests
         - package: YapCore/YapSpeechTests
+        - package: YapPolish/YapPolishTests

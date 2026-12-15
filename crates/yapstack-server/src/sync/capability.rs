@@ -7,15 +7,15 @@
 //! content:
 //!
 //! * readers (`GET /sync/pull`, `GET /snapshot`, `POST /snapshot/presign`) take it
-//!   `FOR SHARE`, record the caller's reported level, check it against the floor and read,
-//!   all in one transaction;
+//!   `FOR SHARE`, record the caller's reported level, refuse a caller that isn't an active
+//!   device, check the level against the floor and read, all in one transaction;
 //! * `POST /sync/push` takes it `FOR SHARE` before `tenant_seq FOR UPDATE` and refuses a
 //!   batch whose declared level is above the floor;
 //! * `PUT /sync/capability` takes it `FOR UPDATE`, then reads `devices`.
 //!
 //! So a pull that passed the old check has either finished its read before a raise
-//! commits, or waits and re-checks after it. Lock order is always this row first, then
-//! `tenant_seq` (push only), so there is no cycle.
+//! commits, or waits and re-checks after it. Lock order is always this row first, then the
+//! caller's `devices` row or `tenant_seq` (push only), so there is no cycle.
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -124,12 +124,14 @@ pub async fn record_caller_level(
 }
 
 /// The read gate shared by pull and the snapshot routes. Opens the caller's tenant
-/// transaction, locks the floor row `FOR SHARE`, records the caller's level and checks it.
-/// On success the transaction is returned with the lock still held, so the caller's read
-/// happens under it. A refused caller's stamp is committed before the 426, so a device that
-/// keeps getting refused still counts as seen.
+/// transaction, locks the floor row `FOR SHARE`, records the caller's level, requires an
+/// active device and checks the level. On success the transaction is returned with both
+/// locks still held, so the caller's read happens under them. An active caller's stamp is
+/// committed before the 426, so a device that keeps getting refused still counts as seen. A
+/// caller that isn't active leaves no stamp and isn't told the levels.
 ///
 /// # Errors
+/// [`AppError::Forbidden`] when the caller isn't an active device;
 /// [`AppError::UpdateRequired`] below the floor; a DB error otherwise.
 pub async fn begin_gated_read<'a>(
     pool: &'a sqlx::PgPool,
@@ -139,6 +141,9 @@ pub async fn begin_gated_read<'a>(
     let level = header_level(headers, SYNC_CAPABILITY_HEADER)?;
     let mut tx = db::begin_tenant_tx(pool, auth.tenant_id).await?;
     let levels = gate_read(&mut tx, auth.tenant_id, auth.client_id, level).await?;
+    // After the stamp: two requests from one device that both held this share lock would
+    // deadlock on the stamp's update.
+    crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
     if level < levels.required_sync_capability {
         tx.commit().await?;
         return Err(AppError::UpdateRequired(levels));
@@ -186,7 +191,7 @@ struct BlockerRow {
 
 /// `PUT /sync/capability` — raise the workspace floor to at least `L`.
 ///
-/// Locks the floor row `FOR UPDATE`, then the caller's device row `FOR SHARE` (refusing a
+/// Locks the floor row `FOR UPDATE`, then the caller's device row (refusing a
 /// caller that isn't active), records the caller's own header (so a device raising
 /// at cutover never blocks itself), then re-checks eligibility in the same transaction:
 /// every non-revoked device seen within [`CAPABILITY_WINDOW_DAYS`] must report at least `L`.
