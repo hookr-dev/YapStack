@@ -98,7 +98,6 @@ const realActions = useAppStore.getState();
 beforeEach(() => vi.clearAllMocks());
 afterEach(() => cleanup());
 
-
 const SELF: DeviceRosterEntry = {
   fingerprint: "AAAABBBBCCCCDDDD",
   isSelf: true,
@@ -199,7 +198,7 @@ describe("SyncTab — not set up", () => {
   it("yes goes to the Relay of the other device, then to signing in", async () => {
     setup({ serverUrl: "https://relay.example.com", relayConn: RELAY_OK });
     render(<SyncTab />);
-    await userEvent.click(screen.getByRole("button", { name: /^Yes, add this computer/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Yes, with the password/ }));
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText(/On your other device, open Settings > Sync/)).toBeInTheDocument();
     // Answered on the page, so it isn't asked again.
@@ -207,6 +206,23 @@ describe("SyncTab — not set up", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: /Continue/ }));
     expect(within(dialog).getByRole("heading", { name: "Sign in" })).toBeInTheDocument();
     expect(within(dialog).queryByLabelText("Confirm password")).not.toBeInTheDocument();
+  });
+
+  it("a paired computer waiting for its answer says so, and Continue opens the question", async () => {
+    setup({ serverUrl: "https://relay.example.com", relayConn: RELAY_OK });
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "sync_paired_question"
+        ? { number: "1735", name: "Studio Mac", email: "user@example.com", relay: "relay.example.com" }
+        : null,
+    );
+    render(<SyncTab />);
+    expect(await screen.findByText("Finish adding this computer")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const dialog = screen.getByRole("dialog");
+    expect(
+      await within(dialog).findByRole("heading", { name: /Does its device list show Studio Mac/ }),
+    ).toBeInTheDocument();
   });
 
   it("no explains what a Relay is, then creates an account", async () => {
@@ -456,12 +472,21 @@ describe("SyncTab — on", () => {
     expect(screen.getByRole("button", { name: "Review Work Laptop" })).toBeInTheDocument();
   });
 
+  /** A Relay that doesn't pair, so Add device shows the password steps. */
+  async function relayWithoutPairing() {
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "sync_pairing_offered" ? "notOffered" : undefined,
+    );
+  }
+
   it("Add device gives the address and email to enter there", async () => {
     setup({ email: "user@example.com", status: makeStatus({ roster: [SELF] }) });
+    await relayWithoutPairing();
     render(<SyncTab />);
     await userEvent.click(screen.getByRole("button", { name: "Add device" }));
     const sheet = screen.getByRole("dialog");
-    expect(within(sheet).getByText("https://relay.example.com")).toBeInTheDocument();
+    expect(await within(sheet).findByText("https://relay.example.com")).toBeInTheDocument();
     expect(within(sheet).getByText("user@example.com")).toBeInTheDocument();
     expect(within(sheet).getByText(/Choose Review and compare the codes/)).toBeInTheDocument();
     expect(within(sheet).queryByText(/only works on this computer/)).not.toBeInTheDocument();
@@ -469,9 +494,10 @@ describe("SyncTab — on", () => {
 
   it("Add device warns when the address only works on this computer", async () => {
     setup({ email: "user@example.com", status: makeStatus({ serverUrl: "http://localhost:8787" }) });
+    await relayWithoutPairing();
     render(<SyncTab />);
     await userEvent.click(screen.getByRole("button", { name: "Add device" }));
-    expect(screen.getByText(/only works on this computer/)).toBeInTheDocument();
+    expect(await screen.findByText(/only works on this computer/)).toBeInTheDocument();
   });
 
   it.each<[string, Partial<SyncStatus>, string]>([
@@ -1166,6 +1192,126 @@ describe("SyncTab — downloaded-audio row (S3.5)", () => {
     render(<SyncTab />);
     const row = (await screen.findByText("Downloaded audio")).closest(".view-enter");
     expect(row).toBeTruthy();
+  });
+});
+
+describe("SyncTab — declining and added devices", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+  afterEach(() => {
+    cleanup();
+  });
+
+  const WAITING: DeviceRosterEntry = {
+    ...PEER,
+    pending: true,
+    requestId: "11111111-2222-3333-4444-555555555555",
+    canDecline: true,
+  };
+
+  it("Decline names the request, then says to change the password if it wasn't you", async () => {
+    const before = makeStatus({ roster: [SELF, WAITING] });
+    const after = makeStatus({ roster: [SELF] });
+    setup({ email: "user@example.com", status: before });
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "sync_decline_device" ? after : null,
+    );
+    render(<SyncTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Review Work Laptop" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText(/If you aren't, decline it\./)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Decline" }));
+    expect(invoke).toHaveBeenCalledWith("sync_decline_device", {
+      fingerprint: WAITING.fingerprint,
+      requestId: WAITING.requestId,
+    });
+    expect(
+      await within(dialog).findByText("If this wasn't you, change your password."),
+    ).toBeInTheDocument();
+    // The request stays on the page until the advice is read.
+    expect(useAppStore.getState().setSyncStatus).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    expect(useAppStore.getState().setSyncStatus).toHaveBeenCalledWith(after);
+  });
+
+  it("Decline isn't offered where it doesn't work", async () => {
+    setup({
+      email: "user@example.com",
+      status: makeStatus({ roster: [SELF, { ...WAITING, canDecline: false }] }),
+    });
+    render(<SyncTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Review Work Laptop" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).queryByRole("button", { name: "Decline" })).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/close this and change it/)).toBeInTheDocument();
+  });
+
+  it("a refused decline says why and stays open", async () => {
+    setup({ email: "user@example.com", status: makeStatus({ roster: [SELF, WAITING] }) });
+    const { invoke } = await import("@tauri-apps/api/core");
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === "sync_decline_device") throw "It was already approved on another device.";
+      return null;
+    });
+    render(<SyncTab />);
+    await userEvent.click(screen.getByRole("button", { name: "Review Work Laptop" }));
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Decline" }));
+    expect(await within(dialog).findByText("Couldn't decline it")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("It was already approved on another device."),
+    ).toBeInTheDocument();
+  });
+
+  it("a declined device is told so, offered Ask again and Sign out, and can't remove others", async () => {
+    setup({
+      email: "user@example.com",
+      status: makeStatus({ syncEnabled: false, roster: [PEER], declined: true }),
+    });
+    render(<SyncTab />);
+    expect(screen.getByText("Your request was declined on another device")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Ask again" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Sign out" }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Turn on sync" })).not.toBeInTheDocument();
+    // Only an approved device may add or remove others.
+    expect(screen.queryByRole("button", { name: /Add device/ })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: `Details for ${PEER.label}` }));
+    expect(
+      within(screen.getByRole("dialog")).queryByRole("button", { name: /Remove/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("a declined device stays told while the Relay can't be read", () => {
+    setup({
+      email: "user@example.com",
+      status: makeStatus({ syncEnabled: false, roster: [], declined: true }),
+    });
+    render(<SyncTab />);
+    expect(screen.getByText("Your request was declined on another device")).toBeInTheDocument();
+  });
+
+  it("an added device is noticed with Review and Dismiss, even when the Relay doesn't list it", async () => {
+    setup({
+      email: "user@example.com",
+      status: makeStatus({
+        roster: [SELF],
+        addedDevices: [{ name: "Kitchen PC", fingerprint: "KKKKLLLLMMMMNNNN" }],
+      }),
+    });
+    const { invoke } = await import("@tauri-apps/api/core");
+    render(<SyncTab />);
+    expect(screen.getByText("Kitchen PC was added to your account")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Review Kitchen PC" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("KKKK-LLLL-MMMM-NNNN")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /Remove/ })).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss Kitchen PC" }));
+    expect(invoke).toHaveBeenCalledWith("sync_dismiss_added_device", {
+      fingerprint: "KKKKLLLLMMMMNNNN",
+    });
   });
 });
 

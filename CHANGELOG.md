@@ -6,6 +6,29 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+- **If you host a relay:** it can add a device by pairing: it passes the messages of the two devices, which stay in memory, lets the approved device add the new one, and gives the new device one sign-in. Apps that can pair see it offered. Run the migrations (0016 to 0018) when you update.
+- **The relay can end a device's sign-in when it signs out.** Until now signing out only cleared the device itself, and its sign-in stayed valid on the relay for up to 30 days. The app doesn't use this yet.
+- **If you host a relay:** access tokens now name the sign-in they belong to, and a password change also ends the same device's other sign-ins, keeping only the one that made the change. Tokens from before this keep working until they expire.
+
+### Changed
+- **A new device can't download anything until you approve it.** Signing in with your password used to be enough to fetch the account's encrypted notes while waiting. A removed device now stops receiving changes at once, instead of within 15 minutes. This takes effect when you update your sync relay.
+
+### Fixed
+- **If you host a relay: a device catching up on large changes no longer uses memory without limit.** The relay now sends at most 8 MiB of encrypted changes at a time (more only when a single change is larger), and checks re-sent changes without loading the stored copies. Apps need no update.
+- **If you host a relay: it can now check and clean up its own audio storage.** With the standard Docker setup the relay looked for MinIO at the address meant for your devices, which it couldn't reach, so audio that had been replaced was never deleted. It now uses the internal address. The first cleanup runs a minute after the upgrade and may free space that built up.
+- **If you host a relay: re-uploading a recording no longer takes the existing copy away first.** If the new upload was interrupted, your other devices couldn't play the recording and the relay could later delete the only copy it had. The existing copy now stays until the new one has arrived. Recordings already caught by this go back to the copy that did arrive, about a minute after the upgrade. Apps need no update. (Relay migration 0015.)
+- **If you host a relay: many devices signing in at once no longer stall it.** Each sign-in held one database connection while waiting for a second, so 16 at the same moment could leave the relay unresponsive for up to 30 seconds.
+- **If you host a relay: installing and upgrading with Docker works again.** MinIO's images can no longer be pulled, which stopped both. The relay now uses a maintained fork of MinIO that also fixes published security holes MinIO left open. Your stored audio, settings and ports stay as they are; see "Object storage image" in `docs/self-hosting.md`. The documented upgrade command is corrected too: it stopped at `docker compose pull`.
+- **The sync relay no longer skips a migration.** It only compared the newest migration number, so one with a lower number that arrived later was never applied. The relay now checks each one, and refuses to start, saying why, if one is missing or was applied with different contents (`docs/self-hosting.md`).
+- **If you host a relay:** a device renewing its sign-in while another device changed the password could fail with a server error. Both now wait their turn.
+- **If you host a relay: signing in and changing the password at the same moment.** A device that was being removed could still change the password, and recovering twice while setting a new password could fail one of the two. Signing in to a second account on the same relay from one device ended in a server error instead of saying that the device belongs to another account.
+- **If you host a relay:** the sign-up, sign-in and recovery limits count an IPv6 client as its /64, so changing address within it no longer gets around them. Before, each address had its own budget, which allowed unlimited password guesses against an account.
+
+### Security
+- **If you host a relay: it won't start on the example secrets any more.** A relay still using a `CHANGE-ME-…` value from `.env.example`, or a `JWT_SECRET` under 16 characters, now stops and names the setting; see "Replacing an example secret" in `docs/self-hosting.md`. Building the image no longer copies `.env`, database dumps, storage backups or `.git` into the builder. MinIO's web console now opens only from the host itself (`MINIO_CONSOLE_BIND` changes that); its storage port is unchanged.
+- **If you host a relay: a removed device can't slip back in by timing.** Renewing a session at the same moment as its device was removed could leave that device able to keep reading, and a sign-in with the old password could complete just after the password changed. Both are now refused. A renewal that met a password change could also fail one of the two with a server error.
+
 ## [1.0.0-alpha.14] - 2026-12-14
 
 YapStack now lives where you work: in your Mac's notch or a small pill, and in a menu bar panel you can record from. This release also cleans up your dictation, adds Claude and Gemini, lets AI apps on your computer read your library, makes sync much sturdier, and redesigns settings and first-run setup.

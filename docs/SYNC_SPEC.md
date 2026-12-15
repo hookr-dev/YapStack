@@ -66,10 +66,13 @@
 | Change password (from Account, or offered right after a recovery sign-in) | Shipped | `sync_change_password`, CRYPTO_SPEC §4.3 + A9 |
 | Remove another device from the account (it loses relay access; rejoining needs approval) | Shipped | `sync_remove_device`, device Details |
 | Regenerate the recovery code; rotate the vault key | **Not built** | — |
+| Add a device by scanning a code or pasting a one-time link | **Not merged**; desktop drafts #342, #347, #349 and #350; relay drafts #332 and #338 | CRYPTO_SPEC §15 (A11) |
+| Decline a join request (today it can only be ignored) | **Not merged**; desktop draft #341, relay draft #323 | CRYPTO_SPEC §15.10 (A11) |
+| Notice on other devices that a device was added | **Not merged**; desktop draft #341 | CRYPTO_SPEC §15.9 (A11) |
 | Sync settings or AI connection keys across devices | **Not built**; not planned (§4.5, §15.H) | — |
 | Share a note by private link | **Not built**; tables only | — |
 | Bootstrap a large library from a snapshot instead of replaying history | **Not available in the app**; server routes + engine seam exist (§14 D10), design proposed (§15.F) | — |
-| Keep syncing from an app build older than the relay's protocol version 2 | **Refused**: the sign-in succeeds but binds no device, every write is rejected and the app must be updated (§11, A10) | — |
+| Keep syncing from an app build older than the relay's protocol version 2 | **Refused**: the sign-in succeeds but binds no device, the relay refuses to take or send content and the app must be updated (§11, A10) | — |
 | Use a hosted relay | **None exists**; default server URL is empty | `DEFAULT_SYNC_SERVER_URL` |
 
 ### 1.3 What the relay can and cannot see
@@ -365,7 +368,7 @@ signature and the counter against the cached floor**, and stores the session wit
 `sync_enabled = false`, unless this is a returning approved device with sync on (§5.8).
 The relay verifies the proof against the stored key for a known
 `client_id`, enrols an unknown device as `pending`, and leaves a known device untouched;
-without a valid proof the token binds no device and every write is refused. The client
+without a valid proof the token binds no device, and every write and content read is refused. The client
 fails closed if the relay issues no nonce, refreshes a nonce older than 4 minutes
 transparently (re-checking the salt), and retries a 401 once before reporting
 "Incorrect password".
@@ -388,6 +391,26 @@ transparently (re-checking the salt), and retries a 401 once before reporting
   retry once on 409.
 - The waiting device notices it is listed as approved (`isSelfApproved`) on its next poll
   and advances.
+
+**Declining (relay side; no app offers it yet).** `POST /devices/decline` lets an active
+device turn a waiting one down, without a password. The relay sets the row to `revoked` with
+`declined_at` and ends its sign-ins. The signed roster doesn't change. A device whose
+recovery grant (§5.5) hasn't run out can't be declined (409 `recovering`): whoever has the
+code can approve it anyway, and someone at an unlocked device must not be able to keep them
+out. A decline takes the roster row lock that an approval takes, so the first to commit
+wins and the other gets a 409: `already_approved` for a decline, `device_declined` for an
+approval. Each request to join has a `request_id` in `GET /devices`, and a decline names the
+one the person saw. A device that asks again gets a new id, so a late decline of its earlier
+request is refused with 409 `request_changed`. Signing in again while already waiting is
+still the same request. An approval names no request: it admits the same device with the same
+key, which is what the person approving chose. The declined device finds `declined: true` next to its `revoked` status in
+`GET /devices`, and once its access token has run out, the code `device_declined` in the 401
+of `POST /auth/refresh`. Asking again is a new password sign-in: the same row becomes
+`pending`. Recovery gets its grant as usual. A trigger clears `declined_at` in any statement
+that moves the row out of `revoked`, and a constraint keeps it off every other row.
+
+A second ceremony that uses a one-time code is proposed in CRYPTO_SPEC §15 (A11, draft). It
+would add relay routes next to these and leave this ceremony in place.
 
 ### 5.5 Recovery
 
@@ -434,7 +457,8 @@ salt baseline stays valid), re-wraps the vault key under the new master key, and
 `auth_key` or a recovery-code sign-in on that device within the last 15 minutes (a
 single-use waiver, consumed atomically), then atomically replaces the verifier (fresh
 server salt) and the password wrap **and revokes every other device's refresh
-families** — a device enrolled with the leaked password loses relay access, and every
+families**, and the calling device's other sign-ins, keeping only the one that made the
+change — a device enrolled with the leaked password loses relay access, and every
 legitimate device shows "Sign in again" and re-authenticates with the new password (its
 vault key and local data are untouched). Nothing changes on the calling device. The
 client refreshes its token once on a 401 before attributing the failure to the
@@ -450,9 +474,9 @@ authoritative signed roster, drop the target from the **verified** membership, s
 the remaining members, `revoked_devices = [target]`, and the caller's current
 `auth_key` (re-authentication — a stolen access token alone cannot evict devices). The
 relay marks the row `revoked`, clears any grants on it, and revokes its refresh
-families; `require_active_caller` refuses its writes immediately (push, audio presign,
-snapshot presign, roster) and its reads end with its access token (≤ 15 min). Only an
-active caller may revoke (never on the recovery re-bootstrap path, never itself, at most
+families. The relay refuses its writes and its content reads immediately and ends its open
+wakeup stream; an audio or snapshot link it was already given works until it expires
+(15 min by default). Only an active caller may revoke (never on the recovery re-bootstrap path, never itself, at most
 32 per upload, and an id cannot be both revoked and active). A revoked device that signs
 in again with the password, or recovers with the code, is re-enrolled **pending with no
 recovery grant** and must be approved anew. Removed peers disappear from the device
@@ -469,8 +493,10 @@ running. When its sign-in can't be renewed either, the drain ends.
 **What removal guarantees, honestly.** It is relay-side eviction of that device's
 *tokens*. The removed device keeps what it already synced (retiring its key is vault-key
 rotation, CRYPTO_SPEC §4.4, deferred). If whoever holds it knows the **password**, they
-can sign in again and — because pending devices may pull — keep *reading* new changes
-until the password is changed (§5.6), which the Remove dialog says. A **compromised
+can sign in again and ask for approval, but the relay sends them no content until another
+device approves it. That is a rule the relay follows, not encryption: the sign-in still
+unlocks the vault key, so changing the password (§5.6) stays the advice in the Remove
+dialog. A **compromised
 relay** can undo removal by flipping the row back (peers do not filter pulled changes by
 roster membership). Since A10, a password holder can no longer mint a token for another device's
 `client_id` (§15.K).
@@ -479,7 +505,11 @@ roster membership). Since A10, a password holder can no longer mint a token for 
 
 Access JWT 15 min, refresh JWT 30 days, per-device families with rotation and reuse
 detection (a spent token presented again revokes the family, serialised with `FOR
-UPDATE`). The drain refreshes once on a 401 and proactively when `exp` is within 60 s,
+UPDATE`). A refresh also locks the user and device rows `FOR SHARE` before its token, and is
+refused for a `revoked` device. A password change locks the user row and a removal the
+device row before revoking, so a refresh racing either is refused or has its new token
+revoked with the rest. A password sign-in re-reads the verifier under the same user lock
+before issuing tokens. The drain refreshes once on a 401 and proactively when `exp` is within 60 s,
 persisting the rotated pair **before** using it. A rejected refresh strips the
 credentials but keeps the session record, so the UI lands on "Sign in again" rather
 than "off". Signing in again as the same account keeps sync on if the device is still in
@@ -495,7 +525,8 @@ lane never refreshes; it reloads the persisted bearer.
   "Sync is off" with "Turn on sync".
 - **Sign out**: stops all lanes off the event loop, deletes the session entry, keeps
   the identity and the account anchor, leaves the database CRR-prepared and its
-  watermarks in place (bound to the tenant).
+  watermarks in place (bound to the tenant). This is local only: the app doesn't call
+  `POST /auth/sign-out` yet, so the relay accepts the device's refresh token until it expires.
 - **Change server** is sign-out with a warning.
 - **Forget account**: marks the anchors forgotten (§5.3). A later list of another tenant is then trust-on-first-use unless it brings back a removed device; a first list, or one of the same tenant (or salt, with a password), is still compared with the saved list.
 
@@ -740,10 +771,26 @@ dictation_history.id`.
   phantom done), streaming PUT with pinned length. States `pending → sealing →
   uploading → done | failed`; in-flight rows re-arm and failed rows retry at start and
   via **Retry** in settings. Deleted parts drop silently.
-- The relay: within-tenant dedup on ciphertext hash, mapping-count refcount, a
+- Replacing a recording: every attempt seals afresh, so a retried upload has a new hash and
+  nothing announces its PUT. The relay keeps serving the part's existing blob and holds the
+  new one as pending (`audio_objects.pending_sha256`). It switches, and releases the old
+  blob, when it next looks (a `GET /audio/part/{id}`, another presign, or the GC sweep) and
+  finds the new object in storage. If storage can't be asked, nothing changes. A replacement
+  that hasn't arrived after 7 days is dropped. A part's first upload is mapped directly.
+- Before 0015 a re-upload request released the existing blob at once, so a released blob can
+  be a part's only copy. Each GC sweep therefore starts by checking every part that still has
+  released blobs: if the one it serves isn't in storage, it goes back to the newest one that
+  is. The history is exact: a replacement created its blob row and released the old one in one
+  transaction, so `created_at` equals the old one's `released_at`. If storage can't be asked,
+  those blobs aren't deleted.
+- The relay: within-tenant dedup on ciphertext hash, mapping-count refcount (served and pending references alike, changed under the part's row
+  lock), a
   `released_at` stamp when refcount hits 0, and a GC sweep (default every 24 h,
   7-day grace, storage object deleted **before** the row, then
-  `tenant_usage.storage_bytes` decremented in the same transaction, floored at 0).
+  `tenant_usage.storage_bytes` decremented in the same transaction, floored at 0). Its own
+  HEAD and DELETE go to `[storage].endpoint`; client PUT and GET URLs are signed for
+  `public_endpoint`. A failed HEAD is "not known", never "absent", where acting on it would
+  replace something stored.
 
 ### 7.3 Server completeness invariant (owner)
 
@@ -799,39 +846,106 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /health`, `GET /version` | none | liveness, build digest |
-| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, optional `billing_url` — the probe sentinel |
+| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `sign_out: 1` (this relay has `POST /auth/sign-out`), `decline: 1` (this relay has `POST /devices/decline`), `pairing: 1` (this relay pairs devices: `/pair/*` and `POST /auth/pair/finish`), optional `billing_url` — the probe sentinel |
 | `POST /auth/signup` | none; per-IP 5/min; optional `X-YapStack-Invite` | create user + workspace + first device + roster |
 | `POST /auth/login/begin` | none; per-IP 120/min | `salt_enc` or a peppered decoy, plus a single-use 5-minute proof-of-possession nonce (A10) |
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
 | `POST /auth/refresh` | refresh JWT | rotation + reuse detection |
-| `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9) |
-| `POST /auth/recover` | none; per-IP | recovery verifier check; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a revoked row); recovery wrap + roster; tokens bound to the device |
-| `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at) |
+| `POST /pair/session` | access JWT of an **active** device whose sign-in (`sid`) hasn't ended; per-(tenant, IP) 120/min | opens the pairing session in `X-YapStack-Pair-Session` (32 hex digits) and its enrolment permission, owned by that sign-in, and ends the device's previous open ones; the user row is locked first, as at sign-in; an id in use, also by this device or by another account, is 409 `already_written`; 429 over the account's or the address's limit, 503 when the relay is full, and then a device's previous session ends too |
+| `PUT /pair/message?slot=1…6` | the session id; slots 2, 4 and 5 also the access JWT of the device that opened it; per-IP 60/min, counted only for open sessions | the body is the message, 1 byte to 4 KiB (413); the same bytes again succeed and change nothing, others get 409 `already_written`; 404 for no such session |
+| `GET /pair/message?slot=1…6` | the session id; same limit | the message, after up to 25 s; 204 when none came, 404 once the session is over |
+| `DELETE /pair/session` | access JWT | ends the caller's own session and its permission while no upload has used it; the same answer for any other id |
+| `POST /pair/password` | access JWT and the session id; per-(tenant, network) login limit, 10/min, an IPv6 client counting as its /64 | `{auth_key}` checked against the verifier for the device whose sign-in holds this open permission (else 404); returns `wrapped_vault_key_password`; 403 `wrong_password` for a wrong key, only once the token is valid (else the usual 401) |
+| `POST /auth/pair/finish` | none; the per-network login limit of `POST /auth/login/finish` | `{email, session_id, client_id, proof}`: the paired device's one sign-in, within 10 min of its enrolment, with `signin_proof` over the stored handshake hash, verified with the key stored for that device, which must be active; returns tokens bound to it, `tenant_id`, `email`, `salt_enc` and the signed roster; deletes the permission; every refusal is the same 401 |
+| `POST /auth/sign-out` | refresh JWT in the body | ends that sign-in and the same device's older ones; the device row and the signed roster stay; always the same 200, also for a token that is unknown, used or expired |
+| `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9); ends every sign-in but the caller's (all of the caller's device for a token without `sid`); 401 when the token's sign-in has ended |
+| `POST /auth/recover` | none; per-IP | recovery verifier check; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a removed device, but one for a declined one); recovery wrap + roster; tokens bound to the device |
+| `GET /devices` | access JWT | device index (client_id, pubkey, label, platform, status, added_at, sync_capability, capability_seen_at, declined, request_id) |
 | `GET /devices/roster` | access JWT (pending allowed) | stored signed roster + watermarks |
-| `PUT /devices/roster` | access JWT with `client_id` whose row is **active** (plus the current `auth_key` when `revoked_devices` is non-empty), or pending with a fresh `recovery_grant_at` (then exactly counter+1, same epoch, names itself, promotes nobody else) | counter strictly increases, epoch never decreases, 64-byte signature present; promotes `active_devices`; revokes `revoked_devices` (active callers only, never self); consumes the grant |
+| `PUT /devices/roster` | access JWT with `client_id` whose row is **active** (plus the current `auth_key` when `revoked_devices` is non-empty), or pending with a fresh `recovery_grant_at` (then exactly counter+1, same epoch, names itself, promotes nobody else) | counter strictly increases, epoch never decreases, 64-byte signature present; promotes `active_devices`; revokes `revoked_devices` (active callers only, never self) and records `removed_at`; consumes the grant. With `paired_device`, `pair_session` (hex), `pair_handshake` and `enrol_proof` (base64), all four or none, it adds a device by pairing: see below |
+| `POST /devices/decline` | access JWT of an **active** device; per-(tenant, IP) 120/min | turns a pending device down (§5.4); 409 `already_approved` for an active one, 409 `recovering` while its recovery grant is fresh, 409 `request_changed` when it has asked again since, 404 for anything else that isn't waiting in this account; declining twice succeeds |
 | `POST /sync/push` | access JWT of an active device; per-(tenant, IP) 120/min | ≤1000 changes, ≤5 MiB raw; dense commit-ordered seqs from `tenant_seq` under `FOR UPDATE`; idempotent; 409 on content-differing reuse; choke-metered; 409 `sync_capability_floor` when `X-YapStack-Batch-Capability` is above the floor (taken `FOR SHARE` before `tenant_seq`) |
-| `GET /sync/pull?since&limit` | access JWT | dense pages, never gated by entitlements; records `X-YapStack-Sync-Capability` (absent = 0) on the caller's device row; 426 `update_required` below the floor; every page carries `required_sync_capability` and `requested_sync_capability` |
+| `GET /sync/pull?since&limit` | access JWT of an active device | dense pages bounded by rows and bytes (always at least one change; `has_more` and `next_seq` follow the page actually sent), never gated by entitlements; records `X-YapStack-Sync-Capability` (absent = 0) on the caller's device row; 426 `update_required` below the floor; every page carries `required_sync_capability` and `requested_sync_capability` |
 | `PUT /sync/capability` | access JWT of an active device | raise the floor to `required_sync_capability` under the floor row `FOR UPDATE`: 200 with the levels when every non-revoked device seen in 30 days reports at least that level, else 409 `sync_capability_blocked` listing them (and `requested` rises) |
-| `GET /sync/completeness` | access JWT | `max`, `count`, `contiguous`, per-client tails |
-| `GET /sync/stream` | access JWT | SSE `wakeup` events carrying only the seq |
+| `GET /sync/completeness` | access JWT of an active device | `max`, `count`, `contiguous`, per-client tails |
+| `GET /sync/stream` | access JWT of an active device | SSE `wakeup` events carrying only the seq; ends when the device is removed, or when the client falls so far behind that it may have missed that |
 | `POST /audio/presign?sha256&size&part_id&session_id` | access JWT | dedup + refcount + existence-checked presigned PUT |
-| `GET /audio/part/{part_id}` | access JWT | 302 to a presigned GET, never gated |
-| `POST /snapshot/presign`, `GET /snapshot` | access JWT (presign: **active** device) | snapshot bootstrap seam (no client caller); same capability read gate as pull; presign refuses content (`X-YapStack-Snapshot-Capability`) above the floor |
+| `GET /audio/part/{part_id}` | access JWT of an active device | 302 to a presigned GET; settles a pending replacement first (§7.2) |
+| `POST /snapshot/presign`, `GET /snapshot` | access JWT of an active device | snapshot bootstrap seam (no client caller); same capability read gate as pull; presign refuses content (`X-YapStack-Snapshot-Capability`) above the floor |
 | `PUT /admin/v1/tenants/{id}/limits`, `GET …/usage` | Ed25519-signed control-plane requests | mounted only when `[limits].admin_public_key` is set |
 
+An access token names its sign-in in `sid`, the refresh family that issued it, so two sign-ins
+of one device in the same second still differ. `auth::require_live_sign_in` refuses a token
+whose sign-in was signed out, ended by a password change or has expired, and one from an
+older relay without `sid`. `POST /pair/session`, the pairing upload and `PUT /auth/password` call it. Every other route accepts
+such a token until it expires, as before.
+
 Every device-authored write is gated on the caller's device row: push, audio presign,
-snapshot presign and `PUT /auth/password` through `devices::require_active_caller`
+snapshot presign, device decline and `PUT /auth/password` through `devices::require_active_caller`
 (active only), and `PUT /devices/roster` through its own gate in `put_roster` (active,
 or pending with a fresh recovery grant — A7; removal additionally re-authenticates).
-Pull, audio GET, the roster GET, completeness and the SSE stream are never gated by
-device status. Pull and the snapshot routes are gated by sync capability instead (§9.3). An
-access token outlives a revocation by at most its 15-minute TTL (reads only; writes are
-refused immediately).
+Every read of content, or of how much there is, needs an active device too (CRYPTO_SPEC
+§7.5 step 3): pull, completeness, the SSE stream, `GET /snapshot` and audio GET answer 403 to a
+pending, revoked or device-less sign-in. They check the device row `FOR NO KEY UPDATE` inside
+the reading transaction, after the capability floor row, so a removal either waits for a read
+already running or is seen by it, and later reads queue behind a waiting removal. (New share
+locks would overtake it.) Both snapshot routes check again after storage has answered. `GET /devices` and `GET /devices/roster` stay open to
+any sign-in, because a waiting device needs them to see that it was approved. Pull and the
+snapshot routes are also gated by sync capability (§9.3); a caller that isn't active gets
+the 403 without learning the levels. `read_access_flow.rs` lists every route with its
+class, so a new one has to be classified.
 
-### 9.2 Schema (migrations 0001–0014)
+**The pairing mailbox (CRYPTO_SPEC §15.8).** It passes six encrypted
+messages between two devices that are pairing, in memory only (`mailbox.rs`, `pair.rs`): a
+restart ends every session, and the database, backups and log never hold a message. The
+session id is in the database only as the key of its enrolment permission, below. A slot is written once. Whoever has the session id, 16 random bytes from the code,
+may read every slot and write the new device's (1, 3, 6). The others need the token of the
+device that opened the session. An unknown id is answered 404 before anything is counted or
+stored. Limits are in §16.
+
+**Adding a paired device (CRYPTO_SPEC §15.8).** `POST /pair/session` writes an enrolment
+permission (`pair_permissions`, migration 0018) owned by the opener's sign-in. T's pairing
+upload adds N under the user, roster, devices, permission order: the user row is taken
+`FOR SHARE` first by every roster upload. The relay parses `device_list` itself, computes
+`roster_digest` from those bytes, and requires `counter`, `vault_key_epoch` and
+`active_devices` (as a set) to be the list's. The list must name N with the key N gave and
+name T. `enrol_proof` is checked with the key stored for T. Pairing is refused together with
+a removal, on the recovery path and for T itself (403). N may be new (inserted pending), or
+one of the account's devices with the same key (another key: 409 `device_key_mismatch`); a
+device of another account is 409 `device_other_account`. N removed at or after the moment the
+permission was opened is 409 `pair_device_removed`; a pairing started after a removal may add
+it again. The permission must be open, the caller's, owned by the token's sign-in and under 10
+minutes old (else 409 `pair_session_ended`), and the sign-in must still be live (401). N is
+the only device the upload may make active. The upload then marks the permission enrolled
+with N and the handshake hash, for N's one sign-in at `POST /auth/pair/finish`.
+
+A permission ends at its use by the sign-in; when the sign-in that owns it ends while it is
+still open (sign-out, a reused refresh token); at a password change or a recovery (every row
+of the account); when T or N is removed; and 10 minutes after it opened, or after its
+enrolment. Expired rows are deleted whenever a row of the account is made or used, and
+every 5 minutes for every account by `yapstack_sweep_pair_permissions()`, a security-definer
+function the serving role may call, so none stays more than 15 minutes. Sign-out, reuse
+detection and a password change revoke tokens before they delete permissions. Before that,
+sign-out takes the user row `FOR SHARE` and the caller's device row; a password change takes
+the user row `FOR UPDATE`; reuse detection takes only the token row it was given. The pairing upload takes every device row of its list before
+the permission; after that it only reads the caller's token row, without locking it. A paired sign-in holds the permission and then only inserts its new tokens, which waits
+for no existing token row. So no two of them wait for each other.
+
+A device being paired may be one whose request was declined (§5.4): the upload makes it wait
+again, which clears `declined_at`, before the declined check that refuses an ordinary approval.
+A decline takes the roster row first, as an approval does, so a decline and a pairing upload
+for the same device are one after the other: a decline that commits first is undone by the
+pairing; a pairing that commits first makes the device active, and the decline is 409
+`already_approved`, also between the upload and N's sign-in.
+
+Routes that start or end sign-ins lock the rows they need in one order: user, device, refresh
+tokens. A password change checks its caller once it has the user row, and keeps that device
+row locked, so a removal either waits for the change or is seen by it.
+
+### 9.2 Schema (migrations 0001–0018)
 
 `workspaces`, `users` (verifier, salts, both wraps, recovery verifier), `workspace_members`,
-`devices` (pubkey, label, platform, `status` pending|active|revoked, one-shot `recovery_grant_at`, single-use `recovered_at`, unused `state`
+`devices` (pubkey, label, platform, `status` pending|active|revoked, one-shot `recovery_grant_at`, single-use `recovered_at`, `declined_at` and `request_id` (§5.4), unused `state`
 active|stale|retired, `last_seen` never updated), `device_roster` (opaque list +
 signature + counter + epoch), `refresh_tokens`, `tenant_limits`, `tenant_usage`,
 `tenant_seq`, `changesets`, `shares` (unused), `login_nonces` (A10, non-RLS), `audio_blobs` (+ `released_at`),
@@ -854,6 +968,9 @@ are in [`self-hosting.md`](self-hosting.md#upgrading).
 creates the RLS'd per-tenant floor row `tenant_sync_capability (workspace_id,
 required_sync_capability, requested_sync_capability)`.
 
+`0015` adds the nullable `audio_objects.pending_sha256` and `pending_at` (§7.2) and a partial
+index over pending rows.
+
 ### 9.3 Sync capability gate
 
 ADR 0006 §5 is authoritative. In short: every pull reports the client's capability level
@@ -875,7 +992,7 @@ row first, then `tenant_seq`:
   floor (409 `sync_capability_floor`). Readers must be at or above the floor, which only
   rises, so every reader of a recorded snapshot can apply it;
 - `PUT /sync/capability` locks it `FOR UPDATE`, then the caller's own device row
-  `FOR SHARE` (a caller revoked meanwhile is refused with 403), records the caller's
+  (a caller revoked meanwhile is refused with 403), records the caller's
   header, then re-reads `devices`. Both levels only rise (`GREATEST`). A refused raise records
   `requested`, which every pull returns so a straggler can be nudged.
 
@@ -1063,12 +1180,16 @@ onboarding completes.
 - Relay `protocol_version` is **2** since A10 (the login challenge). The client checks
   only that the field is present (the not-a-relay sentinel); the version itself is
   informational. Compatibility is enforced by behaviour: a client older than A10 signs in
-  without a proof, binds no device and has every write refused (its drain shows the
+  without a proof, binds no device and has every write and content read refused (its drain shows the
   verbatim HTTP 403), and a client newer than the relay refuses to sign in when no
   challenge is issued ("update the relay"). The compose stack renders `protocol_version =
   2` into `yapstack-relay.toml`.
 - Envelope version byte `0x01`, authenticated as the first AAD field (CRYPTO_SPEC C1).
-- Server migrations are additive; the migrate one-shot re-runs on upgrade.
+- Server migrations are additive; the migrate one-shot re-runs on upgrade. The relay and the
+  one-shot compare every embedded migration with the ledger by number and checksum: a missing
+  one is applied whatever its number (or, for the serving role, refused), a changed one is
+  refused, and ones the relay doesn't know are allowed, so an older relay runs on a newer
+  database (`migrate_flow.rs`).
 
 ---
 
@@ -1099,11 +1220,11 @@ onboarding completes.
 | I20 | One status derivation with the stated precedence; "Up to date" only when nothing is pending, behind, quarantined, failing or unreachable | `syncDisplay.test.ts`, `SyncStatusGlyph.test.tsx` |
 | I21 | Failing drain cycles surface after two in a row and clear on success; a rejected refresh expires the session without a hot loop | `sync.rs` unit tests (`fail_surface_step`, `classify_refresh_status`) |
 | I22 | The boot sweep never finalises or deletes a foreign recording | `db.rs` sweep matrix tests, `NoteDetailView.test.tsx` |
-| I23 | A pending device cannot push or reserve an audio upload; pull stays open (§15.B) | `auth_flow::pending_caller_cannot_push_or_presign_active_can` |
+| I23 | A device that is pending, revoked or not named by its sign-in cannot write, read content or learn how much there is; a removal ends its open stream (§9.1, CRYPTO_SPEC §7.5 step 3) | `auth_flow::pending_caller_cannot_push_or_presign_active_can`, `read_access_flow.rs` |
 | I24 | A recovery sign-in enrols the device and lets it re-bootstrap the roster exactly once; the grant never lands on another account's device (§15.A) | `auth_flow::recovery_enrols_device_and_lets_it_rebootstrap_roster_once`, `recovery_cannot_arm_a_grant_on_another_accounts_device` |
 | I25 | A password change needs an active device plus the current `auth_key` or a fresh recovery waiver, keeps `salt_enc`, and revokes every other device's refresh families (§15.C) | `auth_flow::change_password_requires_reauth_or_fresh_recovery_and_keeps_salt` |
 | I26 | Removing a device revokes its access, requires re-authentication, and re-enrols it pending with no grant; the removed device is told so and refuses to enable (§15.D) | `auth_flow::device_removal_revokes_access_and_requires_reapproval`, `device_removal_reauth_and_revoked_row_edges`, `SyncTab.test.tsx` ("a removed device is told so…"), `sync::tests::removed_device` |
-| I27 | A password holder cannot mint a token for another device's identity; a sign-in without a valid proof binds no device and cannot write (§15.K) | `auth_flow::password_holder_cannot_impersonate_another_device`, `yapstack-crypto sign::login_pop_message_field_order_and_domain` |
+| I27 | A password holder cannot mint a token for another device's identity; a sign-in without a valid proof binds no device and cannot write or read content (§15.K) | `auth_flow::password_holder_cannot_impersonate_another_device`, `yapstack-crypto sign::login_pop_message_field_order_and_domain` |
 | I28 | The relay's plaintext roster counter must match the signature-bound one before the client signs anything (§5.4) | `sync.rs` unit test `relay_plaintext_counter_must_match_the_signed_one` |
 | I-NT2 | The full secondary-index set of a freshly migrated non-CRR DB equals the set after cutover plus migrations; a `SyncIndex` migration never stales CRR triggers and refuses every UNIQUE index (§4.3) | `r3_migration::crr_migration_preserves_secondary_indexes`, `db_service` tests `cutover_keeps_the_fresh_index_set`, `v18_restores_the_fresh_index_set_on_a_db_cut_over_without_indexes`, `sync_index_*` |
 | I29 | A row of a post-cutover table never reaches a relay whose floor is below its level: an unlisted table is level 1, capture and push never mix levels, nothing above 0 is sent before this connection has proof the relay enforces the gate, and a cached refusal only withholds (§9.3) | `schema::a_table_outside_the_cutover_set_needs_at_least_table_readiness`, `outbox::never_synced_device_holds_rows_of_a_post_cutover_table_until_the_floor_rises`, `an_accepted_raise_that_leaves_the_floor_below_proves_nothing`, `an_unreachable_relay_forgets_the_gate_proof`, `captured_levels_cut_batches_and_the_ungated_prefix_acks`, `a_relay_without_the_capability_gate_never_receives_a_gated_batch`, `the_gate_proof_is_per_connection_so_a_respawn_proves_it_again`, `a_blocked_raise_backs_off_until_the_relay_or_the_roster_changes`, `the_backoff_runs_from_when_the_refusal_arrived`, `a_pull_showing_the_floor_raised_ends_the_backoff`, `a_persisted_floor_never_authorizes_a_gated_push`, `restored_outbox_keeps_entry_levels_and_stays_held`, `restored_relay_below_the_old_floor_refuses_again`, `sync.rs` `account_switch_recaptures_gated_rows_at_their_level_and_starts_the_floor_from_nothing` |
@@ -1111,6 +1232,7 @@ onboarding completes.
 | I31 | A write that reported success while sync was being turned on is in the library afterwards, whether the cutover finished or rolled back; one that arrives during the swap waits and is never refused; a row left behind in the old file, an edit included, rolls the cutover back (§6.1) | `sync.rs` unit tests `a_row_added_while_the_cutover_copies_is_kept`, `an_edit_made_while_the_cutover_copies_is_kept`, `every_kind_of_write_made_while_the_cutover_copies_is_kept`, `a_swap_that_can_neither_finish_nor_go_back_is_recovered_at_the_next_launch`, `the_swap_waits_for_another_program_to_let_go`, `a_restore_that_fails_at_launch_is_tried_again_at_the_next`, `a_backup_that_cannot_be_moved_aside_is_never_replaced`, `a_second_cutover_waits_for_the_first_and_finds_it_done`, `an_edit_undone_while_the_cutover_copies_is_kept`, `writes_made_during_the_swap_wait_and_land_in_the_new_library`, `writes_made_during_a_swap_that_fails_land_in_the_original_library`, `the_cutover_rolls_back_when_the_old_file_changed_after_the_catch_up` |
 | I32 | A relay restored from a backup loses no change that a syncing device still has, and no device skips a change stored at a reused number (§6.4.1) | `relay_restore::*`, `audio_queue::uploads_are_checked_again_after_a_relay_restore` |
 | I34 | Signing out or turning sync off wins over an enable that is still running: no lane starts and the old session isn't written again (§6.1) | `sync.rs` `stopping_sync_*`, `turning_sync_on_again_ends_the_old_drain_first` |
+| I35 | Only an active device declines, and only a waiting one; decline against approve has one winner and the row agrees with the roster; a declined device loses its sign-ins, is told why, and can ask again or recover, and a late decline doesn't touch the new request; `declined_at` never outlives `revoked` (§5.4) | `decline_flow.rs`, `rls_nonowner_flow::declining_a_device_works_and_isolates_under_app_role` |
 
 ---
 
@@ -1205,6 +1327,13 @@ The relay rejects `POST /sync/push` and `POST /audio/presign` when the token's
 `client_id` row is `pending`; `GET /sync/pull` and `GET /audio/part/{id}` stay open per
 §7.5 step 3. The later slices put `POST /snapshot/presign` and `PUT /auth/password`
 behind the same gate. A stolen password alone can no longer write to the relay.
+*Changed by the owner on 2026-12-13, not built yet:* a device can't download notes until it
+is approved. The relay will also refuse reads from devices that are not active, which
+reverses the part of this decision that leaves pull open (CRYPTO_SPEC §15, PD2). This part
+is accepted on its own and is built first, as a separate pull request. Decided the
+same day: a paired computer needs no password of its own when the existing one confirms with
+a fingerprint, a face or the account password (PD1), and pairing for computers may ship
+before key rotation and a replaceable recovery code, while phones wait for both (PD8).
 
 **C. Password change — DONE (slice 2, CRYPTO_SPEC §4.3 + A9).** `PUT /auth/password`
 with the new `auth_key` and password wrap; `salt_enc` retained (A9) so every device's C3
@@ -1278,11 +1407,13 @@ bump. The AAD binding is not relaxed.
 | Status poll (glyph) / approval poll | 5 s (2 s active) / 3 s | `SyncStatusGlyph.tsx`, `SyncSetupWizard.tsx` |
 | Outbox chunk | 5 000 rows or 512 KiB plaintext, row-atomic | `outbox.rs` |
 | Push wire budget (several entries) / relay max batch | 1.5 MB / 1 000 changes, 5 MiB raw | `outbox.rs`, `yapstack-common` |
-| Pull page | 500 (relay default 500, max 2 000) | `outbox.rs`, `pull.rs` |
+| Pull page | 500 (relay default 500, max 2 000), and at most 8 MiB raw unless a single change is larger | `outbox.rs`, `pull.rs`, `yapstack-common` |
 | Access / refresh token TTL | 15 min / 30 days | `jwt.rs` |
 | Presigned URL TTL | 15 min | `config.rs` |
 | GC interval / grace | 24 h / 7 days | `config.rs` |
-| Rate limits per minute | push 120 per (tenant, IP); login 10; signup 5 per IP | `config.rs` |
+| Rate limits per minute | push 120 per (tenant, IP); login 10; signup 5; pairing messages 60 per IP | `config.rs` |
+| Pairing mailbox | 6 messages of 4 KiB; 5 min, or 1 min after the last message; 1 session per device, 4 per account, 4 per client address (an IPv6 /64 counts as one, and also 8 per /56 and 16 per /48; 16 per IPv4 /24), 4 096 per relay (about 96 MiB when full); 8 waiting reads per session, 25 s each | `mailbox.rs` |
+| Enrolment permission | 10 min from opening, and 10 min from its enrolment for N's one sign-in; one open per device | `pair.rs`, migration 0018 |
 | Fetch concurrency / disk headroom / on-device re-probe | 2 / 256 MiB / 30 s | `audio.rs`, `lib/sync.ts` |
 | Remote-live heartbeat threshold | 3 min | `NoteDetailView.tsx` |
 | Argon2id client / server | m=65536 t=3 p=4 / m=19456 t=2 p=1 | CRYPTO_SPEC §12 |

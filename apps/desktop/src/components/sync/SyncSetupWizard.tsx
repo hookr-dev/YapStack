@@ -30,6 +30,7 @@ import {
   isUnencryptedServerUrl,
   isValidServerUrl,
   normalizeCode,
+  pairingIsOver,
   recordingsLeftNotice,
   SWITCH_UNKNOWN_NOTICE,
   syncCommands,
@@ -40,6 +41,8 @@ import { Notice, RawDetails } from "@/components/Notice";
 import { describeSyncError } from "@/lib/syncErrors";
 import { ActionError } from "./ConfirmAction";
 import { DevicesIllustration } from "./DevicesIllustration";
+import { StepHeading, StepIcon } from "./wizard-parts";
+import { PairThisComputer } from "./PairThisComputer";
 import { SETUP_QUESTION, SetupChoices, type SetupPath } from "./SetupChoices";
 import { SelfHostingLink } from "./SelfHostingLink";
 import { approvalInstruction, errorText } from "./sync-page";
@@ -47,7 +50,7 @@ import { useKnownDevices, type KnownDevices } from "./useKnownDevices";
 import { DeviceListRefused } from "./DeviceListRefused";
 import { ForgetAccount } from "./ForgetAccount";
 
-type Step = "question" | "server" | "account" | "approval" | "turn-on" | "done";
+type Step = "question" | "pair" | "server" | "account" | "approval" | "turn-on" | "done";
 
 /** How often the approval step asks whether the other device has approved us. */
 const APPROVAL_POLL_MS = 3000;
@@ -64,6 +67,7 @@ export type WizardStart = "auto" | "sign-in" | SetupPath;
  * Settings → Sync setup wizard. Same shell and rhythm as first-run onboarding (dots,
  * slide transitions, one idea per step, a big icon, a full-width primary action):
  *
+ *   pair:   [question] → code, number and the paired question → done
  *   join:   [question] → server → sign in → [approval] → turn on → done
  *   create: [question] → server → create account → turn on → done
  *
@@ -115,8 +119,21 @@ export function SyncSetupWizard({
     setPath(start === "auto" ? "join" : start);
     const signedIn = !!syncStatus?.email;
     if (signedIn) setStep(isSelfApproved(syncStatus) ? "turn-on" : "approval");
-    else if (start === "auto") setStep("question");
-    else setStep("server");
+    else if (start === "pair") setStep("pair");
+    else if (start === "auto") {
+      setStep("question");
+      // A paired computer waiting for its answer, or a pairing still open, picks up there.
+      void Promise.all([
+        syncCommands.pairedQuestion().catch(() => null),
+        syncCommands.pairNewStatus().catch(() => null),
+      ]).then(([question, pairing]) => {
+        // A pairing that stopped is over: setup starts at the question again.
+        if (question || (pairing && !pairingIsOver(pairing))) {
+          setPath("pair");
+          setStep((current) => (current === "question" ? "pair" : current));
+        }
+      });
+    } else setStep("server");
     // Only on open: later status changes are handled by the steps themselves.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -128,6 +145,11 @@ export function SyncSetupWizard({
         : step === "turn-on"
           ? ["account", "turn-on", "done"]
           : ["account", "done"];
+    }
+    if (path === "pair") {
+      const pair: Step[] = start === "auto" ? ["question", "pair"] : ["pair"];
+      if (step === "turn-on") pair.push("turn-on");
+      return [...pair, "done"];
     }
     const base: Step[] = start === "auto" ? ["question", "server", "account"] : ["server", "account"];
     if (step === "approval" || isSelfPending(devices)) base.push("approval");
@@ -202,6 +224,18 @@ export function SyncSetupWizard({
     }
   };
 
+  // Yes to the paired question signed this computer in, and that answer was to upload the
+  // notes, so sync starts without asking again.
+  const afterPairing = async () => {
+    try {
+      setSyncStatus(await syncCommands.enable());
+      go("done");
+    } catch (e) {
+      setResumeError(errorText(e));
+      go("turn-on");
+    }
+  };
+
   let content;
   switch (step) {
     case "question":
@@ -209,6 +243,19 @@ export function SyncSetupWizard({
         <QuestionStep
           onChoose={(chosen) => {
             setPath(chosen);
+            go(chosen === "pair" ? "pair" : "server");
+          }}
+        />
+      );
+      break;
+    case "pair":
+      content = (
+        <PairThisComputer
+          onSignedIn={afterPairing}
+          onNotNow={close}
+          onBack={start === "auto" ? () => go("question") : undefined}
+          onUsePassword={() => {
+            setPath("join");
             go("server");
           }}
         />
@@ -312,36 +359,6 @@ export function SyncSetupWizard({
 }
 
 // --- Shared bits -----------------------------------------------------------------
-
-function StepIcon({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary [&>svg]:h-6 [&>svg]:w-6">
-      {children}
-    </div>
-  );
-}
-
-/** Takes focus when a step arrives with nothing focused in it, so the new step is read out
- *  and Tab starts from its top. */
-function StepHeading({ title, children }: { title: string; children?: React.ReactNode }) {
-  const ref = useRef<HTMLHeadingElement>(null);
-  useEffect(() => {
-    const step = ref.current?.closest("[data-wizard-step]");
-    if (!step?.contains(document.activeElement)) ref.current?.focus();
-  }, []);
-  return (
-    <>
-      <h2
-        ref={ref}
-        tabIndex={-1}
-        className={`text-lg font-semibold outline-none ${children ? "mb-0.5" : "mb-6"}`}
-      >
-        {title}
-      </h2>
-      {children && <p className="mb-6 text-sm text-pretty text-muted-foreground">{children}</p>}
-    </>
-  );
-}
 
 function BackNext({
   onBack,
@@ -1132,6 +1149,28 @@ function ApprovalStep({
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [approved, refreshSyncStatus]);
+
+  if (devices.declined) {
+    return (
+      <div className="flex flex-col">
+        <StepIcon>
+          <ShieldAlert />
+        </StepIcon>
+        <StepHeading title="Your request was declined on another device" />
+        <p role="alert" className="text-sm text-pretty text-muted-foreground">
+          Asking again needs your password.
+        </p>
+        <div className="mt-auto flex gap-2 pt-4">
+          <Button variant="outline" className="flex-1" onClick={onCancel}>
+            Close
+          </Button>
+          <Button className="flex-1" onClick={onSignInAgain}>
+            Ask again
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (notListed) {
     return (

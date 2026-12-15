@@ -17,6 +17,7 @@ import {
 import { setupMatchMedia } from "@/test/match-media";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { exit } from "@tauri-apps/plugin-process";
+import { invoke } from "@tauri-apps/api/core";
 import { commands } from "@/lib/tauri";
 import { useAppStore } from "@/stores/appStore";
 import App from "./App";
@@ -71,6 +72,23 @@ describe("App", () => {
         "Getting ready…",
       ),
     ).toBeInTheDocument();
+  });
+});
+
+describe("a pairing question put off with Not now", () => {
+  it("comes back in setup when the app opens", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === "sync_paired_question"
+        ? { number: "1735", name: "Studio Mac", email: "a@example.com", relay: "r", serverUrl: "https://r" }
+        : null,
+    );
+    useAppStore.setState({ settingsRequest: null, currentView: "note-list" });
+    await renderApp();
+    await vi.waitFor(() => expect(useAppStore.getState().currentView).toBe("settings"));
+    expect(
+      await screen.findByRole("heading", { name: /Does its device list show Studio Mac/ }),
+    ).toBeInTheDocument();
+    vi.mocked(invoke).mockResolvedValue(null);
   });
 });
 
