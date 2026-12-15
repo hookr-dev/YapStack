@@ -183,7 +183,7 @@ describe("pairing this computer", () => {
     commands({
       sync_paired_question: () => QUESTION,
       sync_paired_yes: () => {
-        throw "Your sync server can't be reached. Try again.";
+        throw "Your Relay can't be reached. Try again.";
       },
     });
     renderWizard();

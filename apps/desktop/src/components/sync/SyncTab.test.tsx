@@ -758,7 +758,7 @@ describe("SyncTab — on", () => {
       status: makeStatus({
         versionAdvisory: {
           minClientVersion: "1.0.0-alpha.13",
-          raw: "This app is version 1.0.0-alpha.12; the relay requires at least 1.0.0-alpha.13. Update YapStack to keep syncing.",
+          raw: "This app is version 1.0.0-alpha.12; your Relay requires at least 1.0.0-alpha.13. Update YapStack to keep syncing.",
         },
       }),
     });

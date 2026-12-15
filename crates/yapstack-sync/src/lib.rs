@@ -86,7 +86,7 @@ pub enum SyncError {
     #[error("relay unreachable: {0}")]
     Network(String),
     /// A reply that doesn't match what was asked. Nothing from it was stored.
-    #[error("The sync server sent a wrong reply: {0}. Nothing from it was used.")]
+    #[error("Your Relay sent a wrong reply: {0}. Nothing from it was used.")]
     BadReply(String),
     /// The relay answered 409 with its generic `conflict` code. On push that is the G3
     /// signal: the relay holds this `(client_id, client_seq)` under different ciphertext.
