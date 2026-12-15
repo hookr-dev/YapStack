@@ -165,8 +165,9 @@ jobs:
           xcodegen generate
 
       - name: Pick and boot a simulator
-        # A numbered iPhone (Pro first) on the pinned iOS runtime, booted now
-        # so a cold boot can't outlast the test runner's connection timeout.
+        # A numbered iPhone (Pro first) on the pinned iOS runtime. It boots
+        # while the app builds, so a cold boot (about four minutes here) can't
+        # outlast the test runner's connection timeout or hold up the build.
         # The runtime is pinned like Xcode: on the xcode-27 image the iOS 27.2
         # runtime fails to boot ("Malformed bundle"), hangs for up to 20
         # minutes and then drops out of xcodebuild's destinations. The FFI only
@@ -187,18 +188,8 @@ jobs:
           fi
           xcrun simctl list devices available | grep "$udid"
           xcrun simctl boot "$udid"
-          xcrun simctl bootstatus "$udid" || true
-          # bootstatus can stop watching before the boot finishes.
-          for _ in $(seq 1 24); do
-            if xcrun simctl list devices | grep "$udid" | grep -q '(Booted)'; then
-              echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "::error::Simulator $udid did not boot."
-          xcrun simctl list devices
-          exit 1
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+          echo "destination=platform=iOS Simulator,id=$udid" >> "$GITHUB_OUTPUT"
 
       - name: SwiftPM cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -240,6 +231,22 @@ jobs:
             -clonedSourcePackagesDirPath "$RUNNER_TEMP/SourcePackages" \
             -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=
+
+      - name: Wait for the simulator
+        env:
+          UDID: ${{ steps.sim.outputs.udid }}
+        run: |
+          xcrun simctl bootstatus "$UDID" || true
+          # bootstatus can stop watching before the boot finishes.
+          for _ in $(seq 1 24); do
+            if xcrun simctl list devices | grep "$UDID" | grep -q '(Booted)'; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Simulator $UDID did not boot."
+          xcrun simctl list devices
+          exit 1
 
       - name: Run the scheme's tests
         # The scheme's unit tests: the app's own (YapStackTests, where present)
