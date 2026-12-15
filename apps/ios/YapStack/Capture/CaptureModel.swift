@@ -179,6 +179,8 @@ final class CaptureModel {
     @ObservationIgnored private var dictationObserver: DarwinNotificationObserver?
 
     private static let saveTickInterval: TimeInterval = 15
+    /// How recent a recording closed mid-transcript must be for a launch to retry it.
+    static let launchRetryWindow: TimeInterval = 2 * 24 * 60 * 60
     static let silentLevels = [Double](repeating: 0, count: 32)
 
     init(
@@ -207,12 +209,10 @@ final class CaptureModel {
         dictationObserver = DarwinNotificationObserver(name: DictationSignal.dictationRecorded) { [weak self] in
             Task { @MainActor in self?.reloadLibrary() }
         }
-        var retries: [Recording] = []
         do {
             for var recording in try store.recoverInterrupted() {
                 guard recording.state == .interrupted else {
                     log(.transcriptionFailed(.appClosed), recording.id)
-                    if recording.retriesAtLaunch { retries.append(recording) }
                     continue
                 }
                 log(.foundAfterUnexpectedExit, recording.id)
@@ -230,8 +230,10 @@ final class CaptureModel {
         // later launches finish any move a previous run was stopped in.
         moveTranscribedIntoLibrary()
         // iOS may have stopped the app mid-transcript in the background; try each such recording
-        // once more, once the app is on screen. One that closes the app again stays failed.
-        heldBack = retries.map(\.id)
+        // once more, once the app is on screen, including one an earlier launch never got to.
+        // One that closes the app again stays failed, and old ones are left for the user.
+        let oldest = Date().addingTimeInterval(-Self.launchRetryWindow)
+        heldBack = recordings.filter { $0.retriesAtLaunch && $0.startedAt > oldest }.map(\.id)
         _ = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -359,8 +361,6 @@ final class CaptureModel {
         recorder.stop()
         activity.update(.saved(duration: recording.duration, transcript: .transcribing))
         savedActivities[recording.id] = activity
-        // Stopped from the Lock Screen: the app is already in the background.
-        if !isOnScreen() { enteredBackground() }
         endCapture()
         log(.stopped, recording.id)
         play(.captureStopped)
@@ -548,6 +548,8 @@ final class CaptureModel {
             await self?.ranOutOfBackgroundTime()
         }
         defer { grant.end() }
+        // Started in the background, as after a Stop on the Lock Screen: the grant's time is known now.
+        if !isOnScreen() { enteredBackground() }
         let state: RecordingState
         do {
             state = .transcribed(text: try await transcription.transcribe(audioAt: store.audioURL(for: recording), lane: .backlog))

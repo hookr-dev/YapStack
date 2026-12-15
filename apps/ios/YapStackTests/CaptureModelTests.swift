@@ -172,14 +172,32 @@ struct CaptureModelTests {
         #expect(retried.retriedAtLaunch)
     }
 
-    @Test func aLaunchThatNeverCameOnScreenKeepsTheRetry() async throws {
+    @Test func aLaunchThatNeverCameOnScreenLeavesTheRetryForTheNext() async throws {
         let recording = Recording(kind: .meeting, startedAt: Date(), duration: 1_200, state: .transcribing)
         try leftInIndex(recording)
+        let first = ScriptedSpeech([])
+        _ = makeModel(first)
+        #expect(first.callCount == 0)
 
-        _ = makeModel(ScriptedSpeech([]))
-        let stored = try #require(RecordingStore(directory: recordingsDirectory).load().first)
+        let speech = ScriptedSpeech([.success("Quarterly planning.")])
+        let model = launch(speech)
+        await eventually { model.saved.contains { $0.id == recording.sessionID } }
 
-        #expect(stored.retriesAtLaunch)
+        #expect(speech.callCount == 1)
+        #expect(model.saved.contains { $0.id == recording.sessionID })
+    }
+
+    @Test func anOldRecordingClosedMidTranscriptIsLeftForTheUser() async throws {
+        let startedAt = Date().addingTimeInterval(-CaptureModel.launchRetryWindow - 60)
+        let recording = Recording(kind: .meeting, startedAt: startedAt, duration: 1_200, state: .transcriptionFailed(.appClosed))
+        try leftInIndex(recording)
+        let speech = ScriptedSpeech([.success("never")])
+
+        let model = launch(speech)
+        try? await Task.sleep(for: .milliseconds(100))
+
+        #expect(speech.callCount == 0)
+        #expect(model.recordings.first { $0.id == recording.id }?.state == .transcriptionFailed(.appClosed))
     }
 
     @Test func aLaunchRetryWaitsForAKeyboardDictation() async throws {
