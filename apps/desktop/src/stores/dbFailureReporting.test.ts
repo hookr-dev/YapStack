@@ -92,27 +92,27 @@ const SEGMENT_ACTIONS: ReadonlyArray<{
 }> = [
   {
     name: "editSegmentText",
-    toastPrefix: "Failed to edit segment",
+    toastPrefix: "Couldn't edit segment",
     run: () => useAppStore.getState().editSegmentText("seg-1", "new text"),
   },
   {
     name: "deleteSegment",
-    toastPrefix: "Failed to delete segment",
+    toastPrefix: "Couldn't delete segment",
     run: () => useAppStore.getState().deleteSegment("seg-1"),
   },
   {
     name: "toggleSegmentHidden",
-    toastPrefix: "Failed to toggle segment visibility",
+    toastPrefix: "Couldn't change segment visibility",
     run: () => useAppStore.getState().toggleSegmentHidden("seg-1"),
   },
   {
     name: "deleteSegments",
-    toastPrefix: "Failed to delete segments",
+    toastPrefix: "Couldn't delete segments",
     run: () => useAppStore.getState().deleteSegments(["seg-1", "seg-2"]),
   },
   {
     name: "setSegmentsHidden",
-    toastPrefix: "Failed to update segment visibility",
+    toastPrefix: "Couldn't update segment visibility",
     run: () => useAppStore.getState().setSegmentsHidden(["seg-1"], true),
   },
 ];
@@ -162,8 +162,8 @@ describe("segment DB failures are surfaced, not swallowed", () => {
     await useAppStore.getState().deleteSegment("seg-1");
 
     const [shown] = toastMock.error.mock.calls[0] as [string];
-    expect(shown.length).toBeLessThanOrEqual("Failed to delete segment: ".length + 120);
-    expect(shown.startsWith("Failed to delete segment: constraint failed: xxx")).toBe(true);
+    expect(shown.length).toBeLessThanOrEqual("Couldn't delete segment: ".length + 120);
+    expect(shown.startsWith("Couldn't delete segment: constraint failed: xxx")).toBe(true);
     expect(shown.endsWith("…")).toBe(true);
     // The log seam keeps the full message — truncation is a toast concern only.
     expect(logMock.error).toHaveBeenCalledWith(`deleteSegment failed: ${long}`, "db");
@@ -178,7 +178,7 @@ describe("segment DB failures are surfaced, not swallowed", () => {
     await useAppStore.getState().deleteSegment("seg-1");
 
     expect(toastMock.error).toHaveBeenCalledWith(
-      "Failed to delete segment: database is locked",
+      "Couldn't delete segment: database is locked",
       undefined,
     );
   });
