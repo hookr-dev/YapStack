@@ -23,6 +23,8 @@ pub mod error;
 pub mod extract;
 pub mod gc;
 pub mod jwt;
+pub mod mailbox;
+pub mod pair;
 pub mod ratelimit;
 pub mod routes;
 pub mod snapshot;
@@ -30,6 +32,8 @@ pub mod sse;
 pub mod state;
 pub mod storage;
 pub mod sync;
+#[cfg(test)]
+mod test_log;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
@@ -61,10 +65,22 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/login/begin", post(auth::login_begin))
         .route("/auth/login/finish", post(auth::login_finish))
         .route("/auth/refresh", post(auth::refresh))
+        .route("/auth/sign-out", post(auth::sign_out))
         .route("/auth/recover", post(auth::recover))
         .route("/auth/password", put(auth::change_password))
+        // --- device pairing (§15.8): the mailbox ---
+        .route("/pair/session", post(pair::open).delete(pair::cancel))
+        .route("/pair/password", post(pair::password))
+        .route("/auth/pair/finish", post(pair::finish))
+        .route(
+            "/pair/message",
+            get(pair::read)
+                .put(pair::write)
+                .layer(DefaultBodyLimit::max(mailbox::MAX_MESSAGE)),
+        )
         // --- device authorization (§7.3/§7.4/§7.5) ---
         .route("/devices", get(devices::list))
+        .route("/devices/decline", post(devices::decline))
         .route(
             "/devices/roster",
             get(devices::get_roster).put(devices::put_roster),
@@ -107,6 +123,7 @@ pub fn build_router(state: AppState) -> Router {
     // arms it. Integration tests that mount the router without storage never spawn it, and
     // the ones that do exit long before the post-boot initial delay elapses.
     gc::spawn(&state);
+    pair::spawn_sweep(&state);
 
     // Share the trusted-proxy allowlist into request extensions so the generic `ClientIp`
     // extractor can read it without a state bound. `ConnectInfo<SocketAddr>` (the wire

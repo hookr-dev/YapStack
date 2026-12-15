@@ -252,11 +252,9 @@ async fn sync_tray(
     }
     let _ = tray.set_tooltip(Some(format!("{TRAY_TOOLTIP_PREFIX}{words}")));
     if let Ok(icon) = tray_icon(presence.state) {
-        // `set_icon` clears the template flag on macOS, so set both at once.
-        #[cfg(target_os = "macos")]
-        let _ = tray.set_icon_with_as_template(Some(icon), true);
-        #[cfg(not(target_os = "macos"))]
-        let _ = tray.set_icon(Some(icon));
+        // A template icon on macOS, recoloured for a light or dark menu bar; the same as
+        // `set_icon` elsewhere.
+        let _ = tray.set_icon_templated(Some(icon));
     }
 }
 
@@ -468,6 +466,24 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sync::sync_forget_account,
             sync::sync_accept_device_list,
             sync::sync_refused_device_list,
+            sync::sync_decline_device,
+            sync::sync_dismiss_added_device,
+            sync::sync_pairing_offered,
+            sync::sync_pair_start,
+            sync::sync_pair_status,
+            sync::sync_pair_compare,
+            sync::sync_pair_identity_check,
+            sync::sync_pair_add_with_biometrics,
+            sync::sync_pair_add_with_password,
+            sync::sync_pair_cancel,
+            sync::sync_pair_read_code,
+            sync::sync_pair_accept,
+            sync::sync_pair_new_status,
+            sync::sync_pair_new_cancel,
+            sync::sync_pair_start_as_new_device,
+            sync::sync_paired_question,
+            sync::sync_paired_yes,
+            sync::sync_paired_no,
             sync::audio_enqueue_session,
             sync::audio_retry_failed_uploads,
             sync::sync_retry_crypto_quarantine,
@@ -948,12 +964,11 @@ pub fn run() {
             let words = presence_words(&presence);
             let menu = build_tray_menu(app.handle(), &words, false, false)?;
 
-            // `icon_as_template` is a no-op off macOS, where the coloured
-            // icon keeps the tray visible on a dark taskbar — the tray is the
-            // only re-entry point after close-to-tray.
+            // `icon_templated` draws a template only on macOS. Elsewhere the
+            // coloured icon keeps the tray visible on a dark taskbar — the tray
+            // is the only re-entry point after close-to-tray.
             let tray = TrayIconBuilder::new()
-                .icon(tray_icon(presence.state)?)
-                .icon_as_template(cfg!(target_os = "macos"))
+                .icon_templated(tray_icon(presence.state)?)
                 .tooltip(format!("{TRAY_TOOLTIP_PREFIX}{words}"))
                 .menu(&menu)
                 .show_menu_on_left_click(false)

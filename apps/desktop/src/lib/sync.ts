@@ -15,6 +15,7 @@
 // enabled the Rust command names/shapes below are the contract both sides meet.
 
 import { invoke } from "@tauri-apps/api/core";
+import type { NewPairingDto, PairingOfferDto, TrustedPairingDto } from "./types";
 
 /**
  * Default relay URL for a fresh install: none. Sync is self-hosted today (README), and the
@@ -108,6 +109,61 @@ export interface DeviceRosterEntry {
    *  and also for pulls the relay refused, so show it only through
    *  {@link formatDeviceLastSeen}. Null when the relay has none. */
   lastSeen?: string | null;
+  /** A waiting device's request, which Decline names (CRYPTO_SPEC §15.10). */
+  requestId?: string | null;
+  /** Decline is offered for this device: it waits, the Relay can decline, and the device
+   *  list this device saved doesn't already list it. */
+  canDecline?: boolean;
+  /** The number shown when this device paired it (CRYPTO_SPEC §15.4 step 11). Null for a
+   *  device it didn't pair. */
+  pairedNumber?: string | null;
+}
+
+/** The trusted computer's side of a pairing (CRYPTO_SPEC §15.4), as the app sends it. The
+ *  generated type, so the field names are the ones on the wire. */
+export type TrustedPairing = TrustedPairingDto;
+
+/** Whether the Relay offers pairing (§15.11): it does, it needs an update, or it can't be
+ *  reached right now. */
+export type PairingOffer = PairingOfferDto;
+
+/** How the trusted computer checks the user before adding a device (PD1). */
+export interface IdentityCheck {
+  name: string;
+  /** A fingerprint or face can be used. Otherwise the account password. */
+  biometrics: boolean;
+}
+
+/** The new computer's side of a pairing (CRYPTO_SPEC §15.4), as the app sends it. */
+export type NewPairing = NewPairingDto;
+
+/** A pairing that ended, with nothing left to do on it: opening setup again starts fresh
+ *  rather than showing the old reason. */
+export function pairingIsOver(p: NewPairing | null): boolean {
+  return p?.phase === "stopped" || (p?.phase === "otherAccount" && !p.ownId);
+}
+
+/** The question a paired computer asks before anything syncs (step 14). */
+export interface PairedQuestion {
+  number: string;
+  name: string;
+  email: string;
+  relay: string;
+  /** The address the account is saved under, for "Forget that account". */
+  serverUrl: string;
+}
+
+/** Why Yes was refused. `forgetFirst`: this computer knows another account at that address,
+ *  and forgetting it here is the way on. */
+export interface PairedYesRefused {
+  reason: string;
+  forgetFirst: boolean;
+}
+
+/** A device that appeared on a checked device list since the one before (§15.9). */
+export interface AddedDevice {
+  name: string;
+  fingerprint: string;
 }
 
 /** Devices other than this one that are awaiting approval (§7.5) — the approving side's
@@ -183,6 +239,10 @@ export interface SyncStatus {
   /** This device was removed from the account by another device (§15.D): its sign-in is
    *  dying and writes are refused. Optional so older status snapshots read as false. */
   removed?: boolean;
+  /** This device waited to join, and another device declined it (§15.10). */
+  declined?: boolean;
+  /** Devices added to the account since this device last checked, until dismissed (§15.9). */
+  addedDevices?: AddedDevice[];
   /** ADR 0006 §5: a sync capability notice for lane status. Optional so older status
    *  snapshots read as none. */
   capabilityNotice?: SyncCapabilityNotice | null;
@@ -380,6 +440,67 @@ export const syncCommands = {
     invoke("sync_approve_device", { fingerprint }),
 
   signOut: (): Promise<void> => invoke("sync_sign_out"),
+
+  /** Decline a waiting device's request to join, naming the request that was shown. */
+  declineDevice: (fingerprint: string, requestId: string): Promise<SyncStatus> =>
+    invoke("sync_decline_device", { fingerprint, requestId }),
+
+  /** Dismiss the notice that a device was added. */
+  dismissAddedDevice: (fingerprint: string): Promise<void> =>
+    invoke("sync_dismiss_added_device", { fingerprint }),
+
+  /** Whether the signed-in Relay offers pairing with a code. */
+  pairingOffered: (): Promise<PairingOffer> => invoke("sync_pairing_offered"),
+
+  /** Trusted computer: make a one-time code for a new device. */
+  pairStart: (): Promise<TrustedPairing> => invoke("sync_pair_start"),
+
+  /** Trusted computer: where the pairing is; null when none is open. */
+  pairStatus: (): Promise<TrustedPairing | null> => invoke("sync_pair_status"),
+
+  /** Trusted computer: the number shown on the new device. One try. */
+  pairCompare: (number: string): Promise<TrustedPairing> =>
+    invoke("sync_pair_compare", { number }),
+
+  /** Trusted computer: how the user will be checked; null when nothing waits for it. */
+  pairIdentityCheck: (): Promise<IdentityCheck | null> => invoke("sync_pair_identity_check"),
+
+  /** Trusted computer: check with a fingerprint or face, then add the device. */
+  pairAddWithBiometrics: (): Promise<TrustedPairing> =>
+    invoke("sync_pair_add_with_biometrics"),
+
+  /** Trusted computer: check with the account password, then add the device. */
+  pairAddWithPassword: (password: string): Promise<TrustedPairing> =>
+    invoke("sync_pair_add_with_password", { password }),
+
+  /** Trusted computer: stop the pairing. */
+  pairCancel: (): Promise<void> => invoke("sync_pair_cancel"),
+
+  /** New computer: read a pasted code. Nothing is sent until the Relay is accepted. */
+  pairReadCode: (text: string): Promise<NewPairing> => invoke("sync_pair_read_code", { text }),
+
+  /** New computer: accept the Relay the code names and start. */
+  pairAccept: (): Promise<NewPairing> => invoke("sync_pair_accept"),
+
+  /** New computer: where the pairing is; null when none is open. */
+  pairNewStatus: (): Promise<NewPairing | null> => invoke("sync_pair_new_status"),
+
+  /** New computer: pair under a new id next time, after its own id was found on another
+   *  account. Yes then replaces the old id. */
+  pairStartAsNewDevice: (): Promise<void> => invoke("sync_pair_start_as_new_device"),
+
+  /** New computer: stop the pairing. */
+  pairNewCancel: (): Promise<void> => invoke("sync_pair_new_cancel"),
+
+  /** New computer: the question that waits for an answer before anything syncs. */
+  pairedQuestion: (): Promise<PairedQuestion | null> => invoke("sync_paired_question"),
+
+  /** New computer: Yes. Signs this computer in; sync is then turned on. Rejects with a
+   *  {@link PairedYesRefused}. */
+  pairedYes: (): Promise<void> => invoke("sync_paired_yes"),
+
+  /** New computer: No. Ends the sign-in and clears what was set up. */
+  pairedNo: (): Promise<void> => invoke("sync_paired_no"),
 
   /** Remove another device from the account by fingerprint (§15.D): re-signs the roster
    *  without it and revokes its relay access. Never this device. */
