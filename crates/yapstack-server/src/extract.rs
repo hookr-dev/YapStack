@@ -8,7 +8,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::extract::{ConnectInfo, FromRequestParts, OptionalFromRequestParts};
 use axum::http::request::Parts;
 use uuid::Uuid;
 
@@ -31,7 +31,6 @@ pub struct AuthTenant {
     pub sign_in: Option<Uuid>,
 }
 
-#[axum::async_trait]
 impl FromRequestParts<AppState> for AuthTenant {
     type Rejection = AppError;
 
@@ -52,6 +51,24 @@ impl FromRequestParts<AppState> for AuthTenant {
             client_id: claims.client_id,
             sign_in: claims.sid,
         })
+    }
+}
+
+/// `Option<AuthTenant>`: `None` when the request carries no valid access token, for the
+/// handlers that also serve callers without one (the pairing mailbox). Any rejection maps
+/// to `None`, which is what axum 0.7's blanket `Option<T>` extractor did.
+impl OptionalFromRequestParts<AppState> for AuthTenant {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        st: &AppState,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        Ok(
+            <Self as FromRequestParts<AppState>>::from_request_parts(parts, st)
+                .await
+                .ok(),
+        )
     }
 }
 
@@ -92,7 +109,6 @@ impl ClientIp {
     }
 }
 
-#[axum::async_trait]
 impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     type Rejection = std::convert::Infallible;
 
