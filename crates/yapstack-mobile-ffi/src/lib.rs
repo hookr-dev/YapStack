@@ -6,3 +6,12 @@ uniffi::setup_scaffolding!();
 
 #[cfg(feature = "polish")]
 mod polish;
+
+#[cfg(feature = "full")]
+mod chat;
+#[cfg(feature = "full")]
+mod dictations;
+#[cfg(feature = "full")]
+mod library;
+#[cfg(feature = "full")]
+mod write;

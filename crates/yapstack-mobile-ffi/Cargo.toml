@@ -17,9 +17,28 @@ required-features = ["bindgen"]
 # extension's `polish` build never carries sync, crypto or cr-sqlite.
 [features]
 polish = ["dep:yapstack-polish"]
-full = ["polish"]
+# The app's build: polish plus the local library on the desktop's schema.
+full = [
+  "polish",
+  "dep:yapstack-schema",
+  "dep:yapstack-library",
+  "dep:rusqlite",
+  "dep:chrono",
+  "dep:thiserror",
+  "dep:uuid",
+]
 bindgen = ["uniffi/cli", "uniffi/cargo-metadata"]
 
 [dependencies]
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
 yapstack-polish = { path = "../yapstack-polish", optional = true }
+yapstack-schema = { path = "../yapstack-schema", optional = true }
+yapstack-library = { path = "../yapstack-library", optional = true }
+# Same 0.32 + `bundled` as yapstack-schema, so the Connection type unifies.
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+chrono = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

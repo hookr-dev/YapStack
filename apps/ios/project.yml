@@ -15,15 +15,29 @@ packages:
     path: Packages/YapCore
   YapPolish:
     path: Packages/YapPolish
+  YapLibrary:
+    path: Packages/YapLibrary
 targets:
   YapStack:
     type: application
     platform: iOS
-    sources: [YapStack]
+    sources:
+      - YapStack
+      - Shared
+      # Debug builds render the Lock Screen card in the app for design review; Release excludes it.
+      - YapWidgets/CaptureLiveActivity.swift
+      # Shown in Settings › About › Acknowledgements.
+      - path: THIRD_PARTY_NOTICES.md
+        buildPhase: resources
     dependencies:
       - package: YapCore
       - package: YapCore
         product: YapKeyboardUI
+      - package: YapCore
+        product: YapSpeech
+      - package: YapLibrary
+      - target: YapKeyboard
+      - target: YapWidgets
     info:
       path: YapStack/Info.plist
       properties:
@@ -31,6 +45,12 @@ targets:
         UILaunchScreen: {}
         NSMicrophoneUsageDescription: YapStack records your voice to transcribe it on this iPhone.
         UIBackgroundModes: [audio]
+        # AI providers on the user's computer (Ollama, LM Studio, llama.cpp) answer on the local network.
+        NSLocalNetworkUsageDescription: YapStack reaches the AI server on your computer when you connect one.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        # Ask first: the Live Activity shows whenever the app holds the microphone.
+        NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -42,10 +62,17 @@ targets:
       path: YapStack/YapStack.entitlements
       properties:
         com.apple.security.application-groups: [group.dev.yapstack]
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
+      configs:
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: CaptureLiveActivity.swift
   YapKeyboard:
     type: app-extension
     platform: iOS
@@ -54,10 +81,17 @@ targets:
       - package: YapCore
       - package: YapCore
         product: YapKeyboardUI
+      # The FFI's small `polish` build: the slot's style and personal words.
+      - package: YapPolish
     info:
       path: YapKeyboard/Info.plist
       properties:
         CFBundleDisplayName: YapStack
+        # The keyboard records through a web view when no warm session is running.
+        NSMicrophoneUsageDescription: YapStack records your voice to transcribe it on this iPhone.
+        # The AI rewrite reaches a server on the user's computer by its local address, as the app does.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.keyboard-service
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
@@ -70,16 +104,119 @@ targets:
       path: YapKeyboard/YapKeyboard.entitlements
       properties:
         com.apple.security.application-groups: [group.dev.yapstack]
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.keyboard
+      configs:
+        # The UI capture harness (YapKeyboard/Harness) is debug-only.
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: KeyboardHarness.swift KeyboardHarnessLoader.m KeyboardSeedNames.swift
+  YapWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [YapWidgets, Shared, YapStack/Colors.xcassets]
+    dependencies:
+      - package: YapCore
+      - package: YapCore
+        product: YapKeyboardUI
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    info:
+      path: YapWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: YapStack
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: YapWidgets/YapWidgets.entitlements
+      properties:
+        com.apple.security.application-groups: [group.dev.yapstack]
+    attributes:
+      SystemCapabilities:
+        com.apple.ApplicationGroups.iOS:
+          enabled: 1
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.widgets
+  YapStackTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [YapStackTests]
+    dependencies:
+      - target: YapStack
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+  YapStackUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [YapStackUITests]
+    dependencies:
+      - target: YapStack
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.app.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: YapStack
+  # UI capture: a plain host app with one focused field, and the tests that drive the keyboard
+  # and the app into each state for design review. See scripts/ui-capture/README.md.
+  YapCaptureHost:
+    type: application
+    platform: iOS
+    sources: [UICapture/Host]
+    info:
+      path: UICapture/Host/Info.plist
+      properties:
+        CFBundleDisplayName: Capture Host
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.capture.host
+  YapUICaptureTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UICapture/Tests
+      - YapKeyboard/Harness/KeyboardSeedNames.swift
+      - YapStack/Screens/TextInputVariant.swift
+    dependencies:
+      - target: YapCaptureHost
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.yapstack.capture.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: YapCaptureHost
 schemes:
   YapStack:
     build:
       targets:
         YapStack: all
         YapKeyboard: all
+        YapWidgets: all
     test:
       targets:
+        - YapStackTests
+        - YapStackUITests
         - package: YapCore/YapCoreTests
+        - package: YapCore/YapSpeechTests
         - package: YapPolish/YapPolishTests
+        - package: YapLibrary/YapLibraryTests
+  YapUICapture:
+    build:
+      targets:
+        YapStack: [testing, running]
+        YapKeyboard: [testing, running]
+        YapCaptureHost: [testing, running]
+    test:
+      config: Debug
+      targets:
+        - YapUICaptureTests

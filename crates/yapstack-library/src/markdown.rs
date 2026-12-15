@@ -2,7 +2,12 @@
 //! the tags the editor emits: paragraphs, headings, bullet, ordered and task
 //! lists, quotes, code, rules, bold, italic, strike, highlight, links and
 //! segment-reference pills, which become `[seg:ID]` citation tokens. Any
-//! other tag keeps its text and drops its markup.
+//! other tag keeps its text and drops its markup. [`markdown_to_note_html`]
+//! goes the other way.
+
+mod to_html;
+
+pub use to_html::markdown_to_note_html;
 
 /// Converts one note's HTML to Markdown.
 pub fn note_to_markdown(html: &str) -> String {
