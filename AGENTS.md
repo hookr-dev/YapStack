@@ -11,32 +11,37 @@ If you have one question, the answer is probably here. If not, follow the doc ro
 - **Goal**: real-time on-device audio capture + transcription on macOS and Windows.
 - **Engine**: Parakeet TDT v3 (NVIDIA, 25 European languages, WebGPU on macOS and Windows with CPU fallback). Whisper was removed per ADR 0005.
 - **Stack**: Tauri v2 (Rust backend) + React 19/TypeScript frontend, SQLite via a repo-owned rusqlite command backend, sidecar binary for inference IPC over JSON-line stdin/stdout.
-- **Verification**: `pnpm check` is the local gate. Run it before declaring work done. CI also runs Rust checks on Windows, which a Mac can't reproduce; see [Keeping CI green](#keeping-ci-green).
+- **Verification**: `pnpm check:changed` is the inner loop: it runs only the checks your diff can affect. `pnpm check` is the full local gate; run it before declaring work done when Rust or IPC changed. CI also runs Rust checks on Windows, which a Mac can't reproduce; see [Keeping CI green](#keeping-ci-green).
 - **License**: AGPL-3.0. New code stays open under the same license.
 
 ## Doc router (read these on demand)
 
 - [`docs/INDEX.md`](docs/INDEX.md) — fastest router; one-line description per doc.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — data flow, crates, IPC, state, analytics. Cross-cutting concerns.
+- [`docs/STATE_MACHINES.md`](docs/STATE_MACHINES.md) — lifecycle owners, boundary events, pinning tests, shared keys and files. Read before changing a lifecycle or adding a writer.
 - [`docs/API_REFERENCE.md`](docs/API_REFERENCE.md) — exact signatures, struct fields, error variants, Tauri command shapes.
 - [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) — build issues, feature flags, sidecar compilation, test infrastructure, model paths.
 - [`docs/FRONTEND.md`](docs/FRONTEND.md) — Tailwind tokens, shadcn inventory, framework stack, shortcuts, UX patterns.
+- [`docs/DESIGN.md`](docs/DESIGN.md) — the locked desktop design system: every token's light/dark value, role and allowed uses, and how to change one (manifest entry with a why, owner review).
 - [`docs/AI_CONTEXT.md`](docs/AI_CONTEXT.md) — AI chat context flow, tool registry + how to add a tool.
 - [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) — design, testing, and coding posture. Read before refactoring.
 - [`docs/LOCAL_LLM.md`](docs/LOCAL_LLM.md) — llama.cpp, LM Studio, Ollama integration.
 - [`docs/IMPLEMENTATION_LOG.md`](docs/IMPLEMENTATION_LOG.md) — phase-by-phase build history. Use to understand *why*.
 - [`docs/GLOSSARY.md`](docs/GLOSSARY.md) — domain terms (session, segment, part, dictation, diarization).
 - [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md) — navigation and common task recipes for agents.
+- [`docs/WORKFLOW.md`](docs/WORKFLOW.md) — how work moves from plan to merged PR: stacked PRs, integration fold, review, owner rulings.
 - [`docs/LINEAR_TICKETS.md`](docs/LINEAR_TICKETS.md) — ticket structure for agent pickup.
 - [`docs/RELEASE.md`](docs/RELEASE.md) — release runbook (version-bump locations, CHANGELOG roll, tag/push, signing, hotfix path).
 - [`docs/adr/`](docs/adr/) — architecture decision records (append-only).
 - [`tools/asr-bench/README.md`](tools/asr-bench/README.md) — engine benchmarks and the app-style replay gate. Re-run the replay gate before changing VAD chunking, backfill, or the default engine.
+- [`apps/web/README.md`](apps/web/README.md) — marketing site (`@yapstack/web`, Astro static on Cloudflare Workers); content contract in [`apps/web/CONTENT_GUIDE.md`](apps/web/CONTENT_GUIDE.md).
 
 ## Build & test commands
 
 ```bash
 # Full verification — gates merge
 pnpm check                                 # Rust build + test + fmt + clippy + TS typecheck + ESLint + vitest
+pnpm check:changed                         # only what the diff vs origin/main can affect; --dry-run prints the plan
 
 # Test
 pnpm test                                  # Rust + frontend
@@ -58,8 +63,8 @@ cargo build -p yapstack-transcription-sidecar --features parakeet               
 cargo build -p yapstack-transcription-sidecar --features parakeet,webgpu                        # + ORT-WebGPU EP (what ships on Windows)
 cargo build -p yapstack-transcription-sidecar --features parakeet,webgpu,fluidaudio             # + CoreML/ANE via FluidAudio (what ships on Apple silicon; Xcode 26, ADR 0008)
 
-# Sidecar release/dev build (copies into apps/desktop/src-tauri/binaries/ + mirrors target/debug/,
-# then smoke-launches the staged copies on macOS)
+# Sidecar + yapstack-mcp release/dev build (copies into apps/desktop/src-tauri/binaries/ + mirrors
+# target/debug/, then smoke-launches the staged copies). Desktop builds need both staged.
 ./scripts/build-sidecars.sh
 ./scripts/build-sidecars.sh --dev
 
@@ -103,7 +108,7 @@ Agent should respect these without being asked.
 - Running tests, lints, typechecks, formatters.
 - Editing source files inside a single logical task scope.
 - Adding tests.
-- Updating `CHANGELOG.md` under `## [Unreleased]`.
+- Adding a `changelog.d/` fragment.
 - Creating new branches off `main`.
 - Committing locally on a non-`main` branch.
 
@@ -139,9 +144,9 @@ Full version in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md).
 
 ## Changelog discipline
 
-`CHANGELOG.md` is a first-class artifact and **must be updated in the same PR/commit** that makes a user-visible change. "User-visible" means anything a downstream consumer notices: new features, API renames, schema migrations, behaviour changes, perf wins they can feel, bug fixes worth calling out, dependency upgrades that affect compatibility.
+`CHANGELOG.md` is a first-class artifact. A user-visible change **must add a changelog fragment in the same PR/commit**: a `changelog.d/<branch-name-with-slashes-as-dashes>.md` file, never a direct edit to `CHANGELOG.md`, so parallel PRs don't conflict. The release cut assembles fragments into `## [Unreleased]` (see [`changelog.d/README.md`](changelog.d/README.md) and [`docs/RELEASE.md`](docs/RELEASE.md)). "User-visible" means anything a downstream consumer notices: new features, API renames, schema migrations, behaviour changes, perf wins they can feel, bug fixes worth calling out, dependency upgrades that affect compatibility.
 
-Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) under `## [Unreleased]`:
+A fragment holds one or more [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) headings, each followed by bullets:
 
 - **Added** — new features.
 - **Changed** — behaviour changes to existing features.
@@ -150,11 +155,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) under `#
 - **Fixed** — bug fixes worth surfacing.
 - **Security** — vulnerability fixes.
 
-When cutting a release, rename `[Unreleased]` to the new version with the date (`## [1.0.0-alpha.6] - YYYY-MM-DD`) and start a fresh empty `[Unreleased]` block above it.
+When cutting a release, run `pnpm changelog:assemble`, edit the release summary, remove the fragments, then rename `[Unreleased]` to the new version with the date (`## [1.0.0-alpha.6] - YYYY-MM-DD`) and start a fresh empty `[Unreleased]` block above it. `pnpm check` and CI both run `changelog:check`, which fails on a fragment with an unknown heading.
 
 **Skip the changelog** for: pure refactors, internal test changes, formatting, doc-only edits that don't affect APIs, dependency bumps that don't change behaviour. When in doubt, add an entry — it's cheap.
 
-A missing changelog entry on a user-visible PR is a review-blocking gap, like a missing test.
+A missing changelog fragment on a user-visible PR is a review-blocking gap, like a missing test.
 
 ## Commit and PR conventions
 
@@ -173,9 +178,10 @@ A missing changelog entry on a user-visible PR is a review-blocking gap, like a 
 Run through this before declaring a task done.
 
 - [ ] `pnpm check` is green.
-- [ ] `CHANGELOG.md` updated under `## [Unreleased]`, or change is genuinely not user-visible.
+- [ ] `changelog.d/` fragment added, or change is genuinely not user-visible.
 - [ ] No new files in `.gitignore`-blocked categories accidentally tracked (`.env`, `*.db`, `*.p12`, etc.).
 - [ ] No personal paths, hostnames, or API tokens in diffs.
+- [ ] No names of reference products in code, docs, commits or PR text.
 - [ ] Tests added for behaviour changes.
 - [ ] Public API changes have matching `docs/` updates.
 - [ ] If touched a schema migration: ADR added.
@@ -196,19 +202,27 @@ CI (`.github/workflows/ci-checks.yml`) runs more than `pnpm check` does on one m
 
 | Job | Runner | What it runs |
 |---|---|---|
-| Rust Format | Ubuntu | `cargo fmt --all -- --check` |
+| Changed scopes | Ubuntu | classifies the PR's paths into Rust and frontend scopes |
+| Rust Format | Ubuntu | `cargo fmt --all -- --check`, the repo-hygiene checks (`check-changed.mjs --mechanical`) |
 | Frontend | Ubuntu, Node 24 | ESLint, typecheck, vitest (pnpm 10.28.2) |
 | Rust (macos-latest) | macOS | `cargo clippy --all -- -D warnings`, `cargo test --all` |
 | Rust sync feature (macos-latest) | macOS, plus `nightly-2023-10-05` | `cargo clippy -p yapstack-desktop --features sync --all-targets -- -D warnings`, `cargo test -p yapstack-desktop --features sync` |
 | Rust fluidaudio feature (macos-26) | macOS, Xcode 26.6 pinned | `cargo clippy -p yapstack-transcription-sidecar --features webgpu,fluidaudio --all-targets -- -D warnings`, `cargo test` with the same features, a `minos 14.0` check on the sidecar |
 | Rust (windows-latest) | Windows | `cargo clippy --all -- -D warnings`, clippy on the sidecar with `--features webgpu`, `cargo test --all` |
+| Rust sync setup (windows-latest) | Windows, plus `nightly-2023-10-05` | `cargo test -p yapstack-desktop --features sync --lib`, only the tests for the library swap when sync is turned on, its rollback and its recovery |
+| ci-ok | Ubuntu | passes when every job above succeeded or was skipped by the path filter |
 
 - **Windows-only code compiles only in CI.** Anything behind `#[cfg(windows)]` / `cfg(target_os = "windows")` is never built on a Mac. Review those paths by reading them, keep them small, and expect the Windows leg to be the first to catch mistakes.
 - **The Rust toolchain is pinned** in `rust-toolchain.toml`. Bump it in its own PR; new releases routinely add clippy lints, and CI runs clippy with `-D warnings`.
 - **The desktop `sync` feature has its own CI job** ("Rust sync feature (macos-latest)"); `pnpm check` doesn't build it. If you touch sync integration in the desktop crate, run `cargo test -p yapstack-desktop --features sync` locally first (it needs `rustup toolchain install nightly-2023-10-05` for the vendored cr-sqlite bundle).
 - **Tauri npm/Rust versions must align.** `scripts/check-tauri-versions.mjs` (run in the Rust Format job) fails when an `@tauri-apps/*` npm package and its Rust crate resolve to different major.minor versions in the lockfiles, which `tauri build` rejects. Run `node scripts/check-tauri-versions.mjs` locally after bumping a Tauri plugin on either side.
 - **Some npm packages must resolve to one version.** `scripts/check-lockfile-singletons.mjs` (run in the Rust Format job) fails when ProseMirror (`prosemirror-model`/`-state`/`-transform`/`-view`), `react` or `react-dom` has more than one version in `pnpm-lock.yaml`; duplicate copies break the notes editor and React at runtime. The fix is `pnpm dedupe`; run it when reviewing grouped dependabot npm PRs too.
-- **Only Server Integration is path-filtered.** `server-integration.yml` runs only when `crates/yapstack-server/`, `crates/yapstack-sync/`, `crates/yapstack-crypto/`, `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `deploy/` or the workflow itself change. `ci.yml` has no paths filter: it runs on every push to a PR targeting `main` and every push to `main`, and a new PR push cancels that PR's in-flight run.
+- **PR runs skip jobs the diff can't affect.** The `Changed scopes` job classifies the PR's paths with `scripts/check-changed.mjs --print-scopes`, the same table `pnpm check:changed` uses. The four Rust jobs run only when `crates/`, `apps/desktop/src-tauri/`, `Cargo.*`, `rust-toolchain.toml`, `.cargo/`, `vendor/`, a workflow or that script changed; Frontend runs only when `apps/desktop/` outside `src-tauri/`, the root `package.json`, the pnpm lockfile or workspace file, a workflow or that script changed. Rust Format always runs. Pushes to `main` run every job, and a new PR push cancels that PR's in-flight run. A path that can break a job must be in that job's list in the script.
+- **`ci-ok` is the required check.** It needs every job and passes when each one succeeded or was skipped by the filter. Add any new job to its `needs`.
+- **Repo-hygiene checks live in one list.** The `MECHANICAL` list in `scripts/check-changed.mjs` holds the node checks below and the path-scope test (`scripts/check-changed.test.mjs`). `pnpm check` runs it through `pnpm check:repo`, `pnpm check:changed` runs it first, and CI's Rust Format job runs it with `--mechanical`. Add a new repo check there, not as its own CI step.
+- **Numbered ledgers must stay unique.** `scripts/check-ledgers.mjs` (run in the Rust Format job) fails when two `docs/adr/` files share a number, two desktop migrations in `crates/yapstack-schema` or two server migrations share a version, or the persisted-settings `migrate()` repeats a `version < N` step or has one above the persist `version`. Parallel branches that claim the same number merge without a git conflict; renumber the later one.
+- **Server Integration has its own path filter.** `server-integration.yml` runs only when `crates/yapstack-server/`, `crates/yapstack-sync/`, `crates/yapstack-crypto/`, `Cargo.lock`, `Cargo.toml`, `rust-toolchain.toml`, `deploy/` or the workflow itself change.
+- **The model catalogue check is not a PR check.** `model-catalogue.yml` compares `apps/desktop/src/lib/model-catalogue.json` with models.dev weekly and on demand, and fails with a summary when a family has a newer version or a current id is gone. Confirm each finding in the provider's own docs before editing the file. Run it locally with `node scripts/check-model-catalogue.mjs`.
 - **Tests must be deterministic.** Don't assert on thread timing or lock races; SQLite's busy handler isn't fair, so a race that passes locally can starve on a slower runner. Use hooks, channels, or explicit ordering instead.
 - **Never make CI green by retrying, sleeping, or `#[ignore]`-ing a failing test.** Find the cause. If a test is genuinely flaky and blocking, say so and ask before quarantining it.
 - **Dependabot PRs fail for real reasons too.** Check whether the failure reproduces on `main` before blaming the bump, and vice versa.

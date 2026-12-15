@@ -1,4 +1,7 @@
+pub mod agents;
+pub mod ambient;
 pub mod audio;
+pub mod audio_level;
 pub mod capture;
 pub mod dictation;
 pub mod error;
@@ -6,11 +9,15 @@ pub mod export;
 pub mod live_transcription;
 pub mod logs;
 pub mod permissions;
+pub mod pointer_display;
 pub mod polish;
+pub mod presence;
+pub mod search;
 pub mod silero_vad;
 pub mod system_volume;
 pub mod transcription;
 pub mod transcription_scheduler;
+pub mod tray_panel;
 
 use serde::Serialize;
 use specta::Type;
@@ -80,6 +87,20 @@ pub fn backend_ready(state: tauri::State<'_, BackendReadyState>) -> bool {
     state.is_ready()
 }
 
+/// The boot sweep's interrupted recording, held until the frontend takes it.
+pub type InterruptedRecordingInbox =
+    std::sync::Arc<std::sync::Mutex<Option<crate::db::InterruptedRecording>>>;
+
+/// Hands over the recording the last run left unfinished, once per launch: a
+/// second call returns `None`.
+#[tauri::command]
+#[specta::specta]
+pub fn take_interrupted_recording(
+    inbox: tauri::State<'_, InterruptedRecordingInbox>,
+) -> Option<crate::db::InterruptedRecording> {
+    inbox.lock().ok()?.take()
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn get_autostart_enabled(app: tauri::AppHandle) -> Result<bool, error::CommandError> {
@@ -113,10 +134,10 @@ pub fn set_autostart_enabled(
 
 /// Window labels that are legitimate overlay panels. The overlay commands take
 /// a free-form `label` from the renderer; restricting it to this set keeps a
-/// bug (or a compromised renderer) from show/hide-ing or click-through-ing an
-/// arbitrary window — notably the main window, which on non-macOS would be
-/// hidden by `hide_overlay_panel("main")`.
-const OVERLAY_PANELS: [&str; 3] = ["dictation", "recording-indicator", "insight"];
+/// bug (or a compromised renderer) from show/hide-ing an arbitrary window —
+/// notably the main window, which on non-macOS would be hidden by
+/// `hide_overlay_panel("main")`.
+const OVERLAY_PANELS: [&str; 2] = ["dictation", "insight"];
 
 fn ensure_overlay_label(label: &str) -> Result<(), error::CommandError> {
     if OVERLAY_PANELS.contains(&label) {
@@ -128,6 +149,33 @@ fn ensure_overlay_label(label: &str) -> Result<(), error::CommandError> {
     }
 }
 
+/// Rust → every window: an overlay panel was shown or hidden.
+pub const OVERLAY_VISIBILITY_EVENT: &str = "overlay-panel:visibility";
+
+#[derive(Clone, Serialize)]
+struct OverlayVisibility<'a> {
+    label: &'a str,
+    visible: bool,
+}
+
+/// Records that an overlay was shown or hidden: the dictation overlay draws
+/// the live level while it is shown, surfaces that share its spot on screen
+/// make way for it, and the torn-off Insight card follows the user
+/// between displays while shown.
+fn set_overlay_visible(app: &tauri::AppHandle, label: &str, visible: bool) {
+    if label == "dictation" {
+        audio_level::set_surface_visible(app, audio_level::LevelSurface::DictationOverlay, visible);
+    }
+    if let Some(follower) = pointer_display::Follower::from_label(label) {
+        pointer_display::set_following(app, follower, visible);
+    }
+    let _ = tauri::Emitter::emit(
+        app,
+        OVERLAY_VISIBILITY_EVENT,
+        OverlayVisibility { label, visible },
+    );
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn show_overlay_panel(
@@ -135,11 +183,13 @@ pub async fn show_overlay_panel(
     label: String,
 ) -> Result<(), error::CommandError> {
     ensure_overlay_label(&label)?;
+    set_overlay_visible(&app, &label, true);
     #[cfg(target_os = "macos")]
     {
         let app_clone = app.clone();
         app.run_on_main_thread(move || {
             use tauri_nspanel::ManagerExt;
+            pointer_display::carry_to_active(&app_clone, &label);
             if let Ok(panel) = app_clone.get_webview_panel(&label) {
                 panel.show();
             }
@@ -150,73 +200,12 @@ pub async fn show_overlay_panel(
     }
     #[cfg(not(target_os = "macos"))]
     {
+        pointer_display::carry_to_active(&app, &label);
         if let Some(window) = app.get_webview_window(&label) {
             window.set_always_on_top(true).ok();
             window.show().map_err(|e| error::CommandError::Internal {
                 message: e.to_string(),
             })?;
-        }
-    }
-    Ok(())
-}
-
-/// Global cursor position in physical pixels, in screen coordinate space.
-/// Used by the Insight overlay to implement region-based click-through:
-/// the JS polls this and toggles click-through based on whether the cursor
-/// falls inside the overlay's header strip or its body.
-#[tauri::command]
-#[specta::specta]
-pub async fn get_cursor_position(app: tauri::AppHandle) -> Result<(f64, f64), error::CommandError> {
-    let pos = app
-        .cursor_position()
-        .map_err(|e| error::CommandError::Internal {
-            message: e.to_string(),
-        })?;
-    Ok((pos.x, pos.y))
-}
-
-/// Toggle click-through (mouse-event pass-through) on an overlay window.
-/// On macOS we *must* call `set_ignores_mouse_events` on the underlying
-/// NSPanel — Tauri's JS `setIgnoreCursorEvents` routes through the
-/// pre-conversion NSWindow handle and silently no-ops after
-/// `tauri-nspanel` swaps in its panel subclass.
-#[tauri::command]
-#[specta::specta]
-pub async fn set_overlay_ignore_cursor_events(
-    app: tauri::AppHandle,
-    label: String,
-    ignore: bool,
-) -> Result<(), error::CommandError> {
-    // Click-through is an insight-overlay-only affordance (region-based
-    // header/body pass-through). No other overlay toggles it.
-    if label != "insight" {
-        return Err(error::CommandError::InvalidInput {
-            message: format!(
-                "click-through is only supported on the insight overlay (got '{label}')"
-            ),
-        });
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let app_clone = app.clone();
-        app.run_on_main_thread(move || {
-            use tauri_nspanel::ManagerExt;
-            if let Ok(panel) = app_clone.get_webview_panel(&label) {
-                panel.set_ignores_mouse_events(ignore);
-            }
-        })
-        .map_err(|e| error::CommandError::Internal {
-            message: e.to_string(),
-        })?;
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if let Some(window) = app.get_webview_window(&label) {
-            window
-                .set_ignore_cursor_events(ignore)
-                .map_err(|e| error::CommandError::Internal {
-                    message: e.to_string(),
-                })?;
         }
     }
     Ok(())
@@ -229,6 +218,7 @@ pub async fn hide_overlay_panel(
     label: String,
 ) -> Result<(), error::CommandError> {
     ensure_overlay_label(&label)?;
+    set_overlay_visible(&app, &label, false);
     #[cfg(target_os = "macos")]
     {
         let app_clone = app.clone();
