@@ -12,7 +12,11 @@ const { executeMock, selectMock } = vi.hoisted(() => ({
 
 vi.mock("@/lib/db-backend", () => ({
   default: {
-    load: vi.fn(async () => ({ execute: executeMock, select: selectMock })),
+    load: vi.fn(async () => ({
+      execute: executeMock,
+      select: selectMock,
+      search: vi.fn().mockResolvedValue({ hits: [], allWordsFirst: true }),
+    })),
   },
 }));
 
@@ -31,7 +35,7 @@ describe("renderer schema ownership", () => {
     await db.listSessions();
     await db.createSession("s1", "MicOnly");
     await db.listSessionAudioParts("s1");
-    await db.searchSegments("revenue");
+    await db.searchLibrary("revenue");
     await db.setChatContextModelRef("ctx", { kind: "openai", label: "OpenAI", model: "m" });
     await db.backfillChatContextModelRefs({});
 

@@ -23,6 +23,8 @@ pub mod error;
 pub mod extract;
 pub mod gc;
 pub mod jwt;
+pub mod mailbox;
+pub mod pair;
 pub mod ratelimit;
 pub mod routes;
 pub mod snapshot;
@@ -30,6 +32,8 @@ pub mod sse;
 pub mod state;
 pub mod storage;
 pub mod sync;
+#[cfg(test)]
+mod test_log;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post, put};
@@ -61,10 +65,22 @@ pub fn build_router(state: AppState) -> Router {
         .route("/auth/login/begin", post(auth::login_begin))
         .route("/auth/login/finish", post(auth::login_finish))
         .route("/auth/refresh", post(auth::refresh))
+        .route("/auth/sign-out", post(auth::sign_out))
         .route("/auth/recover", post(auth::recover))
         .route("/auth/password", put(auth::change_password))
+        // --- device pairing (§15.8): the mailbox ---
+        .route("/pair/session", post(pair::open).delete(pair::cancel))
+        .route("/pair/password", post(pair::password))
+        .route("/auth/pair/finish", post(pair::finish))
+        .route(
+            "/pair/message",
+            get(pair::read)
+                .put(pair::write)
+                .layer(DefaultBodyLimit::max(mailbox::MAX_MESSAGE)),
+        )
         // --- device authorization (§7.3/§7.4/§7.5) ---
         .route("/devices", get(devices::list))
+        .route("/devices/decline", post(devices::decline))
         .route(
             "/devices/roster",
             get(devices::get_roster).put(devices::put_roster),
@@ -90,15 +106,15 @@ pub fn build_router(state: AppState) -> Router {
         // Blobs are addressed by the session_audio_parts row UUID (part_id); presign gains
         // the D8 existence check. Client wiring lands with the S1 upload queue.
         .route("/audio/presign", post(audio::presign))
-        .route("/audio/part/:part_id", get(audio::get_by_part))
+        .route("/audio/part/{part_id}", get(audio::get_by_part))
         // --- R2 snapshot bootstrap (blind opaque blob, §9-style) ---
         .route("/snapshot/presign", post(snapshot::presign))
         .route("/snapshot", get(snapshot::head));
 
     if state.admin_enabled() {
         router = router
-            .route("/admin/v1/tenants/:id/limits", put(admin::put_limits))
-            .route("/admin/v1/tenants/:id/usage", get(admin::get_usage));
+            .route("/admin/v1/tenants/{id}/limits", put(admin::put_limits))
+            .route("/admin/v1/tenants/{id}/usage", get(admin::get_usage));
     }
 
     // Relay blob GC (hardening item 5): a background sweep, NOT an admin endpoint (the admin
@@ -107,6 +123,7 @@ pub fn build_router(state: AppState) -> Router {
     // arms it. Integration tests that mount the router without storage never spawn it, and
     // the ones that do exit long before the post-boot initial delay elapses.
     gc::spawn(&state);
+    pair::spawn_sweep(&state);
 
     // Share the trusted-proxy allowlist into request extensions so the generic `ClientIp`
     // extractor can read it without a state bound. `ConnectInfo<SocketAddr>` (the wire
