@@ -10,6 +10,8 @@
     "dev": "pnpm --filter @yapstack/desktop dev:tauri",
     "tauri": "pnpm --filter @yapstack/desktop tauri",
     "dev:frontend": "pnpm --filter @yapstack/desktop dev",
+    "gallery:screenshots": "npx -y -p playwright@1.63.0 node scripts/gallery-screenshots.mjs",
+    "fake-ai": "node scripts/fake-ai-server.mjs",
     "build": "pnpm --filter @yapstack/desktop build:all",
     "build:sidecars": "pnpm --filter @yapstack/desktop build:sidecars",
     "build:dmg": "pnpm --filter @yapstack/desktop build:dmg",
@@ -20,6 +22,10 @@
     "test:watch": "pnpm --filter @yapstack/desktop test:watch",
     "lint": "cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop lint",
     "typecheck": "pnpm --filter @yapstack/desktop typecheck",
-    "check": "cargo build --all && cargo test --all && cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop check"
+    "changelog:assemble": "node scripts/assemble-changelog.mjs",
+    "check:changed": "node scripts/check-changed.mjs",
+    "changelog:check": "node --test scripts/assemble-changelog.test.mjs && node scripts/assemble-changelog.mjs --check",
+    "check:repo": "node scripts/check-changed.mjs --mechanical",
+    "check": "pnpm changelog:check && pnpm check:repo && cargo build --all && cargo test --all && cargo fmt --all -- --check && cargo clippy --all -- -D warnings && pnpm --filter @yapstack/desktop check"
   }
 }
