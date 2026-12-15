@@ -846,7 +846,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | Route | Auth | Purpose |
 |---|---|---|
 | `GET /health`, `GET /version` | none | liveness, build digest |
-| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `decline: 1` (this relay has `POST /devices/decline`), `sign_out: 1` (this relay has `POST /auth/sign-out`), optional `billing_url` — the probe sentinel |
+| `GET /sync/info` | none | `protocol_version`, `min_client_version`, `engine_version`, `sign_out: 1` (this relay has `POST /auth/sign-out`), `decline: 1` (this relay has `POST /devices/decline`), `pairing: 1` (this relay pairs devices: `/pair/*` and `POST /auth/pair/finish`), optional `billing_url` — the probe sentinel |
 | `POST /auth/signup` | none; per-IP 5/min; optional `X-YapStack-Invite` | create user + workspace + first device + roster |
 | `POST /auth/login/begin` | none; per-IP 120/min | `salt_enc` or a peppered decoy, plus a single-use 5-minute proof-of-possession nonce (A10) |
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
@@ -855,8 +855,8 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `PUT /pair/message?slot=1…6` | the session id; slots 2, 4 and 5 also the access JWT of the device that opened it; per-IP 60/min, counted only for open sessions | the body is the message, 1 byte to 4 KiB (413); the same bytes again succeed and change nothing, others get 409 `already_written`; 404 for no such session |
 | `GET /pair/message?slot=1…6` | the session id; same limit | the message, after up to 25 s; 204 when none came, 404 once the session is over |
 | `DELETE /pair/session` | access JWT | ends the caller's own session and its permission while no upload has used it; the same answer for any other id |
-| `POST /pair/password` | access JWT and the session id; per-(tenant, IP) login limit, 10/min | `{auth_key}` checked against the verifier for the device whose sign-in holds this open permission (else 404); returns `wrapped_vault_key_password`; 403 `wrong_password` for a wrong key, only once the token is valid (else the usual 401) |
-| `POST /auth/pair/finish` | none; per-IP login limit | `{email, session_id, client_id, proof}`: the paired device's one sign-in, within 10 min of its enrolment, with `signin_proof` over the stored handshake hash, verified with the key stored for that device, which must be active; returns tokens bound to it, `tenant_id`, `email`, `salt_enc` and the signed roster; deletes the permission; every refusal is the same 401 |
+| `POST /pair/password` | access JWT and the session id; per-(tenant, network) login limit, 10/min, an IPv6 client counting as its /64 | `{auth_key}` checked against the verifier for the device whose sign-in holds this open permission (else 404); returns `wrapped_vault_key_password`; 403 `wrong_password` for a wrong key, only once the token is valid (else the usual 401) |
+| `POST /auth/pair/finish` | none; the per-network login limit of `POST /auth/login/finish` | `{email, session_id, client_id, proof}`: the paired device's one sign-in, within 10 min of its enrolment, with `signin_proof` over the stored handshake hash, verified with the key stored for that device, which must be active; returns tokens bound to it, `tenant_id`, `email`, `salt_enc` and the signed roster; deletes the permission; every refusal is the same 401 |
 | `POST /auth/sign-out` | refresh JWT in the body | ends that sign-in and the same device's older ones; the device row and the signed roster stay; always the same 200, also for a token that is unknown, used or expired |
 | `PUT /auth/password` | access JWT of an **active** device; per-(tenant, IP) 120/min; current `auth_key` or a recovery sign-in within 15 min | replaces verifier + password wrap, keeps `salt_enc` (A9); ends every sign-in but the caller's (all of the caller's device for a token without `sid`); 401 when the token's sign-in has ended |
 | `POST /auth/recover` | none; per-IP | recovery verifier check; device identity honoured only with a valid proof (A10); enrols the presented device pending with a one-shot, 15-min `recovery_grant_at` (same-account rows only, else 409; none for a removed device, but one for a declined one); recovery wrap + roster; tokens bound to the device |
@@ -895,7 +895,7 @@ snapshot routes are also gated by sync capability (§9.3); a caller that isn't a
 the 403 without learning the levels. `read_access_flow.rs` lists every route with its
 class, so a new one has to be classified.
 
-**The pairing mailbox (CRYPTO_SPEC §15.8; no app uses it yet).** It passes six encrypted
+**The pairing mailbox (CRYPTO_SPEC §15.8).** It passes six encrypted
 messages between two devices that are pairing, in memory only (`mailbox.rs`, `pair.rs`): a
 restart ends every session, and the database, backups and log never hold a message. The
 session id is in the database only as the key of its enrolment permission, below. A slot is written once. Whoever has the session id, 16 random bytes from the code,
@@ -931,12 +931,16 @@ the user row `FOR UPDATE`; reuse detection takes only the token row it was given
 the permission; after that it only reads the caller's token row, without locking it. A paired sign-in holds the permission and then only inserts its new tokens, which waits
 for no existing token row. So no two of them wait for each other.
 
+A device being paired may be one whose request was declined (§5.4): the upload makes it wait
+again, which clears `declined_at`, before the declined check that refuses an ordinary approval.
+A decline takes the roster row first, as an approval does, so a decline and a pairing upload
+for the same device are one after the other: a decline that commits first is undone by the
+pairing; a pairing that commits first makes the device active, and the decline is 409
+`already_approved`, also between the upload and N's sign-in.
+
 Routes that start or end sign-ins lock the rows they need in one order: user, device, refresh
 tokens. A password change checks its caller once it has the user row, and keeps that device
 row locked, so a removal either waits for the change or is seen by it.
-
-The relay doesn't yet say `pairing` in `/sync/info`, so no app offers it. A later change turns
-it on, together with a much higher relay-wide session limit.
 
 ### 9.2 Schema (migrations 0001–0018)
 
@@ -1408,7 +1412,7 @@ bump. The AAD binding is not relaxed.
 | Presigned URL TTL | 15 min | `config.rs` |
 | GC interval / grace | 24 h / 7 days | `config.rs` |
 | Rate limits per minute | push 120 per (tenant, IP); login 10; signup 5; pairing messages 60 per IP | `config.rs` |
-| Pairing mailbox | 6 messages of 4 KiB; 5 min, or 1 min after the last message; 1 session per device, 4 per account, 4 per client address (an IPv6 /64 counts as one, and also 8 per /56 and 16 per /48), 1 000 per relay; 8 waiting reads per session, 25 s each | `mailbox.rs` |
+| Pairing mailbox | 6 messages of 4 KiB; 5 min, or 1 min after the last message; 1 session per device, 4 per account, 4 per client address (an IPv6 /64 counts as one, and also 8 per /56 and 16 per /48; 16 per IPv4 /24), 4 096 per relay (about 96 MiB when full); 8 waiting reads per session, 25 s each | `mailbox.rs` |
 | Enrolment permission | 10 min from opening, and 10 min from its enrolment for N's one sign-in; one open per device | `pair.rs`, migration 0018 |
 | Fetch concurrency / disk headroom / on-device re-probe | 2 / 256 MiB / 30 s | `audio.rs`, `lib/sync.ts` |
 | Remote-live heartbeat threshold | 3 min | `NoteDetailView.tsx` |
