@@ -62,6 +62,13 @@ pub enum MigrationKind {
     /// sync lane status. Leave `schema_effects` empty: the table and the indexes it
     /// declares are what decide whether a failed one already landed.
     CreateSyncTable { table: &'static str },
+    /// The app's own triggers on synced tables, and the local-only tables they fill (ADR
+    /// 0015). A trigger changes no rows, columns or clocks, so it is applied plainly even
+    /// on a CRR DB. The runner refuses one that writes a row, changes anything about a
+    /// synced table except its triggers, or touches one of cr-sqlite's. A trigger's body
+    /// must write only local tables: one that writes a synced table would make every device
+    /// publish its own copy of the change.
+    SyncTrigger,
 }
 
 /// Every migration, in strictly increasing version order.
@@ -681,6 +688,145 @@ pub fn migrations() -> Vec<Migration> {
             ALTER TABLE chat_context_settings ADD COLUMN model_ref TEXT NULL;
         "#,
             kind: MigrationKind::Plain,
+            schema_effects: &[],
+        },
+        Migration {
+            version: 33,
+            description: "number segments_fts rows by session and index only visible segments",
+            // ADR 0015. `segments_fts` rowids become `block * 2^24 + slot`, one block per
+            // session (`search_index::BLOCK_SIZE`), so a search can group matches by
+            // session from the posting lists alone, and a delete scans one session's rows
+            // instead of the whole index. Hidden segments leave the index. Rows from
+            // before this stay in block 0, where search checks each against its segment,
+            // until `search_index::renumber_step` moves them in the background.
+            //
+            // The bodies name no table but the local ones: cutover drops and renames the
+            // synced tables, which SQLite refuses while a trigger's body refers to one.
+            // `INSERT OR IGNORE` is avoided because the outer statement's conflict clause
+            // overrides a trigger's.
+            sql: r#"
+            CREATE TABLE segments_fts_blocks (
+                block INTEGER PRIMARY KEY,
+                session_id TEXT NOT NULL UNIQUE,
+                next_slot INTEGER NOT NULL DEFAULT 0
+            );
+
+            DROP TRIGGER IF EXISTS segments_ai;
+            DROP TRIGGER IF EXISTS segments_ad;
+            DROP TRIGGER IF EXISTS segments_au;
+
+            CREATE TRIGGER segments_ai AFTER INSERT ON segments
+            WHEN new.deleted_at IS NULL AND new.hidden = 0
+            BEGIN
+                INSERT INTO segments_fts_blocks (session_id)
+                    SELECT new.session_id WHERE NOT EXISTS
+                        (SELECT 1 FROM segments_fts_blocks WHERE session_id = new.session_id);
+                INSERT INTO segments_fts (rowid, segment_id, session_id, text)
+                    SELECT block * 16777216 + next_slot, new.id, new.session_id, new.text
+                    FROM segments_fts_blocks WHERE session_id = new.session_id;
+                UPDATE segments_fts_blocks SET next_slot = next_slot + 1
+                    WHERE session_id = new.session_id;
+            END;
+
+            CREATE TRIGGER segments_ad AFTER DELETE ON segments
+            BEGIN
+                DELETE FROM segments_fts WHERE rowid < 16777216 AND segment_id = old.id;
+                DELETE FROM segments_fts WHERE segment_id = old.id AND rowid BETWEEN
+                    (SELECT block * 16777216 FROM segments_fts_blocks WHERE session_id = old.session_id)
+                    AND (SELECT block * 16777216 + 16777215 FROM segments_fts_blocks WHERE session_id = old.session_id);
+                DELETE FROM segments_fts_blocks WHERE session_id = old.session_id AND NOT EXISTS
+                    (SELECT 1 FROM segments_fts WHERE rowid BETWEEN block * 16777216 AND block * 16777216 + 16777215);
+            END;
+
+            CREATE TRIGGER segments_au AFTER UPDATE OF session_id, text, deleted_at, hidden ON segments
+            WHEN (old.session_id, old.text, old.deleted_at, old.hidden)
+                IS NOT (new.session_id, new.text, new.deleted_at, new.hidden)
+            BEGIN
+                DELETE FROM segments_fts WHERE rowid < 16777216 AND segment_id = old.id;
+                DELETE FROM segments_fts WHERE segment_id = old.id AND rowid BETWEEN
+                    (SELECT block * 16777216 FROM segments_fts_blocks WHERE session_id = old.session_id)
+                    AND (SELECT block * 16777216 + 16777215 FROM segments_fts_blocks WHERE session_id = old.session_id);
+                DELETE FROM segments_fts_blocks WHERE session_id = old.session_id AND NOT EXISTS
+                    (SELECT 1 FROM segments_fts WHERE rowid BETWEEN block * 16777216 AND block * 16777216 + 16777215);
+                INSERT INTO segments_fts_blocks (session_id)
+                    SELECT new.session_id WHERE new.deleted_at IS NULL AND new.hidden = 0 AND NOT EXISTS
+                        (SELECT 1 FROM segments_fts_blocks WHERE session_id = new.session_id);
+                INSERT INTO segments_fts (rowid, segment_id, session_id, text)
+                    SELECT block * 16777216 + next_slot, new.id, new.session_id, new.text
+                    FROM segments_fts_blocks
+                    WHERE session_id = new.session_id AND new.deleted_at IS NULL AND new.hidden = 0;
+                UPDATE segments_fts_blocks SET next_slot = next_slot + 1
+                    WHERE session_id = new.session_id AND new.deleted_at IS NULL AND new.hidden = 0;
+            END;
+        "#,
+            kind: MigrationKind::SyncTrigger,
+            schema_effects: &[],
+        },
+        Migration {
+            version: 34,
+            description: "look notes, titles and dictations up by id in search, and reindex only changed text",
+            // Sync merges a row one column at a time, and each was a change that took the row
+            // out of the index and put it back. Taking it out read the whole index, because
+            // FTS5 can't look a row up by an UNINDEXED column. Now only a change to searchable
+            // text does it, and an ordinary index on the ids in the `_content` table, where
+            // FTS5 keeps the rows, finds the row. SQLite keeps that index itself, so it can't
+            // fall out of step, and without it the same SQL is only slower. v33 did the same
+            // for `segments_fts` by numbering its rows.
+            sql: r#"
+            CREATE INDEX notes_fts_by_id ON notes_fts_content(c0);
+            CREATE INDEX sessions_fts_by_id ON sessions_fts_content(c0);
+            CREATE INDEX dictations_fts_by_id ON dictations_fts_content(c0);
+
+            DROP TRIGGER IF EXISTS notes_ad;
+            DROP TRIGGER IF EXISTS notes_au;
+            DROP TRIGGER IF EXISTS sessions_ad;
+            DROP TRIGGER IF EXISTS sessions_au;
+            DROP TRIGGER IF EXISTS dictations_ad;
+            DROP TRIGGER IF EXISTS dictations_au;
+
+            CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
+                DELETE FROM notes_fts WHERE rowid IN
+                    (SELECT id FROM notes_fts_content WHERE c0 = old.id);
+            END;
+
+            CREATE TRIGGER notes_au AFTER UPDATE OF session_id, content ON notes
+            WHEN (old.session_id, old.content) IS NOT (new.session_id, new.content)
+            BEGIN
+                DELETE FROM notes_fts WHERE rowid IN
+                    (SELECT id FROM notes_fts_content WHERE c0 = old.id);
+                INSERT INTO notes_fts (note_id, session_id, content)
+                    VALUES (new.id, new.session_id, new.content);
+            END;
+
+            CREATE TRIGGER sessions_ad AFTER DELETE ON sessions BEGIN
+                DELETE FROM sessions_fts WHERE rowid IN
+                    (SELECT id FROM sessions_fts_content WHERE c0 = old.id);
+            END;
+
+            CREATE TRIGGER sessions_au AFTER UPDATE OF title ON sessions
+            WHEN old.title IS NOT new.title
+            BEGIN
+                DELETE FROM sessions_fts WHERE rowid IN
+                    (SELECT id FROM sessions_fts_content WHERE c0 = old.id);
+                INSERT INTO sessions_fts (session_id, title)
+                    VALUES (new.id, new.title);
+            END;
+
+            CREATE TRIGGER dictations_ad AFTER DELETE ON dictation_history BEGIN
+                DELETE FROM dictations_fts WHERE rowid IN
+                    (SELECT id FROM dictations_fts_content WHERE c0 = old.id);
+            END;
+
+            CREATE TRIGGER dictations_au AFTER UPDATE OF output_text, input_text ON dictation_history
+            WHEN (old.output_text, old.input_text) IS NOT (new.output_text, new.input_text)
+            BEGIN
+                DELETE FROM dictations_fts WHERE rowid IN
+                    (SELECT id FROM dictations_fts_content WHERE c0 = old.id);
+                INSERT INTO dictations_fts (dictation_id, output_text, input_text)
+                    VALUES (new.id, new.output_text, new.input_text);
+            END;
+        "#,
+            kind: MigrationKind::SyncTrigger,
             schema_effects: &[],
         },
     ]
