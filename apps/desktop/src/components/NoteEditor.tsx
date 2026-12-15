@@ -460,7 +460,7 @@ export function NoteEditor({
         link: {
           openOnClick: false,
           autolink: true,
-          HTMLAttributes: { class: "text-primary underline" },
+          HTMLAttributes: { class: "text-note-accent underline" },
         },
       }),
       Markdown,

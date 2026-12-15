@@ -292,7 +292,13 @@ describe("ChatView segment context menu", () => {
     const LONG_PRESS_MS = 700;
 
     beforeEach(() => vi.useFakeTimers());
-    afterEach(() => vi.useRealTimers());
+    // Run what is pending before going back to real timers. jsdom shares one timer
+    // across all animation frames; if it was scheduled while timers were fake,
+    // dropping it leaves requestAnimationFrame stuck for the rest of the file.
+    afterEach(() => {
+      vi.runOnlyPendingTimers();
+      vi.useRealTimers();
+    });
 
     function longPress(el: Element) {
       fireEvent.pointerDown(el, { pointerType: "touch", button: 0 });
