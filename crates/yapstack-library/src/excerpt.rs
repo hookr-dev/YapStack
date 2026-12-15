@@ -1,91 +1,132 @@
-//! Bounded text: snippets around a match, and prefixes cut on a char boundary.
+//! Bounded text: snippets around the matched words, and prefixes cut on a char
+//! boundary.
+
+use std::ops::Range;
 
 const ELLIPSIS: char = '…';
 
-/// About `max` chars of `text` around the first word that starts with one of
-/// `words` (case-insensitive), or its start when none does. Whitespace runs
-/// collapse to one space.
-pub(crate) fn around(text: &str, words: &[String], max: usize) -> String {
-    let chars: Vec<char> = collapse(text).chars().collect();
-    let hit = first_match(&chars, words).unwrap_or(0);
-    if chars.len() <= max {
-        return chars.into_iter().collect();
+/// What FTS5's `highlight()` puts around each match.
+pub(crate) const OPEN: char = '\u{2}';
+pub(crate) const CLOSE: char = '\u{3}';
+
+/// Plain text, with the byte ranges of the matches in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Snippet {
+    pub text: String,
+    pub marks: Vec<Range<usize>>,
+}
+
+/// About `max` chars of `marked` (text with [`OPEN`]/[`CLOSE`] around the
+/// matches) where the matches are densest, or its start when there are none.
+/// Whitespace runs collapse to one space.
+pub(crate) fn around(marked: &str, max: usize) -> Snippet {
+    let mut chars: Vec<char> = Vec::new();
+    let mut marks: Vec<Range<usize>> = Vec::new();
+    let mut open = None;
+    for c in marked.trim().chars() {
+        match c {
+            OPEN => open = open.or(Some(chars.len())),
+            CLOSE => marks.extend(open.take().map(|from| from..chars.len())),
+            c if c.is_whitespace() => {
+                if chars.last().is_some_and(|l| *l != ' ') {
+                    chars.push(' ');
+                }
+            }
+            c => chars.push(c),
+        }
     }
-    let start = hit.saturating_sub(max / 3).min(chars.len() - max);
-    let end = start + max;
-    let mut out = String::new();
+    let lead = max / 3;
+    let best = (0..marks.len()).max_by_key(|&i| {
+        let end = marks[i].start + max - lead;
+        let within = marks[i..].iter().take_while(|m| m.end <= end).count();
+        (within, std::cmp::Reverse(i))
+    });
+    let (start, end) = if chars.len() <= max {
+        (0, chars.len())
+    } else {
+        let hit = best.map_or(0, |i| marks[i].start);
+        let start = hit.saturating_sub(lead).min(chars.len() - max);
+        (start, start + max)
+    };
+
+    let mut out = Snippet::default();
     if start > 0 {
-        out.push(ELLIPSIS);
+        out.text.push(ELLIPSIS);
     }
-    out.extend(&chars[start..end]);
+    // Byte offset of each kept char, and of the end.
+    let mut at = Vec::with_capacity(end - start + 1);
+    for c in &chars[start..end] {
+        at.push(out.text.len());
+        out.text.push(*c);
+    }
+    at.push(out.text.len());
     if end < chars.len() {
-        out.push(ELLIPSIS);
+        out.text.push(ELLIPSIS);
     }
+    out.marks = marks
+        .into_iter()
+        .filter(|m| m.start < end && m.end > start)
+        .map(|m| at[m.start.max(start) - start]..at[m.end.min(end) - start])
+        .collect();
     out
 }
 
-/// Whether a word in `text` starts with one of `words` (case-insensitive).
-pub(crate) fn mentions(text: &str, words: &[String]) -> bool {
-    first_match(&text.chars().collect::<Vec<_>>(), words).is_some()
+/// `html` without the markers `highlight()` put inside its tags, where a tag or
+/// attribute name matched rather than the text.
+pub(crate) fn unmark_tags(html: &str) -> String {
+    let mut in_tag = false;
+    html.chars()
+        .filter(|c| {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ => {}
+            }
+            !(in_tag && matches!(*c, OPEN | CLOSE))
+        })
+        .collect()
 }
 
 /// The first `max` chars of `text` (whitespace collapsed), with an ellipsis
 /// when cut.
 pub(crate) fn head(text: &str, max: usize) -> String {
-    around(text, &[], max)
-}
-
-/// The index of the first word in `chars` that starts with one of `words`.
-fn first_match(chars: &[char], words: &[String]) -> Option<usize> {
-    let lower: Vec<char> = chars
-        .iter()
-        .map(|c| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
-    let needles: Vec<Vec<char>> = words
-        .iter()
-        .map(|w| w.to_lowercase().chars().collect())
-        .collect();
-    (0..lower.len())
-        .filter(|&i| i == 0 || !lower[i - 1].is_alphanumeric())
-        .find(|&i| needles.iter().any(|n| lower[i..].starts_with(n)))
-}
-
-fn collapse(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    around(text, max).text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn centers_on_the_first_matching_word() {
-        let text = format!(
-            "{} export format decided {}",
-            "lead ".repeat(50),
-            "tail ".repeat(50)
-        );
-        let s = around(&text, &["EXPORT".into()], 40);
-        assert!(s.starts_with('…') && s.ends_with('…'), "{s}");
-        assert!(s.contains("export format"), "{s}");
-        assert_eq!(s.chars().count(), 42);
+    fn marked(s: &Snippet) -> Vec<&str> {
+        s.marks.iter().map(|m| &s.text[m.clone()]).collect()
     }
 
     #[test]
-    fn matches_word_starts_only() {
-        let s = around("reexport then export here", &["export".into()], 10);
-        assert_eq!(s, "…en export …");
+    fn centers_on_the_densest_matches() {
+        let text = format!(
+            "{} \u{2}export\u{3} {} \u{2}export\u{3} \u{2}format\u{3} decided {}",
+            "lead ".repeat(50),
+            "gap ".repeat(50),
+            "tail ".repeat(50)
+        );
+        let s = around(&text, 40);
+        assert!(s.text.starts_with('…') && s.text.ends_with('…'), "{s:?}");
+        assert_eq!(marked(&s), ["export", "format"]);
+        assert_eq!(s.text.chars().count(), 42);
     }
 
     #[test]
     fn short_text_comes_back_whole() {
-        assert_eq!(around("  a   b ", &[], 10), "a b");
+        assert_eq!(head("  a   b ", 10), "a b");
         assert_eq!(head("héllo wörld", 5), "héllo…");
+        assert_eq!(marked(&around("  Le \u{2}café\u{3}", 20)), ["café"]);
     }
 
     #[test]
-    fn mentions_checks_word_starts() {
-        assert!(mentions("Ship the Export", &["export".into()]));
-        assert!(!mentions("reexported", &["export".into()]));
+    fn markers_inside_tags_go() {
+        assert_eq!(
+            unmark_tags("<\u{2}strong\u{3}>a \u{2}strong\u{3} case</\u{2}strong\u{3}>"),
+            "<strong>a \u{2}strong\u{3} case</strong>"
+        );
     }
 }
