@@ -235,14 +235,21 @@ jobs:
       - name: Wait for the simulator
         env:
           UDID: ${{ steps.sim.outputs.udid }}
+        # Polls rather than using simctl bootstatus, which has both given up
+        # early and hung for the job's whole timeout on this image. A boot
+        # that stalls for five minutes is restarted once.
         run: |
-          xcrun simctl bootstatus "$UDID" || true
-          # bootstatus can stop watching before the boot finishes.
-          for _ in $(seq 1 24); do
-            if xcrun simctl list devices | grep "$UDID" | grep -q '(Booted)'; then
-              exit 0
+          booted() { xcrun simctl list devices | grep "$UDID" | grep -q '(Booted)'; }
+          for attempt in 1 2; do
+            for _ in $(seq 1 60); do
+              booted && exit 0
+              sleep 5
+            done
+            if [ "$attempt" -eq 1 ]; then
+              echo "::warning::Simulator $UDID still not booted after five minutes; restarting it."
+              xcrun simctl shutdown "$UDID" || true
+              xcrun simctl boot "$UDID"
             fi
-            sleep 5
           done
           echo "::error::Simulator $UDID did not boot."
           xcrun simctl list devices
