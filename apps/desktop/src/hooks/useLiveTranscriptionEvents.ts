@@ -55,7 +55,7 @@ export function useLiveTranscriptionEvents() {
       listenEvent(EVENTS.TRANSCRIPTION_ENGINE_LOADED, (payload) => {
         // Source of truth for "what's actually running" — emitted right
         // after the sidecar's first model_loaded probe and on every
-        // subsequent engine/variant switch. StatusPopover renders this.
+        // subsequent engine/variant switch. Diagnostics renders this.
         useAppStore.setState({
           loadedEngineInfo: {
             engine: payload.engine,
