@@ -58,6 +58,10 @@ jobs:
           xcodebuild -version
           swift --version
           echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')-$(xcrun clang --print-resource-dir | shasum -a 256 | cut -c1-8)" >> "$GITHUB_OUTPUT"
+          # The SwiftPM cache key, hashed here rather than with hashFiles(),
+          # which walks the whole workspace and times out in the cache's post
+          # step once the Rust target dir is in it.
+          echo "packages=$(find apps/ios/Packages -maxdepth 2 \( -name Package.swift -o -name Package.resolved \) | sort | xargs cat | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: SwiftPM cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -65,7 +69,7 @@ jobs:
           path: |
             ~/Library/Caches/org.swift.swiftpm
             ~/Library/org.swift.swiftpm
-          key: swiftpm-host-${{ steps.xcode.outputs.version }}-${{ hashFiles('apps/ios/Packages/*/Package.swift', 'apps/ios/Packages/*/Package.resolved') }}
+          key: swiftpm-host-${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.packages }}
           restore-keys: |
             swiftpm-host-${{ steps.xcode.outputs.version }}-
 
@@ -123,6 +127,10 @@ jobs:
         run: |
           xcodebuild -version
           echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')-$(xcrun clang --print-resource-dir | shasum -a 256 | cut -c1-8)" >> "$GITHUB_OUTPUT"
+          # The SwiftPM cache key, hashed here rather than with hashFiles(),
+          # which walks the whole workspace and times out in the cache's post
+          # step once the Rust target dir is in it.
+          echo "packages=$(find apps/ios/Packages -maxdepth 2 \( -name Package.swift -o -name Package.resolved \) | sort | xargs cat | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -192,7 +200,7 @@ jobs:
             ~/Library/Caches/org.swift.swiftpm
             ~/Library/org.swift.swiftpm
             ${{ runner.temp }}/SourcePackages
-          key: swiftpm-sim-${{ steps.xcode.outputs.version }}-${{ hashFiles('apps/ios/Packages/*/Package.swift', 'apps/ios/Packages/*/Package.resolved') }}
+          key: swiftpm-sim-${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.packages }}
           restore-keys: |
             swiftpm-sim-${{ steps.xcode.outputs.version }}-
 
