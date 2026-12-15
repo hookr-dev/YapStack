@@ -9,8 +9,10 @@ public struct ChatSessionContext: Equatable, Sendable {
     public var transcript: String
     public var notes: String
     public var notesTruncated: Bool
+    /// Segments left wholly out. A segment cut short partway counts as in, so this can be 0
+    /// while `transcriptCutAt` says the transcript was cut.
     public var segmentsLeftOut: Int
-    /// Seconds into the recording where the transcript stops, when it was cut.
+    /// Seconds into the recording where the transcript stops, whenever any of it was left out.
     public var transcriptCutAt: Double?
     /// Segment id to its offset, for showing `[[seg:ID]]` citations as times.
     public var citations: [String: Double]
@@ -35,7 +37,7 @@ public struct ChatSessionContext: Equatable, Sendable {
         self.citations = citations
     }
 
-    public var isCut: Bool { notesTruncated || segmentsLeftOut > 0 }
+    public var isCut: Bool { notesTruncated || transcriptCutAt != nil }
 }
 
 /// How many characters of transcript and notes a chat sends.

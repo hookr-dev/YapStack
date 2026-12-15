@@ -78,6 +78,21 @@ final class MemoryChatStorage: ChatStorage, @unchecked Sendable {
         #expect(prompt.contains("(The transcript above stops at 1:02:05."))
     }
 
+    @Test func aTranscriptCutInsideItsOnlySegmentStillSaysWhereItStops() {
+        let context = ChatSessionContext(
+            title: "Long", transcript: "[seg:s1 0:00] (You) We went over the plan.", notes: "", segmentsLeftOut: 0, transcriptCutAt: 368
+        )
+        #expect(context.isCut)
+        #expect(ChatPrompt.system(context).contains("(The transcript above stops at 6:08."))
+    }
+
+    @Test func aTranscriptLeftOutEntirelyIsNamedInThePrompt() {
+        let context = ChatSessionContext(title: "Long", transcript: "", notes: "Long notes", segmentsLeftOut: 1, transcriptCutAt: 0)
+        let prompt = ChatPrompt.system(context)
+        #expect(!prompt.contains("stops at"))
+        #expect(prompt.contains("(The recording's transcript was left out to fit;"))
+    }
+
     @Test func contentScaleMatchesTheDesktopRatios() {
         let words = { (n: Int) in Array(repeating: "word", count: n).joined(separator: " ") }
         #expect(ChatPrompt.contentScaleGuidance(words(400)).contains("at most 160 words"))
