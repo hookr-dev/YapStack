@@ -8,9 +8,11 @@ export interface KnownDevices {
   roster: DeviceRosterEntry[];
   /// This device was removed from the account.
   removed: boolean;
+  /// This device asked to join, and another device declined it.
+  declined: boolean;
 }
 
-const UNKNOWN: KnownDevices = { roster: [], removed: false };
+const UNKNOWN: KnownDevices = { roster: [], removed: false, declined: false };
 
 /// A status taken while the Relay can't be read carries an empty list. Reading
 /// that as "no devices" would drop every row, close a dialog open on one of
@@ -21,10 +23,11 @@ export function useKnownDevices(status: SyncStatus | null): KnownDevices {
     account: null,
     status: null,
   });
-  const listed = status != null && (status.roster.length > 0 || !!status.removed);
+  const listed =
+    status != null && (status.roster.length > 0 || !!status.removed || !!status.declined);
   if (listed && last.status !== status) setLast({ account, status });
   const source = listed ? status : last.account === account ? last.status : null;
   return source
-    ? { roster: source.roster, removed: !!source.removed }
+    ? { roster: source.roster, removed: !!source.removed, declined: !!source.declined }
     : UNKNOWN;
 }

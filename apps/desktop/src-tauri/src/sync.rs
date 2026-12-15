@@ -67,6 +67,7 @@ use yapstack_common::auth::{
     RosterEnvelope, RosterFetchResponse, RosterUploadRequest, RosterUploadResponse, SignupRequest,
     TokenResponse,
 };
+use yapstack_crypto::roster::{self, RosterDeviceEntry, SignedRoster};
 use yapstack_sync::crypto::ChangesetCipher;
 use yapstack_sync::transport::SyncTransport;
 use yapstack_sync::{
@@ -340,7 +341,8 @@ const SESSION_ENC_FILENAME: &str = "sync-session.enc";
 // production build may ever remove or replace either session component are an explicit user
 // sign-out and a successful overwrite by a fresh sign-in — nothing on a read/boot path may
 // delete. These are the exhaustive production inventory; any third reason appearing in a log
-// is a regression.
+// is a regression. The staged pairing record (CRYPTO_SPEC §15.4) is not a session component
+// and has its own reason, `pairing_record`.
 
 /// Reason: the user explicitly signed out (`clear_session_wrapped`). Removes BOTH the sealed
 /// file and the wrapping-key entry.
@@ -349,6 +351,10 @@ const DELETE_REASON_SIGN_OUT: &str = "user_sign_out";
 /// Reason: a fresh sign-in overwrote an existing wrapped session (`store_session_wrapped`) —
 /// the sealed file is replaced via atomic rename and the wrapping-key entry via `set_key`.
 const DELETE_REASON_OVERWRITE: &str = "overwrite";
+
+/// Reason: a staged pairing record was answered, dropped or replaced (CRYPTO_SPEC §15.4). It
+/// is never the session itself.
+const DELETE_REASON_PAIRING_RECORD: &str = "pairing_record";
 
 /// Pure resolver for the encrypted at-rest session file path (T029), factored out of
 /// [`session_enc_path`] so the determinism invariant is unit-testable without touching the
@@ -947,8 +953,9 @@ fn set_owner_only(_path: &Path) -> Result<(), String> {
 }
 
 fn remove_session_blob(path: &Path, reason: &str) -> Result<(), String> {
-    // R10 fix 5: name WHY the sealed file is being removed. After fix 1 the only production
-    // caller is sign-out (`user_sign_out`); no read/boot path removes the file. No secrets.
+    // R10 fix 5: name WHY the sealed file is being removed. For the session the only production
+    // caller is sign-out (`user_sign_out`); no read/boot path removes it. The staged pairing
+    // record uses this too, with `pairing_record`. No secrets.
     tracing::info!(sealed_path = %path.display(), reason, "sync: sealed session file remove");
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -1204,6 +1211,20 @@ fn store_identity_to_store(id: &DeviceIdentity) -> Result<(), String> {
 mod saved_list;
 use saved_list::*;
 
+#[path = "sync_device_notices.rs"]
+mod device_notices;
+use device_notices::*;
+
+#[path = "sync_pairing.rs"]
+mod pairing;
+
+#[path = "sync_pairing_staged.rs"]
+mod pairing_staged;
+
+#[path = "sync_pairing_check.rs"]
+mod pairing_check;
+use pairing_staged::drop_staged_for_sign_in;
+
 // ----- In-memory credential cache (T020) -----
 //
 // The backing store is read ONCE (at boot, and re-populated on each sign-in) into this
@@ -1418,6 +1439,8 @@ pub fn init_credential_store(config_dir: &Path) {
         let _ = DEV_STORE_DIR.set(config_dir.to_path_buf());
     }
     ensure_cache_loaded();
+    // A pairing staged before the app stopped (CRYPTO_SPEC §15.4).
+    pairing_staged::apply_start_rules();
 }
 
 /// Signed-in session, served from the in-memory cache (loaded from the store on first use).
@@ -1559,6 +1582,14 @@ pub struct DeviceRosterEntryDto {
     /// The relay re-stamps at most hourly (SYNC_SPEC §9.3) and also stamps a pull it then
     /// refuses, so this is contact to within an hour, not proof the device synced.
     last_seen: Option<String>,
+    /// A waiting device's request, for Decline to name (CRYPTO_SPEC §15.10).
+    request_id: Option<String>,
+    /// Decline is offered: the device waits, the relay has the route, and the device list this
+    /// install saved doesn't already list it.
+    can_decline: bool,
+    /// The number shown when this install paired the device (CRYPTO_SPEC §15.4 step 11).
+    /// None for a device it didn't pair.
+    paired_number: Option<String>,
 }
 
 /// Args for `sync_signup` (mirrors `SignupRequest` in `lib/sync.ts`).
@@ -1635,6 +1666,10 @@ pub struct SyncStatusDto {
     /// tokens are dying (refresh family revoked, writes refused); the page tells the user
     /// to sign out and, if they want it back, sign in again to be re-approved.
     removed: bool,
+    /// CRYPTO_SPEC §15.10: this device waited, and another device declined its request.
+    declined: bool,
+    /// CRYPTO_SPEC §15.9: devices that appeared on a verified device list, until dismissed.
+    added_devices: Vec<AddedDevice>,
     /// ADR 0006 §5: a sync capability notice for lane status, or `None`.
     capability_notice: Option<SyncCapabilityNoticeDto>,
     /// ADR 0006 §5.9: this app is older than the relay's `min_client_version`, refreshed
@@ -3868,9 +3903,10 @@ const REMOVED_RECHECK: Duration = Duration::from_secs(if cfg!(test) { 2 } else {
 
 /// Take what a fresh device list says about this device, and hold or resume the lanes.
 fn note_if_removed(devices: &[DeviceInfo], client_id: Uuid) -> bool {
+    // A declined request is told apart from a removal (§15.10).
     let removed = devices
         .iter()
-        .any(|d| d.client_id == client_id && d.status == "revoked");
+        .any(|d| d.client_id == client_id && d.status == "revoked" && !d.declined);
     if REMOVED.set_if_changed(removed) {
         tracing::info!(
             removed,
@@ -4235,6 +4271,11 @@ async fn refresh_access_token() -> Result<String, RefreshFailure> {
     let url = format!("{}/auth/refresh", base_url(&session.server_url));
     let resp = post_refresh(&url, refresh_token.clone(), TIMEOUT).await?;
     match classify_refresh_status(resp.status()) {
+        // A declined request is refused with its own code (§15.10).
+        Some(RefreshFailure::Rejected(reason)) => {
+            note_refused_renewal(&session, &resp.text().await.unwrap_or_default());
+            Err(RefreshFailure::Rejected(reason))
+        }
         // Clean status — decode the rotated pair and persist it before handing back the access
         // token (persist-before-use: rotation already spent the presented refresh token).
         None => {
@@ -4690,6 +4731,7 @@ fn spawn_drain(
             let info_url = server_url.clone();
             let transport = HttpTransport::new(server_url, bearer);
             let mut advisory = AdvisoryRefresher::new(transport.http_client(), info_url);
+            let mut list_watch = ListWatch::new();
             // ADR 0006 §5: start from what earlier runs persisted for this workspace, so the
             // nudge and the version advisory show even before the relay answers.
             // (`RELAY_CAPABILITY` was seeded from the same row by the spawn's reset.)
@@ -5024,6 +5066,10 @@ fn spawn_drain(
                     env!("CARGO_PKG_VERSION"),
                     last_min_client_version.as_deref(),
                 ));
+                // CRYPTO_SPEC §15.9: a device added elsewhere is noticed within 15 minutes.
+                if reachable {
+                    list_watch.tick(&rt, Instant::now());
+                }
 
                 // A refusal can mean this device was removed. Only the device list can tell.
                 let removed = report.is_forbidden()
@@ -5571,54 +5617,8 @@ fn device_label() -> String {
         .unwrap_or_else(|| format!("{} device", std::env::consts::OS))
 }
 
-// ----- Signed device roster (§7.3) — one canonical encoder, shared by sign & verify --
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RosterDeviceEntry {
-    client_id: Uuid,
-    /// base64 of the device's 32-byte Ed25519 public key.
-    ed25519_pub: String,
-    label: String,
-    added_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SignedRoster {
-    version: u8,
-    tenant_id: Uuid,
-    vault_key_epoch: u32,
-    counter: u64,
-    devices: Vec<RosterDeviceEntry>,
-}
-
-/// Canonical roster bytes (§7.3): `LP(§5)` over version, tenant_id, vault_key_epoch(u32be),
-/// counter(u64be), device count(u32be), then each device's {client_id, ed25519_pub(raw),
-/// label, added_at}. Deterministic and unambiguous (LP), so the signer and any verifier
-/// reconstructing the roster from its stored JSON produce identical bytes.
-fn roster_canonical_bytes(r: &SignedRoster) -> Result<Vec<u8>, String> {
-    let mut owned: Vec<Vec<u8>> = Vec::with_capacity(5 + r.devices.len() * 4);
-    owned.push(vec![r.version]);
-    owned.push(r.tenant_id.as_bytes().to_vec());
-    owned.push(r.vault_key_epoch.to_be_bytes().to_vec());
-    owned.push(r.counter.to_be_bytes().to_vec());
-    owned.push(
-        u32::try_from(r.devices.len())
-            .map_err(|_| "roster too large".to_string())?
-            .to_be_bytes()
-            .to_vec(),
-    );
-    for d in &r.devices {
-        owned.push(d.client_id.as_bytes().to_vec());
-        let pk = B64
-            .decode(d.ed25519_pub.as_bytes())
-            .map_err(|_| "roster: invalid ed25519_pub base64".to_string())?;
-        owned.push(pk);
-        owned.push(d.label.as_bytes().to_vec());
-        owned.push(d.added_at.as_bytes().to_vec());
-    }
-    let refs: Vec<&[u8]> = owned.iter().map(Vec::as_slice).collect();
-    Ok(yapstack_crypto::aead::lp(&refs))
-}
+// ----- Signed device roster (§7.3). The types and canonical encoder are shared with the
+// relay in `yapstack_crypto::roster`.
 
 /// The public half of the vault-derived Ed25519 roster signing key (§7.2). This is the
 /// key a bootstrapping device derives from the vault key it just unwrapped and verifies
@@ -5645,7 +5645,7 @@ fn verify_roster_signed(
     };
     let roster: SignedRoster =
         serde_json::from_value(value.clone()).map_err(|e| format!("malformed roster JSON: {e}"))?;
-    let canonical = roster_canonical_bytes(&roster)?;
+    let canonical = roster::canonical_bytes(&roster)?;
     let sig_bytes = B64
         .decode(sig_b64.as_bytes())
         .map_err(|_| "roster signature: invalid base64".to_string())?;
@@ -5700,7 +5700,7 @@ fn sign_roster_for_upload(
     roster: &SignedRoster,
     vault_key: &[u8; 32],
 ) -> Result<(serde_json::Value, String, String), String> {
-    let canonical = roster_canonical_bytes(roster)?;
+    let canonical = roster::canonical_bytes(roster)?;
     let signature = yapstack_crypto::sign::sign_roster(vault_key, &canonical);
     let roster_fp = sha256_fingerprint(&canonical);
     let device_list_value =
@@ -6063,6 +6063,7 @@ async fn http_get_roster(session: &Session) -> Result<RosterFetchResponse, Strin
     send_json(
         reqwest::Client::new()
             .get(&url)
+            .timeout(Duration::from_secs(30))
             .bearer_auth(&session.bearer),
     )
     .await
@@ -6093,6 +6094,12 @@ async fn http_put_roster(
         .map_err(|e| e.to_string())?;
     let status = resp.status();
     if status == reqwest::StatusCode::CONFLICT {
+        // An approval that names a declined request is refused with its own code (§15.10).
+        // Retrying can't change that.
+        let body = resp.text().await.unwrap_or_default();
+        if refused_as_declined(&body) {
+            return Err(DECLINED_ON_ANOTHER_DEVICE.to_string());
+        }
         return Ok(RosterPutOutcome::Conflict);
     }
     if !status.is_success() {
@@ -6161,10 +6168,13 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     let audio = AUDIO_LANE.get();
     let mut roster = Vec::new();
     let mut last_error = None;
+    let mut declined = was_declined(session).unwrap_or(false);
     let mut fingerprints: std::collections::HashMap<Uuid, String> =
         std::collections::HashMap::new();
     match devices_for_status(session).await {
         Ok(devs) => {
+            let offers_decline = devs.devices.iter().any(|d| d.status == "pending")
+                && relay_offers_decline(&session.server_url).await;
             // O3: once every device a refused raise named has updated or left, ask again now
             // rather than at the end of the backoff.
             if roster_clears_capability_blockers(&CAPABILITY_NOTICE.get(), &devs.devices) {
@@ -6172,19 +6182,42 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                 drain_wake().notify_one();
             }
             note_if_removed(&devs.devices, session.client_id);
+            let numbers = pairing::paired_numbers(session);
             for d in devs.devices {
                 // A REVOKED row (§15.D) is not a device tile: removed peers vanish from
                 // the list; a removed SELF is surfaced as a distinct flag instead.
                 if d.status == "revoked" {
+                    if d.client_id == session.client_id && d.declined {
+                        // N ignores a decline when its own key is on the signed list: then
+                        // the relay's answer is wrong (§15.10). Removal is `note_if_removed`.
+                        let own = session.device_fingerprint.as_deref().unwrap_or_default();
+                        if !on_saved_list(session, own).unwrap_or(false) {
+                            declined = true;
+                        }
+                    }
                     continue;
                 }
                 let pk = B64.decode(d.ed25519_pub.as_bytes()).unwrap_or_default();
                 let fingerprint = sha256_fingerprint(&pk);
                 fingerprints.insert(d.client_id, fingerprint.clone());
+                let is_self = d.client_id == session.client_id;
+                let pending = d.status == "pending";
+                let can_decline = pending
+                    && !is_self
+                    && offers_decline
+                    && d.request_id.is_some()
+                    && !on_saved_list(session, &fingerprint).unwrap_or(true);
+                let paired_number = numbers
+                    .iter()
+                    .find(|n| n.fingerprint == fingerprint)
+                    .map(|n| n.number.clone());
                 roster.push(DeviceRosterEntryDto {
+                    request_id: d.request_id.map(|id| id.to_string()),
+                    can_decline,
+                    paired_number,
                     fingerprint,
-                    is_self: d.client_id == session.client_id,
-                    pending: d.status == "pending",
+                    is_self,
+                    pending,
                     label: if d.label.is_empty() {
                         None
                     } else {
@@ -6272,6 +6305,8 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
         audio_uploaded_total: audio.uploaded_total,
         audio_backfill_complete: audio.backfill_complete,
         removed,
+        declined,
+        added_devices: added_devices(session).unwrap_or_default(),
         capability_notice: capability_notice_dto(CAPABILITY_NOTICE.get(), &fingerprints),
         version_advisory: VERSION_ADVISORY.get(),
         sync_table_setup_failures: crate::db_service::SyncTableSetupFailures::process().tables(),
@@ -6632,6 +6667,8 @@ pub async fn sync_status() -> Result<SyncStatusDto, String> {
             audio_uploaded_total: 0,
             audio_backfill_complete: false,
             removed: false,
+            declined: false,
+            added_devices: vec![],
             capability_notice: None,
             version_advisory: None,
             sync_table_setup_failures: vec![],
@@ -6812,9 +6849,15 @@ fn same_account(a: &Session, b: &Session) -> bool {
 #[specta::specta]
 pub async fn sync_sign_out(runtime: State<'_, SyncRuntimeState>) -> Result<(), String> {
     let runtime = runtime.inner().clone();
+    let signed_in = load_session().ok().flatten();
     tokio::task::spawn_blocking(move || stop_sync(&runtime, clear_session))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+    // After the device has signed out, which never waits for the relay (§15.8).
+    if let Some(s) = signed_in {
+        sign_out_at_relay(&s);
+    }
+    Ok(())
 }
 
 /// Remove another device from the account (SYNC_SPEC §15.D). The human chose the device by
@@ -6975,6 +7018,149 @@ pub fn sync_accept_device_list(bring_back_removed: bool) -> Result<(), String> {
 #[specta::specta]
 pub fn sync_refused_device_list() -> Option<RefusedDeviceListDto> {
     refused_device_list()
+}
+
+/// Decline a device that asks to join (CRYPTO_SPEC §15.10), naming the request the person
+/// saw. It gives nobody access, so it needs no password.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_decline_device(
+    fingerprint: String,
+    request_id: String,
+) -> Result<SyncStatusDto, String> {
+    decline_device(&fingerprint, &request_id).await
+}
+
+/// Dismiss the notice that a device was added (CRYPTO_SPEC §15.9).
+#[tauri::command]
+#[specta::specta]
+pub fn sync_dismiss_added_device(fingerprint: String) -> Result<(), String> {
+    dismiss_added(&fingerprint)
+}
+
+// ----- Pairing (CRYPTO_SPEC §15) -----
+//
+// The trusted computer (T) shows a code, asks for the number the new device shows, checks the
+// user and adds the device. The new device (N) reads the code, shows its number, and asks the
+// question in step 14 before anything syncs. The screens poll the `status` commands.
+
+/// Whether the signed-in relay offers pairing, needs an update for it, or can't be reached.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pairing_offered() -> Result<pairing::PairingOfferDto, String> {
+    let s = load_session()?.ok_or_else(|| "Sign in first.".to_string())?;
+    Ok(pairing::pairing_offer(&s.server_url).await)
+}
+
+/// T: make a code for a new device (step 2).
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_start() -> Result<pairing::TrustedPairingDto, String> {
+    pairing::start_trusted().await
+}
+
+/// T: where its side is. `None` when no pairing is open.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_status() -> Option<pairing::TrustedPairingDto> {
+    pairing::trusted_status().await
+}
+
+/// T: the number typed from the new device (step 9). One try.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_compare(number: String) -> Result<pairing::TrustedPairingDto, String> {
+    pairing::compare_number(&number).await
+}
+
+/// T: how the identity check will be made (PD1). `None` when nothing waits for it.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_identity_check() -> Option<pairing_check::IdentityCheckDto> {
+    pairing_check::identity_check().await
+}
+
+/// T: check with a fingerprint or face, then add the device.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_add_with_biometrics() -> Result<pairing::TrustedPairingDto, String> {
+    pairing_check::add_with_biometrics().await
+}
+
+/// T: check with the account password, then add the device.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_add_with_password(
+    password: String,
+) -> Result<pairing::TrustedPairingDto, String> {
+    pairing_check::add_with_password(password).await
+}
+
+/// T: stop. Before M5 nothing is sent; after it, nothing can be called back.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_cancel() {
+    pairing::cancel_trusted().await
+}
+
+/// N: read a pasted code. Nothing is sent until the relay it names is accepted.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_read_code(text: String) -> Result<pairing::NewPairingDto, String> {
+    pairing::read_code(&text).await
+}
+
+/// N: accept the relay the code names and start.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_accept() -> Result<pairing::NewPairingDto, String> {
+    pairing::accept_relay().await
+}
+
+/// N: where its side is. `None` when no pairing is open.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_new_status() -> Option<pairing::NewPairingDto> {
+    pairing::new_status().await
+}
+
+/// N: "Start again as a new device", after the other computer said this device's own id
+/// belongs to another account. The next code pairs it under a new id, which Yes keeps.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_pair_start_as_new_device() -> Result<(), String> {
+    pairing::start_as_new_device()
+}
+
+/// N: stop.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_new_cancel() {
+    pairing::cancel_new().await
+}
+
+/// N: the question in step 14, while a paired session waits for it.
+#[tauri::command]
+#[specta::specta]
+pub fn sync_paired_question() -> Option<pairing_staged::StagedQuestionDto> {
+    pairing_staged::staged_question()
+}
+
+/// N: Yes. The session is published; sync is then turned on as after a sign-in.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_paired_yes() -> Result<(), pairing_staged::PairedYesRefusedDto> {
+    pairing_staged::answer_yes()
+        .await
+        .map_err(|why| why.refused())
+}
+
+/// N: No. Ends the sign-in at the relay and clears what was staged, also when it can't be
+/// reached.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_paired_no() {
+    pairing_staged::answer_no().await
 }
 
 /// S2 producer seam: enqueue every finalized audio part of `session_id` onto the durable
@@ -7639,6 +7825,10 @@ pub async fn sync_signup(req: SignupArgs) -> Result<SignupResultDto, String> {
     store_session(&session)?;
     // A new account: its anchor replaces any that this address and email had before.
     replace_account_anchor(&session, &roster)?;
+    // A staged pairing doesn't survive a new account (CRYPTO_SPEC §15.4).
+    drop_staged_for_sign_in();
+    // The account password was typed here: save the enrolled set (CRYPTO_SPEC PD1).
+    pairing_check::save_enrolled_set();
 
     // The recovery code is displayed once and never persisted (§6.1). base32, ungrouped;
     // the UI groups it 8×4.
@@ -8183,6 +8373,10 @@ pub async fn sync_approve_device(fingerprint: String) -> Result<SyncStatusDto, S
 mod device_list_tests;
 
 #[cfg(test)]
+#[path = "sync_pairing_tests.rs"]
+mod pairing_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn anchor_account_name_is_lowercase_sha256_hex() {
@@ -8563,6 +8757,8 @@ mod tests {
             added_at: String::new(),
             sync_capability: level,
             capability_seen_at: None,
+            declined: false,
+            request_id: None,
         };
         let notice = CapabilityNotice::WaitingFor {
             level: 1,
@@ -8881,6 +9077,19 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_list_fingerprint_is_unchanged() {
+        // The fingerprint a saved anchor holds for this list, as the app's own encoder made it
+        // before the encoder moved to `yapstack_crypto::roster`. If it changed, every saved
+        // anchor would stop matching the list it was saved from.
+        let json = r#"{"counter":7,"devices":[{"added_at":"2026-12-01T09:30:00.123456+00:00","client_id":"6f1c2a4e-8b3d-4c5e-9f70-1a2b3c4d5e6f","ed25519_pub":"ERERERERERERERERERERERERERERERERERERERERERE=","label":"Studio Mac"},{"added_at":"2026-12-13T18:05:42+01:00","client_id":"a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d","ed25519_pub":"IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=","label":"Büro-PC ✓"},{"added_at":"","client_id":"00000000-0000-4000-8000-000000000001","ed25519_pub":"MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM=","label":""}],"tenant_id":"0b9d6c1e-2f3a-4b5c-8d7e-9f0a1b2c3d4e","vault_key_epoch":1,"version":1}"#;
+        let roster: SignedRoster = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            sha256_fingerprint(&roster::canonical_bytes(&roster).unwrap()),
+            "OSSJKSW6QKWXXIX3"
+        );
+    }
+
+    #[test]
     fn roster_roundtrip_signs_and_verifies() {
         // A roster authored under a vault key verifies against that vault's roster pubkey,
         // and a different vault key's pubkey rejects it (§7.5 step 2).
@@ -8900,7 +9109,7 @@ mod tests {
                 added_at: "2026-01-01T00:00:00Z".into(),
             }],
         };
-        let canonical = roster_canonical_bytes(&roster).unwrap();
+        let canonical = roster::canonical_bytes(&roster).unwrap();
         let sig = yapstack_crypto::sign::sign_roster(&vault_key, &canonical);
         let value = serde_json::to_value(&roster).unwrap();
 
@@ -8941,6 +9150,8 @@ mod tests {
             added_at: "2026-02-01T00:00:00Z".into(),
             sync_capability: 0,
             capability_seen_at: None,
+            declined: false,
+            request_id: None,
         };
 
         let entries = build_roster_membership(&verified_prev, &[], &target).unwrap();
@@ -8964,6 +9175,8 @@ mod tests {
                 added_at: "2026-01-01T00:00:00Z".into(),
                 sync_capability: 0,
                 capability_seen_at: None,
+                declined: false,
+                request_id: None,
             },
         )
         .unwrap();
@@ -9171,6 +9384,8 @@ mod tests {
             added_at: "2026-02-01T00:00:00Z".into(),
             sync_capability: 0,
             capability_seen_at: None,
+            declined: false,
+            request_id: None,
         };
         // Relay reports self with a SUBSTITUTED key.
         let get_devices = vec![DeviceInfo {
@@ -9182,6 +9397,8 @@ mod tests {
             added_at: "2026-01-01T00:00:00Z".into(),
             sync_capability: 0,
             capability_seen_at: None,
+            declined: false,
+            request_id: None,
         }];
         let err = build_roster_membership(&verified_prev, &get_devices, &target).unwrap_err();
         assert!(err.contains("different ed25519_pub"), "got: {err}");

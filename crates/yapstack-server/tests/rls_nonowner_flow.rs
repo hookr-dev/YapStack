@@ -497,3 +497,48 @@ async fn sync_capability_floor_works_and_isolates_under_app_role() {
     .get(0);
     assert_eq!(floor_b, 0);
 }
+
+/// Declining a waiting device and asking again work as the non-owner role, and the decline
+/// can't reach another tenant's device (CRYPTO_SPEC §15.10).
+#[tokio::test]
+#[ignore = "requires a live Postgres via DATABASE_URL"]
+async fn declining_a_device_works_and_isolates_under_app_role() {
+    let owner = owner_pool().await;
+    let app_pool = app_role_pool().await;
+    let app = build_router(AppState::new(app_pool.clone(), test_config()));
+    let (tok_a, ws_a, _) = signup_tenant(&app).await;
+    let (tok_b, _, _) = signup_tenant(&app).await;
+    let waiting = uuid::Uuid::new_v4();
+    let (request,): (uuid::Uuid,) = sqlx::query_as(
+        "INSERT INTO devices (client_id, workspace_id, user_id, ed25519_pub, label, status) \
+         SELECT $1, workspace_id, user_id, ed25519_pub, 'waiting', 'pending' \
+         FROM devices WHERE workspace_id = $2 RETURNING request_id",
+    )
+    .bind(waiting)
+    .bind(ws_a)
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+
+    let body = Some(json!({ "client_id": waiting, "request_id": request }));
+    let decline = |token: String| {
+        let (app, body) = (app.clone(), body.clone());
+        async move { authed(&app, "POST", "/devices/decline", &token, &[], body).await }
+    };
+    assert_eq!(decline(tok_b).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(decline(tok_a).await.status(), StatusCode::OK);
+
+    let mut tx = yapstack_server::db::begin_tenant_tx(&app_pool, ws_a)
+        .await
+        .unwrap();
+    let row: (String, bool, bool) = sqlx::query_as(
+        "UPDATE devices SET status = 'pending' WHERE client_id = $1 \
+         RETURNING status, declined_at IS NULL, request_id <> $2",
+    )
+    .bind(waiting)
+    .bind(request)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(row, ("pending".into(), true, true));
+}
