@@ -111,6 +111,11 @@ fn is_literal(out: &[Token<'_>], tokens: &[Token<'_>], end: usize, command: Comm
     if matches!(previous, Some(Token::Word(w)) if makes_cue_a_noun(w)) {
         return true;
     }
+    let says_period =
+        matches!(&tokens[end - 1], Token::Word(w) if w.eq_ignore_ascii_case("period"));
+    if says_period && names_a_stretch_of_time(out) {
+        return true;
+    }
     if matches!(previous, Some(Token::Word(w)) if is_one_of(w, TAKES_NOUN_OBJECT))
         && !ends_clause(tokens, end)
     {
@@ -121,6 +126,7 @@ fn is_literal(out: &[Token<'_>], tokens: &[Token<'_>], end: usize, command: Comm
         return false;
     };
     next.eq_ignore_ascii_case("of")
+        || (says_period && is_one_of(next, PERIOD_VERBS))
         || (command.is_mark() && command != Command::Comma && is_one_of(next, MODIFIES_NOUN))
 }
 
@@ -135,6 +141,85 @@ const TAKES_NOUN_OBJECT: &[&str] = &[
 /// mark cue right before one is that noun ("a question mark over the plan").
 /// The comma is exempt: "comma for" is how a spoken clause continues.
 const MODIFIES_NOUN: &[&str] = &["for", "over", "about", "with", "between"];
+
+/// What a stretch of time does, so a "period" right before one is its subject
+/// ("the review period ends Friday").
+const PERIOD_VERBS: &[&str] = &[
+    "ends", "ended", "starts", "started", "begins", "began", "lasts", "lasted", "closes", "closed",
+    "runs", "ran",
+];
+
+/// Words that describe a period of time. They only count inside a noun phrase
+/// that opens with a determiner, so "keep it short period" stays a command.
+const DESCRIBES_PERIOD: &[&str] = &[
+    // Length and quality.
+    "long",
+    "short",
+    "brief",
+    "busy",
+    "quiet",
+    "slow",
+    "difficult",
+    "hard",
+    "tough",
+    "rough",
+    "challenging",
+    "stressful",
+    "extended",
+    "limited",
+    "prolonged",
+    // Which one.
+    "certain",
+    "given",
+    "specific",
+    "particular",
+    "current",
+    "previous",
+    "initial",
+    // Kinds.
+    "pay",
+    "reporting",
+    "accounting",
+    "transition",
+    "transitional",
+    "probationary",
+    "cooling-off",
+    "enrollment",
+    "holding",
+    "incubation",
+    // Eras.
+    "victorian",
+    "colonial",
+    "medieval",
+    "postwar",
+];
+
+/// Words allowed between the describing words ("a very long and difficult period").
+const JOINS_DESCRIPTIONS: &[&str] = &["very", "really", "and"];
+
+/// Words that open a noun phrase. "This" and "that" are left out: before an
+/// adjective they usually mean "so" ("it wasn't that hard period").
+const DETERMINERS: &[&str] = &[
+    "a", "an", "the", "my", "your", "his", "her", "its", "our", "their", "each", "every", "any",
+    "some", "no", "another",
+];
+
+/// The words so far end in a determiner and a description of a period, as in
+/// "it was a long and difficult".
+fn names_a_stretch_of_time(out: &[Token<'_>]) -> bool {
+    let mut words = out
+        .iter()
+        .rev()
+        .filter(|t| !matches!(t, Token::Space(_)))
+        .map_while(|t| match t {
+            Token::Word(w) => Some(&**w),
+            _ => None,
+        });
+    words.next().is_some_and(|w| is_one_of(w, DESCRIBES_PERIOD))
+        && words
+            .find(|w| !is_one_of(w, DESCRIBES_PERIOD) && !is_one_of(w, JOINS_DESCRIPTIONS))
+            .is_some_and(|w| is_one_of(w, DETERMINERS))
+}
 
 fn is_one_of(word: &str, words: &[&str]) -> bool {
     words.iter().any(|w| word.eq_ignore_ascii_case(w))
