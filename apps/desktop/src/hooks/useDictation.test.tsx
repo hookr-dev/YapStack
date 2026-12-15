@@ -1,0 +1,660 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  tauriCoreMock,
+  tauriEventMock,
+  tauriWindowMock,
+  tauriDpiMock,
+  tauriWebviewWindowMock,
+  tauriSqlMock,
+  tauriCommandsMock,
+} from "@/test/tauri-mocks";
+import type { AIConfig, ModelRef, SlotModelChoice } from "@/lib/ai";
+
+const { providerFetchMock, insertDictationHistoryMock } = vi.hoisted(() => ({
+  providerFetchMock: vi.fn(),
+  insertDictationHistoryMock: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => tauriCoreMock());
+vi.mock("@tauri-apps/api/event", () => tauriEventMock());
+vi.mock("@tauri-apps/api/window", () => tauriWindowMock());
+vi.mock("@tauri-apps/api/dpi", () => tauriDpiMock());
+vi.mock("@tauri-apps/api/webviewWindow", () => tauriWebviewWindowMock());
+vi.mock("@tauri-apps/plugin-global-shortcut", () => ({
+  register: vi.fn().mockResolvedValue(undefined),
+  unregister: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@tauri-apps/plugin-http", () => ({ fetch: providerFetchMock }));
+vi.mock("@/lib/db-backend", () => tauriSqlMock());
+vi.mock("@/lib/tauri", () => tauriCommandsMock());
+vi.mock("@aptabase/tauri", () => ({
+  trackEvent: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("sonner", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+}));
+const platform = vi.hoisted(() => ({ isMac: false }));
+vi.mock("@/lib/utils", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/utils")>()),
+  get isMac() {
+    return platform.isMac;
+  },
+}));
+vi.mock("@/lib/db", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/db")>("@/lib/db");
+  return { ...actual, insertDictationHistory: insertDictationHistoryMock };
+});
+
+import { listen, emit, emitTo } from "@tauri-apps/api/event";
+import { toast, type Action } from "sonner";
+import { commands } from "@/lib/tauri";
+import { useAppStore } from "@/stores/appStore";
+import { EVENTS, WINDOWS, type DeliveryFlash } from "@/lib/events";
+import { chooseDictationSurface, useDictation } from "./useDictation";
+import { setDictationTarget } from "@/lib/dictation-target";
+import { formatArgs } from "@/lib/logger";
+import {
+  PASTE_BLOCKED_ACTION,
+  PASTE_BLOCKED_BODY,
+  PASTE_BLOCKED_TITLE,
+} from "@/components/welcome/welcome-copy";
+
+const PROVIDER_A = "https://provider-a.test/v1";
+const PROVIDER_B = "https://provider-b.test/v1";
+
+const CONFIG: AIConfig = {
+  providers: [
+    { id: "c-a", kind: "openai", label: "Provider A", baseUrl: PROVIDER_A, apiKey: "sk-bad", enabled: true },
+    { id: "c-b", kind: "openai", label: "Provider B", baseUrl: PROVIDER_B, apiKey: "sk-good", enabled: true },
+  ],
+  defaultModel: { kind: "openai", label: "Provider B", model: "model-b" },
+  usageDefaults: { actions: "inherit", dictation: "inherit", insights: "inherit" },
+};
+
+const MODEL_A: ModelRef = { kind: "openai", label: "Provider A", model: "model-a" };
+
+const SPOKEN = "um so send the report by friday";
+const POLISHED = "so send the report by friday";
+
+function jsonResponse(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function completion(content: string) {
+  return jsonResponse(200, {
+    id: "c1",
+    object: "chat.completion",
+    created: 0,
+    model: "model-a",
+    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+  });
+}
+
+type Handler = (e: { payload: unknown }) => void;
+
+function backendEmit(event: string, payload: unknown) {
+  for (const [name, handler] of vi.mocked(listen).mock.calls) {
+    if (name === event) (handler as Handler)({ payload });
+  }
+}
+
+function bubbleStates() {
+  return vi
+    .mocked(emit)
+    .mock.calls.filter(([name]) => name === EVENTS.DICTATION_STATE)
+    .map(([, payload]) => (payload as { state: string }).state);
+}
+
+/** The deliveries toasted on the ambient surface. */
+function flashes() {
+  return vi
+    .mocked(emitTo)
+    .mock.calls.filter(([to, name]) => to === WINDOWS.AMBIENT && name === EVENTS.AMBIENT_FLASH)
+    .map(([, , payload]) => payload as DeliveryFlash);
+}
+
+const pillShows = () => vi.mocked(commands.showOverlayPanel).mock.calls.length;
+
+async function speakAndStop(slotId: string) {
+  window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId } }));
+  await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalled());
+  const sessionId = vi.mocked(commands.startLiveTranscription).mock.calls[0][0].session_id;
+  await waitFor(() => expect(bubbleStates()).toContain("recording"));
+  backendEmit(EVENTS.LIVE_TRANSCRIPTION_SEGMENT, {
+    source_kind: "dictation",
+    session_id: sessionId,
+    segments: [{ text: SPOKEN }],
+  });
+  window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+  await waitFor(() => expect(commands.stopLiveTranscription).toHaveBeenCalled());
+  backendEmit(EVENTS.LIVE_TRANSCRIPTION_STATUS, {
+    source_kind: "dictation",
+    session_id: sessionId,
+    phase: "Stopped",
+  });
+}
+
+async function dictate(slotId: string) {
+  await speakAndStop(slotId);
+  await waitFor(() => expect(insertDictationHistoryMock).toHaveBeenCalled(), { timeout: 3000 });
+}
+
+function setSlot(outputAction: "paste" | "clipboard", model: SlotModelChoice = MODEL_A) {
+  useAppStore.setState((s) => ({
+    enginePhase: "ready",
+    captureStatus: { state: "Capturing" } as never,
+    currentView: "note-list",
+    settingsRequest: null,
+    settings: {
+      ...s.settings,
+      aiConfig: CONFIG,
+      dictationDuckEnabled: false,
+      dictation: {
+        ...s.settings.dictation,
+        enabled: true,
+        slots: [
+          {
+            id: "slot-clean",
+            name: "Clean & Focus",
+            enabled: true,
+            style: "standard",
+            model,
+            prompt: "Clean this up.",
+            outputAction,
+            defaultBinding: "Control+Shift+C",
+          },
+        ],
+      },
+    },
+  }));
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  platform.isMac = false;
+  vi.mocked(emit).mockResolvedValue(undefined);
+  vi.mocked(emitTo).mockResolvedValue(undefined);
+  insertDictationHistoryMock.mockResolvedValue(undefined);
+  vi.mocked(commands.polishText).mockResolvedValue({ kind: "text", text: POLISHED });
+  setSlot("paste");
+});
+
+describe("useDictation AI rewrite failure", () => {
+  it("pastes the polished words, flashes the reason, and never calls another provider", async () => {
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(401, { error: { message: "Incorrect API key provided" } }),
+    );
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
+    await waitFor(() => expect(flashes()).toHaveLength(1));
+    expect(flashes()[0]).toMatchObject({ delivery: "pasted", reason: "The API key was rejected." });
+    // The pill closed on delivery: shown once to record, never for the outcome.
+    expect(pillShows()).toBe(1);
+    // The flash is the one surface: no toast in the main window.
+    expect(toast.error).not.toHaveBeenCalled();
+    const urls = providerFetchMock.mock.calls.map(([url]) => String(url));
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.every((u) => u.startsWith(PROVIDER_A))).toBe(true);
+    expect(insertDictationHistoryMock).toHaveBeenCalledWith(
+      expect.objectContaining({ input_text: SPOKEN, output_text: POLISHED, ai_enabled: 0 }),
+    );
+  });
+
+  it("names a missing model when the slot copies", async () => {
+    setSlot("clipboard");
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(404, { error: { message: "model 'model-a' not found" } }),
+    );
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, false);
+    await waitFor(() => expect(flashes()).toHaveLength(1));
+    expect(flashes()[0]).toMatchObject({ delivery: "copied", reason: "The model wasn't found." });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps the AI reason on the pill when the paste fails too", async () => {
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(401, { error: { message: "Incorrect API key provided" } }),
+    );
+    vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({ status: "ok", data: "NotDetermined" });
+    vi.mocked(commands.clipboardPaste).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Internal", message: "nope" },
+    } as never);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    await waitFor(() =>
+      expect(emit).toHaveBeenCalledWith(
+        EVENTS.DICTATION_STATE,
+        expect.objectContaining({ state: "error", reason: "The API key was rejected." }),
+      ),
+    );
+    expect(flashes()).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("pastes the rewrite with no failure surface when the provider answers", async () => {
+    providerFetchMock.mockImplementation(async () => completion("Send the report by Friday."));
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.polishText).toHaveBeenCalledWith(SPOKEN, "standard");
+    const [, init] = providerFetchMock.mock.calls[0];
+    const body = JSON.parse(String((init as RequestInit).body));
+    expect(body.messages).toContainEqual({ role: "user", content: POLISHED });
+    expect(commands.clipboardPaste).toHaveBeenCalledWith("Send the report by Friday.", true);
+    expect(toast.error).not.toHaveBeenCalled();
+    // A clean paste needs no toast: the pasted words say it already.
+    expect(flashes()).toEqual([]);
+    expect(pillShows()).toBe(1);
+    expect(insertDictationHistoryMock).toHaveBeenCalledWith(
+      expect.objectContaining({ ai_enabled: 1 }),
+    );
+  });
+
+  it("restores personal-word spellings in the rewrite and never sends the word list", async () => {
+    useAppStore.setState((s) => ({
+      settings: {
+        ...s.settings,
+        personalWords: [{ id: "w1", spelling: "Kubernetes", soundsLike: ["cooper netties"] }],
+      },
+    }));
+    providerFetchMock.mockImplementation(async () => completion("Deploy to kubernetes."));
+    vi.mocked(commands.restorePolishSpellings).mockResolvedValueOnce("Deploy to Kubernetes.");
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.restorePolishSpellings).toHaveBeenCalledWith("Deploy to kubernetes.");
+    expect(commands.clipboardPaste).toHaveBeenCalledWith("Deploy to Kubernetes.", true);
+    const [, init] = providerFetchMock.mock.calls[0];
+    expect(String((init as RequestInit).body)).not.toMatch(/cooper netties|Kubernetes/);
+  });
+
+  it("logs why the rewrite failed without the server's text, which can repeat the dictation", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    providerFetchMock.mockImplementation(async () =>
+      jsonResponse(400, { error: { message: `Bad request: ${POLISHED}` } }),
+    );
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    const lines = logged.mock.calls.map((args) => formatArgs(args)).join("\n");
+    logged.mockRestore();
+    expect(lines).toContain("The AI server returned an error (400).");
+    expect(lines).not.toContain(POLISHED);
+  });
+
+  it("surfaces an unavailable model and never falls back to the chat default", async () => {
+    setSlot("paste", { kind: "openai", label: "Removed account", model: "model-a" });
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(providerFetchMock).not.toHaveBeenCalled();
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
+    await waitFor(() => expect(flashes()).toHaveLength(1));
+    expect(flashes()[0]).toMatchObject({
+      reason:
+        'model-a is unavailable: no OpenAI provider named "Removed account" is set up on this computer. Open Settings → AI to pick a model.',
+    });
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing to a model when the instructions are blank", async () => {
+    useAppStore.setState((s) => {
+      const dictation = s.settings.dictation;
+      const slots = dictation.slots.map((slot) => ({ ...slot, prompt: " \n" }));
+      return { settings: { ...s.settings, dictation: { ...dictation, slots } } };
+    });
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(providerFetchMock).not.toHaveBeenCalled();
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
+    expect(insertDictationHistoryMock).toHaveBeenCalledWith(expect.objectContaining({ ai_enabled: 0 }));
+  });
+
+  it("sends nothing to a model when the slot's AI is off", async () => {
+    setSlot("paste", "off");
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(providerFetchMock).not.toHaveBeenCalled();
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
+    expect(bubbleStates()).not.toContain("processing");
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("useDictation paste permission", () => {
+  it.each([
+    ["Accessibility isn't allowed", "NotDetermined", "Granted"],
+    ["System Events is turned off", "Granted", "Denied"],
+  ] as const)("copies instead of pasting when %s, and routes to the helper", async (_name, ax, ae) => {
+    setSlot("paste", "off");
+    vi.mocked(commands.checkAccessibilityPermission).mockResolvedValueOnce({ status: "ok", data: ax });
+    vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({ status: "ok", data: ae });
+    useAppStore.setState({ pasteBlocked: false, welcomeVisibility: "auto" });
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.clipboardPaste).toHaveBeenCalledTimes(1);
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, false);
+    await waitFor(() => expect(flashes()).toHaveLength(1));
+    expect(flashes()[0]).toMatchObject({ delivery: "copied", reason: null });
+    expect(pillShows()).toBe(1);
+    expect(useAppStore.getState().pasteBlocked).toBe(true);
+    expect(toast.error).toHaveBeenCalledWith(
+      PASTE_BLOCKED_TITLE,
+      expect.objectContaining({ description: PASTE_BLOCKED_BODY }),
+    );
+    const action = vi.mocked(toast.error).mock.calls[0][1]?.action as Action;
+    expect(action.label).toBe(PASTE_BLOCKED_ACTION);
+    action.onClick({} as never);
+    expect(useAppStore.getState().welcomeVisibility).toBe("open-at-blocked");
+  });
+
+  it("pastes when Accessibility is allowed and System Events hasn't been asked yet", async () => {
+    setSlot("paste", "off");
+    vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({
+      status: "ok",
+      data: "NotDetermined",
+    });
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
+    // It pastes, so no copied-instead toast; a clean paste needs no toast at all.
+    expect(flashes()).toEqual([]);
+  });
+});
+
+describe("useDictation into a field in our own window", () => {
+  afterEach(() => setDictationTarget(null));
+
+  it("types into the focused field without the OS paste or its permission check", async () => {
+    setSlot("paste", "off");
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const field = vi.fn();
+    setDictationTarget(field);
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(field).toHaveBeenCalledWith(POLISHED);
+    expect(commands.clipboardPaste).not.toHaveBeenCalled();
+    expect(commands.checkAccessibilityPermission).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(insertDictationHistoryMock).toHaveBeenCalledWith(expect.objectContaining({ output_text: POLISHED }));
+  });
+
+  it("pastes through the OS as usual once our window loses focus", async () => {
+    setSlot("paste", "off");
+    vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({ status: "ok", data: "NotDetermined" });
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    const field = vi.fn();
+    setDictationTarget(field);
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(field).not.toHaveBeenCalled();
+    expect(commands.clipboardPaste).toHaveBeenCalledWith(POLISHED, true);
+  });
+});
+
+describe("useDictation non-actionable text", () => {
+  it("delivers nothing and shows no speech when the polished text is non-actionable", async () => {
+    vi.mocked(commands.polishText).mockResolvedValue({ kind: "nonActionable" });
+    renderHook(() => useDictation());
+
+    await speakAndStop("slot-clean");
+
+    await waitFor(() => expect(bubbleStates()).toContain("no-speech"));
+    expect(commands.polishText).toHaveBeenCalledWith(SPOKEN, "standard");
+    expect(commands.clipboardPaste).not.toHaveBeenCalled();
+    expect(providerFetchMock).not.toHaveBeenCalled();
+    expect(insertDictationHistoryMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("useDictation delivery outcomes", () => {
+  it("opens the AI settings tab when Open provider is pressed", async () => {
+    renderHook(() => useDictation());
+    await waitFor(() =>
+      expect(vi.mocked(listen).mock.calls.some(([n]) => n === EVENTS.DICTATION_OPEN_AI_SETTINGS)).toBe(true),
+    );
+    backendEmit(EVENTS.DICTATION_OPEN_AI_SETTINGS, undefined);
+    expect(useAppStore.getState().currentView).toBe("settings");
+    expect(useAppStore.getState().settingsRequest).toBe("ai");
+  });
+
+  it("says nothing for a note, which opens in the main window", async () => {
+    useAppStore.setState((s) => ({
+      settings: {
+        ...s.settings,
+        dictation: {
+          ...s.settings.dictation,
+          slots: s.settings.dictation.slots.map((slot) => ({ ...slot, model: "off" as const, outputAction: "new-note" as const })),
+        },
+      },
+    }));
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    expect(flashes()).toEqual([]);
+  });
+
+  it("keeps a failed paste in the pill with the way to try again", async () => {
+    setSlot("paste", "off");
+    vi.mocked(commands.checkAutomationPermission).mockResolvedValueOnce({ status: "ok", data: "NotDetermined" });
+    vi.mocked(commands.clipboardPaste).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "Internal", message: "nope" },
+    } as never);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    renderHook(() => useDictation());
+
+    await dictate("slot-clean");
+
+    await waitFor(() => expect(bubbleStates()).toContain("error"));
+    expect(flashes()).toEqual([]);
+    expect(pillShows()).toBe(2);
+  });
+});
+
+const NOTCH = { kind: "notch", width: 191, height: 32 } as const;
+const MENU_BAR = { kind: "pill", anchor: "top" } as const;
+/** Puts the pointer on a display: what Rust reports as under it. */
+const pointerOn = (display: typeof NOTCH | typeof MENU_BAR) =>
+  vi.mocked(commands.activeAmbientDisplay).mockResolvedValue({ status: "ok", data: display });
+/** What main sent the notch, in order. */
+const toNotch = () =>
+  vi
+    .mocked(emitTo)
+    .mock.calls.filter(([to]) => to === WINDOWS.AMBIENT)
+    .map(([, name, p]) =>
+      name === EVENTS.AMBIENT_DICTATION
+        ? `phase:${(p as { state: string }).state}`
+        : `flash:${(p as { kind: string }).kind}`,
+    );
+
+/** Dictates with the surface already chosen, wherever it shows. */
+async function dictateAnywhere(slotId: string) {
+  window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId } }));
+  await waitFor(() => expect(commands.startLiveTranscription).toHaveBeenCalled());
+  const sessionId = vi.mocked(commands.startLiveTranscription).mock.calls[0][0].session_id;
+  await waitFor(() =>
+    expect(bubbleStates().includes("recording") || toNotch().includes("phase:recording")).toBe(true),
+  );
+  backendEmit(EVENTS.LIVE_TRANSCRIPTION_SEGMENT, {
+    source_kind: "dictation",
+    session_id: sessionId,
+    segments: [{ text: SPOKEN }],
+  });
+  window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+  await waitFor(() => expect(commands.stopLiveTranscription).toHaveBeenCalled());
+  backendEmit(EVENTS.LIVE_TRANSCRIPTION_STATUS, {
+    source_kind: "dictation",
+    session_id: sessionId,
+    phase: "Stopped",
+  });
+}
+
+describe("where a dictation shows", () => {
+  it.each([
+    ["a Mac's notched display", true, NOTCH, "notch"],
+    ["a Mac display without a notch", true, MENU_BAR, "pill"],
+    ["an external display on a notched Mac", true, MENU_BAR, "pill"],
+    ["Windows", false, MENU_BAR, "pill"],
+  ] as const)("on %s: %s", async (_, mac, display, surface) => {
+    platform.isMac = mac;
+    pointerOn(display);
+    expect(await chooseDictationSurface()).toBe(surface);
+  });
+
+  it("never asks on Windows, and falls back to the pill if the screens can't be read", async () => {
+    expect(await chooseDictationSurface()).toBe("pill");
+    expect(commands.activeAmbientDisplay).not.toHaveBeenCalled();
+    platform.isMac = true;
+    vi.spyOn(console, "debug").mockImplementation(() => {});
+    vi.mocked(commands.activeAmbientDisplay).mockResolvedValue({
+      status: "error",
+      error: { kind: "Internal", message: "the screens are missing" },
+    } as never);
+    expect(await chooseDictationSurface()).toBe("pill");
+  });
+
+  it("dictates in the notch on a notched display: no pill, live phases, then the copy toast", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    setSlot("clipboard", "off");
+    renderHook(() => useDictation());
+    await dictateAnywhere("slot-clean");
+    await waitFor(() => expect(flashes()).toHaveLength(1));
+    expect(flashes()[0]).toMatchObject({ kind: "delivered", delivery: "copied" });
+    expect(pillShows()).toBe(0);
+    expect(bubbleStates()).toEqual([]);
+    // The first words send recording again, which only clears a no-sound toast.
+    expect([...new Set(toNotch())]).toEqual(["phase:recording", "phase:transcribing", "phase:idle", "flash:delivered"]);
+  });
+
+  it("toasts a dictation that caught nothing in the notch, with the slot's shortcut", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    vi.mocked(commands.polishText).mockResolvedValue({ kind: "nonActionable" } as never);
+    renderHook(() => useDictation());
+    await dictateAnywhere("slot-clean");
+    await waitFor(() => expect(flashes()).toHaveLength(1));
+    expect(flashes()[0]).toMatchObject({ kind: "dictation-issue", issue: "no-speech", retry: { hold: expect.any(Boolean) } });
+    const sent = toNotch();
+    expect(sent.indexOf("phase:idle")).toBeLessThan(sent.indexOf("flash:dictation-issue"));
+    expect(pillShows()).toBe(0);
+  });
+
+  it.each([
+    ["a Mac display without a notch", true],
+    ["an external display on a notched Mac", true],
+    ["Windows", false],
+  ] as const)("keeps the pill as today on %s, with nothing for the notch", async (_, mac) => {
+    platform.isMac = mac;
+    pointerOn(MENU_BAR);
+    vi.mocked(commands.polishText).mockResolvedValue({ kind: "nonActionable" } as never);
+    renderHook(() => useDictation());
+    await dictateAnywhere("slot-clean");
+    await waitFor(() => expect(bubbleStates()).toContain("no-speech"));
+    expect(pillShows()).toBe(1);
+    expect(toNotch()).toEqual([]);
+  });
+  /** Starts a dictation and waits until it is recording on its surface. */
+  async function startRecording() {
+    setSlot("paste", "off");
+    renderHook(() => useDictation());
+    window.dispatchEvent(new CustomEvent("yapstack:dictation-start", { detail: { slotId: "slot-clean" } }));
+    await waitFor(() => expect(pillShows() === 1 || toNotch().includes("phase:recording")).toBe(true));
+  }
+  const screensChanged = (notch: boolean) => backendEmit(EVENTS.SCREENS_CHANGED, { notch });
+
+  it("moves a notch dictation to the pill when the lid closes", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    await startRecording();
+    expect(pillShows()).toBe(0);
+    screensChanged(false);
+    await waitFor(() => expect(pillShows()).toBe(1));
+    expect(toNotch()).toEqual(["phase:recording", "phase:idle"]);
+    expect(bubbleStates()).toEqual(["recording"]);
+  });
+
+  it("leaves the notch idle when the lid closes as recording turns to transcribing", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    await startRecording();
+    // Hold the notch's idle in flight, so the stop lands mid-handover.
+    let release = () => {};
+    vi.mocked(emitTo).mockImplementation(async (_to, name, payload) => {
+      if (name === EVENTS.AMBIENT_DICTATION && (payload as { state: string }).state === "idle") {
+        await new Promise<void>((resolve) => (release = resolve));
+      }
+    });
+    await act(async () => {
+      screensChanged(false);
+    });
+    act(() => {
+      window.dispatchEvent(new CustomEvent("yapstack:dictation-stop"));
+    });
+    await act(async () => release());
+    await waitFor(() => expect(bubbleStates()).toContain("transcribing"));
+    const sent = toNotch();
+    expect(sent[sent.length - 1]).toBe("phase:idle");
+    expect(sent).not.toContain("phase:transcribing");
+  });
+
+  it("keeps a notch dictation in the notch while a notch is left", async () => {
+    platform.isMac = true;
+    pointerOn(NOTCH);
+    await startRecording();
+    screensChanged(true);
+    expect(pillShows()).toBe(0);
+    expect(toNotch()).toEqual(["phase:recording"]);
+  });
+
+  it("places a live pill again when a display goes", async () => {
+    platform.isMac = true;
+    pointerOn(MENU_BAR);
+    await startRecording();
+    screensChanged(false);
+    await waitFor(() => expect(pillShows()).toBe(2));
+    expect(toNotch()).toEqual([]);
+  });
+
+  it("leaves the surfaces alone when no dictation is live", async () => {
+    platform.isMac = true;
+    setSlot("paste", "off");
+    renderHook(() => useDictation());
+    screensChanged(false);
+    expect(pillShows()).toBe(0);
+    expect(toNotch()).toEqual([]);
+  });
+});

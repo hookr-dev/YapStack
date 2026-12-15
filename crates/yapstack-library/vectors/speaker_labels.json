@@ -1,0 +1,8 @@
+[
+  { "source": "Mic", "speaker_id": null, "label": "Me" },
+  { "source": "System", "speaker_id": null, "label": "Them" },
+  { "source": "Mic", "speaker_id": 0, "label": "Speaker 1" },
+  { "source": "Mic", "speaker_id": 2, "label": "Speaker 3" },
+  { "source": "System", "speaker_id": 0, "label": "Speaker 1" },
+  { "source": "System", "speaker_id": 9, "label": "Speaker 10" }
+]

@@ -103,7 +103,8 @@ pub struct PresignedUrl {
     pub url: String,
 }
 
-/// Presign a request against object storage. `method` is `PUT` or `GET`. When
+/// Presign a request for a CLIENT to make, so against the public endpoint: it is the
+/// address devices connect to, and the signature covers it. `method` is `PUT` or `GET`. When
 /// `content_length` is `Some`, it is pinned via a signed `content-length` header, so a
 /// client that declares one size and uploads another is rejected by object storage —
 /// the declared size is enforced by the policy, never trusted by the relay.
@@ -118,8 +119,19 @@ pub fn presign(
     now: chrono::DateTime<chrono::Utc>,
 ) -> PresignedUrl {
     let endpoint = cfg.public_endpoint.as_deref().unwrap_or(&cfg.endpoint);
+    presign_at(endpoint, cfg, method, key, content_length, now)
+}
+
+fn presign_at(
+    endpoint: &str,
+    cfg: &StorageConfig,
+    method: &str,
+    key: &str,
+    content_length: Option<u64>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> PresignedUrl {
     let endpoint = endpoint.trim_end_matches('/');
-    // Host for the signed `host` header = the authority the client will connect to.
+    // Host for the signed `host` header = the authority the caller will connect to.
     let host = endpoint
         .split_once("://")
         .map_or(endpoint, |(_, rest)| rest);
@@ -200,8 +212,9 @@ fn storage_client() -> Result<&'static reqwest::Client, crate::error::AppError> 
         .map_err(|e| crate::error::AppError::Unavailable(format!("storage client: {e}")))
 }
 
-/// Presign `method` for `key`, issue it, and return only the status code. The response body
-/// is never read — no blob bytes cross the relay. The presigned URL is a bearer capability:
+/// Presign `method` for `key`, issue it, and return only the status code. The relay makes
+/// this request itself, so it uses the internal `endpoint`: inside a container the public
+/// one often resolves to the container itself. The response body is never read — no blob bytes cross the relay. The presigned URL is a bearer capability:
 /// it must never be logged, including in the error paths below.
 async fn signed_request(
     cfg: &StorageConfig,
@@ -209,7 +222,8 @@ async fn signed_request(
     key: &str,
 ) -> Result<u16, crate::error::AppError> {
     use crate::error::AppError;
-    let signed = presign(cfg, method.as_str(), key, None, chrono::Utc::now());
+    let now = chrono::Utc::now();
+    let signed = presign_at(&cfg.endpoint, cfg, method.as_str(), key, None, now);
     let resp = storage_client()?
         .request(method.clone(), &signed.url)
         .send()
@@ -223,21 +237,27 @@ async fn signed_request(
 /// Metadata-only existence check against object storage (audio D8). Presigns a `HEAD` and
 /// issues it: `2xx` → present, `404` → absent. It reads ONLY existence/metadata — never
 /// blob bytes, never plaintext. A short connect/read timeout keeps a slow or unreachable
-/// backend from stalling a presign; the caller treats any error as "not confirmed present"
-/// and errs toward re-upload (never a phantom `done`).
+/// backend from stalling a presign. An error means "not known", which is not "absent": a
+/// caller may err toward a re-upload, but must not give up a stored object because of it.
 ///
 /// # Errors
 /// Returns [`AppError::Unavailable`] if the HTTP client cannot be built, the request
 /// fails, or the backend returns an unexpected status (neither 2xx nor 404).
 pub async fn object_exists(cfg: &StorageConfig, key: &str) -> Result<bool, crate::error::AppError> {
     use crate::error::AppError;
-    match signed_request(cfg, reqwest::Method::HEAD, key).await? {
-        200..=299 => Ok(true),
-        404 => Ok(false),
-        other => Err(AppError::Unavailable(format!(
+    let status = signed_request(cfg, reqwest::Method::HEAD, key).await;
+    let found = match status {
+        Ok(200..=299) => Ok(true),
+        Ok(404) => Ok(false),
+        Ok(other) => Err(AppError::Unavailable(format!(
             "storage HEAD returned unexpected status {other}"
         ))),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = &found {
+        tracing::warn!(error = %e, "can't check object storage; is [storage].endpoint (MINIO_ENDPOINT) reachable from the relay?");
     }
+    found
 }
 
 /// Delete an object from storage (relay blob GC). Presigns a `DELETE` and issues it. S3/MinIO

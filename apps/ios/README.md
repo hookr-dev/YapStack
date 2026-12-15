@@ -6,6 +6,7 @@ A capture app for meetings and voice notes. v1 records on the iPhone, transcribe
 
 ```bash
 brew install xcodegen
+scripts/build-ios-ffi.sh   # from the repo root; builds YapPolish's Rust library
 cd apps/ios
 xcodegen generate
 open YapStack.xcodeproj
@@ -13,6 +14,10 @@ open YapStack.xcodeproj
 # Simulator build (the scheme also builds and embeds the keyboard and widget extensions)
 xcodebuild -project YapStack.xcodeproj -scheme YapStack \
   -destination 'platform=iOS Simulator,name=iPhone 17 Pro' build
+
+# Tests, including the Swift/Rust polish parity tests (simulator only)
+xcodebuild -project YapStack.xcodeproj -scheme YapStack \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' test
 
 # Shared logic: runs on the Mac host
 cd Packages/YapCore && swift test
@@ -39,6 +44,7 @@ Debug builds take launch arguments for screenshots and simulator runs:
 - `YapKeyboard/`: the dictation keyboard. It never records and never loads a model: it asks the app's warm session to dictate, polls the level the app publishes, and inserts the text the app posts back. Its faces live in `Packages/YapCore/Sources/YapKeyboardUI/`.
 - `YapStack/Dictation/`: the warm dictation session. While it lasts (10 minutes after it was armed or last used) the app holds the microphone with a Live Activity saying so, discards every buffer outside a dictation, transcribes on the iPhone and posts the text through the App Group. `CaptureRouter` gives the microphone one owner: recording a meeting or voice note ends the session, and the keyboard is refused while one records.
 - `YapWidgets/`: the Live Activity (Dynamic Island and Lock Screen) and the Control Center controls. `Shared/CaptureIntents.swift` holds the App Intents both targets compile; the system runs them in the app.
+- `Packages/YapPolish/`: dictation polish from `crates/yapstack-polish`, called through UniFFI. `scripts/build-ios-ffi.sh` writes its XCFramework and generated Swift bindings (both gitignored), so run it before `xcodegen generate` and again after the polish crate changes. Its parity tests run the crate's `tests/vectors.json` and the `docs/DICTATION_STYLES.md` examples through the bindings and expect the Rust output byte for byte.
 - `Packages/YapCore/`: Swift code shared by every target: the recording model, store and words-free journal, the keyboard's dictation exchange (`DictationExchange`: one writer per App Group file, plus Darwin signals and the level in Darwin notify state), and the Live Activity's attributes.
 - `Packages/YapCore/Sources/YapSpeech/`: linked by the app only. Parakeet TDT v3 on CoreML through FluidAudio, pinned to the desktop's version and model revision (ADR 0008), and the installer that downloads the model after the user agrees and checks every file's SHA-256.
 - `YapStack/Theme.swift`: the palette is the system's monochrome label, fill and background colours plus one hue, capture amber (`Colors.xcassets`), which means a recording is in progress and nothing else. Red is for errors only, and there is no green.
