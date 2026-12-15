@@ -26,12 +26,12 @@
 //!
 //! Deleted-part entries are dropped SILENTLY (not surfaced as errors), per D9.
 
-use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::transport::SyncTransport;
 use crate::SyncError;
@@ -131,6 +131,8 @@ pub enum UploadState {
     Uploading,
     Done,
     Failed,
+    /// Uploaded once, but the relay was restored from a backup since and may not have it.
+    Recheck,
 }
 
 impl UploadState {
@@ -142,6 +144,7 @@ impl UploadState {
             UploadState::Uploading => "uploading",
             UploadState::Done => "done",
             UploadState::Failed => "failed",
+            UploadState::Recheck => "recheck",
         }
     }
 }
@@ -198,6 +201,8 @@ pub enum DrainStep {
     },
     /// The entry's part row was deleted before upload — dropped silently (D9).
     DroppedDeleted { part_id: String },
+    /// The relay was asked whether it still has an uploaded blob. If not, it's queued again.
+    Rechecked { part_id: String, present: bool },
     /// The upload failed; the entry is marked `failed` and surfaced via [`lane_status`].
     Failed { part_id: String, error: String },
 }
@@ -281,8 +286,11 @@ pub struct BackfillReport {
     pub examined: u64,
     /// Newly enqueued (not already queued/done).
     pub enqueued: u64,
-    /// Parts skipped because their file is missing on this device.
+    /// Parts skipped because this device doesn't have their recording.
     pub missing_file: u64,
+    /// Parts whose file is here but not in a folder this device records into. They aren't
+    /// uploaded, so the walk isn't complete.
+    pub not_own: u64,
     /// Parts whose enqueue FAILED (a still-locked DB after the retry budget, or a sqlite
     /// fault) and were stepped over so one part could not abort the pass. A non-zero count
     /// means the walk is NOT marked complete, so the next start retries exactly these.
@@ -294,18 +302,40 @@ impl BackfillReport {
     /// earned the durable "walk completed" marker.
     #[must_use]
     pub const fn is_complete(&self) -> bool {
-        self.skipped == 0
+        self.skipped == 0 && self.not_own == 0
+    }
+}
+
+/// What the backfill walk's caller found at a part's path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// A recording of this device's: it's uploaded.
+    Own,
+    /// Nothing, as for a recording made on another device.
+    Missing,
+    /// A file, but not in a folder this device records into.
+    NotOwn,
+}
+
+impl From<bool> for Found {
+    fn from(own: bool) -> Self {
+        if own {
+            Found::Own
+        } else {
+            Found::Missing
+        }
     }
 }
 
 /// Re-runnable idempotent backfill walk (D9). Reads `session_audio_parts` and, for each row
-/// whose file exists on THIS device (per `file_exists`), enqueues it at LOW priority
+/// whose file is a recording of THIS device (per `is_own`), enqueues it at LOW priority
 /// (INSERT-OR-IGNORE by `part_id`). Records walk completion. Safe to re-run: a restart
 /// mid-walk simply re-examines rows and skips already-queued ones. The completeness
 /// invariant means this runs on EVERY device, not just the historical back-catalog device.
 ///
-/// `file_exists` is injected so the walk stays engine-testable without a real filesystem
-/// (the desktop passes a real `Path::exists` check against this device's audio dir).
+/// `is_own(path, owner_id)` is the caller's, because only it knows the folders this device
+/// records into: it uploads only recordings there. `owner_id` is the part's session, or the
+/// dictation itself.
 ///
 /// ## Per-part fault tolerance (lock-contention fix)
 /// The walk runs at boot, alongside the changeset drain's merges and the app's own writes.
@@ -321,9 +351,10 @@ impl BackfillReport {
 /// # Errors
 /// Propagates a sqlite error from the walk's SETUP (queue table, reading the part lists).
 /// Per-part failures are never fatal — they surface as `skipped`.
-pub fn backfill_walk<F>(conn: &Connection, mut file_exists: F) -> Result<BackfillReport, SyncError>
+pub fn backfill_walk<F, R>(conn: &Connection, mut is_own: F) -> Result<BackfillReport, SyncError>
 where
-    F: FnMut(&str) -> bool,
+    F: FnMut(&str, &str) -> R,
+    R: Into<Found>,
 {
     // Hoisted out of the per-row path: one `CREATE TABLE IF NOT EXISTS` write per pass, not
     // one per part.
@@ -335,7 +366,7 @@ where
         "SELECT id, session_id, file_path FROM session_audio_parts \
          WHERE file_path IS NOT NULL AND file_path <> ''",
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        &mut file_exists,
+        &mut is_own,
         &mut report,
     )?;
 
@@ -359,7 +390,7 @@ where
                 let dict_id: String = r.get(0)?;
                 Ok((dict_id.clone(), dict_id, r.get(1)?))
             },
-            &mut file_exists,
+            &mut is_own,
             &mut report,
         )?;
     }
@@ -383,22 +414,23 @@ where
     Ok(report)
 }
 
-/// Walk one audio source table, enqueueing every row whose file exists on THIS device at
+/// Walk one audio source table, enqueueing every recording THIS device has at
 /// [`PRIORITY_BACKFILL`]. `row` maps a source row to `(part_id, session_id, file_path)` — the
 /// AAD identity binding stays in Rust at the call site, never folded into the SQL projection.
 ///
 /// # Errors
 /// Propagates a sqlite error from preparing/reading the source list. Per-part enqueue
 /// failures are never fatal — they surface as [`BackfillReport::skipped`].
-fn walk_source<F, M>(
+fn walk_source<F, R, M>(
     conn: &Connection,
     sql: &str,
     row: M,
-    file_exists: &mut F,
+    is_own: &mut F,
     report: &mut BackfillReport,
 ) -> Result<(), SyncError>
 where
-    F: FnMut(&str) -> bool,
+    F: FnMut(&str, &str) -> R,
+    R: Into<Found>,
     M: Fn(&rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String)>,
 {
     let mut stmt = conn.prepare(sql)?;
@@ -412,9 +444,16 @@ where
     drop(stmt);
     for (part_id, session_id, file_path) in parts {
         report.examined += 1;
-        if !file_exists(&file_path) {
-            report.missing_file += 1;
-            continue;
+        match is_own(&file_path, &session_id).into() {
+            Found::Own => {}
+            Found::Missing => {
+                report.missing_file += 1;
+                continue;
+            }
+            Found::NotOwn => {
+                report.not_own += 1;
+                continue;
+            }
         }
         enqueue_or_skip(
             conn,
@@ -487,7 +526,7 @@ pub fn lane_status(conn: &Connection) -> Result<AudioLaneStatus, SyncError> {
         let (state, n) = row?;
         let n = n.max(0) as u64;
         match state.as_str() {
-            "pending" => s.pending = n,
+            "pending" | "recheck" => s.pending += n,
             "sealing" => s.sealing = n,
             "uploading" => s.uploading = n,
             "done" => s.done = n,
@@ -513,6 +552,148 @@ pub fn reset_in_flight(conn: &Connection) -> Result<usize, SyncError> {
             [],
         )?)
     })
+}
+
+/// Check every uploaded blob with the relay again, after it was restored from a backup.
+///
+/// # Errors
+/// Propagates any sqlite error.
+pub fn recheck_uploaded(conn: &Connection) -> Result<(), SyncError> {
+    ensure_queue_table(conn)?;
+    conn.execute(
+        "UPDATE _yapstack_audio_upload_queue SET state='recheck' WHERE state='done'",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Forget every upload, for a library that starts over with another relay account. The
+/// backfill walk then queues each recording on this device again; `downloaded` names the local
+/// copy of one that was recorded elsewhere, which only this call queues.
+///
+/// # Errors
+/// Propagates any sqlite error.
+pub fn upload_everything_again(
+    conn: &Connection,
+    downloaded: &[(String, PathBuf)],
+) -> Result<(), SyncError> {
+    ensure_queue_table(conn)?;
+    conn.execute("DELETE FROM _yapstack_audio_upload_queue", [])?;
+    crate::state::delete_meta(conn, WALK_DONE_KEY)?;
+    let mut parts = conn.prepare(
+        "SELECT session_id, file_path FROM session_audio_parts WHERE id=?1 \
+         UNION ALL SELECT id, coalesce(wav_file_path, '') FROM dictation_history WHERE id=?1",
+    )?;
+    for (part_id, path) in downloaded {
+        let part: Option<(String, String)> = parts
+            .query_row([part_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((session_id, own_path)) = part {
+            if !Path::new(&own_path).exists() {
+                let path = path.to_string_lossy();
+                enqueue(conn, part_id, &path, &session_id, PRIORITY_BACKFILL)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How many recordings in this library have audio that isn't on this device, neither recorded
+/// here nor `downloaded`, so [`upload_everything_again`] can't send them. A session counts once
+/// however many parts it has.
+///
+/// # Errors
+/// Propagates any sqlite error, and a file that can't be looked up.
+pub fn recordings_not_here(
+    conn: &Connection,
+    downloaded: &[(String, PathBuf)],
+) -> Result<u64, SyncError> {
+    let downloaded: HashSet<&str> = downloaded.iter().map(|(id, _)| id.as_str()).collect();
+    let mut parts = conn.prepare(
+        "SELECT id, session_id, file_path FROM session_audio_parts WHERE file_path <> '' \
+         UNION ALL SELECT id, id, wav_file_path FROM dictation_history WHERE wav_file_path <> ''",
+    )?;
+    let mut rows = parts.query([])?;
+    let mut missing = HashSet::new();
+    while let Some(r) = rows.next()? {
+        let (part_id, recording, path): (String, String, String) =
+            (r.get(0)?, r.get(1)?, r.get(2)?);
+        if downloaded.contains(part_id.as_str()) {
+            continue;
+        }
+        let here = Path::new(&path)
+            .try_exists()
+            .map_err(|e| SyncError::Transport(format!("look up audio file: {e}")))?;
+        if !here {
+            missing.insert(recording);
+        }
+    }
+    Ok(missing.len() as u64)
+}
+
+/// Parts still to upload, so their files must stay.
+///
+/// # Errors
+/// Propagates any sqlite error.
+pub fn parts_to_upload(conn: &Connection) -> Result<HashSet<String>, SyncError> {
+    ensure_queue_table(conn)?;
+    Ok(conn
+        .prepare("SELECT part_id FROM _yapstack_audio_upload_queue WHERE state <> 'done'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+/// The downloaded parts in `cache_dir`, as `(part_id, path)`.
+#[must_use]
+pub fn downloaded_parts(cache_dir: &Path) -> Vec<(String, PathBuf)> {
+    settled_cache_files(cache_dir)
+        .filter_map(|(entry, name, _)| {
+            let part_id = Path::new(&name).file_stem()?.to_str()?.to_owned();
+            Some((part_id, entry.path()))
+        })
+        .collect()
+}
+
+/// Ask the relay about the next `recheck` entry. A presign for the hash it was uploaded under
+/// also restores the relay's record of the part, so a blob still in storage needs no upload;
+/// the second ask is for a relay that had to recreate that record and doesn't look in storage
+/// until it exists.
+async fn recheck_one<T: SyncTransport + ?Sized>(
+    conn: &Connection,
+    transport: &T,
+) -> Result<DrainStep, SyncError> {
+    let next: Option<(String, String, String, i64)> = conn
+        .query_row(
+            "SELECT part_id, session_id, sha256, size_bytes FROM _yapstack_audio_upload_queue \
+             WHERE state='recheck' ORDER BY part_id LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((part_id, session_id, sha256, size)) = next else {
+        return Ok(DrainStep::Idle);
+    };
+    if !part_source_exists(conn, &part_id)? {
+        delete_entry(conn, &part_id)?;
+        return Ok(DrainStep::DroppedDeleted { part_id });
+    }
+    let mut present = false;
+    for _ in 0..2 {
+        present |= transport
+            .presign_audio(&sha256, size.max(0) as u64, &part_id, &session_id)
+            .await?
+            .already_exists;
+        if present {
+            break;
+        }
+    }
+    let state = if present {
+        UploadState::Done
+    } else {
+        UploadState::Pending
+    };
+    set_state(conn, &part_id, state)?;
+    Ok(DrainStep::Rechecked { part_id, present })
 }
 
 /// Reset `failed` entries to `pending` (app-start retry + the manual-retry seam).
@@ -656,12 +837,18 @@ fn part_source_exists(conn: &Connection, part_id: &str) -> Result<bool, SyncErro
     Ok(false)
 }
 
+/// Opens a queued recording by path and owner id; see [`drain_one`].
+pub type OpenRecording<'a> = dyn Fn(&str, &str) -> std::io::Result<std::fs::File> + 'a;
+
 /// Process ONE queued blob (the one-in-flight throttle): pick the next entry, seal its
 /// source to an encrypted temp file (content-addressed in the same pass), presign
 /// (existence-checked, D8), and stream-upload it if the relay doesn't already have it. A
 /// deleted part is dropped silently; any failure marks the entry `failed` (surfaced via
 /// [`lane_status`]) and returns [`DrainStep::Failed`] WITHOUT propagating — the lane is
 /// best-effort and must never wedge.
+///
+/// `open_recording(path, owner_id)` opens the source if it's a recording this device uploads
+/// (see [`backfill_walk`]), and otherwise refuses; the entry is then marked failed.
 ///
 /// The caller loops until [`DrainStep::Idle`] to drain the lane, one blob at a time. Runs
 /// on a current-thread runtime (the `&Connection` is held across `.await`, same pattern as
@@ -675,9 +862,10 @@ pub async fn drain_one<T: SyncTransport + ?Sized>(
     transport: &T,
     ctx: &AudioSealContext,
     temp_dir: &Path,
+    open_recording: &OpenRecording<'_>,
 ) -> Result<DrainStep, SyncError> {
     let Some(entry) = next_ready(conn)? else {
-        return Ok(DrainStep::Idle);
+        return recheck_one(conn, transport).await;
     };
 
     // Deleted-part entries are dropped SILENTLY (D9). "Part row" here is the source row in
@@ -689,7 +877,7 @@ pub async fn drain_one<T: SyncTransport + ?Sized>(
         });
     }
 
-    match upload_entry(conn, transport, ctx, temp_dir, &entry).await {
+    match upload_entry(conn, transport, ctx, temp_dir, open_recording, &entry).await {
         Ok(already_exists) => {
             set_state(conn, &entry.part_id, UploadState::Done)?;
             Ok(DrainStep::Uploaded {
@@ -715,6 +903,7 @@ async fn upload_entry<T: SyncTransport + ?Sized>(
     transport: &T,
     ctx: &AudioSealContext,
     temp_dir: &Path,
+    open_recording: &OpenRecording<'_>,
     entry: &QueueEntry,
 ) -> Result<bool, SyncError> {
     set_state(conn, &entry.part_id, UploadState::Sealing)?;
@@ -737,7 +926,7 @@ async fn upload_entry<T: SyncTransport + ?Sized>(
         .prefix(SEAL_TEMP_PREFIX)
         .tempfile_in(temp_dir)
         .map_err(|e| SyncError::Transport(format!("audio temp file: {e}")))?;
-    let src = std::fs::File::open(&entry.source_path)
+    let src = open_recording(&entry.source_path, &entry.session_id)
         .map_err(|e| SyncError::Transport(format!("open audio source: {e}")))?;
 
     let (sha_hex, size) = {

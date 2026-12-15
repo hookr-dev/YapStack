@@ -14,12 +14,23 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { FolderDialog } from "@/components/FolderDialog";
 import type { FolderDialogData } from "@/components/FolderDialog";
+import { getAgentAccess, isFolderHidden } from "@/lib/agents";
 import { ICON_MAP } from "@/lib/folder-constants";
 
 interface FolderItemProps {
@@ -42,6 +53,7 @@ export const FolderItem = memo(function FolderItem({ folder, childNodes, depth }
   const [isOpen, setIsOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [subfolderOpen, setSubfolderOpen] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   const {
     attributes,
@@ -79,6 +91,14 @@ export const FolderItem = memo(function FolderItem({ folder, childNodes, depth }
 
   const handleCreateSubfolder = (data: FolderDialogData) => {
     createFolder(data.name, folder.id, data.icon, data.color, data.description);
+  };
+
+  const handleDelete = async () => {
+    if (isFolderHidden(await getAgentAccess(), folders, folder.id)) {
+      setConfirmDeleteOpen(true);
+    } else {
+      await deleteFolder(folder.id);
+    }
   };
 
   const iconColor = folder.color ?? undefined;
@@ -189,7 +209,7 @@ export const FolderItem = memo(function FolderItem({ folder, childNodes, depth }
           <ContextMenuSeparator />
           <ContextMenuItem
             className="text-destructive"
-            onClick={() => deleteFolder(folder.id)}
+            onClick={() => void handleDelete()}
           >
             <Trash2 />
             Delete
@@ -218,6 +238,27 @@ export const FolderItem = memo(function FolderItem({ folder, childNodes, depth }
         parentName={folder.name}
         onSubmit={handleCreateSubfolder}
       />
+
+      <AlertDialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{folder.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This folder is hidden from AI apps. Once it's deleted, any AI app you let read your
+              library can read its sessions.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-white hover:bg-destructive/90"
+              onClick={() => deleteFolder(folder.id)}
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 });

@@ -52,6 +52,16 @@ pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), SyncErr
     set_str(conn, key, value)
 }
 
+/// Remove a meta value.
+///
+/// # Errors
+/// Propagates any sqlite error.
+pub fn delete_meta(conn: &Connection, key: &str) -> Result<(), SyncError> {
+    ensure_meta_table(conn)?;
+    conn.execute("DELETE FROM _yapstack_sync_meta WHERE key=?1", [key])?;
+    Ok(())
+}
+
 fn get_str(conn: &Connection, key: &str) -> Result<Option<String>, SyncError> {
     let v = conn
         .query_row(
