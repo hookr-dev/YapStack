@@ -3239,6 +3239,15 @@ impl TipCheck {
         self.ask = true;
     }
 
+    /// After the drain's idle wait, begun at `since_ms` and ended at `now_ms`: a wait far
+    /// longer than it can be means the computer slept through it.
+    fn after_wait(&mut self, since_ms: i64, now_ms: i64) {
+        if slept_through_wait(since_ms, now_ms) {
+            tracing::debug!("sync: resumed after a pause; checking the relay for changes");
+            self.woke();
+        }
+    }
+
     /// At the start of a cycle: publish catching up before the first page lands, and say
     /// whether to ask the relay for its tip now.
     fn start_cycle(&mut self, published: &PubCell<DrainProgress>) -> bool {
@@ -5323,10 +5332,7 @@ fn spawn_drain(
                         () = tokio::time::sleep(DRAIN_INTERVAL) => {}
                     }
                 });
-                if slept_through_wait(DRAIN_IDLE_SINCE_MS.swap(0, Ordering::AcqRel), wall_ms()) {
-                    tracing::debug!("sync: resumed after a pause; checking the relay for changes");
-                    tip.woke();
-                }
+                tip.after_wait(DRAIN_IDLE_SINCE_MS.swap(0, Ordering::AcqRel), wall_ms());
             }
             DRAIN_IDLE_SINCE_MS.store(0, Ordering::Release);
             // The drain is gone (stopped, or terminal auth expiry). Release the boot-stagger
@@ -9033,6 +9039,23 @@ mod tests {
         assert!(tip.catching_up(0, 0));
         tip.after_cycle(None);
         assert!(!tip.catching_up(0, 0));
+    }
+
+    /// Only a wait the computer slept through starts a wake: catching up, and one ask.
+    #[test]
+    fn a_wait_the_computer_slept_through_starts_a_wake() {
+        static PUBLISHED: PubCell<DrainProgress> = PubCell::new();
+        let now = 1_000_000_000;
+
+        let mut tip = TipCheck::default();
+        tip.after_wait(now - 5_000, now);
+        assert!(!tip.catching_up(0, 0), "an ordinary idle wait");
+        assert!(!tip.start_cycle(&PUBLISHED));
+
+        tip.after_wait(now - 8 * 3_600_000, now);
+        assert!(tip.catching_up(0, 0), "a night asleep");
+        assert!(tip.start_cycle(&PUBLISHED), "asks the relay for its tip");
+        assert!(!tip.start_cycle(&PUBLISHED), "once");
     }
 
     /// Offline after a wake, the relay is asked for its tip once, not before every cycle:
