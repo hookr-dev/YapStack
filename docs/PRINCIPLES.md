@@ -22,7 +22,7 @@ Design, testing, and coding posture for YapStack. Short and opinionated. When yo
 
 **Track event ranges, not flags, when consumers poll.** A boolean is the wrong model for "is this thing currently happening?" when the consumer reads at finite cadence. The session loop polls every ~30 ms; an event that opens AND closes between two ticks never flips a boolean the loop observes. `DictationOwnsMic` uses durable `[start, end)` windows precisely because the earlier boolean-with-edge-detection lost sub-poll dictations entirely. The same shape applies whenever you have an event-with-duration that another component needs to react to in retrospect.
 
-**Tokens, not hex.** Frontend styling consumes `--background`, `--primary`, etc. from `apps/desktop/src/index.css`. No inline hex values in components. If you need a new color, add a token first — see [`FRONTEND.md`](./FRONTEND.md).
+**Tokens, not hex.** Frontend styling consumes `--background`, `--primary`, etc. from `apps/desktop/src/index.css`. No inline hex values or palette classes in components. If you need a new color, propose a token first. The system on `main` is locked: every token change carries a manifest entry with a written why and the owner's review — see [`DESIGN.md`](./DESIGN.md).
 
 **Don't persist speculative state.** Split-pane resize, scroll position, ephemeral UI toggles stay in memory. Only persist settings the user would miss across restarts. Every new persisted field is a migration risk — a `Zustand` store bump *and* a potential SQLite migration.
 

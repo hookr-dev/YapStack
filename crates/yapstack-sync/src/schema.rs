@@ -227,7 +227,7 @@ fn derive_rebuild_body(conn: &Connection, table: &str) -> Result<String, SyncErr
 }
 
 /// True if `table` currently exists in the schema.
-pub(crate) fn table_exists(conn: &Connection, table: &str) -> Result<bool, SyncError> {
+pub fn table_exists(conn: &Connection, table: &str) -> Result<bool, SyncError> {
     let n: i64 = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
         [table],
@@ -406,6 +406,20 @@ pub fn ensure_sync_tables_crr(conn: &Connection) -> Result<Vec<&'static str>, Sy
         return Ok(Vec::new());
     }
     crrify_present_tables(conn, SYNC_TABLES)
+}
+
+/// Create every table sync keeps for itself in the library file (`_yapstack_*`), before the
+/// app can save. SQLite reloads the search tables whenever the table list changes, and a save
+/// fails ("vtable constructor failed") if the list changes again during that, so creating
+/// these one by one as sync starts could lose a save. A new local table belongs here too.
+pub fn ensure_local_tables(conn: &Connection) -> Result<(), SyncError> {
+    crate::state::ensure_meta_table(conn)?;
+    crate::outbox::ensure_outbox_table(conn)?;
+    crate::outbox::ensure_crypto_quarantine_table(conn)?;
+    crate::quarantine::ensure_pending_table(conn)?;
+    crate::held::ensure_table(conn)?;
+    crate::relay_history::ensure_tables(conn)?;
+    crate::audio::ensure_queue_table(conn)
 }
 
 /// The `crsql_begin_alter` / `crsql_commit_alter` dance around an OPTIONAL schema

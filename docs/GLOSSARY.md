@@ -10,7 +10,7 @@ Canonical names for things in YapStack. Use these in code, commits, and tickets 
 - **Capture source** — `MicOnly | SystemOnly | Mixed` (`CaptureSource` enum, `CaptureSourceDto` for IPC).
 - **Ring buffer** — lock-free SPSC `AudioRingBuffer` (UnsafeCell + atomics). Producer is the cpal callback; consumer is the live transcription loop.
 - **`write_pos`** — monotonic byte cursor on the ring buffer, never resets. Cursors snapshot relative positions for `extract_since(pos)`.
-- **`peek_energy_rms`** — non-consuming RMS over the last N samples. Used by the recording-indicator UI.
+- **`peek_energy_rms`** — non-consuming RMS over the last N samples. Used by the live level meters.
 
 ## Transcription
 
@@ -58,7 +58,7 @@ Canonical names for things in YapStack. Use these in code, commits, and tickets 
 ## CI & process
 
 - **Verification** — `pnpm check`. The single command that gates merge.
-- **CHANGELOG entry** — required for any user-visible change. Added under `## [Unreleased]`.
+- **CHANGELOG entry** — required for any user-visible change. Added as a `changelog.d/` fragment, which the release cut assembles under `## [Unreleased]`.
 - **ADR (architecture decision record)** — short doc in `docs/adr/` capturing a structural decision and its rationale. Append-only; supersede rather than edit.
 
 ## Sync
@@ -72,10 +72,10 @@ Full specification: [`SYNC_SPEC.md`](SYNC_SPEC.md). Cryptographic terms are norm
 - **Device fingerprint** — `SHA-256(ed25519_pub)` → base32, 4×4 groups. Shown on both screens during approval.
 - **Roster** — the signed device list (counter, epoch, members) authored by a vault-key holder; the cryptographic source of truth for membership. The relay stores it opaquely and enforces only that the counter strictly increases.
 - **Security code** — the roster fingerprint plus vault-key epoch ("Security code XXXX-… · key vN"), compared out-of-band at approval.
-- **Pending / active / revoked** — the relay's device states. A device that has signed in but not yet been approved is *pending* (it may read, not write); an approver's re-signed roster promotes it to *active*; a device another device removed is *revoked* (its tokens are dead, its writes refused; signing in again re-enrols it pending). Only active devices may write the roster or turn sync on — with one exception, the recovery grant.
+- **Pending / active / revoked** — the relay's device states. A device that has signed in but not yet been approved is *pending* (it can see the device list, but not read or write content); an approver's re-signed roster promotes it to *active*; a device another device removed is *revoked* (its tokens are dead, its writes refused; signing in again re-enrols it pending). Only active devices may write the roster or turn sync on — with one exception, the recovery grant.
 - **Proof of possession** — at sign-in and recovery the device signs a one-time challenge (nonce) from the relay with its Ed25519 device key, so holding the password alone cannot act as another device (CRYPTO_SPEC A10; relay protocol version 2).
 - **Recovery grant** — a one-shot, 15-minute server-side mark set by a recovery-code sign-in that lets a still-pending device admit itself to the roster once, so a user who lost every other device can get back in (CRYPTO_SPEC A7).
-- **Removed device** — a device evicted from the account by another device's re-signed roster (state *revoked*). It keeps what it already synced; a password holder can still read new changes until the password is changed.
+- **Removed device** — a device evicted from the account by another device's re-signed roster (state *revoked*). It keeps what it already synced. Someone who knows the password can still ask to join again until it is changed, but signing in again only makes it *pending*: it reads nothing new until another device approves it.
 - **Account anchor** — per-(server, email) keychain entry that survives sign-out and holds the salt and roster-counter baselines, so a returning device is *known*, not trust-on-first-use.
 - **Cutover** — turning the live database into the CRR-tracked database (staging copy, CRR migration, journaled file swap with backup and row-count oracle).
 - **Drain** — the background loop that pushes the outbox and pulls peer changesets every 5 s, plus SSE wakeups and local-write kicks.
