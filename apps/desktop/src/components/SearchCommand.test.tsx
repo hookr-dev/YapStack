@@ -117,8 +117,11 @@ describe("SearchCommand results", () => {
     searchLibrary.mockRejectedValueOnce("disk I/O error");
     await type("budget");
     await screen.findByText("Search didn't work");
+    // An empty result keeps the empty state on screen, so only `failed`
+    // decides which message it shows.
+    searchLibrary.mockResolvedValue({ hits: [], allWordsFirst: true });
     await userEvent.type(screen.getByRole("combobox"), "s");
-    await screen.findByText("Monday sync");
+    await screen.findByText(/No results for/);
     expect(screen.queryByText("Search didn't work")).toBeNull();
   });
 
