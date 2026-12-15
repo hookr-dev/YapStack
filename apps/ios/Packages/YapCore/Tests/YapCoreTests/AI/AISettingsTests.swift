@@ -101,7 +101,7 @@ struct AISettingsTests {
         await ai.refresh("p")
 
         let checked = try #require(ai.config.provider(id: "p"))
-        #expect(checked.checkFailure == "Couldn't read OpenAI's key from the Keychain (\(errSecInteractionNotAllowed)).")
+        #expect(checked.checkFailure == "Couldn't read OpenAI's key. Unlock your iPhone and try again.")
         #expect(server.requests.isEmpty)
     }
 

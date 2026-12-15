@@ -159,12 +159,20 @@ final class CaptureModel {
     @ObservationIgnored private var isDrainingQueue = false
     @ObservationIgnored private let watch: InterruptionWatch
     @ObservationIgnored private let backgroundTime: any BackgroundTime
-    /// Recordings whose transcription failed after iOS took the app's background time: they run
-    /// again when the app is back on screen.
-    @ObservationIgnored private var awaitingForeground: [Recording.ID] = []
+    /// Transcriptions held until the app is on screen with no dictation starting: launch retries,
+    /// and ones that failed after iOS took the app's background time.
+    @ObservationIgnored private var heldBack: [Recording.ID] = []
+    @ObservationIgnored private var heldBackRun: Task<Void, Never>?
+    /// How long held-back work waits after the app comes on screen, and between checks while a
+    /// dictation runs, so a keyboard request that opened the app goes first.
+    @ObservationIgnored var heldBackDelay: Duration = .seconds(2)
+    /// Whether a keyboard dictation is starting or running; held-back work waits for it.
+    @ObservationIgnored var isDictationPending: @MainActor () -> Bool = { false }
+    /// Whether the app is on screen now.
+    @ObservationIgnored var isOnScreen: @MainActor () -> Bool = { UIApplication.shared.applicationState == .active }
     @ObservationIgnored private var activity = CaptureActivity()
     /// Stopped recordings whose Live Activity waits for the transcript.
-    @ObservationIgnored private var savedActivities: [Recording.ID: CaptureActivity] = [:]
+    @ObservationIgnored var savedActivities: [Recording.ID: any TranscriptCard] = [:]
     /// Runs before a recording takes the microphone, so the dictation session can release it.
     @ObservationIgnored var onWillCapture: () -> Void = {}
     /// The keyboard finished a dictation while the app runs: it joins the library at once.
@@ -222,11 +230,8 @@ final class CaptureModel {
         // later launches finish any move a previous run was stopped in.
         moveTranscribedIntoLibrary()
         // iOS may have stopped the app mid-transcript in the background; try each such recording
-        // once more. One that closes the app again stays failed.
-        for var recording in retries {
-            recording.retriedAtLaunch = true
-            enqueueTranscription(recording)
-        }
+        // once more, once the app is on screen. One that closes the app again stays failed.
+        heldBack = retries.map(\.id)
         _ = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -240,6 +245,13 @@ final class CaptureModel {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.becameActive() }
+        }
+        _ = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.enteredBackground() }
         }
     }
 
@@ -347,6 +359,8 @@ final class CaptureModel {
         recorder.stop()
         activity.update(.saved(duration: recording.duration, transcript: .transcribing))
         savedActivities[recording.id] = activity
+        // Stopped from the Lock Screen: the app is already in the background.
+        if !isOnScreen() { enteredBackground() }
         endCapture()
         log(.stopped, recording.id)
         play(.captureStopped)
@@ -531,7 +545,7 @@ final class CaptureModel {
         let expiry = Expiry()
         let grant = backgroundTime.begin("Transcribe recording") { [weak self] in
             expiry.happened = true
-            self?.ranOutOfBackgroundTime()
+            await self?.ranOutOfBackgroundTime()
         }
         defer { grant.end() }
         let state: RecordingState
@@ -541,8 +555,8 @@ final class CaptureModel {
         } catch {
             if expiry.happened, error != .speechModelMissing, recordings.contains(where: { $0.id == recording.id }) {
                 // Still `transcribing` in the index: a launch retries it if iOS ends the app first.
-                awaitingForeground.append(recording.id)
-                if UIApplication.shared.applicationState == .active { becameActive() }
+                heldBack.append(recording.id)
+                if isOnScreen() { runHeldBack() }
                 return
             }
             state = .transcriptionFailed(error)
@@ -566,18 +580,48 @@ final class CaptureModel {
         var happened = false
     }
 
-    private func ranOutOfBackgroundTime() {
-        for activity in savedActivities.values { activity.markStale() }
+    /// Waits for each card to take the update, so it lands before iOS suspends the app.
+    private func ranOutOfBackgroundTime() async {
+        let now = Date()
+        for card in savedActivities.values { await card.markStale(at: now) }
     }
 
-    /// Back on screen: the waiting cards say "Transcribing" again, and what iOS stopped runs again.
+    /// Leaving the app with transcripts on the way: each card turns stale by itself when the
+    /// background time runs out, even if the app is suspended before it can say so.
+    func enteredBackground() {
+        guard !savedActivities.isEmpty else { return }
+        let staleAt = Date().addingTimeInterval(min(backgroundTime.remaining, CaptureActivity.transcribingFloor))
+        for card in savedActivities.values {
+            Task { await card.markStale(at: staleAt) }
+        }
+    }
+
+    /// Back on screen: the waiting cards say "Transcribing" again, and held-back work runs.
     func becameActive() {
-        for activity in savedActivities.values { activity.refresh() }
-        let waiting = awaitingForeground
-        awaitingForeground = []
-        for id in waiting {
-            guard let recording = recordings.first(where: { $0.id == id }) else { continue }
-            enqueueTranscription(recording)
+        for card in savedActivities.values { card.refresh() }
+        runHeldBack()
+    }
+
+    /// Queues the held-back transcriptions after `heldBackDelay`, and only once no dictation is
+    /// starting or running, since a running transcription would hold the dictation up.
+    private func runHeldBack() {
+        guard heldBackRun == nil, !heldBack.isEmpty else { return }
+        heldBackRun = Task { [weak self] in
+            guard let delay = self?.heldBackDelay else { return }
+            try? await Task.sleep(for: delay)
+            while let self, isDictationPending() {
+                try? await Task.sleep(for: heldBackDelay)
+            }
+            guard let self else { return }
+            heldBackRun = nil
+            let waiting = heldBack
+            heldBack = []
+            for id in waiting {
+                guard var recording = recordings.first(where: { $0.id == id }) else { continue }
+                // Marked only now that it runs, so a launch that never came on screen doesn't use it up.
+                if recording.retriesAtLaunch { recording.retriedAtLaunch = true }
+                enqueueTranscription(recording)
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import os
+import Security
 
 /// The AI settings and the dictation slots on this iPhone, and every change to them. Only the
 /// app writes them. Both files sit in the App Group so the keyboard can read them, and keys sit
@@ -169,7 +170,12 @@ public final class AISettings {
                     failure = error.summary(kind: provider.kind, baseURL: provider.baseURL)
                 }
             } catch {
-                failure = "Couldn't read \(provider.label)'s key from the Keychain (\(error.status))."
+                Logger(subsystem: "dev.yapstack.app", category: "ai-settings").error(
+                    "Keychain read failed: \(error.status, privacy: .public)"
+                )
+                failure = error.status == errSecInteractionNotAllowed
+                    ? "Couldn't read \(provider.label)'s key. Unlock your iPhone and try again."
+                    : "Couldn't read \(provider.label)'s key from the Keychain. Try again."
             }
         }
         update(id) {

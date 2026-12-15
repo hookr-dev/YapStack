@@ -6,6 +6,9 @@ public enum ModelInstallFailure: Error, Sendable, Equatable {
     /// The connection dropped partway, most often because iOS suspended the app after the user
     /// left it. What arrived is kept, and trying again continues from there.
     case interrupted
+    /// The connection dropped partway and nothing of the file in progress could be kept; files
+    /// already finished stay.
+    case connectionLost
     case notEnoughSpace
     case damaged
     case couldNotSave
@@ -75,6 +78,7 @@ public struct ModelInstaller: Sendable {
             done += file.bytes
             progress(Double(done) / total)
         }
+        try? FileManager.default.removeItem(at: resumeDirectory)
     }
 
     /// Downloads one file, continuing from its resume data when there is some. Resume data that
@@ -111,7 +115,7 @@ public struct ModelInstaller: Sendable {
     /// What a failed download means for the user.
     static func failure(for error: any Error) -> ModelInstallFailure {
         switch (error as? URLError)?.code {
-        case .networkConnectionLost?, .cancelled?, .backgroundSessionWasDisconnected?: .interrupted
+        case .networkConnectionLost?, .cancelled?, .backgroundSessionWasDisconnected?: .connectionLost
         default: .unreachable
         }
     }
@@ -143,7 +147,9 @@ private final class ProgressRelay: NSObject, URLSessionTaskDelegate, @unchecked 
         self.report = report
     }
 
+    /// A retry after a failed resume is a new task counting from zero.
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        lastReported = 0
         observation = task.progress.observe(\.completedUnitCount) { [weak self] progress, _ in
             guard let self, progress.completedUnitCount - self.lastReported >= 1 << 20 else { return }
             self.lastReported = progress.completedUnitCount

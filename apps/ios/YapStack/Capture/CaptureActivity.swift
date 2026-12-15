@@ -2,11 +2,21 @@ import ActivityKit
 import Foundation
 import YapCore
 
+/// The card a stopped recording keeps while its transcript is on the way.
+@MainActor
+protocol TranscriptCard: AnyObject {
+    /// Tells iOS to treat the card as stale from `date`, and returns once iOS has the update.
+    func markStale(at date: Date) async
+    /// Pushes the current phase again with its usual stale date.
+    func refresh()
+    func end(_ phase: CaptureActivityAttributes.Phase?, dismissal: ActivityUIDismissalPolicy)
+}
+
 /// One Live Activity for one stretch of microphone use. Phases update when they change; the
 /// level reaches the activity only as coarse bars, once per `levelWindow` at most and only when
 /// they changed, because ActivityKit throttles frequent updates and caps each one at 4 KB.
 @MainActor
-final class CaptureActivity {
+final class CaptureActivity: TranscriptCard {
     typealias Phase = CaptureActivityAttributes.Phase
 
     /// One bar per window: 24 bars show the last 48 s.
@@ -36,13 +46,13 @@ final class CaptureActivity {
         push()
     }
 
-    /// Marks the card stale now: the app is about to be suspended and can't finish what the
-    /// card says it's doing. `refresh()` takes it back when the app returns.
-    func markStale() {
-        push(staleDate: Date())
+    /// Marks the card stale from `date`: the app may be suspended by then and can't finish what
+    /// the card says it's doing. `refresh()` takes it back when the app returns.
+    func markStale(at date: Date) async {
+        guard let activityID, let phase else { return }
+        await Self.activity(activityID)?.update(content(phase, staleDate: date))
     }
 
-    /// Pushes the current phase again with its usual stale date.
     func refresh() {
         push()
     }

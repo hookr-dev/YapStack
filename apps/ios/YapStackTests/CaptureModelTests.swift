@@ -1,3 +1,4 @@
+import ActivityKit
 import Foundation
 import SQLite3
 import Testing
@@ -40,29 +41,30 @@ private final class ScriptedSpeech: SpeechModelLoader, LoadedSpeechModel, @unche
 @MainActor
 private final class FakeBackgroundTime: BackgroundTime {
     final class Grant: BackgroundTimeGrant {
-        let expired: @MainActor () -> Void
+        let expired: @MainActor () async -> Void
         var isEnded = false
 
-        init(expired: @escaping @MainActor () -> Void) {
+        init(expired: @escaping @MainActor () async -> Void) {
             self.expired = expired
         }
 
         func end() { isEnded = true }
     }
 
+    var remaining: TimeInterval = .greatestFiniteMagnitude
     private(set) var grants: [Grant] = []
     var active: [Grant] { grants.filter { !$0.isEnded } }
 
-    func begin(_ name: String, expired: @escaping @MainActor () -> Void) -> any BackgroundTimeGrant {
+    func begin(_ name: String, expired: @escaping @MainActor () async -> Void) -> any BackgroundTimeGrant {
         let grant = Grant(expired: expired)
         grants.append(grant)
         return grant
     }
 
-    /// iOS runs out of background time: the handler runs and the grant ends.
-    func expireActive() {
+    /// iOS runs out of background time: the handler runs, then the grant ends.
+    func expireActive() async {
         for grant in active {
-            grant.expired()
+            await grant.expired()
             grant.end()
         }
     }
@@ -76,20 +78,50 @@ private final class FakeNotice: RecordingNotice {
 }
 
 @MainActor
+private final class Flag {
+    var value: Bool
+    init(_ value: Bool) { self.value = value }
+}
+
+/// Records the stale dates pushed to a stopped recording's card.
+@MainActor
+private final class FakeCard: TranscriptCard {
+    private(set) var staleDates: [Date] = []
+    private(set) var refreshes = 0
+
+    func markStale(at date: Date) async { staleDates.append(date) }
+    func refresh() { refreshes += 1 }
+    func end(_ phase: CaptureActivityAttributes.Phase?, dismissal: ActivityUIDismissalPolicy) {}
+}
+
+@MainActor
 struct CaptureModelTests {
     let root = FileManager.default.temporaryDirectory.appending(path: "capture-\(UUID().uuidString)")
     var recordingsDirectory: URL { root.appending(path: "Recordings") }
     var databaseURL: URL { root.appending(path: "yapstack.db") }
 
-    private func makeModel(_ speech: ScriptedSpeech, backgroundTime: FakeBackgroundTime = FakeBackgroundTime()) -> CaptureModel {
-        CaptureModel(
+    /// Off screen until a test says otherwise, so nothing depends on the test host's state.
+    private func makeModel(
+        _ speech: ScriptedSpeech, backgroundTime: FakeBackgroundTime = FakeBackgroundTime(), notice: FakeNotice = FakeNotice()
+    ) -> CaptureModel {
+        let model = CaptureModel(
             directory: recordingsDirectory,
             databaseURL: databaseURL,
             speechInstaller: ModelInstaller(manifest: .parakeetTdtV3CoreML, parentDirectory: root.appending(path: "Models")),
             transcription: TranscriptionScheduler(loader: speech),
-            notice: FakeNotice(),
+            notice: notice,
             backgroundTime: backgroundTime
         )
+        model.heldBackDelay = .milliseconds(10)
+        model.isOnScreen = { false }
+        return model
+    }
+
+    /// A launch: the model, then the app coming on screen.
+    private func launch(_ speech: ScriptedSpeech, backgroundTime: FakeBackgroundTime = FakeBackgroundTime()) -> CaptureModel {
+        let model = makeModel(speech, backgroundTime: backgroundTime)
+        model.becameActive()
+        return model
     }
 
     /// A recording a previous run left in the index, with its audio file.
@@ -107,13 +139,18 @@ struct CaptureModelTests {
 
     // MARK: Transcription and background time
 
-    @Test func aRecordingClosedMidTranscriptIsTranscribedAtTheNextLaunch() async throws {
+    @Test func aRecordingClosedMidTranscriptIsTranscribedOnceTheAppIsOnScreen() async throws {
         let recording = Recording(kind: .meeting, startedAt: Date(), duration: 1_200, state: .transcribing)
         try leftInIndex(recording)
         let speech = ScriptedSpeech([.success("Quarterly planning.")])
         let background = FakeBackgroundTime()
 
         let model = makeModel(speech, backgroundTime: background)
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(speech.callCount == 0)
+        #expect(model.recordings.first { $0.id == recording.id }?.state == .transcriptionFailed(.appClosed))
+
+        model.becameActive()
         await eventually { model.saved.contains { $0.id == recording.sessionID } }
 
         #expect(speech.callCount == 1)
@@ -123,13 +160,52 @@ struct CaptureModelTests {
         #expect(background.active.isEmpty)
     }
 
+    @Test func theLaunchRetryIsUsedUpOnlyWhenItRuns() async throws {
+        let recording = Recording(kind: .meeting, startedAt: Date(), duration: 1_200, state: .transcribing)
+        try leftInIndex(recording)
+        let speech = ScriptedSpeech([.failure(.recognitionFailed)])
+
+        let model = launch(speech)
+        await eventually { model.recordings.first { $0.id == recording.id }?.state == .transcriptionFailed(.recognitionFailed) }
+
+        let retried = try #require(model.recordings.first { $0.id == recording.id })
+        #expect(retried.retriedAtLaunch)
+    }
+
+    @Test func aLaunchThatNeverCameOnScreenKeepsTheRetry() async throws {
+        let recording = Recording(kind: .meeting, startedAt: Date(), duration: 1_200, state: .transcribing)
+        try leftInIndex(recording)
+
+        _ = makeModel(ScriptedSpeech([]))
+        let stored = try #require(RecordingStore(directory: recordingsDirectory).load().first)
+
+        #expect(stored.retriesAtLaunch)
+    }
+
+    @Test func aLaunchRetryWaitsForAKeyboardDictation() async throws {
+        let recording = Recording(kind: .meeting, startedAt: Date(), duration: 1_200, state: .transcribing)
+        try leftInIndex(recording)
+        let speech = ScriptedSpeech([.success("Quarterly planning.")])
+        let model = makeModel(speech)
+        let dictation = Flag(true)
+        model.isDictationPending = { dictation.value }
+
+        model.becameActive()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(speech.callCount == 0)
+
+        dictation.value = false
+        await eventually { speech.callCount == 1 }
+        #expect(speech.callCount == 1)
+    }
+
     @Test func aRecordingThatClosedTheAppTwiceStaysFailed() async throws {
         var recording = Recording(kind: .meeting, startedAt: Date(), duration: 1_200, state: .transcribing)
         recording.retriedAtLaunch = true
         try leftInIndex(recording)
         let speech = ScriptedSpeech([.success("never")])
 
-        let model = makeModel(speech)
+        let model = launch(speech)
         try? await Task.sleep(for: .milliseconds(100))
 
         #expect(speech.callCount == 0)
@@ -142,13 +218,50 @@ struct CaptureModelTests {
         let background = FakeBackgroundTime()
         try leftInIndex(Recording(kind: .voiceNote, startedAt: Date(), duration: 8, state: .transcribing))
 
-        let model = makeModel(speech, backgroundTime: background)
+        let model = launch(speech, backgroundTime: background)
         await eventually { speech.callCount == 1 }
         #expect(background.active.count == 1)
 
         release.finish()
         await eventually { !model.saved.isEmpty }
         #expect(background.active.isEmpty)
+    }
+
+    @Test func runningOutOfBackgroundTimeMarksTheCardStaleBeforeTheGrantEnds() async throws {
+        let (hold, release) = AsyncStream<Void>.makeStream()
+        let speech = ScriptedSpeech([.failure(.recognitionFailed)], holdFirst: hold)
+        let background = FakeBackgroundTime()
+        let recording = Recording(kind: .meeting, startedAt: Date(), duration: 600, state: .transcribing)
+        try leftInIndex(recording)
+        let model = launch(speech, backgroundTime: background)
+        let card = FakeCard()
+        model.savedActivities[recording.id] = card
+        await eventually { speech.callCount == 1 }
+
+        let expiredAt = Date()
+        await background.expireActive()
+
+        let stale = try #require(card.staleDates.last)
+        #expect(abs(stale.timeIntervalSince(expiredAt)) < 1)
+        release.finish()
+    }
+
+    @Test func leavingTheAppTellsTheCardWhenItWillBeStale() async throws {
+        let background = FakeBackgroundTime()
+        background.remaining = 25
+        let model = makeModel(ScriptedSpeech([]), backgroundTime: background)
+        let card = FakeCard()
+        model.savedActivities[UUID()] = card
+
+        let leftAt = Date()
+        model.enteredBackground()
+        await eventually { !card.staleDates.isEmpty }
+
+        let stale = try #require(card.staleDates.first)
+        #expect(abs(stale.timeIntervalSince(leftAt.addingTimeInterval(25))) < 1)
+
+        model.becameActive()
+        #expect(card.refreshes == 1)
     }
 
     @Test func aTranscriptStoppedByTheBackgroundLimitRunsAgainOnScreen() async throws {
@@ -158,12 +271,16 @@ struct CaptureModelTests {
         let recording = Recording(kind: .voiceNote, startedAt: Date(), duration: 11, state: .transcribing)
         try leftInIndex(recording)
 
-        let model = makeModel(speech, backgroundTime: background)
+        let model = launch(speech, backgroundTime: background)
         await eventually { speech.callCount == 1 }
-        background.expireActive()
+        await background.expireActive()
         release.finish()
+        try? await Task.sleep(for: .milliseconds(100))
 
-        // Not failed: it runs again once the app is on screen, which the test host already is.
+        // Not failed: still waiting, so a launch would retry it too if iOS ended the app.
+        #expect(speech.callCount == 1)
+        #expect(model.recordings.first { $0.id == recording.id }?.state == .transcribing)
+
         model.becameActive()
         await eventually { model.saved.contains { $0.id == recording.sessionID } }
         #expect(speech.callCount == 2)
@@ -175,13 +292,19 @@ struct CaptureModelTests {
         let recording = Recording(kind: .voiceNote, startedAt: Date(), duration: 3, state: .transcribing)
         try leftInIndex(recording)
 
-        let model = makeModel(speech)
+        let model = launch(speech)
         await eventually { model.recordings.first { $0.id == recording.id }?.state == .transcriptionFailed(.noSpeech) }
 
         #expect(model.recordings.first { $0.id == recording.id }?.state == .transcriptionFailed(.noSpeech))
     }
 
     // MARK: Leftovers from a previous process
+
+    @Test func launchWithdrawsALeftoverInterruptionNotice() {
+        let notice = FakeNotice()
+        _ = makeModel(ScriptedSpeech([]), notice: notice)
+        #expect(notice.log == ["withdraw"])
+    }
 
     @Test func theRecordMeetingControlIsClearedAtLaunch() {
         MeetingControl.isRecording = true

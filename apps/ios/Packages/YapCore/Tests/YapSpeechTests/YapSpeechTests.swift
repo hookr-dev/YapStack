@@ -83,9 +83,9 @@ struct ModelInstallerTests {
     }
 
     /// A suspended app's download fails with a dropped connection; that isn't an unreachable host.
-    @Test func aDownloadCutOffPartwayIsInterruptedNotUnreachable() {
-        #expect(ModelInstaller.failure(for: URLError(.networkConnectionLost)) == .interrupted)
-        #expect(ModelInstaller.failure(for: URLError(.backgroundSessionWasDisconnected)) == .interrupted)
+    @Test func aDownloadCutOffPartwayIsNotAnUnreachableHost() {
+        #expect(ModelInstaller.failure(for: URLError(.networkConnectionLost)) == .connectionLost)
+        #expect(ModelInstaller.failure(for: URLError(.backgroundSessionWasDisconnected)) == .connectionLost)
         #expect(ModelInstaller.failure(for: URLError(.notConnectedToInternet)) == .unreachable)
         #expect(ModelInstaller.failure(for: URLError(.cannotFindHost)) == .unreachable)
     }
