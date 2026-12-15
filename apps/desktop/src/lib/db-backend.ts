@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { LibraryResults, LibrarySearch } from "./types";
 
 /**
  * Thin adapter over the repo-owned Rust DB command backend (`db_service`),
@@ -22,12 +23,15 @@ export interface QueryResult {
 export interface DbConnection {
   execute(query: string, bindValues?: unknown[]): Promise<QueryResult>;
   select<T>(query: string, bindValues?: unknown[]): Promise<T>;
+  /** Keyword search, with the same retries. */
+  search(search: LibrarySearch): Promise<LibraryResults>;
 }
 
 /**
- * Sentinel the Rust backend returns while the DB is briefly unavailable during the
- * A3 CRR cutover file swap (see `db_service::swap_in_progress_err`). The swap window
- * is sub-second, so instead of failing the caller we retry with a short backoff.
+ * Sentinel the Rust backend returns for a read while the DB is briefly unavailable during
+ * the A3 CRR cutover file swap (see `db_service::swap_in_progress_err`). The swap window
+ * is sub-second, so instead of failing the caller we retry with a short backoff. A write
+ * needs no retry here: `DbService::execute` waits until the swap is over.
  */
 const SWAP_SENTINEL = "DB_SWAP_IN_PROGRESS";
 const SWAP_RETRY_DELAY_MS = 250;
@@ -132,6 +136,9 @@ const connection: DbConnection = {
       query,
       values: bindValues,
     });
+  },
+  async search(search: LibrarySearch): Promise<LibraryResults> {
+    return await invokeWithSwapRetry<LibraryResults>("search_library", { search });
   },
 };
 

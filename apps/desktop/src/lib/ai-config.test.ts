@@ -18,6 +18,7 @@ import {
   type ModelRef,
   type Provider,
 } from "./ai";
+import { modelDisplayName } from "./model-catalogue";
 import vectors from "./model-resolver-vectors.json";
 
 // Mirrors the pre-refactor default for the `custom` provider so the test
@@ -617,6 +618,16 @@ describe("portable references across devices", () => {
   it("is Unavailable on a device without that account, never another account of the kind", () => {
     const onPhone = resolveModel(phone, { usage: "dictation", choice: ref });
     expect(onPhone).toMatchObject({ status: "unavailable", reason: "no-provider", ref });
+  });
+
+  it("is Unavailable, not a crash, when it names a kind this build doesn't know", () => {
+    const foreign = { kind: "foundation-models", label: "Apple Intelligence", model: "system" } as unknown as ModelRef;
+    const onDesktop = resolveModel(desktop, { usage: "dictation", choice: foreign });
+    expect(onDesktop).toMatchObject({ status: "unavailable", reason: "no-provider" });
+    expect(onDesktop.status === "unavailable" && onDesktop.message).toBe(
+      'system is unavailable: no foundation-models provider named "Apple Intelligence" is set up on this computer. Open Settings → AI to pick a model.',
+    );
+    expect(modelDisplayName(foreign.kind, "system")).toBe("system");
   });
 
   it("carries no device-local provider id", () => {

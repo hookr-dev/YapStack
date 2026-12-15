@@ -11,7 +11,10 @@
 //! server holds. A client compares this against the `client_seq` it last pushed from
 //! that device; a shortfall means a (malicious) relay silently DROPPED that device's
 //! stream tail — which the tenant-wide `changeset_seq` contiguity report alone cannot
-//! reveal (dropping the newest tail keeps the remaining prefix contiguous). NEVER gated.
+//! reveal (dropping the newest tail keeps the remaining prefix contiguous).
+//!
+//! Active devices only: the counts say how much the account holds. Never gated by
+//! entitlements or sync capability.
 
 use axum::extract::State;
 use axum::Json;
@@ -28,6 +31,7 @@ pub async fn completeness(
     auth: AuthTenant,
 ) -> Result<Json<CompletenessResponse>, AppError> {
     let mut tx = db::begin_tenant_tx(&st.pool, auth.tenant_id).await?;
+    crate::devices::require_active_caller_locked(&mut tx, auth.tenant_id, auth.client_id).await?;
 
     let (max_seq, count): (Option<i64>, i64) = sqlx::query_as(
         "SELECT MAX(changeset_seq), COUNT(*) FROM changesets WHERE workspace_id = $1",

@@ -29,8 +29,13 @@ services:
       timeout: 5s
       retries: 10
 
+  # MinIO no longer publishes images and has archived its source with known holes unfixed.
+  # This is a maintained fork of it: same settings, API and data format, so an existing
+  # `minio-data` volume keeps working. See "Object storage image" in docs/self-hosting.md
+  # before changing it. Pinned by digest, here and in `minio-init`. The commands below are
+  # MinIO's own, so overriding only `image:` with another MinIO build works.
   minio:
-    image: minio/minio:latest
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
@@ -39,8 +44,10 @@ services:
     volumes:
       - minio-data:/data
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      # Devices move audio to and from the API directly, so by default it listens on every
+      # address. The console is operator-only, so by default only this machine can open it.
+      - "${MINIO_API_BIND:+$MINIO_API_BIND:}${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_BIND:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
     healthcheck:
       test: ["CMD-SHELL", "mc ready local || exit 1"]
       interval: 5s
@@ -49,7 +56,7 @@ services:
 
   # One-shot: create the bucket that holds encrypted audio + snapshot blobs, then exit.
   minio-init:
-    image: minio/mc:latest
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z@sha256:03a0c8c46c8d171499b7a7765aaea4e868b1efa6c2706b792f863ceffcf3a293
     depends_on:
       minio:
         condition: service_healthy
@@ -67,8 +74,8 @@ services:
 
   # One-shot: apply schema migrations as the DB OWNER, then exit. This is the ONLY
   # step that needs CREATE on schema public; the long-running `server` then serves as
-  # the non-owner `yapstack_app` role (which never runs DDL — `db::migrate` skips when
-  # the schema is already applied). Same image as `server`; owner DSN + migrate-only.
+  # the non-owner `yapstack_app` role (which never runs DDL: at start it only
+  # checks that every migration has been applied, unchanged). Same image as `server`; owner DSN + migrate-only.
   migrate:
     build:
       context: ..
