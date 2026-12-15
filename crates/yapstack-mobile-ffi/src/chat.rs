@@ -309,29 +309,43 @@ fn fit(lines: &[String], notes: &str, budget: usize) -> Fitted {
 
 /// How many characters from the start of `text`, at most `max_chars`, end at
 /// a boundary: after the last sentence end in the second half of that stretch,
-/// else after the last whole word, else (text without spaces) at `max_chars`. Trailing
-/// spaces aren't counted.
+/// else after the last whole word in it, else (text written without spaces,
+/// such as Japanese) at `max_chars`, moved back so a combining mark stays with
+/// its letter. Trailing spaces aren't counted.
 fn prefix_at_boundary(text: &str, max_chars: usize) -> usize {
     let chars: Vec<char> = text.chars().collect();
     if max_chars >= chars.len() {
         return chars.len();
     }
-    let ends_sentence = |i: usize| {
-        matches!(chars[i], '.' | '!' | '?') && chars.get(i + 1).is_none_or(|c| c.is_whitespace())
+    let ends_sentence = |i: usize| match chars[i] {
+        '.' | '!' | '?' => chars.get(i + 1).is_none_or(|c| c.is_whitespace()),
+        '\u{3002}' | '\u{FF01}' | '\u{FF1F}' => true,
+        _ => false,
     };
-    let cut = if let Some(end) = (max_chars / 2..max_chars).rev().find(|&i| ends_sentence(i)) {
+    let second_half = max_chars / 2..max_chars;
+    let cut = if let Some(end) = second_half.clone().rev().find(|&i| ends_sentence(i)) {
         end + 1
     } else if chars[max_chars].is_whitespace() {
         max_chars
-    } else if let Some(space) = (0..max_chars).rev().find(|&i| chars[i].is_whitespace()) {
+    } else if let Some(space) = second_half.rev().find(|&i| chars[i].is_whitespace()) {
         space
     } else {
-        max_chars
+        let mut cut = max_chars;
+        while cut > 0 && joins_previous(chars[cut]) {
+            cut -= 1;
+        }
+        cut
     };
     chars[..cut]
         .iter()
         .rposition(|c| !c.is_whitespace())
         .map_or(0, |i| i + 1)
+}
+
+/// Combining marks, the zero-width joiner and variation selectors, which
+/// belong to the character before them.
+fn joins_previous(c: char) -> bool {
+    matches!(c, '\u{0300}'..='\u{036F}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
 }
 
 #[cfg(test)]
@@ -403,8 +417,13 @@ mod tests {
         assert_eq!(prefix_at_boundary("One. Two three four five", 16), 14);
         // A word that ends right at the limit is kept.
         assert_eq!(prefix_at_boundary("one two three", 7), 7);
-        // Text without spaces is cut at the limit.
+        // Text without spaces is cut at the limit, or after a full stop of its own.
         assert_eq!(prefix_at_boundary("日本語のテキスト", 3), 3);
+        assert_eq!(prefix_at_boundary("今日は晴れ。明日は雨です", 9), 6);
+        // A space before the second half isn't used, so a label doesn't take the room.
+        assert_eq!(prefix_at_boundary("(You) ééééééééééééééé", 16), 16);
+        // A combining mark stays with its letter.
+        assert_eq!(prefix_at_boundary("a\u{301}a\u{301}a\u{301}", 3), 2);
         assert_eq!(prefix_at_boundary("short", 10), 5);
         assert_eq!(prefix_at_boundary("anything", 0), 0);
     }
@@ -540,6 +559,31 @@ mod tests {
         // About 5,980 of 6,500 characters, so about 368 of 400 seconds.
         assert!(cut > 350.0 && cut < 400.0, "cut at {cut}");
         assert_eq!(ctx.cited.len(), 1);
+    }
+
+    #[test]
+    fn text_without_spaces_still_sends_its_start() {
+        for text in [
+            "今日は会議で来年の予算を話し合いました".repeat(400),
+            "é".repeat(7_000),
+            "a\u{301}".repeat(3_500),
+        ] {
+            let (_dir, db) = open_temp();
+            let mut recorded = session("a", &[]);
+            recorded.segments = vec![TranscriptSegment {
+                id: "s1".into(),
+                text,
+                offset_seconds: 0.0,
+                duration_seconds: 400.0,
+            }];
+            db.insert_recorded_session(recorded).unwrap();
+
+            let ctx = db.chat_context("a".into(), 6_000).unwrap();
+            let kept = ctx.transcript.chars().count();
+            assert!(kept > 5_000 && kept <= 6_000, "kept {kept}");
+            assert!(!ctx.transcript.ends_with('a'), "a mark left its letter");
+            assert!(ctx.transcript_cut_at_seconds.unwrap() > 300.0);
+        }
     }
 
     #[test]

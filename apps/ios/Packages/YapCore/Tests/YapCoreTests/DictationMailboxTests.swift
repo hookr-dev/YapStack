@@ -79,6 +79,15 @@ struct DictationMailboxTests {
         #expect(mailbox.take(requestID: next.requestID)?.outcome == .transcribed("next"))
     }
 
+    @Test func postThrowsWhenTheResultCannotBeWritten() throws {
+        // A file where the folder should be: the app has to hear about the failure.
+        let blocked = FileManager.default.temporaryDirectory.appending(path: "mailbox-blocked-\(UUID().uuidString)")
+        try Data().write(to: blocked)
+        #expect(throws: (any Error).self) {
+            try DictationMailbox(directory: blocked).post(DictationResult(requestID: UUID(), outcome: .transcribed("kept")))
+        }
+    }
+
     @Test func theExchangeSweepKeepsThePendingRequestsResult() throws {
         let exchange = DictationExchange(directory: mailbox.directory.deletingLastPathComponent().appending(path: "exchange-\(UUID().uuidString)"))
         let pending = UUID(), orphan = UUID()

@@ -2,8 +2,9 @@ import Foundation
 
 /// One-shot file drop for dictation results: the app posts, the keyboard takes.
 ///
-/// A result holds dictated text, perhaps from a password field, so it is written like the
-/// dictation outbox: readable only while the iPhone is unlocked, in a folder kept out of backups.
+/// A result holds dictated text, perhaps from a password field, so it is kept out of backups and
+/// unreadable while the iPhone is locked. Unlike the outbox it must also be writable then: the app
+/// posts after a slow transcription or a call ends a dictation, both of which can happen locked.
 /// A result nobody takes, because the request was discarded, timed out or replaced, is swept once
 /// it is `unclaimedLifetime` old, whenever a result is posted or taken or the exchange is opened.
 public struct DictationMailbox: Sendable {
@@ -27,7 +28,8 @@ public struct DictationMailbox: Sendable {
         values.isExcludedFromBackup = true
         try? folder.setResourceValues(values)
         #if os(iOS)
-        let options: Data.WritingOptions = [.atomic, .completeFileProtection]
+        // A new file of this class can be created while locked, and can't be read once closed.
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUnlessOpen]
         #else
         let options: Data.WritingOptions = .atomic
         #endif
