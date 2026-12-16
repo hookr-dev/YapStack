@@ -550,7 +550,9 @@ lane never refreshes; it reloads the persisted bearer.
    launch. If that restore fails too, the app doesn't open a library at all, since that
    would create an empty one; it keeps the journal and tries again at the launch after.
    An earlier backup is moved aside before the swap; if it can't be moved, the cutover
-   stops.
+   stops. With the journal written, AI apps' new reads get "updating"; the cutover then
+   waits up to 6 seconds for every other connection to the live file to close and keeps
+   new ones out until the file is renamed. If one is still open, the cutover stops.
 
    **Writes during the cutover.** Converting a large library takes minutes, and the app
    keeps saving to the live file meanwhile (a recording's transcript, dictation, notes).
