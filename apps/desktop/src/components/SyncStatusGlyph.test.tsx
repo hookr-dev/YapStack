@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
@@ -364,6 +364,38 @@ describe("SyncGlyphIcon — turns only while sync is moving data", () => {
     const { container } = await renderSettled();
     expect(container.querySelector("svg")).toBeTruthy();
     expect(spins(container)).toBe(false);
+  });
+
+  it("follows Reduce Motion when it is switched while the icon is showing", async () => {
+    let reduce = false;
+    const listeners = new Set<() => void>();
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        get matches() {
+          return reduce && query === "(prefers-reduced-motion: reduce)";
+        },
+        media: query,
+        addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+        removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+      })),
+    });
+    const flip = (on: boolean) =>
+      act(() => {
+        reduce = on;
+        listeners.forEach((fn) => fn());
+      });
+
+    seed({ status: baseStatus({ phase: "syncing", pendingEntries: 40 }) });
+    const { container, unmount } = await renderSettled();
+    expect(spins(container)).toBe(true);
+    flip(true);
+    expect(spins(container)).toBe(false);
+    flip(false);
+    expect(spins(container)).toBe(true);
+    unmount();
+    expect(listeners.size).toBe(0);
   });
 
   it("stays still under Reduce Motion, even while syncing", async () => {
