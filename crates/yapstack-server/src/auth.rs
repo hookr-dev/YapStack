@@ -879,9 +879,10 @@ pub async fn refresh(
     .fetch_optional(&mut *tx)
     .await?;
     match device {
-        // Say why, for a device that was asleep when its request was declined.
+        // Say why, for a device that was asleep when its request was declined or it was
+        // removed.
         Some((_, true)) => return Err(AppError::SignInDeclined),
-        Some((s, _)) if s == "revoked" => return Err(AppError::Unauthorized),
+        Some((s, _)) if s == "revoked" => return Err(AppError::SignInRemoved),
         _ => {}
     }
 

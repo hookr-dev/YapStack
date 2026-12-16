@@ -490,6 +490,14 @@ retried. Nothing is saved and `sync_enabled` stays as it was, so a wrong list la
 until the next one: the held drain asks again every minute, even with no status poll
 running. When its sign-in can't be renewed either, the drain ends.
 
+Once its access token has run out, a removed device can't read the list. The relay then
+refuses its renewal with the code `device_removed` in the 401 of `POST /auth/refresh`. It
+checks the refresh token's signature first, so only someone holding a refresh token issued to
+that device learns it. The app saves that, and also that a held
+drain ended because the renewal failed, so after a restart or a long sleep the status still
+reports `removed` and not "sign in again". A list that names this device without `revoked`,
+or a new sign-in, clears it. Any other refused renewal stays `auth_expired`.
+
 **What removal guarantees, honestly.** It is relay-side eviction of that device's
 *tokens*. The removed device keeps what it already synced (retiring its key is vault-key
 rotation, CRYPTO_SPEC §4.4, deferred). If whoever holds it knows the **password**, they
@@ -863,7 +871,7 @@ device. A permanently dead device leaves an interrupted row, reclaimable via the
 | `POST /auth/signup` | none; per-IP 5/min; optional `X-YapStack-Invite` | create user + workspace + first device + roster |
 | `POST /auth/login/begin` | none; per-IP 120/min | `salt_enc` or a peppered decoy, plus a single-use 5-minute proof-of-possession nonce (A10) |
 | `POST /auth/login/finish` | none; per-IP 10/min | verifier check; device identity honoured only with a valid nonce + device-key proof verified against the stored key (A10); enrol unknown device pending; tokens + wraps + roster |
-| `POST /auth/refresh` | refresh JWT | rotation + reuse detection |
+| `POST /auth/refresh` | refresh JWT | rotation + reuse detection; a declined device gets 401 `device_declined`, a removed one 401 `device_removed` |
 | `POST /pair/session` | access JWT of an **active** device whose sign-in (`sid`) hasn't ended; per-(tenant, IP) 120/min | opens the pairing session in `X-YapStack-Pair-Session` (32 hex digits) and its enrolment permission, owned by that sign-in, and ends the device's previous open ones; the user row is locked first, as at sign-in; an id in use, also by this device or by another account, is 409 `already_written`; 429 over the account's or the address's limit, 503 when the relay is full, and then a device's previous session ends too |
 | `PUT /pair/message?slot=1…6` | the session id; slots 2, 4 and 5 also the access JWT of the device that opened it; per-IP 60/min, counted only for open sessions | the body is the message, 1 byte to 4 KiB (413); the same bytes again succeed and change nothing, others get 409 `already_written`; 404 for no such session |
 | `GET /pair/message?slot=1…6` | the session id; same limit | the message, after up to 25 s; 204 when none came, 404 once the session is over |
@@ -1236,7 +1244,7 @@ onboarding completes.
 | I23 | A device that is pending, revoked or not named by its sign-in cannot write, read content or learn how much there is; a removal ends its open stream (§9.1, CRYPTO_SPEC §7.5 step 3) | `auth_flow::pending_caller_cannot_push_or_presign_active_can`, `read_access_flow.rs` |
 | I24 | A recovery sign-in enrols the device and lets it re-bootstrap the roster exactly once; the grant never lands on another account's device (§15.A) | `auth_flow::recovery_enrols_device_and_lets_it_rebootstrap_roster_once`, `recovery_cannot_arm_a_grant_on_another_accounts_device` |
 | I25 | A password change needs an active device plus the current `auth_key` or a fresh recovery waiver, keeps `salt_enc`, and revokes every other device's refresh families (§15.C) | `auth_flow::change_password_requires_reauth_or_fresh_recovery_and_keeps_salt` |
-| I26 | Removing a device revokes its access, requires re-authentication, and re-enrols it pending with no grant; the removed device is told so and refuses to enable (§15.D) | `auth_flow::device_removal_revokes_access_and_requires_reapproval`, `device_removal_reauth_and_revoked_row_edges`, `SyncTab.test.tsx` ("a removed device is told so…"), `sync::tests::removed_device` |
+| I26 | Removing a device revokes its access, requires re-authentication, and re-enrols it pending with no grant; the removed device is told so and refuses to enable (§15.D) | `auth_flow::device_removal_revokes_access_and_requires_reapproval`, `device_removal_reauth_and_revoked_row_edges`, `SyncTab.test.tsx` ("a removed device is told so…"), `sync::tests::removed_device`; after its sign-in runs out: `decline_flow::a_declined_device_loses_its_sign_in_and_is_told_why`, `device_list_tests::a_removed_device_says_so_after_a_restart_with_an_expired_sign_in`, `a_renewal_refused_after_removal_while_asleep_says_removed`, `an_ordinary_expiry_still_says_sign_in_again` |
 | I27 | A password holder cannot mint a token for another device's identity; a sign-in without a valid proof binds no device and cannot write or read content (§15.K) | `auth_flow::password_holder_cannot_impersonate_another_device`, `yapstack-crypto sign::login_pop_message_field_order_and_domain` |
 | I28 | The relay's plaintext roster counter must match the signature-bound one before the client signs anything (§5.4) | `sync.rs` unit test `relay_plaintext_counter_must_match_the_signed_one` |
 | I-NT2 | The full secondary-index set of a freshly migrated non-CRR DB equals the set after cutover plus migrations; a `SyncIndex` migration never stales CRR triggers and refuses every UNIQUE index (§4.3) | `r3_migration::crr_migration_preserves_secondary_indexes`, `db_service` tests `cutover_keeps_the_fresh_index_set`, `v18_restores_the_fresh_index_set_on_a_db_cut_over_without_indexes`, `sync_index_*` |

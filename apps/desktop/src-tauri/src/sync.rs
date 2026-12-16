@@ -4104,6 +4104,20 @@ async fn hold_drain_while_removed(stop: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
+/// [`hold_drain_while_removed`], and when the sign-in can't be renewed either, end the session
+/// and remember the removal, so a restart without a sign-in still says it was removed. `Err`
+/// means the drain stops.
+async fn hold_drain_or_end_while_removed(stop: &AtomicBool) -> Result<(), String> {
+    let held = hold_drain_while_removed(stop).await;
+    if held.is_err() {
+        if let Ok(Some(s)) = load_session() {
+            let _ = mark_removed(&s);
+        }
+        expire_session_terminally();
+    }
+    held
+}
+
 /// Clear every lane's published state, so a status poll never shows what a stopped drain,
 /// uploader or cleared session last published. The relay levels are replaced by
 /// `relay_capability` in the same step: a starting drain passes the floor persisted for its
@@ -5011,8 +5025,7 @@ fn spawn_drain(
             let mut tip = TipCheck::default();
 
             while !stop.load(Ordering::SeqCst) {
-                if let Err(e) = rt.block_on(hold_drain_while_removed(&stop)) {
-                    expire_session_terminally();
+                if let Err(e) = rt.block_on(hold_drain_or_end_while_removed(&stop)) {
                     tracing::warn!("sync drain: this device was removed; stopping drain ({e})");
                     break;
                 }
@@ -6349,7 +6362,17 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
                 CAPABILITY_RESETS.request_raise_backoff_reset();
                 drain_wake().notify_one();
             }
-            note_if_removed(&devs.devices, session.client_id);
+            // A list that names this device and doesn't say it was removed outweighs a
+            // refusal remembered earlier.
+            if !note_if_removed(&devs.devices, session.client_id)
+                && devs
+                    .devices
+                    .iter()
+                    .any(|d| d.client_id == session.client_id)
+                && was_removed(session).unwrap_or(false)
+            {
+                let _ = clear_removed(&session.server_url, &session.email);
+            }
             let numbers = pairing::paired_numbers(session);
             for d in devs.devices {
                 // A REVOKED row (§15.D) is not a device tile: removed peers vanish from
@@ -6415,7 +6438,9 @@ async fn build_status_dto(session: &Session) -> SyncStatusDto {
     // push was in flight). auth_expired / failing keep their T023 treatment (they take
     // precedence over syncing — an expired session is not "syncing").
     let progress = progress_for_status(wall_ms());
-    let removed = REMOVED.get();
+    // Once the sign-in can't be renewed, the list can't be read, so a removal the relay gave
+    // as the reason it refused the renewal counts too.
+    let removed = REMOVED.get() || was_removed(session).unwrap_or(false);
     let (phase, last_error) = match DRAIN_HEALTH.get() {
         // Being removed explains everything else that fails.
         _ if removed => (connected_phase, None),

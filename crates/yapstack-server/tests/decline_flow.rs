@@ -381,7 +381,7 @@ async fn a_declined_device_loses_its_sign_in_and_is_told_why() {
         let (status, _) = send(&a.app, method, path, Some(&d.access), body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
     }
-    // After that, the refused renewal does. A removed device gets the plain refusal.
+    // After that, the refused renewal does, and a removed device's says it was removed.
     let (status, v) = a.refresh(&d.refresh).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(v["code"], "device_declined");
@@ -390,6 +390,10 @@ async fn a_declined_device_loses_its_sign_in_and_is_told_why() {
         .await;
     assert_eq!(status, StatusCode::OK);
     let (status, v) = a.refresh(&approved.refresh).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(v["code"], "device_removed");
+    // A token that isn't the relay's learns nothing.
+    let (status, v) = a.refresh("not a token").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(v["code"], "unauthorized");
 
