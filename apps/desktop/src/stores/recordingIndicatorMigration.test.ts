@@ -43,7 +43,7 @@ describe("retiring the floating recording indicator", () => {
       expect(settings.hideText).toBe(true);
 
       const saved = JSON.parse(localStorage.getItem("yapstack-settings") ?? "{}");
-      expect(saved.version).toBe(38);
+      expect(saved.version).toBe(39);
       expect(saved.state.settings).not.toHaveProperty("showRecordingIndicator");
     },
   );

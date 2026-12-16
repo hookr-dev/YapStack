@@ -3113,12 +3113,12 @@ fn rename_when_free(from: &Path, to: &Path, while_held: &dyn Fn()) -> std::io::R
     }
 }
 
-/// What to tell the user about a rename that failed with `e`. `detail` is for the log when
-/// there is something they can do about it.
 /// What the setup dialog says when another program has the library open at the swap.
 const LIBRARY_IN_USE: &str =
     "Another program is using your library. Close it, then turn on sync again.";
 
+/// What to tell the user about a rename that failed with `e`. `detail` is for the log when
+/// there is something they can do about it.
 fn swap_error(e: &std::io::Error, detail: String) -> String {
     if held_by_another_program(e) {
         tracing::error!("sync: {detail}");
@@ -12060,6 +12060,34 @@ mod tests {
             let sessions = library_value(&svc, "SELECT count(*) FROM sessions");
             assert_eq!(sessions, 2);
         }
+    }
+
+    /// Windows: the cutover's own hold on the library refuses the live→backup rename, which is
+    /// why it ends before that rename there. A reader that opens the library after the hold
+    /// ends makes the rename wait, and the rename goes through once the reader lets go.
+    #[cfg(windows)]
+    #[test]
+    fn windows_swap_waits_for_a_reader_that_opens_after_the_hold() {
+        let (dir, path, svc) = cutover_fixture();
+        svc.close_for_swap().unwrap();
+        let backup = dir.path().join("live-backup.db");
+
+        let held = keep_readers_out(&path, Duration::from_secs(1)).unwrap();
+        let err = std::fs::rename(&path, &backup).expect_err("the hold keeps the file open");
+        assert!(held_by_another_program(&err), "{err}");
+        assert_eq!(swap_error(&err, String::new()), LIBRARY_IN_USE);
+        drop(held);
+
+        let reader = std::cell::RefCell::new(Some(hold_open(&path)));
+        let refused = std::cell::Cell::new(0);
+        rename_when_free(&path, &backup, &|| {
+            refused.set(refused.get() + 1);
+            drop(reader.borrow_mut().take());
+        })
+        .expect("the rename goes through once the reader lets go");
+        assert_eq!(refused.get(), 1, "refused once, while the reader was open");
+        assert!(!path.exists());
+        assert!(backup.exists());
     }
 
     /// The same while the swap is being undone: the original still comes back.
