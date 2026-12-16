@@ -4,12 +4,7 @@ import Testing
 
 struct DictationRequestTests {
     @Test func roundTripsThroughURL() {
-        let request = DictationRequest(slotID: "casual")
-        #expect(DictationRequest(url: request.url) == request)
-    }
-
-    @Test func roundTripsWithoutSlot() {
-        let request = DictationRequest(slotID: nil)
+        let request = DictationRequest()
         #expect(DictationRequest(url: request.url) == request)
     }
 
@@ -21,5 +16,21 @@ struct DictationRequestTests {
     ])
     func rejectsForeignOrMalformedURLs(_ string: String) {
         #expect(DictationRequest(url: URL(string: string)!) == nil)
+    }
+}
+
+struct KeyboardLinkTests {
+    @Test func aDictationRequestAndReadyRoundTrip() {
+        let request = DictationRequest()
+        #expect(KeyboardLink(url: KeyboardLink.dictate(request).url) == .dictate(request))
+        #expect(KeyboardLink(url: KeyboardLink.ready(request).url) == .ready(request))
+        #expect(KeyboardLink.ready(request).url.absoluteString == "yapstack://ready?id=\(request.id.uuidString)")
+    }
+
+    @Test func otherURLsAreNotKeyboardLinks() {
+        #expect(KeyboardLink(url: URL(string: "yapstack://")!) == nil)
+        #expect(KeyboardLink(url: URL(string: "https://ready")!) == nil)
+        #expect(KeyboardLink(url: URL(string: "yapstack://dictate")!) == nil)
+        #expect(KeyboardLink(url: URL(string: "yapstack://ready")!) == nil)
     }
 }

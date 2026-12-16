@@ -1,6 +1,8 @@
 import Foundation
 
-/// Recordings on disk: one JSON index plus one audio file per recording, newest first.
+/// Recordings on disk: one JSON index plus one audio file per recording, newest first. The index
+/// holds recordings on their way to a transcript; a transcribed one moves to the library database
+/// and its audio stays here, named by its id.
 public struct RecordingStore: Sendable {
     public let directory: URL
 
@@ -12,6 +14,10 @@ public struct RecordingStore: Sendable {
 
     public func audioURL(for recording: Recording) -> URL {
         directory.appending(path: recording.audioFileName, directoryHint: .notDirectory)
+    }
+
+    public func audioURL(id: UUID) -> URL {
+        directory.appending(path: "\(id.uuidString).caf", directoryHint: .notDirectory)
     }
 
     public func load() throws -> [Recording] {
@@ -42,13 +48,28 @@ public struct RecordingStore: Sendable {
         return recordings
     }
 
-    /// Marks recordings still `capturing` from a previous run as `interrupted` and returns them.
+    /// Drops the recording from the index and keeps its audio.
+    @discardableResult
+    public func removeEntry(_ id: Recording.ID) throws -> [Recording] {
+        let recordings = try load()
+        let remaining = recordings.filter { $0.id != id }
+        if remaining.count != recordings.count { try write(remaining) }
+        return remaining
+    }
+
+    /// Settles recordings a previous run left mid-flight and returns them: `capturing` becomes
+    /// `interrupted`, and `transcribing` fails with `appClosed`. The caller may transcribe an
+    /// `appClosed` one again once (`retriesAtLaunch`), so a crash in the engine can't loop.
     /// Run once at launch, before any new recording starts.
     public func recoverInterrupted() throws -> [Recording] {
         var recordings = try load()
         var recovered: [Recording] = []
-        for index in recordings.indices where recordings[index].state == .capturing {
-            recordings[index].state = .interrupted
+        for index in recordings.indices {
+            switch recordings[index].state {
+            case .capturing: recordings[index].state = .interrupted
+            case .transcribing: recordings[index].state = .transcriptionFailed(.appClosed)
+            default: continue
+            }
             recovered.append(recordings[index])
         }
         if !recovered.isEmpty { try write(recordings) }
